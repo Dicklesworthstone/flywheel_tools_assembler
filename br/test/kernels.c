@@ -100,6 +100,47 @@ static int make_date(char *day, size_t room) {
     return k;
 }
 
+// The forms that `br` reads beside RFC 3339: signs, short and long fields, white space at the joints, other zones.
+static int add(char *day, int k, const char *part) {
+    size_t n = strlen(part);
+    memcpy(day + k, part, n);
+    return k + (int)n;
+}
+static int add_white(char *day, int k) {
+    static const char *const white[] = {" ", "\t", "\n", "\x0b", "\x0c", "\r", "\xc2\xa0", "\xc2\x85", "\xe1\x9a\x80", "\xe2\x80\x80", "\xe2\x80\x8a",
+        "\xe2\x80\xa8", "\xe2\x80\xa9", "\xe2\x80\xaf", "\xe2\x81\x9f", "\xe3\x80\x80",
+        "\xe2\x80\x8b", "\xe2\x80\xaa", "\xc2\x86", "\xe1\x9a\x81", "\xe3\x80\x81", "\x1f", "\xe2\x80"};   // the last seven are none
+    for (uint64_t i = below(3); i; i--) k = add(day, k, white[below(4) ? below(16) : below(sizeof white / sizeof *white)]);
+    return k;
+}
+static int add_number(char *day, int k, int value) {
+    static const char *const forms[] = {"%02d", "%02d", "%02d", "%d", "%03d"};
+    return k + sprintf(day + k, forms[below(5)], value);
+}
+static int make_loose_date(char *day) {
+    static const char *const years[] = {"%04d", "%04d", "%04d", "%d", "+%04d", "+%d", "+%06d", "-%d", "%05d"};
+    static const char *const loose_zones[] = {"Z", "z", "UTC", "utc", "uTc", "UT", "+00:00", "+0530", "-05:00", "\xe2\x88\x92" "03:00", "\xe2\x88\x93" "03:00",
+        "+23:59", "-24:00", "+05:60", "+5:30", "+05", "+05:3", "", "Q"};
+    int k = below(3) ? 0 : add_white(day, 0), odd = below(6) == 0;
+    k += sprintf(day + k, years[below(9)], below(10) ? 1 + (int)below(9999) : (int)below(3) * 5000);
+    day[k++] = '-', k = add_number(day, k, odd ? (int)below(15) : 1 + (int)below(12));
+    day[k++] = '-', k = add_number(day, k, odd ? (int)below(34) : 1 + (int)below(29));
+    day[k++] = "TtT T"[below(5)];
+    if (below(4) == 0) k = add_white(day, k);
+    k = add_number(day, k, (int)below(24 + odd)), day[k++] = ':';
+    k = add_number(day, k, (int)below(60 + odd)), day[k++] = ':';
+    k = add_number(day, k, below(8) ? (int)below(60) : 58 + (int)below(4));
+    if (below(2)) {
+        day[k++] = '.';
+        for (uint64_t digits = below(13); digits; digits--) day[k++] = (char)('0' + below(10));
+    }
+    if (below(4) == 0) k = add_white(day, k);
+    k = add(day, k, loose_zones[below(sizeof loose_zones / sizeof *loose_zones)]);
+    if (below(4) == 0) k = add_white(day, k);
+    if (below(12) == 0) k -= (int)below((uint64_t)k);   // cut short
+    return k;
+}
+
 int main(int argc, char **argv) {
     uint64_t rounds = argc > 1 ? strtoull(argv[1], 0, 10) : 200000;
     state = argc > 2 ? strtoull(argv[2], 0, 10) * 2654435761u + 1 : 88172645463325252ull;
@@ -154,8 +195,8 @@ int main(int argc, char **argv) {
             }
         }
 
-        char day[80], number[32];
-        n = (uint64_t)make_date(day, sizeof day), p = edge - n;
+        char day[128], number[32];
+        n = (uint64_t)(below(2) ? make_date(day, sizeof day) : make_loose_date(day)), p = edge - n;
         memcpy(p, day, n);
         int64_t sec = 0;
         uint32_t nanos = 0;
@@ -163,7 +204,7 @@ int main(int argc, char **argv) {
         length = ref_date(p, n, &sec, &nanos, want);
         int64_t status = date_read(p, n, &date);
         name = "date_read";
-        if (length < 0) SAME("no date", NOT_MINE, status);
+        SAME("status", length < 0 ? NOT_MINE : 0, status);
         if (status == 0) {
             dates++;
             SAME("seconds", sec, date.sec);
@@ -184,5 +225,5 @@ int main(int argc, char **argv) {
     }
     printf("%llu rounds equal, %llu texts unescaped, %llu dates read\n", (unsigned long long)rounds, (unsigned long long)escapes,
            (unsigned long long)dates);
-    return escapes < rounds / 20 || dates < rounds / 20;   // a run in which the kernels refused all is no run
+    return escapes < rounds / 20 || dates < rounds / 4;   // a run in which the kernels refused all is no run
 }

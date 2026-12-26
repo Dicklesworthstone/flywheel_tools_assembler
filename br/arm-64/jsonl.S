@@ -1884,8 +1884,10 @@ jl_parse_labels:
     add x24, sp, #16
     mov x9, #0
 .Lpl_cp:
-    ldp x10, x11, [x24, x9]
-    stp x10, x11, [x0, x9]
+    add x16, x24, x9
+    ldp x10, x11, [x16]
+    add x16, x0, x9
+    stp x10, x11, [x16]
     add x9, x9, #16
     cmp x9, x22, lsl #4
     b.lo .Lpl_cp
@@ -1965,8 +1967,10 @@ jl_parse_deps:
     mov x9, #0
     lsl x10, x24, #7
 .Ldp_cp:
-    ldp q0, q1, [x22, x9]
-    stp q0, q1, [x0, x9]
+    add x16, x22, x9
+    ldp q0, q1, [x16]
+    add x16, x0, x9
+    stp q0, q1, [x16]
     add x9, x9, #32
     cmp x9, x10
     b.lo .Ldp_cp
@@ -2685,7 +2689,7 @@ jl_parse_issue:
     ADDR x26, issue_key_desc
     add x26, x26, x25, lsl #3       // desc ptr (8 bytes per entry)
     ldrb w9, [x26, #2]              // name_len
-    cmp x9, w24
+    cmp w9, w24
     b.ne .Lpi_unknown
     ldrh w10, [x26, #0]             // pool_off
     ADDR x11, issue_key_pool
@@ -2810,7 +2814,8 @@ jl_parse_issue:
     bl jl_scan_string
     cbz x0, .Lpi_fail
     mov x19, x0
-    cmp w28, #0xFFFF                // bypass_reason: validated, not stored
+    mov w16, #0xFFFF                // bypass_reason: validated, not stored
+    cmp w28, w16
     b.eq .Lpi_kv_next
     add x9, x21, x28
     stp x1, x2, [x9]

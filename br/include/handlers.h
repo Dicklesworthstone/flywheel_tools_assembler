@@ -2,3 +2,7 @@
  * The function takes nothing (g_ctx has the line), and returns a status or NOT_MINE. */
 HANDLER(version_flag, "--version", cmd_version_flag)
 HANDLER(version_short, "-V", cmd_version_flag)
+#if defined(__aarch64__)   /* x86-64 has no cmd_ready.S yet */
+HANDLER(ready, "ready", cmd_ready)
+HANDLER(blocked, "blocked", cmd_blocked)
+#endif

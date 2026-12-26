@@ -1369,7 +1369,6 @@ FN(index_seek)
     mov x0, x19
     mov x1, x25
     mov w4, #1
-    add x5_tmp, sp, #96             // wait: use x5 after saving
     stp x5, x9, [sp, #-16]!
     add x5, sp, #(96 + 16)          // sp was decremented by 16!
     bl L_cell_payload
@@ -1671,7 +1670,8 @@ L_schema_cb:
     mov x28, #0
 3:  cmp x28, x20
     b.hs 4f
-    ldp x0, x1, [x27, x28, lsl #4]
+    add x16, x27, x28, lsl #4
+    ldp x0, x1, [x16]
     cmp x1, x26
     b.ne 31f
     mov x1, x25
@@ -1810,7 +1810,9 @@ FN(db_open)
     mov x20, x1                     // DB *out
     // Zero DB struct (256 bytes)
     mov x2, #0
-0:  stp xzr, xzr, [x20, x2]
+0:
+    add x16, x20, x2
+    stp xzr, xzr, [x16]
     add x2, x2, #16
     cmp x2, #DB_SIZE
     b.lo 0b

@@ -1,7 +1,7 @@
 """native.py: which of br's captured cases the assembly answers by itself, and whether any answer is wrong.
 
     python3 -I native.py --port PORT_FOLDER --skill SKILL_SCRIPTS --br BR [--runner WORDS] [--jobs N] [--command WORD[,WORD..]]
-                         [--only TEXT] [--part I/N] [--show N]
+                         [--only TEXT] [--part I/N] [--show N] [--names FILE]
 
 PORT_FOLDER is beads_rattle (cases.tsv, goldens.json, legacy/oracle_port.py), SKILL_SCRIPTS holds porting-to-rattle's cases.py.
 Each case runs with BR_ASM_NO_FALLBACK=1, where a command that isn't native ends with 97. The wrapper that this makes for each
@@ -42,13 +42,14 @@ def main():
     options.add_argument("--only", default="")
     options.add_argument("--part", default="0/1")
     options.add_argument("--show", type=int, default=12)
+    options.add_argument("--names", type=pathlib.Path, help="a file for one line per case: native, handed or WRONG, and its name")
     args = options.parse_args()
     # cases.py is a script: its definitions, without the call at its end.
     text = (args.skill / "cases.py").read_text(encoding="utf-8")
     lib = types.ModuleType("cases")
     lib.__file__ = str(args.skill / "cases.py")
     exec(compile(text[:text.index("\ndef main():")], lib.__file__, "exec"), lib.__dict__)
-    program = args.br.resolve()
+    program, names = args.br.resolve(), args.names and args.names.resolve()
     os.chdir(args.port)
     cases, goldens = lib.read_cases(pathlib.Path("cases.tsv")), lib.read_goldens(pathlib.Path("goldens.json"))["cases"]
     total = len(cases)
@@ -88,6 +89,8 @@ def main():
 
         with ThreadPoolExecutor(args.jobs) as pool:
             answers = list(pool.map(one, asked))
+    if names:
+        names.write_text("".join(f"{kind}\t{case.name}\n" for case, (kind, _) in zip(asked, answers)))
     table = collections.defaultdict(collections.Counter)
     counts, shown = collections.Counter(), 0
     for case, (kind, text) in zip(asked, answers):

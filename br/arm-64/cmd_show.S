@@ -310,7 +310,8 @@ sh_parse_columns:
 .p2align 2
 sh_get_str:
     ENTER 16
-    ldp x3, x4, [x0, x1]            // p, n
+    add x16, x0, x1            // p, n
+    ldp x3, x4, [x16]
     stp x3, x4, [x2]
     cbz x3, 1f
     cbz x4, 1f
@@ -1197,13 +1198,16 @@ sh_emit_err_not_found:
     mov x1, #err_nf_1_len
     bl SYM(out_bytes)
     // Build "Issue not found: " + id in arena, then out_quoted
-    add x21, x20, #err_nf_pfx_len
+    mov x16, #err_nf_pfx_len
+    add x21, x20, x16
     mov x0, x21
     bl SYM(arena_alloc)
     mov x22, x0
     ADDR x1, err_nf_pfx
     mov x2, #0
-1:  cmp x2, #err_nf_pfx_len
+1:
+    mov x16, #err_nf_pfx_len
+    cmp x2, x16
     b.hs 2f
     ldrb w3, [x1, x2]
     strb w3, [x22, x2]
@@ -1213,7 +1217,8 @@ sh_emit_err_not_found:
 3:  cmp x2, x20
     b.hs 4f
     ldrb w3, [x19, x2]
-    add x4, x2, #err_nf_pfx_len
+    mov x16, #err_nf_pfx_len
+    add x4, x2, x16
     strb w3, [x22, x4]
     add x2, x2, #1
     b 3b
@@ -1249,7 +1254,8 @@ sh_emit_err_ambiguous:
     mov x21, x1                     // matches (STR**)
     mov x22, x2                     // count
     // Validate matches and compute message buffer length
-    add x23, x20, #(err_amb_p1_len + err_amb_p2_len + 1)
+    mov x16, #(err_amb_p1_len + err_amb_p2_len + 1)
+    add x23, x20, x16
     mov x24, #0                     // idx
 1:  cmp x24, x22
     b.hs 10f
@@ -1280,7 +1286,9 @@ sh_emit_err_ambiguous:
     mov x26, #0                     // msg_len
     ADDR x9, err_amb_p1
     mov x10, #0
-11: cmp x10, #err_amb_p1_len
+11:
+    mov x16, #err_amb_p1_len
+    cmp x10, x16
     b.hs 12f
     ldrb w11, [x9, x10]
     strb w11, [x25, x26]
@@ -1297,7 +1305,9 @@ sh_emit_err_ambiguous:
     b 13b
 14: ADDR x9, err_amb_p2
     mov x10, #0
-15: cmp x10, #err_amb_p2_len
+15:
+    mov x16, #err_amb_p2_len
+    cmp x10, x16
     b.hs 16f
     ldrb w11, [x9, x10]
     strb w11, [x25, x26]
@@ -1848,7 +1858,8 @@ sh_rollup_collect:
     b 15f
 12: // Fetch dependents of vis[q_head]
     lsl x9, x28, #4
-    ldp x1, x2, [x23, x9]
+    add x16, x23, x9
+    ldp x1, x2, [x16]
     mov x0, x19
     add x3, sp, #128                // &cur_deps
     add x4, sp, #136                // &cur_ndeps
@@ -1879,7 +1890,8 @@ sh_rollup_collect:
 20: cmp x12, x24
     b.hs 25f
     lsl x13, x12, #4
-    ldp x14, x15, [x23, x13]
+    add x16, x23, x13
+    ldp x14, x15, [x16]
     cmp x1, x15
     b.ne 22f
     // Compare bytes using k_equal? Save x12, x10, x0, x1 around k_equal? Do inline byte compare (short IDs, zero spill)!
@@ -1918,8 +1930,10 @@ sh_rollup_collect:
 27: cmp x10, x24
     b.hs 275f
     lsl x11, x10, #4
-    ldp x12, x13, [x23, x11]
-    stp x12, x13, [x0, x11]
+    add x16, x23, x11
+    ldp x12, x13, [x16]
+    add x16, x0, x11
+    stp x12, x13, [x16]
     add x10, x10, #1
     b 27b
 275:
@@ -1928,7 +1942,8 @@ sh_rollup_collect:
     ldr x9, [sp, #152]
     ldp x10, x11, [x9, #I_ID]
     lsl x12, x24, #4
-    stp x10, x11, [x23, x12]
+    add x16, x23, x12
+    stp x10, x11, [x16]
     add x24, x24, #1
     // Get unescaped child.status
     sub sp, sp, #16
@@ -1975,11 +1990,29 @@ sh_rollup_collect:
 36: cmp x14, x27
     b.hs 365f
     lsl x15, x14, #5
-    ldp x0, x1, [x26, x15]
-    stp x0, x1, [x0, #0]            // OOPS: x0 clobbered! Fix: use x9 for new buf!
+    add x16, x26, x15
+    add x17, x0, x15
+    ldp q0, q1, [x16]
+    stp q0, q1, [x17]
+    add x14, x14, #1
+    b 36b
 365:
-    b 37f
-    // Let's write grow cleanly below without clobbering x0!
+    mov x26, x0
+    ldr x12, [sp, #24]
+37: mov x14, x27                    // the rows from pos on move up by one
+38: cmp x14, x12
+    b.ls 39f
+    add x16, x26, x14, lsl #5
+    ldp q0, q1, [x16, #-32]
+    stp q0, q1, [x16]
+    sub x14, x14, #1
+    b 38b
+39: add x16, x26, x12, lsl #5
+    ldp x10, x11, [sp]
+    stp x10, x11, [x16]
+    mov x14, #1
+    stp x14, xzr, [x16, #RI_COUNT]
+    add x27, x27, #1
 48: add sp, sp, #16
 50: add x28, x28, #1
     b 16b

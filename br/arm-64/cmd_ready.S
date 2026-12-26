@@ -269,6 +269,16 @@ cmd_common:
     csel x9, x9, xzr, ne
     str x9, [x19, #RS_LIMIT]
 
+    // The line first: it adds the flags that stand behind the command
+    cbnz w21, 1f
+    ADDR x0, ready_opts
+    b 2f
+1:  ADDR x0, blocked_opts
+2:  mov x1, #0
+    add x2, x19, #RS_LINE
+    bl SYM(line_options)
+    cbnz x0, .Lcc_not_mine
+
     // Read global flags
     ldr x9, [x20, #CTX_FLAGS]
     tst x9, #F_JSON
@@ -310,15 +320,6 @@ cmd_common:
     str x9, [x19, #RS_NOW_SEC]
 
 .Lcc_opts:
-    cbnz w21, 1f
-    ADDR x0, ready_opts
-    b 2f
-1:  ADDR x0, blocked_opts
-2:  mov x1, #0
-    add x2, x19, #RS_LINE
-    bl SYM(line_options)
-    cbnz x0, .Lcc_not_mine
-
     // Neither ready nor blocked accepts positional words
     ldr w9, [x19, #(RS_LINE + L_NWORDS)]
     cbnz w9, .Lcc_not_mine
@@ -690,7 +691,8 @@ parse_opts:
     mov x0, x26
     bl local_strlen
     mov x21, x0
-    cmp x21, #lit_hybrid_len
+    mov x16, #lit_hybrid_len
+    cmp x21, x16
     b.ne 1f
     mov x0, x26
     ADDR x1, lit_hybrid
@@ -699,7 +701,9 @@ parse_opts:
     cbz x0, 1f
     str wzr, [x19, #RS_SORT]
     b .Lpo_next
-1:  cmp x21, #lit_priority_len
+1:
+    mov x16, #lit_priority_len
+    cmp x21, x16
     b.ne 2f
     mov x0, x26
     ADDR x1, lit_priority
@@ -709,7 +713,9 @@ parse_opts:
     mov w9, #1
     str w9, [x19, #RS_SORT]
     b .Lpo_next
-2:  cmp x21, #lit_oldest_len
+2:
+    mov x16, #lit_oldest_len
+    cmp x21, x16
     b.ne .Lpo_bad
     mov x0, x26
     ADDR x1, lit_oldest
@@ -763,7 +769,8 @@ parse_opts:
     ldr w10, [x19, #RS_NLABELS]
     uxtw x11, w10
     lsl x11, x11, #4
-    stp x26, x0, [x9, x11]
+    add x16, x9, x11
+    stp x26, x0, [x16]
     add w10, w10, #1
     str w10, [x19, #RS_NLABELS]
     mov w9, #1
@@ -777,7 +784,8 @@ parse_opts:
     ldr w10, [x19, #RS_NLABEL_ANY]
     uxtw x11, w10
     lsl x11, x11, #4
-    stp x26, x0, [x9, x11]
+    add x16, x9, x11
+    stp x26, x0, [x16]
     add w10, w10, #1
     str w10, [x19, #RS_NLABEL_ANY]
     mov w9, #1
@@ -791,7 +799,8 @@ parse_opts:
     ldr w10, [x19, #RS_NEXCL_LABELS]
     uxtw x11, w10
     lsl x11, x11, #4
-    stp x26, x0, [x9, x11]
+    add x16, x9, x11
+    stp x26, x0, [x16]
     add w10, w10, #1
     str w10, [x19, #RS_NEXCL_LABELS]
     mov w9, #1
@@ -831,7 +840,8 @@ parse_opts:
     ldr w10, [x19, #RS_NTYPES]
     uxtw x11, w10
     lsl x11, x11, #4
-    stp x0, x21, [x9, x11]
+    add x16, x9, x11
+    stp x0, x21, [x16]
     add w10, w10, #1
     str w10, [x19, #RS_NTYPES]
     mov w9, #1
@@ -927,7 +937,8 @@ check_non_dash_utf8:
 // get_issue_str(const ISSUE *it, uint64_t field_off, STR *out) -> 0 or NOT_MINE.
 // Unescapes via json_unescape if I_RAW bit (field_off >> 4) is set.
 get_issue_str:
-    ldp x3, x4, [x0, x1]                // p, n
+    add x16, x0, x1                // p, n
+    ldp x3, x4, [x16]
     cbz x3, .Lgis_empty
     cbz x4, .Lgis_empty
     ldr x5, [x0, #I_RAW]
@@ -1737,17 +1748,21 @@ sort_dedup_strs:
     cmp x0, #0
     b.gt .Lsds_take_j
     lsl x9, x23, #4
-    ldp x10, x11, [x19, x9]
+    add x16, x19, x9
+    ldp x10, x11, [x16]
     lsl x9, x26, #4
-    stp x10, x11, [x21, x9]
+    add x16, x21, x9
+    stp x10, x11, [x16]
     add x23, x23, #1
     add x26, x26, #1
     b .Lsds_merge
 .Lsds_take_j:
     lsl x9, x24, #4
-    ldp x10, x11, [x19, x9]
+    add x16, x19, x9
+    ldp x10, x11, [x16]
     lsl x9, x26, #4
-    stp x10, x11, [x21, x9]
+    add x16, x21, x9
+    stp x10, x11, [x16]
     add x24, x24, #1
     add x26, x26, #1
     b .Lsds_merge
@@ -1756,9 +1771,11 @@ sort_dedup_strs:
 2:  cmp x23, x9
     b.hs .Lsds_cend
     lsl x12, x23, #4
-    ldp x10, x11, [x19, x12]
+    add x16, x19, x12
+    ldp x10, x11, [x16]
     lsl x12, x26, #4
-    stp x10, x11, [x21, x12]
+    add x16, x21, x12
+    stp x10, x11, [x16]
     add x23, x23, #1
     add x26, x26, #1
     b 2b
@@ -1766,9 +1783,11 @@ sort_dedup_strs:
 3:  cmp x24, x25
     b.hs .Lsds_cend
     lsl x12, x24, #4
-    ldp x10, x11, [x19, x12]
+    add x16, x19, x12
+    ldp x10, x11, [x16]
     lsl x12, x26, #4
-    stp x10, x11, [x21, x12]
+    add x16, x21, x12
+    stp x10, x11, [x16]
     add x24, x24, #1
     add x26, x26, #1
     b 3b
@@ -1782,8 +1801,10 @@ sort_dedup_strs:
 4:  cmp x9, x20
     b.hs 5f
     lsl x12, x9, #4
-    ldp x10, x11, [x21, x12]
-    stp x10, x11, [x19, x12]
+    add x16, x21, x12
+    ldp x10, x11, [x16]
+    add x16, x19, x12
+    stp x10, x11, [x16]
     add x9, x9, #1
     b 4b
 5:  lsl x22, x22, #1
@@ -1800,9 +1821,11 @@ sort_dedup_strs:
     bl SYM(k_compare)
     cbz x0, 7f
     lsl x9, x24, #4
-    ldp x10, x11, [x19, x9]
+    add x16, x19, x9
+    ldp x10, x11, [x16]
     lsl x9, x23, #4
-    stp x10, x11, [x19, x9]
+    add x16, x19, x9
+    stp x10, x11, [x16]
     add x23, x23, #1
 7:  add x24, x24, #1
     b 6b
@@ -2379,7 +2402,8 @@ emit_ready_json:
 8:  ldr x10, [sp]
     uxtw x11, w9
     lsl x11, x11, #4
-    ldp x0, x1, [x10, x11]
+    add x16, x10, x11
+    ldp x0, x1, [x16]
     bl out_quoted_safe
     ldr w9, [sp, #12]
     add w9, w9, #1
@@ -2988,8 +3012,8 @@ emit_blocked_json:
 4:  ldr x9, [sp]
     uxtw x11, w10
     lsl x11, x11, #4
-    ldp x0, x1, [x9, x11]
-    str x0, [sp, #12 - 12]              // keep reasons ptr intact; save p in stack? No, reload!
+    add x16, x9, x11
+    ldp x0, x1, [x16]
     bl strip_last_colon
     mov x1, x0
     ldr w10, [sp, #8]
@@ -3260,7 +3284,8 @@ emit_blocked_text:
 4:  ldr x9, [sp]
     uxtw x11, w10
     lsl x11, x11, #4
-    ldp x0, x1, [x9, x11]
+    add x16, x9, x11
+    ldp x0, x1, [x16]
     bl strip_last_colon
     mov x1, x0
     cbz x1, 5f
@@ -3301,7 +3326,8 @@ emit_blocked_text:
     ldr x9, [sp]
     uxtw x11, w10
     lsl x11, x11, #4
-    ldp x0, x1, [x9, x11]
+    add x16, x9, x11
+    ldp x0, x1, [x16]
     stp x0, x1, [sp, #16]               // save full reason STR
     bl strip_last_colon
     mov x2, x0                          // bid len

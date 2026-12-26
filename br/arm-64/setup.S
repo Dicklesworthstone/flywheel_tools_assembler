@@ -1054,7 +1054,7 @@ FN(setup_open)
     // 4. Walk upwards from "." to "/": find .beads, reject _beads, worktree .git file, and town mayor/town.json
 .su_walk:
     ADDR x0, str_dot
-    mov w1, #(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    ldr w1, =(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, .su_fail
@@ -1205,7 +1205,7 @@ FN(setup_open)
     ADDR x1, str_dotdot
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    ldr w1, =(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, .su_fail
