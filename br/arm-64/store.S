@@ -1,6 +1,6 @@
 // store.S (arm64): the issues that a command asks for. With --no-db, and where no database is (DISC-018 of beads_rattle: the port
 // makes none), they come from issues.jsonl, read once.
-// The database half (store_ready, and the rows) isn't there yet: beside a database every function says NOT_MINE.
+// Beside a database they come from its rows: rows.S.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
@@ -30,16 +30,23 @@ st_set:
     ldr x20, [x0, #SU_CACHE]
     cbnz x20, 8f
     mov x19, x0
-    ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 8f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tbz x9, #1, 1f                  // F_NO_DB
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 8f
     bl st_has_temp
     cbnz x0, 2f
     b 8f
 1:  ldr w9, [x19, #SU_HAS_DB]
-    cbnz w9, 8f                     // the rows: not here yet
+    cbz w9, 11f
+    mov x0, x19
+    bl SYM(rows_set)
+    mov x20, x0
+    cbz x0, 8f
+    b 7f
+11: ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 8f
     mov x0, x19
     bl st_has_leftovers
     cbnz x0, 8f

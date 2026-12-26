@@ -26,6 +26,7 @@
 #define CTX_FLAGS 80       /* F_* below */
 #define CTX_CMD 88         /* index of the command word in argv, 0 if none */
 #define CTX_NO_FALLBACK 96 /* BR_ASM_NO_FALLBACK is set: end with 97 where br-full would run */
+#define CTX_SNAP 104       /* rows.S: what the database's headers were before the first read, 0 without a database */
 #define CTX_SIZE 256
 
 #define F_JSON 1           /* --json, --robot or --format json */
@@ -119,7 +120,9 @@
 #define SU_PREFIX 48       /* STR: issue_prefix */
 #define SU_HAS_JSONL 64    /* u32 */
 #define SU_HAS_DB 68       /* u32 */
-#define SU_CACHE 72        /* address: lane 4's, an opened DB or a read SET, 0 at first */
+#define SU_CACHE 72        /* store.S: address of the SET once it is read, 0 at first */
+#define SU_OPENED 80       /* rows.S: address of the DB once it is open and its rows may answer */
+#define SU_ASKS_WAITS 88   /* rows.S, u64: 1 if `br` would ask blocked_issues_cache who waits */
 #define SU_SIZE 128
 
 /* ---- line: a command's own words and options, in the order of the line */

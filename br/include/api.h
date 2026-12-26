@@ -57,6 +57,10 @@ int64_t out_issue(SETUP *setup, const ISSUE *issue, uint64_t flags);   /* one JS
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
 int64_t db_open(const char *path, DB *out);
 int64_t store_ready(DB *db, SETUP *setup);                       /* 0: the rows may answer */
+SET *rows_set(SETUP *setup);                                     /* store.S asks it: every issue of the database, or 0 */
+int64_t store_unchanged(void);                                   /* main.S, before the answer goes out: 0 if no commit came between */
+typedef struct { STR id, reasons; } WAIT;                        /* a row of blocked_issues_cache: reasons is a JSON list of texts */
+int64_t store_waits(SETUP *setup, WAIT **out, uint64_t *count);  /* 1 if `br` works out by itself who waits */
 int64_t issue_one(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* 0, 1 if there is none, NOT_MINE. Everything of it */
 int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */

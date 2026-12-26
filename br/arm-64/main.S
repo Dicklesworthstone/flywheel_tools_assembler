@@ -86,6 +86,8 @@ FN(br_main)
     cmn x0, #1
     b.eq 8f
     mov x20, x0
+    bl SYM(store_unchanged)         // a commit came between two pages: br-full reads it again, with br's locks
+    cbnz x0, 8f
     ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
     bl SYM(write_all)

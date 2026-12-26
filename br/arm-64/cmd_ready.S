@@ -44,6 +44,8 @@
 #define RS_PC_NEXT        408   // u32[E] (edge index + 1)
 #define RS_REASONS_PTR    416   // STR*[N]
 #define RS_REASONS_CNT    424   // u32[N]
+#define RS_WAITS          432   // WAIT*: the rows of blocked_issues_cache
+#define RS_WAIT_OF        440   // u32[N] (row + 1), or 0 where `br` doesn't ask them
 #define RSTATE_SIZE       448
 
 // Option slots
@@ -68,6 +70,9 @@
 #define MAX_VALID_SEC_HI  0x003a
 
 RODATA
+lit_list_open:  .ascii "["
+lit_list_comma: .ascii ","
+lit_list_close: .ascii "]"
 // Option names (NUL-terminated for line_options)
 s_opt_limit:            .asciz "--limit"
 s_opt_sort:             .asciz "--sort"
@@ -350,6 +355,9 @@ cmd_common:
     mov x0, x19
     bl build_graph
     tbnz x0, #63, .Lcc_not_mine
+    mov x0, x19
+    bl check_waits
+    cbnz x0, .Lcc_not_mine
 
     mov x0, x19
     cbnz w21, 3f
@@ -2838,6 +2846,132 @@ strip_last_colon:
 2:  mov x0, #0
     ret
 
+// check_waits(RSTATE *st) -> 0 or NOT_MINE: `br` reads who waits from blocked_issues_cache (S13.3.5). Its rows have to name the same
+// issues as the graph, without those that are done, and then either gives the same answer. RS_WAITS and RS_WAIT_OF stay 0 where
+// `br` works it out by itself.
+check_waits:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    add x0, x19, #RS_SETUP
+    add x1, sp, #64
+    add x2, sp, #72
+    bl SYM(store_waits)
+    cmp x0, #1
+    b.eq 7f
+    cbnz x0, 9f
+    ldp x20, x21, [sp, #64]             // WAIT *, how many
+    str x20, [x19, #RS_WAITS]
+    ldr x22, [x19, #(RS_SET + S_COUNT)]
+    lsl x0, x22, #2
+    bl SYM(arena_alloc)
+    mov x23, x0                         // u32[N]: the row of the issue + 1
+    str x23, [x19, #RS_WAIT_OF]
+    mov x24, #0
+1:  cmp x24, x21
+    b.hs 3f
+    add x0, x19, #RS_SET
+    ldp x1, x2, [x20], #32
+    bl SYM(set_find)
+    tbnz x0, #63, 9f
+    add x24, x24, #1
+    ldr x9, [x19, #RS_TERM]
+    cbz x22, 9f
+    ldrb w9, [x9, x0]
+    cbnz w9, 1b
+    ldr w9, [x23, x0, lsl #2]
+    cbnz w9, 9f                         // twice
+    str w24, [x23, x0, lsl #2]
+    b 1b
+3:  mov x24, #0
+4:  cmp x24, x22
+    b.hs 7f
+    ldr x9, [x19, #RS_TERM]
+    ldrb w9, [x9, x24]
+    cbnz w9, 6f
+    ldr x9, [x19, #RS_IS_EPIC]
+    ldrb w10, [x9, x24]
+    ldr x9, [x19, #RS_HAS_OPEN_CHILD]
+    ldrb w11, [x9, x24]
+    and w10, w10, w11
+    ldr x9, [x19, #RS_MARKS]
+    ldrb w11, [x9, x24]
+    orr w10, w10, w11
+    cmp w10, #0
+    cset w10, ne
+    ldr w11, [x23, x24, lsl #2]
+    cmp w11, #0
+    cset w11, ne
+    cmp w10, w11
+    b.ne 9f
+6:  add x24, x24, #1
+    b 4b
+7:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// check_reasons(RSTATE *st, uint64_t idx) -> 0 or NOT_MINE: the row's list has to be the one of build_reasons_for, as `br` writes it
+check_reasons:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    ldr x9, [x0, #RS_WAIT_OF]
+    cbz x9, 8f
+    ldr w10, [x9, x1, lsl #2]
+    cbz w10, 9f
+    sub w10, w10, #1
+    ldr x11, [x0, #RS_WAITS]
+    add x19, x11, x10, lsl #5           // WAIT
+    ldr x9, [x0, #RS_REASONS_PTR]
+    ldr x20, [x9, x1, lsl #3]           // STR *
+    ldr x9, [x0, #RS_REASONS_CNT]
+    ldr w21, [x9, x1, lsl #2]
+    cbz w21, 9f
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_OUT_LEN]        // written behind the answer, and taken away again
+    ADDR x24, lit_list_open
+1:  mov x0, x24
+    mov x1, #1
+    bl SYM(out_bytes)
+    ADDR x24, lit_list_comma
+    ldp x0, x1, [x20], #16
+    bl SYM(out_quoted)
+    subs w21, w21, #1
+    b.ne 1b
+    ADDR x0, lit_list_close
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x2, [x22, #CTX_OUT_LEN]
+    str x23, [x22, #CTX_OUT_LEN]
+    sub x2, x2, x23
+    ldp x0, x9, [x19, #16]
+    cmp x2, x9
+    b.ne 9f
+    ldr x1, [x22, #CTX_OUT_PTR]
+    add x1, x1, x23
+    bl SYM(k_equal)
+    cbz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // run_blocked(RSTATE *st) -> 0 or NOT_MINE.
 run_blocked:
     stp x29, x30, [sp, #-80]!
@@ -2897,6 +3031,11 @@ run_blocked:
     mov x1, x24
     bl build_reasons_for
     tbnz x0, #63, .Lrb_bad
+    ldr x9, [x19, #RS_REASONS_CNT]
+    mov x0, x19
+    mov x1, x24
+    bl check_reasons
+    cbnz x0, .Lrb_bad
     ldr x9, [x19, #RS_REASONS_CNT]
     ldr w10, [x9, x24, lsl #2]
     cbz w10, .Lrb_next

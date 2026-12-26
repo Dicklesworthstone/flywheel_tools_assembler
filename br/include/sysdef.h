@@ -21,6 +21,9 @@
 #define MAP_ANON 0x1000
 #define MAP_NORESERVE 0x40
 #define STAT_SIZE_OFF 96
+#define STAT_INO_OFF 8     /* st_dev is at 0: i32 here, u64 on Linux */
+#define STAT_MTIME_OFF 48  /* seconds, then nanoseconds, i64 both */
+#define STAT_CTIME_OFF 64
 #define STAT_MODE_OFF 4    /* u16 */
 #define STAT_STRUCT 144
 #else
@@ -32,6 +35,9 @@
 #define MAP_ANON 0x20
 #define MAP_NORESERVE 0x4000
 #define STAT_SIZE_OFF 48
+#define STAT_INO_OFF 8
+#define STAT_MTIME_OFF 88
+#define STAT_CTIME_OFF 104
 #define STAT_STRUCT 144
 #ifdef __aarch64__
 #define O_DIRECTORY 0x4000
