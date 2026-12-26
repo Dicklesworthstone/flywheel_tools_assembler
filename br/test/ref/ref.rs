@@ -32,6 +32,12 @@ pub unsafe extern "C" fn ref_utf8(p: *const u8, n: u64) -> u64 {
     text::is_utf8(unsafe { take(p, n) }) as u64
 }
 
+/// `part` is in small letters already.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ref_has(p: *const u8, n: u64, part: *const u8, m: u64) -> u64 {
+    text::contains(unsafe { take(part, m) }, &text::lowered(unsafe { take(p, n) })) as u64
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ref_less(p: *const u8, n: u64, q: *const u8, m: u64) -> u64 {
     text::is_less(unsafe { take(p, n) }, unsafe { take(q, m) }) as u64

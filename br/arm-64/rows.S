@@ -1481,6 +1481,76 @@ FN(row_one)
     ret
 END(row_one)
 
+// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the STR of a part, and a byte for each issue): 1 in the issue's if the comment has the part
+rw_said_row:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    add x1, sp, #48
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #(5 * DV_SIZE)
+    b.lo 1b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    add x0, sp, #(48 + DV_SIZE)     // whose it is
+    add x1, sp, #32
+    bl rw_text
+    cbnz x0, 9f
+    ldr x0, [x20, #8]
+    ldp x1, x2, [sp, #32]
+    bl SYM(set_find)
+    tbnz x0, #63, 9f
+    mov x19, x0
+    add x0, sp, #(48 + 3 * DV_SIZE)
+    add x1, sp, #32
+    bl rw_text
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #32]
+    ldr x9, [x20, #16]
+    ldp x2, x3, [x9]
+    bl SYM(k_has)
+    cbz x0, 2f
+    ldr x9, [x20, #24]
+    strb w0, [x9, x19]
+2:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+
+// int64_t rows_said(SETUP *, const SET *, const STR *part, uint8_t *marks): issue_said, from the database
+FN(rows_said)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    stp x1, x2, [sp, #40]           // behind the DB, what rw_said_row takes
+    str x3, [sp, #56]
+    bl rw_db
+    cbz x0, 9f
+    mov x19, x0
+    str x19, [sp, #32]
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    ADDR x2, rw_said_row
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(rows_said)
+
 // rw_cmp_comment(x0, x1 = COMMENT *): by the text of the date, then by the number
 rw_cmp_comment:
     stp x29, x30, [sp, #-32]!

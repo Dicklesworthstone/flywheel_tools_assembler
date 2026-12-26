@@ -1,4 +1,5 @@
-// cmd_list.S (arm64): `br list`, as JSON and as plain text (specs/Listing.antt, Sifting.antt, SaidList.antt: S4.8, S4.9, S5.8, S22.1, S23)
+// cmd_list.S (arm64): `br list`, as JSON and as plain text (specs/Listing.antt, Sifting.antt, SaidList.antt: S4.8, S4.9, S5.8, S22.1, S23),
+// and `br search` with --all and --limit (specs/Search.antt: S1.8, S4.11, S5.11)
 #include "asm.h"
 #include "layout.h"
 
@@ -21,7 +22,10 @@
 #define LS_KEYS 360          // KEY *, and how many
 #define LS_TIES_OUT 376      // u32 for each issue: how many it waits for or belongs to
 #define LS_TIES_IN 384       // and how many others say so of it
-#define LS_SIZE 400
+#define LS_MARKS 392         // `search`: a byte for each issue, 1 if the text is in it. 0 for `list`
+#define LS_ASKED 400         // STR: the text without white space at its ends
+#define LS_PART 416          // STR: that in small letters
+#define LS_SIZE 432
 
 #define LF_ALL 1
 #define LF_UNASSIGNED 2
@@ -122,6 +126,21 @@ TEXT_LIT lt_cut_1,     "[note] Output truncated to "
 TEXT_LIT lt_cut_2,     " issues. Use --limit 0 for all results.\n"
 TEXT_LIT lt_left_1,    "[note] Showing "
 TEXT_LIT lt_left_2,    " of "
+TEXT_LIT lj_hidden,    "],\"hidden_closed_count\":"
+TEXT_LIT lf_found,     "Found "
+TEXT_LIT lf_showing,   "Showing "
+TEXT_LIT lf_matching,  " issue(s) matching '"
+TEXT_LIT lf_quote,     "'\n"
+TEXT_LIT lf_note,      "note: "
+TEXT_LIT lf_closed,    " closed match(es) hidden; rerun with --all to include them\n"
+TEXT_LIT lf_more_1,    "note: showing "
+TEXT_LIT lf_more_2,    " search result(s) from offset 0; more matches exist. Use --limit 0 for all results (current limit: "
+TEXT_LIT lf_more_3,    ")\n"
+ls_n_all:       .asciz "--all"
+ls_n_a:         .asciz "-a"
+ls_n_limit:     .asciz "--limit"
+ls_n_format:    .asciz "--format"
+ls_closed:      .asciz "closed"
 
 DATA
 .purgem TAKES
@@ -134,6 +153,16 @@ DATA
 .p2align 3
 ls_options:
     NAMES
+    .quad 0, 0
+ls_search_options:
+    .quad ls_n_all
+    .long 0, LO_ALL
+    .quad ls_n_a
+    .long 0, LO_ALL
+    .quad ls_n_limit
+    .long 1, LO_LIMIT
+    .quad ls_n_format
+    .long 1, LO_FORMAT
     .quad 0, 0
 
 TEXT
@@ -615,7 +644,11 @@ ls_choose:
     ldr w24, [x19, #LS_FLAGS]
 1:  cmp x23, x21
     b.hs 5f
-    mov x0, x19
+    ldr x9, [x19, #LS_MARKS]
+    cbz x9, 11f
+    ldrb w9, [x9, x23]
+    cbz w9, 4f
+11: mov x0, x19
     mov x1, x20
     bl ls_is_shown
     tbnz x0, #63, 9f
@@ -833,30 +866,12 @@ FN(cmd_list)
 20: mov x0, x19
     bl ls_count_ties
     TELL lj_open
-21: cbz x25, 25f
-    ldr w9, [x20, #K_INDEX]
-    ldr x10, [x19, #(LS_SET + S_ISSUES)]
-    mov x11, #ISSUE_SIZE
-    madd x0, x9, x11, x10
-    bl SYM(out_fields)
+    mov x0, x19
+    mov x1, x20
+    mov x2, x25
+    bl ls_json_rows
     cbnz x0, 99f
-    TELL lj_out
-    ldr w9, [x20, #K_INDEX]
-    ldr x10, [x19, #LS_TIES_OUT]
-    ldr w0, [x10, x9, lsl #2]
-    bl SYM(out_u64)
-    TELL lj_in
-    ldr w9, [x20, #K_INDEX]
-    ldr x10, [x19, #LS_TIES_IN]
-    ldr w0, [x10, x9, lsl #2]
-    bl SYM(out_u64)
-    TELL lj_brace
-    add x20, x20, #16
-    subs x25, x25, #1
-    b.eq 25f
-    TELL lj_comma
-    b 21b
-25: TELL lj_total
+    TELL lj_total
     ldr x0, [x19, #(LS_KEYS + 8)]
     bl SYM(out_u64)
     TELL lj_limit
@@ -881,6 +896,308 @@ FN(cmd_list)
     ldp x29, x30, [sp], #80
     ret
 END(cmd_list)
+
+// ls_json_rows(x0 = LS *, x1 = KEY *, x2 = how many): the issues with their two counts, and commas between them. 0 or NOT_MINE
+ls_json_rows:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    cbz x21, 8f
+1:  ldr w9, [x20, #K_INDEX]
+    ldr x10, [x19, #(LS_SET + S_ISSUES)]
+    mov x11, #ISSUE_SIZE
+    madd x0, x9, x11, x10
+    bl SYM(out_fields)
+    cbnz x0, 9f
+    TELL lj_out
+    ldr w9, [x20, #K_INDEX]
+    ldr x10, [x19, #LS_TIES_OUT]
+    ldr w0, [x10, x9, lsl #2]
+    bl SYM(out_u64)
+    TELL lj_in
+    ldr w9, [x20, #K_INDEX]
+    ldr x10, [x19, #LS_TIES_IN]
+    ldr w0, [x10, x9, lsl #2]
+    bl SYM(out_u64)
+    TELL lj_brace
+    add x20, x20, #16
+    subs x21, x21, #1
+    b.eq 8f
+    TELL lj_comma
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ls_is_white(w9 = a byte) -> flags: eq if it is white space of ASCII, 9 to 13 or 32. Changes w10.
+ls_is_white:
+    sub w10, w9, #9
+    cmp w10, #4
+    b.ls 1f
+    cmp w9, #32
+    ret
+1:  cmp w10, w10
+    ret
+
+// ls_ask(LS *, const char *text): LS_ASKED and LS_PART. 0, or NOT_MINE for a text that is empty or not all ASCII
+ls_ask:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, x1
+    bl ls_length
+    mov x21, x0
+1:  cbz x21, 9f
+    ldrb w9, [x20]
+    bl ls_is_white
+    b.ne 2f
+    add x20, x20, #1
+    sub x21, x21, #1
+    b 1b
+2:  add x9, x20, x21                // the first one isn't white, so this ends
+    ldurb w9, [x9, #-1]
+    bl ls_is_white
+    b.ne 3f
+    sub x21, x21, #1
+    b 2b
+3:  stp x20, x21, [x19, #LS_ASKED]
+    mov x0, x20
+    mov x1, x21
+    bl SYM(k_ascii)
+    cmp x0, x21
+    b.ne 9f
+    mov x0, x21
+    bl SYM(arena_alloc)
+    stp x0, x21, [x19, #LS_PART]
+4:  ldrb w9, [x20], #1
+    sub w10, w9, #'A'
+    add w11, w9, #32
+    cmp w10, #26
+    csel w9, w11, w9, lo
+    strb w9, [x0], #1
+    subs x21, x21, #1
+    b.ne 4b
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ls_mark(LS *) -> x0 = 0 or NOT_MINE, x1 = how many closed issues have the text: LS_MARKS (S4.11)
+//   x20 the issue  x21 how many are left  x22 its mark  x23 the field  x24 closed ones
+ls_mark:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ldp x20, x21, [x19, #(LS_SET + S_ISSUES)]
+    add x0, x21, #1
+    bl SYM(arena_alloc)
+    mov x22, x0
+    str x22, [x19, #LS_MARKS]
+    mov x24, #0
+    add x0, x19, #LS_SETUP
+    add x1, x19, #LS_SET
+    add x2, x19, #LS_PART
+    mov x3, x22
+    bl SYM(issue_said)
+    cbnz x0, 9f
+1:  cbz x21, 8f
+    ldrb w9, [x22]
+    cbnz w9, 5f
+    ldp x0, x1, [x20, #I_ID]
+    ldp x2, x3, [x19, #LS_PART]
+    bl SYM(k_has)
+    cbnz x0, 4f
+    mov x23, #I_TITLE
+2:  mov x0, x20
+    mov x1, x23
+    add x2, sp, #64
+    bl SYM(issue_text)
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #64]
+    ldp x2, x3, [x19, #LS_PART]
+    bl SYM(k_has)
+    cbnz x0, 4f
+    cmp x23, #I_DESCRIPTION
+    b.eq 6f
+    mov x23, #I_DESCRIPTION
+    b 2b
+4:  strb w0, [x22]
+5:  ldr w9, [x20, #I_BITS]
+    tst w9, #IB_TEMPLATE
+    b.ne 6f
+    ldp x0, x1, [x20, #I_STATUS]
+    ADDR x2, ls_closed
+    bl ls_is
+    add x24, x24, x0
+6:  add x20, x20, #ISSUE_SIZE
+    add x22, x22, #1
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    mov x1, x24
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t cmd_search(void)
+//   x19 LS  x20 the next key  x21 how many are printed  x22 closed ones that aren't shown  x23 is JSON  x24 is quiet  x25 how many are left
+//   x26 the limit cuts some off
+FN(cmd_search)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x0, #LS_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x0, ls_search_options
+    mov x1, #0
+    add x2, x19, #LS_LINE
+    bl SYM(line_options)
+    cbnz x0, 99f
+    ldr w9, [x19, #(LS_LINE + L_NWORDS)]
+    cmp w9, #1
+    b.ne 99f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    and x23, x9, #F_JSON
+    and x24, x9, #F_QUIET
+    orr x10, x23, x24
+    cbnz x10, 1f
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cbnz x0, 99f
+1:  mov x9, #50
+    str x9, [x19, #LS_LIMIT]
+    mov x0, x19
+    bl ls_read_options
+    cbnz x0, 99f
+    mov x0, x19
+    ldr x1, [x19, #(LS_LINE + L_WORDS)]
+    ldr x1, [x1]
+    bl ls_ask
+    cbnz x0, 99f
+    add x0, x19, #LS_SETUP
+    bl SYM(setup_open)
+    cbnz x0, 99f
+    add x0, x19, #LS_SETUP
+    add x1, x19, #LS_SET
+    bl SYM(issue_all)
+    cbnz x0, 99f
+    cbnz x23, 2f                    // the prefix is only looked at for text
+    ldr x9, [x19, #(LS_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 99f
+2:  mov x0, x19
+    bl ls_mark
+    cbnz x0, 99f
+    ldr w9, [x19, #LS_FLAGS]
+    tst w9, #LF_ALL
+    csel x22, x1, xzr, eq
+    mov x0, x19
+    bl ls_choose
+    cbnz x0, 99f
+    ldp x20, x21, [x19, #LS_KEYS]
+    mov w26, #0
+    ldr x9, [x19, #LS_LIMIT]
+    cbz x9, 3f
+    cmp x9, x21
+    cset w26, lo
+    csel x21, x9, x21, lo
+3:  cbnz x23, 20f
+    cbnz x24, 90f
+    // Text
+    cbnz w26, 10f
+    TELL lf_found
+    b 11f
+10: TELL lf_showing
+11: mov x0, x21
+    bl SYM(out_u64)
+    TELL lf_matching
+    ldp x0, x1, [x19, #LS_ASKED]
+    mov x2, #0
+    bl SYM(out_clean)
+    TELL lf_quote
+    mov x25, x21
+12: cbz x25, 13f
+    ldr w9, [x20, #K_INDEX]
+    ldr x10, [x19, #(LS_SET + S_ISSUES)]
+    mov x11, #ISSUE_SIZE
+    madd x0, x9, x11, x10
+    bl ls_text_row
+    cbnz x0, 99f
+    add x20, x20, #16
+    sub x25, x25, #1
+    b 12b
+13: cbz x22, 14f
+    TELL lf_note
+    mov x0, x22
+    bl SYM(out_u64)
+    TELL lf_closed
+14: cbz w26, 90f
+    TELL lf_more_1
+    mov x0, x21
+    bl SYM(out_u64)
+    TELL lf_more_2
+    ldr x0, [x19, #LS_LIMIT]
+    bl SYM(out_u64)
+    TELL lf_more_3
+    b 90f
+    // JSON
+20: mov x0, x19
+    bl ls_count_ties
+    TELL lj_open
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl ls_json_rows
+    cbnz x0, 99f
+    TELL lj_hidden
+    mov x0, x22
+    bl SYM(out_u64)
+    TELL lj_limit
+    ldr x0, [x19, #LS_LIMIT]
+    bl SYM(out_u64)
+    TELL lj_offset
+    mov x0, #0
+    bl SYM(out_u64)
+    cbz w26, 26f
+    TELL lj_more
+    b 90f
+26: TELL lj_no_more
+90: mov x0, #0
+    b 100f
+99: mov x0, #NOT_MINE
+100:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(cmd_search)
 
 // ls_note(LS *, uint64_t left): what `br` says on standard error where the limit cut the text
 ls_note:

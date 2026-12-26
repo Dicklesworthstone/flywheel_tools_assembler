@@ -28,6 +28,7 @@ uint64_t ref_ascii(const uint8_t *, uint64_t);
 uint64_t ref_line(const uint8_t *, uint64_t);
 uint64_t ref_utf8(const uint8_t *, uint64_t);
 uint64_t ref_less(const uint8_t *, uint64_t, const uint8_t *, uint64_t);
+uint64_t ref_has(const uint8_t *, uint64_t, const uint8_t *, uint64_t);
 int64_t ref_quoted(const uint8_t *, uint64_t, uint8_t *);
 int64_t ref_unescape(const uint8_t *, uint64_t, uint8_t *);
 int64_t ref_date(const uint8_t *, uint64_t, int64_t *, uint32_t *, uint8_t *);
@@ -149,7 +150,7 @@ int main(int argc, char **argv) {
     uint8_t *edge = room + 3 * page;
     if (room == MAP_FAILED || mprotect(edge, (size_t)page, PROT_NONE)) return 2;
     static uint8_t text[MOST + 64], want[8 * MOST + 64], other[MOST + 64];
-    uint64_t dates = 0, escapes = 0;
+    uint64_t dates = 0, escapes = 0, hits = 0, misses = 0;
     for (uint64_t round = 0; round < rounds; round++) {
         uint64_t n = make(text), m = n;
         uint8_t *p = edge - n;
@@ -170,6 +171,19 @@ int main(int argc, char **argv) {
             name = "k_equal";
             SAME("verdict", !memcmp(p, other, n), k_equal(p, other, n));
         }
+
+#if defined(__aarch64__)   /* x86-64 has no find.S yet */
+        if (n) {   // a part of it in small letters, as it is, or with one byte changed, or too long
+            m = below(3) ? 1 + below(6) : 1 + below(n);
+            uint64_t at = m < n ? below(n - m + 1) : 0;
+            for (uint64_t i = 0; i < m; i++) other[i] = at + i < n ? p[at + i] : 'x';
+            if (below(2)) other[below(m)] ^= (uint8_t)(1u << below(8));
+            for (uint64_t i = 0; i < m; i++) other[i] += other[i] >= 'A' && other[i] <= 'Z' ? 32 : 0;
+            uint64_t has = ref_has(p, n, other, m);
+            name = "k_has"; SAME("verdict", has, k_has(p, n, other, m));
+            has ? hits++ : misses++;
+        }
+#endif
 
         name = "out_quoted"; LEN = 0; out_quoted(p, n);
         int64_t length = ref_quoted(p, n, want);
@@ -225,5 +239,9 @@ int main(int argc, char **argv) {
     }
     printf("%llu rounds equal, %llu texts unescaped, %llu dates read\n", (unsigned long long)rounds, (unsigned long long)escapes,
            (unsigned long long)dates);
+#if defined(__aarch64__)
+    printf("%llu parts found, %llu not\n", (unsigned long long)hits, (unsigned long long)misses);
+    if (hits < rounds / 4 || misses < rounds / 8) return 1;
+#endif
     return escapes < rounds / 20 || dates < rounds / 4;   // a run in which the kernels refused all is no run
 }

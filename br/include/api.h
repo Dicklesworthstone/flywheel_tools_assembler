@@ -11,6 +11,7 @@ typedef struct ISSUE ISSUE;                                      /* I_*, ISSUE_S
 typedef struct DEP DEP;                                          /* D_*, DEP_SIZE bytes */
 typedef struct COMMENT COMMENT;                                  /* C_*, COMMENT_SIZE bytes */
 typedef struct SET SET;                                          /* S_*, SET_SIZE bytes */
+typedef struct KEY KEY;                                          /* K_*, 16 bytes */
 typedef struct SETUP SETUP;                                      /* SU_*, SU_SIZE bytes */
 typedef struct LINE LINE;                                        /* L_*, L_SIZE bytes */
 typedef struct DB DB;                                            /* include/db.h, lane 4 */
@@ -36,6 +37,7 @@ uint64_t k_utf8(const uint8_t *p, uint64_t n);                   /* 1 if it is U
 uint64_t k_equal(const uint8_t *p, const uint8_t *q, uint64_t n);   /* 1 or 0 */
 int64_t k_compare(const STR *a, const STR *b);                   /* below 0, 0, above 0: byte order, then length */
 uint32_t k_hash(const uint8_t *p, uint64_t n);
+uint64_t k_has(const uint8_t *p, uint64_t n, const uint8_t *part, uint64_t m);   /* find.S: 1 if the part, in small letters, is in it */
 void out_quoted(const uint8_t *p, uint64_t n);                   /* a JSON string with its quotes, as serde_json writes it */
 void out_u64(uint64_t value);
 void out_i64(int64_t value);
@@ -74,5 +76,6 @@ int64_t store_waits(SETUP *setup, WAIT **out, uint64_t *count);  /* 1 if `br` wo
 int64_t issue_one(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* 0, 1 if there is none, NOT_MINE. Everything of it */
 int64_t issue_brief(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* as issue_one, perhaps without labels, links, comments */
 int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
+int64_t issue_said(SETUP *setup, const SET *set, const STR *part, uint8_t *marks);   /* marks each issue with the part in a comment */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
 #endif

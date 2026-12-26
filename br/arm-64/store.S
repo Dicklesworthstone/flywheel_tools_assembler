@@ -179,6 +179,45 @@ st_is_rows:
     cset w10, ne
     ret
 
+// int64_t issue_said(SETUP *, const SET *, const STR *part, uint8_t *marks): 1 in the byte of each issue that has a comment with `part` in
+// it, which is in small letters. The SET is issue_all's. 0 or NOT_MINE
+FN(issue_said)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    bl st_is_rows
+    cbz w10, 1f
+    bl SYM(rows_said)
+    b 9f
+1:  mov x20, x2
+    mov x21, x3
+    ldp x19, x22, [x1, #S_ISSUES]
+2:  cbz x22, 8f
+    ldr x23, [x19, #I_COMMENTS]
+    ldr w24, [x19, #I_NCOMMENTS]
+3:  cbz w24, 5f
+    ldp x0, x1, [x23, #C_TEXT]
+    ldp x2, x3, [x20]
+    bl SYM(k_has)
+    cbnz x0, 4f
+    add x23, x23, #COMMENT_SIZE
+    sub w24, w24, #1
+    b 3b
+4:  strb w0, [x21]
+5:  add x19, x19, #ISSUE_SIZE
+    add x21, x21, #1
+    sub x22, x22, #1
+    b 2b
+8:  mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(issue_said)
+
 // comments_sort(COMMENT *, uint64_t count, int64_t (*compare)(const COMMENT *, const COMMENT *)): by insertion, since they mostly
 // come in order
 FN(comments_sort)
