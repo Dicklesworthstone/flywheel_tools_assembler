@@ -28,7 +28,8 @@ In this order. Don't guess, and don't remember `br`: look.
 
 ## Code
 
-- `br/include/layout.h` is the contract between modules: struct offsets. It has one owner, the orchestrator. Ask by mail.
+- `br/include/layout.h` (struct offsets) and `br/include/api.h` (each function that a module offers) are the contract between modules.
+  layout.h has one owner, the orchestrator: ask. In api.h you may add to your own module's part.
 - `br/arm-64/NAME.S` and `br/x86-64/NAME.S`: the same module, the same functions, on both machines. A bead is done with both.
 - Every global function has the platform's C ABI. Say above it what it takes, returns, and expects. Callee-saved registers are saved.
   x86-64: `rsp` is 16-aligned at each `call`, and `vzeroupper` comes before `ret` where `ymm` was used.
@@ -56,5 +57,7 @@ In this order. Don't guess, and don't remember `br`: look.
 - `br ready --json`, then `br update ID --status in_progress --assignee NAME`. Beads are in this repository's `.beads/`. Use the
   installed `br`, not the one that we build.
 - Agent Mail, project `/Users/jemanuel/projects/flywheel_tools_assembler`: register, reserve your files, mail short facts that others need
-  (a function that is there now, a trap you hit). If mail is down, go on: your bead's files are yours.
+  (a function that is there now, a trap you hit). **If mail is down (it was at the start), use
+  `br comments add BEAD --message "..."`** on the bead of whom it concerns, look at your own bead's comments between steps, and go on: the files
+  that your bead names are yours, and no others.
 - Blocked on somebody's function? Write against its comment in the bead, and go on. Don't wait.

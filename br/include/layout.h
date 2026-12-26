@@ -25,7 +25,7 @@
 #define CTX_NOW_NSEC 72
 #define CTX_FLAGS 80       /* F_* below */
 #define CTX_CMD 88         /* index of the command word in argv, 0 if none */
-#define CTX_NO_FALLBACK 96 /* BR_ASM_NO_FALLBACK is set: end with 7 where br-full would run */
+#define CTX_NO_FALLBACK 96 /* BR_ASM_NO_FALLBACK is set: end with 97 where br-full would run */
 #define CTX_SIZE 256
 
 #define F_JSON 1           /* --json, --robot or --format json */
@@ -111,6 +111,23 @@
 #define C_TEXT 40
 #define C_CREATED_AT 56
 #define COMMENT_SIZE 72
+
+/* ---- setup: which files. Every path has a NUL behind it, which its length doesn't count. */
+#define SU_DIR 0           /* STR: the .beads folder */
+#define SU_JSONL 16
+#define SU_DB 32
+#define SU_PREFIX 48       /* STR: issue_prefix */
+#define SU_HAS_JSONL 64    /* u32 */
+#define SU_HAS_DB 68       /* u32 */
+#define SU_CACHE 72        /* address: lane 4's, an opened DB or a read SET, 0 at first */
+#define SU_SIZE 128
+
+/* ---- line: a command's own words and options, in the order of the line */
+#define L_NWORDS 0         /* u32 */
+#define L_NOPTIONS 4       /* u32 */
+#define L_WORDS 8          /* address of addresses of C strings */
+#define L_OPTIONS 16       /* address of pairs: u64 slot, address of the value as a C string ("" for a flag) */
+#define L_SIZE 32
 
 /* ---- issue set: what a reader gives a command */
 #define S_ISSUES 0         /* address of ISSUEs, in file or rowid order */

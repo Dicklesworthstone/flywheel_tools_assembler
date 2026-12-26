@@ -1,0 +1,62 @@
+/* api.h: every function that one module offers another, as C prototypes. Tests in C include it; .S files are written to it.
+ * The platform's C ABI. A status is 0 for "done", NOT_MINE for "br-full has to answer", and else what the comment says.
+ * The module's owner may add lines to its part. Changing a line needs a word to whoever uses it. */
+#ifndef BR_API_H
+#define BR_API_H
+#include <stdint.h>
+#include "layout.h"
+typedef struct { const uint8_t *p; uint64_t n; } STR;            /* p is 0 for a missing text */
+typedef struct { int64_t sec; uint32_t ns; uint32_t zero; } DATE;
+typedef struct ISSUE ISSUE;                                      /* I_*, ISSUE_SIZE bytes */
+typedef struct DEP DEP;                                          /* D_*, DEP_SIZE bytes */
+typedef struct COMMENT COMMENT;                                  /* C_*, COMMENT_SIZE bytes */
+typedef struct SET SET;                                          /* S_*, SET_SIZE bytes */
+typedef struct SETUP SETUP;                                      /* SU_*, SU_SIZE bytes */
+typedef struct LINE LINE;                                        /* L_*, L_SIZE bytes */
+typedef struct DB DB;                                            /* include/db.h, lane 4 */
+
+/* rt.S */
+void *arena_alloc(uint64_t size);                                /* zeroed, aligned to 16. It never returns 0 */
+void out_bytes(const void *p, uint64_t n);                       /* behind the answer */
+int64_t file_map(const char *path, STR *out);                    /* 0 or -errno */
+
+/* line.S, setup.S: lane 1 */
+typedef struct { const char *name; uint32_t takes_value; uint32_t slot; } OPTION;   /* "--limit" or "-n"; a 0 name ends a table */
+int64_t line_read(void);                                         /* global options into CTX_FLAGS, the command into CTX_CMD */
+int64_t line_options(const OPTION *table, uint64_t skip, LINE *out);   /* the words behind the command and `skip` subcommand words */
+const char *line_value(const LINE *line, uint32_t slot);         /* the last value of a slot, "" for a flag that is there, or 0 */
+int64_t setup_open(SETUP *out);                                  /* the tracker's folder and files */
+
+/* kern.S, text.S: lane 2 */
+uint64_t k_plain(const uint8_t *p, uint64_t n);                  /* how many bytes from the start are no quote, backslash or control */
+uint64_t k_ascii(const uint8_t *p, uint64_t n);                  /* how many bytes from the start are below 128 */
+uint64_t k_line(const uint8_t *p, uint64_t n);                   /* how many bytes from the start are no \n */
+uint64_t k_utf8(const uint8_t *p, uint64_t n);                   /* 1 if it is UTF-8 as Rust's str takes it, else 0 */
+uint64_t k_equal(const uint8_t *p, const uint8_t *q, uint64_t n);   /* 1 or 0 */
+int64_t k_compare(const STR *a, const STR *b);                   /* below 0, 0, above 0: byte order, then length */
+uint32_t k_hash(const uint8_t *p, uint64_t n);
+void out_quoted(const uint8_t *p, uint64_t n);                   /* a JSON string with its quotes, as serde_json writes it */
+void out_u64(uint64_t value);
+void out_i64(int64_t value);
+int64_t json_unescape(const uint8_t *p, uint64_t n, STR *out);   /* the inside of a JSON string. NOT_MINE if it is malformed */
+int64_t date_read(const uint8_t *p, uint64_t n, DATE *out);
+void out_date(const DATE *date);                                 /* as specs/Dates.antt `shown`, without quotes */
+
+/* sha256.S: lane 2 */
+void sha256(const uint8_t *p, uint64_t n, uint8_t out[32]);
+void jsonl_content_hash(const uint8_t *p, uint64_t n, uint8_t out[32]);
+void hex32(const uint8_t in[32], uint8_t out[64]);
+
+/* jsonl.S, record.S: lane 3 */
+int64_t jsonl_read(const STR *file, SET *out);                   /* every line, with labels, dependencies and comments */
+int64_t set_find(const SET *set, const uint8_t *p, uint64_t n);  /* an index, or -1. It never means NOT_MINE */
+#define SHOW_FULL 1                                              /* with dependencies, dependents and comments, as show prints them */
+int64_t out_issue(SETUP *setup, const ISSUE *issue, uint64_t flags);   /* one JSON object */
+
+/* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
+int64_t db_open(const char *path, DB *out);
+int64_t store_ready(DB *db, SETUP *setup);                       /* 0: the rows may answer */
+int64_t issue_one(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* 0, 1 if there is none, NOT_MINE. Everything of it */
+int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
+int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
+#endif
