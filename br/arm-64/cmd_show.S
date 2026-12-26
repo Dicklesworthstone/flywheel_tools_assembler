@@ -830,222 +830,6 @@ sh_clean_to_buf:
     ldp x29, x30, [sp], #64
     ret
 
-// sh_out_wrapped(const uint8_t *p, uint64_t n, uint64_t width): 0 or NOT_MINE.
-// Applies multiline clean, then soft-wraps lines > width (pure ASCII without '\t'; else NOT_MINE).
-.p2align 2
-sh_out_wrapped:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..111] = STR cleaned
-    mov x19, x2                     // width
-    add x2, sp, #96
-    bl sh_clean_to_buf
-    ldp x20, x21, [sp, #96]         // cleaned.p, cleaned.n
-    cbz x21, 90f
-    cbz x19, 85f                    // width == 0 (--no-wrap)
-    // Split cleaned on '\n'
-    mov x22, #0                     // pos
-    mov x23, #1                     // is_first
-1:  // Find next '\n' from pos
-    mov x24, x22                    // line_end
-2:  cmp x24, x21
-    b.hs 3f
-    ldrb w9, [x20, x24]
-    cmp w9, #10
-    b.eq 3f
-    add x24, x24, #1
-    b 2b
-3:  cbnz x23, 4f
-    ADDR x0, lit_nl
-    mov x1, #1
-    bl SYM(out_bytes)
-4:  mov x23, #0
-    sub x25, x24, x22               // line_len
-    add x26, x20, x22               // line_p
-    cmp x25, x19
-    b.hi 10f
-    // Short line (len <= width): emit verbatim
-    cbz x25, 70f
-    mov x0, x26
-    mov x1, x25
-    bl SYM(out_bytes)
-    b 70f
-10: // Long line (len > width): verify pure ASCII and no '\t'
-    mov x0, x26
-    mov x1, x25
-    bl SYM(k_ascii)
-    cmp x0, x25
-    b.ne 95f
-    mov x9, #0
-11: cmp x9, x25
-    b.hs 12f
-    ldrb w10, [x26, x9]
-    cmp w10, #9
-    b.eq 95f
-    add x9, x9, #1
-    b 11b
-12: // Leading indent = leading spaces (clean_to_buf already escaped \r,\v,\f and no \t or non-ASCII)
-    mov x27, #0                     // ind_len
-13: cmp x27, x25
-    b.hs 14f
-    ldrb w10, [x26, x27]
-    cmp w10, #32
-    b.ne 14f
-    add x27, x27, #1
-    b 13b
-14: // Emit indent
-    cbz x27, 15f
-    mov x0, x26
-    mov x1, x27
-    bl SYM(out_bytes)
-15: // avail = saturating_sub(width, ind_len) -> store at [sp, #96]
-    subs x9, x19, x27
-    csel x9, x9, xzr, hs
-    str x9, [sp, #96]               // avail
-    // word loop over rest = line_p[ind_len..line_len]
-    mov x28, x27                    // wpos
-    str xzr, [sp, #104]             // cur_w (low 63) | started (bit 63? no: keep started in bit 0 of saved, or check wpos == ind_len? NO, empty word at start!)
-    // Use [sp, #104] = cur_w, and let's keep a flag: wait, reuse x22? No, x22 is line pos.
-    // Push one 16-byte slot for (started, cur_w) -> simpler: use sub sp, sp, #16!
-    sub sp, sp, #16
-    str xzr, [sp]                   // started = 0
-    str xzr, [sp, #8]               // cur_w = 0
-20: // Scan word [wpos..wend) up to ' ' or line_len
-    mov x9, x28                     // wend
-21: cmp x9, x25
-    b.hs 22f
-    ldrb w10, [x26, x9]
-    cmp w10, #32
-    b.eq 22f
-    add x9, x9, #1
-    b 21b
-22: sub x10, x9, x28                // word_w
-    // Save wend across calls in [sp + 16 + 104]? Let's keep wend in a scratch? Better: save (wpos_next, word_w)
-    // Wait: x28 is wpos; after emitting we advance x28 = wend + 1. Let's save wend at [sp, #120] (which is [orig_sp, #104])!
-    str x9, [sp, #120]              // saved wend
-    str x10, [sp, #16]              // WAIT: sp+16 is x19! DO NOT overwrite! Let's allocate cleanly:
-    // Use [sp, #120] for wend, and recompute word_w = wend - x28! Zero extra stack needed!
-    ldr x11, [sp]                   // started
-    cbnz x11, 25f
-    // First word
-    mov x11, #1
-    str x11, [sp]
-    str x10, [sp, #8]               // cur_w = word_w
-    cbz x10, 35f
-    add x0, x26, x28
-    mov x1, x10
-    bl SYM(out_bytes)
-    b 35f
-25: // Subsequent word: wrap if cur_w > 0 && cur_w + 1 + word_w > avail
-    ldr x12, [sp, #8]               // cur_w
-    cbz x12, 30f
-    ldr x13, [sp, #112]             // avail (orig_sp + 96)
-    adds x14, x12, #1
-    b.cs 27f
-    adds x14, x14, x10
-    b.cs 27f
-    cmp x14, x13
-    b.ls 30f
-27: // Wrap: emit '\n' + indent + word, cur_w = word_w
-    str x10, [sp, #8]
-    ADDR x0, lit_nl
-    mov x1, #1
-    bl SYM(out_bytes)
-    cbz x27, 28f
-    mov x0, x26
-    mov x1, x27
-    bl SYM(out_bytes)
-28: ldr x9, [sp, #120]
-    sub x1, x9, x28
-    cbz x1, 35f
-    add x0, x26, x28
-    bl SYM(out_bytes)
-    b 35f
-30: // Same line: emit ' ' + word, cur_w += 1 + word_w
-    add x12, x12, #1
-    add x12, x12, x10
-    str x12, [sp, #8]
-    ADDR x0, lit_sp
-    mov x1, #1
-    bl SYM(out_bytes)
-    ldr x9, [sp, #120]
-    sub x1, x9, x28
-    cbz x1, 35f
-    add x0, x26, x28
-    bl SYM(out_bytes)
-35: ldr x9, [sp, #120]              // wend
-    cmp x9, x25
-    b.hs 38f
-    add x28, x9, #1                 // past ' '
-    b 20b
-38: add sp, sp, #16
-70: // Next line if line_end < cleaned.n
-    cmp x24, x21
-    b.hs 90f
-    add x22, x24, #1
-    b 1b
-85: mov x0, x20
-    mov x1, x21
-    bl SYM(out_bytes)
-90: mov x0, #0
-    b 99f
-95: mov x0, #NOT_MINE
-99: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// sh_out_day(const DATE *d): writes "YYYY-MM-DD" (first 10 bytes of out_date)
-.p2align 2
-sh_out_day:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    ADDR x19, SYM(g_ctx)
-    ldr x20, [x19, #CTX_OUT_LEN]
-    bl SYM(out_date)
-    ldr x9, [x19, #CTX_OUT_LEN]
-    add x10, x20, #10
-    cmp x9, x10
-    b.lo 1f
-    str x10, [x19, #CTX_OUT_LEN]
-1:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// sh_out_minute(const DATE *d): writes "YYYY-MM-DD HH:MM UTC" (20 bytes)
-.p2align 2
-sh_out_minute:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    ADDR x19, SYM(g_ctx)
-    ldr x20, [x19, #CTX_OUT_LEN]
-    bl SYM(out_date)
-    ldr x9, [x19, #CTX_OUT_LEN]
-    add x10, x20, #16
-    cmp x9, x10
-    b.lo 1f
-    ldr x11, [x19, #CTX_OUT_PTR]
-    add x11, x11, x20
-    mov w12, #' '
-    strb w12, [x11, #10]
-    str x10, [x19, #CTX_OUT_LEN]
-    ADDR x0, lit_utc
-    mov x1, #lit_utc_len
-    bl SYM(out_bytes)
-1:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
 // sh_out_status_icon(const uint8_t *p, uint64_t n)
 .p2align 2
 sh_out_status_icon:
@@ -2337,78 +2121,6 @@ sh_json_rollup:
 
 // ---- The checklist in `acceptance_criteria` (specs/Tasks.antt)
 
-// sh_white(x0 = p, x1 = end) -> x0 = how many bytes the white character has that begins at p, 0 if it isn't white. Changes x9 to x11.
-.p2align 2
-sh_white:
-    cmp x0, x1
-    b.hs 8f
-    ldrb w9, [x0]
-    cmp w9, #' '
-    b.eq 1f
-    sub w10, w9, #9
-    cmp w10, #4
-    b.ls 1f
-    tbz w9, #7, 8f
-    sub x11, x1, x0
-    cmp x11, #2
-    b.lo 8f
-    ldrb w10, [x0, #1]
-    cmp w9, #194
-    b.ne 2f
-    cmp w10, #133
-    b.eq 3f
-    cmp w10, #160
-    b.eq 3f
-    b 8f
-1:  mov x0, #1
-    ret
-3:  mov x0, #2
-    ret
-2:  cmp x11, #3
-    b.lo 8f
-    ldrb w11, [x0, #2]
-    orr w10, w11, w10, lsl #8
-    orr w10, w10, w9, lsl #16
-    mov w9, #0x9a80
-    movk w9, #0xe1, lsl #16
-    cmp w10, w9
-    b.eq 4f
-    mov w9, #0x8080
-    movk w9, #0xe3, lsl #16
-    cmp w10, w9
-    b.eq 4f
-    mov w9, #0x819f
-    movk w9, #0xe2, lsl #16
-    cmp w10, w9
-    b.eq 4f
-    mov w9, #0x8080
-    movk w9, #0xe2, lsl #16
-    sub w10, w10, w9                // from U+2000
-    cmp w10, #0x0a
-    b.ls 4f
-    cmp w10, #0x28
-    b.eq 4f
-    cmp w10, #0x29
-    b.eq 4f
-    cmp w10, #0x2f
-    b.ne 8f
-4:  mov x0, #3
-    ret
-8:  mov x0, #0
-    ret
-
-// sh_skip_white(x0 = p, x1 = end) -> x0 = the first character that isn't white
-.p2align 2
-sh_skip_white:
-    mov x15, x30
-    mov x14, x0
-1:  mov x0, x14
-    bl sh_white
-    add x14, x14, x0
-    cbnz x0, 1b
-    mov x0, x14
-    ret x15
-
 // sh_trim(x0 = p, x1 = end) -> x0, x1 without the white characters at both ends
 .p2align 2
 sh_trim:
@@ -2416,7 +2128,7 @@ sh_trim:
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x20, x1
-    bl sh_skip_white
+    bl SYM(skip_white)
     mov x19, x0
 1:  cmp x20, x19
     b.ls 3f
@@ -2431,7 +2143,7 @@ sh_trim:
     b 2b
 21: mov x0, x13
     mov x1, x20
-    bl sh_white
+    bl SYM(white)
     add x0, x13, x0
     cmp x0, x20
     b.ne 3f
@@ -2495,7 +2207,7 @@ sh_tasks:
     b 11b
 12: mov x0, x24
     mov x1, x25
-    bl sh_skip_white
+    bl SYM(skip_white)
     mov x24, x0
     cmp x24, x25
     b.hs 10b
@@ -2557,7 +2269,7 @@ sh_tasks:
     b.ne 10b
 31: add x0, x24, #1
     mov x1, x25
-    bl sh_skip_white
+    bl SYM(skip_white)
     cmp x0, x25
     b.hs 10b
     ldrb w9, [x0], #1
@@ -2575,7 +2287,7 @@ sh_tasks:
     mov x27, #0
     mov x0, x26
     mov x1, x25
-    bl sh_white
+    bl SYM(white)
     cbz x0, 10b
 32: add x26, x26, x0
     cmp x26, x25
@@ -2644,6 +2356,7 @@ sh_json_tasks:
 #define SW_LINE 128          // LINE (32)
 #define SW_ALL 160           // SET (64), only for a part of an id
 #define SW_HAS_ALL 224
+#define SW_IS_JSON 228       // u32
 #define SW_ERR 232           // STR
 #define SW_MATCHES 248       // STR **, and how many
 #define SW_OUT 264           // TIES
@@ -2652,7 +2365,9 @@ sh_json_tasks:
 #define SW_COUNTS 344        // ROLL_ITEM *, and how many
 #define SW_TASKS 360         // TASK *, and how many
 #define SW_TEXT 376          // STR
-#define SW_SIZE 400
+#define SW_WIDTH 392         // u64: how wide text is, 0 for any
+#define SW_USER 400          // STR
+#define SW_SIZE 416
 
 // sh_gather(SW *, const ISSUE *): everything that stands behind the fields of the issue. 0 or NOT_MINE
 .p2align 2
@@ -2700,6 +2415,478 @@ sh_gather:
     add x3, x19, #(SW_TASKS + 8)
     bl sh_tasks
 8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ---- As text (specs/SaidShow.antt, S21.1, S21.2)
+
+.macro SAY label
+    ADDR x0, \label
+    mov x1, #\label\()_len
+    bl SYM(out_bytes)
+.endm
+
+// sh_named(const ISSUE *, uint64_t offset, const char *name, uint64_t n): the name, the text without control characters, and a new line,
+// if there is a text. 0 or NOT_MINE
+.p2align 2
+sh_named:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x2
+    mov x20, x3
+    add x2, sp, #32
+    bl sh_get_str
+    cbnz x0, 9f
+    ldr x9, [sp, #40]
+    cbz x9, 9f                      // x0 is 0
+    mov x0, x19
+    mov x1, x20
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #32]
+    mov x2, #0
+    bl sh_out_clean
+    SAY lit_nl
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_section(SW *, const ISSUE *, uint64_t offset, const char *heading, uint64_t n): 0 or NOT_MINE
+.p2align 2
+sh_section:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x3
+    mov x21, x4
+    mov x0, x1
+    mov x1, x2
+    add x2, sp, #48
+    bl sh_get_str
+    cbnz x0, 9f
+    ldr x9, [sp, #56]
+    cbz x9, 9f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]
+    mov x2, x19
+    bl sh_body
+    cbnz x0, 9f
+    SAY lit_nl
+    mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sh_body(const uint8_t *p, uint64_t n, const SW *): cleaned, and wrapped. 0 or NOT_MINE
+.p2align 2
+sh_body:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    add x2, sp, #32
+    bl sh_clean_to_buf
+    ldp x0, x1, [sp, #32]
+    ldr x2, [x19, #SW_WIDTH]
+    bl SYM(out_wrapped)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_text_ties(const TIES *, const char *heading, uint64_t n, const char *arrow): nothing if there are none
+.p2align 2
+sh_text_ties:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x22, x3
+    ldp x19, x20, [x0, #TS_ITEMS]
+    cbz x20, 2f
+    mov x0, x1
+    mov x1, x2
+    bl SYM(out_bytes)
+1:  ldr x21, [x19], #8
+    mov x0, x22
+    mov x1, #lit_arr_out_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x21, #TI_ID]
+    bl SYM(out_bytes)
+    SAY lit_sp_lparen
+    ldp x0, x1, [x21, #TI_TYPE]
+    mov x2, #0
+    bl sh_out_clean
+    SAY lit_paren_dash
+    ldp x0, x1, [x21, #TI_TITLE]
+    mov x2, #0
+    bl sh_out_clean
+    SAY lit_nl
+    subs x20, x20, #1
+    b.ne 1b
+2:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_text_comments(const SW *, const ISSUE *): 0 or NOT_MINE
+.p2align 2
+sh_text_comments:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldr w20, [x1, #I_NCOMMENTS]
+    cbz w20, 8f
+    ldr x21, [x1, #I_COMMENTS]
+    SAY lit_sec_cmts
+1:  SAY lit_cmt_open
+    ldr x0, [x21, #C_CREATED_AT]    // 2026-01-02T03:04:05Z and more
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_sp
+    ldr x0, [x21, #C_CREATED_AT]
+    add x0, x0, #11
+    mov x1, #5
+    bl SYM(out_bytes)
+    SAY lit_utc
+    SAY lit_cmt_mid
+    ldp x0, x1, [x21, #C_AUTHOR]
+    mov x2, #0
+    bl sh_out_clean
+    SAY lit_cmt_sep
+    ldp x0, x1, [x21, #C_TEXT]
+    mov x2, x19
+    bl sh_body
+    cbnz x0, 9f
+    SAY lit_nl
+    add x21, x21, #COMMENT_SIZE
+    subs w20, w20, #1
+    b.ne 1b
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_text_later(const ISSUE *): Due, and Deferred until, with how long that is from now. 0 or NOT_MINE
+.p2align 2
+sh_text_later:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldr x9, [x19, #(I_DUE_AT + 8)]
+    cbz x9, 1f
+    SAY lit_due
+    ldr x0, [x19, #I_DUE_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_nl
+1:  ldp x9, x10, [x19, #I_DEFER_UNTIL]
+    cbz x10, 8f
+    cmp x10, #20                    // a part of a second: not here
+    b.ne 9f
+    SAY lit_defer
+    ldr x0, [x19, #I_DEFER_UNTIL]
+    mov x1, #10
+    bl SYM(out_bytes)
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    tbnz x10, #63, 9f
+    ldr x20, [x19, #I_DEFER_SEC]
+    subs x20, x20, x10
+    b.le 7f                         // it isn't earlier now
+    cmp x11, #0
+    cset x12, ne
+    sub x20, x20, x12               // whole seconds until then
+    mov x9, #0x5180
+    movk x9, #0x1, lsl #16          // 86400
+    udiv x21, x20, x9               // days
+    msub x20, x21, x9, x20
+    orr x20, x20, x12               // and more than that?
+    SAY lit_gate_in
+    cbz x21, 4f
+    cbz x20, 3f
+    SAY lit_over
+3:  cmp x21, #1
+    b.eq 5f
+    mov x0, x21
+    bl SYM(out_u64)
+    SAY lit_days
+    b 6f
+4:  SAY lit_under_day
+    b 6f
+5:  SAY lit_one_day
+6:  SAY lit_rparen
+7:  SAY lit_nl
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_text_head(SW *, const ISSUE *): the lines up to the texts. 0 or NOT_MINE
+.p2align 2
+sh_text_head:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldp x0, x1, [x20, #I_STATUS]
+    bl sh_out_status_icon
+    SAY lit_sp
+    ldp x0, x1, [x20, #I_ID]
+    bl SYM(out_bytes)
+    SAY lit_dot_sep
+    mov x0, x20
+    mov x1, #I_TITLE
+    add x2, sp, #48
+    bl sh_get_str
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #48]
+    mov x2, #0
+    bl sh_out_clean
+    SAY lit_hdr_prio
+    ldr w0, [x20, #I_PRIORITY]
+    bl SYM(out_u64)
+    SAY lit_dot_sep
+    ldp x21, x22, [x20, #I_STATUS]  // in capitals
+    cbz x22, 9f
+1:  ldrb w9, [x21], #1
+    cmp w9, #' '
+    b.lo 9f
+    cmp w9, #126
+    b.hi 9f
+    sub w10, w9, #'a'
+    sub w11, w9, #32
+    cmp w10, #26
+    csel w9, w11, w9, lo
+    strb w9, [sp, #64]
+    add x0, sp, #64
+    mov x1, #1
+    bl SYM(out_bytes)
+    subs x22, x22, #1
+    b.ne 1b
+    SAY lit_rbrack_n
+    // Owner and type
+    SAY lit_owner
+    mov x0, x20
+    mov x1, #I_OWNER
+    add x2, sp, #48
+    bl sh_get_str
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #48]
+    cbnz x1, 2f
+    ldp x0, x1, [x19, #SW_USER]
+2:  mov x2, #0
+    bl sh_out_clean
+    SAY lit_type_sep
+    ldp x0, x1, [x20, #I_TYPE]
+    mov x2, #0
+    bl sh_out_clean
+    SAY lit_nl
+    // Days
+    SAY lit_created
+    ldr x0, [x20, #I_CREATED_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_updated_sep
+    ldr x0, [x20, #I_UPDATED_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_nl
+    mov x0, x20
+    mov x1, #I_ASSIGNEE
+    ADDR x2, lit_assignee
+    mov x3, #lit_assignee_len
+    bl sh_named
+    cbnz x0, 9f
+    ldr w22, [x20, #I_NLABELS]
+    cbz w22, 4f
+    ldr x21, [x20, #I_LABELS]
+    SAY lit_labels
+3:  ldp x0, x1, [x21], #16
+    bl SYM(out_bytes)
+    subs w22, w22, #1
+    b.eq 31f
+    SAY lit_comma_sp
+    b 3b
+31: SAY lit_nl
+4:  mov x0, x20
+    mov x1, #I_EXTERNAL_REF
+    ADDR x2, lit_ref
+    mov x3, #lit_ref_len
+    bl sh_named
+    cbnz x0, 9f
+    mov x0, x20
+    bl sh_text_later
+    cbnz x0, 9f
+    // Estimate
+    ldr w9, [x20, #I_BITS]
+    tst w9, #IB_MINUTES
+    b.eq 6f
+    ldr x9, [x20, #I_MINUTES]
+    tbnz x9, #63, 9f
+    cbz x9, 6f
+    mov x10, #60
+    udiv x21, x9, x10
+    msub x22, x21, x10, x9
+    SAY lit_estimate
+    cbz x21, 51f
+    mov x0, x21
+    bl SYM(out_u64)
+    SAY lit_h
+    cbz x22, 52f
+    SAY lit_sp
+51: mov x0, x22
+    bl SYM(out_u64)
+    SAY lit_m
+52: SAY lit_nl
+6:  ldr w9, [x20, #I_BITS]
+    tst w9, #IB_TERMINAL
+    b.eq 7f
+    SAY lit_closed_lbl
+    ldp x0, x9, [x20, #I_CLOSED_AT]
+    ldr x10, [x20, #I_UPDATED_AT]
+    cmp x9, #0
+    csel x0, x0, x10, ne
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_sp_lparen
+    mov x0, x20
+    mov x1, #I_CLOSE_REASON
+    add x2, sp, #48
+    bl sh_get_str
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #48]
+    cbnz x1, 61f
+    ADDR x0, lit_closed_word
+    mov x1, #lit_closed_word_len
+61: mov x2, #0
+    bl sh_out_clean
+    SAY lit_rparen_nl
+7:  ldp x21, x22, [x19, #SW_COUNTS]
+    cbz x22, 8f
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #48
+    bl sh_foremost
+    SAY lit_rollup
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    SAY lit_sp_lparen
+71: ldr x0, [x21, #RI_COUNT]
+    bl SYM(out_u64)
+    SAY lit_sp
+    ldp x0, x1, [x21, #RI_STATUS]
+    bl SYM(out_bytes)
+    add x21, x21, #RI_SIZE
+    subs x22, x22, #1
+    b.eq 72f
+    SAY lit_comma_sp
+    b 71b
+72: SAY lit_rparen_nl
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+.macro SECTION offset, heading
+    mov x0, x19
+    mov x1, x20
+    mov x2, #\offset
+    ADDR x3, \heading
+    mov x4, #\heading\()_len
+    bl sh_section
+    cbnz x0, 9f
+.endm
+
+// sh_text_one(SW *, const ISSUE *): 0 or NOT_MINE
+.p2align 2
+sh_text_one:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl sh_text_head
+    cbnz x0, 9f
+    SECTION I_DESCRIPTION, lit_nl
+    SECTION I_DESIGN, lit_sec_design
+    SECTION I_PREREQUISITES, lit_sec_prereq
+    SECTION I_ACCEPTANCE, lit_sec_ac
+    SECTION I_NOTES, lit_sec_notes
+    add x0, x19, #SW_OUT
+    ADDR x1, lit_sec_deps
+    mov x2, #lit_sec_deps_len
+    ADDR x3, lit_arr_out
+    bl sh_text_ties
+    add x0, x19, #SW_IN
+    ADDR x1, lit_sec_depts
+    mov x2, #lit_sec_depts_len
+    ADDR x3, lit_arr_in
+    bl sh_text_ties
+    mov x0, x19
+    mov x1, x20
+    bl sh_text_comments
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_text_setup(SW *): the width, and who stands for an owner that isn't there. 0 or NOT_MINE
+.p2align 2
+sh_text_setup:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cbnz x0, 9f
+    bl sh_parse_columns
+    str x0, [x19, #SW_WIDTH]
+    ldr w9, [x19, #(SW_LINE + L_NOPTIONS)]
+    ldr x10, [x19, #(SW_LINE + L_OPTIONS)]
+    cmp w9, #1                      // both at once is an error
+    b.hi 9f
+1:  cbz w9, 2f
+    ldr x11, [x10], #16
+    sub w9, w9, #1
+    cmp x11, #OPT_WRAP
+    b.eq 1b
+    cmp x11, #OPT_NO_WRAP
+    b.ne 9f
+    str xzr, [x19, #SW_WIDTH]
+    b 1b
+2:  ADDR x0, env_user
+    bl sh_env_find
+    cbz x0, 3f
+    mov x20, x0
+    bl sh_c_len
+    stp x20, x0, [x19, #SW_USER]
+    b 4f
+3:  ADDR x9, lit_unknown
+    mov x10, #lit_unknown_len
+    stp x9, x10, [x19, #SW_USER]
+4:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
@@ -2763,9 +2950,18 @@ FN(cmd_show)
     tst x9, #F_NO_DB                // `br` then prints the line of the file, without what others say about it
     b.ne 9f
     tst x9, #F_JSON
-    b.eq 9f                         // text isn't here yet
+    cset w10, ne
+    str w10, [x19, #SW_IS_JSON]
+    b.eq 1f
     ldr w9, [x19, #(SW_LINE + L_NOPTIONS)]
     cbnz w9, 9f
+    b 2f
+1:  tst x9, #F_QUIET
+    b.ne 9f
+    mov x0, x19
+    bl sh_text_setup
+    cbnz x0, 9f
+2:
     ldr w20, [x19, #(SW_LINE + L_NWORDS)]
     cbz w20, 9f
     ldr x21, [x19, #(SW_LINE + L_WORDS)]
@@ -2776,6 +2972,9 @@ FN(cmd_show)
     bl SYM(arena_alloc)
     mov x22, x0
     ADDR x23, lit_lbrack
+    ldr w9, [x19, #SW_IS_JSON]
+    cbnz w9, 1f
+    mov x23, #0
 1:  add x0, x19, #SW_SETUP
     ldr x1, [x21], #8
     mov x2, x22
@@ -2790,22 +2989,32 @@ FN(cmd_show)
     mov x1, x22
     bl sh_gather
     cbnz x0, 9f
-    mov x0, x23
+    cbz x23, 3f
+    mov x0, x23                     // [ or , or, between two texts, a new line
     mov x1, #1
     bl SYM(out_bytes)
+3:  ldr w9, [x19, #SW_IS_JSON]
+    cbz w9, 4f
     ADDR x23, lit_comma
     mov x0, x19
     mov x1, x22
     bl sh_json_one
     cbnz x0, 9f
+    b 5f
+4:  ADDR x23, lit_nl
+    mov x0, x19
+    mov x1, x22
+    bl sh_text_one
+    cbnz x0, 9f
+5:
     subs w20, w20, #1
     b.ne 1b
     ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, 9f
-    ADDR x0, lit_rbrack_nl
-    mov x1, #lit_rbrack_nl_len
-    bl SYM(out_bytes)
-    mov x0, #0
+    ldr w9, [x19, #SW_IS_JSON]
+    cbz w9, 6f
+    SAY lit_rbrack_nl
+6:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldr x23, [sp, #48]

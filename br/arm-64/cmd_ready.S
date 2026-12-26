@@ -303,8 +303,9 @@ cmd_common:
     cbnz x0, .Lcc_not_mine
     ldr w11, [x19, #RS_IS_QUIET]
     cbnz w11, .Lcc_clock
-    bl stdout_is_plain
-    cbz x0, .Lcc_not_mine
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cbnz x0, .Lcc_not_mine
 
 .Lcc_clock:
     // Ready needs clock; reject outside [0, 253402300799] or last ms (SQLite f64 rounding)
@@ -394,30 +395,6 @@ local_env_find:
 3:  mov x0, x10
     ret
 4:  mov x0, #0
-    ret
-
-// stdout_is_plain(): 1 if fd 1 is S_IFIFO (pipe) or S_IFREG (file), else 0.
-stdout_is_plain:
-    stp x29, x30, [sp, #-(16 + STAT_STRUCT)]!
-    mov x29, sp
-    mov x0, #1
-    add x1, sp, #16
-    bl SYM(sys_fstat)
-    tbnz x0, #63, 2f
-#ifdef __APPLE__
-    ldrh w9, [sp, #(16 + STAT_MODE_OFF)]
-#else
-    ldr w9, [sp, #(16 + STAT_MODE_OFF)]
-#endif
-    and w9, w9, #0xf000
-    cmp w9, #0x1000                     // S_IFIFO
-    b.eq 1f
-    cmp w9, #0x8000                     // S_IFREG
-    b.ne 2f
-1:  mov x0, #1
-    b 3f
-2:  mov x0, #0
-3:  ldp x29, x30, [sp], #(16 + STAT_STRUCT)
     ret
 
 // local_strlen(const char *s): length of C string

@@ -74,6 +74,9 @@ FN(sys_execve)
     CALL_LIBC32 _execve
 END(sys_execve)
 // sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
+FN(sys_isatty)                     // 1 if the file is a terminal
+    CALL_LIBC32 _isatty
+END(sys_isatty)
 FN(sys_entries)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -163,6 +166,17 @@ END(sys_close)
 FN(sys_fstat)
     CALL_KERNEL NR_fstat
 END(sys_fstat)
+FN(sys_isatty)                     // 1 if the file is a terminal
+    sub sp, sp, #64
+    mov x1, #0x5401                // TCGETS
+    mov x2, sp
+    mov x8, #NR_ioctl
+    svc #0
+    add sp, sp, #64
+    cmp x0, #0
+    cset x0, eq
+    ret
+END(sys_isatty)
 FN(sys_entries)
     CALL_KERNEL NR_getdents64
 END(sys_entries)

@@ -1,5 +1,5 @@
 //! beads_rattle's own functions behind the C ABI, as the reference for the kernels. build.sh compiles it to libref.a.
-use beads_rattle::{Token, answer, dates, fast, json, text};
+use beads_rattle::{Token, answer, dates, edgetext, fast, json, saidshow, text};
 use std::slice::from_raw_parts;
 
 unsafe fn take<'a>(p: *const u8, n: u64) -> &'a [u8] {
@@ -68,4 +68,23 @@ pub unsafe extern "C" fn ref_date(p: *const u8, n: u64, sec: *mut i64, nanos: *m
         },
         None => -1,
     }
+}
+
+/// How many columns a text takes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ref_width(p: *const u8, n: u64) -> u64 {
+    edgetext::str_width(unsafe { take(p, n) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ref_white(p: *const u8, n: u64) -> u64 {
+    text::white_at(unsafe { take(p, n) }) as u64
+}
+
+/// A text cleaned of control characters and broken into lines, as `show` prints a description.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ref_wrapped(p: *const u8, n: u64, width: u64, out: *mut u8) -> i64 {
+    let mut made = Vec::new();
+    saidshow::push_wrapped(&mut made, width as usize, unsafe { take(p, n) });
+    unsafe { give(&made, out) }
 }

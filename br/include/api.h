@@ -51,6 +51,10 @@ void hex32(const uint8_t in[32], uint8_t out[64]);
 /* jsonl.S, record.S: lane 3 */
 int64_t jsonl_read(const STR *file, SET *out);                   /* every line, with labels, dependencies and comments */
 int64_t set_find(const SET *set, const uint8_t *p, uint64_t n);  /* an index, or -1. It never means NOT_MINE */
+int64_t text_width(const uint8_t *p, uint64_t n);                 /* columns, or NOT_MINE */
+int64_t out_wrapped(const uint8_t *p, uint64_t n, uint64_t width); /* a clean text, broken into lines; 0 or NOT_MINE */
+uint64_t white(const uint8_t *p, const uint8_t *end);            /* bytes of the white character there, or 0 */
+const uint8_t *skip_white(const uint8_t *p, const uint8_t *end);
 int64_t out_fields(const ISSUE *issue);                          /* {"id":.. up to the labels, without the bracket at the end */
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
