@@ -121,14 +121,15 @@ END(set_find)
 // Returns 0 on success, NOT_MINE (-1) if anything is invalid or unhandled.
 // ============================================================================
 FN(jsonl_read)
-    stp x29, x30, [sp, #-176]!
+    stp x29, x30, [sp, #-192]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96 .. #175] = PSTATE (80 bytes)
+    // [sp, #96 .. #175] = PSTATE (80 bytes), [sp, #176] = is there a wisp
+    str xzr, [sp, #176]
 
     mov x19, x1                     // SET *out
     // Zero *out (64 bytes)
@@ -271,6 +272,12 @@ FN(jsonl_read)
     add w12, w20, #1
     str w12, [x10, x21, lsl #2]
 
+    ldr w9, [x24, #I_BITS]
+    tst w9, #IB_WISP
+    b.eq 1f
+    str x24, [sp, #176]             // and its external_ref may be another one's, too
+    b .Ljr_inc_cnt
+1:
     // If external_ref is non-empty, check uniqueness across file
     ldp x1, x2, [x24, #I_EXTERNAL_REF]
     cbz x2, .Ljr_inc_cnt
@@ -288,7 +295,11 @@ FN(jsonl_read)
     b .Ljr_line_loop
 
 .Ljr_done:
-    ldr x9, [x25, #PS_COUNT]
+    ldr x9, [sp, #176]
+    cbz x9, 1f
+    mov x0, x25
+    bl jl_drop_wisps
+1:  ldr x9, [x25, #PS_COUNT]
     cbz x9, .Ljr_ok_empty
     ldr x10, [x25, #PS_ISSUES]
     ldr x11, [x25, #PS_HASH]
@@ -306,9 +317,65 @@ FN(jsonl_read)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #176
+    ldp x29, x30, [sp], #192
     ret
 END(jsonl_read)
+
+// jl_drop_wisps(x0 = PSTATE *): the issues without the wisps, closed up, and their table made again
+jl_drop_wisps:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ldr x20, [x19, #PS_ISSUES]
+    ldr x21, [x19, #PS_COUNT]
+    mov x9, x20                     // the next one's place
+    mov x10, x20                    // the next to look at
+    mov x11, #ISSUE_SIZE
+    madd x12, x21, x11, x20
+1:  cmp x10, x12
+    b.hs 4f
+    ldr w13, [x10, #I_BITS]
+    tst w13, #IB_WISP
+    b.eq 2f
+    add x10, x10, #ISSUE_SIZE
+    sub x21, x21, #1
+    b 1b
+2:  mov x13, #ISSUE_SIZE
+3:  ldp q0, q1, [x10], #32
+    stp q0, q1, [x9], #32
+    subs x13, x13, #32
+    b.ne 3b
+    b 1b
+4:  str x21, [x19, #PS_COUNT]
+    ldr x22, [x19, #PS_HASH_MASK]
+    ldr x23, [x19, #PS_HASH]
+    add x9, x22, #1                 // 16 of them at least
+    mov x10, x23
+5:  stp xzr, xzr, [x10], #16
+    subs x9, x9, #4
+    b.ne 5b
+    mov x24, #0
+6:  cmp x24, x21
+    b.hs 9f
+    ldp x0, x1, [x20, #I_ID]
+    bl SYM(k_hash)
+7:  and x9, x0, x22
+    ldr w10, [x23, x9, lsl #2]
+    cbz w10, 8f
+    add x0, x9, #1
+    b 7b
+8:  add x24, x24, #1
+    str w24, [x23, x9, lsl #2]
+    add x20, x20, #ISSUE_SIZE
+    b 6b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
 
 // ============================================================================
 // jl_skip_ws(x0=p, x1=end) -> x0=p'
@@ -569,10 +636,11 @@ jl_check_chars:
     ret
 
 // ============================================================================
-// jl_is_id(x0=p, x1=n) -> x0 (1 if valid S2.7 non-wisp id, 0 if invalid or wisp)
+// jl_is_id(x0=p, x1=n) -> x0 (1 if it is an id (S2.7), 2 if it is a wisp's, else 0)
 // Leaf.
 // ============================================================================
 jl_is_id:
+    mov x10, #1
     cbz x1, .Lid_no
     cmp x1, #105
     b.hi .Lid_no
@@ -603,7 +671,7 @@ jl_is_id:
     add x2, x2, #1
     b 3b
 
-4:  // Reject "-wisp-" anywhere (can only end at <= dash, since dash is last '-')
+4:  // "-wisp-" anywhere (can only end at <= dash, since dash is last '-')
     cmp x3, #5
     b.lo 6f
     sub x6, x3, #5                  // last valid start index
@@ -629,7 +697,9 @@ jl_is_id:
     b.ne 55f
     ldrb w4, [x7, #5]
     cmp w4, #'-'
-    b.eq .Lid_no                    // wisp id -> NOT_MINE!
+    b.ne 55f
+    mov x10, #2
+    b 6f
 55: add x2, x2, #1
     b 5b
 
@@ -651,7 +721,7 @@ jl_is_id:
     add x2, x2, #1
     b 7b
 8:  cbz x6, .Lid_no
-    mov x0, #1
+    mov x0, x10
     ret
 
 9:  // Encountered '.' -> name_len must be > 0, then path segments
@@ -682,7 +752,7 @@ jl_is_id:
     b .Lid_seg
 .Lid_seg_end:
     cbz x6, .Lid_no
-    mov x0, #1
+    mov x0, x10
     ret
 .Lid_no:
     mov x0, #0
@@ -1125,8 +1195,7 @@ jl_skip_value:
 
 // ============================================================================
 // jl_parse_date(x0=raw_p, x1=raw_n, x2=DATE* d_out, x3=STR* s_out) -> x0 (0 ok, -1 err)
-// Calls date_read, rejects leap second or non-UTC-T..Z form, canonicalizes
-// fractional seconds if needed (zero-copy when already canonical shown form).
+// Calls date_read, and gives the text as `shown` prints it: the raw one if that is it already.
 // ============================================================================
 jl_parse_date:
     stp x29, x30, [sp, #-64]!
@@ -1143,35 +1212,34 @@ jl_parse_date:
     bl SYM(date_read)
     cbnz x0, .Lpd_err
 
-    // Reject leap second (ns >= 1_000_000_000)
+    // Anything but YYYY-MM-DDTHH:MM:SS[.<digits>]Z is printed again: offsets, spaces, small letters, a leap second
     ldr w23, [x21, #8]              // d_out->ns
     movz w9, #0xCA00
     movk w9, #0x3B9A, lsl #16       // 1,000,000,000
     cmp w23, w9
-    b.hs .Lpd_err
+    b.hs .Lpd_print
 
-    // Require strict YYYY-MM-DDTHH:MM:SS[.<digits>]Z form
     cmp x20, #20
-    b.lo .Lpd_err
+    b.lo .Lpd_print
     sub x9, x20, #1
     ldrb w10, [x19, x9]
     cmp w10, #'Z'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
     ldrb w10, [x19, #4]
     cmp w10, #'-'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
     ldrb w10, [x19, #7]
     cmp w10, #'-'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
     ldrb w10, [x19, #10]
     cmp w10, #'T'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
     ldrb w10, [x19, #13]
     cmp w10, #':'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
     ldrb w10, [x19, #16]
     cmp w10, #':'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
 
     // Verify all 14 digit positions in [0..18] (mask 0x6DB6F: bits 0-3,5-6,8-9,11-12,14-15,17-18)
     movz w11, #0xDB6F
@@ -1182,7 +1250,7 @@ jl_parse_date:
     ldrb w10, [x19, x12]
     sub w10, w10, #'0'
     cmp w10, #9
-    b.hi .Lpd_err
+    b.hi .Lpd_print
 .Lpd_chk19_n:
     lsr w11, w11, #1
     add x12, x12, #1
@@ -1194,16 +1262,16 @@ jl_parse_date:
     b.eq .Lpd_chk_canon
     ldrb w10, [x19, #19]
     cmp w10, #'.'
-    b.ne .Lpd_err
+    b.ne .Lpd_print
     cmp x20, #22
-    b.lo .Lpd_err                   // ".Z" invalid
+    b.lo .Lpd_print                   // ".Z" invalid
     mov x12, #20
     sub x13, x20, #1
 .Lpd_chkf:
     ldrb w10, [x19, x12]
     sub w10, w10, #'0'
     cmp w10, #9
-    b.hi .Lpd_err
+    b.hi .Lpd_print
     add x12, x12, #1
     cmp x12, x13
     b.lo .Lpd_chkf
@@ -1310,6 +1378,25 @@ jl_parse_date:
     strb w9, [x10], #1
     sub x11, x10, x0
     stp x0, x11, [x22]
+    mov x0, #0
+    b .Lpd_ret
+
+.Lpd_print:                         // behind the answer, and then taken off
+    ADDR x24, SYM(g_ctx)
+    ldr x23, [x24, #CTX_OUT_LEN]
+    mov x0, x21
+    bl SYM(out_date)
+    ldr x20, [x24, #CTX_OUT_LEN]
+    str x23, [x24, #CTX_OUT_LEN]
+    sub x20, x20, x23
+    ldr x19, [x24, #CTX_OUT_PTR]
+    add x19, x19, x23
+    mov x0, #32                     // it has at most 30
+    bl SYM(arena_alloc)
+    stp x0, x20, [x22]
+    ldr q0, [x19]
+    ldr q1, [x19, #16]
+    stp q0, q1, [x0]
     mov x0, #0
     b .Lpd_ret
 
@@ -2768,6 +2855,10 @@ jl_parse_issue:
     bl jl_is_id
     cbz x0, .Lpi_fail
     stp x24, x25, [x21, #I_ID]
+    cmp x0, #2
+    b.ne .Lpi_kv_next
+    mov x0, x19
+    b .Lfk_wisp
     b .Lpi_kv_next
 
 .Lfk_title:
@@ -3022,6 +3113,7 @@ jl_parse_issue:
     cmp w23, #2
     b.ne .Lpi_kv_next
     // defer_until
+    LATER_THAN_ALL w10, x9, x11
     str x9, [x21, #I_DEFER_SEC]
     b .Lpi_kv_next
 .Lfk_d_cls:
@@ -3094,8 +3186,12 @@ jl_parse_issue:
     mov x1, x20
     bl jl_parse_bool
     cbz x0, .Lpi_fail
-    cbnz x1, .Lpi_fail              // ephemeral: true -> wisp -> NOT_MINE!
     mov x19, x0
+    cbz x1, .Lpi_kv_next
+.Lfk_wisp:                          // it is checked as the others are, which is more than `br` wants of it
+    ldr w9, [x21, #I_BITS]
+    orr w9, w9, #IB_WISP
+    str w9, [x21, #I_BITS]
     b .Lpi_kv_next
 
 .Lfk_flag:

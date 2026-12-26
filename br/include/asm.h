@@ -65,6 +65,14 @@
     ldp x29, x30, [sp], #\size
     ret
 .endm
+/* A date to wait for: at a leap second (10^9 nanoseconds and more) it never comes for `ready` (S3, defer_in). ns is a w register. */
+.macro LATER_THAN_ALL ns, sec, tmp
+    movz \tmp, #0xCA00
+    movk \tmp, #0x3B9A, lsl #16
+    cmp \tmp, \ns, uxtw
+    mov \tmp, #0x7fffffffffffffff
+    csel \sec, \tmp, \sec, ls
+.endm
 #elif defined(__x86_64__)
 .intel_syntax noprefix
 .macro ADDR reg, name

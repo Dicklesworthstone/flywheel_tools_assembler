@@ -2605,6 +2605,8 @@ sh_text_later:
     ldp x10, x11, [x9, #CTX_NOW_SEC]
     tbnz x10, #63, 9f
     ldr x20, [x19, #I_DEFER_SEC]
+    adds xzr, x20, #1
+    b.vs 9f                         // a leap second
     subs x20, x20, x10
     b.le 7f                         // it isn't earlier now
     cmp x11, #0

@@ -246,6 +246,7 @@ FN(row_issue)
     b 8f
 51: cmp x23, #I_DEFER_UNTIL
     b.ne 52f
+    LATER_THAN_ALL w10, x9, x11
     str x9, [x19, #I_DEFER_SEC]
     b 8f
 52: cmp x23, #I_CLOSED_AT
