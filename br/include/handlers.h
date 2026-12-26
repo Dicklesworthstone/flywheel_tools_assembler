@@ -7,4 +7,6 @@ HANDLER(ready, "ready", cmd_ready)
 HANDLER(blocked, "blocked", cmd_blocked)
 HANDLER(show, "show", cmd_show)
 HANDLER(list, "list", cmd_list)
+HANDLER(comments, "comments", cmd_comments)
+HANDLER(comment, "comment", cmd_comments)
 #endif

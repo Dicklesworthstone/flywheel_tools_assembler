@@ -3026,7 +3026,134 @@ FN(cmd_show)
     ret
 END(cmd_show)
 
+// int64_t cmd_comments(void): `br comments ID`, and `br comments list ID` (S5.10, S21.5). `comments add` is a write.
+FN(cmd_comments)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x0, #SW_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x0, #0                      // no options but the global ones
+    mov x1, #0
+    add x2, x19, #SW_LINE
+    bl SYM(line_options)
+    cbnz x0, 9f
+    ldr w20, [x19, #(SW_LINE + L_NWORDS)]
+    ldr x21, [x19, #(SW_LINE + L_WORDS)]
+    cbz w20, 9f
+    ldr x0, [x21]
+    ADDR x2, lit_list
+    bl SYM(c_equal)
+    cbz x0, 1f
+    add x21, x21, #8
+    sub w20, w20, #1
+1:  cmp w20, #1
+    b.ne 9f
+    ldr x0, [x21]
+    ADDR x2, lit_add
+    bl SYM(c_equal)
+    cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    and w20, w9, #F_JSON
+    cbnz w20, 2f
+    tst x9, #F_QUIET
+    b.ne 9f
+    mov x0, x19
+    bl sh_text_setup
+    cbnz x0, 9f
+2:  add x0, x19, #SW_SETUP
+    bl SYM(setup_open)
+    cbnz x0, 9f
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    add x0, x19, #SW_SETUP
+    ldr x1, [x21]
+    mov x2, x22
+    add x3, x19, #SW_ALL
+    add x4, x19, #SW_HAS_ALL
+    add x5, x19, #SW_ERR
+    add x6, x19, #SW_MATCHES
+    add x7, x19, #(SW_MATCHES + 8)
+    bl sh_resolve_one
+    cbnz x0, 9f
+    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 9f
+    cbz w20, 5f
+    // JSON
+    ldr w9, [x22, #I_NCOMMENTS]
+    cbz w9, 4f
+    mov x0, x22
+    ADDR x1, jn_first_comment
+    bl sh_json_comments
+    SAY lit_nl
+    b 8f
+4:  SAY lit_no_list
+    b 8f
+    // Text
+5:  ldr w20, [x22, #I_NCOMMENTS]
+    ldr x21, [x22, #I_COMMENTS]
+    cbnz w20, 6f
+    SAY lit_no_comments
+    ldp x0, x1, [x22, #I_ID]
+    bl SYM(out_bytes)
+    SAY lit_dot_nl
+    b 8f
+6:  SAY lit_comments_for
+    ldp x0, x1, [x22, #I_ID]
+    bl SYM(out_bytes)
+    SAY lit_colon_nl
+7:  SAY lit_lbrack
+    ldp x0, x1, [x21, #C_AUTHOR]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_said_at
+    ldr x0, [x21, #C_CREATED_AT]    // 2026-01-02T03:04:05Z and more
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_sp
+    ldr x0, [x21, #C_CREATED_AT]
+    add x0, x0, #11
+    mov x1, #5
+    bl SYM(out_bytes)
+    SAY lit_utc
+    SAY lit_nl
+    ldp x0, x1, [x21, #C_TEXT]      // without the new lines at its end
+71: cbz x1, 72f
+    add x9, x0, x1
+    ldurb w9, [x9, #-1]
+    cmp w9, #'\n'
+    b.ne 72f
+    sub x1, x1, #1
+    b 71b
+72: mov x2, #1
+    bl SYM(out_clean)
+    SAY lit_two_nl
+    add x21, x21, #COMMENT_SIZE
+    subs w20, w20, #1
+    b.ne 7b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(cmd_comments)
+
 RODATA
+lit_list:        .asciz "list"
+lit_add:         .asciz "add"
+jn_first_comment: .asciz "[{\"id\":"
+TEXT_LIT lit_no_list,      "[]\n"
+TEXT_LIT lit_no_comments,  "No comments for "
+TEXT_LIT lit_comments_for, "Comments for "
+TEXT_LIT lit_dot_nl,       ".\n"
+TEXT_LIT lit_said_at,      "] at "
+TEXT_LIT lit_two_nl,       "\n\n"
 jn_dependencies: .asciz ",\"dependencies\":["
 jn_dependents:   .asciz ",\"dependents\":["
 jn_first_id:     .asciz "{\"id\":"
