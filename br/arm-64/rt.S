@@ -70,6 +70,13 @@ END(sys_close)
 FN(sys_fstat)
     CALL_LIBC32 _fstat
 END(sys_fstat)
+FN(sys_statat)                     // of a name in a folder that is open: folder, name, STAT *. No link is followed
+    mov w3, #AT_SYMLINK_NOFOLLOW
+    CALL_LIBC32 _fstatat
+END(sys_statat)
+FN(sys_geteuid)
+    CALL_LIBC32 _geteuid
+END(sys_geteuid)
 FN(sys_execve)
     CALL_LIBC32 _execve
 END(sys_execve)
@@ -166,6 +173,13 @@ END(sys_close)
 FN(sys_fstat)
     CALL_KERNEL NR_fstat
 END(sys_fstat)
+FN(sys_statat)                     // of a name in a folder that is open: folder, name, STAT *. No link is followed
+    mov x3, #AT_SYMLINK_NOFOLLOW
+    CALL_KERNEL NR_newfstatat
+END(sys_statat)
+FN(sys_geteuid)
+    CALL_KERNEL NR_geteuid
+END(sys_geteuid)
 FN(sys_isatty)                     // 1 if the file is a terminal
     sub sp, sp, #64
     mov x1, #0x5401                // TCGETS

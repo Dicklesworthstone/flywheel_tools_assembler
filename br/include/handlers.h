@@ -6,4 +6,5 @@ HANDLER(version_short, "-V", cmd_version_flag)
 HANDLER(ready, "ready", cmd_ready)
 HANDLER(blocked, "blocked", cmd_blocked)
 HANDLER(show, "show", cmd_show)
+HANDLER(list, "list", cmd_list)
 #endif

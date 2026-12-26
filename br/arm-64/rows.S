@@ -522,6 +522,16 @@ FN(store_ready)
     mov x3, x21
     bl SYM(tree_walk)
     cbnz x0, 9f
+    mov x0, x19                     // `br` opens these two at its start
+    ldr w1, [x19, #DB_ROOT_SEQUENCE]
+    mov w2, #0
+    bl SYM(root_check)
+    cbnz x0, 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 9f
     // The settings
     add x3, sp, #SR_FILE
     stp xzr, xzr, [x3]
@@ -1418,14 +1428,17 @@ FN(row_one)
     cbnz x21, 8f
     mov x0, x19                     // `br` opens these three, whether there is something in them or not
     ldr w1, [x19, #DB_ROOT_LABELS]
+    mov w2, #0
     bl SYM(root_check)
     cbnz x0, 9f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_DEPS]
+    mov w2, #0
     bl SYM(root_check)
     cbnz x0, 9f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
+    mov w2, #0
     bl SYM(root_check)
     cbnz x0, 9f
     mov x0, x22

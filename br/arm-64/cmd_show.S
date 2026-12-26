@@ -307,9 +307,8 @@ sh_parse_columns:
 8:  mov x0, #100
 10: LEAVE 16
 
-// sh_get_str(const ISSUE *iss, uint64_t field_off, STR *out): unescapes if I_RAW bit set. Returns 0 or NOT_MINE.
-.p2align 2
-sh_get_str:
+// issue_text(const ISSUE *iss, uint64_t field_off, STR *out): unescapes if I_RAW bit set. Returns 0 or NOT_MINE.
+FN(issue_text)
     ENTER 16
     add x16, x0, x1            // p, n
     ldp x3, x4, [x16]
@@ -327,6 +326,7 @@ sh_get_str:
     LEAVE 16
 1:  mov x0, #0
     LEAVE 16
+END(issue_text)
 
 // sh_trim_ascii_lower(const char *raw, STR *trimmed_out, STR *lower_out):
 // Checks every byte < 128; trims ASCII whitespace (9..13, 32); allocates lowercased copy in arena.
@@ -650,10 +650,9 @@ sh_write_u_esc:
     mov x0, #5
     ret
 
-// sh_out_clean(const uint8_t *p, uint64_t n, uint64_t multiline):
+// out_clean(const uint8_t *p, uint64_t n, uint64_t multiline):
 // Emits sanitized text directly to out buffer, batching verbatim runs.
-.p2align 2
-sh_out_clean:
+FN(out_clean)
     cbz x1, 99f
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -754,6 +753,7 @@ sh_out_clean:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
 99: ret
+END(out_clean)
 
 // sh_clean_to_buf(const uint8_t *p, uint64_t n, STR *out): multiline clean into arena buffer (at most 6*n bytes).
 .p2align 2
@@ -830,9 +830,8 @@ sh_clean_to_buf:
     ldp x29, x30, [sp], #64
     ret
 
-// sh_out_status_icon(const uint8_t *p, uint64_t n)
-.p2align 2
-sh_out_status_icon:
+// out_status_icon(const uint8_t *p, uint64_t n)
+FN(out_status_icon)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -903,6 +902,7 @@ sh_out_status_icon:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+END(out_status_icon)
 
 // sh_status_stage(const uint8_t *p, uint64_t n): draft=1, deferred=2, open=3, blocked=4, in_progress=5, else 0
 .p2align 2
@@ -1735,7 +1735,7 @@ sh_rollup_collect:
     mov x0, x9
     mov x1, #I_STATUS
     mov x2, sp                      // STR child_status
-    bl sh_get_str
+    bl SYM(issue_text)
     cmn x0, #1
     b.eq 94f
     ldp x10, x11, [sp]              // st.p, st.n
@@ -1935,7 +1935,7 @@ sh_ties:
     mov x0, x25
     mov x1, #I_TITLE
     add x2, x24, #TI_TITLE
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     cbz x22, 5f
     ldp x0, x1, [x20, #D_TYPE]
@@ -2407,7 +2407,7 @@ sh_gather:
     mov x0, x20
     mov x1, #I_ACCEPTANCE
     add x2, x19, #SW_TEXT
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     ldp x0, x1, [x19, #SW_TEXT]
     cbz x1, 8f
@@ -2439,7 +2439,7 @@ sh_named:
     mov x19, x2
     mov x20, x3
     add x2, sp, #32
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     ldr x9, [sp, #40]
     cbz x9, 9f                      // x0 is 0
@@ -2448,7 +2448,7 @@ sh_named:
     bl SYM(out_bytes)
     ldp x0, x1, [sp, #32]
     mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_nl
     mov x0, #0
 9:  ldp x19, x20, [sp, #16]
@@ -2468,7 +2468,7 @@ sh_section:
     mov x0, x1
     mov x1, x2
     add x2, sp, #48
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     ldr x9, [sp, #56]
     cbz x9, 9f
@@ -2524,11 +2524,11 @@ sh_text_ties:
     SAY lit_sp_lparen
     ldp x0, x1, [x21, #TI_TYPE]
     mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_paren_dash
     ldp x0, x1, [x21, #TI_TITLE]
     mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_nl
     subs x20, x20, #1
     b.ne 1b
@@ -2562,7 +2562,7 @@ sh_text_comments:
     SAY lit_cmt_mid
     ldp x0, x1, [x21, #C_AUTHOR]
     mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_cmt_sep
     ldp x0, x1, [x21, #C_TEXT]
     mov x2, x19
@@ -2648,7 +2648,7 @@ sh_text_head:
     mov x19, x0
     mov x20, x1
     ldp x0, x1, [x20, #I_STATUS]
-    bl sh_out_status_icon
+    bl SYM(out_status_icon)
     SAY lit_sp
     ldp x0, x1, [x20, #I_ID]
     bl SYM(out_bytes)
@@ -2656,11 +2656,11 @@ sh_text_head:
     mov x0, x20
     mov x1, #I_TITLE
     add x2, sp, #48
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     ldp x0, x1, [sp, #48]
     mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_hdr_prio
     ldr w0, [x20, #I_PRIORITY]
     bl SYM(out_u64)
@@ -2688,17 +2688,17 @@ sh_text_head:
     mov x0, x20
     mov x1, #I_OWNER
     add x2, sp, #48
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     ldp x0, x1, [sp, #48]
     cbnz x1, 2f
     ldp x0, x1, [x19, #SW_USER]
 2:  mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_type_sep
     ldp x0, x1, [x20, #I_TYPE]
     mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_nl
     // Days
     SAY lit_created
@@ -2771,14 +2771,14 @@ sh_text_head:
     mov x0, x20
     mov x1, #I_CLOSE_REASON
     add x2, sp, #48
-    bl sh_get_str
+    bl SYM(issue_text)
     cbnz x0, 9f
     ldp x0, x1, [sp, #48]
     cbnz x1, 61f
     ADDR x0, lit_closed_word
     mov x1, #lit_closed_word_len
 61: mov x2, #0
-    bl sh_out_clean
+    bl SYM(out_clean)
     SAY lit_rparen_nl
 7:  ldp x21, x22, [x19, #SW_COUNTS]
     cbz x22, 8f

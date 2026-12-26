@@ -270,11 +270,10 @@ L_check_header:
     ret
 
 // ============================================================================
-// int64_t root_check(DB *db, uint32_t root): 0 if the first page of a table is sound, else NOT_MINE
+// int64_t root_check(DB *db, uint32_t root, uint32_t is_index): 0 if the first page of the table or index is sound, else NOT_MINE
 FN(root_check)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    mov w2, #0
     bl L_check_page_hdr
     cmp x0, #0
     csetm x0, eq

@@ -27,6 +27,7 @@
 #define CTX_CMD 88         /* index of the command word in argv, 0 if none */
 #define CTX_NO_FALLBACK 96 /* BR_ASM_NO_FALLBACK is set: end with 97 where br-full would run */
 #define CTX_SNAP 104       /* rows.S: what the database's headers were before the first read, 0 without a database */
+#define CTX_NOTE 112       /* STR: what goes to standard error once the answer is out, or nothing */
 #define CTX_SIZE 256
 
 #define F_JSON 1           /* --json, --robot or --format json */
@@ -126,6 +127,11 @@
 #define SU_ASKS_WAITS 88   /* rows.S, u64: 1 if `br` would ask blocked_issues_cache who waits */
 #define SU_BAD_PREFIX 96   /* rows.S, u64: 1 if `config` has a prefix that br can't use, with which show, comments and writes fail */
 #define SU_SIZE 128
+
+/* ---- key: what issues are sorted by, 16 bytes; equal ones go by id (order.S) */
+#define K_HIGH 0           /* u64 */
+#define K_LOW 8            /* u32 */
+#define K_INDEX 12         /* u32: which issue of the set */
 
 /* ---- line: a command's own words and options, in the order of the line */
 #define L_NWORDS 0         /* u32 */

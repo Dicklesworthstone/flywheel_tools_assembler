@@ -28,6 +28,10 @@
 #define STAT_MTIME_OFF 48  /* seconds, then nanoseconds, i64 both */
 #define STAT_CTIME_OFF 64
 #define STAT_MODE_OFF 4    /* u16 */
+#define STAT_LINKS_OFF 6   /* u16 */
+#define STAT_UID_OFF 16    /* u32 */
+#define STAT_GID_OFF 20
+#define AT_SYMLINK_NOFOLLOW 0x20
 #define DE_TYPE 20         /* an entry of a folder: u16 length at 16, u8 type, name */
 #define DE_NAME 21
 #define STAT_STRUCT 144
@@ -44,12 +48,18 @@
 #define STAT_MTIME_OFF 88
 #define STAT_CTIME_OFF 104
 #define STAT_STRUCT 144
+#define AT_SYMLINK_NOFOLLOW 0x100
 #define DE_TYPE 18
 #define DE_NAME 19
 #ifdef __aarch64__
 #define O_DIRECTORY 0x4000
 #define O_NOFOLLOW 0x8000
 #define STAT_MODE_OFF 16   /* u32 */
+#define STAT_LINKS_OFF 20  /* u32 */
+#define STAT_UID_OFF 24
+#define STAT_GID_OFF 28
+#define NR_newfstatat 79
+#define NR_geteuid 175
 #define NR_ioctl 29
 #define NR_flock 32
 #define NR_mkdirat 34
@@ -75,6 +85,11 @@
 #define O_DIRECTORY 0x10000
 #define O_NOFOLLOW 0x20000
 #define STAT_MODE_OFF 24   /* u32 */
+#define STAT_LINKS_OFF 16  /* u64 */
+#define STAT_UID_OFF 28
+#define STAT_GID_OFF 32
+#define NR_geteuid 107
+#define NR_newfstatat 262
 #define NR_read 0
 #define NR_write 1
 #define NR_close 3

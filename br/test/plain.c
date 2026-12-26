@@ -11,7 +11,8 @@
 #define MOST 2048
 #define NOT_MINE (-1)
 
-static uint8_t made[8 * MOST];
+enum { ROOM = 1 << 22 };   // an indent of half the text before each word of the other half, twice over
+static uint8_t made[ROOM];
 static uint64_t made_n;
 void out_bytes(const void *p, uint64_t n) {
     if (made_n + n > sizeof made) abort();
@@ -59,7 +60,7 @@ int main(int argc, char **argv) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     uint8_t *room = mmap(0, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), *edge = room + 2 * page;
     if (room == MAP_FAILED || mprotect(edge, page, PROT_NONE)) return 2;
-    static uint8_t text[MOST + 64], want[8 * MOST];
+    static uint8_t text[MOST + 64], want[ROOM];
     uint64_t known = 0, points = 0, wrapped = 0, broken = 0;
 
     for (uint32_t c = 1; c < 0x110000; c++) {

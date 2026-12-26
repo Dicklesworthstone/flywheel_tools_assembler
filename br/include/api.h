@@ -51,6 +51,13 @@ void hex32(const uint8_t in[32], uint8_t out[64]);
 /* jsonl.S, record.S: lane 3 */
 int64_t jsonl_read(const STR *file, SET *out);                   /* every line, with labels, dependencies and comments */
 int64_t set_find(const SET *set, const uint8_t *p, uint64_t n);  /* an index, or -1. It never means NOT_MINE */
+void out_as_note(uint64_t from);                                 /* what was put out since that length goes to standard error instead */
+void out_clean(const uint8_t *p, uint64_t n, uint64_t has_lines);  /* control characters as escapes; with has_lines not \t and \n */
+void out_status_icon(const uint8_t *p, uint64_t n);
+int64_t issue_text(const ISSUE *issue, uint64_t offset, STR *out); /* a text of it, without the escapes of a line; 0 or NOT_MINE */
+int64_t natural_read(const char *digits, uint64_t *out);         /* 0 or NOT_MINE */
+int64_t priorities_read(const char *word, uint32_t *bits);       /* adds those of "0-1,P3"; 0 or NOT_MINE */
+KEY *keys_sorted(KEY *keys, uint64_t count, const ISSUE *issues);
 int64_t text_width(const uint8_t *p, uint64_t n);                 /* columns, or NOT_MINE */
 int64_t out_wrapped(const uint8_t *p, uint64_t n, uint64_t width); /* a clean text, broken into lines; 0 or NOT_MINE */
 uint64_t white(const uint8_t *p, const uint8_t *end);            /* bytes of the white character there, or 0 */

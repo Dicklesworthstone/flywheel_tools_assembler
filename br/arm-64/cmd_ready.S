@@ -407,9 +407,9 @@ local_strlen:
 2:  sub x0, x1, x0
     ret
 
-// parse_u64_dec(const char *s, uint64_t *out): 0 on success, NOT_MINE on error.
+// natural_read(const char *s, uint64_t *out): 0 on success, NOT_MINE on error.
 // Exact 0..18446744073709551615 (UINT64_MAX), digits only, non-empty.
-parse_u64_dec:
+FN(natural_read)
     mov x2, #0                          // acc
     mov x3, #0                          // count
     // limit_div10 = 1844674407370955161 = 0x1999999999999999
@@ -437,6 +437,7 @@ parse_u64_dec:
     ret
 9:  mov x0, #NOT_MINE
     ret
+END(natural_read)
 
 // parse_one_prio_tok(const uint8_t *p, uint64_t n): returns 0..4 or NOT_MINE.
 // Accepts optional 'P'/'p' followed by single digit '0'..'4'.
@@ -482,9 +483,9 @@ trim_ascii_ws:
     b 3b
 5:  ret
 
-// parse_prio_filter(const char *s, uint32_t *mask_inout): ORs bits 0..4 into *mask_inout.
+// priorities_read(const char *s, uint32_t *mask_inout): ORs bits 0..4 into *mask_inout.
 // Comma-separated tokens, each non-empty after ASCII trim; single or lo-hi range.
-parse_prio_filter:
+FN(priorities_read)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -590,6 +591,7 @@ parse_prio_filter:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
+END(priorities_read)
 
 // parse_opts(RSTATE *st): parses L_OPTIONS into RSTATE. 0 or NOT_MINE.
 parse_opts:
@@ -666,7 +668,7 @@ parse_opts:
     orr w24, w24, #(1 << OPT_LIMIT)
     mov x0, x26
     add x1, x19, #RS_LIMIT
-    bl parse_u64_dec
+    bl SYM(natural_read)
     tbnz x0, #63, .Lpo_bad
     b .Lpo_next
 
@@ -839,7 +841,7 @@ parse_opts:
     b.eq .Lpo_bad                       // "-x" or "-0" -> NOT_MINE
     mov x0, x26
     add x1, x19, #RS_PRIO_MASK
-    bl parse_prio_filter
+    bl SYM(priorities_read)
     tbnz x0, #63, .Lpo_bad
     mov w9, #1
     str w9, [x19, #RS_HAS_PRIO]

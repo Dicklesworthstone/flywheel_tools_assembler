@@ -23,6 +23,15 @@ TEXT
 #endif
 .endm
 
+// and its number of names
+.macro LOAD_LINKS dst, base
+#ifdef __APPLE__
+    ldrh \dst, [\base, #STAT_LINKS_OFF]
+#else
+    ldr \dst, [\base, #STAT_LINKS_OFF]
+#endif
+.endm
+
 // s_utf8_len(x0 = C string): byte length if valid UTF-8 (RFC 3629), or -1
 s_utf8_len:
     mov x1, x0
@@ -932,16 +941,50 @@ s_parse_config:
 
 #define SB_BUF 4096
 
-// s_beside(x0 = SETUP *): 0 if nothing in .beads stops a `br` that is about to make its database: no file of an old one, and locks that
-// it can open. Else NOT_MINE.
+// s_is_ours(x0 = folder, x1 = name, x2 = STAT *): 1 if it is a plain file of this user (x24) with one name, which can be read and written.
+// Else 0. It changes x0 to x18 only, and leaves the file's mode in w9 and its size in x10.
+s_is_ours:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x2, [sp, #16]
+    bl SYM(sys_statat)
+    ldr x2, [sp, #16]
+    ldp x29, x30, [sp], #32
+    tbnz x0, #63, 1f
+    LOAD_MODE w9, x2
+    LOAD_LINKS w11, x2
+    ldr w12, [x2, #STAT_UID_OFF]
+    ldr x10, [x2, #STAT_SIZE_OFF]
+    and w13, w9, #S_IFMT
+    cmp w13, #S_IFREG
+    b.ne 1f
+    cmp w11, #1
+    b.ne 1f
+    cmp w12, w24
+    b.ne 1f
+    and w13, w9, #0600
+    cmp w13, #0600
+    b.ne 1f
+    mov x0, #1
+    ret
+1:  mov x0, #0
+    ret
+
+// s_beside(x0 = SETUP *, w1 = mode of the database, or 0 if there is none, w2 = its group): 0 if nothing in .beads stops `br`: locks that
+// it can open, and a database's other files as it left them (S13.7.2, S13.7.3), or none of these where there is no database, since it is
+// about to make one (S13.7.7). Else NOT_MINE. It wants more of the locks than `br` does.
+//   x19 SETUP  x20 folder  x21 entries  x22 the entry  x23 behind the last  x24 this user  x25 its name  x26, x27 the database's mode, group
 s_beside:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-(96 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    str x25, [sp, #64]
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
     mov x19, x0
+    mov w26, w1
+    mov w27, w2
     ldr x0, [x19, #SU_DIR]
     ldr w1, =(O_RDONLY | O_NONBLOCK | O_DIRECTORY)
     mov x2, #0
@@ -951,9 +994,7 @@ s_beside:
     mov x0, #SB_BUF
     bl SYM(arena_alloc)
     mov x21, x0
-    ldr x0, [x19, #(SU_DIR + 8)]    // room for the path of an entry
-    add x0, x0, #272
-    bl SYM(arena_alloc)
+    bl SYM(sys_geteuid)
     mov x24, x0
 1:  mov x0, x20
     mov x1, x21
@@ -961,24 +1002,64 @@ s_beside:
     bl SYM(sys_entries)
     tbnz x0, #63, 8f
     cbz x0, 7f
-    mov x22, x21                    // the entry
-    add x23, x21, x0                // behind the last
+    mov x22, x21
+    add x23, x21, x0
 2:  cmp x22, x23
     b.hs 1b
     add x25, x22, #DE_NAME
     mov x0, x25
     ADDR x1, suf_beads_db_name
     bl s_starts
-    cbnz x0, 8f
-    mov x0, x25
+    cbz x0, 3f
+    cbz w26, 8f                     // what an old database left
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #96
+    bl s_is_ours
+    cbz x0, 8f
+    str w9, [sp, #88]
+    str w10, [sp, #92]
+    lsr x10, x10, #32
+    cbz x10, 21f
+    mov w10, #-1                    // large enough
+    str w10, [sp, #92]
+21: add x0, x25, #8
+    ADDR x1, name_journal
+    bl s_starts
+    cbz x0, 22f
+    ldr w9, [sp, #92]
+    cbnz w9, 8f
+    b 5f
+22: add x0, x25, #8
+    ADDR x1, name_ns
+    bl s_starts
+    cbz x0, 5f
+    add x9, sp, #96                 // these two let others do no more than the database does, or `br` mends them
+    ldr w10, [x9, #STAT_GID_OFF]
+    and w11, w26, #077
+    cmp w10, w27
+    b.eq 23f
+    lsr w12, w26, #3                // what both the group and the others may
+    and w12, w12, w26
+    and w12, w12, #7
+    orr w11, w12, w12, lsl #3
+23: ldr w9, [sp, #88]
+    and w9, w9, #077
+    bics wzr, w9, w11
+    b.ne 8f
+    ldr w9, [sp, #92]               // one record, or nothing
+    cmp w9, #40
+    b.hi 8f
+    b 5f
+3:  mov x0, x25
     ADDR x1, name_recovery
     bl s_starts
-    cbz x0, 3f
+    cbz x0, 31f
     ldrb w9, [x22, #DE_TYPE]
     cmp w9, #DT_DIR
     b.ne 8f
     b 5f
-3:  mov x0, x25
+31: mov x0, x25
     ADDR x1, name_br
     bl s_starts
     cbnz x0, 4f
@@ -990,22 +1071,11 @@ s_beside:
     ADDR x1, name_sync_lock
     bl s_starts
     cbz x0, 5f
-4:  ldrb w9, [x22, #DE_TYPE]
-    cmp w9, #DT_REG
-    b.ne 8f
-    mov x0, x24
-    ldr x1, [x19, #SU_DIR]
-    bl s_copy_c
-    mov w9, #'/'
-    strb w9, [x0], #1
+4:  mov x0, x20
     mov x1, x25
-    bl s_copy_c
-    mov x0, x24
-    ldr w1, =(O_RDWR | O_NONBLOCK | O_NOFOLLOW)
-    mov x2, #0
-    bl SYM(sys_open)
-    tbnz x0, #63, 8f
-    bl SYM(sys_close)
+    add x2, sp, #96
+    bl s_is_ours
+    cbz x0, 8f
 5:  ldrh w9, [x22, #DE_LENGTH]
     cbz w9, 8f
     add x22, x22, x9
@@ -1017,11 +1087,12 @@ s_beside:
 8:  mov x0, x20
     bl SYM(sys_close)
 9:  mov x0, #NOT_MINE
-10: ldr x25, [sp, #64]
+10: ldr x27, [sp, #80]
+    ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #(96 + STAT_STRUCT)
     ret
     .ltorg
 
@@ -1500,9 +1571,14 @@ FN(setup_open)
     b.ne .su_fail
     mov w0, #1
     str w0, [x19, #SU_HAS_DB]
-    b .su_ok
+    LOAD_MODE w1, x9
+    ldr w2, [x9, #STAT_GID_OFF]
+    b .su_family
 
-.su_beside:                         // without a database `br` makes one, and needs its locks (S13.7.2, S13.7.7)
+.su_beside:
+    mov w1, #0
+    mov w2, #0
+.su_family:
     ADDR x0, SYM(g_ctx)
     ldr x0, [x0, #CTX_FLAGS]
     tst x0, #F_NO_DB
@@ -1556,6 +1632,8 @@ name_recovery:    .asciz ".br_recovery"
 name_br:          .asciz ".br-"
 name_write_lock:  .asciz ".write.lock"
 name_sync_lock:   .asciz ".sync.lock"
+name_journal:     .asciz "-journal"
+name_ns:          .asciz "-fsqlite-ns-"
 suf_redirect:     .asciz "/redirect"
 suf_policy:       .asciz "/policy.yaml"
 suf_routes:       .asciz "/routes.jsonl"
