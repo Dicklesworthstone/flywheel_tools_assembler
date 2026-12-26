@@ -2312,14 +2312,12 @@ jl_parse_comments:
     mov x9, #8
     cmp x22, #0
     csel x24, x9, x24, eq           // new_cap
-    // new_cap * 72 = (new_cap * 9) << 3
-    add x0, x24, x24, lsl #3
-    lsl x0, x0, #3
+    mov x9, #COMMENT_SIZE
+    mul x0, x24, x9
     bl SYM(arena_alloc)
     cbz x23, .Lcm_set_arr
-    // Copy old count * 72 bytes (8 bytes at a time, 72 is multiple of 8)
-    add x10, x23, x23, lsl #3
-    lsl x10, x10, #3
+    mov x9, #COMMENT_SIZE           // the ones so far, 8 bytes at a time
+    mul x10, x23, x9
     mov x9, #0
 .Lcm_cp:
     ldr x11, [x21, x9]
@@ -2331,9 +2329,8 @@ jl_parse_comments:
     mov x21, x0
     mov x22, x24
 .Lcm_have_cap:
-    // COMMENT *cmt = comments + count * 72
-    add x9, x23, x23, lsl #3
-    add x24, x21, x9, lsl #3
+    mov x9, #COMMENT_SIZE
+    madd x24, x23, x9, x21
     mov x25, #0                     // cmt_seen bitmask (5 bits)
 
     cmp x19, x20
@@ -2504,6 +2501,8 @@ jl_parse_comments:
     add x3, x24, #C_CREATED_AT
     bl jl_parse_date
     cbnz x0, .Lcm_err
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [x24, #C_ORDER]
     b .Lcm_kv_next
 
 .Lcm_kunk:
@@ -3469,8 +3468,8 @@ jl_parse_issue:
     ldr x23, [x21, #I_COMMENTS]
     mov x24, #0
 .Lpi_cm1:
-    add x9, x24, x24, lsl #3
-    add x25, x23, x9, lsl #3
+    mov x9, #COMMENT_SIZE
+    madd x25, x24, x9, x23
     ldp x0, x9, [x25, #C_ISSUE_ID]
     ldp x1, x10, [x21, #I_ID]
     cmp x9, x10

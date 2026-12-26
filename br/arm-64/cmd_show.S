@@ -23,7 +23,8 @@
 #define TI_PRIO     60  // u32
 #define TI_EXT      64  // u32 (0 = local issue, 1 = external:)
 #define TI_ORIG     68  // u32
-#define TI_SIZE     80
+#define TI_STATUS   80  // STR (16)
+#define TI_SIZE     96
 
 // CMT_ITEM (48 bytes): one parsed comment for sorting and rendering
 #define CI_PTR      0   // const COMMENT*
@@ -1913,7 +1914,7 @@ sh_rollup_collect:
     mov x2, x1
     mov x1, x0
     mov x0, x19
-    bl SYM(issue_one)
+    bl SYM(issue_brief)
     cmn x0, #1
     b.eq 95f
     cbnz x0, 50f                    // missing -> skip
@@ -2034,3 +2035,813 @@ sh_rollup_collect:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+
+// ---- What an issue has to do with others (specs/Relations.antt)
+
+#define TS_ITEMS 0           // TIE_ITEM **, in the order in which they are printed
+#define TS_COUNT 8
+#define TS_PARENT 16         // STR: the last parent that there is (S4.5.2), only for its own links
+#define TS_SIZE 32
+
+// sh_ties(SETUP *su, const DEP *deps, uint64_t count, uint64_t is_out, TIES *out): 0 or NOT_MINE. A link to an issue that isn't there
+// counts for nothing, unless it leads outside.
+.p2align 2
+sh_ties:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    stp xzr, xzr, [x23]
+    stp xzr, xzr, [x23, #16]
+    cbz x21, 8f
+    mov x9, #TI_SIZE
+    mul x0, x21, x9
+    bl SYM(arena_alloc)
+    mov x24, x0                     // the next item
+    lsl x0, x21, #3
+    bl SYM(arena_alloc)
+    str x0, [x23, #TS_ITEMS]
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0
+1:  mov x9, #D_TARGET
+    cmp x22, #0
+    csel x9, x9, xzr, ne            // D_ISSUE_ID is 0
+    add x26, x20, x9
+    ldp x1, x2, [x26]
+    mov x0, x19
+    mov x3, x25
+    bl SYM(issue_brief)
+    cbz x0, 3f
+    cmn x0, #1
+    b.eq 9f
+    cbz x22, 6f                     // there is none
+    ldp x0, x9, [x26]
+    cmp x9, #9
+    b.lo 6f
+    ADDR x1, str_external
+    mov x2, #9
+    bl SYM(k_equal)
+    cbz x0, 6f
+    ldp x9, x10, [x26]
+    stp x9, x10, [x24, #TI_ID]
+    // Its title: an hourglass, and what stands behind external: if that has a colon, else all of it
+    sub x11, x10, #9
+    add x12, x9, #9
+    mov x13, #0
+2:  cmp x13, x11
+    b.hs 21f
+    ldrb w14, [x12, x13]
+    add x13, x13, #1
+    cmp w14, #':'
+    b.ne 2b
+    mov x9, x12
+    mov x10, x11
+21: mov x26, x9
+    mov x27, x10
+    mov x16, #lit_hourglass_len
+    add x0, x27, x16
+    str x0, [x24, #(TI_TITLE + 8)]
+    bl SYM(arena_alloc)
+    str x0, [x24, #TI_TITLE]
+    ADDR x9, lit_hourglass
+    mov x16, #lit_hourglass_len
+    mov x10, #0
+22: ldrb w11, [x9, x10]
+    strb w11, [x0, x10]
+    add x10, x10, #1
+    cmp x10, x16
+    b.lo 22b
+    add x0, x0, x16
+    mov x10, #0
+23: cmp x10, x27
+    b.hs 24f
+    ldrb w11, [x26, x10]
+    strb w11, [x0, x10]
+    add x10, x10, #1
+    b 23b
+24: ADDR x9, str_blocked
+    mov x10, #7
+    stp x9, x10, [x24, #TI_STATUS]
+    mov w9, #2
+    mov w10, #1
+    str w9, [x24, #TI_PRIO]
+    str w10, [x24, #TI_EXT]
+    b 5f
+3:  ldr w9, [x25, #I_BITS]
+    tbnz w9, #2, 9f                 // IB_WISP
+    ldr q0, [x25, #I_ID]
+    str q0, [x24, #TI_ID]
+    ldr q0, [x25, #I_STATUS]
+    str q0, [x24, #TI_STATUS]
+    ldr x9, [x25, #I_CREATED_SEC]
+    str x9, [x24, #TI_SEC]
+    ldr w9, [x25, #I_CREATED_NS]
+    str w9, [x24, #TI_NS]
+    ldr w9, [x25, #I_PRIORITY]
+    str w9, [x24, #TI_PRIO]
+    mov x0, x25
+    mov x1, #I_TITLE
+    add x2, x24, #TI_TITLE
+    bl sh_get_str
+    cbnz x0, 9f
+    cbz x22, 5f
+    ldp x0, x1, [x20, #D_TYPE]
+    ADDR x2, str_parent_ch
+    bl sh_str_eq_c
+    cbz x0, 5f
+    ldr q0, [x25, #I_ID]
+    str q0, [x23, #TS_PARENT]
+5:  ldr q0, [x20, #D_TYPE]
+    str q0, [x24, #TI_TYPE]
+    ldp x9, x10, [x23, #TS_ITEMS]
+    str w10, [x24, #TI_ORIG]
+    str x24, [x9, x10, lsl #3]
+    add x10, x10, #1
+    str x10, [x23, #TS_COUNT]
+    add x24, x24, #TI_SIZE
+6:  add x20, x20, #DEP_SIZE
+    subs x21, x21, #1
+    b.ne 1b
+    ldp x0, x1, [x23, #TS_ITEMS]
+    ADDR x2, sh_cmp_tie
+    bl sh_mergesort
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x27, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// sh_name(x0 = C string): out_bytes of it
+.p2align 2
+sh_name:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl sh_c_len
+    mov x1, x0
+    mov x0, x19
+    bl SYM(out_bytes)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// SHOWN name, register: the name, and the STR at the register as a JSON string
+.macro SHOWN name, base, offset
+    ADDR x0, \name
+    bl sh_name
+    ldp x0, x1, [\base, #\offset]
+    bl SYM(out_quoted)
+.endm
+
+// sh_json_ties(const char *name, const TIES *ties): nothing if there are none
+.p2align 2
+sh_json_ties:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldp x19, x20, [x1, #TS_ITEMS]
+    cbz x20, 2f
+    bl sh_name
+    ADDR x0, jn_first_id
+1:  bl sh_name
+    ldr x21, [x19], #8
+    ldp x0, x1, [x21, #TI_ID]
+    bl SYM(out_quoted)
+    SHOWN jn_title, x21, TI_TITLE
+    SHOWN jn_status, x21, TI_STATUS
+    ADDR x0, jn_priority
+    bl sh_name
+    ldr w0, [x21, #TI_PRIO]
+    bl SYM(out_u64)
+    SHOWN jn_kind, x21, TI_TYPE
+    ADDR x0, jn_next_id
+    subs x20, x20, #1
+    b.ne 1b
+    ADDR x0, jn_close_list
+    bl sh_name
+2:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_json_comments(const ISSUE *issue, const char *front): {"id":.. of each, with commas between. `front` stands before the first
+.p2align 2
+sh_json_comments:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    ldr w20, [x19, #I_NCOMMENTS]
+    cbz w20, 2f
+    ldr x21, [x19, #I_COMMENTS]
+    mov x0, x1
+1:  bl sh_name
+    ldr x0, [x21, #C_NUMBER]
+    bl SYM(out_i64)
+    SHOWN jn_issue, x19, I_ID
+    SHOWN jn_author, x21, C_AUTHOR
+    SHOWN jn_text, x21, C_TEXT
+    SHOWN jn_created, x21, C_CREATED_AT
+    add x21, x21, #COMMENT_SIZE
+    ADDR x0, jn_next_id
+    subs w20, w20, #1
+    b.ne 1b
+    ADDR x0, jn_close_list
+    bl sh_name
+2:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_foremost(const ROLL_ITEM *counts, uint64_t n, STR *out): the status that is furthest on, without those that are over (S4.6)
+.p2align 2
+sh_foremost:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #-1                    // the stage of the one so far
+    ADDR x9, str_closed
+    mov x10, #6
+    stp x9, x10, [x21]
+1:  cbz x20, 3f
+    ldp x0, x1, [x19, #RI_STATUS]
+    bl sh_is_terminal
+    cbnz x0, 2f
+    ldp x0, x1, [x19, #RI_STATUS]
+    bl sh_status_stage
+    cmp x0, x22                     // of one stage the greater word, and they come in order
+    b.lt 2f
+    mov x22, x0
+    ldr q0, [x19, #RI_STATUS]
+    str q0, [x21]
+2:  add x19, x19, #RI_SIZE
+    sub x20, x20, #1
+    b 1b
+3:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sh_json_rollup(const ROLL_ITEM *counts, uint64_t n)
+.p2align 2
+sh_json_rollup:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    cbz x1, 2f
+    mov x19, x0
+    mov x20, x1
+    add x2, sp, #32
+    bl sh_foremost
+    SHOWN jn_rollup, sp, 32
+    ADDR x0, jn_descendants
+1:  bl sh_name
+    ldp x0, x1, [x19, #RI_STATUS]
+    bl SYM(out_quoted)
+    ADDR x0, jn_colon
+    bl sh_name
+    ldr x0, [x19, #RI_COUNT]
+    bl SYM(out_u64)
+    add x19, x19, #RI_SIZE
+    ADDR x0, jn_comma
+    subs x20, x20, #1
+    b.ne 1b
+    ADDR x0, jn_two_ends
+    bl sh_name
+2:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ---- The checklist in `acceptance_criteria` (specs/Tasks.antt)
+
+// sh_white(x0 = p, x1 = end) -> x0 = how many bytes the white character has that begins at p, 0 if it isn't white. Changes x9 to x11.
+.p2align 2
+sh_white:
+    cmp x0, x1
+    b.hs 8f
+    ldrb w9, [x0]
+    cmp w9, #' '
+    b.eq 1f
+    sub w10, w9, #9
+    cmp w10, #4
+    b.ls 1f
+    tbz w9, #7, 8f
+    sub x11, x1, x0
+    cmp x11, #2
+    b.lo 8f
+    ldrb w10, [x0, #1]
+    cmp w9, #194
+    b.ne 2f
+    cmp w10, #133
+    b.eq 3f
+    cmp w10, #160
+    b.eq 3f
+    b 8f
+1:  mov x0, #1
+    ret
+3:  mov x0, #2
+    ret
+2:  cmp x11, #3
+    b.lo 8f
+    ldrb w11, [x0, #2]
+    orr w10, w11, w10, lsl #8
+    orr w10, w10, w9, lsl #16
+    mov w9, #0x9a80
+    movk w9, #0xe1, lsl #16
+    cmp w10, w9
+    b.eq 4f
+    mov w9, #0x8080
+    movk w9, #0xe3, lsl #16
+    cmp w10, w9
+    b.eq 4f
+    mov w9, #0x819f
+    movk w9, #0xe2, lsl #16
+    cmp w10, w9
+    b.eq 4f
+    mov w9, #0x8080
+    movk w9, #0xe2, lsl #16
+    sub w10, w10, w9                // from U+2000
+    cmp w10, #0x0a
+    b.ls 4f
+    cmp w10, #0x28
+    b.eq 4f
+    cmp w10, #0x29
+    b.eq 4f
+    cmp w10, #0x2f
+    b.ne 8f
+4:  mov x0, #3
+    ret
+8:  mov x0, #0
+    ret
+
+// sh_skip_white(x0 = p, x1 = end) -> x0 = the first character that isn't white
+.p2align 2
+sh_skip_white:
+    mov x15, x30
+    mov x14, x0
+1:  mov x0, x14
+    bl sh_white
+    add x14, x14, x0
+    cbnz x0, 1b
+    mov x0, x14
+    ret x15
+
+// sh_trim(x0 = p, x1 = end) -> x0, x1 without the white characters at both ends
+.p2align 2
+sh_trim:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    bl sh_skip_white
+    mov x19, x0
+1:  cmp x20, x19
+    b.ls 3f
+    sub x13, x20, #1                // where the last character begins
+2:  cmp x13, x19
+    b.ls 21f
+    ldrb w9, [x13]
+    and w9, w9, #0xc0
+    cmp w9, #0x80
+    b.ne 21f
+    sub x13, x13, #1
+    b 2b
+21: mov x0, x13
+    mov x1, x20
+    bl sh_white
+    add x0, x13, x0
+    cmp x0, x20
+    b.ne 3f
+    mov x20, x13
+    b 1b
+3:  mov x0, x19
+    mov x1, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+#define TK_TEXT 0            // STR
+#define TK_DONE 16
+#define TK_SIZE 32
+
+// sh_tasks(const uint8_t *p, uint64_t n, TASK **out, uint64_t *count)
+.p2align 2
+sh_tasks:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    str x3, [sp, #96]
+    mov x19, x0
+    add x20, x0, x1                 // the end
+    str xzr, [x3]
+    // Room for a task per bracket
+    mov x9, #0
+    mov x10, x19
+1:  cmp x10, x20
+    b.hs 2f
+    ldrb w11, [x10], #1
+    cmp w11, #'['
+    cinc x9, x9, eq
+    b 1b
+2:  cbz x9, 90f
+    lsl x0, x9, #5
+    mov x21, x2
+    bl SYM(arena_alloc)
+    str x0, [x21]
+    mov x21, x0                     // the next task
+    mov w22, #0                     // the mark of the block that is open
+    mov x23, #0                     // and how many of them began it: 0 is none
+10: cmp x19, x20
+    b.hs 90f
+    mov x0, x19
+    sub x1, x20, x19
+    bl SYM(k_line)
+    mov x24, x19                    // the line
+    add x25, x19, x0                // its end
+    add x19, x25, #1
+11: cmp x25, x24                    // without the CRs at its end
+    b.ls 12f
+    ldrb w9, [x25, #-1]
+    cmp w9, #13
+    b.ne 12f
+    sub x25, x25, #1
+    b 11b
+12: mov x0, x24
+    mov x1, x25
+    bl sh_skip_white
+    mov x24, x0
+    cmp x24, x25
+    b.hs 10b
+    ldrb w9, [x24]
+    cbz x23, 20f
+    // In a block: does this line close it?
+    mov x10, x24
+13: cmp x10, x25
+    b.hs 14f
+    ldrb w11, [x10]
+    cmp w11, w22
+    b.ne 14f
+    add x10, x10, #1
+    b 13b
+14: sub x11, x10, x24
+    cmp x11, x23
+    b.lo 10b
+15: cmp x10, x25
+    b.hs 16f
+    ldrb w11, [x10], #1
+    cmp w11, #' '
+    b.eq 15b
+    cmp w11, #9
+    b.eq 15b
+    b 10b
+16: mov x23, #0
+    b 10b
+20: cmp w9, #'`'                    // does it open one?
+    b.eq 21f
+    cmp w9, #'~'
+    b.ne 30f
+21: mov x10, x24
+22: cmp x10, x25
+    b.hs 23f
+    ldrb w11, [x10]
+    cmp w11, w9
+    b.ne 23f
+    add x10, x10, #1
+    b 22b
+23: sub x11, x10, x24
+    cmp x11, #3
+    b.lo 10b                        // a line that begins like that is no task either
+    cmp w9, #'`'
+    b.ne 25f
+24: cmp x10, x25
+    b.hs 25f
+    ldrb w12, [x10], #1
+    cmp w12, #'`'
+    b.eq 10b
+    b 24b
+25: mov w22, w9
+    mov x23, x11
+    b 10b
+30: cmp w9, #'-'
+    b.eq 31f
+    cmp w9, #'*'
+    b.eq 31f
+    cmp w9, #'+'
+    b.ne 10b
+31: add x0, x24, #1
+    mov x1, x25
+    bl sh_skip_white
+    cmp x0, x25
+    b.hs 10b
+    ldrb w9, [x0], #1
+    cmp w9, #'['
+    b.ne 10b
+    cmp x0, x25
+    b.hs 10b
+    mov x26, x0
+    mov x27, #1                     // done
+    ldrb w9, [x0]
+    orr w9, w9, #0x20
+    cmp w9, #'x'
+    mov x0, #1
+    b.eq 32f
+    mov x27, #0
+    mov x0, x26
+    mov x1, x25
+    bl sh_white
+    cbz x0, 10b
+32: add x26, x26, x0
+    cmp x26, x25
+    b.hs 10b
+    ldrb w9, [x26], #1
+    cmp w9, #']'
+    b.ne 10b
+    mov x0, x26
+    mov x1, x25
+    bl sh_trim
+    sub x1, x1, x0
+    stp x0, x1, [x21, #TK_TEXT]
+    str x27, [x21, #TK_DONE]
+    add x21, x21, #TK_SIZE
+    ldr x9, [sp, #96]
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
+    b 10b
+90: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// sh_json_tasks(const TASK *tasks, uint64_t n)
+.p2align 2
+sh_json_tasks:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    cbz x1, 2f
+    mov x19, x0
+    mov x20, x1
+    mov x21, #1
+    ADDR x0, jn_tasks
+1:  bl sh_name
+    mov x0, x21
+    bl SYM(out_u64)
+    SHOWN jn_text, x19, TK_TEXT
+    ldr x9, [x19, #TK_DONE]
+    ADDR x0, jn_checked
+    ADDR x10, jn_unchecked
+    cmp x9, #0
+    csel x0, x0, x10, ne
+    bl sh_name
+    add x19, x19, #TK_SIZE
+    add x21, x21, #1
+    ADDR x0, jn_next_task
+    cmp x21, x20
+    b.ls 1b
+    ADDR x0, jn_close_tasks
+    bl sh_name
+2:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ---- The command
+
+// What `show` keeps, zeroed in the arena
+#define SW_SETUP 0           // SETUP (128)
+#define SW_LINE 128          // LINE (32)
+#define SW_ALL 160           // SET (64), only for a part of an id
+#define SW_HAS_ALL 224
+#define SW_ERR 232           // STR
+#define SW_MATCHES 248       // STR **, and how many
+#define SW_OUT 264           // TIES
+#define SW_IN 296            // TIES
+#define SW_DEPENDENTS 328    // DEP *, and how many
+#define SW_COUNTS 344        // ROLL_ITEM *, and how many
+#define SW_TASKS 360         // TASK *, and how many
+#define SW_TEXT 376          // STR
+#define SW_SIZE 400
+
+// sh_gather(SW *, const ISSUE *): everything that stands behind the fields of the issue. 0 or NOT_MINE
+.p2align 2
+sh_gather:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, x19, #SW_SETUP
+    ldr x1, [x20, #I_DEPS]
+    ldr w2, [x20, #I_NDEPS]
+    mov x3, #1
+    add x4, x19, #SW_OUT
+    bl sh_ties
+    cbnz x0, 9f
+    add x0, x19, #SW_SETUP
+    ldp x1, x2, [x20, #I_ID]
+    add x3, x19, #SW_DEPENDENTS
+    add x4, x19, #(SW_DEPENDENTS + 8)
+    bl SYM(issue_dependents)
+    cbnz x0, 9f
+    add x0, x19, #SW_SETUP
+    ldp x1, x2, [x19, #SW_DEPENDENTS]
+    mov x3, #0
+    add x4, x19, #SW_IN
+    bl sh_ties
+    cbnz x0, 9f
+    add x0, x19, #SW_SETUP
+    mov x1, x20
+    ldp x2, x3, [x19, #SW_DEPENDENTS]
+    add x4, x19, #SW_COUNTS
+    add x5, x19, #(SW_COUNTS + 8)
+    bl sh_rollup_collect
+    cbnz x0, 9f
+    stp xzr, xzr, [x19, #SW_TASKS]
+    mov x0, x20
+    mov x1, #I_ACCEPTANCE
+    add x2, x19, #SW_TEXT
+    bl sh_get_str
+    cbnz x0, 9f
+    ldp x0, x1, [x19, #SW_TEXT]
+    cbz x1, 8f
+    add x2, x19, #SW_TASKS
+    add x3, x19, #(SW_TASKS + 8)
+    bl sh_tasks
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_json_one(SW *, const ISSUE *): 0 or NOT_MINE
+.p2align 2
+sh_json_one:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    mov x0, x20
+    bl SYM(out_fields)
+    cbnz x0, 9f
+    ADDR x0, jn_dependencies
+    add x1, x19, #SW_OUT
+    bl sh_json_ties
+    ADDR x0, jn_dependents
+    add x1, x19, #SW_IN
+    bl sh_json_ties
+    mov x0, x20
+    ADDR x1, jn_comments
+    bl sh_json_comments
+    ldr x9, [x19, #(SW_OUT + TS_PARENT + 8)]
+    cbz x9, 1f
+    SHOWN jn_parent, x19, (SW_OUT + TS_PARENT)
+1:  ldp x0, x1, [x19, #SW_COUNTS]
+    bl sh_json_rollup
+    ldp x0, x1, [x19, #SW_TASKS]
+    bl sh_json_tasks
+    ADDR x0, jn_end
+    bl sh_name
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t cmd_show(void)
+FN(cmd_show)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    ADDR x0, env_inh
+    bl SYM(env_find)
+    cbnz x0, 9f
+    mov x0, #SW_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x0, show_opts
+    mov x1, #0
+    add x2, x19, #SW_LINE
+    bl SYM(line_options)
+    cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB                // `br` then prints the line of the file, without what others say about it
+    b.ne 9f
+    tst x9, #F_JSON
+    b.eq 9f                         // text isn't here yet
+    ldr w9, [x19, #(SW_LINE + L_NOPTIONS)]
+    cbnz w9, 9f
+    ldr w20, [x19, #(SW_LINE + L_NWORDS)]
+    cbz w20, 9f
+    ldr x21, [x19, #(SW_LINE + L_WORDS)]
+    add x0, x19, #SW_SETUP
+    bl SYM(setup_open)
+    cbnz x0, 9f
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    ADDR x23, lit_lbrack
+1:  add x0, x19, #SW_SETUP
+    ldr x1, [x21], #8
+    mov x2, x22
+    add x3, x19, #SW_ALL
+    add x4, x19, #SW_HAS_ALL
+    add x5, x19, #SW_ERR
+    add x6, x19, #SW_MATCHES
+    add x7, x19, #(SW_MATCHES + 8)
+    bl sh_resolve_one
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x22
+    bl sh_gather
+    cbnz x0, 9f
+    mov x0, x23
+    mov x1, #1
+    bl SYM(out_bytes)
+    ADDR x23, lit_comma
+    mov x0, x19
+    mov x1, x22
+    bl sh_json_one
+    cbnz x0, 9f
+    subs w20, w20, #1
+    b.ne 1b
+    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 9f
+    ADDR x0, lit_rbrack_nl
+    mov x1, #lit_rbrack_nl_len
+    bl SYM(out_bytes)
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(cmd_show)
+
+RODATA
+jn_dependencies: .asciz ",\"dependencies\":["
+jn_dependents:   .asciz ",\"dependents\":["
+jn_first_id:     .asciz "{\"id\":"
+jn_next_id:      .asciz "},{\"id\":"
+jn_title:        .asciz ",\"title\":"
+jn_status:       .asciz ",\"status\":"
+jn_priority:     .asciz ",\"priority\":"
+jn_kind:         .asciz ",\"dependency_type\":"
+jn_close_list:   .asciz "}]"
+jn_comments:     .asciz ",\"comments\":[{\"id\":"
+jn_issue:        .asciz ",\"issue_id\":"
+jn_author:       .asciz ",\"author\":"
+jn_text:         .asciz ",\"text\":"
+jn_created:      .asciz ",\"created_at\":"
+jn_parent:       .asciz ",\"parent\":"
+jn_rollup:       .asciz ",\"rollup\":{\"status\":"
+jn_descendants:  .asciz ",\"descendants\":{"
+jn_colon:        .asciz ":"
+jn_comma:        .asciz ","
+jn_two_ends:     .asciz "}}"
+jn_tasks:        .asciz ",\"acceptance_items\":[{\"index\":"
+jn_next_task:    .asciz "},{\"index\":"
+jn_checked:      .asciz ",\"checked\":true"
+jn_unchecked:    .asciz ",\"checked\":false"
+jn_close_tasks:  .asciz "}]"
+jn_end:          .asciz "}"
+TEXT
+
+NOTE_STACK

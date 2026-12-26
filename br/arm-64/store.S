@@ -168,8 +168,107 @@ FN(issue_all)
     ret
 END(issue_all)
 
-// int64_t issue_one(SETUP *, const uint8_t *id, uint64_t n, ISSUE *out): 0, 1 if there is none, or NOT_MINE
+// st_is_rows(x0 = SETUP *): 1 if the database answers, 0 if the file does. It changes only x9 and x10.
+st_is_rows:
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    ldr w10, [x0, #SU_HAS_DB]
+    tst x9, #F_NO_DB
+    csel w10, wzr, w10, ne
+    cmp w10, #0
+    cset w10, ne
+    ret
+
+// comments_sort(COMMENT *, uint64_t count, int64_t (*compare)(const COMMENT *, const COMMENT *)): by insertion, since they mostly
+// come in order
+FN(comments_sort)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov w20, w1
+    mov x21, x2
+    mov x22, #1                     // those before it are in order
+1:  cmp x22, x20
+    b.hs 5f
+    mov x9, #COMMENT_SIZE
+    madd x23, x22, x9, x19
+2:  cmp x23, x19
+    b.ls 4f
+    sub x0, x23, #COMMENT_SIZE
+    mov x1, x23
+    blr x21
+    cmp x0, #0
+    b.le 4f
+    sub x9, x23, #COMMENT_SIZE      // the two change places
+    ldp q0, q1, [x9]
+    ldp q2, q3, [x9, #32]
+    ldp q4, q5, [x9, #64]
+    ldp q16, q17, [x23]
+    ldp q18, q19, [x23, #32]
+    ldp q20, q21, [x23, #64]
+    stp q16, q17, [x9]
+    stp q18, q19, [x9, #32]
+    stp q20, q21, [x9, #64]
+    stp q0, q1, [x23]
+    stp q2, q3, [x23, #32]
+    stp q4, q5, [x23, #64]
+    mov x23, x9
+    b 2b
+4:  add x22, x22, #1
+    b 1b
+5:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(comments_sort)
+
+// st_cmp_comment(x0, x1 = COMMENT *): by date, then by number (S6.4)
+st_cmp_comment:
+    ldr x9, [x0, #C_ORDER]
+    ldr x10, [x1, #C_ORDER]
+    cmp x9, x10
+    b.ne 1f
+    ldr w9, [x0, #(C_ORDER + 8)]
+    ldr w10, [x1, #(C_ORDER + 8)]
+    cmp x9, x10
+    b.ne 1f
+    ldr x9, [x0, #C_NUMBER]
+    ldr x10, [x1, #C_NUMBER]
+    cmp x9, x10
+1:  cset x0, gt
+    csinv x0, x0, xzr, ge
+    ret
+
+// int64_t issue_brief(SETUP *, const uint8_t *id, uint64_t n, ISSUE *out): as issue_one, but perhaps without labels, links and comments
+FN(issue_brief)
+    mov x15, x30
+    bl st_is_rows
+    mov x30, x15
+    cbnz w10, 1f
+    b st_one_file
+1:
+    mov x4, #1
+    b SYM(row_one)
+END(issue_brief)
+
+// int64_t issue_one(SETUP *, const uint8_t *id, uint64_t n, ISSUE *out): 0, 1 if there is none, or NOT_MINE. Everything of it, and the
+// comments in the order in which `br` prints them
 FN(issue_one)
+    mov x15, x30
+    bl st_is_rows
+    mov x30, x15
+    cbnz w10, 1f
+    b st_one_file
+1:
+    mov x4, #0
+    b SYM(row_one)
+END(issue_one)
+
+st_one_file:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -197,6 +296,10 @@ FN(issue_one)
     add x10, x10, #32
     cmp x10, #ISSUE_SIZE
     b.lo 1b
+    ldr x0, [x22, #I_COMMENTS]
+    ldr w1, [x22, #I_NCOMMENTS]
+    ADDR x2, st_cmp_comment
+    bl SYM(comments_sort)
     mov x0, #0
     b 4f
 2:  mov x0, #1
@@ -206,12 +309,16 @@ FN(issue_one)
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
-END(issue_one)
 
 // int64_t issue_dependents(SETUP *, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count)
 // The DEPs whose target is the id, in the order of the file. Two passes: count, then copy.
 FN(issue_dependents)
-    stp x29, x30, [sp, #-112]!
+    mov x15, x30
+    bl st_is_rows
+    mov x30, x15
+    cbz w10, 1f
+    b SYM(row_dependents)
+1:  stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]

@@ -27,7 +27,9 @@ for target in "$@"; do
   done
   case $target in
     mac-*) "$CLANG" -target "$triple" -isysroot "$(xcrun --show-sdk-path)" -Wl,-dead_strip -o "$out/br" "${objects[@]}" ;;
-    *) "$LLD" -static -nostdlib --gc-sections -z noexecstack -z noseparate-code -s -o "$out/br" "${objects[@]}" ;;
+    *) # the names of the functions stay in br.sym, at the same addresses: for a trace or a profile
+       "$LLD" -static -nostdlib --gc-sections -z noexecstack -z noseparate-code -o "$out/br.sym" "${objects[@]}"
+       "$LLD" -static -nostdlib --gc-sections -z noexecstack -z noseparate-code -s -o "$out/br" "${objects[@]}" ;;
   esac
   echo "$target: $(wc -c < "$out/br" | tr -d ' ') bytes"
 done

@@ -930,6 +930,101 @@ s_parse_config:
     ldp x29, x30, [sp], #80
     ret
 
+#define SB_BUF 4096
+
+// s_beside(x0 = SETUP *): 0 if nothing in .beads stops a `br` that is about to make its database: no file of an old one, and locks that
+// it can open. Else NOT_MINE.
+s_beside:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    ldr x0, [x19, #SU_DIR]
+    ldr w1, =(O_RDONLY | O_NONBLOCK | O_DIRECTORY)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    mov x20, x0
+    mov x0, #SB_BUF
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x0, [x19, #(SU_DIR + 8)]    // room for the path of an entry
+    add x0, x0, #272
+    bl SYM(arena_alloc)
+    mov x24, x0
+1:  mov x0, x20
+    mov x1, x21
+    mov x2, #SB_BUF
+    bl SYM(sys_entries)
+    tbnz x0, #63, 8f
+    cbz x0, 7f
+    mov x22, x21                    // the entry
+    add x23, x21, x0                // behind the last
+2:  cmp x22, x23
+    b.hs 1b
+    add x25, x22, #DE_NAME
+    mov x0, x25
+    ADDR x1, suf_beads_db_name
+    bl s_starts
+    cbnz x0, 8f
+    mov x0, x25
+    ADDR x1, name_recovery
+    bl s_starts
+    cbz x0, 3f
+    ldrb w9, [x22, #DE_TYPE]
+    cmp w9, #DT_DIR
+    b.ne 8f
+    b 5f
+3:  mov x0, x25
+    ADDR x1, name_br
+    bl s_starts
+    cbnz x0, 4f
+    mov x0, x25
+    ADDR x1, name_write_lock
+    bl s_starts
+    cbnz x0, 4f
+    mov x0, x25
+    ADDR x1, name_sync_lock
+    bl s_starts
+    cbz x0, 5f
+4:  ldrb w9, [x22, #DE_TYPE]
+    cmp w9, #DT_REG
+    b.ne 8f
+    mov x0, x24
+    ldr x1, [x19, #SU_DIR]
+    bl s_copy_c
+    mov w9, #'/'
+    strb w9, [x0], #1
+    mov x1, x25
+    bl s_copy_c
+    mov x0, x24
+    ldr w1, =(O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    bl SYM(sys_close)
+5:  ldrh w9, [x22, #DE_LENGTH]
+    cbz w9, 8f
+    add x22, x22, x9
+    b 2b
+7:  mov x0, x20
+    bl SYM(sys_close)
+    mov x0, #0
+    b 10f
+8:  mov x0, x20
+    bl SYM(sys_close)
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+    .ltorg
+
 // setup_open(x0 = SETUP *out): discovers .beads upwards from cwd and fills SETUP.
 // Returns 0 on success, NOT_MINE whenever any env/config/metadata/symlink/worktree/town/policy/route/error applies.
 FN(setup_open)
@@ -1389,7 +1484,7 @@ FN(setup_open)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
-    b.eq .su_ok
+    b.eq .su_beside
     tbnz x0, #63, .su_fail          // symlink / EACCES -> NOT_MINE
     mov x21, x0
     add x1, sp, #128
@@ -1405,6 +1500,16 @@ FN(setup_open)
     b.ne .su_fail
     mov w0, #1
     str w0, [x19, #SU_HAS_DB]
+    b .su_ok
+
+.su_beside:                         // without a database `br` makes one, and needs its locks (S13.7.2, S13.7.7)
+    ADDR x0, SYM(g_ctx)
+    ldr x0, [x0, #CTX_FLAGS]
+    tst x0, #F_NO_DB
+    b.ne .su_ok
+    mov x0, x19
+    bl s_beside
+    cbnz x0, .su_fail
 
 .su_ok:
     mov x0, #0
@@ -1445,7 +1550,12 @@ str_town:         .asciz "mayor/town.json"
 
 suf_issues_jsonl: .asciz "/issues.jsonl"
 suf_beads_jsonl:  .asciz "/beads.jsonl"
-suf_beads_db:     .asciz "/beads.db"
+suf_beads_db:     .ascii "/"
+suf_beads_db_name: .asciz "beads.db"
+name_recovery:    .asciz ".br_recovery"
+name_br:          .asciz ".br-"
+name_write_lock:  .asciz ".write.lock"
+name_sync_lock:   .asciz ".sync.lock"
 suf_redirect:     .asciz "/redirect"
 suf_policy:       .asciz "/policy.yaml"
 suf_routes:       .asciz "/routes.jsonl"

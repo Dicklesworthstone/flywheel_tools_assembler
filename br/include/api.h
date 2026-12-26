@@ -51,8 +51,7 @@ void hex32(const uint8_t in[32], uint8_t out[64]);
 /* jsonl.S, record.S: lane 3 */
 int64_t jsonl_read(const STR *file, SET *out);                   /* every line, with labels, dependencies and comments */
 int64_t set_find(const SET *set, const uint8_t *p, uint64_t n);  /* an index, or -1. It never means NOT_MINE */
-#define SHOW_FULL 1                                              /* with dependencies, dependents and comments, as show prints them */
-int64_t out_issue(SETUP *setup, const ISSUE *issue, uint64_t flags);   /* one JSON object */
+int64_t out_fields(const ISSUE *issue);                          /* {"id":.. up to the labels, without the bracket at the end */
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
 int64_t db_open(const char *path, DB *out);
@@ -62,6 +61,7 @@ int64_t store_unchanged(void);                                   /* main.S, befo
 typedef struct { STR id, reasons; } WAIT;                        /* a row of blocked_issues_cache: reasons is a JSON list of texts */
 int64_t store_waits(SETUP *setup, WAIT **out, uint64_t *count);  /* 1 if `br` works out by itself who waits */
 int64_t issue_one(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* 0, 1 if there is none, NOT_MINE. Everything of it */
+int64_t issue_brief(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* as issue_one, perhaps without labels, links, comments */
 int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
 #endif

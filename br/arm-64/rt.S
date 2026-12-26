@@ -73,6 +73,16 @@ END(sys_fstat)
 FN(sys_execve)
     CALL_LIBC32 _execve
 END(sys_execve)
+// sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
+FN(sys_entries)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x3, sp, #16
+    str xzr, [x3]
+    bl ___getdirentries64
+    ldp x29, x30, [sp], #32
+    ret
+END(sys_entries)
 // sys_mmap(length, prot, flags, fd): from offset 0, anywhere
 FN(sys_mmap)
     mov x5, #0
@@ -153,6 +163,9 @@ END(sys_close)
 FN(sys_fstat)
     CALL_KERNEL NR_fstat
 END(sys_fstat)
+FN(sys_entries)
+    CALL_KERNEL NR_getdents64
+END(sys_entries)
 FN(sys_execve)
     CALL_KERNEL NR_execve
 END(sys_execve)

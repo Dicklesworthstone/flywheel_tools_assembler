@@ -171,7 +171,8 @@ rw_date:
 #define RI_VALS 96
 #define RI_COLS (RI_VALS + COLUMNS * DV_SIZE + 8)
 #define RI_DATE (RI_COLS + 16)
-#define RI_FRAME (RI_DATE + 16)
+#define RI_CLOSED (RI_DATE + 16)
+#define RI_FRAME (RI_CLOSED + 16)
 FN(row_issue)
     sub sp, sp, #RI_FRAME
     stp x29, x30, [sp]
@@ -244,8 +245,13 @@ FN(row_issue)
     str w10, [x19, #I_UPDATED_NS]
     b 8f
 51: cmp x23, #I_DEFER_UNTIL
-    b.ne 8f
+    b.ne 52f
     str x9, [x19, #I_DEFER_SEC]
+    b 8f
+52: cmp x23, #I_CLOSED_AT
+    b.ne 8f
+    str x9, [sp, #RI_CLOSED]
+    str x10, [sp, #(RI_CLOSED + 8)]
     b 8f
 6:  cmp x25, #DB_VAL_INT
     b.ne 9f
@@ -291,7 +297,46 @@ FN(row_issue)
     ldr w10, [x19, #I_BITS]
     orr w10, w10, #IB_TERMINAL
     str w10, [x19, #I_BITS]
-82: mov x0, #0
+82: ldp x0, x1, [x19, #I_STATUS]
+    bl rw_is_word
+    cbz x0, 9f
+    ldp x0, x1, [x19, #I_TYPE]
+    bl rw_is_word
+    cbz x0, 9f
+    ldr x9, [x19, #(I_SOURCE_REPO + 8)]
+    cbz x9, 9f
+    ldp x9, x10, [x19, #I_EXTERNAL_REF]
+83: cbz x10, 84f                    // printable and no space: nothing to trim
+    ldrb w11, [x9], #1
+    sub x10, x10, #1
+    sub w11, w11, #33
+    cmp w11, #93
+    b.ls 83b
+    b 9f
+84: ldr x9, [x19, #I_CREATED_SEC]   // no change before it was made
+    ldr w10, [x19, #I_CREATED_NS]
+    ldr x11, [x19, #I_UPDATED_SEC]
+    ldr w12, [x19, #I_UPDATED_NS]
+    cmp x11, x9
+    b.lt 9f
+    ccmp x12, x10, #2, eq
+    b.lo 9f
+    ldr w11, [x19, #I_BITS]         // closed, and since when: both or neither
+    ldr x12, [x19, #I_CLOSED_AT]
+    tst w11, #IB_TERMINAL
+    cset w13, ne
+    cmp x12, #0
+    cset w14, ne
+    cmp w13, w14
+    b.ne 9f
+    cbz w13, 85f
+    ldr x11, [sp, #RI_CLOSED]
+    ldr w12, [sp, #(RI_CLOSED + 8)]
+    cmp x11, x9
+    b.lt 9f
+    ccmp w12, w10, #2, eq
+    b.lo 9f
+85: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x25, x26, [sp, #64]
@@ -475,6 +520,17 @@ FN(store_ready)
     ldr w1, [x19, #DB_ROOT_METADATA]
     ADDR x2, rw_meta_row
     mov x3, x21
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    // The settings
+    add x3, sp, #SR_FILE
+    stp xzr, xzr, [x3]
+    stp xzr, xzr, [x3, #16]
+    str x20, [x3, #32]
+    str xzr, [x20, #SU_BAD_PREFIX]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_CONFIG]
+    ADDR x2, rw_config_row
     bl SYM(tree_walk)
     cbnz x0, 9f
     // Who waits: the table, unless it is stale
@@ -826,6 +882,9 @@ rw_link:
     str x9, [x19, #D_CREATED_SEC]
     ldr w9, [sp, #56]
     str w9, [x19, #D_CREATED_NS]
+    ldp x0, x1, [x19, #D_TYPE]
+    bl rw_is_word
+    cbz x0, 9f
     mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -1105,6 +1164,465 @@ FN(store_waits)
     ret
 END(store_waits)
 
+// ---- One issue, by the indexes
+
+// What the callbacks of row_one share
+#define RO_DB 0
+#define RO_ID 8              // STR: the issue that is asked for
+#define RO_LIST 24           // V_*
+#define RO_WHICH 48          // where a DEP has to have the id: D_ISSUE_ID or D_TARGET
+#define RO_SIZE 64
+
+// rw_take_rowid(x0 = DB_ROW, x1 = two u64): an entry of an index of one text: counts, and keeps the row's number
+rw_take_rowid:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [x19]
+    add x9, x9, #1
+    ldr x10, [sp, #(32 + DV_SIZE + DV_INT)]
+    stp x9, x10, [x19]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// rw_one_label(x0 = DB_ROW, x1 = RO_*): an entry of the index of `labels`. The text is the row's, and has to be the entry's.
+rw_one_label:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    stp xzr, xzr, [x1, #48]
+    str xzr, [x1, #64]
+    mov x2, #3
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 2 * DV_SIZE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    add x0, x20, #RO_LIST
+    mov x1, #16
+    bl rw_room
+    mov x19, x0
+    mov x1, x0
+    add x0, sp, #(32 + DV_SIZE)
+    bl rw_text
+    cbnz x0, 9f
+    ldr x0, [x20, #RO_DB]
+    ldr w1, [x0, #DB_ROOT_LABELS]
+    ldr x2, [sp, #(32 + 2 * DV_SIZE + DV_INT)]
+    add x3, sp, #112
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, sp, #112
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    ldr x10, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_TEXT
+    ccmp x10, #DB_VAL_TEXT, #0, eq
+    b.ne 9f
+    add x0, sp, #(32 + DV_PTR)
+    ldp x1, x2, [x20, #RO_ID]
+    bl rw_is
+    cbz x0, 9f
+    add x0, sp, #(32 + DV_SIZE + DV_PTR)
+    ldp x1, x2, [x19]
+    bl rw_is
+    cbz x0, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// rw_one_link(x0 = DB_ROW, x1 = RO_*): an entry of an index of `dependencies` by one id
+rw_one_link:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    stp xzr, xzr, [sp, #32]
+    add x1, sp, #32
+    bl rw_take_rowid
+    cbnz x0, 9f
+    ldr x0, [x20, #RO_DB]
+    ldr w1, [x0, #DB_ROOT_DEPS]
+    ldr x2, [sp, #40]
+    add x3, sp, #48
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, x20, #RO_LIST
+    mov x1, #DEP_SIZE
+    bl rw_room
+    mov x19, x0
+    mov x1, x0
+    add x0, sp, #48
+    bl rw_link
+    cbnz x0, 9f
+    ldr x9, [x20, #RO_WHICH]
+    add x0, x19, x9
+    ldp x1, x2, [x20, #RO_ID]
+    bl rw_is
+    cbz x0, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// rw_one_comment(x0 = DB_ROW, x1 = RO_*): an entry of the index of `comments` by the issue. A comment's number is its row's.
+rw_one_comment:
+    stp x29, x30, [sp, #-224]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    stp xzr, xzr, [sp, #32]
+    add x1, sp, #32
+    bl rw_take_rowid
+    cbnz x0, 9f
+    ldr x0, [x20, #RO_DB]
+    ldr w1, [x0, #DB_ROOT_COMMENTS]
+    ldr x2, [sp, #40]
+    add x3, sp, #48
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x1, sp, #80
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #(5 * DV_SIZE)
+    b.lo 1b
+    add x0, sp, #48
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    add x0, x20, #RO_LIST
+    mov x1, #COMMENT_SIZE
+    bl rw_room
+    mov x19, x0
+    ldr x9, [sp, #40]
+    str x9, [x19, #C_NUMBER]
+    add x0, sp, #(80 + DV_SIZE)
+    add x1, x19, #C_ISSUE_ID
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(80 + 2 * DV_SIZE)
+    add x1, x19, #C_AUTHOR
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(80 + 3 * DV_SIZE)
+    add x1, x19, #C_TEXT
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(80 + 4 * DV_SIZE)
+    add x1, x19, #C_CREATED_AT
+    bl rw_text
+    cbnz x0, 9f
+    ldp x9, x10, [x19, #C_CREATED_AT]
+    stp x9, x10, [x19, #C_ORDER]    // `br` sorts by the text of the row
+    add x0, x19, #C_CREATED_AT
+    add x1, sp, #48
+    bl rw_date
+    cbnz x0, 9f
+    add x0, x19, #C_ISSUE_ID
+    ldp x1, x2, [x20, #RO_ID]
+    bl rw_is
+    cbz x0, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #224
+    ret
+
+// rw_seek(x0 = RO_*, w1 = root of the index, x2 = what takes an entry): the list is empty first
+rw_seek:
+    stp xzr, xzr, [x0, #RO_LIST]
+    str xzr, [x0, #(RO_LIST + V_CAP)]
+    mov x4, x2
+    mov x5, x0
+    ldp x2, x3, [x0, #RO_ID]
+    ldr x0, [x0, #RO_DB]
+    b SYM(index_seek)
+
+// int64_t row_one(SETUP *, const uint8_t *id, uint64_t n, ISSUE *out, uint64_t is_brief): 0, 1 if there is none, or NOT_MINE.
+// With is_brief it comes without labels, links and comments.
+FN(row_one)
+    stp x29, x30, [sp, #-(96 + RO_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x20, x3
+    mov x21, x4
+    add x22, sp, #96
+    stp x1, x2, [x22, #RO_ID]
+    bl rw_db
+    cbz x0, 9f
+    mov x19, x0
+    str x19, [x22, #RO_DB]
+    stp xzr, xzr, [sp, #48]
+    ldr w1, [x19, #DB_ROOT_IDX_ISSUES_ID]
+    ldp x2, x3, [x22, #RO_ID]
+    ADDR x4, rw_take_rowid
+    add x5, sp, #48
+    bl SYM(index_seek)
+    cbnz x0, 9f
+    ldp x9, x2, [sp, #48]
+    cbz x9, 7f
+    cmp x9, #1
+    b.ne 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    add x3, sp, #64
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    mov x0, x19
+    add x1, sp, #64
+    mov x2, x20
+    bl SYM(row_issue)
+    cbnz x0, 9f
+    add x0, x20, #I_ID
+    ldp x1, x2, [x22, #RO_ID]
+    bl rw_is
+    cbz x0, 9f
+    cbnz x21, 8f
+    mov x0, x19                     // `br` opens these three, whether there is something in them or not
+    ldr w1, [x19, #DB_ROOT_LABELS]
+    bl SYM(root_check)
+    cbnz x0, 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_DEPS]
+    bl SYM(root_check)
+    cbnz x0, 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    bl SYM(root_check)
+    cbnz x0, 9f
+    mov x0, x22
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    ADDR x2, rw_one_label
+    bl rw_seek
+    cbnz x0, 9f
+    ldp x9, x10, [x22, #RO_LIST]
+    str x9, [x20, #I_LABELS]
+    str w10, [x20, #I_NLABELS]
+    str xzr, [x22, #RO_WHICH]       // D_ISSUE_ID
+    mov x0, x22
+    ldr w1, [x19, #DB_ROOT_IDX_DEPS_ISSUE]
+    ADDR x2, rw_one_link
+    bl rw_seek
+    cbnz x0, 9f
+    ldp x9, x10, [x22, #RO_LIST]
+    str x9, [x20, #I_DEPS]
+    str w10, [x20, #I_NDEPS]
+    mov x0, x22
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    ADDR x2, rw_one_comment
+    bl rw_seek
+    cbnz x0, 9f
+    ldp x0, x1, [x22, #RO_LIST]
+    str x0, [x20, #I_COMMENTS]
+    str w1, [x20, #I_NCOMMENTS]
+    ADDR x2, rw_cmp_comment
+    bl SYM(comments_sort)
+    b 8f
+7:  mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(96 + RO_SIZE)
+    ret
+END(row_one)
+
+// rw_cmp_comment(x0, x1 = COMMENT *): by the text of the date, then by the number
+rw_cmp_comment:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, x0, #C_ORDER
+    add x1, x1, #C_ORDER
+    bl SYM(k_compare)
+    cbnz x0, 1f
+    ldr x9, [x19, #C_NUMBER]
+    ldr x10, [x20, #C_NUMBER]
+    cmp x9, x10
+    cset x0, gt
+    csinv x0, x0, xzr, ge
+1:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t row_dependents(SETUP *, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count): 0 or NOT_MINE
+FN(row_dependents)
+    stp x29, x30, [sp, #-(48 + RO_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x3
+    mov x20, x4
+    add x21, sp, #48
+    stp x1, x2, [x21, #RO_ID]
+    bl rw_db
+    cbz x0, 9f
+    str x0, [x21, #RO_DB]
+    ldr w1, [x0, #DB_ROOT_IDX_DEPS_TARGET]
+    mov x9, #D_TARGET
+    str x9, [x21, #RO_WHICH]
+    mov x0, x21
+    ADDR x2, rw_one_link
+    bl rw_seek
+    cbnz x0, 9f
+    ldp x9, x10, [x21, #RO_LIST]
+    str x9, [x19]
+    str x10, [x20]
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + RO_SIZE)
+    ret
+END(row_dependents)
+
+// rw_config_row(x0 = DB_ROW, x1 = V_*, 32 bytes, and behind them the SETUP): `config` has no key twice (S13.3.7), and a prefix there
+// has to be one that `br` could use, or some commands fail: SU_BAD_PREFIX
+rw_config_row:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x20, x1
+    add x1, sp, #48
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldp x21, x22, [x20, #V_P]       // those before
+    mov x0, x20
+    mov x1, #16
+    bl rw_room
+    mov x19, x0
+    mov x1, x0
+    add x0, sp, #48
+    bl rw_text
+    cbnz x0, 9f
+1:  cbz x22, 2f
+    mov x0, x21
+    ldp x1, x2, [x19]
+    bl rw_is
+    cbnz x0, 9f
+    add x21, x21, #16
+    sub x22, x22, #1
+    b 1b
+2:  mov x0, x19
+    ADDR x1, rw_prefix
+    mov x2, #12
+    bl rw_is
+    cbnz x0, 3f
+    mov x0, x19
+    ADDR x1, rw_prefix_dash
+    mov x2, #12
+    bl rw_is
+    cbnz x0, 3f
+    mov x0, x19
+    ADDR x1, rw_prefix_word
+    mov x2, #6
+    bl rw_is
+    cbz x0, 8f
+3:  ldr x9, [sp, #(48 + DV_SIZE)]   // small letters, digits, - and _, and the first a letter or a digit
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f
+    ldp x9, x10, [sp, #(48 + DV_SIZE + DV_PTR)]
+    cbz x10, 7f
+    ldrb w11, [x9]
+    cmp w11, #'-'
+    b.eq 7f
+    cmp w11, #'_'
+    b.eq 7f
+4:  ldrb w11, [x9], #1
+    sub w12, w11, #'a'
+    cmp w12, #26
+    b.lo 5f
+    sub w12, w11, #'0'
+    cmp w12, #10
+    b.lo 5f
+    cmp w11, #'-'
+    b.eq 5f
+    cmp w11, #'_'
+    b.ne 7f
+5:  subs x10, x10, #1
+    b.ne 4b
+    b 8f
+7:  ldr x9, [x20, #32]
+    mov x10, #1
+    str x10, [x9, #SU_BAD_PREFIX]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// rw_is_word(x0, x1 = a text): 1 if it isn't empty and has only small letters, digits, _ and -, which is how `br` writes a status, a
+// type and the kind of a link. Of others the case may matter.
+rw_is_word:
+    cbz x1, 2f
+1:  ldrb w9, [x0], #1
+    sub w10, w9, #'a'
+    cmp w10, #26
+    b.lo 3f
+    sub w10, w9, #'0'
+    cmp w10, #10
+    b.lo 3f
+    cmp w9, #'_'
+    b.eq 3f
+    cmp w9, #'-'
+    b.ne 2f
+3:  subs x1, x1, #1
+    b.ne 1b
+    mov x0, #1
+    ret
+2:  mov x0, #0
+    ret
+
 RODATA
 .p2align 1
 // The columns of `issues`: where each goes in an ISSUE, and what it has to be
@@ -1174,6 +1692,9 @@ rw_three:
     .byte 136
     .asciz "-shm"
     .byte 0
+rw_prefix:    .ascii "issue_prefix"
+rw_prefix_dash: .ascii "issue-prefix"
+rw_prefix_word: .ascii "prefix"
 rw_true:      .ascii "true"
 rw_one:       .ascii "1"
 rw_stale:     .ascii "stale"

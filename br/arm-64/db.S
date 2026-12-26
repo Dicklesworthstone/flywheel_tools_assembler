@@ -270,6 +270,18 @@ L_check_header:
     ret
 
 // ============================================================================
+// int64_t root_check(DB *db, uint32_t root): 0 if the first page of a table is sound, else NOT_MINE
+FN(root_check)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w2, #0
+    bl L_check_page_hdr
+    cmp x0, #0
+    csetm x0, eq
+    ldp x29, x30, [sp], #16
+    ret
+END(root_check)
+
 // Internal helper: L_check_page_hdr(x0=db, x1=pgno, w2=want_index [0=tbl,1=idx,2=any])
 // Returns: x0=page_ptr (or 0 on error), w1=kind, w2=cells, w3=ptr_start
 // Validates page number, page type, cell pointer array, content offset, and every cell pointer.
@@ -1389,6 +1401,8 @@ FN(index_seek)
     tbnz x0, #63, 9f                // col0 < key after lower bound -> corrupt index!
     cbnz x0, 7f                     // col0 > key -> done!
     // Match! Invoke cb(&row, ctx)
+    sub x5, x24, #1                 // the comparison changed x5
+    add x5, x23, x5, lsl #5
     stp x5, x9, [sp, #-16]!
     add x0, sp, #(96 + 16)
     ldr x1, [sp, #(152 + 16)]       // ctx

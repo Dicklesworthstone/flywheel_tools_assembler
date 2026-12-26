@@ -5,6 +5,9 @@
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR 2
+#define DE_LENGTH 16
+#define DT_DIR 4
+#define DT_REG 8
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define MAP_PRIVATE 2
@@ -25,6 +28,8 @@
 #define STAT_MTIME_OFF 48  /* seconds, then nanoseconds, i64 both */
 #define STAT_CTIME_OFF 64
 #define STAT_MODE_OFF 4    /* u16 */
+#define DE_TYPE 20         /* an entry of a folder: u16 length at 16, u8 type, name */
+#define DE_NAME 21
 #define STAT_STRUCT 144
 #else
 #define O_NONBLOCK 0x800
@@ -39,6 +44,8 @@
 #define STAT_MTIME_OFF 88
 #define STAT_CTIME_OFF 104
 #define STAT_STRUCT 144
+#define DE_TYPE 18
+#define DE_NAME 19
 #ifdef __aarch64__
 #define O_DIRECTORY 0x4000
 #define O_NOFOLLOW 0x8000
@@ -50,6 +57,7 @@
 #define NR_renameat 38
 #define NR_openat 56
 #define NR_close 57
+#define NR_getdents64 61
 #define NR_lseek 62
 #define NR_read 63
 #define NR_write 64

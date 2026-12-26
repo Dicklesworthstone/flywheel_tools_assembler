@@ -111,7 +111,8 @@
 #define C_AUTHOR 24
 #define C_TEXT 40
 #define C_CREATED_AT 56
-#define COMMENT_SIZE 72
+#define C_ORDER 72         /* what store.S sorts by: seconds and u32 nanoseconds (the file), or the text of the row's date */
+#define COMMENT_SIZE 96
 
 /* ---- setup: which files. Every path has a NUL behind it, which its length doesn't count. */
 #define SU_DIR 0           /* STR: the .beads folder */
@@ -123,6 +124,7 @@
 #define SU_CACHE 72        /* store.S: address of the SET once it is read, 0 at first */
 #define SU_OPENED 80       /* rows.S: address of the DB once it is open and its rows may answer */
 #define SU_ASKS_WAITS 88   /* rows.S, u64: 1 if `br` would ask blocked_issues_cache who waits */
+#define SU_BAD_PREFIX 96   /* rows.S, u64: 1 if `config` has a prefix that br can't use, with which show, comments and writes fail */
 #define SU_SIZE 128
 
 /* ---- line: a command's own words and options, in the order of the line */
