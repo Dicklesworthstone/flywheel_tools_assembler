@@ -1,0 +1,4 @@
+/* handlers.h: the commands that are native, for both machines. One line each: HANDLER(id, "first word", function).
+ * The function takes nothing (g_ctx has the line), and returns a status or NOT_MINE. */
+HANDLER(version_flag, "--version", cmd_version_flag)
+HANDLER(version_short, "-V", cmd_version_flag)

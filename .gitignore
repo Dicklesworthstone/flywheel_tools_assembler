@@ -1,0 +1,6 @@
+br/out/
+.DS_Store
+__pycache__/
+.beads/*
+!.beads/issues.jsonl
+!.beads/config.yaml

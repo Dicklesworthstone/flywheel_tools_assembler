@@ -1,0 +1,108 @@
+"""native.py: which of br's captured cases the assembly answers by itself, and whether any answer is wrong.
+
+    python3 -I native.py --port PORT_FOLDER --skill SKILL_SCRIPTS --br BR [--runner WORDS] [--jobs N] [--command WORD[,WORD..]]
+                         [--only TEXT] [--part I/N] [--show N]
+
+PORT_FOLDER is beads_rattle (cases.tsv, goldens.json, legacy/oracle_port.py), SKILL_SCRIPTS holds porting-to-rattle's cases.py.
+Each case runs with BR_ASM_NO_FALLBACK=1, where a command that isn't native ends with 97. The wrapper that this makes for each
+worker notes that in a file of its own, so a case that `br` refuses with 7 can't pass because the assembly didn't try.
+
+native  the same status and output as br's, by the assembly alone
+handed  it said NOT_MINE. Work left to do, and no mistake
+WRONG   it answered, and otherwise than br. A bug, always
+The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
+"""
+import argparse
+import collections
+import json
+import os
+import pathlib
+import queue
+import shlex
+import sys
+import tempfile
+import types
+from concurrent.futures import ThreadPoolExecutor
+
+
+def command_of(arguments):
+    words = [word for word in arguments if not word.startswith(("@", "-"))]
+    return words[0] if words else "(none)"
+
+
+def main():
+    sys.stdout.reconfigure(errors="backslashreplace")   # some cases have words that are no UTF-8
+    options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    options.add_argument("--port", type=pathlib.Path, required=True)
+    options.add_argument("--skill", type=pathlib.Path, required=True)
+    options.add_argument("--br", type=pathlib.Path, required=True)
+    options.add_argument("--runner", default="")
+    options.add_argument("--jobs", type=int, default=16)
+    options.add_argument("--command", default="")
+    options.add_argument("--only", default="")
+    options.add_argument("--part", default="0/1")
+    options.add_argument("--show", type=int, default=12)
+    args = options.parse_args()
+    # cases.py is a script: its definitions, without the call at its end.
+    text = (args.skill / "cases.py").read_text(encoding="utf-8")
+    lib = types.ModuleType("cases")
+    lib.__file__ = str(args.skill / "cases.py")
+    exec(compile(text[:text.index("\ndef main():")], lib.__file__, "exec"), lib.__dict__)
+    program = args.br.resolve()
+    os.chdir(args.port)
+    cases, goldens = lib.read_cases(pathlib.Path("cases.tsv")), lib.read_goldens(pathlib.Path("goldens.json"))["cases"]
+    total = len(cases)
+    wanted = set(args.command.split(",")) if args.command else None
+    part, parts = map(int, args.part.split("/"))
+    asked = [case for case in cases
+             if case.name in goldens and args.only in case.name and (wanted is None or command_of(case.arguments) in wanted)]
+    asked = asked[part::parts]
+    if not asked:
+        sys.exit("error: no case is left")
+
+    with tempfile.TemporaryDirectory() as folder:
+        workers = queue.Queue()
+        for number in range(args.jobs):
+            place = pathlib.Path(folder, f"w{number}")
+            place.mkdir()
+            marker, wrapper = place / "handed", place / "br"
+            wrapper.write_text(f"#!/bin/sh\nBR_ASM_NO_FALLBACK=1 {args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
+                               f"[ $s = 97 ] || exit $s\necho x >> {shlex.quote(str(marker))}\nexit 7\n")
+            wrapper.chmod(0o755)
+            workers.put((marker, wrapper))
+
+        def one(case):
+            marker, wrapper = workers.get()
+            try:
+                before = marker.stat().st_size if marker.exists() else 0
+                got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper)], case, 60)
+                if marker.exists() and marker.stat().st_size > before:
+                    return "handed", ""
+            finally:
+                workers.put((marker, wrapper))
+            if got is None:
+                return "WRONG", "over 60 s"
+            golden = goldens[case.name]
+            text = lib.difference({"exit": golden["exit"], "out": lib.unpack(golden["out"]), "err": got["err"]}, got)
+            return ("WRONG", text) if text else ("native", "")
+
+        with ThreadPoolExecutor(args.jobs) as pool:
+            answers = list(pool.map(one, asked))
+    table = collections.defaultdict(collections.Counter)
+    counts, shown = collections.Counter(), 0
+    for case, (kind, text) in zip(asked, answers):
+        table[command_of(case.arguments)][kind] += 1
+        counts[kind] += 1
+        if kind == "WRONG" and shown < args.show:
+            shown += 1
+            print(f"WRONG {case.name} {json.dumps(case.arguments)[:200]}: {text[:300]}")
+    for name, row in sorted(table.items(), key=lambda item: (-item[1]["native"], item[0])):
+        if row["native"] or row["WRONG"]:
+            print(f"{name:18} native {row['native']:6} handed {row['handed']:6} WRONG {row['WRONG']:5}")
+    print(json.dumps({"native": counts["native"], "handed": counts["handed"], "wrong": counts["WRONG"], "asked": len(asked),
+                      "all_cases": total}))
+    return 1 if counts["WRONG"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

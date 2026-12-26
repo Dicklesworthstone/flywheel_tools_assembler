@@ -1,0 +1,88 @@
+/* sysdef.h: numbers that differ between Linux on x86-64, Linux on arm64, and macOS. Only rt.S makes system calls. */
+#ifndef BR_SYSDEF_H
+#define BR_SYSDEF_H
+
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR 2
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_PRIVATE 2
+#define AT_ENOENT 2
+
+#ifdef __APPLE__
+#define O_NONBLOCK 0x4
+#define O_CREAT 0x200
+#define O_TRUNC 0x400
+#define O_EXCL 0x800
+#define O_NOFOLLOW 0x100
+#define O_DIRECTORY 0x100000
+#define O_CLOEXEC 0x1000000
+#define MAP_ANON 0x1000
+#define MAP_NORESERVE 0x40
+#define STAT_SIZE_OFF 96
+#define STAT_MODE_OFF 4    /* u16 */
+#define STAT_STRUCT 144
+#else
+#define O_NONBLOCK 0x800
+#define O_CREAT 0x40
+#define O_TRUNC 0x200
+#define O_EXCL 0x80
+#define O_CLOEXEC 0x80000
+#define MAP_ANON 0x20
+#define MAP_NORESERVE 0x4000
+#define STAT_SIZE_OFF 48
+#define STAT_STRUCT 144
+#ifdef __aarch64__
+#define O_DIRECTORY 0x4000
+#define O_NOFOLLOW 0x8000
+#define STAT_MODE_OFF 16   /* u32 */
+#define NR_ioctl 29
+#define NR_flock 32
+#define NR_mkdirat 34
+#define NR_unlinkat 35
+#define NR_renameat 38
+#define NR_openat 56
+#define NR_close 57
+#define NR_lseek 62
+#define NR_read 63
+#define NR_write 64
+#define NR_pread64 67
+#define NR_readlinkat 78
+#define NR_fstat 80
+#define NR_fsync 82
+#define NR_exit_group 94
+#define NR_clock_gettime 113
+#define NR_getpid 172
+#define NR_munmap 215
+#define NR_execve 221
+#define NR_mmap 222
+#else
+#define O_DIRECTORY 0x10000
+#define O_NOFOLLOW 0x20000
+#define STAT_MODE_OFF 24   /* u32 */
+#define NR_read 0
+#define NR_write 1
+#define NR_close 3
+#define NR_fstat 5
+#define NR_lseek 8
+#define NR_mmap 9
+#define NR_munmap 11
+#define NR_ioctl 16
+#define NR_pread64 17
+#define NR_getpid 39
+#define NR_execve 59
+#define NR_flock 73
+#define NR_fsync 74
+#define NR_clock_gettime 228
+#define NR_exit_group 231
+#define NR_openat 257
+#define NR_mkdirat 258
+#define NR_unlinkat 263
+#define NR_renameat 264
+#define NR_readlinkat 267
+#endif
+#define AT_FDCWD (-100)
+#endif
+
+#endif

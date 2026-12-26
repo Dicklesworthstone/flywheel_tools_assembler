@@ -1,0 +1,122 @@
+/* layout.h: the shared contract between modules. Byte offsets, for .S and .c alike.
+ * ONE OWNER: the orchestrator. Ask by Agent Mail before you change a line here; adding at the end of a struct is cheap,
+ * moving a field is not.
+ *
+ * STR      16 bytes: address, length. A missing text has address 0. Texts are not NUL-terminated.
+ * Results  a function that can meet input it doesn't handle returns NOT_MINE. The caller passes it up unchanged, and
+ *          main.S hands the whole command to br-full. So nothing may be written, created or locked before the
+ *          handler is sure of its answer: output goes to the out buffer, which main.S writes at the end.
+ */
+#ifndef BR_LAYOUT_H
+#define BR_LAYOUT_H
+
+#define NOT_MINE (-1)
+
+/* ---- ctx: one per process, symbol g_ctx */
+#define CTX_ARGC 0
+#define CTX_ARGV 8
+#define CTX_ENVP 16
+#define CTX_ARENA_CUR 24   /* bump allocator: next free byte, 16-aligned on return */
+#define CTX_ARENA_END 32
+#define CTX_OUT_PTR 40     /* the answer, written once by main.S */
+#define CTX_OUT_LEN 48
+#define CTX_OUT_CAP 56
+#define CTX_NOW_SEC 64     /* seconds since 1970: --now, or the clock */
+#define CTX_NOW_NSEC 72
+#define CTX_FLAGS 80       /* F_* below */
+#define CTX_CMD 88         /* index of the command word in argv, 0 if none */
+#define CTX_NO_FALLBACK 96 /* BR_ASM_NO_FALLBACK is set: end with 7 where br-full would run */
+#define CTX_SIZE 256
+
+#define F_JSON 1           /* --json, --robot or --format json */
+#define F_NO_DB 2
+#define F_QUIET 4
+#define F_NO_COLOR 8
+
+/* ---- issue: one row or one line, ISSUE_SIZE bytes. Texts point into the mapped file, the database or the arena.
+ * I_RAW has a bit for each STR field, by its index (offset - I_ID) / 16: set if the text is still JSON-escaped (it came from
+ * a line and has a backslash), clear if it is plain UTF-8. */
+#define I_ID 0
+#define I_TITLE 16
+#define I_DESCRIPTION 32
+#define I_DESIGN 48
+#define I_ACCEPTANCE 64
+#define I_PREREQUISITES 80
+#define I_NOTES 96
+#define I_STATUS 112
+#define I_TYPE 128
+#define I_ASSIGNEE 144
+#define I_OWNER 160
+#define I_CREATED_AT 176
+#define I_CREATED_BY 192
+#define I_UPDATED_AT 208
+#define I_CLOSED_AT 224
+#define I_CLOSE_REASON 240
+#define I_CLOSED_BY_SESSION 256
+#define I_DUE_AT 272
+#define I_DEFER_UNTIL 288
+#define I_EXTERNAL_REF 304
+#define I_SOURCE_SYSTEM 320
+#define I_SOURCE_REPO 336
+#define I_SOURCE_REPO_PATH 352
+#define I_AGENT_CONTEXT 368
+#define I_DELETED_AT 384
+#define I_DELETED_BY 400
+#define I_DELETE_REASON 416
+#define I_ORIGINAL_TYPE 432
+#define I_COMPACTED_AT 448
+#define I_COMPACTED_AT_COMMIT 464
+#define I_SENDER 480
+#define I_RAW 496          /* u64 */
+#define I_PRIORITY 504     /* u32 */
+#define I_BITS 508         /* u32, IB_* */
+#define I_MINUTES 512      /* i64, only with IB_MINUTES */
+#define I_COMPACTION 520   /* i64 */
+#define I_ORIGINAL_SIZE 528 /* i64 */
+#define I_CREATED_SEC 536  /* i64, seconds since 1970 */
+#define I_UPDATED_SEC 544
+#define I_DEFER_SEC 552    /* i64 min if there is none */
+#define I_CREATED_NS 560   /* u32 */
+#define I_UPDATED_NS 564
+#define I_LABELS 568       /* address of STRs, sorted, once each */
+#define I_NLABELS 576      /* u32 */
+#define I_NDEPS 580        /* u32 */
+#define I_DEPS 584         /* address of DEPs */
+#define I_COMMENTS 592     /* address of COMMENTs */
+#define I_NCOMMENTS 600    /* u32 */
+#define I_LINE 604         /* u32, from 1; 0 for a row */
+#define I_ROWID 608        /* i64 */
+#define ISSUE_SIZE 640
+
+#define IB_PINNED 1
+#define IB_TEMPLATE 2
+#define IB_WISP 4
+#define IB_MINUTES 8
+#define IB_TERMINAL 16     /* closed or tombstone */
+
+#define D_ISSUE_ID 0       /* DEP: STRs, then the date */
+#define D_TARGET 16
+#define D_TYPE 32
+#define D_CREATED_AT 48
+#define D_CREATED_BY 64
+#define D_METADATA 80
+#define D_THREAD 96
+#define D_CREATED_SEC 112
+#define D_CREATED_NS 120
+#define DEP_SIZE 128
+
+#define C_NUMBER 0         /* COMMENT: i64, then STRs */
+#define C_ISSUE_ID 8
+#define C_AUTHOR 24
+#define C_TEXT 40
+#define C_CREATED_AT 56
+#define COMMENT_SIZE 72
+
+/* ---- issue set: what a reader gives a command */
+#define S_ISSUES 0         /* address of ISSUEs, in file or rowid order */
+#define S_COUNT 8
+#define S_HASH 16          /* open addressing, u32 index + 1, by id; 0 is empty */
+#define S_HASH_MASK 24
+#define SET_SIZE 64
+
+#endif
