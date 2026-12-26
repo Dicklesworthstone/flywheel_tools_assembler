@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.kernels.crate.given use k_line-given
+from Rattle.kernels.specs use is_inside
+from native.List use get_or, length
+from std.Bool use true
+from std.Path use ◌≡◌
+
+abbrev pub k_line {𝓁} : k_line-given {𝓁, _}
+k_line = record {
+  rest = λ now.
+      (now.i ≤ length now.text.now)
+      × ((j : ℕ) → j < now.i → is_inside (get_or now.text.now j 0) ≡ true);
+  rest-measure = λ now. length now.text - now.i;
+}

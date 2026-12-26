@@ -1,0 +1,88 @@
+-- About `run_of`, and about masks. Nothing here knows a kernel.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌*◌
+from RattleAssembly.Proofs.Masks use with_bits-lt
+from RattleAssembly.Wide use with_bits
+from Rattle.kernels.specs use run_of
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- A place before which all is good, and which is the end or isn't good, is where the run ends.
+pub is_run : (good : ℕ → Bool) (text : List ℕ) (i : ℕ)
+    → i ≤ length text
+    → ((j : ℕ) → j < i → good (get_or text j 0) ≡ true)
+    → (i < length text → good (get_or text i 0) ≡ false)
+    → i ≡ run_of good text
+unfolding run_of
+is_run good [] i fits _ _ = omega
+is_run good (byte ∷ rest) zero _ _ ends =
+    let bad : good byte ≡ false = ends omega in
+    grind only bad
+is_run good (byte ∷ rest) (suc i) fits below ends =
+    let first : good byte ≡ true = below 0 omega in
+    let later : i ≡ run_of good rest =
+      is_run good rest i omega (λ j is_in. below (suc j) omega) (λ more. ends omega) in
+    grind only (first, later)
+
+pub run_of-le : (good : ℕ → Bool) (text : List ℕ) → run_of good text ≤ length text
+unfolding run_of
+run_of-le good [] = omega
+run_of-le good (byte ∷ rest) = by_first (good byte) (run_of-le good rest)
+  where
+    by_first : (first : Bool)
+        → run_of good rest ≤ length rest
+        → cond first (run_of good rest + 1) 0 ≤ suc (length rest)
+    by_first true fits = omega
+    by_first false _ = omega
+
+-- A mask that is 0 has no bit.
+pub no_bits : (count : ℕ) (f : ℕ → Bool) → with_bits count f ≡ 0 → (k : ℕ) → k < count → f k ≡ false
+unfolding with_bits
+no_bits zero _ _ _ _never = absurd omega
+no_bits (suc count) f is_zero k is_in =
+    by_last (f count) refl is_zero (λ rest_zero. no_bits count f rest_zero k)
+  where
+    by_place : (gap : ℕ) → count ≡ k + gap → f count ≡ false → (k < count → f k ≡ false) → f k ≡ false
+    by_place zero is_same is_last _ = let same : k ≡ count = omega in rw same is_last
+    by_place (suc gap) is_earlier _ earlier = earlier omega
+
+    by_last : (last : Bool)
+        → f count ≡ last
+        → with_bits count f + 2 ^ count * cond last 1 0 ≡ 0
+        → (with_bits count f ≡ 0 → k < count → f k ≡ false)
+        → f k ≡ false
+    by_last true _ sum _ = absurd (omega (two-pow-pos count))
+    by_last false is_last sum earlier = by_place (count - k) omega is_last (earlier omega)
+
+-- As a jump sees it that wasn't taken.
+pub all_clear : {count : ℕ} {f : ℕ → Bool}
+    → not (eqb (with_bits count f) 0) ≡ false
+    → (k : ℕ) → k < count → f k ≡ false
+all_clear {count} {f} none = no_bits count f (grind only none)
+
+-- What is good before `i`, and for `count` more, is good before their sum.
+pub longer : (good : ℕ → Bool) (text : List ℕ) (i count : ℕ)
+    → ((j : ℕ) → j < i → good (get_or text j 0) ≡ true)
+    → ((k : ℕ) → k < count → good (get_or text (i + k) 0) ≡ true)
+    → (j : ℕ) → j < i + count → good (get_or text j 0) ≡ true
+longer good text i count below more j is_in = by_side (i - j) (j - i) refl refl
+  where
+    by_side : (before after : ℕ) → i - j ≡ before → j - i ≡ after → good (get_or text j 0) ≡ true
+    by_side (suc _) _ is_before _ = below j omega
+    by_side zero after is_behind is_after = let same : i + after ≡ j = omega in rw (← same) (more after omega)
+
+pub found : (text : List ℕ) (i byte : ℕ) → get_elem? text i ≡ some byte → get_or text i 0 ≡ byte
+found [] i byte is_there = grind
+found (_ ∷ _) zero byte is_there = grind
+found (_ ∷ rest) (suc i) byte is_there = found rest i byte is_there
+
+-- Behind the end `get_or` gives 0, so all that it gives are bytes.
+pub all_bytes : (text : List ℕ) → ((i : ℕ) → i < length text → get_or text i 0 < 256) → (i : ℕ) → get_or text i 0 < 256
+all_bytes [] _ i = grind
+all_bytes (_ ∷ _) each zero = each 0 omega
+all_bytes (_ ∷ rest) each (suc i) = all_bytes rest (λ j is_in. each (suc j) omega) i

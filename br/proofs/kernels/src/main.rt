@@ -1,0 +1,24 @@
+//! The kernels of br/x86-64/kern.S that Rattle proves: each is an `asm fn`, whose machine code meets the contract that its
+//! plain loop meets. The contracts are those of beads_rattle's fast.rt, with one more clause: an `asm fn` has to allow one answer.
+#![targets("x86_64-linux")]
+
+/// How long the line is that begins here.
+#[total]
+asm fn k_line(text: &[u8]) -> usize
+    ensures { result ≡ specs.run_of specs.is_inside text.now }
+    for "x86-64-v3" { specs.line_in_avx2 }
+{
+    let mut i = 0;
+    'rest: while i < text.len() {
+        if text[i] == 10 {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", k_line(b"a line that is longer than one vector of 32 bytes\nand another"));
+}

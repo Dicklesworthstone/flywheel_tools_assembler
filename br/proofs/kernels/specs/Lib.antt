@@ -1,0 +1,16 @@
+pub mod Line
+pub from Line use body as line_in_avx2
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+
+-- How many bytes at the front are good.
+unfoldable pub run_of : (ℕ → Bool) → List ℕ → ℕ
+run_of _ [] = 0
+run_of good (byte ∷ rest) = cond (good byte) (run_of good rest + 1) 0
+
+-- The line goes on. The same words as in beads_rattle/specs/Fast.antt.
+abbrev pub is_inside : ℕ → Bool
+is_inside byte = cond (eqb byte 10) false true
