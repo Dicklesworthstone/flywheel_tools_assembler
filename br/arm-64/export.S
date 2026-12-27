@@ -4,6 +4,8 @@
 // in br's order (in place when all changed ids exist and no non-wisp tombstone is present, else sorted by id as bytes).
 #include "asm.h"
 #include "layout.h"
+#include "db.h"
+#include "page.h"
 
 // Field kinds for ex_fields table (32-byte aligned entries)
 #define EF_ALWAYS    0      // text, always emitted
@@ -17,7 +19,19 @@
 #define EF_CLOSED    8      // closed_at (S2.6.5 + br delete)
 #define EF_REPO      9      // source_repo ("." if empty)
 #define EF_FLAG      10     // boolean flag in I_BITS (offset = IB_*)
-#define EF_END       11
+#define EF_BYPASS    11     // optional close_metadata bypass JSON fragment
+#define EF_END       12
+
+// EXPORT_BYPASS (32 bytes, shift 5): one close_metadata row with bypassed_policy==1
+#define EXB_ID       0      // STR (16)
+#define EXB_EXTRA    16     // STR (16)
+#define EXB_SIZE     32
+
+// JSONV constants (matching api.h & jsonv.S)
+#define EX_JV_STR    5
+#define EX_JV_ARRAY  6
+#define EX_JV_SIZE   24
+#define EX_JERR_SIZE 32
 
 // DEP_PREP (64 bytes, shift 6): prepared dependency for sorting and emission
 #define DP_DEP       0      // const DEP *
@@ -78,6 +92,7 @@ ex_fields:
     EX_FIELD EF_CLOSED,   I_CLOSED_AT,           ",\"closed_at\":"
     EX_FIELD EF_TEXT,     I_CLOSE_REASON,        ",\"close_reason\":"
     EX_FIELD EF_TEXT,     I_CLOSED_BY_SESSION,   ",\"closed_by_session\":"
+    EX_FIELD EF_BYPASS,   0,                     ""
     EX_FIELD EF_DATE_OPT, I_DUE_AT,              ",\"due_at\":"
     EX_FIELD EF_DATE_OPT, I_DEFER_UNTIL,         ",\"defer_until\":"
     EX_FIELD EF_TEXT,     I_EXTERNAL_REF,        ",\"external_ref\":"
@@ -99,6 +114,7 @@ ex_fields:
 
 TEXT_LIT ex_lit_quote,      "\""
 TEXT_LIT ex_lit_comma,      ","
+TEXT_LIT ex_lit_nl,         "\n"
 TEXT_LIT ex_lit_rbrack,     "]"
 TEXT_LIT ex_lit_rbrace,     "}"
 TEXT_LIT ex_lit_dot,        "."
@@ -108,6 +124,9 @@ TEXT_LIT ex_lit_empty_obj,  "{}"
 TEXT_LIT ex_lit_labels,     ",\"labels\":["
 TEXT_LIT ex_lit_deps,       ",\"dependencies\":["
 TEXT_LIT ex_lit_cmts,       ",\"comments\":["
+TEXT_LIT ex_lit_byp_pol,    ",\"bypassed_policy\":true"
+TEXT_LIT ex_lit_byp_reason, ",\"bypass_reason\":"
+TEXT_LIT ex_lit_byp_gates,  ",\"policy_gates_fired\":["
 
 TEXT_LIT ex_dep_k_iid,      "{\"issue_id\":"
 TEXT_LIT ex_dep_k_target,   ",\"depends_on_id\":"
@@ -532,12 +551,431 @@ ex_cmp_linerec:
     b SYM(k_compare)                // LR_ID is at offset 0
 
 // ============================================================================
+// close_metadata bypass audit export (shared by export_file_db, export_line_db, cmd_sync)
+// ============================================================================
+
+// ex_format_bypass(x0 = const DB_VAL vals[7], x1 = STR *out) -> x0 (0 ok, NOT_MINE err)
+// Formats ',"bypassed_policy":true[,"bypass_reason":...][,"policy_gates_fired":[...]]' into arena when col 4 == 1.
+.p2align 2
+ex_format_bypass:
+    sub sp, sp, #128
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..87]   = JSONV (24 bytes)
+    // [sp, #96..127]  = JSONV_ERR (32 bytes)
+    mov x19, x0                     // vals
+    mov x20, x1                     // out
+    stp xzr, xzr, [x20]
+
+    // Only bypassed_policy == INT(1)
+    ldr x9, [x19, #(4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne .Lfb_ok
+    ldr x9, [x19, #(4 * DV_SIZE + DV_INT)]
+    cmp x9, #1
+    b.ne .Lfb_ok
+
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    ADDR x0, ex_lit_byp_pol
+    mov x1, #ex_lit_byp_pol_len
+    bl SYM(out_bytes)
+
+    // col 5: bypass_reason (TEXT, emitted even when empty "")
+    ldr x9, [x19, #(5 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne .Lfb_gates
+    ADDR x0, ex_lit_byp_reason
+    mov x1, #ex_lit_byp_reason_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #(5 * DV_SIZE + DV_PTR)]
+    bl SYM(out_quoted)
+
+.Lfb_gates:
+    // col 6: policy_gates_fired (TEXT -> valid JSON array of strings, matching store.rt::close_fragment)
+    ldr x9, [x19, #(6 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne .Lfb_finish
+    ldp x0, x1, [x19, #(6 * DV_SIZE + DV_PTR)]
+    add x2, sp, #64
+    add x3, sp, #96
+    bl SYM(jsonv_parse)
+    cbnz x0, .Lfb_finish
+    ldr x9, [sp, #64]               // jv.kind
+    cmp x9, #EX_JV_ARRAY
+    b.ne .Lfb_finish
+    ldp x23, x24, [sp, #72]         // elems (JSONV *), count
+    mov x9, #0
+.Lfb_chk_strs:
+    cmp x9, x24
+    b.hs .Lfb_emit_gates
+    mov x10, #EX_JV_SIZE
+    madd x10, x9, x10, x23
+    ldr x11, [x10]
+    cmp x11, #EX_JV_STR
+    b.ne .Lfb_finish                // non-string element -> omit policy_gates_fired
+    add x9, x9, #1
+    b .Lfb_chk_strs
+
+.Lfb_emit_gates:
+    ADDR x0, ex_lit_byp_gates
+    mov x1, #ex_lit_byp_gates_len
+    bl SYM(out_bytes)
+    mov x19, #0                     // reuse x19 as loop idx
+.Lfb_gl:
+    cmp x19, x24
+    b.hs .Lfb_gd
+    cbz x19, .Lfb_g1
+    ADDR x0, ex_lit_comma
+    mov x1, #1
+    bl SYM(out_bytes)
+.Lfb_g1:
+    mov x10, #EX_JV_SIZE
+    madd x10, x19, x10, x23
+    ldp x0, x1, [x10, #8]           // JV_STR a=p, b=n
+    bl SYM(out_quoted)
+    add x19, x19, #1
+    b .Lfb_gl
+.Lfb_gd:
+    ADDR x0, ex_lit_rbrack
+    mov x1, #1
+    bl SYM(out_bytes)
+
+.Lfb_finish:
+    ldr x9, [x21, #CTX_OUT_LEN]
+    sub x23, x9, x22                // extra_len
+    str x22, [x21, #CTX_OUT_LEN]
+    add x0, x23, #1
+    bl SYM(arena_alloc)
+    mov x24, x0
+    ldr x1, [x21, #CTX_OUT_PTR]
+    add x1, x1, x22
+    mov x2, x23
+    bl ex_memcpy
+    stp x24, x23, [x20]
+.Lfb_ok:
+    mov x0, #0
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #128
+    ret
+
+// ex_bypass_walk_cb(x0 = const DB_ROW *row, x1 = { EXPORT_BYPASS *ptr, u64 cnt, u64 cap } *acc) -> 0 or NOT_MINE
+.p2align 2
+ex_bypass_walk_cb:
+    sub sp, sp, #272
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..231]  = DB_VAL[7] (168B)
+    // [sp, #240..255] = STR extra
+    mov x19, x1                     // acc
+    add x1, sp, #64
+    mov x2, #7
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, .Lbw_ok
+    ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne .Lbw_ok
+    ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_INT)]
+    cmp x9, #1
+    b.ne .Lbw_ok
+    ldr x9, [sp, #(64 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne .Lbw_fail
+
+    // Copy id into arena
+    ldp x20, x21, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
+    add x0, x21, #1
+    bl SYM(arena_alloc)
+    mov x22, x0                     // id_copy
+    mov x1, x20
+    mov x2, x21
+    bl ex_memcpy
+
+    add x0, sp, #64
+    add x1, sp, #240
+    bl ex_format_bypass
+    cbnz x0, .Lbw_fail
+
+    // Append to acc
+    ldp x9, x10, [x19, #0]          // ptr, cnt
+    ldr x11, [x19, #16]             // cap
+    cmp x10, x11
+    b.lo .Lbw_store
+    lsl x11, x11, #1
+    mov x12, #8
+    cmp x11, x12
+    csel x11, x11, x12, hs
+    str x11, [x19, #16]
+    lsl x0, x11, #5                 // * 32
+    bl SYM(arena_alloc)
+    mov x23, x0
+    ldr x1, [x19, #0]
+    ldr x2, [x19, #8]
+    lsl x2, x2, #5
+    bl ex_memcpy
+    str x23, [x19, #0]
+    mov x9, x23
+    ldr x10, [x19, #8]
+.Lbw_store:
+    add x11, x9, x10, lsl #5
+    stp x22, x21, [x11, #EXB_ID]
+    ldp x12, x13, [sp, #240]
+    stp x12, x13, [x11, #EXB_EXTRA]
+    add x10, x10, #1
+    str x10, [x19, #8]
+.Lbw_ok:
+    mov x0, #0
+    b .Lbw_ret
+.Lbw_fail:
+    mov x0, #NOT_MINE
+.Lbw_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #272
+    ret
+
+// int64_t export_bypass_load(const DB *db, EXPORT_BYPASS **out, uint64_t *count)
+// Loads all close_metadata rows with bypassed_policy == 1 into an arena array. Returns 0 or NOT_MINE.
+FN(export_bypass_load)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = { ptr, cnt, cap }
+    mov x19, x1                     // out
+    mov x20, x2                     // count
+    str xzr, [x19]
+    str xzr, [x20]
+    cbz x0, .Lbl_ok
+    ldr w1, [x0, #DB_ROOT_CLOSE_META]
+    cbz w1, .Lbl_ok
+    stp xzr, xzr, [sp, #32]
+    str xzr, [sp, #48]
+    ADDR x2, ex_bypass_walk_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    cbnz x0, .Lbl_fail
+    ldp x9, x10, [sp, #32]
+    str x9, [x19]
+    str x10, [x20]
+.Lbl_ok:
+    mov x0, #0
+    b .Lbl_ret
+.Lbl_fail:
+    mov x0, #NOT_MINE
+.Lbl_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(export_bypass_load)
+
+// const STR *export_bypass_find(const EXPORT_BYPASS *arr, uint64_t count, const uint8_t *id_p, uint64_t id_n)
+// Returns pointer to EXB_EXTRA STR if issue_id is in arr, else 0.
+FN(export_bypass_find)
+    cbz x1, .Lbf_none
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // arr
+    mov x20, x1                     // count
+    mov x21, x2                     // id_p
+    mov x22, x3                     // id_n
+    mov x23, #0
+.Lbf_loop:
+    cmp x23, x20
+    b.hs .Lbf_ret0
+    add x24, x19, x23, lsl #5
+    ldp x0, x9, [x24, #EXB_ID]
+    cmp x9, x22
+    b.ne .Lbf_next
+    mov x1, x21
+    mov x2, x22
+    bl ex_bytes_eq
+    cbz x0, .Lbf_next
+    add x0, x24, #EXB_EXTRA
+    b .Lbf_done
+.Lbf_next:
+    add x23, x23, #1
+    b .Lbf_loop
+.Lbf_ret0:
+    mov x0, #0
+.Lbf_done:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+.Lbf_none:
+    mov x0, #0
+    ret
+END(export_bypass_find)
+
+// ex_bypass_one_cb(x0 = const DB_ROW *row, x1 = { STR target_id; STR out_extra; } *ctx) -> 0 continue, 1 found, NOT_MINE err
+.p2align 2
+ex_bypass_one_cb:
+    sub sp, sp, #240
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #48..215] = DB_VAL[7] (168B)
+    mov x19, x1
+    add x1, sp, #48
+    mov x2, #7
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, .Lbo_cont
+    ldr x9, [sp, #(48 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne .Lbo_cont
+    ldr x9, [sp, #(48 + 4 * DV_SIZE + DV_INT)]
+    cmp x9, #1
+    b.ne .Lbo_cont
+    ldr x9, [sp, #(48 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne .Lbo_fail
+    ldp x0, x9, [sp, #(48 + 0 * DV_SIZE + DV_PTR)]
+    ldp x1, x10, [x19, #0]
+    cmp x9, x10
+    b.ne .Lbo_cont
+    mov x2, x9
+    bl ex_bytes_eq
+    cbz x0, .Lbo_cont
+    add x0, sp, #48
+    add x1, x19, #16
+    bl ex_format_bypass
+    cbnz x0, .Lbo_fail
+    mov x0, #1                      // stop walk
+    b .Lbo_ret
+.Lbo_cont:
+    mov x0, #0
+    b .Lbo_ret
+.Lbo_fail:
+    mov x0, #NOT_MINE
+.Lbo_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #240
+    ret
+
+// void export_pager_view(const DB *db, const PAGER *pager, DB *view_out)
+// Builds a read-only DB view overlaying all dirty pages of `pager` on top of `db`.
+FN(export_pager_view)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // db
+    mov x20, x1                     // pager
+    mov x21, x2                     // view_out
+    mov x0, x21
+    mov x1, x19
+    mov x2, #DB_SIZE
+    bl ex_memcpy
+    cbz x20, .Lpv_ret
+    ldr w22, [x20, #PG_PAGE_COUNT]  // cur_pc
+    str x22, [x21, #DB_PAGE_COUNT]
+    add x0, x22, #1
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x21, #DB_WAL_TABLE]
+    // Copy committed db->wal_table[1..min(db->page_count, cur_pc)]
+    ldr x9, [x19, #DB_WAL_TABLE]
+    cbz x9, 2f
+    ldr x10, [x19, #DB_PAGE_COUNT]
+    cmp x10, x22
+    csel x10, x22, x10, hi
+    mov x11, #1
+1:  cmp x11, x10
+    b.hi 2f
+    ldr x12, [x9, x11, lsl #3]
+    str x12, [x0, x11, lsl #3]
+    add x11, x11, #1
+    b 1b
+2:  // Overlay pager->dirty[0..ndirty-1]
+    ldr w9, [x20, #PG_NDIRTY]
+    ldr x10, [x20, #PG_DIRTY]
+    ldr x11, [x20, #PG_PAGES]
+    mov x12, #0
+3:  cmp x12, x9
+    b.hs .Lpv_ret
+    ldr w13, [x10, x12, lsl #2]     // pgno
+    cbz w13, 4f
+    cmp x13, x22
+    b.hi 4f
+    ldr x14, [x11, x13, lsl #3]
+    str x14, [x0, x13, lsl #3]
+4:  add x12, x12, #1
+    b 3b
+.Lpv_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(export_pager_view)
+
+// ============================================================================
 // int64_t export_line(const ISSUE *issue)
+// int64_t export_line_db(const ISSUE *issue, const DB *db)
+// int64_t export_line_extra(const ISSUE *issue, const STR *extra)
 // Appends one JSONL line (without trailing '\n') to out_*. Returns 0 or NOT_MINE.
 // On NOT_MINE, restores CTX_OUT_LEN so nothing partial remains in out_.
 // ============================================================================
 FN(export_line)
-    stp x29, x30, [sp, #-160]!
+    mov x1, #0
+    b SYM(export_line_extra)
+END(export_line)
+
+FN(export_line_db)
+    cbz x1, 1f
+    ldr w9, [x1, #DB_ROOT_CLOSE_META]
+    cbnz w9, 2f
+1:  mov x1, #0
+    b SYM(export_line_extra)
+2:  stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR target_id
+    // [sp, #48..63] = STR out_extra
+    mov x19, x0                     // issue
+    mov x20, x1                     // db
+    cbz x19, 9f
+    stp xzr, xzr, [sp, #48]
+    mov x0, x19
+    mov x1, #I_ID
+    add x2, sp, #32
+    bl ex_issue_str
+    cbnz x0, 9f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_CLOSE_META]
+    ADDR x2, ex_bypass_one_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(export_line_extra)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(export_line_db)
+
+FN(export_line_extra)
+    stp x29, x30, [sp, #-176]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -550,7 +988,9 @@ FN(export_line)
     //   [sp, #112..127] = STR scratch / unescaped id
     //   [sp, #128..143] = DATE scratch
     //   [sp, #144..159] = STR issue_id (unescaped, saved for deps & comments)
+    //   [sp, #160]      = const STR *extra (bypass JSON fragment, or 0)
 
+    str x1, [sp, #160]
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_OUT_LEN]
     str x10, [sp, #96]
@@ -623,6 +1063,8 @@ FN(export_line)
     b.eq .Lel_fld_closed
     cmp w21, #EF_REPO
     b.eq .Lel_fld_repo
+    cmp w21, #EF_BYPASS
+    b.eq .Lel_fld_bypass
     // EF_FLAG
     ldr w9, [x19, #I_BITS]
     tst w9, w22
@@ -630,6 +1072,14 @@ FN(export_line)
     bl ex_name
     ADDR x0, ex_lit_true
     mov x1, #4
+    bl SYM(out_bytes)
+    b .Lel_fld_next
+
+.Lel_fld_bypass:
+    ldr x9, [sp, #160]
+    cbz x9, .Lel_fld_next
+    ldp x0, x1, [x9]
+    cbz x1, .Lel_fld_next
     bl SYM(out_bytes)
     b .Lel_fld_next
 
@@ -1097,9 +1547,9 @@ FN(export_line)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #160
+    ldp x29, x30, [sp], #176
     ret
-END(export_line)
+END(export_line_extra)
 
 // ============================================================================
 // Strict JSON line scanner for export_file
@@ -1569,6 +2019,17 @@ ex_is_conflict:
 9:  mov x0, #0
     ret
 
+// int64_t line_id(const uint8_t *p, uint64_t n, STR *id): the id of a line of issues.jsonl, as it stands there. 0 or NOT_MINE
+FN(line_id)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x1, x0, x1
+    add x3, sp, #16
+    bl ex_scan_line
+    ldp x29, x30, [sp], #32
+    ret
+END(line_id)
+
 // ex_scan_line(x0=p, x1=end, x2=STR* id_out, x3=uint64_t* flags_out) -> x0 (0 ok, NOT_MINE err)
 // flags_out: bit 0 = status is "tombstone" (ASCII case-insensitive), bit 1 = wisp (ephemeral:true or "-wisp-" in id).
 .p2align 2
@@ -1866,11 +2327,395 @@ ex_scan_line:
     ldp x29, x30, [sp], #80
     ret
 
+// ---- what `br` certifies before it exports the changed rows alone: the line of each issue in the file is the one that the database has a
+// receipt of, in metadata jsonl_row_hashes, {"id":"sha256 of the line",...} sorted by id; and the tombstones
+#define RH_ID   0       // STR
+#define RH_HEX  16      // const uint8_t *, 64 of them
+#define RH_SIZE 24
+
+#define EM_KEY  0       // STR
+#define EM_VAL  16      // STR
+#define EM_HAS  32      // u64
+#define EM_SIZE 48
+
+// fields of export_file_db's frame that ex_tomb_cb reads
+#define XF_CH_RECS  128
+#define XF_CH_HASH  136 // and the mask behind it
+#define XF_SORT     152
+#define XF_RECS     160
+#define XF_OLD_HASH 176 // and the mask behind it
+#define XF_DB       232
+
+RODATA
+TEXT_LIT ex_mk_rhash, "jsonl_row_hashes"
+TEXT
+
+// ex_meta_cb(const DB_ROW *, EM_*): 1 at the row of the key, with its value
+.p2align 2
+ex_meta_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL
+    mov x19, x0
+    mov x20, x1
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x9, [sp, #(32 + DV_PTR)]
+    ldp x1, x2, [x20, #EM_KEY]
+    cmp x9, x2
+    b.ne 8f
+    bl SYM(k_equal)
+    cbz x0, 8f
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x9, x10, [sp, #(32 + DV_PTR)]
+    stp x9, x10, [x20, #EM_VAL]
+    mov x0, #1
+    str x0, [x20, #EM_HAS]
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ex_receipts(const DB *db, uint64_t out[2]): the receipts and their number, 0 of them where there are none. 0, or NOT_MINE for a text that
+// isn't as `br` writes it
+.p2align 2
+ex_receipts:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80..127] = EM_*
+    mov x19, x1
+    stp xzr, xzr, [x19]
+    ADDR x9, ex_mk_rhash
+    mov x10, #ex_mk_rhash_len
+    stp x9, x10, [sp, #(80 + EM_KEY)]
+    str xzr, [sp, #(80 + EM_HAS)]
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    ADDR x2, ex_meta_cb
+    add x3, sp, #80
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    cbz x0, 8f
+    ldp x20, x21, [sp, #(80 + EM_VAL)]
+    add x21, x20, x21               // its end
+    sub x9, x21, x20
+    cmp x9, #2
+    b.lo 9f
+    ldrb w10, [x20], #1
+    cmp w10, #'{'
+    b.ne 9f
+    ldrb w10, [x20]
+    cmp w10, #'}'
+    b.ne 1f
+    cmp x9, #2
+    b.ne 9f
+    b 8f
+1:  lsr x9, x9, #6                  // each takes more than 64 bytes
+    add x9, x9, #1
+    mov x10, #RH_SIZE
+    mul x0, x9, x10
+    bl SYM(arena_alloc)
+    mov x22, x0
+    str x0, [x19]
+    mov x23, #0                     // how many
+2:  mov x9, #RH_SIZE                // "id":"64 digits" and then , or }
+    madd x24, x23, x9, x22
+    sub x9, x21, x20
+    cmp x9, #70
+    b.lo 9f
+    ldrb w9, [x20], #1
+    cmp w9, #'"'
+    b.ne 9f
+    mov x25, x20
+3:  cmp x20, x21
+    b.hs 9f
+    ldrb w9, [x20]
+    cmp w9, #'"'
+    b.eq 4f
+    cmp w9, #'\\'
+    b.eq 9f
+    cmp w9, #32
+    b.lo 9f
+    add x20, x20, #1
+    b 3b
+4:  sub x9, x20, x25
+    cbz x9, 9f
+    stp x25, x9, [x24, #RH_ID]
+    sub x9, x21, x20
+    cmp x9, #69                     // ":" 64 digits, " and one more
+    b.lo 9f
+    ldrb w9, [x20, #1]
+    cmp w9, #':'
+    b.ne 9f
+    ldrb w9, [x20, #2]
+    cmp w9, #'"'
+    b.ne 9f
+    add x9, x20, #3
+    str x9, [x24, #RH_HEX]
+    add x20, x20, #67
+    ldrb w9, [x20], #1
+    cmp w9, #'"'
+    b.ne 9f
+    cbz x23, 5f
+    sub x0, x24, #RH_SIZE           // sorted, and each once
+    mov x1, x24
+    bl SYM(k_compare)
+    tbz x0, #63, 9f
+5:  add x23, x23, #1
+    ldrb w9, [x20], #1
+    cmp w9, #','
+    b.eq 2b
+    cmp w9, #'}'
+    b.ne 9f
+    cmp x20, x21
+    b.ne 9f
+    str x23, [x19, #8]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// ex_certify(const RH_* *, uint64_t n, uint64_t place, const LINE_REC *): 0 if the receipt for this line of the file is that of the line as
+// it is, else NOT_MINE. The lines are mostly in the order of the receipts, so the one at the same place is the first to look at.
+.p2align 2
+ex_certify:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80..111] = sha256, [sp, #112..175] = in hex
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    cmp x2, x1
+    b.hs 1f
+    mov x9, #RH_SIZE
+    madd x22, x2, x9, x19
+    mov x0, x22
+    add x1, x21, #LR_ID
+    bl SYM(k_compare)
+    cbz x0, 5f
+1:  mov x23, #0
+    mov x24, x20
+2:  cmp x23, x24
+    b.hs 9f
+    add x25, x23, x24
+    lsr x25, x25, #1
+    mov x9, #RH_SIZE
+    madd x22, x25, x9, x19
+    mov x0, x22
+    add x1, x21, #LR_ID
+    bl SYM(k_compare)
+    cbz x0, 5f
+    tbz x0, #63, 3f
+    add x23, x25, #1
+    b 2b
+3:  mov x24, x25
+    b 2b
+5:  ldp x0, x1, [x21, #LR_LINE]
+    cmp x1, #2
+    b.lo 9f
+    ldrb w9, [x0]                   // `br` hashes it without the blanks around it
+    cmp w9, #'{'
+    b.ne 9f
+    add x9, x0, x1
+    ldrb w9, [x9, #-1]
+    cmp w9, #'}'
+    b.ne 9f
+    add x2, sp, #80
+    bl SYM(sha256)
+    add x0, sp, #80
+    add x1, sp, #112
+    bl SYM(hex32)
+    ldr x0, [x22, #RH_HEX]
+    add x1, sp, #112
+    mov x2, #64
+    bl SYM(k_equal)
+    cbz x0, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+
+// ex_is_in(const uint32_t *table, uint64_t mask, const uint8_t *records, uint64_t size, const STR *id): 1 if a record begins with this id
+.p2align 2
+ex_is_in:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    cbz x0, 8f
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    ldp x0, x1, [x23]
+    bl SYM(k_hash)
+    and x24, x0, x20
+1:  ldr w9, [x19, x24, lsl #2]
+    cbz w9, 8f
+    sub x9, x9, #1
+    madd x0, x9, x22, x21
+    mov x1, x23
+    bl SYM(k_compare)
+    cbz x0, 7f
+    add x24, x24, #1
+    and x24, x24, x20
+    b 1b
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ex_tomb_cb(const DB_ROW *entry, the frame of export_file_db): an entry of the index of issues.status, for a tombstone. One that isn't a wisp
+// makes `br` write the file sorted by id, and so does one that is past its days, which it takes out. It puts one in that the file misses: that
+// one isn't here yet, nor is the taking out.
+.p2align 2
+ex_tomb_cb:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL, [sp, #56..79] = DB_ROW, [sp, #80..95] = STR id, [sp, #96..111] = DATE, [sp, #112] = the days
+    mov x19, x1
+    mov x1, #1
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x2, [sp, #(32 + DV_INT)]
+    ldr x0, [x19, #XF_DB]
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    add x3, sp, #56
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, sp, #56
+    mov x1, #0                      // id
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    stp x0, x1, [sp, #80]
+    ADDR x2, ex_s_wisp              // LIKE: great or small letters are the same
+    mov x3, #6
+    bl SYM(k_has)
+    cbnz x0, 8f
+    add x0, sp, #56
+    mov x1, #33                     // ephemeral
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cbz x9, 1f
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + DV_INT)]
+    cbnz x9, 8f
+1:  mov x9, #1
+    str x9, [x19, #XF_SORT]
+    add x0, sp, #112
+    bl SYM(setup_retention_days)
+    cbz x0, 2f
+    ldr x9, [sp, #112]
+    cbz x9, 2f
+    lsr x10, x9, #20
+    cbnz x10, 9f
+    add x0, sp, #56
+    mov x1, #24                     // deleted_at
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cbz x9, 2f                      // without it one stays
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    add x2, sp, #96
+    bl SYM(date_read)
+    cbnz x0, 9f
+    ldr x9, [sp, #112]
+    mov x10, #0x5180
+    movk x10, #1, lsl #16           // seconds of a day
+    mul x9, x9, x10
+    ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_NOW_SEC]
+    sub x10, x10, x9
+    ldr x9, [sp, #96]
+    cmp x9, x10
+    b.le 9f
+2:  ldp x0, x1, [x19, #XF_OLD_HASH]
+    ldr x2, [x19, #XF_RECS]
+    mov x3, #LR_SIZE
+    add x4, sp, #80
+    bl ex_is_in
+    cbnz x0, 8f
+    ldp x0, x1, [x19, #XF_CH_HASH]
+    ldr x2, [x19, #XF_CH_RECS]
+    mov x3, #CH_SIZE
+    add x4, sp, #80
+    bl ex_is_in
+    cbz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
 // ============================================================================
 // int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count, STR *out)
+// int64_t export_file_db(const STR *old, const ISSUE *const *changed, uint64_t count, const DB *db, STR *out)
 // Returns 0 on success (with *out populated from arena), or NOT_MINE (-1) if unhandled/invalid.
+// With a database, *out is *old itself where no line changes: then `br` doesn't write the file, nor put a copy into .br_history.
 // ============================================================================
-// Stack layout for export_file (208 bytes):
+FN(export_file)
+    mov x4, x3
+    mov x3, #0
+    b SYM(export_file_db)
+END(export_file)
+
+// Stack layout for export_file_db (256 bytes):
 //   [sp, #96]  = const STR *old
 //   [sp, #104] = const ISSUE *const *changed
 //   [sp, #112] = uint64_t count
@@ -1884,9 +2729,13 @@ ex_scan_line:
 //   [sp, #176] = uint32_t *old_hash
 //   [sp, #184] = uint64_t old_mask
 //   [sp, #192..207] = scratch STR (id_out)
-//   [sp, #208] = scratch flags_out (frame size 224)
-FN(export_file)
-    stp x29, x30, [sp, #-224]!
+//   [sp, #208] = scratch flags_out
+//   [sp, #216] = EXPORT_BYPASS *byp_arr
+//   [sp, #224] = uint64_t byp_cnt
+//   [sp, #232] = const DB *db
+//   [sp, #240] = the receipts of the lines, #248 = their number, #256 = does a line change?
+FN(export_file_db)
+    stp x29, x30, [sp, #-272]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -1894,21 +2743,42 @@ FN(export_file)
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
 
-    cbz x3, .Lef_fail
-    stp xzr, xzr, [x3]
+    cbz x4, .Lef_fail
+    stp xzr, xzr, [x4]
     str x0, [sp, #96]               // old
     str x1, [sp, #104]              // changed
     str x2, [sp, #112]              // count
-    str x3, [sp, #120]              // out
+    str x4, [sp, #120]              // out
+    str x3, [sp, #232]              // db
     stp xzr, xzr, [sp, #128]        // ch_recs, ch_hash
     stp xzr, xzr, [sp, #144]        // ch_mask, need_sort
     stp xzr, xzr, [sp, #160]        // recs, rec_cnt
     stp xzr, xzr, [sp, #176]        // old_hash, old_mask
+    stp xzr, xzr, [sp, #216]        // byp_arr, byp_cnt
+    stp xzr, xzr, [sp, #240]
+    str xzr, [sp, #256]
+    cbz x3, .Lef_no_receipts
+    mov x0, x3
+    add x1, sp, #240
+    bl ex_receipts
+    cbnz x0, .Lef_fail
+    ldr x1, [sp, #104]
+    ldr x2, [sp, #112]
+.Lef_no_receipts:
 
     mov x19, x2                     // count
     cbz x19, .Lef_old_stage
     cbz x1, .Lef_fail
 
+    // Load close_metadata bypass audit rows if db != 0
+    ldr x0, [sp, #232]
+    cbz x0, .Lef_ch_alloc
+    add x1, sp, #216
+    add x2, sp, #224
+    bl SYM(export_bypass_load)
+    cbnz x0, .Lef_fail
+
+.Lef_ch_alloc:
     // ---- Stage 1: serialize every changed[i] and hash its id ----
     mov x9, #CH_SIZE
     mul x0, x19, x9
@@ -1936,37 +2806,45 @@ FN(export_file)
     ldr x22, [x21, x20, lsl #3]     // const ISSUE *iss
     cbz x22, .Lef_fail
 
-    // Save CTX_OUT_LEN, run export_line(iss), copy result into arena, restore CTX_OUT_LEN
-    ADDR x23, SYM(g_ctx)
-    ldr x24, [x23, #CTX_OUT_LEN]
+    // Fill CH_REC[i].CH_ID first so we can look up close_metadata bypass entry
+    ldr x9, [sp, #128]
+    mov x10, #CH_SIZE
+    madd x23, x20, x10, x9          // CH_REC *cr
+    str xzr, [x23, #CH_MATCHED]
     mov x0, x22
-    bl SYM(export_line)
+    mov x1, #I_ID
+    add x2, x23, #CH_ID
+    bl ex_issue_str
     cbnz x0, .Lef_fail
-    ldr x25, [x23, #CTX_OUT_LEN]
-    str x24, [x23, #CTX_OUT_LEN]    // restore out buffer length
-    sub x26, x25, x24               // line_len
-    ldr x27, [x23, #CTX_OUT_PTR]
-    add x27, x27, x24               // src
+
+    // Lookup bypass extra if any
+    mov x28, #0                     // extra ptr
+    ldr x1, [sp, #224]
+    cbz x1, .Lef_ch_ser
+    ldr x0, [sp, #216]
+    ldp x2, x3, [x23, #CH_ID]
+    bl SYM(export_bypass_find)
+    mov x28, x0
+.Lef_ch_ser:
+    // Save CTX_OUT_LEN, run export_line_extra(iss, extra), copy result into arena, restore CTX_OUT_LEN
+    ADDR x24, SYM(g_ctx)
+    ldr x25, [x24, #CTX_OUT_LEN]
+    mov x0, x22
+    mov x1, x28
+    bl SYM(export_line_extra)
+    cbnz x0, .Lef_fail
+    ldr x26, [x24, #CTX_OUT_LEN]
+    str x25, [x24, #CTX_OUT_LEN]    // restore out buffer length
+    sub x26, x26, x25               // line_len
+    ldr x27, [x24, #CTX_OUT_PTR]
+    add x27, x27, x25               // src
     mov x0, x26
     bl SYM(arena_alloc)
     mov x28, x0                     // dst
     mov x1, x27
     mov x2, x26
     bl ex_memcpy
-
-    // Fill CH_REC[i]
-    ldr x9, [sp, #128]
-    mov x10, #CH_SIZE
-    madd x23, x20, x10, x9          // CH_REC *cr
     stp x28, x26, [x23, #CH_LINE]
-    str xzr, [x23, #CH_MATCHED]
-
-    // Unescaped id -> CH_ID
-    mov x0, x22
-    mov x1, #I_ID
-    add x2, x23, #CH_ID
-    bl ex_issue_str
-    cbnz x0, .Lef_fail
 
     // Check if changed[i] is a tombstone -> need_sort = 1
     mov x0, x22
@@ -1981,6 +2859,8 @@ FN(export_file)
     mov x2, #9
     bl ex_bytes_eq
     cbz x0, .Lef_ch_ins
+    ldr x9, [sp, #232]              // of a database, its own tombstones say it
+    cbnz x9, .Lef_ch_ins
     mov x9, #1
     str x9, [sp, #152]              // need_sort = 1
 
@@ -2128,6 +3008,8 @@ FN(export_file)
     and x9, x9, #3
     cmp x9, #1                      // bit 0 set (tombstone) && bit 1 clear (!wisp)
     b.ne .Lef_old_ins
+    ldr x10, [sp, #232]
+    cbnz x10, .Lef_old_ins
     mov x10, #1
     str x10, [sp, #152]
 
@@ -2168,6 +3050,15 @@ FN(export_file)
     sub x11, x23, x22
     stp x22, x11, [x26, #LR_LINE]
 
+    ldr x9, [sp, #232]
+    cbz x9, .Lef_certified
+    ldp x0, x1, [sp, #240]
+    mov x2, x19
+    mov x3, x26
+    bl ex_certify
+    cbnz x0, .Lef_fail              // the line isn't the one that the database knows: `br` warns, or marks the file as not imported
+.Lef_certified:
+
     // Look up id in ch_hash (if count > 0)
     ldr x27, [sp, #136]             // ch_hash
     cbz x27, .Lef_rec_inc
@@ -2194,8 +3085,16 @@ FN(export_file)
     madd x10, x9, x10, x20
     mov x11, #1
     str x11, [x10, #CH_MATCHED]
-    ldp x11, x12, [x10, #CH_LINE]
-    stp x11, x12, [x26, #LR_LINE]
+    ldp x0, x2, [x10, #CH_LINE]
+    ldp x1, x12, [x26, #LR_LINE]
+    stp x0, x2, [x26, #LR_LINE]
+    cmp x2, x12
+    b.ne .Lef_line_new
+    bl SYM(k_equal)
+    cbnz x0, .Lef_rec_inc
+.Lef_line_new:
+    mov x9, #1
+    str x9, [sp, #256]
     b .Lef_rec_inc
 .Lef_cl_n:
     add x25, x25, #1
@@ -2222,6 +3121,21 @@ FN(export_file)
 
     // ---- Stage 4: append any unmatched changed[] items (new issues -> need_sort = 1) ----
 .Lef_append_new:
+    ldr x0, [sp, #232]
+    cbz x0, .Lef_no_tombs
+    ldr x9, [sp, #168]              // a line for each receipt
+    ldr x10, [sp, #248]
+    cmp x9, x10
+    b.ne .Lef_fail
+    ldr w1, [x0, #DB_ROOT_IDX_ISSUES_STATUS]
+    cbz w1, .Lef_fail
+    ADDR x2, ex_s_tombstone
+    mov x3, #9
+    ADDR x4, ex_tomb_cb
+    mov x5, sp
+    bl SYM(index_seek)
+    cbnz x0, .Lef_fail
+.Lef_no_tombs:
     ldr x19, [sp, #112]             // count
     cbz x19, .Lef_emit_stage
     ldr x20, [sp, #128]             // ch_recs
@@ -2241,6 +3155,7 @@ FN(export_file)
     add x22, x22, #1
     mov x9, #1
     str x9, [sp, #152]              // new issue -> canonical id-sorted order
+    str x9, [sp, #256]
 .Lef_app_n:
     add x23, x23, #1
     cmp x23, x19
@@ -2249,6 +3164,15 @@ FN(export_file)
 
     // ---- Stage 5: sort if needed, then materialize output into arena ----
 .Lef_emit_stage:
+    ldr x9, [sp, #232]
+    cbz x9, .Lef_changes
+    ldr x9, [sp, #256]
+    cbnz x9, .Lef_changes
+    ldr x9, [sp, #96]               // nothing changes: the file stays as it is, sorted or not
+    cbz x9, .Lef_changes
+    ldp x24, x22, [x9]
+    b .Lef_store_out
+.Lef_changes:
     ldr x19, [sp, #168]             // rec_cnt
     cbz x19, .Lef_ok_empty
     ldr x20, [sp, #160]             // recs
@@ -2352,8 +3276,304 @@ FN(export_file)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #224
+    ldp x29, x30, [sp], #272
     ret
-END(export_file)
+END(export_file_db)
+
+// ============================================================================
+// int64_t export_all(const DB *view, const ISSUES *all, STR *out)
+// Full-database JSONL export from a pre-sorted, pre-filtered ISSUES list (`change_all`).
+// Attaches close_metadata bypass fields from `view` (if non-zero) in one load.
+// Returns 0 on success (with *out populated from arena), or NOT_MINE (-1) on error.
+// ============================================================================
+FN(export_all)
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = orig_out_len
+    // [sp, #104]      = STR *out
+    // [sp, #112]      = EXPORT_BYPASS *byp_arr
+    // [sp, #120]      = uint64_t byp_cnt
+    // [sp, #128..143] = STR prev_id
+    // [sp, #144..159] = STR cur_id
+
+    cbz x1, .Lea_fail
+    cbz x2, .Lea_fail
+    stp xzr, xzr, [x2]
+    str x2, [sp, #104]
+    stp xzr, xzr, [sp, #112]
+
+    ldp x19, x20, [x1]              // ptrs (const ISSUE *const *), count
+    cbz x20, .Lea_ok_empty
+    cbz x19, .Lea_fail
+
+    // Load close_metadata bypass entries once if view != 0
+    cbz x0, .Lea_ser
+    add x1, sp, #112
+    add x2, sp, #120
+    bl SYM(export_bypass_load)
+    cbnz x0, .Lea_fail
+
+.Lea_ser:
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    str x22, [sp, #96]
+    mov x23, #0                     // i = 0..count-1
+.Lea_loop:
+    cmp x23, x20
+    b.hs .Lea_finish
+    ldr x24, [x19, x23, lsl #3]     // const ISSUE *iss
+    cbz x24, .Lea_fail_restore
+
+    mov x0, x24
+    mov x1, #I_ID
+    add x2, sp, #144
+    bl ex_issue_str
+    cbnz x0, .Lea_fail_restore
+    ldr x9, [sp, #152]
+    cbz x9, .Lea_fail_restore
+
+    cbz x23, .Lea_ord_ok
+    add x0, sp, #128                // prev_id
+    add x1, sp, #144                // cur_id
+    bl SYM(k_compare)
+    tbz x0, #63, .Lea_fail_restore  // must be strictly ascending (prev < cur)
+.Lea_ord_ok:
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [sp, #128]
+
+    mov x25, #0                     // extra
+    ldr x1, [sp, #120]
+    cbz x1, .Lea_emit
+    ldr x0, [sp, #112]
+    ldp x2, x3, [sp, #144]
+    bl SYM(export_bypass_find)
+    mov x25, x0
+
+.Lea_emit:
+    mov x0, x24
+    mov x1, x25
+    bl SYM(export_line_extra)
+    cbnz x0, .Lea_fail_restore
+    ADDR x0, ex_lit_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+
+    add x23, x23, #1
+    b .Lea_loop
+
+.Lea_finish:
+    ldr x26, [x21, #CTX_OUT_LEN]
+    ldr x22, [sp, #96]
+    str x22, [x21, #CTX_OUT_LEN]
+    sub x26, x26, x22               // total_len
+    add x0, x26, #1
+    bl SYM(arena_alloc)
+    mov x27, x0                     // dst
+    ldr x1, [x21, #CTX_OUT_PTR]
+    add x1, x1, x22
+    mov x2, x26
+    bl ex_memcpy
+    ldr x9, [sp, #104]
+    stp x27, x26, [x9]
+.Lea_ok_empty:
+    mov x0, #0
+    b .Lea_ret
+
+.Lea_fail_restore:
+    ldr x22, [sp, #96]
+    str x22, [x21, #CTX_OUT_LEN]
+.Lea_fail:
+    mov x0, #NOT_MINE
+.Lea_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+END(export_all)
+
+// ============================================================================
+// int64_t export_old_ids(const STR *old, STR **ids_out, uint64_t *count_out)
+// Strictly validates UTF-8, rejects merge-conflict markers, parses every non-blank
+// JSONL line, rejects duplicate IDs, and returns the unique IDs in file order.
+// Returns 0 on success, or NOT_MINE (-1) if invalid/conflicted/duplicate.
+// ============================================================================
+FN(export_old_ids)
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = STR **ids_out
+    // [sp, #104]      = uint64_t *count_out
+    // [sp, #112]      = STR *ids
+    // [sp, #120]      = uint32_t *htab
+    // [sp, #128]      = uint64_t hmask
+    // [sp, #136..151] = STR id_tmp
+    // [sp, #152]      = flags_tmp
+
+    cbz x1, .Loi_fail
+    cbz x2, .Loi_fail
+    str xzr, [x1]
+    str xzr, [x2]
+    str x1, [sp, #96]
+    str x2, [sp, #104]
+    cbz x0, .Loi_ok
+    ldp x19, x20, [x0]              // old->p, old->n
+    cbz x20, .Loi_ok
+    cbz x19, .Loi_fail
+
+    mov x0, x19
+    mov x1, x20
+    bl SYM(k_utf8)
+    cbz x0, .Loi_fail
+
+    // Pass 1: count non-empty lines
+    add x21, x19, x20               // end
+    mov x22, x19                    // cur
+    mov x23, #0                     // nlines
+.Loi_c1:
+    cmp x22, x21
+    b.hs .Loi_c2
+    mov x0, x22
+    sub x1, x21, x22
+    bl SYM(k_line)
+    cbz x0, .Loi_c1a
+    add x23, x23, #1
+.Loi_c1a:
+    add x22, x22, x0
+    cmp x22, x21
+    b.hs .Loi_c2
+    add x22, x22, #1
+    b .Loi_c1
+.Loi_c2:
+    cbz x23, .Loi_ok
+    mov x9, #(1 << 24)
+    cmp x23, x9
+    b.hi .Loi_fail
+
+    lsl x0, x23, #4                 // nlines * 16
+    bl SYM(arena_alloc)
+    str x0, [sp, #112]              // ids
+
+    lsl x9, x23, #1
+    mov x24, #16
+.Loi_pow2:
+    cmp x24, x9
+    b.hs .Loi_pow2_d
+    lsl x24, x24, #1
+    b .Loi_pow2
+.Loi_pow2_d:
+    sub x9, x24, #1
+    str x9, [sp, #128]              // hmask
+    lsl x0, x24, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #120]              // htab
+
+    // Pass 2: scan every line
+    mov x22, x19                    // cur
+    mov x25, #0                     // cnt
+.Loi_sl:
+    cmp x22, x21
+    b.hs .Loi_done
+    mov x0, x22
+    sub x1, x21, x22
+    bl SYM(k_line)
+    add x23, x22, x0                // raw_end
+    mov x24, x23                    // next_cur
+    cmp x24, x21
+    b.hs .Loi_no_nl
+    add x24, x24, #1
+.Loi_no_nl:
+    mov x0, x22
+    mov x1, x23
+    bl ex_is_conflict
+    cbnz x0, .Loi_fail
+.Loi_cr:
+    cmp x23, x22
+    b.ls .Loi_next
+    ldrb w9, [x23, #-1]
+    cmp w9, #13
+    b.ne .Loi_blank
+    sub x23, x23, #1
+    b .Loi_cr
+.Loi_blank:
+    mov x0, x22
+    mov x1, x23
+    bl SYM(skip_white)
+    cmp x0, x23
+    b.hs .Loi_next
+
+    mov x0, x22
+    mov x1, x23
+    add x2, sp, #136
+    add x3, sp, #152
+    bl ex_scan_line
+    cbnz x0, .Loi_fail
+
+    // Deduplicate via htab
+    ldp x0, x1, [sp, #136]
+    bl SYM(k_hash)
+    ldr x26, [sp, #128]             // hmask
+    ldr x27, [sp, #120]             // htab
+    ldr x28, [sp, #112]             // ids
+    and x20, x0, x26                // slot
+.Loi_hl:
+    ldr w9, [x27, x20, lsl #2]
+    cbz w9, .Loi_hs
+    sub x9, x9, #1
+    add x10, x28, x9, lsl #4
+    ldp x0, x11, [x10]
+    ldp x1, x12, [sp, #136]
+    cmp x11, x12
+    b.ne .Loi_hn
+    mov x2, x11
+    bl SYM(k_equal)
+    cbnz x0, .Loi_fail              // duplicate ID
+.Loi_hn:
+    add x20, x20, #1
+    and x20, x20, x26
+    b .Loi_hl
+.Loi_hs:
+    add w9, w25, #1
+    str w9, [x27, x20, lsl #2]
+    add x10, x28, x25, lsl #4
+    ldp x9, x11, [sp, #136]
+    stp x9, x11, [x10]
+    add x25, x25, #1
+
+.Loi_next:
+    mov x22, x24
+    b .Loi_sl
+
+.Loi_done:
+    ldr x9, [sp, #96]
+    ldr x10, [sp, #112]
+    str x10, [x9]
+    ldr x9, [sp, #104]
+    str x25, [x9]
+.Loi_ok:
+    mov x0, #0
+    b .Loi_ret
+.Loi_fail:
+    mov x0, #NOT_MINE
+.Loi_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+END(export_old_ids)
 
 NOTE_STACK

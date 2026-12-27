@@ -76,6 +76,7 @@
 #define MAX_VALID_SEC_HI  0x003a
 
 RODATA
+rd_s_wisp:      .ascii "-wisp-"
 lit_list_open:  .ascii "["
 lit_list_comma: .ascii ","
 lit_list_close: .ascii "]"
@@ -2044,6 +2045,14 @@ run_ready:
     ldr w9, [x23, #I_BITS]
     tst w9, #(IB_PINNED | IB_TEMPLATE | IB_WISP)
     b.ne .Lrr_next
+    ldp x0, x1, [x23, #I_ID]        // a wisp by its name alone, in the database
+    cmp x1, #6
+    b.lo 11f
+    ADDR x2, rd_s_wisp
+    mov x3, #6
+    bl SYM(k_has)
+    cbnz x0, .Lrr_next
+11:
 
     // 2. Not blocked (marks[i] == 0 && !(is_epic[i] && has_open_child[i]))
     ldr x9, [x19, #RS_MARKS]

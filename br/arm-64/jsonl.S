@@ -16,7 +16,9 @@
 #define PS_CID_TBL   56
 #define PS_CID_CAP   64
 #define PS_CID_CNT   72
-#define PS_SIZE      80
+#define PS_CID_LAST  88     // the highest number of a comment so far. 80 is taken: is there a wisp
+#define PS_DUP_CMTS  96     // comments that were there twice
+#define PS_SIZE      112
 
 // Required issue fields bitmask: id(0), title(1), created_at(11), updated_at(13)
 #define ISSUE_REQ_MASK 0x2803
@@ -121,15 +123,16 @@ END(set_find)
 // Returns 0 on success, NOT_MINE (-1) if anything is invalid or unhandled.
 // ============================================================================
 FN(jsonl_read)
-    stp x29, x30, [sp, #-192]!
+    stp x29, x30, [sp, #-208]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96 .. #175] = PSTATE (80 bytes), [sp, #176] = is there a wisp
+    // [sp, #96 .. #207] = PSTATE (112 bytes), in it [sp, #176] = is there a wisp
     str xzr, [sp, #176]
+    str xzr, [sp, #(96 + PS_DUP_CMTS)]
 
     mov x19, x1                     // SET *out
     // Zero *out (64 bytes)
@@ -180,6 +183,7 @@ FN(jsonl_read)
     stp xzr, xzr, [x25, #32]
     stp xzr, xzr, [x25, #48]
     stp xzr, xzr, [x25, #64]
+    str xzr, [x25, #PS_CID_LAST]
 
     // Allocate issues array: nlines * 640
     add x0, x24, x24, lsl #2
@@ -277,7 +281,10 @@ FN(jsonl_read)
     b.eq 1f
     str x24, [sp, #176]             // and its external_ref may be another one's, too
     b .Ljr_inc_cnt
-1:
+1:  mov x0, x25
+    mov x1, x24
+    bl jl_number_comments
+    cbnz x0, .Ljr_fail
     // If external_ref is non-empty, check uniqueness across file
     ldp x1, x2, [x24, #I_EXTERNAL_REF]
     cbz x2, .Ljr_inc_cnt
@@ -307,6 +314,8 @@ FN(jsonl_read)
     stp x10, x9, [x19, #S_ISSUES]
     stp x11, x12, [x19, #S_HASH]
 .Ljr_ok_empty:
+    ldr x9, [sp, #(96 + PS_DUP_CMTS)]
+    str x9, [x19, #S_DUP_CMTS]
     mov x0, #0
     b .Ljr_ret
 .Ljr_fail:
@@ -317,7 +326,7 @@ FN(jsonl_read)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #192
+    ldp x29, x30, [sp], #208
     ret
 END(jsonl_read)
 
@@ -1734,6 +1743,119 @@ jl_cid_insert:
     ldp x29, x30, [sp], #64
     ret
 
+// jl_number_comments(x0 = PSTATE *, x1 = ISSUE *): the numbers that a new database gives the line's comments: their own one if it is above 0
+// and free, else the next one behind the highest so far. C_GIVEN keeps the file's. A comment that is there twice, the same in all, is one.
+// NOT_MINE if two others have one number, which br refuses.
+jl_number_comments:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x25, x1
+    ldr x20, [x1, #I_COMMENTS]
+    ldr w21, [x1, #I_NCOMMENTS]
+    mov x22, x20                    // the first one
+    mov x24, x20                    // the place of the next one that stays
+1:  cbz x21, 8f
+    cmp x20, x24
+    b.eq 15f
+    ldp q0, q1, [x20]
+    ldp q2, q3, [x20, #32]
+    ldp q4, q5, [x20, #64]
+    stp q0, q1, [x24]
+    stp q2, q3, [x24, #32]
+    stp q4, q5, [x24, #64]
+15: ldr x23, [x24, #C_NUMBER]
+    str x23, [x24, #C_GIVEN]
+    cmp x23, #0
+    b.le 2f
+    mov x0, x19
+    mov x1, x23
+    bl jl_cid_insert
+    cbz x0, 5f
+2:  mov x0, x22                     // taken: by this line?
+    mov x1, x24
+    bl jl_same_comment
+    cbz x0, 4f
+    cmp x0, #1
+    b.eq 6f
+    cmp x23, #0
+    b.gt 9f
+4:  ldr x23, [x19, #PS_CID_LAST]
+    add x23, x23, #1
+    str x23, [x24, #C_NUMBER]
+    mov x0, x19
+    mov x1, x23
+    bl jl_cid_insert
+    cbnz x0, 9f
+5:  ldr x9, [x19, #PS_CID_LAST]
+    cmp x23, x9
+    csel x9, x23, x9, gt
+    str x9, [x19, #PS_CID_LAST]
+    add x24, x24, #COMMENT_SIZE
+    b 7f
+6:  ldr x9, [x19, #PS_DUP_CMTS]
+    add x9, x9, #1
+    str x9, [x19, #PS_DUP_CMTS]
+    ldr w9, [x25, #I_NCOMMENTS]
+    sub w9, w9, #1
+    str w9, [x25, #I_NCOMMENTS]
+7:  add x20, x20, #COMMENT_SIZE
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// jl_same_comment(x0 = the line's first COMMENT *, x1 = this one) -> 0 if none before it has its number, 1 if one is the same in all, 2 if not
+jl_same_comment:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+1:  cmp x19, x20
+    b.hs 8f
+    ldr x9, [x19, #C_GIVEN]
+    ldr x10, [x20, #C_GIVEN]
+    cmp x9, x10
+    b.ne 2f
+    mov x21, #2
+    ldp x9, x10, [x19, #C_ORDER]
+    ldp x11, x12, [x20, #C_ORDER]
+    cmp x9, x11
+    b.ne 2f
+    cmp x10, x12
+    b.ne 2f
+    add x0, x19, #C_AUTHOR
+    add x1, x20, #C_AUTHOR
+    bl SYM(k_compare)
+    cbnz x0, 2f
+    add x0, x19, #C_TEXT
+    add x1, x20, #C_TEXT
+    bl SYM(k_compare)
+    cbnz x0, 2f
+    mov x0, #1
+    b 9f
+2:  add x19, x19, #COMMENT_SIZE
+    b 1b
+8:  mov x0, x21
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // ============================================================================
 // jl_ext_insert(x0=ps, x1=p, x2=n) -> x0 (0 ok, -1 dup)
 // Lazy open-addressing hash set of non-empty external_ref STRs.
@@ -2472,10 +2594,10 @@ jl_parse_comments:
     orr x25, x25, #(1 << 0)
     mov x0, x19
     mov x1, x20
-    mov x2, #1                      // positive comment id only (<=0 -> NOT_MINE)
     mov x3, #1
     lsl x3, x3, #62
     sub x3, x3, #1                  // < 2^62
+    neg x2, x3
     bl jl_parse_i64
     cbz x0, .Lcm_err
     mov x19, x0
@@ -2607,12 +2729,6 @@ jl_parse_comments:
     add x19, x19, #1
     cmp x25, #0x1F                  // all 5 required keys
     b.ne .Lcm_err
-
-    // Check comment ID uniqueness across file (duplicate -> NOT_MINE for dedup/renumber)
-    ldr x0, [sp, #96]               // ps
-    ldr x1, [x24, #C_NUMBER]
-    bl jl_cid_insert
-    cbnz x0, .Lcm_err
 
     add x23, x23, #1
 

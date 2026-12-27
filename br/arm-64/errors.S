@@ -4310,6 +4310,9 @@ jr_parse_num:
     sub w14, w13, #'0'
     cmp w14, #9
     b.hi 12f
+    tbnz x26, #1, 114f
+    sub x15, x15, #1                // nothing but zeros so far: this place makes it smaller
+114:
     cbz w14, 115f
     orr x26, x26, #2                // nonzero_sig
 115:
@@ -6046,6 +6049,46 @@ jr_date_cmp:
     csel x0, x0, x1, lo
     ret
 
+// jr_odd_blanks(p, n): 1 if this could be a date with blanks where jr_parse_chrono doesn't expect them: it begins with a digit or a sign, behind
+// blanks if there are some, and has another one than a single space
+.p2align 2
+jr_odd_blanks:
+    mov x2, #0                      // where
+    mov x3, #0                      // blanks so far
+    mov x4, #0                      // the first that isn't one
+1:  cmp x2, x1
+    b.hs 5f
+    ldrb w5, [x0, x2]
+    add x2, x2, #1
+    cmp w5, #128
+    b.hs 2f                         // it can be one of Unicode's
+    cmp w5, #32
+    b.eq 3f
+    sub w6, w5, #9
+    cmp w6, #5
+    b.lo 2f
+    cbnz x4, 1b
+    mov x4, x5
+    b 1b
+2:  add x3, x3, #1                  // no plain space: counts as two
+3:  add x3, x3, #1
+    cbnz x4, 1b
+    add x3, x3, #1                  // before the date, too
+    b 1b
+5:  cmp x3, #2
+    b.lo 8f
+    cmp x4, #'+'
+    b.eq 7f
+    cmp x4, #'-'
+    b.eq 7f
+    sub x4, x4, #'0'
+    cmp x4, #10
+    b.hs 8f
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
 // jr_parse_datetime(x0 = JR*, x1 = PDATE *out) -> 0 ok, 1 err, NOT_MINE
 jr_parse_datetime:
     stp x29, x30, [sp, #-64]!
@@ -6070,9 +6113,16 @@ jr_parse_datetime:
     add x3, sp, #48                 // chrono err STR
     bl jr_parse_chrono
     cbz x0, 10f
+    ldp x0, x1, [sp, #32]           // chrono takes blanks around it, and between day and time
+    bl jr_odd_blanks
+    cbnz x0, 7f
     mov x0, x19
     ldp x1, x2, [sp, #48]
     bl jr_err
+    b 10f
+7:  mov x9, #1
+    str x9, [x19, #JR_BAIL]
+    mov x0, #NOT_MINE
     b 10f
 8:  mov x0, x19
     ADDR x1, je_eof_val
@@ -9183,7 +9233,30 @@ FN(error_jsonl)
     b.eq 57f
     add x10, x10, #1
     b 56b
-57: // duplicate import comment id <N>
+57: str x12, [sp, #248]             // the same one in all?
+    add x0, x12, #PCMT_AUTHOR
+    add x1, x23, #PCMT_AUTHOR
+    bl SYM(k_compare)
+    cbnz x0, 575f
+    ldr x0, [sp, #248]
+    add x0, x0, #PCMT_BODY
+    add x1, x23, #PCMT_BODY
+    bl SYM(k_compare)
+    cbnz x0, 575f
+    ldr x12, [sp, #248]
+    ldp x9, x10, [x12, #PCMT_DATE]
+    ldp x11, x13, [x23, #PCMT_DATE]
+    cmp x9, x11
+    b.ne 575f
+    cmp x10, x13
+    b.ne 575f
+    ldp x9, x10, [x12, #(PCMT_DATE + 16)]
+    ldp x11, x13, [x23, #(PCMT_DATE + 16)]
+    cmp x9, x11
+    b.ne 575f
+    cmp x10, x13
+    b.eq 58f
+575: // duplicate import comment id <N>
     ADDR x11, SYM(g_ctx)
     ldr x12, [x11, #CTX_OUT_LEN]
     str x12, [sp, #248]
@@ -9987,6 +10060,65 @@ je_emit_cmt_verrs:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+
+// void fault_keep(int64_t status, uint64_t out_len): the error that was just made, with CTX_OUT_LEN before it, is given out by main.S in place of
+// "this port doesn't do that yet" when the command ends with NOT_MINE. For what stops `br` before the command's own work. Both its texts are
+// taken away again: the one for standard error, and with --json the one behind out_len.
+FN(fault_keep)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, #FT_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    str x19, [x21, #FT_STATUS]
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOTE]
+    stp x10, x11, [x21, #FT_NOTE]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    mov x0, x20
+    add x1, x21, #FT_OUT
+    bl SYM(out_taken)
+    ADDR x9, SYM(g_ctx)
+    str x21, [x9, #CTX_FAULT]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(fault_keep)
+
+// void out_taken(uint64_t out_len, STR *text): what was put out since CTX_OUT_LEN was out_len becomes a text of its own
+FN(out_taken)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, SYM(g_ctx)
+    ldr x0, [x21, #CTX_OUT_LEN]
+    sub x0, x0, x19
+    str x0, [x20, #8]
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    str x0, [x20]
+    ldr x10, [x21, #CTX_OUT_PTR]
+    add x10, x10, x19
+    ldr x11, [x20, #8]
+1:  cbz x11, 2f
+    ldrb w12, [x10], #1
+    strb w12, [x0], #1
+    sub x11, x11, #1
+    b 1b
+2:  str x19, [x21, #CTX_OUT_LEN]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(out_taken)
 
 // int64_t issue_parses(const uint8_t *p, uint64_t n): does serde take this line for an issue (serde_json::from_str::<Issue>)? 1, 0, or
 // NOT_MINE. What br's import says of it afterwards is another matter

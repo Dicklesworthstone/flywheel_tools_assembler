@@ -13,6 +13,8 @@
 #define SCHEMA_VER 19
 #define OWN_TOTAL  73
 #define OWN_HASHES 165
+#define OLD_HASHES 164
+#define OLD_MOST   256   // rows of an older schema
 #define MAX_DEPTH  64
 
 // B-tree walk/seek stack frame: 32 bytes
@@ -30,7 +32,10 @@
 #define SC_NAMES  16  // STR * (73 entries)
 #define SC_COUNT  24  // uint64_t
 #define SC_BUF    32  // uint8_t * (4096-byte scratch buffer for sha256 input)
+#define SC_OLD    40  // u64: 1 for an older schema
 #define SC_SIZE   48
+#define SC_ROWS   48  // DB_VAL[5] of each row, for an older schema only
+#define SC_ROW    (5 * DV_SIZE)
 
 TEXT
 
@@ -1186,6 +1191,7 @@ L_tree_walk_impl:
 21: mov x27, #1
     mov x28, x0
     str x0, [sp, #(96 + DR_ROWID)]
+    cbz x21, 10b                    // without a callback only the order counts
     mov x3, x12                     // total
     sub x2, x1, x10                 // at = p2 - page
     mov x0, x19                     // db
@@ -1731,8 +1737,12 @@ L_check_env:
 // ============================================================================
 L_bsearch_own:
     ADDR x1, L_own_rows
-    mov x2, #0                      // lo
     mov x3, #OWN_HASHES             // hi
+    b 0f
+L_bsearch_old:
+    ADDR x1, L_old_rows
+    mov x3, #OLD_HASHES
+0:  mov x2, #0                      // lo
 1:  cmp x2, x3
     b.hs 4f
     add x4, x2, x3
@@ -1768,7 +1778,12 @@ L_schema_cb:
     mov x19, x1                     // sctx
     // Must have < OWN_TOTAL (73) rows so far
     ldr x20, [x19, #SC_COUNT]
-    cmp x20, #OWN_TOTAL
+    mov x9, #OWN_TOTAL
+    mov x10, #OLD_MOST
+    ldr x11, [x19, #SC_OLD]
+    cmp x11, #0
+    csel x9, x10, x9, ne
+    cmp x20, x9
     b.hs 9f
     // Decode 5 columns: type(0), name(1), tbl_name(2), rootpage(3), sql(4)
     // DB_VAL vals[5] at [sp, #96..215]; ncols at [sp, #224]; digest[32] at [sp, #240..271]
@@ -1803,7 +1818,18 @@ L_schema_cb:
     b.ne 9f
     ldr x22, [x21, #(3*DV_SIZE + DV_INT)]   // x22 = rootpage
     ldr x23, [x19, #SC_DB]                  // x23 = db
-    cmp x22, #2
+    ldr x0, [x19, #SC_OLD]
+    cbz x0, 0f
+    cbnz x22, 0f
+    ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]    // only a view has no page
+    ldr x1, [x21, #(0*DV_SIZE + DV_LEN)]
+    cmp x1, #4
+    b.ne 9f
+    ldrb w0, [x0]
+    cmp w0, #'v'
+    b.ne 9f
+    b 01f
+0:  cmp x22, #2
     b.lt 9f
     ldr x0, [x23, #DB_PAGE_COUNT]
     cmp x22, x0
@@ -1819,7 +1845,7 @@ L_schema_cb:
     b.ne 9f
     orr w3, w3, w2
     strb w3, [x24, x0]
-    // Check col4 (sql): NULL or non-empty TEXT
+01: // Check col4 (sql): NULL or non-empty TEXT
     ldr x0, [x21, #(4*DV_SIZE + DV_TYPE)]
     cbz x0, 1f                      // DB_VAL_NULL (0) -> len = 0
     cmp x0, #DB_VAL_TEXT
@@ -1905,7 +1931,28 @@ L_schema_cb:
     ldr x0, [sp, #240]
     rev x0, x0
     bl L_bsearch_own
+    cbnz x0, 611f
+    ldr x9, [x19, #SC_OLD]
+    cbz x9, 9f
+    ldr x0, [sp, #240]
+    rev x0, x0
+    bl L_bsearch_old
     cbz x0, 9f
+611:
+    ldr x9, [x19, #SC_OLD]
+    cbz x9, 613f
+    ldr x9, [x19, #SC_ROWS]
+    sub x10, x20, #1
+    mov x11, #SC_ROW
+    madd x9, x10, x11, x9
+    mov x10, #0
+612:
+    ldr x11, [x21, x10]
+    str x11, [x9, x10]
+    add x10, x10, #8
+    cmp x10, #SC_ROW
+    b.lo 612b
+613:
     // Match against our 35 tracked schema objects
     // Determine is_table (col0 == "table") vs is_index (col0 == "index")
     ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]
@@ -2558,6 +2605,7 @@ FN(db_open_image)
     str xzr, [x23, #SC_COUNT]
     add x0, sp, #1328               // sha_buf[4096]
     str x0, [x23, #SC_BUF]
+    str xzr, [x23, #SC_OLD]
     mov x0, x20
     mov w1, #1
     ADDR x2, L_schema_cb
@@ -2590,6 +2638,414 @@ FN(db_open_image)
     ret
 END(db_open_image)
 
+// ---- do the rows of an older schema fit each other? `br`'s engine wants that before it reads anything else: each index is on a table that
+// is there and has its columns, and each table has as many indexes of SQLite's own as its text calls for (store.rt is_fitting)
+
+// L_has_column(table text, n, name, m): 1 if a piece of the text, behind a bracket or a comma, begins with the name and a blank or a quote.
+// A comment, from -- to the end of the line, is no piece.
+.p2align 2
+L_has_column:
+    mov x4, #0                      // where
+    mov w5, #0                      // may a piece begin here?
+    mov w6, #0                      // in a comment?
+1:  cmp x4, x1
+    b.hs 8f
+    ldrb w7, [x0, x4]
+    cbz w6, 2f
+    cmp w7, #10
+    b.ne 6f
+    mov w6, #0
+    b 3f
+2:  cmp w7, #'-'
+    b.ne 3f
+    add x9, x4, #1
+    cmp x9, x1
+    b.hs 3f
+    ldrb w9, [x0, x9]
+    cmp w9, #'-'
+    b.ne 3f
+    mov w6, #1
+    b 6f
+3:  cbz w5, 5f
+    sub x9, x1, x4
+    cmp x9, x3
+    b.ls 5f
+    mov x9, #0
+4:  cmp x9, x3
+    b.hs 41f
+    add x10, x4, x9
+    ldrb w10, [x0, x10]
+    ldrb w11, [x2, x9]
+    add x9, x9, #1
+    cmp w10, w11
+    b.eq 4b
+    b 5f
+41: add x10, x4, x3
+    ldrb w10, [x0, x10]
+    cmp w10, #32
+    b.eq 7f
+    cmp w10, #34
+    b.eq 7f
+5:  cmp w7, #'('
+    b.eq 51f
+    cmp w7, #','
+    b.eq 51f
+    cmp w7, #32
+    b.eq 6f
+    cmp w7, #10
+    b.eq 6f
+    cmp w7, #9
+    b.eq 6f
+    cmp w7, #34
+    b.eq 6f
+    mov w5, #0
+    b 6f
+51: mov w5, #1
+6:  add x4, x4, #1
+    b 1b
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// L_has_columns(table text, n, index text, m): 1 if the table has each column in the first brackets of the index's text. A word of SQL has
+// capitals there.
+.p2align 2
+L_has_columns:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    add x22, x2, x3
+    mov x23, #0                     // inside the brackets?
+    mov x24, #0                     // where a word began
+1:  cmp x21, x22
+    b.hs 7f
+    ldrb w25, [x21]
+    cbz x23, 3f
+    orr w9, w25, #32
+    sub w9, w9, #'a'
+    cmp w9, #26
+    b.lo 2f
+    sub w9, w25, #'0'
+    cmp w9, #10
+    b.lo 2f
+    cmp w25, #'_'
+    b.ne 3f
+2:  cbnz x24, 6f
+    mov x24, x21
+    b 6f
+3:  cbz x24, 5f
+    ldrb w9, [x24]
+    sub w9, w9, #'a'
+    cmp w9, #26
+    b.hs 4f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    sub x3, x21, x24
+    bl L_has_column
+    cbz x0, 9f
+4:  mov x24, #0
+5:  cmp w25, #')'
+    b.eq 7f
+    cmp w25, #'('
+    b.ne 6f
+    mov x23, #1
+6:  add x21, x21, #1
+    b 1b
+7:  mov x0, #1
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// L_own_indexes(table text, n): how many indexes SQLite makes by itself for this table: one for each UNIQUE and each PRIMARY KEY, unless that
+// is the number of the row
+.p2align 2
+L_own_indexes:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+    mov x22, #0
+1:  cmp x21, x20
+    b.hs 9f
+    ldrb w9, [x19, x21]
+    sub x10, x20, x21
+    add x0, x19, x21
+    cmp w9, #'U'
+    b.eq 2f
+    cmp w9, #'P'
+    b.ne 8f
+    cmp x10, #11
+    b.lo 8f
+    ADDR x1, L_w_primary
+    mov x2, #11
+    bl L_mem_eq
+    cbz x0, 8f
+    cmp x21, #8
+    b.lo 7f
+    add x0, x19, x21
+    sub x0, x0, #8
+    ADDR x1, L_w_integer
+    mov x2, #8
+    bl L_mem_eq
+    cbnz x0, 8f
+    b 7f
+2:  cmp x10, #6
+    b.lo 8f
+    ADDR x1, L_w_unique
+    mov x2, #6
+    bl L_mem_eq
+    cbz x0, 8f
+7:  add x22, x22, #1
+8:  add x21, x21, #1
+    b 1b
+9:  mov x0, x22
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// L_is_fitting(rows, each DB_VAL[5], and their number): 1 or 0
+.p2align 2
+L_is_fitting:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+1:  cmp x21, x20
+    b.hs 7f
+    mov x9, #SC_ROW
+    madd x22, x21, x9, x19
+    add x21, x21, #1
+    ldr x9, [x22, #DV_LEN]
+    cmp x9, #5                      // "index" or "table"
+    b.ne 1b
+    ldr x9, [x22, #DV_PTR]
+    ldrb w9, [x9]
+    cmp w9, #'t'
+    b.eq 4f
+    mov x23, #0                     // the index's table
+2:  cmp x23, x20
+    b.hs 8f
+    mov x9, #SC_ROW
+    madd x24, x23, x9, x19
+    add x23, x23, #1
+    ldr x9, [x24, #DV_LEN]
+    cmp x9, #5
+    b.ne 2b
+    ldr x9, [x24, #DV_PTR]
+    ldrb w9, [x9]
+    cmp w9, #'t'
+    b.ne 2b
+    ldr x2, [x24, #(1 * DV_SIZE + DV_LEN)]
+    ldr x9, [x22, #(2 * DV_SIZE + DV_LEN)]
+    cmp x2, x9
+    b.ne 2b
+    ldr x0, [x24, #(1 * DV_SIZE + DV_PTR)]
+    ldr x1, [x22, #(2 * DV_SIZE + DV_PTR)]
+    bl L_mem_eq
+    cbz x0, 2b
+    ldr x9, [x24, #(4 * DV_SIZE + DV_TYPE)]
+    cbz x9, 8f
+    ldr x9, [x22, #(4 * DV_SIZE + DV_TYPE)]
+    cbz x9, 1b                      // one of SQLite's own
+    ldp x0, x1, [x24, #(4 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x22, #(4 * DV_SIZE + DV_PTR)]
+    bl L_has_columns
+    cbz x0, 8f
+    b 1b
+4:  mov x23, #0                     // the table's indexes of SQLite's own
+    mov x25, #0
+5:  cmp x23, x20
+    b.hs 6f
+    mov x9, #SC_ROW
+    madd x24, x23, x9, x19
+    add x23, x23, #1
+    ldr x9, [x24, #(4 * DV_SIZE + DV_TYPE)]
+    cbnz x9, 5b
+    ldr x2, [x24, #(2 * DV_SIZE + DV_LEN)]
+    ldr x9, [x22, #(2 * DV_SIZE + DV_LEN)]
+    cmp x2, x9
+    b.ne 5b
+    ldr x0, [x24, #(2 * DV_SIZE + DV_PTR)]
+    ldr x1, [x22, #(2 * DV_SIZE + DV_PTR)]
+    bl L_mem_eq
+    add x25, x25, x0
+    b 5b
+6:  ldr x0, [x22, #(4 * DV_SIZE + DV_PTR)]
+    ldr x1, [x22, #(4 * DV_SIZE + DV_LEN)]
+    bl L_own_indexes
+    cmp x0, x25
+    b.eq 1b
+8:  mov x0, #0
+    b 9f
+7:  mov x0, #1
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// L_meta_entry_cb(const DB_ROW *entry, uint64_t more[2]): an entry of the index for a key: only one with the rowid more[0] is right, and
+// more[1] counts them
+.p2align 2
+L_meta_entry_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..55] = DB_VAL
+    mov x19, x1
+    mov x1, #1
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + DV_INT)]
+    ldp x10, x11, [x19]
+    cmp x9, x10
+    b.ne 9f
+    add x11, x11, #1
+    str x11, [x19, #8]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// L_meta_row_cb(const DB_ROW *row, const DB *db): 0 if the index of metadata's keys has this row, once
+.p2align 2
+L_meta_row_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..55] = DB_VAL, [sp, #64..79] = the rowid and how many
+    mov x19, x1
+    ldr x9, [x0, #DR_ROWID]
+    stp x9, xzr, [sp, #64]
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    ldp x2, x3, [sp, #(32 + DV_PTR)]
+    ADDR x4, L_meta_entry_cb
+    add x5, sp, #64
+    bl SYM(index_seek)
+    cbnz x0, 9f
+    ldr x9, [sp, #72]
+    cmp x9, #1
+    b.ne 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t rows_check(const DB *db): before a write: 0 if the rows of each table that `br` reads then stand in their order, and the index of
+// metadata's keys has each of them, else NOT_MINE
+FN(rows_check)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, L_checked_roots
+1:  ldrh w9, [x20], #2
+    cbz w9, 2f
+    ldr w1, [x19, x9]
+    cbz w1, 1b
+    mov x0, x19
+    mov x2, #0
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    b 1b
+2:  ldr w1, [x19, #DB_ROOT_METADATA]
+    cbz w1, 8f
+    ldr w9, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    cbz w9, 8f
+    mov x0, x19
+    ADDR x2, L_meta_row_cb
+    mov x3, x19
+    bl SYM(tree_walk)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(rows_check)
+
+// int64_t db_old_schema(DB *db): 0 if each row of this older database's schema is one that some `br` or `bd` has written, with a name and a
+// first page of its own, and they fit each other, else NOT_MINE. `br`'s engine reads all of the schema before anything else, and fails at a
+// row that it can't read
+FN(db_old_schema)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..87] = SC_*
+    mov x19, x0
+    add x20, sp, #32
+    ldr x0, [x19, #DB_PAGE_COUNT]
+    add x0, x0, #8
+    lsr x0, x0, #3
+    bl SYM(arena_alloc)
+    stp x19, x0, [x20, #SC_DB]
+    mov x0, #(OLD_MOST * 16)
+    bl SYM(arena_alloc)
+    stp x0, xzr, [x20, #SC_NAMES]
+    mov x0, #4096
+    bl SYM(arena_alloc)
+    str x0, [x20, #SC_BUF]
+    mov x0, #(OLD_MOST * SC_ROW)
+    bl SYM(arena_alloc)
+    str x0, [x20, #SC_ROWS]
+    mov x9, #1
+    str x9, [x20, #SC_OLD]
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, L_schema_cb
+    mov x3, x20
+    ldr x4, [x20, #SC_BITMAP]
+    bl L_tree_walk_impl
+    cbnz x0, 9f
+    ldr x0, [x20, #SC_ROWS]
+    ldr x1, [x20, #SC_COUNT]
+    bl L_is_fitting
+    cbz x0, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(db_old_schema)
+
 // ============================================================================
 // Constants and Tables
 // ============================================================================
@@ -2598,6 +3054,11 @@ RODATA
 L_sqlite_magic:
     .ascii "SQLite format 3\0"
 
+L_checked_roots:
+    .hword DB_ROOT_ISSUES, DB_ROOT_LABELS, DB_ROOT_DEPS, DB_ROOT_COMMENTS, DB_ROOT_METADATA, DB_ROOT_DIRTY, 0
+L_w_unique:  .ascii "UNIQUE"
+L_w_primary: .ascii "PRIMARY KEY"
+L_w_integer: .ascii "INTEGER "
 L_env_db:  .asciz "FSQLITE_TRUSTED_UNIX_DATABASE="
 L_env_gid: .asciz "FSQLITE_TRUSTED_UNIX_GID="
 
@@ -2607,6 +3068,50 @@ TEXT_LIT L_suf_use,     "-fsqlite-ns-use\0"
 TEXT_LIT L_suf_wal,     "-wal\0"
 TEXT_LIT L_suf_shm,     "-shm\0"
 
+// 164 more, of schemas older than 13 (store.rt OLD_ROWS)
+.p2align 3
+L_old_rows:
+    .quad 0x023d5b9c27dda009, 0x05935c0003086335, 0x0a2ec10af71d3099, 0x0a7f65002b35a5a7
+    .quad 0x0c7ee12d7de6cf7e, 0x0d6585cacac246c9, 0x0d661aef438ec0d3, 0x0d666e5363bdb353
+    .quad 0x136dbb10823d91e1, 0x13d5c687076ac242, 0x141f90b1bf7b5970, 0x17439805a24caded
+    .quad 0x1865966264825016, 0x1a3916c7b067e8c4, 0x1d50c6157eb5a4db, 0x1ddb5d8ad1b6cee4
+    .quad 0x1e85cbccf740d331, 0x1fc016852b768d56, 0x20eae4453c4c60ff, 0x234bbd2345812a53
+    .quad 0x2521bbaccd1276c4, 0x28e8e5ad2b8729d4, 0x299eb194087dd3c0, 0x2e3fc064eb988692
+    .quad 0x3492abe80f789d92, 0x349b64493f32af5d, 0x36185bbf84f4daaf, 0x369732c7247908e3
+    .quad 0x382d7f2217260ec8, 0x3862b5cf6d325c0c, 0x41245389ac2ed726, 0x41b4675b7fb58f24
+    .quad 0x43910fd5d0dae651, 0x45f08afd6bab377b, 0x464355671510ca18, 0x46c97efc9e050bdb
+    .quad 0x47aa4b829440b2a4, 0x48c2415258868af7, 0x48ee81c7062c6cd6, 0x4963d61805bc6f09
+    .quad 0x49ef00c1d320d444, 0x4b6fd97b738c2c0d, 0x4d26a9b708c4aec5, 0x4d30eddee52f53f4
+    .quad 0x4d828b7f32f75318, 0x4f1f759420111009, 0x4f637a6e79b58dfb, 0x4ff270552454d105
+    .quad 0x51aa82cd556ab2ed, 0x5465e00892b6147b, 0x55797301aa089f93, 0x59399c0d386527be
+    .quad 0x5aeeda1736d2e1ac, 0x5bd58f7230f237cc, 0x5d204a58a174619e, 0x5d2c5b85fd12e8e3
+    .quad 0x5d769033866c6eee, 0x61519ac2b318135e, 0x62e8d10cdc5dbcaf, 0x63857b67bca0df97
+    .quad 0x63bfcdbd3cdc4cf4, 0x6403fc78bf8c7019, 0x64efd5b71869bac3, 0x6756234aa71c6641
+    .quad 0x692a198f035084a7, 0x69eecae66b39868d, 0x6ef2ce6c92f29e70, 0x6f2ecb7e6267c52f
+    .quad 0x6fe49908171be870, 0x7320cb5c5b4ed612, 0x73475b46be0b562e, 0x74503b7c68de4f09
+    .quad 0x761e297d6c6a19ec, 0x76697aa870ede423, 0x76f85df2d039fd2b, 0x7843c8c579369826
+    .quad 0x7f000d3063d30408, 0x81106743462f2804, 0x85c704ad85491cd5, 0x86b98f70ad606b35
+    .quad 0x86e45314b877772a, 0x89d03b967623a2c3, 0x89ddbfae51850d94, 0x8a08673655e26e64
+    .quad 0x8ac79221e909a56a, 0x8b9fd4899a72562c, 0x8e54fce6f5f5d645, 0x8e616f13e1efc536
+    .quad 0x90bda13f86f078c8, 0x9151a59b60779444, 0x919513be203b216e, 0x9398f135bd9a1c40
+    .quad 0x93e2131251c46547, 0x968d4fd0cac5e01a, 0x98395d39245086fa, 0x9bdde59eea93ade6
+    .quad 0x9c32dd04b98bfe14, 0x9c49fab9712236f8, 0x9ea699e16de31e3e, 0x9edb4887617ec0d8
+    .quad 0x9f5961bf06194ced, 0x9faf8f3d6dd66815, 0xa11843170c003717, 0xa48921ad929209d8
+    .quad 0xa4b39148426ca8f5, 0xa4d44ee76f7a7ed4, 0xa4f0e3aa850a8520, 0xa7fdfe33c3b33e9c
+    .quad 0xac2b683be3536aef, 0xadabc155aa233405, 0xae393313e95f3d74, 0xaeb8f2a0c784e7ab
+    .quad 0xaf7a43b54de5d618, 0xafdd7d4303efc311, 0xb0e75fcd8ac2b9bc, 0xb3ad72fade6423fd
+    .quad 0xb45aee889448d502, 0xb4e905f8c6faeb5a, 0xb630c681d4571c78, 0xb6af4a3c55eab11b
+    .quad 0xb7d3dfab64790592, 0xb81253d2547c9f8b, 0xb9f8c2f572ca40ef, 0xbae67118c6e11be9
+    .quad 0xbb2b558828c420bb, 0xbbde2f34ab16cd4d, 0xbcc41aabbfee2196, 0xbdf965fe8c790759
+    .quad 0xbf5c62e569f18e88, 0xc0f2625e640956ea, 0xc112a75a8b29d5f0, 0xc68e14230f9302e5
+    .quad 0xc6cfa3ba940f5ebd, 0xc6e6c5d918cd6f43, 0xc766dce6ae335bbe, 0xc78d91c665335bb5
+    .quad 0xc8507baf8d3f5670, 0xc8bd2327e51305f2, 0xcac7ddef8ade410b, 0xcba0131852e411fc
+    .quad 0xce3a8a4a3cfec465, 0xcf5bd1831408c524, 0xd32602a0fba7ff81, 0xd50b5cf2ee9b65bb
+    .quad 0xd6694c33110974b1, 0xd6e6c89d2155c918, 0xda980b2239c08681, 0xdaa805f31d1bdfa0
+    .quad 0xdb0148822bdec8bc, 0xde507e71851addfa, 0xde8ed41917515486, 0xdebe06f7356295bc
+    .quad 0xdef74b39557b5835, 0xe17c1a7d75dc38eb, 0xe2e3fd6bfd717536, 0xe61969c85684538c
+    .quad 0xe649d7e9966e625c, 0xe68c49e4d309ae8a, 0xed4d70403575e09a, 0xeda332bbf6c8ec48
+    .quad 0xeec8b6cd87c848bd, 0xf1f72e4c3c035af8, 0xf22a84830300f7da, 0xfe9d3399df17a1d0
 // All 165 sorted 64-bit SHA-256 prefixes of br 0.7.6 schema rows (store.rt OWN_ROWS)
 .p2align 3
 L_own_rows:

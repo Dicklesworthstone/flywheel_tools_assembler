@@ -11,7 +11,7 @@ native   the same status and standard output as br's
 missing  not ported yet: a gap, and work left to do
 touched  of the missing ones, those where the port gave up only after it had written, made or renamed something (locks aside). A bug, always.
          Counted where `find` is GNU's and ORACLE_WS is set, else null
-WRONG    it answered, and otherwise than br. A bug, always
+WRONG    it answered, and otherwise than br, or a signal ended it, whatever the golden says. A bug, always
 machine  the golden names the machine that it was recorded on (x86_64-unknown-linux-gnu), and the port, built for another one, names its own.
          But for that name, and the width of the blanks and lines around it, both are the same. Not compared with a br of that machine
 The goldens were recorded without a network, so the port has none here: its curl gets a proxy that isn't there.
@@ -102,7 +102,7 @@ def main():
             place.mkdir()
             marker, wrapper = place / "missing", place / "br"
             wrapper.write_text(f"#!/bin/sh\nexport https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
-                               f"[ $s = 97 ] || exit $s\nb={listing}\n"
+                               f"[ $s -lt 126 ] || {{ echo died $s >> {shlex.quote(str(marker))}; exit $s; }}\n[ $s = 97 ] || exit $s\nb={listing}\n"
                                f"if [ \"$a\" = \"$b\" ]; then echo x; else echo touched; fi >> {shlex.quote(str(marker))}\nexit 7\n")
             wrapper.chmod(0o755)
             workers.put((marker, wrapper))
@@ -112,6 +112,8 @@ def main():
             try:
                 before = marker.stat().st_size if marker.exists() else 0
                 got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper)], case, 60)
+                if marker.exists() and marker.stat().st_size > before and " " in marker.read_bytes()[before:].decode():
+                    return "WRONG", f"a signal ended it, or it didn't start: status {marker.read_bytes()[before:].decode().split()[1]}"
                 if marker.exists() and marker.stat().st_size > before:
                     return "missing", "touched" if marker.stat().st_size > before + len("x\n") else ""
             finally:

@@ -1196,64 +1196,13 @@ id_sort_dedup_matches:
 9:  mov x0, x1
     ret
 
-// id_exact_ci_scan(x0 = const SET *set, x1 = low.p, x2 = low.n) -> x0 = idx (>=0), -1 not found, -2 non-ASCII or wisp match (NOT_MINE).
-.p2align 2
-id_exact_ci_scan:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    ldp x19, x20, [x0, #S_ISSUES]   // issues, count
-    mov x21, x1                     // low.p
-    mov x22, x2                     // low.n
-    mov x23, #0
-1:  cmp x23, x20
-    b.hs 8f
-    mov x9, #ISSUE_SIZE
-    madd x24, x23, x9, x19
-    ldp x10, x11, [x24, #I_ID]
-    cmp x11, x22
-    cset x13, eq
-    mov x12, #0
-2:  cmp x12, x11
-    b.hs 4f
-    ldrb w14, [x10, x12]
-    tbnz w14, #7, 9f                // non-ASCII ID in set -> NOT_MINE
-    cbz x13, 3f
-    sub w15, w14, #'A'
-    cmp w15, #25
-    b.hi 25f
-    add w14, w14, #32
-25: ldrb w15, [x21, x12]
-    cmp w14, w15
-    b.eq 3f
-    mov x13, #0
-3:  add x12, x12, #1
-    b 2b
-4:  cbz x13, 5f
-    ldr w9, [x24, #I_BITS]
-    tbnz w9, #2, 9f                 // matched a wisp -> NOT_MINE
-    mov x0, x23
-    b 10f
-5:  add x23, x23, #1
-    b 1b
-8:  mov x0, #-1
-    b 10f
-9:  mov x0, #-2
-10: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-
 // int64_t id_resolve(const SET *set, const STR *prefix, const uint8_t *raw, uint64_t raw_n, ID_RES *res):
 // Resolves raw ID against `set` per S4.5/S47 (relations.rt + changing.rt::resolve_one_id_err):
 //   0 = unique match (res->id = canonical ID, res->index = index in set)
 //   1 = not found (res->id = trimmed raw input)
 //   2 = ambiguous (res->id = trimmed raw input, res->matches[0..res->nmatches) sorted unique STRs)
 //   3 = empty/blank after trimming (res->id = {p, 0})
-//   NOT_MINE (-1) = an ID that isn't ASCII is in the set, or wisp match
+//   NOT_MINE (-1) = invalid UTF-8 input/prefix, or wisp match
 FN(id_resolve)
     sub sp, sp, #240
     stp x29, x30, [sp]
@@ -1264,7 +1213,7 @@ FN(id_resolve)
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
     // [sp, #96..111]  = STR trimmed_raw
-    // [sp, #112..127] = STR norm (in small letters)
+    // [sp, #112..127] = STR norm (Unicode lowercased via uni.S text_lower)
     // [sp, #128..143] = STR eff_pfx
     // [sp, #144]      = pfx_with_dash_len
     // [sp, #152]      = search_base.p
@@ -1298,41 +1247,29 @@ FN(id_resolve)
     mov x0, #3                      // INVALID_ID (empty)
     b .ir_ret
 
-1:  add x0, sp, #96
+1:  // Verify valid UTF-8 before Unicode lowercase (text_lower requires UTF-8)
+    mov x0, x22
+    mov x1, x23
+    bl SYM(k_utf8)
+    cbz x0, .ir_not_mine
+
+    // Lowercase via uni.S text_lower (exact Rust str::to_lowercase)
+    add x0, sp, #96
     add x1, sp, #112
     bl SYM(text_lower)
-    ldp x24, x23, [sp, #112]        // norm.p, norm.n
+    ldp x24, x23, [sp, #112]        // norm.p, norm.n (length may differ from trim.n)
 
-    // 2. Fast exact match via S_HASH if available
-    ldr x9, [x19, #S_HASH]
-    cbz x9, 6f
+    // 2. Exact match against set (O(1) via S_HASH when populated, else linear k_equal)
     mov x0, x19
     mov x1, x24
     mov x2, x23
-    bl SYM(set_find)
-    tbnz x0, #63, 6f
+    bl id_set_has
+    tbnz x0, #63, 10f
     ldr x9, [x19, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x11, x0, x10, x9
     ldr w12, [x11, #I_BITS]
     tbnz w12, #2, .ir_not_mine
-    ldp x12, x13, [x11, #I_ID]
-    stp x12, x13, [x21, #IDR_ID]
-    str x0, [x21, #IDR_INDEX]
-    mov x0, #0
-    b .ir_ret
-
-6:  // Case-insensitive exact scan across set
-    mov x0, x19
-    mov x1, x24
-    mov x2, x23
-    bl id_exact_ci_scan
-    cmn x0, #2
-    b.eq .ir_not_mine
-    tbnz x0, #63, 10f
-    ldr x9, [x19, #S_ISSUES]
-    mov x10, #ISSUE_SIZE
-    madd x11, x0, x10, x9
     ldp x12, x13, [x11, #I_ID]
     stp x12, x13, [x21, #IDR_ID]
     str x0, [x21, #IDR_INDEX]
@@ -1355,17 +1292,11 @@ FN(id_resolve)
     ldp x0, x1, [x20]
     cbz x0, 13f
     cbz x1, 13f
-    // Verify caller prefix is ASCII
-    mov x9, #0
-125:
-    cmp x9, x1
-    b.hs 126f
-    ldrb w10, [x0, x9]
-    tbnz w10, #7, .ir_not_mine
-    add x9, x9, #1
-    b 125b
-126:
-    stp x0, x1, [sp, #128]
+    bl SYM(k_utf8)
+    cbz x0, .ir_not_mine
+    mov x0, x20
+    add x1, sp, #128
+    bl SYM(text_lower)
     b 14f
 13: mov x0, x19
     add x1, sp, #128
@@ -1376,7 +1307,7 @@ FN(id_resolve)
     mov x10, #2
     stp x9, x10, [sp, #128]
 
-14: ldp x25, x26, [sp, #128]        // pfx.p, pfx.n
+14: ldp x25, x26, [sp, #128]        // eff_pfx.p, eff_pfx.n (already lowercase)
     cbz x26, 20f
     add x27, x26, #1
     add x27, x27, x23               // cand_len
@@ -1387,11 +1318,6 @@ FN(id_resolve)
 15: cmp x9, x26
     b.hs 16f
     ldrb w10, [x25, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 155f
-    add w10, w10, #32
-155:
     strb w10, [x28, x9]
     add x9, x9, #1
     b 15b
@@ -1410,13 +1336,13 @@ FN(id_resolve)
     mov x0, x19
     mov x1, x28
     mov x2, x27
-    bl id_exact_ci_scan
-    cmn x0, #2
-    b.eq .ir_not_mine
+    bl id_set_has
     tbnz x0, #63, 20f
     ldr x9, [x19, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x11, x0, x10, x9
+    ldr w12, [x11, #I_BITS]
+    tbnz w12, #2, .ir_not_mine
     ldp x12, x13, [x11, #I_ID]
     stp x12, x13, [x21, #IDR_ID]
     str x0, [x21, #IDR_INDEX]
@@ -1481,36 +1407,8 @@ FN(id_resolve)
     b.hs 50f
     mov x9, #ISSUE_SIZE
     madd x28, x27, x9, x25
-    ldp x10, x11, [x28, #I_ID]      // cand.p, cand.n
-    // Lowercase cand if uppercase ASCII present
-    mov x12, #0
-31: cmp x12, x11
-    b.hs 33f
-    ldrb w13, [x10, x12]
-    sub w14, w13, #'A'
-    cmp w14, #25
-    b.ls 32f
-    add x12, x12, #1
-    b 31b
-32: mov x0, x11
-    bl SYM(arena_alloc)
-    ldp x10, x11, [x28, #I_ID]
-    mov x12, #0
-325:
-    cmp x12, x11
-    b.hs 328f
-    ldrb w13, [x10, x12]
-    sub w14, w13, #'A'
-    cmp w14, #25
-    b.hi 326f
-    add w13, w13, #32
-326:
-    strb w13, [x0, x12]
-    add x12, x12, #1
-    b 325b
-328:
-    mov x10, x0
-33: // Find last '-' in low_cand: require 0 < dash && dash + 1 < cand.n
+    ldp x10, x11, [x28, #I_ID]      // cand.p, cand.n (exact stored bytes, as br compares them)
+    // Find last '-' in cand: require 0 < dash && dash + 1 < cand.n
     mov x12, x11
 34: cbz x12, 49f
     sub x12, x12, #1

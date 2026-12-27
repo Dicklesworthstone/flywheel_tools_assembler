@@ -885,52 +885,6 @@ FN(out_status_icon)
     ret
 END(out_status_icon)
 
-// sh_status_stage(const uint8_t *p, uint64_t n): draft=1, deferred=2, open=3, blocked=4, in_progress=5, else 0
-.p2align 2
-sh_status_stage:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x0
-    mov x20, x1
-    ADDR x2, str_draft
-    bl sh_str_eq_c
-    cbnz x0, 11f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, str_deferred
-    bl sh_str_eq_c
-    cbnz x0, 12f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, str_open
-    bl sh_str_eq_c
-    cbnz x0, 13f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, str_blocked
-    bl sh_str_eq_c
-    cbnz x0, 14f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, str_in_prog
-    bl sh_str_eq_c
-    cbnz x0, 15f
-    mov x0, #0
-    b 20f
-11: mov x0, #1
-    b 20f
-12: mov x0, #2
-    b 20f
-13: mov x0, #3
-    b 20f
-14: mov x0, #4
-    b 20f
-15: mov x0, #5
-20: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
 // sh_is_terminal(const uint8_t *p, uint64_t n): 1 if "closed" or "tombstone"
 .p2align 2
 sh_is_terminal:
@@ -1926,7 +1880,7 @@ sh_json_comments:
     ldp x29, x30, [sp], #48
     ret
 
-// sh_foremost(const ROLL_ITEM *counts, uint64_t n, STR *out): the status that is furthest on, without those that are over (S4.6)
+// sh_foremost(const ROLL_ITEM *counts, uint64_t n, STR *out, const POLICY *): the status that is furthest on, without those that are over (S4.6)
 .p2align 2
 sh_foremost:
     stp x29, x30, [sp, #-64]!
@@ -1937,6 +1891,7 @@ sh_foremost:
     mov x19, x0
     mov x20, x1
     mov x21, x2
+    mov x23, x3
     mov x22, #-1                    // the stage of the one so far
     ADDR x9, str_closed
     mov x10, #6
@@ -1945,8 +1900,9 @@ sh_foremost:
     ldp x0, x1, [x19, #RI_STATUS]
     bl sh_is_terminal
     cbnz x0, 2f
-    ldp x0, x1, [x19, #RI_STATUS]
-    bl sh_status_stage
+    mov x0, x23
+    add x1, x19, #RI_STATUS
+    bl SYM(policy_status_stage)
     cmp x0, x22                     // of one stage the greater word, and they come in order
     b.lt 2f
     mov x22, x0
@@ -1961,7 +1917,7 @@ sh_foremost:
     ldp x29, x30, [sp], #64
     ret
 
-// sh_json_rollup(const ROLL_ITEM *counts, uint64_t n)
+// sh_json_rollup(const ROLL_ITEM *counts, uint64_t n, const POLICY *)
 .p2align 2
 sh_json_rollup:
     stp x29, x30, [sp, #-48]!
@@ -1970,6 +1926,7 @@ sh_json_rollup:
     cbz x1, 2f
     mov x19, x0
     mov x20, x1
+    mov x3, x2
     add x2, sp, #32
     bl sh_foremost
     SHOWN jn_rollup, sp, 32
@@ -2245,7 +2202,8 @@ sh_json_tasks:
 #define SW_COLORED 424       // u32: 0 plain text, 1 with crossterm's colors, 2 a panel
 #define SW_INHERIT 428       // u32: 1 if BR_INHERITED_CONTEXT enabled
 #define SW_SEEN_INH 432      // STR* (8), u64 count (8)
-#define SW_SIZE 448
+#define SW_POLICY 448         // POLICY *: how it ranks the statuses. 0 without one
+#define SW_SIZE 464
 
 // INH_BLK (64 bytes): one inherited context block
 #define IBK_ID      0        // STR (16)
@@ -2637,6 +2595,15 @@ sh_gather:
     add x5, x19, #(SW_COUNTS + 8)
     bl sh_rollup_collect
     cbnz x0, 9f
+    ldr x9, [x19, #(SW_COUNTS + 8)]
+    cbz x9, 7f                      // without a rollup policy.yaml isn't asked
+    ldr x9, [x19, #SW_POLICY]
+    cbnz x9, 7f
+    add x0, x19, #SW_SETUP
+    add x1, x19, #SW_POLICY
+    bl SYM(policy_load_quiet)
+    cbnz x0, 9f
+7:
     stp xzr, xzr, [x19, #SW_TASKS]
     mov x0, x20
     mov x1, #I_ACCEPTANCE
@@ -3064,6 +3031,7 @@ sh_text_head:
     mov x0, x21
     mov x1, x22
     add x2, sp, #48
+    ldr x3, [x19, #SW_POLICY]
     bl sh_foremost
     SAY lit_rollup
     ldp x0, x1, [sp, #48]
@@ -3363,6 +3331,7 @@ sh_json_one:
     cbz x9, 1f
     SHOWN jn_parent, x19, (SW_OUT + TS_PARENT)
 1:  ldp x0, x1, [x19, #SW_COUNTS]
+    ldr x2, [x19, #SW_POLICY]
     bl sh_json_rollup
     ldp x0, x1, [x19, #SW_TASKS]
     bl sh_json_tasks
@@ -3519,6 +3488,7 @@ sh_panel:
     str x9, [sp, #(32 + CD_WRAPS)]
     cbz x1, 1f
     add x2, sp, #(32 + CD_ROLLUP)
+    ldr x3, [x19, #SW_POLICY]
     bl sh_foremost
 1:  mov x0, x20
     add x1, sp, #32

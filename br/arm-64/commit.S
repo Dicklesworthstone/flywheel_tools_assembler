@@ -602,6 +602,235 @@ c_name_file:
     ret
 
 // ============================================================================
+// The database that a new one takes the place of. `br` keeps it with all that belongs to it in .br_recovery, beside it: NAME.STAMP.bak where
+// it makes the database again of issues.jsonl, NAME.vacuum-PID-STAMP.bak where `sync --import-only` packs it.
+// ============================================================================
+#define KF_FROM      0      // the name now, NUL-terminated, and where its suffix begins
+#define KF_FROM_END  8
+#define KF_TO        16     // the name in .br_recovery, and where its suffix begins
+#define KF_TO_END    24
+#define KF_TAIL      32     // ".STAMP.bak"
+#define KF_FOLDER    40     // the folder of the database, and .br_recovery in it
+#define KF_RECOVERY  48
+#define KF_MOVED     56     // a bit for each suffix that was moved
+#define KF_DATE      64     // DATE, and the stamp's 25 bytes
+#define KF_STAMP     80
+#define KF_SIZE      112
+#define KF_COUNT     9
+
+RODATA
+c_keep_sufs:         // in br's order (db_sidecar_suffixes): each with its NUL
+    .asciz ""
+    .asciz "-wal"
+    .asciz "-shm"
+    .asciz "-journal"
+    .asciz "-wal-cert"
+    .asciz "-wal-cert-head"
+    .asciz "-fsqlite-ns-gate"
+    .asciz "-fsqlite-ns-use"
+    .asciz ".fsqlite-migration-state"
+c_keep_dir:          .asciz "/.br_recovery"
+c_keep_vacuum:       .asciz ".vacuum-"
+c_keep_dot:          .asciz "."
+c_keep_bak:          .asciz ".bak"
+
+TEXT
+BSS_SYM(g_keep, 16, 3)              // KEEP_*, and the KF_* of what was moved
+
+// c_keep_names(x0 = KF_*, x1 = which suffix): writes both names out
+.p2align 2
+c_keep_names:
+    ADDR x9, c_keep_sufs
+1:  cbz x1, 3f
+2:  ldrb w10, [x9], #1
+    cbnz w10, 2b
+    sub x1, x1, #1
+    b 1b
+3:  ldr x11, [x0, #KF_FROM_END]
+    ldr x12, [x0, #KF_TO_END]
+4:  ldrb w10, [x9], #1
+    strb w10, [x11], #1
+    cbz w10, 5f
+    strb w10, [x12], #1
+    b 4b
+5:  ldr x9, [x0, #KF_TAIL]
+6:  ldrb w10, [x9], #1
+    strb w10, [x12], #1
+    cbnz w10, 6b
+    ret
+
+// c_keep_back(x0 = KF_*): what was moved goes back to its place, the last first
+.p2align 2
+c_keep_back:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, #KF_COUNT
+1:  cbz x20, 2f
+    sub x20, x20, #1
+    ldr x9, [x19, #KF_MOVED]
+    lsr x9, x9, x20
+    tbz x9, #0, 1b
+    mov x0, x19
+    mov x1, x20
+    bl c_keep_names
+    ldr x0, [x19, #KF_TO]
+    ldr x1, [x19, #KF_FROM]
+    bl SYM(sys_rename)
+    b 1b
+2:  str xzr, [x19, #KF_MOVED]
+    ldr x0, [x19, #KF_FOLDER]
+    bl c_fsync_dir
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// c_keep_family(x0 = the database's path, x1 = its length, x2 = its folder as a C string, x3 = const STR *name, x4 = KEEP_*): moves the database
+// and its files to .br_recovery. KF_* in x0, or -errno, and then all is where it was. A name that is there already is never written over
+.p2align 2
+c_keep_family:
+    sub sp, sp, #(96 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x20, x0
+    mov x21, x1
+    mov x22, x2
+    mov x23, x3
+    mov x24, x4
+    mov x0, #KF_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    str x22, [x19, #KF_FOLDER]
+    add x0, x21, #48                // the name, and the longest suffix
+    bl SYM(arena_alloc)
+    str x0, [x19, #KF_FROM]
+    mov x1, x20
+    mov x2, x21
+    bl c_memcpy
+    ldr x9, [x19, #KF_FROM]
+    add x9, x9, x21
+    str x9, [x19, #KF_FROM_END]
+    // the folder, and the name in it
+    mov x25, #0
+1:  ldrb w9, [x22, x25]
+    add x25, x25, #1
+    cbnz w9, 1b                     // its length, with the NUL
+    add x0, x25, #16
+    bl SYM(arena_alloc)
+    str x0, [x19, #KF_RECOVERY]
+    mov x1, x22
+    bl c_copy_c
+    ADDR x1, c_keep_dir
+    bl c_copy_c
+    ldr x9, [x23, #8]
+    add x0, x25, x9
+    add x0, x0, #160
+    bl SYM(arena_alloc)
+    str x0, [x19, #KF_TO]
+    ldr x1, [x19, #KF_RECOVERY]
+    bl c_copy_c
+    mov w9, #'/'
+    strb w9, [x0], #1
+    mov x26, x0
+    ldp x1, x2, [x23]
+    bl c_memcpy
+    ldr x9, [x23, #8]
+    add x26, x26, x9
+    str x26, [x19, #KF_TO_END]
+    // ".STAMP.bak", or ".vacuum-PID-STAMP.bak"
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    str x10, [x19, #KF_DATE]
+    str w11, [x19, #(KF_DATE + 8)]
+    cbnz x10, 2f
+    add x0, x19, #KF_DATE
+    bl SYM(sys_clock)
+2:  add x0, x19, #KF_DATE
+    add x1, x19, #KF_STAMP
+    bl SYM(stamp_text)
+    mov x0, #80
+    bl SYM(arena_alloc)
+    str x0, [x19, #KF_TAIL]
+    cmp x24, #KEEP_PACKED
+    b.eq 3f
+    ADDR x1, c_keep_dot
+    bl c_copy_c
+    b 4f
+3:  ADDR x1, c_keep_vacuum
+    bl c_copy_c
+    mov x26, x0
+    bl SYM(sys_getpid)
+    mov x1, x0
+    mov x0, x26
+    bl c_put_dec
+    mov w9, #'-'
+    strb w9, [x0], #1
+4:  mov x26, x0
+    add x1, x19, #KF_STAMP
+    mov x2, #25
+    bl c_memcpy
+    add x0, x26, #25
+    ADDR x1, c_keep_bak
+    bl c_copy_c
+
+    ldr x0, [x19, #KF_RECOVERY]
+    mov x1, #0777
+    bl SYM(sys_mkdir)               // it can be there; if it is something else, the first rename fails
+    mov x25, #0
+5:  mov x0, x19
+    mov x1, x25
+    bl c_keep_names
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #KF_FROM]
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    mov x26, x0
+    tbnz x0, #63, 9f
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #KF_TO]
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    mov x26, #-E_INVAL
+    cmn x0, #E_NOENT
+    b.ne 9f
+    ldr x0, [x19, #KF_FROM]
+    ldr x1, [x19, #KF_TO]
+    bl SYM(sys_rename)
+    mov x26, x0
+    tbnz x0, #63, 9f
+    mov x9, #1
+    lsl x9, x9, x25
+    ldr x10, [x19, #KF_MOVED]
+    orr x10, x10, x9
+    str x10, [x19, #KF_MOVED]
+7:  add x25, x25, #1
+    cmp x25, #KF_COUNT
+    b.lo 5b
+    ldr x0, [x19, #KF_RECOVERY]
+    bl c_fsync_dir
+    ldr x0, [x19, #KF_FOLDER]
+    bl c_fsync_dir
+    mov x0, x19
+    b 10f
+9:  mov x0, x19
+    bl c_keep_back
+    mov x0, x26
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(96 + STAT_STRUCT)
+    ret
+
+// ============================================================================
 // int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold)
 // ============================================================================
 FN(pager_commit)
@@ -735,6 +964,11 @@ FN(pager_commit)
     // Target mode (sqlwrite.rt::kept_mode)
     mov x0, x22
     bl c_kept_mode
+    ADDR x9, SYM(g_keep)
+    ldr x9, [x9]
+    cmp x9, #0
+    mov x9, #0600                   // a new one, as `br` makes it
+    csel x0, x0, x9, eq
     str x0, [sp, #208]
 
     // 3. Write & fsync the NEW complete DB image into sibling temp file BEFORE touching anything live
@@ -759,6 +993,20 @@ FN(pager_commit)
     bl c_write_pages
     tbnz x0, #63, .Lpc_unlink_new
 
+    ADDR x9, SYM(g_keep)
+    ldr x4, [x9]
+    cbz x4, 40f
+    mov x0, x22
+    mov x1, x23
+    ldr x2, [sp, #192]
+    add x3, sp, #112
+    bl c_keep_family
+    tbnz x0, #63, .Lpc_unlink_new
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_DONE
+    stp x10, x0, [x9]
+    b .Lpc_install
+40:
     // 4. Determine if existing DB has committed WAL frames that must be merged into main BEFORE unlinking -wal
     ldr x26, [x19, #PG_DB]
     cbz x26, 41f
@@ -881,17 +1129,23 @@ FN(pager_commit)
     ldr x0, [sp, #192]
     bl c_fsync_dir
 
+.Lpc_install:
     // 6. Atomically move NEW DB into place and fsync parent dir!
     ldr x0, [sp, #176]              // new_tmp_path
     mov x1, x22                     // target
     bl SYM(sys_rename)
-    tbnz x0, #63, .Lpc_unlink_new
+    tbnz x0, #63, .Lpc_not_moved
     str xzr, [sp, #176]
     ldr x0, [sp, #192]
     bl c_fsync_dir
 
     // 7. The engine's record of which file the database is
-    add x9, sp, #PC_ENGINE
+    ADDR x9, SYM(g_keep)
+    ldr x10, [x9]
+    cbz x10, 70f
+    str xzr, [x9]                   // that one went with the old database
+    b .Lpc_ok
+70: add x9, sp, #PC_ENGINE
     ldr x0, [x9, #8]
     mov x1, x22
     bl c_name_file
@@ -901,6 +1155,16 @@ FN(pager_commit)
     stp xzr, xzr, [x9, #PN_IMAGE]
     mov x0, #0
     b .Lpc_cleanup
+
+.Lpc_not_moved:
+    mov x27, x0
+    ADDR x9, SYM(g_keep)
+    ldp x10, x0, [x9]
+    cbz x10, 93f
+    str xzr, [x9]
+    bl c_keep_back
+93: mov x0, x27
+    b .Lpc_unlink_new
 
 .Lpc_unlink_both:
     mov x27, x0

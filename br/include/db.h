@@ -155,10 +155,12 @@ typedef int64_t (*db_row_cb)(const DB_ROW *row, void *ctx);
 /* db.S */
 const uint8_t *db_page(const DB *db, uint64_t pgno);
 int64_t tree_walk(const DB *db, uint32_t root, db_row_cb cb, void *ctx);
+int64_t db_old_schema(DB *db);   /* 0 if each row of an older schema is a known one, else NOT_MINE */
 int64_t tree_seek(const DB *db, uint32_t root, int64_t rowid, DB_ROW *out);
 int64_t index_seek(const DB *db, uint32_t root, const uint8_t *key, uint64_t key_len, db_row_cb cb, void *ctx);
 int64_t record_column(const DB_ROW *row, uint64_t col, DB_VAL *out);
 int64_t record_decode(const DB_ROW *row, DB_VAL *vals, uint64_t max_cols, uint64_t *out_ncols);
+int64_t rows_check(const DB *db);                                /* before a write: 0 if the rows stand in their order, and metadata's keys in their index, else NOT_MINE */
 
 /* store.S (also see api.h for store_ready, issue_one, issue_all, issue_dependents) */
 int64_t row_issue(const DB *db, const DB_ROW *row, ISSUE *out);

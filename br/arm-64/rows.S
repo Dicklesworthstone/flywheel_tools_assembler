@@ -2,6 +2,8 @@
 // Rules: beads_rattle's docs/SPEC.md S13.3, and br's own src/sync/mod.rs for the witness of the file. db.S reads the pages.
 #include "asm.h"
 #include "layout.h"
+#include "line.h"
+#include "page.h"
 #include "sysdef.h"
 #include "db.h"
 
@@ -569,6 +571,11 @@ FN(store_ready)
     cbnz x0, 8f
     ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 8f
+    bl SYM(setup_no_auto_import)    // then br answers from the database as it is
+    cbnz x0, 8f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 8f
     add x0, x21, #M_UNIMPORTED
     ADDR x1, rw_true
     mov x2, #4
@@ -714,18 +721,54 @@ rw_db:
     ldr x0, [x19, #SU_DB]
     mov x1, x21
     bl SYM(db_open)
-    cbnz x0, 8f                     // x20 is 0
+    cbnz x0, 1f                     // x20 is 0
     mov x0, x21
     mov x1, x19
     bl SYM(store_ready)
+    cbz x0, 7f
+1:  // An older schema, or a file that has changed since: br takes it over before it answers
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 8f                 // F_NO_DB
+    bl SYM(setup_db_place)
     cbnz x0, 8f
-    mov x20, x21
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 8f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #0
+    mov x2, #IMPF_IS_AUTO
+    mov x3, #IMPO_DEFAULT
+    mov x4, #0
+    mov x5, #0
+    bl SYM(import_jsonl_to_db)
+    cbnz x0, 8f
+    ldr x0, [x19, #SU_DB]           // what is in memory now
+    mov x1, x21
+    bl SYM(db_open)
+    cbnz x0, 8f
+7:  mov x20, x21
     str x20, [x19, #SU_OPENED]
 8:  mov x0, x20
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+
+// int64_t rows_open(SETUP *): 0 if the database is open and its rows may answer, with the import that has to come before. Or NOT_MINE
+FN(rows_open)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl rw_db
+    cmp x0, #0
+    csetm x0, eq
+    ldp x29, x30, [sp], #16
+    ret
+END(rows_open)
 
 // rw_issue_row(x0 = DB_ROW, x1 = W_*): one more ISSUE in the list
 rw_issue_row:

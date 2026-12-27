@@ -73,6 +73,8 @@
 #define SF_B_HAS_ROW_H   18
 #define SF_B_REC_VER_1   19
 #define SF_B_ISSUES_BAD  20
+#define SF_B_IS_EMPTY_DB 21
+#define SF_B_IS_AGED_DB  22
 
 // SYNC_CTX struct (512 bytes, arena-allocated)
 #define SY_LINE          0      // LINE (32)
@@ -127,7 +129,11 @@
 #define SM_BYPASS_PTR    368    // SY_BYPASS_REC *
 #define SM_BYPASS_CNT    376    // u64
 #define SM_BYPASS_CAP    384    // u64
-#define SM_SIZE          400
+#define SM_MP_V1_CNT     392    // u64: count of sync_merge_pending_v1 rows
+#define SM_MP_V2_CNT     400    // u64: count of sync_merge_pending_v2 rows
+#define SM_MP_V1_VAL     408    // STR (16): first sync_merge_pending_v1 value
+#define SM_MP_V2_VAL     424    // STR (16): first sync_merge_pending_v2 value
+#define SM_SIZE          448
 
 // SY_BYPASS_REC (32 bytes): close_metadata bypassed_policy==1 entry
 #define BY_ID            0      // STR (16)
@@ -235,6 +241,42 @@ TEXT_LIT sy_mk_purged,     "purged_ids_pending_export"
 TEXT_LIT sy_mk_omitted,    "import_omitted_ids"
 TEXT_LIT sy_mk_mp1,        "sync_merge_pending_v1"
 TEXT_LIT sy_mk_mp2,        "sync_merge_pending_v2"
+TEXT_LIT sy_mk_witness,    "runtime_schema_witness_v1"
+TEXT_LIT sy_mv_witness61,  "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-61"
+TEXT_LIT sy_s_empty_obj,   "{}"
+TEXT_LIT sy_base_err_u1,   "Refusing unsafe JSONL authority leaf <jsonl-authority sha256="
+TEXT_LIT sy_base_err_u2,   ">: expected a regular file, not a symlink or special file"
+TEXT_LIT sy_base_err_o1,   "Could not open pinned JSONL leaf <external-path sha256="
+TEXT_LIT sy_base_err_o2,   ">: "
+TEXT_LIT sy_base_err_perm, "Permission denied (os error 13)"
+TEXT_LIT sy_ef_bom_1,      "Invalid JSON at line 1: expected value at line 1 column 1"
+TEXT_LIT sy_pmu_j1,        "{\"level\":\"warning\",\"code\":\"sync_merge_pending_unknown\",\"message\":\"Read-only command is proceeding with automatic sync disabled because pending merge state could not be inspected\",\"inspection_error\":"
+TEXT_LIT sy_pmu_j2,        ",\"remediation\":\"Run `br doctor --json` and restore read-only database-family access before mutating.\"}\n"
+TEXT_LIT sy_pmu_t1,        "warning: could not prove that no sync merge is pending ("
+TEXT_LIT sy_pmu_t2,        "). Read-only command will proceed with automatic sync disabled; do not mutate until `br doctor` succeeds.\n"
+TEXT_LIT sy_pmu_s1,        "Sync conflict: Pending sync-merge state is unknown because database '"
+TEXT_LIT sy_pmu_s2,        "' does not have the current supported schema"
+TEXT_LIT sy_pm_j1,         "{\"level\":\"warning\",\"code\":\"sync_merge_pending\",\"message\":\"Read-only command is proceeding with auto-import and auto-flush disabled because a sync merge is pending\",\"pending_sync_merge\":{\"condition\":"
+TEXT_LIT sy_pm_j2,         ",\"metadata_key\":"
+TEXT_LIT sy_pm_j3,         ",\"diagnostic\":"
+TEXT_LIT sy_pm_j4,         "},\"remediation\":\"Run `br sync --merge` before any tracker mutation.\"}\n"
+TEXT_LIT sy_pm_t1,         "warning: pending sync merge is "
+TEXT_LIT sy_pm_t2,         " (phase=unknown, receipt=unvalidated): "
+TEXT_LIT sy_pm_t3,         ". Read-only command will proceed with automatic sync disabled; run `br sync --merge` before mutating.\n"
+TEXT_LIT sy_pm_c_malf,     "malformed"
+TEXT_LIT sy_pm_c_leg,      "legacy"
+TEXT_LIT sy_pm_k_both,     "sync_merge_pending_v1,sync_merge_pending_v2"
+TEXT_LIT sy_pm_d_both1,    "Found both legacy ("
+TEXT_LIT sy_pm_d_both2,    ") and current ("
+TEXT_LIT sy_pm_d_both3,    ") pending sync-merge metadata row(s); competing receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT sy_pm_d_dupl1,    "Found "
+TEXT_LIT sy_pm_d_dupl2,    " legacy pending sync-merge metadata rows; duplicate receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT sy_pm_d_dupc2,    " current pending sync-merge metadata rows; duplicate receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT sy_pm_d_empl,     "Legacy pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
+TEXT_LIT sy_pm_d_leg,      "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation (1 metadata row(s))"
+TEXT_LIT sy_pm_d_empc,     "Current pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
+TEXT_LIT sy_pm_d_obj,      "Current pending sync-merge receipt is not valid JSON for schema v2: missing field `schema_version` at line 1 column 2"
+sy_role_jsonl_c:           .asciz "jsonl"
 TEXT_LIT sy_by_pol,        ",\"bypassed_policy\":true"
 TEXT_LIT sy_by_reason,     ",\"bypass_reason\":"
 TEXT_LIT sy_by_gates,      ",\"policy_gates_fired\":"
@@ -341,6 +383,7 @@ TEXT_LIT sy_ef_ij_int1,     ": invalid type: integer `"
 TEXT_LIT sy_ef_ij_int2,     "`, expected struct PartialId at line 1 column "
 TEXT_LIT sy_ef_ij_ev,       ": expected value at line 1 column "
 TEXT_LIT sy_tbl_exphash,    "export_hashes"
+TEXT_LIT sy_idx_exphash,    "sqlite_autoindex_export_hashes_1"
 TEXT_LIT sy_mk_start,       " Start ("
 TEXT_LIT sy_mk_sep,         " Separator\n"
 TEXT_LIT sy_mk_end,         " End ("
@@ -1216,7 +1259,7 @@ sy_jsonl_lock_path:
     ldp x29, x30, [sp], #176
     ret
 
-// sy_lock_file_ex(x0=lock_path, x1=timeout_ms) -> fd >= 0 or -1 on timeout/err.
+// sy_lock_file_ex(x0=lock_path, x1=timeout_ms) -> fd >= 0 or -errno on timeout/err.
 sy_lock_file_ex:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -1227,7 +1270,7 @@ sy_lock_file_ex:
     NUMBER w1, (O_WRONLY | O_CREAT | O_CLOEXEC)
     mov x2, #0666
     bl SYM(sys_open)
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 10f
     mov x21, x0                     // fd
     mov x22, #0                     // waited_ms
 1:  mov x0, x21
@@ -1244,9 +1287,10 @@ sy_lock_file_ex:
     bl SYM(sys_sleep)
     add x22, x22, #10
     b 1b
-7:  mov x0, x21
+7:  mov x19, x0                     // preserve -errno
+    mov x0, x21
     bl SYM(sys_close)
-9:  mov x0, #-1
+    mov x0, x19
     b 10f
 8:  mov x0, x21
 10: ldp x21, x22, [sp, #32]
@@ -1254,7 +1298,7 @@ sy_lock_file_ex:
     ldp x29, x30, [sp], #64
     ret
 
-// sy_write_base(x0=SETUP *setup, x1=const STR *bytes, x2=timeout_ms, x3=keep_only) -> 0 ok, -1 err.
+// sy_write_base(x0=SETUP *setup, x1=const STR *bytes, x2=timeout_ms, x3=keep_only) -> 0 ok, <0 err (-errno or -1).
 // Exact match to write.rt::keep_base (keep_only=1) and write.rt::write_base (keep_only=0).
 sy_write_base:
     sub sp, sp, #(80 + STAT_STRUCT)
@@ -1280,13 +1324,13 @@ sy_write_base:
     bl SYM(sys_statat)
     cmn x0, #AT_ENOENT
     b.eq 1f
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 10f
     add x9, sp, #80
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFREG
-    b.ne 9f                         // symlink / dir / fifo -> fail
-1:  mov x24, #1                     // is_readable
+    b.ne 9f                         // symlink / dir / fifo -> fail (-1)
+1:  mov x24, #0                     // map_err = 0 (readable)
     cbz x22, 2f
     // keep_only: if readable and equal to bytes, return 0 without taking base lock!
     mov x0, x23
@@ -1300,26 +1344,29 @@ sy_write_base:
     bl sy_str_eq
     cbnz x0, 8f                     // identical -> nothing to write!
     b 2f
-15: mov x24, #0                     // unreadable: still take lock, then fail (matches keep_base!)
+15: mov x24, x0                     // unreadable (-errno): still take lock, then fail (matches keep_base!)
 2:  mov x0, x19
     ADDR x1, sy_suf_base_jsonl
     bl sy_jsonl_lock_path
     mov x1, x21
     bl sy_lock_file_ex
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 10f
     mov x21, x0                     // lock fd
-    cbz x24, 7f
+    cbnz x24, 7f
     mov x0, x23
     ldp x1, x2, [x20]
     bl SYM(file_put)
     mov x22, x0
     mov x0, x21
     bl SYM(sys_close)
-    cbnz x22, 9f
+    mov x0, x22
+    b 10f
 8:  mov x0, #0
     b 10f
 7:  mov x0, x21
     bl SYM(sys_close)
+    mov x0, x24
+    b 10f
 9:  mov x0, #-1
 10: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -2440,8 +2487,24 @@ sy_meta_walk_cb:
     ldp x20, x21, [sp, #(48 + DV_PTR)]  // key.p, key.n
     ldr x9, [sp, #(48 + DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-    ldp x22, x9, [sp, #(48 + DV_SIZE + DV_PTR)] // val.p, val.n
+    b.eq 1f
+    // Non-TEXT value (e.g. NULL): still check sync_merge_pending_v1 / v2!
+    mov x22, #0
+    str xzr, [sp, #96]
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, sy_mk_mp1
+    mov x3, #sy_mk_mp1_len
+    bl sy_str_eq
+    cbnz x0, .Lmw_mp1
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, sy_mk_mp2
+    mov x3, #sy_mk_mp2_len
+    bl sy_str_eq
+    cbnz x0, .Lmw_mp2
+    b 8f
+1:  ldp x22, x9, [sp, #(48 + DV_SIZE + DV_PTR)] // val.p, val.n
     str x9, [sp, #96]               // val.n saved in [sp, #96]
 
     // Match metadata keys
@@ -2513,14 +2576,14 @@ sy_meta_walk_cb:
     ADDR x2, sy_mk_mp1
     mov x3, #sy_mk_mp1_len
     bl sy_str_eq
-    cbnz x0, .Lmw_mp
+    cbnz x0, .Lmw_mp1
 
     mov x0, x20
     mov x1, x21
     ADDR x2, sy_mk_mp2
     mov x3, #sy_mk_mp2_len
     bl sy_str_eq
-    cbnz x0, .Lmw_mp
+    cbnz x0, .Lmw_mp2
     b 8f
 
 .Lmw_lexp:
@@ -2606,10 +2669,28 @@ sy_meta_walk_cb:
     stp x22, x9, [x19, #SM_OMITTED_RAW]
     b 8f
 
-.Lmw_mp:
+.Lmw_mp1:
     ldr x11, [x19, #SM_FLAGS]
     orr x11, x11, #(1 << SF_B_MERGE_PEND)
     str x11, [x19, #SM_FLAGS]
+    ldr x10, [x19, #SM_MP_V1_CNT]
+    cbnz x10, 81f
+    ldr x9, [sp, #96]
+    stp x22, x9, [x19, #SM_MP_V1_VAL]
+81: add x10, x10, #1
+    str x10, [x19, #SM_MP_V1_CNT]
+    b 8f
+
+.Lmw_mp2:
+    ldr x11, [x19, #SM_FLAGS]
+    orr x11, x11, #(1 << SF_B_MERGE_PEND)
+    str x11, [x19, #SM_FLAGS]
+    ldr x10, [x19, #SM_MP_V2_CNT]
+    cbnz x10, 82f
+    ldr x9, [sp, #96]
+    stp x22, x9, [x19, #SM_MP_V2_VAL]
+82: add x10, x10, #1
+    str x10, [x19, #SM_MP_V2_CNT]
 
 8:  mov x0, #0
     b 10f
@@ -3575,6 +3656,251 @@ sy_pager_meta_delete:
     add sp, sp, #448
     ret
 
+// sy_find_eh_roots_cb(x0=DB_ROW *row, x1=u32 roots[2]): finds export_hashes & sqlite_autoindex_export_hashes_1 roots.
+sy_find_eh_roots_cb:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x1, sp, #32
+    mov x2, #4
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, sy_tbl_exphash
+    mov x3, #sy_tbl_exphash_len
+    bl sy_str_eq
+    cbz x0, 1f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x19, #0]
+    b 8f
+1:  ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, sy_idx_exphash
+    mov x3, #sy_idx_exphash_len
+    bl sy_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x19, #4]
+8:  mov x0, #0
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
+    ret
+
+// sy_eh_stale_cb(x0=DB_ROW *row, x1=ctx {SV *exp_ids, void *p, u64 n, u64 cap}):
+// collects (rowid, copied STR id) (24B each) for export_hashes rows not in exp_ids.
+sy_eh_stale_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80..103]: DB_VAL
+    mov x19, x0                     // row
+    mov x20, x1                     // ctx
+    mov x1, #0
+    add x2, sp, #80
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #(80 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x0, [x20, #0]               // exp_ids SV*
+    ldp x1, x2, [sp, #(80 + DV_PTR)]
+    bl sy_sv_contains
+    cbnz x0, 8f                     // still exported -> keep!
+    // Copy issue_id bytes into arena (table_drop mutates pages)
+    ldp x21, x22, [sp, #(80 + DV_PTR)]
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x23, x0                     // copied ptr
+    mov x1, x21
+    mov x2, x22
+    bl sy_memcpy
+    mov x21, x23
+    // Grow stale array if needed (entry = 24 bytes: {i64 rowid, STR id})
+    ldp x23, x24, [x20, #8]         // old p, n
+    ldr x11, [x20, #24]             // cap
+    cmp x24, x11
+    b.lo 2f
+    mov x25, #16
+    lsl x13, x11, #1
+    cmp x11, #0
+    csel x25, x25, x13, eq          // new cap
+    mov x14, #24
+    mul x0, x25, x14
+    bl SYM(arena_alloc)
+    mov x19, x19                    // x19 preserved; x0 = new buf
+    str x0, [x20, #8]
+    str x25, [x20, #24]
+    cbz x24, 2f
+    mov x1, x23
+    mov x14, #24
+    mul x2, x24, x14
+    bl sy_memcpy
+2:  ldp x9, x10, [x20, #8]          // p, n
+    mov x14, #24
+    madd x11, x10, x14, x9
+    ldr x12, [x19, #DR_ROWID]
+    str x12, [x11, #0]
+    stp x21, x22, [x11, #8]
+    add x10, x10, #1
+    str x10, [x20, #16]
+8:  mov x0, #0
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// sy_reconcile_export_hashes(x0=SYNC_CTX *sc) -> 0 ok, NOT_MINE err.
+// Removes any export_hashes rows whose issue_id was NOT included in the current export (e.g., expired tombstones).
+sy_reconcile_export_hashes:
+    sub sp, sp, #480
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..71]:   u32 roots[2] (eh_root, eh_idx_root)
+    // [sp, #72..95]:   SV exp_ids (24B)
+    // [sp, #96..127]:  stale ctx {SV *exp_ids, void *p, u64 n, u64 cap} (32B)
+    // [sp, #128..175]: DB_VAL[2] (48B)
+    // [sp, #176..191]: STR idx_rec (16B)
+    // [sp, #192..447]: DB view (256B)
+    mov x19, x0                     // sc
+    ldr x20, [x19, #SY_META]        // m
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    add x2, sp, #192
+    bl sy_pager_view
+    // Find export_hashes table + autoindex rootpages
+    str xzr, [sp, #64]
+    add x0, sp, #192
+    mov w1, #1
+    ADDR x2, sy_find_eh_roots_cb
+    add x3, sp, #64
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr w9, [sp, #64]
+    cbz w9, 9f
+    ldr w9, [sp, #68]
+    cbz w9, 9f
+    // Build exp_ids SV from SM_EXP_ORDER[0..SM_EXP_ISSUES-1]
+    stp xzr, xzr, [sp, #(72 + SV_P)]
+    str xzr, [sp, #(72 + SV_CAP)]
+    ldr x21, [x20, #SM_EXP_ISSUES]
+    cbz x21, 2f
+    ldr x22, [x20, #SM_EXP_ORDER]
+    ldr x9, [x19, #SY_SET]
+    ldr x23, [x9, #S_ISSUES]
+    mov x24, #0
+1:  cmp x24, x21
+    b.hs 2f
+    ldr w9, [x22, x24, lsl #2]
+    mov x10, #ISSUE_SIZE
+    madd x9, x9, x10, x23
+    add x0, sp, #72
+    ldp x1, x2, [x9, #I_ID]
+    bl sy_sv_push
+    add x24, x24, #1
+    b 1b
+2:  // Walk export_hashes to collect stale rows
+    add x9, sp, #72
+    str x9, [sp, #96]
+    stp xzr, xzr, [sp, #104]
+    str xzr, [sp, #120]
+    add x0, sp, #192
+    ldr w1, [sp, #64]
+    ADDR x2, sy_eh_stale_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    // Delete every stale row from sqlite_autoindex_export_hashes_1 and export_hashes
+    ldp x21, x22, [sp, #104]        // stale_p, stale_n
+    mov x23, #0
+3:  cmp x23, x22
+    b.hs 8f
+    mov x9, #24
+    madd x24, x23, x9, x21
+    mov x9, #DB_VAL_TEXT
+    str x9, [sp, #(128 + DV_TYPE)]
+    ldp x10, x11, [x24, #8]         // id STR
+    stp x10, x11, [sp, #(128 + DV_PTR)]
+    mov x9, #DB_VAL_INT
+    str x9, [sp, #(128 + DV_SIZE + DV_TYPE)]
+    ldr x10, [x24, #0]              // rowid
+    str x10, [sp, #(128 + DV_SIZE + DV_INT)]
+    add x0, sp, #128
+    mov x1, #2
+    add x2, sp, #176
+    bl SYM(record_make)
+    ldr x0, [x19, #SY_PAGER]
+    ldr w1, [sp, #68]
+    add x2, sp, #176
+    bl SYM(index_drop)
+    cbnz x0, 9f
+    ldr x0, [x19, #SY_PAGER]
+    ldr w1, [sp, #64]
+    ldr x2, [x24, #0]
+    bl SYM(table_drop)
+    cbnz x0, 9f
+    add x23, x23, #1
+    b 3b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #480
+    ret
+
+// sy_manifest_dangling(x0=SETUP *setup) -> 1 if .manifest.json is a dangling symlink, 0 else.
+// Checked BEFORE Step 4 writes (dangling symlink returns auxiliary-artifact SYNC_CONFLICT + .tmp in br 0.7.6).
+sy_manifest_dangling:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    ldp x0, x1, [x0, #SU_DIR]
+    ADDR x2, sy_suf_manifest
+    bl sy_join_cstr
+    mov x19, x0
+    mov x0, #AT_FDCWD
+    mov x1, x19
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+    SY_LOAD_MODE w10, x9
+    and w10, w10, #SY_S_IFMT
+    cmp w10, #SY_S_IFLNK
+    b.ne 8f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.ne 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+
 // sy_issue_is_exportable(x0=const ISSUE *iss, x1=now_sec, x2=retention_days) -> 1 yes, 0 no, -1 err
 sy_issue_is_exportable:
     stp x29, x30, [sp, #-64]!
@@ -3715,9 +4041,12 @@ sy_build_export:
     ldr w9, [x24, x28, lsl #2]
     mov x10, #ISSUE_SIZE
     madd x0, x9, x10, x22           // &issues[order[i]]
-    // Under --no-db (--force export): drop dangling non-external: dependencies (matches importing.rt::links_of!)
+    // Under --no-db or absent DB (--force export): drop dangling non-external: dependencies!
     ldr x11, [x19, #SY_OPTS]
-    tbz x11, #SO_B_NO_DB, 3105f
+    tbnz x11, #SO_B_NO_DB, 3102f
+    ldr w11, [x19, #(SY_SETUP + SU_HAS_DB)]
+    cbnz w11, 3105f
+3102:
     ldr w11, [x0, #I_NDEPS]
     cbz w11, 3105f
     str x0, [sp, #96]               // save issue ptr
@@ -4114,18 +4443,699 @@ sy_emit_flush_output:
     ldp x29, x30, [sp], #64
     ret
 
-// sy_finish_manifest(x0=SYNC_CTX *sc) -> exit status (0, CONFIG_ERROR, or NOT_MINE)
-sy_finish_manifest:
-    sub sp, sp, #(112 + STAT_STRUCT)
+// sy_emit_io_err(x0=neg_errno) -> br exit status (NEVER NOT_MINE; used in Step 4 after writes began!)
+sy_emit_io_err:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    tbz x0, #63, 8f
+    add x1, sp, #16
+    bl SYM(error_os)
+    cbnz x0, 7f
+    ldp x0, x1, [sp, #16]
+    bl SYM(error_io)
+    cmn x0, #1
+    b.ne 8f
+7:  mov x0, #1
+8:  ldp x29, x30, [sp], #32
+    ret
+
+// sy_abs_db_path(x0=SETUP *setup, x1=STR *out): canonical absolute path to setup->db (NUL-terminated).
+sy_abs_db_path:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR canon_dir
+    mov x19, x0
+    mov x20, x1
+    ldp x21, x22, [x19, #SU_DB]
+    cbz x22, 1f
+    ldrb w9, [x21]
+    cmp w9, #'/'
+    b.ne 1f
+    stp x21, x22, [x20]
+    b 9f
+1:  mov x9, x22
+2:  cbz x9, 9f
+    sub x9, x9, #1
+    ldrb w10, [x21, x9]
+    cmp w10, #'/'
+    b.ne 2b
+    add x21, x21, x9                // "/basename"
+    sub x22, x22, x9
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbz x0, 3f
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [sp, #48]
+3:  ldr x9, [sp, #56]
+    add x0, x9, x22
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x9, x0
+    ldp x1, x2, [sp, #48]
+    bl sy_memcpy
+    mov x1, x21
+    mov x2, x22
+    bl sy_memcpy
+    strb wzr, [x0]
+    sub x10, x0, x9
+    stp x9, x10, [x20]
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// sy_report_base_err(x0=SETUP *setup, x1=last_err) -> br exit status (NEVER NOT_MINE!)
+// Exact match to dbwrite.rt::report_base_write_err + doctordb.rt::diagnose_base_leaf_err(false).
+sy_report_base_err:
+    sub sp, sp, #(224 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79]:  STR canon_dir
-    // [sp, #80..95]:  STR abs_manifest
-    // [sp, #96..103]: orig out_len
-    // [sp, #112..]:   STAT_STRUCT
+    // [sp, #64..79]:   STR canon_dir
+    // [sp, #80..95]:   STR abs_base
+    // [sp, #96..111]:  STR os_err
+    // [sp, #112..143]: sha256 raw (32B)
+    // [sp, #144..207]: sha256 hex (64B)
+    // [sp, #224..]:    STAT_STRUCT
+    mov x19, x0                     // setup
+    mov x20, x1                     // last_err
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbz x0, 1f
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [sp, #64]
+1:  ldp x0, x1, [sp, #64]
+    ADDR x2, sy_suf_base_jsonl
+    bl sy_join_cstr
+    mov x21, x0
+    bl sy_c_len
+    stp x21, x0, [sp, #80]          // abs_base STR
+    // lstat abs_base
+    mov x0, #AT_FDCWD
+    mov x1, x21
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    tbnz x0, #63, 4f                // ENOENT or stat err -> fallback IO error
+    add x9, sp, #224
+    SY_LOAD_MODE w10, x9
+    and w10, w10, #SY_S_IFMT
+    cmp w10, #SY_S_IFREG
+    b.eq 2f
+    // Non-regular file or symlink -> CONFIG_ERROR(unsafe JSONL authority leaf)
+    ldp x0, x1, [sp, #80]
+    add x2, sp, #112
+    bl SYM(sha256)
+    add x0, sp, #112
+    add x1, sp, #144
+    bl SYM(hex32)
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_OUT_LEN]
+    SY_PUT sy_base_err_u1
+    add x0, sp, #144
+    mov x1, #64
+    bl SYM(out_bytes)
+    SY_PUT sy_base_err_u2
+    b 3f
+2:  // Regular file: try open O_RDONLY | O_NONBLOCK
+    mov x0, x21
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbz x0, #63, 25f
+    // Open failed -> CONFIG_ERROR(Could not open pinned JSONL leaf)
+    add x1, sp, #96
+    bl SYM(error_os)
+    cbnz x0, 4f
+    ldp x0, x1, [sp, #80]
+    add x2, sp, #112
+    bl SYM(sha256)
+    add x0, sp, #112
+    add x1, sp, #144
+    bl SYM(hex32)
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_OUT_LEN]
+    SY_PUT sy_base_err_o1
+    add x0, sp, #144
+    mov x1, #64
+    bl SYM(out_bytes)
+    SY_PUT sy_base_err_o2
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    b 3f
+25: bl SYM(sys_close)
+    b 4f
+3:  ldr x9, [x22, #CTX_OUT_LEN]
+    sub x24, x9, x23
+    str x23, [x22, #CTX_OUT_LEN]
+    add x0, x24, #1
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x1, [x22, #CTX_OUT_PTR]
+    add x1, x1, x23
+    mov x2, x24
+    bl sy_memcpy
+    mov x0, x21
+    mov x1, x24
+    bl SYM(error_config)
+    cmn x0, #1
+    b.ne 9f
+    mov x0, #7
+    b 9f
+4:  // Fallback: last_err if < -1, else Permission denied (os error 13)
+    cmn x20, #1
+    b.eq 41f
+    tbnz x20, #63, 42f
+41: ADDR x0, sy_base_err_perm
+    mov x1, #sy_base_err_perm_len
+    bl SYM(error_io)
+    cmn x0, #1
+    b.ne 9f
+    mov x0, #1
+    b 9f
+42: mov x0, x20
+    bl sy_emit_io_err
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(224 + STAT_STRUCT)
+    ret
+
+// sy_newdb_fresh_61(x0=PAGER *pager, x1=DB *db) -> 0 or NOT_MINE.
+// Brand-new empty schema-19 DB matching br 0.7.6 empty DB (schema_cookie=61, cookie-61 witness, no issue_prefix).
+sy_newdb_fresh_61:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // pager
+    mov x20, x1                     // db
+    bl SYM(newdb_fresh)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_witness
+    mov x3, #sy_mk_witness_len
+    ADDR x4, sy_mv_witness61
+    mov x5, #sy_mv_witness61_len
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 9f
+    mov w9, #61
+    rev w9, w9
+    str w9, [x0, #40]               // schema_cookie = 61
+    ldr w9, [x19, #PG_PAGE_COUNT]
+    str x9, [x20, #DB_PAGE_COUNT]
+    rev w9, w9
+    str w9, [x0, #28]               // db_size_pages
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sy_set_empty_flush_meta(x0=PAGER *pager, x1=DB *db, x2=empty_sha_hex64, x3=const STR *now_rfc) -> 0 or NOT_MINE.
+// Updates a sy_newdb_fresh_61 DB with post-empty-flush metadata (matching br sync --flush-only on empty/absent DB).
+sy_set_empty_flush_meta:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // pager
+    mov x20, x1                     // db
+    mov x21, x2                     // empty_sha_hex64
+    mov x22, x3                     // now_rfc STR*
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_chash
+    mov x3, #sy_mk_chash_len
+    mov x4, x21
+    mov x5, #64
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_rhashes
+    mov x3, #sy_mk_rhashes_len
+    ADDR x4, sy_s_empty_obj
+    mov x5, #sy_s_empty_obj_len
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_rver
+    mov x3, #sy_mk_rver_len
+    ADDR x4, sy_s_one
+    mov x5, #1
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_unimp
+    mov x3, #sy_mk_unimp_len
+    ADDR x4, sy_s_false
+    mov x5, #5
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_last_exp
+    mov x3, #sy_mk_last_exp_len
+    ldp x4, x5, [x22]
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, sy_mk_nflush
+    mov x3, #sy_mk_nflush_len
+    ADDR x4, sy_s_false
+    mov x5, #5
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    // Refresh page 1 db_size_pages
+    mov x0, x19
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 9f
+    ldr w9, [x19, #PG_PAGE_COUNT]
+    str x9, [x20, #DB_PAGE_COUNT]
+    rev w9, w9
+    str w9, [x0, #28]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sy_is_empty_db_file(x0=SETUP *setup) -> 1 if 0-byte regular beads.db with no -shm and no non-empty -wal/-journal, else 0.
+// Exact match to store.rt::is_empty_db_file.
+sy_is_empty_db_file:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+    SY_LOAD_MODE w10, x9
+    and w10, w10, #SY_S_IFMT
+    cmp w10, #SY_S_IFREG
+    b.ne 8f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 8f
+    // Must have no -shm (even 0-byte or symlink)
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, sy_suf_shm
+    bl sy_join_cstr
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.ne 8f
+    // -wal must be absent or 0-byte regular file
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, sy_suf_wal
+    bl sy_join_cstr
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 1f
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+    SY_LOAD_MODE w10, x9
+    and w10, w10, #SY_S_IFMT
+    cmp w10, #SY_S_IFREG
+    b.ne 8f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 8f
+1:  // -journal must be absent or 0-byte regular file
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, sy_suf_journal
+    bl sy_join_cstr
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 7f
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+    SY_LOAD_MODE w10, x9
+    and w10, w10, #SY_S_IFMT
+    cmp w10, #SY_S_IFREG
+    b.ne 8f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+
+// sy_emit_pending_unknown_warn(x0=SYNC_CTX *sc): emits br's sync_merge_pending_unknown stderr warning to CTX_NOTE.
+sy_emit_pending_unknown_warn:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR abs_db
+    // [sp, #64..79]: STR insp_msg
+    mov x19, x0                     // sc
+    add x0, x19, #SY_SETUP
+    add x1, sp, #48
+    bl sy_abs_db_path
+    ADDR x20, SYM(g_ctx)
+    ldr x21, [x20, #CTX_OUT_LEN]
+    // Build inspection_error string in scratch out buffer
+    SY_PUT sy_pmu_s1
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    SY_PUT sy_pmu_s2
+    ldr x9, [x20, #CTX_OUT_LEN]
+    sub x22, x9, x21
+    str x21, [x20, #CTX_OUT_LEN]
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    stp x0, x22, [sp, #64]
+    ldr x1, [x20, #CTX_OUT_PTR]
+    add x1, x1, x21
+    mov x2, x22
+    bl sy_memcpy
+    // Format warning line (JSON if error_is_json(), else plain text)
+    bl SYM(error_is_json)
+    cbz x0, 1f
+    SY_PUT sy_pmu_j1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_quoted)
+    SY_PUT sy_pmu_j2
+    b 2f
+1:  SY_PUT sy_pmu_t1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    SY_PUT sy_pmu_t2
+2:  mov x0, x21
+    bl SYM(out_as_note)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// sy_emit_pending_merge_warn(x0=SYNC_CTX *sc) -> 0 ok (warning in CTX_NOTE), NOT_MINE if unhandled v2 JSON.
+sy_emit_pending_merge_warn:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]:  STR cond
+    // [sp, #80..95]:  STR key
+    // [sp, #96..111]: STR diag
+    // [sp, #112..127]: STR trimmed
+    mov x19, x0
+    ldr x20, [x19, #SY_META]
+    ldp x21, x22, [x20, #SM_MP_V1_CNT]  // x21=v1_cnt (legacy), x22=v2_cnt (current)
+    orr x9, x21, x22
+    cbz x9, 8f
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    cbz x21, .Lpm_v2_only
+    cbz x22, .Lpm_v1_only
+    // Both v1 and v2 present -> malformed
+    ADDR x9, sy_pm_c_malf
+    mov x10, #sy_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, sy_pm_k_both
+    mov x10, #sy_pm_k_both_len
+    stp x9, x10, [sp, #80]
+    SY_PUT sy_pm_d_both1
+    mov x0, x21
+    bl SYM(out_u64)
+    SY_PUT sy_pm_d_both2
+    mov x0, x22
+    bl SYM(out_u64)
+    SY_PUT sy_pm_d_both3
+    b .Lpm_cap_diag
+
+.Lpm_v1_only:
+    ADDR x9, sy_mk_mp1
+    mov x10, #sy_mk_mp1_len
+    stp x9, x10, [sp, #80]
+    cmp x21, #1
+    b.ls 1f
+    ADDR x9, sy_pm_c_malf
+    mov x10, #sy_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    SY_PUT sy_pm_d_dupl1
+    mov x0, x21
+    bl SYM(out_u64)
+    SY_PUT sy_pm_d_dupl2
+    b .Lpm_cap_diag
+1:  ldp x0, x1, [x20, #SM_MP_V1_VAL]
+    cbz x0, 11f
+    add x2, sp, #112
+    bl sy_trim_uni
+    ldr x9, [sp, #120]
+    cbnz x9, 12f
+11: ADDR x9, sy_pm_c_malf
+    mov x10, #sy_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, sy_pm_d_empl
+    mov x10, #sy_pm_d_empl_len
+    stp x9, x10, [sp, #96]
+    b .Lpm_emit
+12: ADDR x9, sy_pm_c_leg
+    mov x10, #sy_pm_c_leg_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, sy_pm_d_leg
+    mov x10, #sy_pm_d_leg_len
+    stp x9, x10, [sp, #96]
+    b .Lpm_emit
+
+.Lpm_v2_only:
+    ADDR x9, sy_mk_mp2
+    mov x10, #sy_mk_mp2_len
+    stp x9, x10, [sp, #80]
+    ADDR x9, sy_pm_c_malf
+    mov x10, #sy_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    cmp x22, #1
+    b.ls 2f
+    SY_PUT sy_pm_d_dupl1
+    mov x0, x22
+    bl SYM(out_u64)
+    SY_PUT sy_pm_d_dupc2
+    b .Lpm_cap_diag
+2:  ldp x0, x1, [x20, #SM_MP_V2_VAL]
+    cbz x0, 21f
+    add x2, sp, #112
+    bl sy_trim_uni
+    ldp x0, x1, [sp, #112]
+    cbnz x1, 22f
+21: ADDR x9, sy_pm_d_empc
+    mov x10, #sy_pm_d_empc_len
+    stp x9, x10, [sp, #96]
+    b .Lpm_emit
+22: ADDR x2, sy_s_empty_obj
+    mov x3, #sy_s_empty_obj_len
+    bl sy_str_eq
+    cbz x0, 9f                      // non-trivial v2 JSON -> NOT_MINE (matches conflict.rt)
+    ADDR x9, sy_pm_d_obj
+    mov x10, #sy_pm_d_obj_len
+    stp x9, x10, [sp, #96]
+    b .Lpm_emit
+
+.Lpm_cap_diag:
+    ldr x9, [x23, #CTX_OUT_LEN]
+    sub x21, x9, x24
+    str x24, [x23, #CTX_OUT_LEN]
+    add x0, x21, #1
+    bl SYM(arena_alloc)
+    stp x0, x21, [sp, #96]
+    ldr x1, [x23, #CTX_OUT_PTR]
+    add x1, x1, x24
+    mov x2, x21
+    bl sy_memcpy
+
+.Lpm_emit:
+    bl SYM(error_is_json)
+    cbz x0, 3f
+    SY_PUT sy_pm_j1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_quoted)
+    SY_PUT sy_pm_j2
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_quoted)
+    SY_PUT sy_pm_j3
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_quoted)
+    SY_PUT sy_pm_j4
+    b 4f
+3:  SY_PUT sy_pm_t1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    SY_PUT sy_pm_t2
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    SY_PUT sy_pm_t3
+4:  mov x0, x24
+    bl SYM(out_as_note)
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// sy_check_ephemeral_and_ret(x0=SYNC_CTX *sc, x1=SET *set) -> -2 ok, >=0 error status, NOT_MINE err.
+// Shared by --no-db, absent-DB, and aged-schema non-force flush (ephemeral_stale_err + first_expired_tombstone_id).
+sy_check_ephemeral_and_ret:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..87]:   SV jsonl_ids (24B)
+    // [sp, #88..95]:   nonblank_cnt
+    // [sp, #96..119]:  SV missing_ids (24B)
+    mov x19, x0                     // sc
+    mov x20, x1                     // set
+    ldp x0, x1, [x19, #SY_OLD_JSONL]
+    add x2, sp, #64
+    add x3, sp, #88
+    bl sy_lenient_jsonl_ids
+    tbnz x0, #63, 9f
+    ldr x9, [sp, #88]               // nonblank
+    ldr x10, [x20, #S_COUNT]        // non-ephemeral count
+    cmp x10, x9
+    b.hs 2f
+    // Ephemeral/wisp lines were skipped!
+    cbnz x10, 1f
+    mov x0, x9
+    bl sy_emit_empty_db_err
+    b 10f
+1:  stp xzr, xzr, [sp, #(96 + SV_P)]
+    str xzr, [sp, #(96 + SV_CAP)]
+    ldp x21, x22, [sp, #(64 + SV_P)]
+    mov x23, #0
+11: cmp x23, x22
+    b.hs 13f
+    mov x0, x20
+    add x9, x21, x23, lsl #4
+    ldp x1, x2, [x9]
+    bl SYM(set_find)
+    tbz x0, #63, 12f
+    add x0, sp, #96
+    add x9, x21, x23, lsl #4
+    ldp x1, x2, [x9]
+    bl sy_sv_push
+12: add x23, x23, #1
+    b 11b
+13: add x0, sp, #96
+    bl sy_sv_sort
+    ldr x0, [x20, #S_COUNT]
+    ldr x1, [sp, #(64 + SV_N)]
+    add x2, sp, #96
+    bl sy_emit_stale_err
+    b 10f
+
+2:  // Check expired tombstones under retention
+    ldr x9, [x19, #SY_RETENTION]
+    cbz x9, 8f
+    ldp x21, x22, [x20, #S_ISSUES]
+    mov x23, #0
+    mov x24, #0                     // found_expired = 0
+21: cmp x23, x22
+    b.hs 23f
+    mov x9, #ISSUE_SIZE
+    madd x0, x23, x9, x21
+    ldr x1, [x19, #SY_NOW]
+    ldr x2, [x19, #SY_RETENTION]
+    bl sy_issue_is_exportable
+    cbnz x0, 22f
+    mov x24, #1
+    b 23f
+22: add x23, x23, #1
+    b 21b
+23: cbz x24, 8f
+    // Retention export needed! Verify every terminal issue in JSONL has explicit closed_at (matches br 0.7.6);
+    // otherwise emit retention conflict on the first differing issue; if all match, return -3 to trigger export!
+    mov x23, #0
+24: cmp x23, x22
+    b.hs 7f
+    mov x9, #ISSUE_SIZE
+    madd x24, x23, x9, x21
+    ldr w9, [x24, #I_BITS]
+    tbz w9, #4, 25f                 // !IB_TERMINAL -> ok
+    ldr x9, [x24, #(I_CLOSED_AT + 8)]
+    cbnz x9, 25f                    // has explicit closed_at -> matches DB!
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    SY_PUT sy_ef_ret_a
+    ldp x0, x1, [x24, #I_ID]
+    bl SYM(out_bytes)
+    SY_PUT sy_ef_ret_b
+    ldr x9, [x21, #CTX_OUT_LEN]
+    sub x23, x9, x22
+    str x22, [x21, #CTX_OUT_LEN]
+    add x0, x23, #1
+    bl SYM(arena_alloc)
+    mov x24, x0
+    ldr x1, [x21, #CTX_OUT_PTR]
+    add x1, x1, x22
+    mov x2, x23
+    bl sy_memcpy
+    mov x0, x24
+    mov x1, x23
+    bl SYM(error_sync_conflict)
+    b 10f
+25: add x23, x23, #1
+    b 24b
+7:  mov x0, #-3                     // clean retention export certified!
+    b 10f
+8:  mov x0, #-2
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// sy_finish_manifest(x0=SYNC_CTX *sc) -> exit status (NEVER NOT_MINE!)
+sy_finish_manifest:
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]:   STR canon_dir
+    // [sp, #80..95]:   STR abs_manifest
+    // [sp, #96..103]:  orig out_len
+    // [sp, #104..111]: lock_path ptr
+    // [sp, #128..]:    STAT_STRUCT
     mov x19, x0                     // sc
     ldr x20, [x19, #SY_META]
     // Canonical abs path "<canon_dir>/.manifest.json"
@@ -4149,12 +5159,12 @@ sy_finish_manifest:
     // Check lstat: if exists and not regular file -> error_config("Path '<abs>' must be a regular file")
     mov x0, #AT_FDCWD
     mov x1, x22
-    add x2, sp, #112
+    add x2, sp, #128
     bl SYM(sys_statat)
     cmn x0, #AT_ENOENT
     b.eq 2f
-    tbnz x0, #63, 9f
-    add x9, sp, #112
+    tbnz x0, #63, 91f
+    add x9, sp, #128
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFREG
@@ -4184,9 +5194,10 @@ sy_finish_manifest:
     add x0, x19, #SY_SETUP
     ADDR x1, sy_suf_manifest
     bl sy_jsonl_lock_path
+    str x0, [sp, #104]
     ldr x1, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
     bl sy_lock_file_ex
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 92f
     mov x23, x0                     // lock fd
     // Build manifest JSON body in g_ctx out buffer
     ADDR x24, SYM(g_ctx)
@@ -4253,18 +5264,35 @@ sy_finish_manifest:
     mov x21, x0
     mov x0, x23
     bl SYM(sys_close)
-    cbnz x21, 9f
+    cbnz x21, 93f
     mov x0, x19
     mov x1, #0
     add x2, sp, #80
     bl sy_emit_flush_output
     b 10f
-9:  mov x0, #NOT_MINE
+91: bl sy_emit_io_err
+    b 10f
+92: cmn x0, #E_WOULDBLOCK
+    b.ne 91b
+    ldr x0, [sp, #104]
+    bl sy_c_len
+    mov x2, x0
+    ldr x1, [sp, #104]
+    ADDR x0, sy_role_jsonl_c
+    ldr x3, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
+    mov x4, #0
+    bl SYM(error_write_lock_timeout)
+    cmn x0, #1
+    b.ne 10f
+    mov x0, #7
+    b 10f
+93: mov x0, x21
+    bl sy_emit_io_err
 10: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(112 + STAT_STRUCT)
+    add sp, sp, #(128 + STAT_STRUCT)
     ret
 
 // ---- Flush error builders (all copy message into arena, restore CTX_OUT_LEN, emit via error_config / error_sync_conflict)
@@ -4838,18 +5866,20 @@ sy_check_openers_lock:
     add sp, sp, #(192 + STAT_STRUCT)
     ret
 
-// sy_check_db_write_health(x0=SYNC_CTX *sc) -> 0 ok (if !no_db && SU_HAS_DB, SY_DB is opened & meta read), NOT_MINE bad
+// sy_check_db_write_health(x0=SYNC_CTX *sc) -> 0 ok (if !no_db && SU_HAS_DB, SY_DB is opened & meta read or SF_B_IS_EMPTY_DB/AGED set), NOT_MINE bad
 // Runs BEFORE hold_take so we NEVER create lock files when returning NOT_MINE on a damaged/unsupported DB!
 sy_check_db_write_health:
-    sub sp, sp, #(224 + STAT_STRUCT)
+    sub sp, sp, #(240 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     // [sp, #64..163]:  100-byte DB header buffer
-    // [sp, #176..191]: STR cert_map
-    // [sp, #224..]:    struct stat
+    // [sp, #176..191]: STR main_map (for --no-db torn WAL)
+    // [sp, #192..195]: u32 old_ver (for import_old_schema_safe)
+    // [sp, #200..207]: wal_size (for --no-db torn WAL)
+    // [sp, #240..]:    struct stat
     mov x19, x0                     // sc
     ldr x20, [x19, #SY_OPTS]
     ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
@@ -4862,15 +5892,15 @@ sy_check_db_write_health:
     bl SYM(sys_open)
     tbnz x0, #63, 9f
     mov x21, x0                     // fd
-    add x1, sp, #224
+    add x1, sp, #240
     bl SYM(sys_fstat)
     tbnz x0, #63, 91f
-    add x9, sp, #224
+    add x9, sp, #240
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFREG
     b.ne 91f
-    ldr x22, [sp, #(224 + STAT_SIZE_OFF)]
+    ldr x22, [sp, #(240 + STAT_SIZE_OFF)]
     // Read first 100 bytes if size >= 100
     mov x23, #0                     // is_database
     cmp x22, #100
@@ -4892,8 +5922,19 @@ sy_check_db_write_health:
     bl SYM(sys_close)
     // If --no-db and NOT a SQLite database: ignore non-DB beads.db (write.rt:1359)
     tbnz x20, #SO_B_NO_DB, 12f
-    cbz x23, 9f                     // !no_db and not SQLite (0-byte or garbage) -> NOT_MINE
-    b 2f
+    cbnz x23, 2f
+    // !no_db and not SQLite: check 0-byte empty DB (store.rt::is_empty_db_file)!
+    add x0, x19, #SY_SETUP
+    bl sy_is_empty_db_file
+    cbz x0, 9f
+    add x0, x19, #SY_SETUP
+    bl sy_check_openers_lock
+    cbnz x0, 9f
+    ldr x9, [x19, #SY_META]
+    ldr x10, [x9, #SM_FLAGS]
+    orr x10, x10, #(1 << SF_B_IS_EMPTY_DB)
+    str x10, [x9, #SM_FLAGS]
+    b 8f
 12: cbz x23, 8f
 
 2:  // 2a. Check .br-db-openers-<hash>.lock is not a symlink/dir/read-only (write.rt::is_opener_shut)
@@ -4908,17 +5949,17 @@ sy_check_db_write_health:
     mov x24, x0
     mov x0, #AT_FDCWD
     mov x1, x24
-    add x2, sp, #224
+    add x2, sp, #240
     bl SYM(sys_statat)
     cmn x0, #AT_ENOENT
     b.eq 3f
     tbnz x0, #63, 9f
-    add x9, sp, #224
+    add x9, sp, #240
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFREG
     b.ne 9f
-    ldr x10, [sp, #(224 + STAT_SIZE_OFF)]
+    ldr x10, [sp, #(240 + STAT_SIZE_OFF)]
     cbnz x10, 9f                    // non-empty -journal -> NOT_MINE!
     tbnz x20, #SO_B_NO_DB, 3f
     mov x0, x24
@@ -4942,10 +5983,10 @@ sy_check_db_write_health:
     ldp x0, x1, [x19, #(SY_SETUP + SU_DB)]
     ADDR x2, sy_suf_mig_state
     bl sy_join_cstr
-    add x1, sp, #224
+    add x1, sp, #240
     bl SYM(sys_stat)
     tbnz x0, #63, 31f
-    add x9, sp, #224
+    add x9, sp, #240
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFIFO
@@ -4975,15 +6016,15 @@ sy_check_db_write_health:
     b.eq 4f
     tbnz x0, #63, 9f
     mov x21, x0
-    add x1, sp, #224
+    add x1, sp, #240
     bl SYM(sys_fstat)
     tbnz x0, #63, 91f
-    add x9, sp, #224
+    add x9, sp, #240
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFREG
     b.ne 91f
-    ldr x22, [sp, #(224 + STAT_SIZE_OFF)]
+    ldr x22, [sp, #(240 + STAT_SIZE_OFF)]
     cbz x22, 33f
     mov x0, x22
     mov x1, #PROT_READ
@@ -5009,7 +6050,7 @@ sy_check_db_write_health:
     ldr x0, [x19, #(SY_SETUP + SU_DB)]
     mov x1, x24
     bl SYM(db_open)
-    cbnz x0, 9f
+    cbnz x0, 44f
     tbnz x20, #SO_B_NO_DB, 42f
     // Save opened DB for .Lf_with_db and verify required tables/indexes (Use::Flush) BEFORE locking!
     mov x0, x24
@@ -5026,6 +6067,33 @@ sy_check_db_write_health:
     ldr x9, [x9, #SM_FLAGS]
     tbnz x9, #SF_B_MERGE_PEND, 9f
     b 8f
+
+44: // db_open failed: under --no-db with torn -wal (1..31B), open main DB image alone to check merge_pending!
+    // (!no_db aged/corrupt/bad-WAL DB -> NOT_MINE safely; import_old_schema_safe has known permissive bugs in import.S)
+    tbz x20, #SO_B_NO_DB, 9f
+45: // --no-db and db_open failed: if -wal is torn (<32 bytes), open main DB image alone to check merge_pending!
+    ldp x0, x1, [x19, #(SY_SETUP + SU_DB)]
+    ADDR x2, sy_suf_wal
+    bl sy_join_cstr
+    str xzr, [sp, #200]
+    add x1, sp, #200
+    mov x2, #0
+    bl sy_stat_is_reg_follow
+    cbz x0, 9f
+    ldr x9, [sp, #200]
+    cbz x9, 9f
+    cmp x9, #32
+    b.hs 9f
+    ldr x0, [x19, #(SY_SETUP + SU_DB)]
+    add x1, sp, #176
+    bl SYM(file_map)
+    cbnz x0, 9f
+    ldr x0, [x19, #(SY_SETUP + SU_DB)]
+    mov x1, x24
+    add x2, sp, #176
+    bl SYM(db_open_image)
+    cbnz x0, 9f
+
 42: // Under --no-db with valid DB: check no merge_pending in metadata
     mov x0, #SM_SIZE
     bl SYM(arena_alloc)
@@ -5045,7 +6113,7 @@ sy_check_db_write_health:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(224 + STAT_STRUCT)
+    add sp, sp, #(240 + STAT_STRUCT)
     ret
 
 // sy_is_error_policy_valid(x0=SYNC_CTX *sc) -> 1 valid (or omitted), 0 invalid (pure peek, emits nothing)
@@ -5496,6 +6564,15 @@ sy_certify_clean_retention:
     ldr x9, [x9, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x25, x0, x10, x9           // actual DB issue *
+    // Verify closed_at presence matches (br does not backfill missing closed_at on JSONL during clean retention check!)
+    ldr x9, [x25, #(I_CLOSED_AT + 8)]
+    ldr x10, [x24, #(I_CLOSED_AT + 8)]
+    cmp x9, #0
+    cset w11, ne
+    cmp x10, #0
+    cset w12, ne
+    cmp w11, w12
+    b.ne 5f
     // Render export_line(actual) -> arena s1
     ldr x27, [x26, #CTX_OUT_LEN]
     mov x0, x25
@@ -5562,7 +6639,7 @@ sy_certify_clean_retention:
 // sy_run_flush_only(x0=SYNC_CTX *sc) -> exit status or NOT_MINE
 // ============================================================================
 sy_run_flush_only:
-    sub sp, sp, #480
+    sub sp, sp, #608
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -5579,12 +6656,15 @@ sy_run_flush_only:
     // [sp, #344..367]: SV missing_ids (24 bytes)
     // [sp, #368..399]: empty_sha raw (32 bytes)
     // [sp, #400..463]: empty_sha hex (64 bytes)
-    // [sp, #464..479]: STR row_hashes_json
+    // [sp, #464..479]: STR row_hashes_json / abs_jsonl
+    // [sp, #480..495]: STR prefix
+    // [sp, #496..503]: post_backup_rc (i64: -2 ok, >=0 pre-buffered error)
+    // [sp, #512..591]: IMPORT_RESULT (80 bytes)
     mov x19, x0                     // sc
     ldr x20, [x19, #SY_META]        // m
     mov x28, #0                     // hold_active flag (1 once hold_take succeeded)
 
-    // 1. Discover tracker via setup_open
+    // 1. Discover tracker via setup_open (also guards non-empty policy.yaml!)
     add x0, x19, #SY_SETUP
     bl SYM(setup_open)
     cbnz x0, .Lf_notmine
@@ -5594,11 +6674,7 @@ sy_run_flush_only:
     ldr x9, [x19, #SY_OPTS]
     orr x9, x9, #(1 << SO_B_NO_DB)
     str x9, [x19, #SY_OPTS]
-1:  // Check policy.yaml (unknown keys emit stderr warnings; defer to NOT_MINE if present)
-    add x0, x19, #SY_SETUP
-    bl sy_check_policy_yaml
-    cbnz x0, .Lf_notmine
-    // Query retention_days
+1:  // Query retention_days
     add x0, x19, #SY_RETENTION
     bl SYM(setup_retention_days)
     cbnz x0, 11f
@@ -5614,7 +6690,7 @@ sy_run_flush_only:
     bl sy_check_db_write_health
     cbnz x0, .Lf_notmine
 
-    // If !no_db && !SU_HAS_DB (absent DB): handle invalid policy, missing JSONL, or invalid JSONL cleanly!
+    // If !no_db && !SU_HAS_DB (absent DB): pre-validate before taking locks!
     ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_NO_DB, 13f
     ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
@@ -5627,16 +6703,17 @@ sy_run_flush_only:
     mov x0, x19
     bl sy_is_error_policy_valid
     cbz x0, 13f                     // invalid policy -> take locks + emit VALIDATION_FAILED!
-    // Valid policy with absent DB: check if JSONL is absent (can create empty DB via newdb_empty!) or invalid JSONL (preflight error!)
-    ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
-    cbz w9, 125f                    // absent DB + absent JSONL -> handle natively!
-    // Absent DB + present JSONL: probe if JSONL has a diagnosable preflight error BEFORE locking!
     bl SYM(setup_prefix_unusable)
     cbnz x0, .Lf_notmine
+    ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
+    cbz w9, 125f                    // absent DB + absent JSONL -> check rich TTY then handle natively!
+    // Absent DB + present JSONL: map and check preflight error or valid jsonl_read BEFORE locking!
     ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
     add x1, x19, #SY_OLD_JSONL
     bl SYM(file_map)
     cbnz x0, .Lf_notmine
+    orr x21, x21, #(1 << SO_B_HAS_JSONL)
+    str x21, [x19, #SY_OPTS]
     add x0, x19, #SY_SETUP
     add x1, sp, #464
     bl sy_abs_jsonl_path
@@ -5644,7 +6721,7 @@ sy_run_flush_only:
     add x1, sp, #464
     mov x2, #1                      // use_preflight = 1 (absent DB!)
     bl SYM(error_jsonl)
-    tbnz x0, #63, .Lf_notmine       // valid JSONL (needs import_build_fresh) or unhandled -> NOT_MINE with zero locks!
+    tbnz x0, #63, 123f              // no preflight error -> verify jsonl_read succeeds before locking!
     mov x22, x0                     // save exit code (in-memory error already buffered in g_ctx!)
     // Acquire HOLD_TWO + HOLD_JSONL matching br's lock creation before returning the buffered error
     add x0, x19, #SY_SETUP
@@ -5660,15 +6737,24 @@ sy_run_flush_only:
     cbnz x0, 124f
     mov x0, x22
     b .Lf_ret
+123: // Valid JSONL on absent DB: verify jsonl_read succeeds BEFORE taking any locks!
+    mov x0, #SET_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_SET]
+    add x0, x19, #SY_OLD_JSONL
+    ldr x1, [x19, #SY_SET]
+    bl SYM(jsonl_read)
+    cbnz x0, .Lf_notmine
+    // If --force, check rich TTY before locking
+    tbz x21, #SO_B_FORCE, 13f
+    b 126f
 124: // Lock failed -> clear buffered error and return NOT_MINE
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_OUT_LEN]
     stp xzr, xzr, [x9, #CTX_NOTE]
     b .Lf_notmine
-125: // Absent DB + absent JSONL: verify prefix usable and not rich TTY before locking
-    bl SYM(setup_prefix_unusable)
-    cbnz x0, .Lf_notmine
-    tbnz x21, #SO_B_IS_JSON, 13f
+125: // Absent DB + absent JSONL: verify not rich TTY before locking
+126: tbnz x21, #SO_B_IS_JSON, 13f
     tbnz x21, #SO_B_IS_QUIET, 13f
     tbnz x21, #SO_B_ENV_TOON, 13f
     ubfx x0, x21, #SO_B_NO_COLOR, #1
@@ -5688,10 +6774,10 @@ sy_run_flush_only:
     //   !no_db && !SU_HAS_DB && SU_HAS_JSONL -> acquire HOLD_JSONL BEFORE --error-policy!
     ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_NO_DB, 135f
-    ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
-    cbnz w9, 14f
     ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
     cbz w9, 14f
+    ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
+    cbnz w9, 14f
 135: add x0, x19, #SY_SETUP
     mov x1, #(HOLD_JSONL | HOLD_ADD | HOLD_USE_TIMEOUT)
     add x2, x19, #SY_HOLD
@@ -5761,13 +6847,19 @@ sy_run_flush_only:
     add x1, sp, #400
     bl SYM(hex32)
 
-    // ---- Case B: --no-db (or absent DB with absent JSONL) ----
+    // ---- Dispatch: --no-db / 0-byte-DB / absent-DB / schema-19 DB ----
     ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_NO_DB, .Lf_nodb
+    ldr x9, [x20, #SM_FLAGS]
+    tbnz x9, #SF_B_IS_EMPTY_DB, .Lf_empty_db
     ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
     cbnz w9, .Lf_with_db
-    // Absent DB + absent JSONL: make an empty database first
-    tbnz x21, #SO_B_HAS_JSONL, .Lf_notmine
+    tbnz x21, #SO_B_HAS_JSONL, .Lf_rebuild_from_jsonl
+    b .Lf_empty_db
+
+// ---- Case B1/B2: Absent DB + absent JSONL, OR 0-byte beads.db ----
+// Builds pristine schema-19 DB (cookie-61) in memory BEFORE writing anything; zero NOT_MINE after Step 4!
+.Lf_empty_db:
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     str x0, [x19, #SY_PAGER]
@@ -5776,21 +6868,343 @@ sy_run_flush_only:
     str x0, [x19, #SY_DB]
     ldr x0, [x19, #SY_PAGER]
     ldr x1, [x19, #SY_DB]
-    bl SYM(newdb_fresh)
+    bl sy_newdb_fresh_61
     cbnz x0, .Lf_notmine
+    ldr x21, [x19, #SY_OPTS]
+    tbnz x21, #SO_B_FORCE, .Lf_empty_export
+    tbz x21, #SO_B_HAS_JSONL, .Lf_empty_export
+
+    // 0-byte DB + present JSONL + !force:
+    // Pre-analyze partial IDs in memory BEFORE committing empty DB (so NOT_MINE leaves zero files touched!)
+    mov x0, x19
+    add x1, sp, #264
+    add x2, sp, #288
+    bl sy_analyze_partial_ids
+    cmn x0, #1
+    b.eq .Lf_notmine
+    str x0, [sp, #496]              // -2 ok, or >=0 pre-buffered error
+    // Acquire HOLD_OPENERS_EX before committing DB
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lf_ret
+    // Step 4 (NO NOT_MINE!): commit empty schema-19 DB
     ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)
+    cbz x0, 271f
+    bl sy_emit_io_err
+    b .Lf_ret
+271: ldr x0, [sp, #496]
+    cmn x0, #2
+    b.ne .Lf_ret                    // return pre-buffered JSONL error
+    ldr x9, [sp, #288]              // existing_count
+    cbz x9, 272f
+    mov x0, x9
+    bl sy_emit_empty_db_err
+    b .Lf_ret
+272: // Empty/blank JSONL beside 0-byte DB -> keep_base + noop!
+    add x0, x19, #SY_SETUP
+    add x1, x19, #SY_OLD_JSONL
+    ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
+    mov x3, #1                      // keep_base
+    bl sy_write_base
+    cbz x0, 273f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+273: mov x0, x19
+    mov x1, #1
+    mov x2, #0
+    bl sy_emit_flush_output
+    b .Lf_ret
+
+.Lf_empty_export:
+    // Absent DB + absent JSONL, OR 0-byte DB + (--force or absent JSONL):
+    // Export 0 issues (""), update empty DB metadata, commit everything in Step 4!
+    tbnz x21, #SO_B_IS_JSON, 275f
+    tbnz x21, #SO_B_IS_QUIET, 275f
+    tbnz x21, #SO_B_ENV_TOON, 275f
+    ubfx x0, x21, #SO_B_NO_COLOR, #1
+    bl sy_is_rich_tty
     cbnz x0, .Lf_notmine
-    // It is a database like any other now, whose issues.jsonl is missing: read it, and export it
-    mov w9, #1
-    str w9, [x19, #(SY_SETUP + SU_HAS_DB)]
-    stp xzr, xzr, [x19, #(SY_SETUP + SU_CACHE)]      // SU_CACHE, SU_OPENED
+275: // Check dangling .manifest.json symlink BEFORE writing anything
+    tbz x21, #SO_B_MANIFEST, 2751f
+    add x0, x19, #SY_SETUP
+    bl sy_manifest_dangling
+    cbnz x0, .Lf_notmine
+2751: // Prepare flush metadata on empty DB IN MEMORY before any disk writes!
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    add x2, sp, #400                // empty_sha hex
+    add x3, x19, #SY_NOW_RFC
+    bl sy_set_empty_flush_meta
+    cbnz x0, .Lf_notmine
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lf_ret
+    // Set SY_NEW_JSONL = "" and SM_EXP_HASH_HEX = empty_sha
+    ADDR x9, sy_s_nl
+    stp x9, xzr, [x19, #SY_NEW_JSONL]
+    add x0, x20, #SM_EXP_HASH_HEX
+    add x1, sp, #400
+    mov x2, #64
+    bl sy_memcpy
+    // Step 4 (NO NOT_MINE!): optional history_keep, file_put(""), write_base(""), pager_commit, optional manifest!
+    ldr x21, [x19, #SY_OPTS]
+    tbz x21, #SO_B_HAS_JSONL, 276f
+    add x0, x19, #SY_SETUP
+    add x1, x19, #SY_OLD_JSONL
+    add x2, x19, #SY_NOW
+    bl SYM(history_keep)
+    cbz x0, 276f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl SYM(history_failed)
+    b .Lf_ret
+276: ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
+    ADDR x1, sy_s_nl
+    mov x2, #0
+    bl SYM(file_put)
+    cbz x0, 277f
+    bl sy_emit_io_err
+    b .Lf_ret
+277: add x0, x19, #SY_SETUP
+    add x1, x19, #SY_NEW_JSONL
+    ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
+    mov x3, #0                      // write_base
+    bl sy_write_base
+    cbz x0, 278f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+278: ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    cbz x0, 279f
+    bl sy_emit_io_err
+    b .Lf_ret
+279: ldr x21, [x19, #SY_OPTS]
+    tbnz x21, #SO_B_MANIFEST, .Lf_do_manifest
     mov x0, x19
-    bl sy_check_db_write_health
+    mov x1, #0
+    mov x2, #0
+    bl sy_emit_flush_output
+    b .Lf_ret
+
+// ---- Case A / B3: Absent DB + valid JSONL, OR Aged schema (<19) + valid JSONL ----
+// Rebuilds complete schema-19 DB in memory via import_build_fresh; zero NOT_MINE after Step 4!
+.Lf_rebuild_from_jsonl:
+    // Ensure SY_SET is parsed from SY_OLD_JSONL
+    ldr x9, [x19, #SY_SET]
+    cbnz x9, 281f
+    mov x0, #SET_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_SET]
+    add x0, x19, #SY_OLD_JSONL
+    ldr x1, [x19, #SY_SET]
+    bl SYM(jsonl_read)
+    cbnz x0, .Lf_old_jsonl_err
+281: ldr x21, [x19, #SY_OPTS]
+    tbnz x21, #SO_B_FORCE, .Lf_rebuild_force
+    // Non-force on absent DB: compute bootstrap prefix & build schema-19 DB in memory from SY_OLD_JSONL
+    add x0, x19, #(SY_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(SY_SETUP + SU_DIR)]
+    add x2, x19, #SY_OLD_JSONL
+    add x3, sp, #480
+    bl SYM(newdb_bootstrap_prefix)
     cbnz x0, .Lf_notmine
-    b .Lf_with_db
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_PAGER]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_DB]
+    add x0, x19, #SY_OLD_JSONL
+    add x1, x19, #SY_NOW
+    add x2, sp, #480                // prefix STR*
+    add x3, x19, #(SY_SETUP + SU_JSONL)
+    ldr x4, [x19, #SY_PAGER]
+    ldr x5, [x19, #SY_DB]
+    add x6, sp, #512                // IMPORT_RESULT*
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lf_notmine
+    // Acquire HOLD_OPENERS_EX before check/commit!
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lf_ret
+    // Check ephemeral/wisp stale and retention AFTER import_build_fresh & hold_take, BEFORE pager_commit!
+    mov x0, x19
+    ldr x1, [x19, #SY_SET]
+    bl sy_check_ephemeral_and_ret
+    cmn x0, #1
+    b.eq .Lf_notmine
+    cmn x0, #3
+    b.eq .Lf_rebuild_force          // certified clean retention export!
+    str x0, [sp, #496]              // -2 ok (noop), or >=0 pre-buffered error (br still commits DB first!)
+    // Step 4 (NO NOT_MINE!): pager_commit, then return error OR keep_base + noop!
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    cbz x0, 282f
+    bl sy_emit_io_err
+    b .Lf_ret
+282: ldr x0, [sp, #496]
+    cmn x0, #2
+    b.ne .Lf_ret                    // return pre-buffered wisp/retention error (beads.db committed, matching br!)
+    add x0, x19, #SY_SETUP
+    add x1, x19, #SY_OLD_JSONL
+    ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
+    mov x3, #1                      // keep_base
+    bl sy_write_base
+    cbz x0, 283f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+283: mov x0, x19
+    mov x1, #1
+    mov x2, #0
+    bl sy_emit_flush_output
+    b .Lf_ret
+
+.Lf_rebuild_force:
+    // Check rich TTY block and dangling .manifest.json symlink BEFORE any writes
+    ldr x21, [x19, #SY_OPTS]
+    tbz x21, #SO_B_MANIFEST, 284f
+    add x0, x19, #SY_SETUP
+    bl sy_manifest_dangling
+    cbnz x0, .Lf_notmine
+284: tbnz x21, #SO_B_IS_JSON, 285f
+    tbnz x21, #SO_B_IS_QUIET, 285f
+    tbnz x21, #SO_B_ENV_TOON, 285f
+    ubfx x0, x21, #SO_B_NO_COLOR, #1
+    bl sy_is_rich_tty
+    cbnz x0, .Lf_notmine
+285: // Build canonical sorted export SY_NEW_JSONL in memory
+    mov x0, x19
+    ldr x1, [x19, #SY_SET]
+    bl sy_build_export
+    cbnz x0, .Lf_notmine
+    // Compute bootstrap prefix & build schema-19 DB from SY_OLD_JSONL (preserves expired tombstones in issues table!)
+    add x0, x19, #(SY_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(SY_SETUP + SU_DIR)]
+    add x2, x19, #SY_OLD_JSONL
+    add x3, sp, #480
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lf_notmine
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_PAGER]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_DB]
+    add x0, x19, #SY_OLD_JSONL
+    add x1, x19, #SY_NOW
+    add x2, sp, #480
+    mov x3, #0                      // jsonl_path=0 (we haven't written new file yet; fast_witness skipped)
+    ldr x4, [x19, #SY_PAGER]
+    ldr x5, [x19, #SY_DB]
+    add x6, sp, #512
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lf_notmine
+    // Reconcile export_hashes (drops any expired tombstones not in SY_NEW_JSONL!)
+    mov x0, x19
+    bl sy_reconcile_export_hashes
+    cbnz x0, .Lf_notmine
+    // Update metadata['jsonl_content_hash'], ['jsonl_row_hashes'], ['last_export_time'] to exported file
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_chash
+    mov x3, #sy_mk_chash_len
+    add x4, x20, #SM_EXP_HASH_HEX
+    mov x5, #64
+    bl sy_pager_meta_upsert
+    cbnz x0, .Lf_notmine
+    mov x0, x19
+    add x1, sp, #464
+    bl sy_build_row_hashes_json
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_rhashes
+    mov x3, #sy_mk_rhashes_len
+    ldp x4, x5, [sp, #464]
+    bl sy_pager_meta_upsert
+    cbnz x0, .Lf_notmine
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_last_exp
+    mov x3, #sy_mk_last_exp_len
+    ldp x4, x5, [x19, #SY_NOW_RFC]
+    bl SYM(newdb_set_metadata)
+    cbnz x0, .Lf_notmine
+    // Refresh page 1 db_size_pages
+    ldr x0, [x19, #SY_PAGER]
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, .Lf_notmine
+    ldr x9, [x19, #SY_PAGER]
+    ldr w9, [x9, #PG_PAGE_COUNT]
+    ldr x10, [x19, #SY_DB]
+    str x9, [x10, #DB_PAGE_COUNT]
+    rev w9, w9
+    str w9, [x0, #28]
+    // Acquire HOLD_OPENERS_EX before Step 4!
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lf_ret
+    // Step 4 (NO NOT_MINE!): history_keep -> file_put -> write_base -> pager_commit -> optional manifest!
+    add x0, x19, #SY_SETUP
+    add x1, x19, #SY_OLD_JSONL
+    add x2, x19, #SY_NOW
+    bl SYM(history_keep)
+    cbz x0, 286f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl SYM(history_failed)
+    b .Lf_ret
+286: ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
+    ldp x1, x2, [x19, #SY_NEW_JSONL]
+    bl SYM(file_put)
+    cbz x0, 287f
+    bl sy_emit_io_err
+    b .Lf_ret
+287: add x0, x19, #SY_SETUP
+    add x1, x19, #SY_NEW_JSONL
+    ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
+    mov x3, #0
+    bl sy_write_base
+    cbz x0, 288f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+288: ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    cbz x0, 289f
+    bl sy_emit_io_err
+    b .Lf_ret
+289: ldr x21, [x19, #SY_OPTS]
+    tbnz x21, #SO_B_MANIFEST, .Lf_do_manifest
+    mov x0, x19
+    mov x1, #0
+    mov x2, #0
+    bl sy_emit_flush_output
+    b .Lf_ret
 
 .Lf_nodb:
     tbnz x21, #SO_B_HAS_JSONL, .Lf_nodb_has_file
@@ -5804,24 +7218,36 @@ sy_run_flush_only:
     bl sy_is_rich_tty
     cbnz x0, .Lf_notmine
 302:
+    tbz x21, #SO_B_MANIFEST, 3021f
+    add x0, x19, #SY_SETUP
+    bl sy_manifest_dangling
+    cbnz x0, .Lf_notmine
+3021:
     ADDR x9, sy_s_nl
     stp x9, xzr, [x19, #SY_NEW_JSONL]
     add x0, x20, #SM_EXP_HASH_HEX
     add x1, sp, #400
     mov x2, #64
     bl sy_memcpy
+    // Step 4 (NO NOT_MINE!)
     ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
     ADDR x1, sy_s_nl
     mov x2, #0
     bl SYM(file_put)
-    cbnz x0, .Lf_notmine
-    add x0, x19, #SY_SETUP
+    cbz x0, 303f
+    bl sy_emit_io_err
+    b .Lf_ret
+303: add x0, x19, #SY_SETUP
     add x1, x19, #SY_NEW_JSONL
     ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
     mov x3, #0                      // write_base
     bl sy_write_base
-    cbnz x0, .Lf_notmine
-    tbnz x21, #SO_B_MANIFEST, .Lf_do_manifest
+    cbz x0, 304f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+304: tbnz x21, #SO_B_MANIFEST, .Lf_do_manifest
     mov x0, x19
     mov x1, #0
     mov x2, #0
@@ -5838,142 +7264,80 @@ sy_run_flush_only:
     bl SYM(jsonl_read)
     cbz x0, 31f
     // Malformed JSONL -> error_jsonl(&old, &abs_jsonl, use_preflight=0)
-    add x0, x19, #SY_SETUP
-    add x1, sp, #464
-    bl sy_abs_jsonl_path
-    add x0, x19, #SY_OLD_JSONL
-    add x1, sp, #464
-    mov x2, #0
-    bl SYM(error_jsonl)
-    b .Lf_ret
+    b .Lf_old_jsonl_err
 31: ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_FORCE, .Lf_nodb_force
-    // Non-force --no-db with valid JSONL:
-    // Check if any non-blank line was skipped as ephemeral/wisp (jsonl_nonblank > set.count)!
-    ldp x0, x1, [x19, #SY_OLD_JSONL]
-    add x2, sp, #264
-    add x3, sp, #288
-    bl sy_lenient_jsonl_ids
-    tbnz x0, #63, .Lf_notmine
-    ldr x9, [sp, #288]              // total non-blank lines
-    ldr x10, [x19, #SY_SET]
-    ldr x11, [x10, #S_COUNT]        // non-ephemeral count
-    cmp x11, x9
-    b.lo .Lf_nodb_eph_stale
-    // Check expired tombstones under retention
-    ldr x9, [x19, #SY_RETENTION]
-    cbz x9, 315f
-    ldp x22, x23, [x10, #S_ISSUES]
-    mov x24, #0
-312: cmp x24, x23
-    b.hs 315f
-    mov x9, #ISSUE_SIZE
-    madd x0, x24, x9, x22
-    ldr x1, [x19, #SY_NOW]
-    ldr x2, [x19, #SY_RETENTION]
-    bl sy_issue_is_exportable
-    cbnz x0, 313f
-    // Expired tombstone in --no-db clean flush -> retention conflict error!
-    mov x9, #ISSUE_SIZE
-    madd x25, x24, x9, x22
-    ADDR x26, SYM(g_ctx)
-    ldr x27, [x26, #CTX_OUT_LEN]
-    SY_PUT sy_ef_ret_a
-    ldp x0, x1, [x25, #I_ID]
-    bl SYM(out_bytes)
-    SY_PUT sy_ef_ret_b
-    ldr x9, [x26, #CTX_OUT_LEN]
-    sub x22, x9, x27
-    str x27, [x26, #CTX_OUT_LEN]
-    add x0, x22, #1
-    bl SYM(arena_alloc)
-    mov x23, x0
-    ldr x1, [x26, #CTX_OUT_PTR]
-    add x1, x1, x27
-    mov x2, x22
-    bl sy_memcpy
-    mov x0, x23
-    mov x1, x22
-    bl SYM(error_sync_conflict)
-    b .Lf_ret
-313: add x24, x24, #1
-    b 312b
-315: // Clean --no-db no-op: keep_base and emit noop!
+    // Non-force --no-db with valid JSONL: check ephemeral/wisp stale and retention!
+    mov x0, x19
+    ldr x1, [x19, #SY_SET]
+    bl sy_check_ephemeral_and_ret
+    cmn x0, #3
+    b.eq .Lf_nodb_force
+    cmn x0, #2
+    b.ne .Lf_ret
+    // Clean --no-db no-op: keep_base and emit noop (NO NOT_MINE on base write err!)
     add x0, x19, #SY_SETUP
     add x1, x19, #SY_OLD_JSONL
     ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
     mov x3, #1                      // keep_base
     bl sy_write_base
-    cbnz x0, .Lf_notmine
-    mov x0, x19
+    cbz x0, 315f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+315: mov x0, x19
     mov x1, #1
     mov x2, #0
     bl sy_emit_flush_output
     b .Lf_ret
 
-.Lf_nodb_eph_stale:
-    // Some lines were ephemeral/wisp -> empty_db_export_err if set.count==0 else stale_export_err!
-    cbnz x11, 317f
-    ldr x0, [sp, #288]
-    bl sy_emit_empty_db_err
-    b .Lf_ret
-317: // Collect jsonl_ids not in SET
-    stp xzr, xzr, [sp, #(344 + SV_P)]
-    str xzr, [sp, #(344 + SV_CAP)]
-    ldp x22, x23, [sp, #(264 + SV_P)]
-    mov x24, #0
-318: cmp x24, x23
-    b.hs 319f
-    ldr x0, [x19, #SY_SET]
-    add x9, x22, x24, lsl #4
-    ldp x1, x2, [x9]
-    bl SYM(set_find)
-    tbz x0, #63, 3185f
-    add x0, sp, #344
-    add x9, x22, x24, lsl #4
-    ldp x1, x2, [x9]
-    bl sy_sv_push
-3185: add x24, x24, #1
-    b 318b
-319: add x0, sp, #344
-    bl sy_sv_sort
-    ldr x9, [x19, #SY_SET]
-    ldr x0, [x9, #S_COUNT]
-    ldr x1, [sp, #(264 + SV_N)]
-    add x2, sp, #344
-    bl sy_emit_stale_err
-    b .Lf_ret
-
 .Lf_nodb_force:
-    // Check rich TTY block
-    tbz x21, #SO_B_IS_JSON, 321f
+    // Check dangling .manifest.json symlink & rich TTY block BEFORE any writes
+    ldr x21, [x19, #SY_OPTS]
+    tbz x21, #SO_B_MANIFEST, 320f
+    add x0, x19, #SY_SETUP
+    bl sy_manifest_dangling
+    cbnz x0, .Lf_notmine
+320: tbz x21, #SO_B_IS_JSON, 321f
     b 322f
 321: tbnz x21, #SO_B_IS_QUIET, 322f
     tbnz x21, #SO_B_ENV_TOON, 322f
     ubfx x0, x21, #SO_B_NO_COLOR, #1
     bl sy_is_rich_tty
     cbnz x0, .Lf_notmine
-322: // Re-export sorted issues from SET (ignoring retention? No, --force uses sy_build_export!)
+322: // Re-export sorted issues from SET in memory FIRST!
     mov x0, x19
     ldr x1, [x19, #SY_SET]
     bl sy_build_export
     cbnz x0, .Lf_notmine
+    // Step 4 (NO NOT_MINE!): history_keep -> file_put -> write_base -> optional manifest!
     add x0, x19, #SY_SETUP
     add x1, x19, #SY_OLD_JSONL
     add x2, x19, #SY_NOW
     bl SYM(history_keep)
-    cbnz x0, .Lf_notmine
-    ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
+    cbz x0, 323f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl SYM(history_failed)
+    b .Lf_ret
+323: ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
     ldp x1, x2, [x19, #SY_NEW_JSONL]
     bl SYM(file_put)
-    cbnz x0, .Lf_notmine
-    add x0, x19, #SY_SETUP
+    cbz x0, 324f
+    bl sy_emit_io_err
+    b .Lf_ret
+324: add x0, x19, #SY_SETUP
     add x1, x19, #SY_NEW_JSONL
     ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
     mov x3, #0                      // write_base
     bl sy_write_base
-    cbnz x0, .Lf_notmine
-    ldr x21, [x19, #SY_OPTS]
+    cbz x0, 325f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+325: ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_MANIFEST, .Lf_do_manifest
     mov x0, x19
     mov x1, #0
@@ -6216,14 +7580,18 @@ sy_run_flush_only:
     bl SYM(error_sync_conflict)
     b .Lf_ret
 
-46: // CLEAN NO-OP! Keep beads.base.jsonl and emit noop output.
+46: // CLEAN NO-OP! Keep beads.base.jsonl and emit noop output (NO NOT_MINE on base error!).
     add x0, x19, #SY_SETUP
     add x1, x19, #SY_OLD_JSONL
     ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
     mov x3, #1                      // keep_base
     bl sy_write_base
-    cbnz x0, .Lf_notmine
-    mov x0, x19
+    cbz x0, 461f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+461: mov x0, x19
     mov x1, #1
     mov x2, #0
     bl sy_emit_flush_output
@@ -6358,20 +7726,109 @@ sy_run_flush_only:
     b .Lf_ret
 
 .Lf_do_export:
-    // If old JSONL exists: back up to .br_history FIRST, then run post-backup safety checks if !force
+    // ---- Step 3 (ALL IN MEMORY — zero files written yet; NOT_MINE still safe here!) ----
+    // 1. Acquire HOLD_OPENERS_EX before mutating any file or DB!
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lf_ret
+
+    // 2. Build entire updated DB in memory via PAGER (pager_open + meta_delete + change_done + row_hashes)
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_PAGER]
+    mov x1, x0
+    ldr x0, [x19, #SY_DB]
+    bl SYM(pager_open)
+    cbnz x0, .Lf_notmine
+
+    // Delete purged_ids_pending_export and (if no merge pending) import_omitted_ids
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_purged
+    mov x3, #sy_mk_purged_len
+    bl sy_pager_meta_delete
+    cbnz x0, .Lf_notmine
+    ldr x9, [x20, #SM_FLAGS]
+    tbnz x9, #SF_B_MERGE_PEND, 53f
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_omitted
+    mov x3, #sy_mk_omitted_len
+    bl sy_pager_meta_delete
+    cbnz x0, .Lf_notmine
+
+53: // Call change_done(&change, exp_hash_raw) (clears dirty_issues, updates export_hashes, metadata, blocked_cache)
+    // Build CHANGE (64 bytes) in [sp, #96..159]
+    ldr x9, [x19, #SY_PAGER]
+    ldr x10, [x19, #SY_DB]
+    stp x9, x10, [sp, #(96 + CH_PAGER)]
+    add x9, x19, #SY_SETUP
+    str x9, [sp, #(96 + CH_SETUP)]
+    stp xzr, xzr, [sp, #(96 + CH_ACTOR)]
+    ldp x9, x10, [x19, #SY_NOW]
+    stp x9, x10, [sp, #(96 + CH_NOW)]
+    str xzr, [sp, #(96 + CH_WISH)]
+    add x0, sp, #96
+    add x1, x20, #SM_EXP_HASH_RAW
+    bl SYM(change_done)
+    cbnz x0, .Lf_notmine
+
+    // Overwrite metadata['jsonl_row_hashes'] with full exported row hashes JSON
+    mov x0, x19
+    add x1, sp, #464
+    bl sy_build_row_hashes_json
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_rhashes
+    mov x3, #sy_mk_rhashes_len
+    ldp x4, x5, [sp, #464]
+    bl sy_pager_meta_upsert
+    cbnz x0, .Lf_notmine
+
+    // Reconcile export_hashes (drops any expired tombstones not in SY_NEW_JSONL!)
+    mov x0, x19
+    bl sy_reconcile_export_hashes
+    cbnz x0, .Lf_notmine
+
+    // Check dangling .manifest.json symlink BEFORE Step 4 writes!
+    ldr x21, [x19, #SY_OPTS]
+    tbz x21, #SO_B_MANIFEST, 535f
+    add x0, x19, #SY_SETUP
+    bl sy_manifest_dangling
+    cbnz x0, .Lf_notmine
+535:
+
+    // 3. Pre-run partial ID analysis in memory BEFORE history_keep (so NOT_MINE leaves zero files touched!)
+    mov x9, #-2
+    str x9, [sp, #496]
     ldr x21, [x19, #SY_OPTS]
     tbz x21, #SO_B_HAS_JSONL, 60f
-    add x0, x19, #SY_SETUP
-    add x1, x19, #SY_OLD_JSONL
-    add x2, x19, #SY_NOW
-    bl SYM(history_keep)
-    cbnz x0, .Lf_notmine
-    tbnz x21, #SO_B_FORCE, 60f
-    // Post-backup check: empty_db_export_err / stale_export_err against non-wisp DB issues
+    tbnz x21, #SO_B_FORCE, 54f
     mov x0, x19
     add x1, sp, #264
     add x2, sp, #288
     bl sy_analyze_partial_ids
+    cmn x0, #1
+    b.eq .Lf_notmine                // unhandled JSONL error -> NOT_MINE with ZERO files written!
+    str x0, [sp, #496]              // -2 ok, or >=0 pre-buffered error
+
+54: // ---- Step 4 (POINT OF NO RETURN — ZERO NOT_MINE FROM HERE ON!) ----
+    // Back up old JSONL to .br_history FIRST, then run post-backup safety checks if !force
+    add x0, x19, #SY_SETUP
+    add x1, x19, #SY_OLD_JSONL
+    add x2, x19, #SY_NOW
+    bl SYM(history_keep)
+    cbz x0, 545f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl SYM(history_failed)
+    b .Lf_ret
+545: ldr x21, [x19, #SY_OPTS]
+    tbnz x21, #SO_B_FORCE, 60f
+    // Post-backup check: return pre-buffered partial_ids error if any
+    ldr x0, [sp, #496]
     cmn x0, #2
     b.ne .Lf_ret
     // Count non-wisp DB issues
@@ -6400,7 +7857,6 @@ sy_run_flush_only:
     b.hs 565f
     add x9, x23, x26, lsl #4
     ldp x0, x1, [x9]
-    add x2, sp, #296                // purged_ids
     str x0, [sp, #96]
     str x1, [sp, #104]
     mov x2, x1
@@ -6440,84 +7896,32 @@ sy_run_flush_only:
     bl sy_emit_stale_err
     b .Lf_ret
 
-60: // Acquire HOLD_OPENERS_EX before committing DB changes!
-    add x0, x19, #SY_SETUP
-    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
-    add x2, x19, #SY_HOLD
-    bl SYM(hold_take)
-    cbnz x0, .Lf_ret
-
-    // Open PAGER and update DB via change_done + full jsonl_row_hashes + metadata cleanup
-    mov x0, #PG_SIZE
-    bl SYM(arena_alloc)
-    str x0, [x19, #SY_PAGER]
-    mov x1, x0
-    ldr x0, [x19, #SY_DB]
-    bl SYM(pager_open)
-    cbnz x0, .Lf_notmine
-
-    // Delete purged_ids_pending_export and (if no merge pending) import_omitted_ids
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_mk_purged
-    mov x3, #sy_mk_purged_len
-    bl sy_pager_meta_delete
-    cbnz x0, .Lf_notmine
-    ldr x9, [x20, #SM_FLAGS]
-    tbnz x9, #SF_B_MERGE_PEND, 61f
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_mk_omitted
-    mov x3, #sy_mk_omitted_len
-    bl sy_pager_meta_delete
-    cbnz x0, .Lf_notmine
-
-61: // Call change_done(&change, exp_hash_raw) (clears dirty_issues, updates export_hashes, metadata, blocked_cache)
-    // Build CHANGE (64 bytes) in [sp, #96..159]
-    ldr x9, [x19, #SY_PAGER]
-    ldr x10, [x19, #SY_DB]
-    stp x9, x10, [sp, #(96 + CH_PAGER)]
-    add x9, x19, #SY_SETUP
-    str x9, [sp, #(96 + CH_SETUP)]
-    stp xzr, xzr, [sp, #(96 + CH_ACTOR)]
-    ldp x9, x10, [x19, #SY_NOW]
-    stp x9, x10, [sp, #(96 + CH_NOW)]
-    str xzr, [sp, #(96 + CH_WISH)]
-    add x0, sp, #96
-    add x1, x20, #SM_EXP_HASH_RAW
-    bl SYM(change_done)
-    cbnz x0, .Lf_notmine
-
-    // Overwrite metadata['jsonl_row_hashes'] with full exported row hashes JSON
-    mov x0, x19
-    add x1, sp, #464
-    bl sy_build_row_hashes_json
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_mk_rhashes
-    mov x3, #sy_mk_rhashes_len
-    ldp x4, x5, [sp, #464]
-    bl sy_pager_meta_upsert
-    cbnz x0, .Lf_notmine
-
-    // Write issues.jsonl, beads.base.jsonl, and commit beads.db!
+60: // Write issues.jsonl, beads.base.jsonl, and commit beads.db! (ZERO NOT_MINE!)
     ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
     ldp x1, x2, [x19, #SY_NEW_JSONL]
     bl SYM(file_put)
-    cbnz x0, .Lf_notmine
-    add x0, x19, #SY_SETUP
+    cbz x0, 61f
+    bl sy_emit_io_err
+    b .Lf_ret
+61: add x0, x19, #SY_SETUP
     add x1, x19, #SY_NEW_JSONL
     ldr x2, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
     mov x3, #0                      // write_base
     bl sy_write_base
-    cbnz x0, .Lf_notmine
-    ldr x0, [x19, #SY_PAGER]
+    cbz x0, 62f
+    mov x1, x0
+    add x0, x19, #SY_SETUP
+    bl sy_report_base_err
+    b .Lf_ret
+62: ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)
-    cbnz x0, .Lf_notmine
+    cbz x0, 63f
+    bl sy_emit_io_err
+    b .Lf_ret
 
-    ldr x21, [x19, #SY_OPTS]
+63: ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_MANIFEST, .Lf_do_manifest
     mov x0, x19
     mov x1, #0
@@ -6554,7 +7958,7 @@ sy_run_flush_only:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #480
+    add sp, sp, #608
     ret
 
 // ============================================================================
@@ -7043,13 +8447,16 @@ sy_emit_status_words:
 
 // sy_run_status(x0=SYNC_CTX *sc) -> exit status or NOT_MINE
 sy_run_status:
-    stp x29, x30, [sp, #-144]!
+    sub sp, sp, #256
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..71]:  SV jsonl_ids (24 bytes)
-    // [sp, #72..103]: sha256 raw (32 bytes)
-    // [sp, #104..135]? Need 64B hex -> put hex in SM_OBS_HASH_HEX!
+    // [sp, #48..71]:   SV jsonl_ids (24 bytes)
+    // [sp, #72..103]:  sha256 raw (32 bytes)
+    // [sp, #104..119]: STR abs_jsonl (16 bytes)
+    // [sp, #128..143]: STR prefix (16 bytes)
+    // [sp, #144..223]: IMPORT_RESULT (80 bytes)
     mov x19, x0                     // sc
     ldr x20, [x19, #SY_META]        // m
 
@@ -7061,11 +8468,7 @@ sy_run_status:
     ldr x9, [x19, #SY_OPTS]
     orr x9, x9, #(1 << SO_B_NO_DB)
     str x9, [x19, #SY_OPTS]
-1:  add x0, x19, #SY_SETUP
-    bl sy_check_policy_yaml
-    cbnz x0, .Ls_notmine
-
-    // Check rich TTY panel: if !is_json && !env_toon && !is_quiet && is_rich_tty -> NOT_MINE!
+1:  // Check rich TTY panel: if !is_json && !env_toon && !is_quiet && is_rich_tty -> NOT_MINE!
     ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_IS_JSON, 2f
     tbnz x21, #SO_B_IS_QUIET, 2f
@@ -7096,8 +8499,13 @@ sy_run_status:
     mov x1, x0
     ldr x0, [x19, #(SY_SETUP + SU_DB)]
     bl SYM(db_open)
-    cbnz x0, .Ls_notmine            // aged / 0-byte / corrupt DB -> NOT_MINE safely
-    ldr x0, [x19, #SY_DB]
+    cbz x0, 305f
+    // db_open failed: check 0-byte empty DB (store.rt::is_empty_db_file)!
+    add x0, x19, #SY_SETUP
+    bl sy_is_empty_db_file
+    cbnz x0, .Ls_empty_db
+    b .Ls_notmine
+305: ldr x0, [x19, #SY_DB]
     mov x1, #0                      // is_flush = 0 (Use::Status)
     bl sy_check_db_trees
     cbnz x0, .Ls_notmine
@@ -7105,17 +8513,25 @@ sy_run_status:
     mov x1, x20
     bl sy_read_db_meta
     cbnz x0, .Ls_notmine
-    // Pending sync merge emits a schema-v2 warning on stderr -> defer to NOT_MINE cleanly
+    // Pending sync merge: emit exact stderr warning (or NOT_MINE for non-trivial v2 JSON)!
     ldr x9, [x20, #SM_FLAGS]
-    tbnz x9, #SF_B_MERGE_PEND, .Ls_notmine
-    // Count rows & outgoing from DB_ROOT_ISSUES (handles ephemeral rows; if walk fails -> NOT_MINE safely)
+    tbz x9, #SF_B_MERGE_PEND, 308f
+    mov x0, x19
+    bl sy_emit_pending_merge_warn
+    cbnz x0, .Ls_notmine
+308: // Count rows & outgoing from DB_ROOT_ISSUES (if walk fails & file exists -> S40.7 status_uncovered!)
     ldr x0, [x19, #SY_DB]
     ldr w1, [x0, #DB_ROOT_ISSUES]
     ADDR x2, sy_issue_count_cb
     mov x3, x20
     bl SYM(tree_walk)
-    cbnz x0, .Ls_notmine
-
+    cbz x0, 309f
+    tbz x21, #SO_B_HAS_JSONL, .Ls_notmine
+    stp xzr, xzr, [x20, #SM_ROWS_CNT]   // zero SM_ROWS_CNT & SM_OUTGOING_CNT
+    ldr x9, [x20, #SM_FLAGS]
+    orr x9, x9, #(1 << SF_B_ISSUES_BAD)
+    str x9, [x20, #SM_FLAGS]
+309:
     // Inspect issues.jsonl if present: hash, jsonl_newer, conflict markers, lenient coverage
     ldr x22, [x20, #SM_FLAGS]
     orr x22, x22, #(1 << SF_B_FROM_DB)
@@ -7141,7 +8557,14 @@ sy_run_status:
     cbz x0, 33f
     orr x22, x22, #(1 << SF_B_MARKED)
 33: // Lenient IDs for coverage (omit if issues table was damaged)
-    tbnz x22, #SF_B_ISSUES_BAD, 4f
+    tbz x22, #SF_B_ISSUES_BAD, 34f
+    ldr x0, [x19, #SY_DB]
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    mov w2, #0
+    bl SYM(root_check)
+    cbz x0, .Ls_notmine
+    b 4f
+34:
     ldp x0, x1, [x19, #SY_OLD_JSONL]
     add x2, sp, #48
     mov x3, #0
@@ -7166,6 +8589,70 @@ sy_run_status:
     mov x2, x20
     bl sy_beside
     b .Ls_emit
+
+// 0-byte empty beads.db: write empty schema-19 DB (cookie-61) under locks + emit sync_merge_pending_unknown warning!
+.Ls_empty_db:
+    add x0, x19, #(SY_HOLD + H_TIMEOUT_MS)
+    bl SYM(setup_lock_timeout)
+    cbnz x0, 45f
+    mov x9, #30000
+    str x9, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
+45: // Build empty DB in memory BEFORE acquiring locks/writing!
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_PAGER]
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    bl sy_newdb_fresh_61
+    cbnz x0, .Ls_notmine
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Ls_ret
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbz x0, 46f
+    mov x22, x0
+    add x0, x19, #SY_HOLD
+    bl SYM(hold_drop)
+    mov x0, x22
+    b .Ls_ret
+46: // Step 4 (NO NOT_MINE!): commit empty schema-19 DB!
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    mov x22, x0
+    add x0, x19, #SY_HOLD
+    bl SYM(hold_drop)
+    cbz x22, 47f
+    mov x0, x22
+    bl sy_emit_io_err
+    b .Ls_ret
+47: // Emit sync_merge_pending_unknown warning to stderr!
+    mov x0, x19
+    bl sy_emit_pending_unknown_warn
+    ldr x22, [x20, #SM_FLAGS]
+    orr x22, x22, #(1 << SF_B_FROM_DB)
+    tbz x21, #SO_B_HAS_JSONL, 48f
+    orr x22, x22, #(1 << SF_B_JSONL_NEWER)
+    ldp x0, x1, [x19, #SY_OLD_JSONL]
+    bl sy_has_mark
+    cbz x0, 475f
+    orr x22, x22, #(1 << SF_B_MARKED)
+475: ldp x0, x1, [x19, #SY_OLD_JSONL]
+    add x2, sp, #48
+    mov x3, #0
+    bl sy_lenient_jsonl_ids
+    tbnz x0, #63, 48f
+    ldr x9, [sp, #(48 + SV_N)]
+    str x9, [x20, #SM_JSONL_IDS]
+    orr x22, x22, #(1 << SF_B_HAS_COV)
+48: str x22, [x20, #SM_FLAGS]
+    b 55f
 
 .Ls_nodb:
     // --no-db standing: read issues.jsonl strictly if present
@@ -7216,6 +8703,24 @@ sy_run_status:
     add x1, sp, #104
     mov x2, #0
     bl SYM(error_jsonl)
+    cmn x0, #1
+    b.ne .Ls_ret
+    // Check UTF-8 BOM at start of file (0xEF 0xBB 0xBF -> Invalid JSON at line 1: expected value at line 1 column 1)
+    ldp x9, x10, [x19, #SY_OLD_JSONL]
+    cmp x10, #3
+    b.lo .Ls_notmine
+    ldrb w11, [x9]
+    cmp w11, #0xEF
+    b.ne .Ls_notmine
+    ldrb w11, [x9, #1]
+    cmp w11, #0xBB
+    b.ne .Ls_notmine
+    ldrb w11, [x9, #2]
+    cmp w11, #0xBF
+    b.ne .Ls_notmine
+    ADDR x0, sy_ef_bom_1
+    mov x1, #sy_ef_bom_1_len
+    bl SYM(error_config)
     b .Ls_ret
 
 .Ls_absent_db:
@@ -7233,12 +8738,7 @@ sy_run_status:
     mov x9, #30000
     str x9, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
 71: tbnz x21, #SO_B_HAS_JSONL, 75f
-    // Absent DB + absent JSONL (sync_status_alone_gone*): create empty DB under HOLD_TWO and emit healthy empty status!
-    add x0, x19, #SY_SETUP
-    mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
-    add x2, x19, #SY_HOLD
-    bl SYM(hold_take)
-    cbnz x0, .Ls_ret
+    // Absent DB + absent JSONL (sync_status_alone_gone*): build empty DB (cookie-61) in memory BEFORE locking!
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     str x0, [x19, #SY_PAGER]
@@ -7247,24 +8747,41 @@ sy_run_status:
     str x0, [x19, #SY_DB]
     ldr x0, [x19, #SY_PAGER]
     ldr x1, [x19, #SY_DB]
-    bl SYM(newdb_fresh)
-    cbnz x0, 73f
+    bl sy_newdb_fresh_61
+    cbnz x0, .Ls_notmine
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Ls_ret
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbz x0, 72f
+    mov x22, x0
+    add x0, x19, #SY_HOLD
+    bl SYM(hold_drop)
+    mov x0, x22
+    b .Ls_ret
+72: // Step 4 (NO NOT_MINE!): commit empty DB!
     ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)
-    cbnz x0, 73f
+    mov x22, x0
     add x0, x19, #SY_HOLD
     bl SYM(hold_drop)
-    ldr x9, [x20, #SM_FLAGS]
+    cbz x22, 725f
+    mov x0, x22
+    bl sy_emit_io_err
+    b .Ls_ret
+725: ldr x9, [x20, #SM_FLAGS]
     orr x9, x9, #(1 << SF_B_FROM_DB)
     str x9, [x20, #SM_FLAGS]
     b 55f
-73: add x0, x19, #SY_HOLD
-    bl SYM(hold_drop)
-    b .Ls_notmine
 
-75: // Absent DB + present JSONL: probe if JSONL has a diagnosable preflight error BEFORE locking!
+75: // Absent DB + present JSONL: probe preflight error first, else build fresh DB via import_build_fresh!
     add x0, x19, #SY_SETUP
     add x1, sp, #104
     bl sy_abs_jsonl_path
@@ -7272,7 +8789,7 @@ sy_run_status:
     add x1, sp, #104
     mov x2, #1                      // use_preflight = 1
     bl SYM(error_jsonl)
-    tbnz x0, #63, .Ls_notmine       // valid JSONL (needs import_build_fresh) or unhandled -> NOT_MINE with zero locks!
+    tbnz x0, #63, 78f               // no preflight error -> import_build_fresh!
     mov x22, x0                     // save exit code (in-memory error already buffered in g_ctx!)
     add x0, x19, #SY_SETUP
     mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
@@ -7295,6 +8812,87 @@ sy_run_status:
     stp xzr, xzr, [x9, #CTX_NOTE]
     b .Ls_notmine
 
+78: // Absent DB + valid JSONL: build fresh DB in memory BEFORE locking (zero files/locks on NOT_MINE!)
+    ldp x0, x1, [x19, #SY_OLD_JSONL]
+    add x2, sp, #48
+    mov x3, #0
+    bl sy_lenient_jsonl_ids
+    tbnz x0, #63, .Ls_notmine
+    add x0, x19, #(SY_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(SY_SETUP + SU_DIR)]
+    add x2, x19, #SY_OLD_JSONL
+    add x3, sp, #128
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Ls_notmine
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_PAGER]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #SY_DB]
+    add x0, x19, #SY_OLD_JSONL
+    add x1, x19, #SY_NOW
+    add x2, sp, #128                // prefix STR*
+    add x3, x19, #(SY_SETUP + SU_JSONL)
+    ldr x4, [x19, #SY_PAGER]
+    ldr x5, [x19, #SY_DB]
+    add x6, sp, #144                // IMPORT_RESULT*
+    bl SYM(import_build_fresh)
+    cbnz x0, .Ls_notmine
+    // Acquire HOLD_TWO + HOLD_JSONL + HOLD_OPENERS_EX
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Ls_ret
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_JSONL | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 785f
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 785f
+    // Step 4 (NO NOT_MINE!): commit fresh DB!
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    mov x22, x0
+    add x0, x19, #SY_HOLD
+    bl SYM(hold_drop)
+    cbz x22, 786f
+    mov x0, x22
+    bl sy_emit_io_err
+    b .Ls_ret
+785: mov x22, x0
+    add x0, x19, #SY_HOLD
+    bl SYM(hold_drop)
+    mov x0, x22
+    b .Ls_ret
+786: // Populate SY_META_REC from imported DB result
+    ldr x9, [sp, #(144 + IR_CREATED)]
+    str x9, [x20, #SM_OUTGOING_CNT]
+    ldr x9, [sp, #(48 + SV_N)]
+    str x9, [x20, #SM_JSONL_IDS]
+    ldp x0, x1, [x19, #SY_OLD_JSONL]
+    add x2, sp, #72
+    bl SYM(jsonl_content_hash)
+    add x0, sp, #72
+    add x1, x20, #SM_OBS_HASH_HEX
+    bl SYM(hex32)
+    add x9, x20, #SM_OBS_HASH_HEX
+    mov x10, #64
+    stp x9, x10, [x20, #SM_STORED_HASH]
+    ldp x9, x10, [x19, #SY_NOW_RFC]
+    stp x9, x10, [x20, #SM_LAST_IMPORT]
+    ldr x9, [x20, #SM_FLAGS]
+    orr x9, x9, #(1 << SF_B_HAS_COV)
+    orr x9, x9, #(1 << SF_B_FROM_DB)
+    str x9, [x20, #SM_FLAGS]
+
 55: add x0, x19, #SY_SETUP
     ubfx x1, x21, #SO_B_HAS_JSONL, #1
     mov x2, x20
@@ -7315,7 +8913,8 @@ sy_run_status:
 .Ls_ret:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp]
+    add sp, sp, #256
     ret
 
 // ============================================================================
@@ -7598,8 +9197,11 @@ FN(cmd_sync)
     ldr x20, [x19, #SY_MODES]
     tbnz x20, #SM_B_FLUSH, .Lcs_flush
     tbnz x20, #SM_B_STATUS, .Lcs_status
-    // --import-only awaits cmd_sync_import in HEAD (fta-fyk.3.5); fta-fyk.6.2 owns merge/reconcile/witness/migrate
-    b .Lcs_notmine
+    tbnz x20, #SM_B_IMPORT, .Lcs_import
+    add x0, x19, #SY_LINE           // const LINE *
+    ldp x1, x2, [x19, #SY_MODES]    // x1 = modes, x2 = opts
+    bl SYM(cmd_sync_three)          // merge.S
+    b .Lcs_ret
 
 .Lcs_flush:
     mov x0, x19
@@ -7609,6 +9211,10 @@ FN(cmd_sync)
 .Lcs_status:
     mov x0, x19
     bl sy_run_status
+    b .Lcs_ret
+
+.Lcs_import:
+    bl SYM(cmd_sync_import)         // import.S
     b .Lcs_ret
 
 .Lcs_notmine:

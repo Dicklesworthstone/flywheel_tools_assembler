@@ -9,6 +9,7 @@ RODATA
 TEXT_LIT not_ported, "br: this port doesn't do that yet\n"
 
 BSS_SYM(note_first, 8, 3)         // 1 if the note goes out before the answer
+BSS_SYM(g_notice, 16, 3)          // STR: what `br` says on standard error before it begins with the command
 
 TEXT
 
@@ -92,11 +93,16 @@ FN(br_main)
     mov x20, x0
     bl SYM(store_unchanged)         // a commit came between two pages: to be read again, with br's locks
     cbnz x0, 8f
-    bl SYM(toon_finish)             // --format toon, for all commands
+45: bl SYM(toon_finish)             // --format toon, for all commands
     cbnz x0, 8f
     bl SYM(pending_settle)          // the database that an import before the command made
     cbnz x0, 8f
-5:  ADDR x9, SYM(note_first)
+5:  ADDR x9, SYM(g_notice)
+    ldp x1, x2, [x9]
+    cbz x2, 55f
+    mov x0, #2
+    bl SYM(write_all)
+55: ADDR x9, SYM(note_first)
     ldr x9, [x9]
     cbz x9, 6f
     ldp x1, x2, [x19, #CTX_NOTE]
@@ -112,7 +118,17 @@ FN(br_main)
     bl SYM(write_all)
 3:  mov x0, x20
     b 9f
-8:  mov x0, #2
+8:  ldr x9, [x19, #CTX_FAULT]       // the command didn't come to its work, and for br neither
+    cbz x9, 85f
+    str xzr, [x19, #CTX_FAULT]
+    str xzr, [x19, #CTX_OUT_LEN]
+    ldp x10, x11, [x9, #FT_NOTE]
+    stp x10, x11, [x19, #CTX_NOTE]
+    ldr x20, [x9, #FT_STATUS]
+    ldp x0, x1, [x9, #FT_OUT]
+    bl SYM(out_bytes)
+    b 45b
+85: mov x0, #2
     ADDR x1, not_ported
     mov x2, #not_ported_len
     bl SYM(write_all)

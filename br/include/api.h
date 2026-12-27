@@ -51,6 +51,8 @@ int64_t setup_open(SETUP *out);                                  /* discovers tr
 int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without blanket policy.yaml / routes.jsonl refusal; call policy_load / routes_load after */
 int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
 int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command follows routes.jsonl / mayor/town.json, else 0 */
+int64_t setup_cmd_opens_storage(int64_t cmd_id);                 /* 1 if setup_open makes a database for this command where only issues.jsonl is there (write_makes_db), else 0 */
+int64_t setup_cmd_is_write(int64_t cmd_id);                      /* 1 if the command changes the tracker, else 0 */
 #define YAML_NULL   0
 #define YAML_BOOL   1
 #define YAML_SCALAR 2
@@ -82,11 +84,8 @@ int64_t setup_inherited_enabled(void);                           /* 1 if BR_INHE
 int64_t setup_prefix_unusable(void);                             /* 1 if merged config sets an unusable issue_prefix/prefix */
 int64_t setup_has_configured_prefix(void);                       /* 1 if any config file or BD_ISSUE_PREFIX/BD_PREFIX sets a prefix */
 int64_t setup_db_place(void);                                    /* DB_PLACE_STANDARD, DB_PLACE_NAMED, or DB_PLACE_EXTERNAL */
+uint64_t setup_source(STR *out);                                 /* out: the tracker's folder as it was found, before redirects. 1 if --db or a variable named it, 0 if it was found on the way up */
 int64_t setup_has_cli_db(void);                                  /* 1 if --db was given on the command line */
-int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command uses routes.jsonl / town.json, else 0 */
-int64_t setup_cmd_opens_storage(int64_t cmd_id);                 /* 1 if command opens storage in setup_open (write_makes_db), else 0 */
-int64_t setup_cmd_is_write(int64_t cmd_id);                      /* 1 if command is a mutating write command (acquires HOLD_TWO/HOLD_THREE), else 0 */
-int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains; 1 ok, 0 err */
 
 /* policy.S: lane 1. Project policy (.beads/policy.yaml) and cross-project routing (routes.jsonl, mayor/town.json).
  * Rules: DISC-025, S41, S95, S99, S100 (slice 81), S101 (slice 82). Every exported function takes <= 5 arguments. */
@@ -243,7 +242,6 @@ uint64_t policy_unknown_keys(const POLICY *pol, const STR **out);/* sorted dedup
 /* Status groups & workflow statuses (lanes 3, 5, 6: list, ready, coordination, scheduler, all writes) */
 uint64_t policy_is_strict(const POLICY *pol);                    /* 1 if workflow.strict: true */
 uint64_t policy_statuses(const POLICY *pol, const STR **out);    /* configured workflow.statuses */
-uint64_t policy_status_stage(const POLICY *pol, const STR *status); /* rollup rank: 0 unlisted, 1..N in workflow.statuses (trim+uni_lower, first match), or built-in draft=1..in_progress=5 when NULL/empty */
 uint64_t policy_allows_status(const POLICY *pol, const uint8_t *st, uint64_t n); /* 1 if !strict || empty || declared (Unicode ci) */
 uint64_t policy_status_declared(const POLICY *pol, const uint8_t *st, uint64_t n); /* 1 if declared in workflow.statuses (Unicode ci) */
 int64_t  policy_validate_status(const POLICY *pol, const uint8_t *st, uint64_t n); /* 0 ok, or emits VALIDATION_FAILED("status") -> 4 */
@@ -374,6 +372,11 @@ int64_t pending_set(SETUP *setup, PAGER *pager);                 /* import.S, un
 int64_t pending_settle(void);                                    /* main.S: writes what is still pending once the command has its answer. 0 or NOT_MINE */
 void store_look(const SETUP *setup, uint8_t out[LOOK_SIZE]);     /* what a commit by anybody changes */
 int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a write: 0 if the list of free pages, and with is_strict the first page of each tree, is sound, or NOT_MINE */
+void fault_keep(int64_t status, uint64_t out_len);               /* errors.S: the error just made (CTX_OUT_LEN before it) is given out if the command ends with NOT_MINE */
+void out_taken(uint64_t out_len, STR *text);                     /* errors.S: what was put out since then, as a text of its own */
+int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl with its folder's whole name, as br's errors say it. 0 or NOT_MINE */
+uint64_t import_locks(const SETUP *setup);                    /* write.S: HOLD_* for an import before a command */
+int64_t rows_open(SETUP *setup);                                 /* write.S: 0 if the database's rows may answer. Imports before that, if it has to */
 int64_t store_ready(DB *db, SETUP *setup);                       /* 0: the rows may answer */
 SET *rows_set(SETUP *setup);                                     /* store.S asks it: every issue of the database, or 0 */
 int64_t store_unchanged(void);                                   /* main.S, before the answer goes out: 0 if no commit came between */
@@ -408,6 +411,8 @@ int64_t sys_flock(int64_t fd, uint64_t how);                     /* LOCK_*. With
 int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   /* fcntl(F_SETLK) on bytes, as SQLite does: F_RDLCK, F_WRLCK, F_UNLCK. Doesn't wait. On macOS it and a flock of the same file see each other */
 int64_t sys_readlink(const char *path, char *p, uint64_t cap);
 int64_t sys_getpid(void);
+int64_t line_id(const uint8_t *p, uint64_t n, STR *id);              /* export.S: the id of a line of issues.jsonl, as it stands there. 0 or NOT_MINE */
+void stamp_text(const DATE *when, uint8_t out[25]);               /* file.S: YYYYMMDD_HHMMSS_NNNNNNNNN, as in the names of copies */
 int64_t sys_sleep(uint64_t milliseconds);
 int64_t sys_columns(int64_t fd);                                 /* how wide the terminal is, 0 and up */
 int64_t sys_random(void *p, uint64_t n);                         /* n up to 256 */
@@ -423,6 +428,7 @@ int64_t sys_random(void *p, uint64_t n);                         /* n up to 256 
 typedef struct HOLD HOLD;
 int64_t hold_take(SETUP *setup, uint64_t kind, HOLD *out);       /* br's locks in br's order, waiting as --lock-timeout says (S12.10, S13.7). 0, NOT_MINE, or a status after br's own error is put out */
 void hold_drop(HOLD *hold);
+int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra); /* preflight lock/folder/recovery fault via fault_keep; 1 if kept, 0 if untouched */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
 int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
 int64_t history_failed(SETUP *setup, int64_t rc);                /* with --no-db: br's error behind a history_keep that failed. -> the exit status */
@@ -458,6 +464,7 @@ typedef struct {
     STR comment;                                     /* --transition-comment: its event stands behind that of the status */
 } WISH;
 typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; WISH *wish; } CHANGE;   /* wish: 0, but for `update` */
+int64_t change_metadata(CHANGE *change, const STR *key, const STR *value);   /* tables.S: this row of metadata, new or in place of the old one. 0 or NOT_MINE */
 int64_t change_issue(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* before is 0 for a new one. Its fields, labels, links, and a row of events for each */
 int64_t change_labels(CHANGE *change, const ISSUE *issue);       /* behind change_issue with a wish: the labels as it says */
 int64_t change_parent(CHANGE *change, const ISSUE *issue);       /* behind the change_issue of all issues with a wish: issue's parent instead of those that it had */
@@ -466,6 +473,13 @@ int64_t change_done(CHANGE *change, const uint8_t file_hash[32]);   /* dirty_iss
 
 /* export.S: lane 3. issues.jsonl as br writes it */
 int64_t export_line(const ISSUE *issue);                         /* one issue as a line of the file, behind the answer (out_*). 0 or NOT_MINE */
+typedef struct { STR id; STR extra; } EXPORT_BYPASS;             /* export.S: close_metadata's bypass fields of one issue, as they stand in its line */
+int64_t export_bypass_load(const DB *db, EXPORT_BYPASS **out, uint64_t *count);
+const STR *export_bypass_find(const EXPORT_BYPASS *arr, uint64_t count, const uint8_t *id_p, uint64_t id_n);
+void export_pager_view(const DB *db, const PAGER *pager, DB *view_out);
+int64_t export_line_extra(const ISSUE *issue, const STR *extra);
+int64_t export_line_db(const ISSUE *issue, const DB *db);
+int64_t export_file_db(const STR *old, const ISSUE *const *changed, uint64_t count, const DB *db, STR *out);
 int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count, STR *out);   /* the old file with these lines anew, in br's order */
 
 /* write.S: lane 6. What all write commands share */
@@ -473,7 +487,7 @@ int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
 typedef struct { const ISSUE *const *p; uint64_t n; } ISSUES;
 int64_t write_dirty(SETUP *setup, const ISSUE *const *changed, uint64_t count, ISSUES *out);   /* under the locks, with a database: `changed`, and behind them the issues that waited for an export before. 0 or NOT_MINE */
-int64_t write_makes_db(SETUP *setup);                            /* before the locks: with issues.jsonl and no database, makes one of the file as br does. 0 or NOT_MINE */
+int64_t write_makes_db(SETUP *setup);                            /* setup_open calls it. Before the locks: makes the database of issues.jsonl, or takes over a file that has changed, as br does. 0 or NOT_MINE */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
 
 /* errors.S: lane 5. br's structured errors (JSON on stdout or sanitized text on stderr) and JSONL error diagnostics.
@@ -634,4 +648,12 @@ int64_t git_run(const char *folder, const char *const *words, uint64_t how, STR 
 int64_t issue_parses(const uint8_t *p, uint64_t n);               /* errors.S: 1 if serde takes this line for an issue, 0, or NOT_MINE */
 int64_t activity_read(SETUP *setup, uint64_t hours, ACTIVITY *out);   /* behind issue_all: what git says of issues.jsonl. 1, 0 if br says nothing of it, or NOT_MINE */
 void activity_json(const ACTIVITY *activity);
+/* export.S, tables.S: a full export (br's automatic_full_export) */
+int64_t export_all(const DB *view, const ISSUES *all, STR *out);
+int64_t export_old_ids(const STR *old, STR **ids_out, uint64_t *count_out);
+int64_t change_all(CHANGE *change, uint64_t days, ISSUES *out);   /* all issues that stand in the file, sorted by id: no wisps, no tombstones older than so many days */
+int64_t change_done_all(CHANGE *change, const uint8_t file_hash[32], const STR *new_file, const ISSUES *all);
+
+uint64_t policy_status_stage(const POLICY *pol, const STR *status); /* policy.S: how far on a status is, for the rollup. 0 for one that isn't in the list */
+
 #endif

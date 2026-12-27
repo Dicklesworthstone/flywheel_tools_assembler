@@ -54,7 +54,8 @@
 // Label row (32 bytes)
 #define LBR_ISSUE       0       // STR
 #define LBR_LABEL       16      // STR
-#define LBR_SIZE        32
+#define LBR_ROWID       32      // i64
+#define LBR_SIZE        48
 
 // Dep row (112 bytes)
 #define DPR_ISSUE       0       // STR
@@ -64,7 +65,8 @@
 #define DPR_BY          64      // STR
 #define DPR_META        80      // STR
 #define DPR_THREAD      96      // STR
-#define DPR_SIZE        112
+#define DPR_ROWID       112     // i64
+#define DPR_SIZE        IWL_SIZE
 
 // Comment row (80 bytes)
 #define CMR_ID          0       // i64 (rowid)
@@ -251,6 +253,419 @@ imp_vec_push:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// imp_row_push(x0 = VEC *, x1 = the size of a row, whose last 16 bytes have its number) -> x0 = zeroed slot, numbered behind the one before it
+.p2align 2
+imp_row_push:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl imp_vec_push
+    mov x10, #1
+    ldr x9, [x19, #V_P]
+    cmp x0, x9
+    b.eq 1f
+    sub x9, x0, #16
+    ldr x10, [x9]
+    add x10, x10, #1
+1:  add x9, x0, x20
+    sub x9, x9, #16
+    str x10, [x9]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_rows_drop(x0 = VEC *, x1 = the size of a row, x2 = const STR *issue, x3 = where a row names its issue): without the rows of that issue
+.p2align 2
+imp_rows_drop:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldp x23, x24, [x19, #V_P]       // the next one, and how many are left
+    mov x25, x23                    // the place of the next one that stays
+    mov x26, #0
+1:  cbz x24, 4f
+    add x0, x23, x22
+    mov x1, x21
+    bl imp_str_eq_str
+    cbnz x0, 3f
+    cmp x25, x23
+    b.eq 2f
+    mov x0, x25
+    mov x1, x23
+    mov x2, x20
+    bl imp_memcpy
+2:  add x25, x25, x20
+    add x26, x26, #1
+3:  add x23, x23, x20
+    sub x24, x24, #1
+    b 1b
+4:  str x26, [x19, #V_N]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_links_prune(x0 = VEC * of DPR, x1 = const SET *file): without the links to issues that aren't there. The others keep their numbers, as
+// in `br`, which stores them all and then looks where they lead
+.p2align 2
+imp_links_prune:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    ldp x21, x22, [x19, #V_P]
+    mov x23, x21
+    mov x24, #0
+1:  cbz x22, 5f
+    ldp x0, x1, [x21, #DPR_TARGET]
+    bl imp_starts_external
+    cbnz x0, 2f
+    mov x0, x20
+    ldp x1, x2, [x21, #DPR_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 4f
+2:  cmp x23, x21
+    b.eq 3f
+    mov x0, x23
+    mov x1, x21
+    mov x2, #DPR_SIZE
+    bl imp_memcpy
+3:  add x23, x23, #DPR_SIZE
+    add x24, x24, #1
+4:  add x21, x21, #DPR_SIZE
+    sub x22, x22, #1
+    b 1b
+5:  str x24, [x19, #V_N]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t jsonl_full_path(const SETUP *, STR *out): issues.jsonl with its folder's whole name, as `br` says it
+FN(jsonl_full_path)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR folder
+    mov x20, x1
+    ldr x19, [x0, #SU_DIR]
+    ldp x21, x22, [x0, #SU_JSONL]
+    stp x21, x22, [x20]
+    ldrb w9, [x21]
+    cmp w9, #'/'
+    b.eq 8f
+    mov x9, x22                     // its own name begins behind the last /
+1:  cbz x9, 9f
+    sub x9, x9, #1
+    ldrb w10, [x21, x9]
+    cmp w10, #'/'
+    b.ne 1b
+    add x21, x21, x9
+    sub x22, x22, x9
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 9f
+    ldr x9, [sp, #56]
+    add x0, x9, x22
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ldp x1, x2, [sp, #48]
+    add x9, x2, x22
+    stp x0, x9, [x20]
+    bl imp_memcpy
+    ldr x9, [sp, #56]
+    add x0, x19, x9
+    mov x1, x21
+    mov x2, x22
+    bl imp_memcpy
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(jsonl_full_path)
+
+// imp_bad_file(x0 = SETUP *, x1 = const STR *file, x2 = IMPF_*) -> NOT_MINE: jsonl_read refused the file. What `br` says of it goes to main.S,
+// and the locks that `br` took are left. Nothing of it if this isn't the reason for which `br` stops.
+.p2align 2
+imp_bad_file:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR the file's whole name, #80 = use_preflight, #88 = the status
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    ldr w22, [x19, #SU_HAS_DB]
+    cbz w22, 1f
+    mov x0, #DB_SIZE                // a damaged database, or one with rows that wait for their export, comes first
+    bl SYM(arena_alloc)
+    mov x23, x0
+    ldr x0, [x19, #SU_DB]
+    mov x1, x23
+    bl SYM(db_open)
+    cbnz x0, 9f
+    mov x0, x23
+    bl imp_auto_db_is_dirty
+    tbnz x0, #63, 9f
+    cbz x0, 14f
+    tbnz x21, #3, 9f                // IMPF_IS_AUTO
+14: mov x0, x19
+    mov x1, x23
+    bl SYM(write_ready)
+    cbnz x0, 9f
+1:  mov x0, x19
+    add x1, sp, #64
+    bl SYM(jsonl_full_path)
+    cbnz x0, 8f
+    eor w2, w22, #1                 // before it makes a new database, `br` goes over the whole file and says it in other words
+    str x2, [sp, #80]
+    cbz w2, 13f
+    bl imp_reads_first
+    ldr x2, [sp, #80]
+    eor w2, w2, w0                  // but not before `ready` and `blocked`
+13:
+    ubfx x9, x21, #1, #1            // IMPF_REBUILD
+    orr w2, w2, w9
+    str x2, [sp, #80]
+15: mov x0, x20
+    add x1, sp, #64
+    ldr x2, [sp, #80]
+    bl SYM(error_jsonl)
+    str x0, [sp, #88]
+    cmn x0, #1
+    b.eq 8f
+    tbz x21, #2, 17f                // IMPF_RENAME_PREFIX: there `br` drops an external_ref that is there twice
+    ADDR x2, imp_s_twice_ref
+    mov x3, #imp_s_twice_ref_len
+    mov x0, x24
+    bl imp_fault_has
+    cbnz x0, 8f
+17: ldr x9, [sp, #80]
+    cbnz x9, 2f
+    tbz x21, #0, 2f                 // IMPF_FORCE: the same for a value that isn't allowed, but not for a line that isn't JSON
+    ADDR x2, imp_s_validation
+    mov x3, #imp_s_validation_len
+    mov x0, x24
+    bl imp_fault_has
+    cbnz x0, 16f
+    ADDR x2, imp_s_struct           // and here the first reader, which only wants the id, is the one that complains
+    mov x3, #imp_s_struct_len
+    mov x0, x24
+    bl imp_fault_has
+    cbnz x0, 8f
+    b 2f
+16: ADDR x9, SYM(g_ctx)
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    str x24, [x9, #CTX_OUT_LEN]
+    mov x9, #1
+    str x9, [sp, #80]
+    b 15b
+2:  tbnz x21, #5, 3f                // IMPF_ALREADY_LOCKED
+    mov x0, #H_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x1, #HOLD_ALL_WRITE
+    tbz x21, #3, 25f                // IMPF_IS_AUTO
+    mov x0, x19
+    bl imp_sync_lock_ok
+    cbnz x0, 8f
+    mov x0, x19
+    bl SYM(import_locks)
+    mov x1, x0
+25: mov x0, x19
+    mov x2, x23
+    bl SYM(hold_take)
+    cbnz x0, 8f
+    mov x0, x23
+    bl SYM(hold_drop)
+3:  ldr x0, [sp, #88]
+    mov x1, x24
+    bl SYM(fault_keep)
+    b 85f
+8:  ADDR x9, SYM(g_ctx)
+    stp xzr, xzr, [x9, #CTX_NOTE]
+85: ADDR x9, SYM(g_ctx)
+    str x24, [x9, #CTX_OUT_LEN]
+9:  mov x0, #NOT_MINE
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_reads_first(): 1 if the command is `ready` or `blocked`: `br` reads issues.jsonl for these before it makes a database
+.p2align 2
+imp_reads_first:
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_CMD]
+    cbz x10, 8f
+    ldr x9, [x9, #CTX_ARGV]
+    ldr x9, [x9, x10, lsl #3]
+    ADDR x10, imp_s_ready
+    mov x0, #0
+1:  ldrb w11, [x9, x0]
+    ldrb w12, [x10, x0]
+    cmp w11, w12
+    b.ne 2f
+    add x0, x0, #1
+    cbnz w11, 1b
+    b 7f
+2:  ADDR x10, imp_s_blocked
+    mov x0, #0
+3:  ldrb w11, [x9, x0]
+    ldrb w12, [x10, x0]
+    cmp w11, w12
+    b.ne 8f
+    add x0, x0, #1
+    cbnz w11, 3b
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// imp_notice_old(x0 = SETUP *, x1 = the version of its schema): what `br` says of an older database that it makes again. 0 or NOT_MINE
+.p2align 2
+imp_notice_old:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR the folder's whole name
+    mov x20, x1
+    ldp x21, x22, [x0, #SU_DB]
+1:  cbz x22, 9f                     // the database's folder
+    sub x22, x22, #1
+    ldrb w9, [x21, x22]
+    cmp w9, #'/'
+    b.ne 1b
+    cbz x22, 9f
+    add x0, x22, #16
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x1, x21
+    mov x2, x22
+    bl imp_memcpy
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_OUT_LEN]
+    ADDR x0, imp_s_old1
+    mov x1, #imp_s_old1_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, imp_s_old2
+    mov x1, #imp_s_old2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, imp_s_old3
+    mov x1, #imp_s_old3_len
+    bl SYM(out_bytes)
+    mov x0, x19
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_sync_lock_ok(const SETUP *): 0 if .sync.lock, where it is there, can be opened for writing: `br` holds it for its automatic import, and
+// fails without it. Else NOT_MINE
+.p2align 2
+imp_sync_lock_ok:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldp x19, x20, [x0, #SU_DIR]
+    mov x9, #imp_sync_name_len
+    add x0, x20, x9
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x1, x19
+    mov x2, x20
+    bl imp_memcpy
+    add x0, x21, x20
+    ADDR x1, imp_sync_name
+    mov x2, #imp_sync_name_len
+    bl imp_memcpy
+    mov x0, x21
+    NUMBER w1, (O_RDWR | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #E_NOENT
+    b.eq 8f
+    tbnz x0, #63, 9f
+    bl SYM(sys_close)
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_fault_has(x0 = CTX_OUT_LEN before the error, x2 x3 = a part in small letters) -> 1 if the error's text has it, on either stream
+.p2align 2
+imp_fault_has:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x2
+    mov x21, x3
+    ADDR x9, SYM(g_ctx)
+    ldp x0, x1, [x9, #CTX_NOTE]
+    cbz x1, 1f
+    bl SYM(k_has)
+    cbnz x0, 9f
+1:  ADDR x9, SYM(g_ctx)
+    ldp x0, x1, [x9, #CTX_OUT_PTR]
+    add x0, x0, x19
+    subs x1, x1, x19
+    b.eq 2f
+    mov x2, x20
+    mov x3, x21
+    bl SYM(k_has)
+    b 9f
+2:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // imp_vec_reserve(x0 = VEC *, x1 = elem_size, x2 = need_cap): pre-sizes empty vector to avoid copies.
@@ -2509,95 +2924,101 @@ imp_build_fast_witness:
     add sp, sp, #FW_FRAME
     ret
 
-// imp_build_row_hashes(x0 = const STR *jsonl, x1 = const SET *set, x2 = STR *out_json):
-// Computes jsonl_row_hashes = sorted JSON object {"id":"sha256(trimmed_line)",...} for each issue in `set`.
+// imp_build_row_hashes(x0 = const STR *jsonl, x1 = const SET *set, x2 = STR *out_json) -> 0 or NOT_MINE: jsonl_row_hashes, an object of the SHA-256 of
+// each line of the file that isn't blank (without the blanks around it) by the id in it, sorted. The lines that aren't in `set`, those of wisps, too.
+// Before any issue of the set gets another id than its line has.
 .p2align 2
 imp_build_row_hashes:
-    stp x29, x30, [sp, #-144]!
+    stp x29, x30, [sp, #-176]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96..127] = sha256 digest (32B)
-    // [sp, #128]     = out_json STR*
-    // [sp, #136]     = set count
-    mov x19, x0                     // jsonl STR*
-    mov x20, x1                     // set
-    str x2, [sp, #128]              // out_json
-    ldr x21, [x20, #S_COUNT]
-    str x21, [sp, #136]
+    // [sp, #96..127] = sha256, [sp, #128] = out_json, [sp, #144..159] = the line, [sp, #160..175] = its id
+    mov x19, x0
+    mov x20, x1
+    str x2, [sp, #128]
+    bl imp_count_nonblank_lines
+    mov x21, x0
     cbnz x21, 1f
+    ldr x2, [sp, #128]
     ADDR x9, imp_s_empty_obj
     mov x10, #2
     stp x9, x10, [x2]
-    b .Lrh_ret
-
-1:  // Allocate sorted index array of STR[count] where each entry points to a KV_SIZE (32B) entry?
-    // Even simpler: allocate KV[count] + STR[count] (where STR = id, and we sort KV by KV_K via a small comparator,
-    // or pack index into a STR array? Let's allocate KV[count] and build a 16-byte STR array of line_hash, then sort!).
-    // Actually: sort an array of KV pairs directly using a tiny 2-word wrapper or sort indices!
-    // Even cleaner: allocate KV[count] (32B each), fill it in one linear scan of `jsonl` matching `I_LINE`,
-    // then sort KV[count] using imp_sort_kvs (20 lines) and emit compact JSON!
-    lsl x0, x21, #5                 // count * 32
+    b .Lrh_ok
+1:  lsl x0, x21, #5                 // KV[]
     bl SYM(arena_alloc)
-    mov x22, x0                     // kvs (KV *)
-    ldp x23, x24, [x19]             // file.p, file.n
-    add x24, x23, x24               // file_end
-    mov x25, #1                     // cur_line = 1
-    ldr x26, [x20, #S_ISSUES]       // cur_issue
-    mov x27, #0                     // idx = 0
+    mov x22, x0
+    ldp x23, x24, [x19]
+    add x24, x23, x24               // the file's end
+    mov x25, #1                     // the line's number
+    ldp x26, x28, [x20, #S_ISSUES]  // the issue that comes next, and how many there are
+    mov x27, #0                     // how many lines are done
 
 .Lrh_scan:
+    cmp x23, x24
+    b.hs .Lrh_scanned
+    mov x0, x23
+    sub x1, x24, x23
+    bl SYM(k_line)
+    mov x1, x0
+    mov x0, x23
+    add x23, x23, x1
+    add x23, x23, #1
+    bl imp_trim_ascii_ws
+    cbz x1, .Lrh_next
     cmp x27, x21
-    b.hs .Lrh_sort
-    ldr w28, [x26, #I_LINE]         // target line (1-based)
-.Lrh_adv:
-    cmp x25, x28
-    b.hs .Lrh_found_line
-    cmp x23, x24
-    b.hs .Lrh_found_line
-    mov x0, x23
-    sub x1, x24, x23
-    bl SYM(k_line)
-    add x23, x23, x0
-    cmp x23, x24
-    b.hs .Lrh_found_line
-    add x23, x23, #1                // skip '\n'
-    add x25, x25, #1
-    b .Lrh_adv
-
-.Lrh_found_line:
-    mov x0, x23
-    sub x1, x24, x23
-    bl SYM(k_line)
-    mov x1, x0                      // raw line len
-    mov x0, x23
-    bl imp_trim_ascii_ws            // x0 = trimmed.p, x1 = trimmed.n
+    b.hs .Lrh_no
+    stp x0, x1, [sp, #144]
+    cbz x28, 2f
+    ldr w9, [x26, #I_LINE]
+    cmp x9, x25
+    b.ne 2f
+    ldp x9, x10, [x26, #I_ID]
+    stp x9, x10, [sp, #160]
+    add x26, x26, #ISSUE_SIZE
+    sub x28, x28, #1
+    b 3f
+2:  add x2, sp, #160
+    bl SYM(line_id)
+    cbnz x0, .Lrh_no
+3:  ldp x0, x1, [sp, #144]
     add x2, sp, #96
     bl SYM(sha256)
     mov x0, #64
     bl SYM(arena_alloc)
-    mov x28, x0                     // hex64
-    add x0, sp, #96
-    mov x1, x28
-    bl SYM(hex32)
-    // Store kvs[idx] = { id (unescaped via I_ID), hex64 }
     add x9, x22, x27, lsl #5
-    ldp x10, x11, [x26, #I_ID]
+    ldp x10, x11, [sp, #160]
     stp x10, x11, [x9, #KV_K]
     mov x12, #64
-    stp x28, x12, [x9, #KV_V]
-    add x26, x26, #ISSUE_SIZE
+    stp x0, x12, [x9, #KV_V]
+    mov x1, x0
+    add x0, sp, #96
+    bl SYM(hex32)
     add x27, x27, #1
+.Lrh_next:
+    add x25, x25, #1
     b .Lrh_scan
+.Lrh_scanned:
+    cbnz x28, .Lrh_no               // an issue without its line
+    mov x21, x27
 
 .Lrh_sort:
     mov x0, x22
     mov x1, x21
     bl imp_sort_kvs
-
+    mov x25, #1
+1:  cmp x25, x21                    // two lines of one wisp: the last one counts for `br`
+    b.hs 2f
+    add x1, x22, x25, lsl #5
+    sub x0, x1, #KV_SIZE
+    bl SYM(k_compare)
+    cbz x0, .Lrh_no
+    add x25, x25, #1
+    b 1b
+2:
     // Emit compact JSON object {"id":"hash",...} via g_ctx out buffer
     ADDR x23, SYM(g_ctx)
     ldr x24, [x23, #CTX_OUT_LEN]    // saved out_len
@@ -2637,14 +3058,18 @@ imp_build_row_hashes:
     add x1, x1, x24
     mov x2, x26
     bl imp_memcpy
-
+.Lrh_ok:
+    mov x0, #0
+    b .Lrh_ret
+.Lrh_no:
+    mov x0, #NOT_MINE
 .Lrh_ret:
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp], #176
     ret
 
 // imp_sort_kvs(x0 = KV *arr, x1 = count): bottom-up iterative merge sort of 32-byte KV pairs by KV_K lex order.
@@ -4322,7 +4747,7 @@ imp_build_deps_and_indexes:
     ldp x1, x2, [x26, #DPR_THREAD]
     bl imp_set_text
 
-    add x27, x25, #1                // rowid
+    ldr x27, [x26, #DPR_ROWID]
     mov x9, #BR_SIZE
     madd x9, x25, x9, x24
     str x27, [x9, #BR_ROWID]
@@ -4470,7 +4895,8 @@ imp_build_labels_comments_seq:
     mov x25, #0
 1:  cmp x25, x22
     b.hs 2f
-    add x26, x21, x25, lsl #5       // LBR_SIZE = 32
+    mov x9, #LBR_SIZE
+    madd x26, x25, x9, x21
     add x28, sp, #96
     add x0, x28, #(0 * DV_SIZE)
     ldp x1, x2, [x26, #LBR_ISSUE]
@@ -4478,7 +4904,7 @@ imp_build_labels_comments_seq:
     add x0, x28, #(1 * DV_SIZE)
     ldp x1, x2, [x26, #LBR_LABEL]
     bl imp_set_text
-    add x27, x25, #1
+    ldr x27, [x26, #LBR_ROWID]
     mov x9, #BR_SIZE
     madd x9, x25, x9, x24
     str x27, [x9, #BR_ROWID]
@@ -5770,7 +6196,8 @@ imp_add_issue_deps:
     ldp x0, x1, [x23, #D_TARGET]
     bl imp_starts_external
     cbnz x0, 1f
-    ldr x0, [sp, #112]
+    ldr x0, [sp, #112]              // 0: whatever they lead to
+    cbz x0, 1f
     ldp x1, x2, [x23, #D_TARGET]
     bl SYM(set_find)
     tbnz x0, #63, .Laid_next        // dangling target -> drop!
@@ -5835,7 +6262,7 @@ imp_add_issue_deps:
     add sp, sp, #16
     mov x0, x28
     mov x1, #DPR_SIZE
-    bl imp_vec_push
+    bl imp_row_push
     ldp x9, x10, [x19, #I_ID]
     stp x9, x10, [x0, #DPR_ISSUE]
     ldp x9, x10, [x23, #D_TARGET]
@@ -6003,7 +6430,7 @@ FN(import_build_fresh)
     str x9, [sp, #328]
     add x0, x21, #IM_LABELS
     mov x1, #LBR_SIZE
-    bl imp_vec_push
+    bl imp_row_push
     ldp x9, x10, [x27, #I_ID]
     stp x9, x10, [x0, #LBR_ISSUE]
     ldp x9, x10, [x28], #16
@@ -6017,7 +6444,7 @@ FN(import_build_fresh)
     cbnz x0, .Libf_err
     mov x0, x27
     add x1, sp, #336
-    add x2, sp, #96                 // SET*
+    mov x2, #0                      // wherever they lead to
     add x3, x21, #IM_DEPS
     bl imp_add_issue_deps
     // 5. comments (assign max_taken+1 when id == 0, format created_at to +00:00)
@@ -6055,6 +6482,9 @@ FN(import_build_fresh)
     b .Libf_iloop
 
 .Libf_sort_cmts:
+    add x0, x21, #IM_DEPS
+    add x1, sp, #96                 // SET*
+    bl imp_links_prune
     str x25, [x21, #IM_MAX_CMT_ID]
     ldp x0, x1, [x21, #(IM_COMMENTS + V_P)]
     bl imp_sort_cmrs_by_id
@@ -6078,6 +6508,7 @@ FN(import_build_fresh)
     add x1, sp, #96                 // SET*
     add x2, sp, #208                // row_hashes_json
     bl imp_build_row_hashes
+    cbnz x0, .Libf_err
 
     // Stamp all schema-19 metadata keys!
     add x0, x21, #IM_RAW_META
@@ -6255,6 +6686,7 @@ END(import_build_fresh)
 #define HY_ISS_LBLS     512     // VEC * (array of n_db VECs of STR)
 #define HY_ISS_DEPS     520     // VEC * (array of n_db VECs of DPR)
 #define HY_ISS_CMTS     528     // VEC * (array of n_db VECs of CMR)
+#define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the ids (STR) of the closes around a policy
 #define HY_SIZE         544
 
 // Per-incoming action descriptor (48 bytes)
@@ -6581,7 +7013,7 @@ imp_hyd_label_cb:
     ldr x3, [x20, #HY_HT_MASK]
     ldp x4, x5, [sp, #(48 + 0 * DV_SIZE + DV_PTR)]
     bl imp_ht_find
-    tbnz x0, #63, 8f                // orphan label -> ignore
+    tbnz x0, #63, 7f                // a label of no issue
     ldr x9, [x20, #HY_ISS_LBLS]
     add x0, x9, x0, lsl #5          // VEC* for issue
     mov x1, #16
@@ -6590,6 +7022,8 @@ imp_hyd_label_cb:
     stp x9, x10, [x0]
 8:  mov x0, #0
     b 10f
+7:  ldr x9, [x20, #HY_IN_PLACE]     // br's import takes such a row away
+    cbz x9, 8b
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
@@ -6631,7 +7065,7 @@ imp_hyd_dep_cb:
     ldr x3, [x20, #HY_HT_MASK]
     ldp x4, x5, [sp, #(48 + 0 * DV_SIZE + DV_PTR)]
     bl imp_ht_find
-    tbnz x0, #63, 8f
+    tbnz x0, #63, 7f
     ldr x9, [x20, #HY_ISS_DEPS]
     add x0, x9, x0, lsl #5
     mov x1, #DPR_SIZE
@@ -6673,6 +7107,8 @@ imp_hyd_dep_cb:
     stp x9, x10, [x21, #DPR_THREAD]
 8:  mov x0, #0
     b 10f
+7:  ldr x9, [x20, #HY_IN_PLACE]
+    cbz x9, 8b
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -6725,7 +7161,7 @@ imp_hyd_cmt_cb:
     ldr x3, [x20, #HY_HT_MASK]
     ldp x4, x5, [sp, #(48 + 1 * DV_SIZE + DV_PTR)]
     bl imp_ht_find
-    tbnz x0, #63, 8f
+    tbnz x0, #63, 7f
     ldr x9, [x20, #HY_ISS_CMTS]
     add x0, x9, x0, lsl #5
     mov x1, #CMR_SIZE
@@ -6750,6 +7186,8 @@ imp_hyd_cmt_cb:
     str w10, [x22, #CMR_NS_OFF]
 8:  mov x0, #0
     b 10f
+7:  ldr x9, [x20, #HY_IN_PLACE]
+    cbz x9, 8b
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -6757,7 +7195,82 @@ imp_hyd_cmt_cb:
     add sp, sp, #208
     ret
 
-// imp_hydrate_old_db(x0 = DB *old_db, x1 = HYD **out) -> 0 or NOT_MINE.
+// A row of `events` or `dirty_issues` in a database that keeps its rows: it has to be of an issue that is there (x0 = DB_ROW *, x1 = HYD *hy).
+.p2align 2
+imp_hyd_owned_cb:
+    mov x2, #1
+    b imp_hyd_owned
+.p2align 2
+imp_hyd_owned_key_cb:
+    mov x2, #0
+imp_hyd_owned:                      // x2 = the column with the issue's id
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..55] = DB_VAL
+    mov x19, x1
+    mov x1, x2
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x0, [x19, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x19, #HY_HT_TBL]
+    ldr x3, [x19, #HY_HT_MASK]
+    ldp x4, x5, [sp, #(32 + DV_PTR)]
+    bl imp_ht_find
+    tbnz x0, #63, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// The id of a close that went around a policy (x0 = DB_ROW * of `close_metadata`, x1 = VEC * of STR).
+.p2align 2
+imp_hyd_bypass_cb:
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..151] = DB_VAL[5]
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #(5 * DV_SIZE)
+    b.lo 1b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_INT)]
+    cbz x9, 8f
+    mov x0, x19
+    mov x1, #16
+    bl imp_vec_push
+    ldp x9, x10, [sp, #(32 + DV_PTR)]
+    stp x9, x10, [x0]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+
+// imp_hydrate_old_db(x0 = DB *old_db, x1 = HYD **out, x2 = 1 if its rows stay where they are: HY_IN_PLACE) -> 0 or NOT_MINE.
 .p2align 2
 imp_hydrate_old_db:
     stp x29, x30, [sp, #-64]!
@@ -6767,10 +7280,12 @@ imp_hydrate_old_db:
     str x23, [sp, #48]
     mov x19, x0                     // old_db
     mov x20, x1                     // out
+    mov x22, x2
     mov x0, #HY_SIZE
     bl SYM(arena_alloc)
     mov x21, x0                     // hy
     str x19, [x21, #HY_DB]
+    str x22, [x21, #HY_IN_PLACE]
 
     // Read old file_change_counter from page 1 bytes 24..27 BE
     mov x0, x19
@@ -6840,7 +7355,17 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
-    ldr w1, [x21, #(HY_ROOTS + 5 * 4)]
+    ldr x9, [x21, #HY_IN_PLACE]     // then `events` waits for the issues, and the rest isn't needed
+    cbz x9, 25f
+    ldr w1, [x21, #(HY_ROOTS + 12 * 4)]
+    cbz w1, .Lhy_err
+    mov x0, x19
+    ADDR x2, imp_hyd_bypass_cb
+    add x3, x21, #HY_CLOSE
+    bl SYM(tree_walk)
+    cbnz x0, .Lhy_err
+    b 35f
+25: ldr w1, [x21, #(HY_ROOTS + 5 * 4)]
     cbz w1, .Lhy_err
     mov x0, x19
     ADDR x2, imp_hyd_raw_cb
@@ -6872,7 +7397,7 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
-    // Walk issues (slot 0)
+35: // Walk issues (slot 0)
     ldr w1, [x21, #(HY_ROOTS + 0 * 4)]
     cbz w1, .Lhy_err
     mov x0, x19
@@ -6883,8 +7408,10 @@ imp_hydrate_old_db:
 
     // Build hash table over HY_ISSUES & allocate per-issue VEC arrays (labels, deps, comments)
     ldp x22, x23, [x21, #(HY_ISSUES + V_P)]
-    cbz x23, .Lhy_ok
-    mov x0, x22
+    cbnz x23, 36f
+    ldr x9, [x21, #HY_IN_PLACE]
+    cbz x9, .Lhy_ok
+36: mov x0, x22
     mov x1, #ISSUE_SIZE
     mov x2, x23
     add x3, x21, #HY_HT_TBL
@@ -6926,7 +7453,23 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
-    // Sort each issue's labels lexicographically
+    ldr x9, [x21, #HY_IN_PLACE]
+    cbz x9, 37f
+    ldr w1, [x21, #(HY_ROOTS + 5 * 4)]
+    cbz w1, .Lhy_err
+    mov x0, x19
+    ADDR x2, imp_hyd_owned_cb
+    mov x3, x21
+    bl SYM(tree_walk)
+    cbnz x0, .Lhy_err
+    ldr w1, [x21, #(HY_ROOTS + 8 * 4)]
+    mov x0, x19
+    ADDR x2, imp_hyd_owned_key_cb
+    mov x3, x21
+    bl SYM(tree_walk)
+    cbnz x0, .Lhy_err
+
+37: // Sort each issue's labels lexicographically
     mov x22, #0
 4:  cmp x22, x23
     b.hs .Lhy_ok
@@ -6978,195 +7521,6 @@ imp_cmt_tuple_eq:
 8:  mov x0, #0
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
-    ret
-
-// imp_id_in_u64_vec(x0 = const VEC *u64s, x1 = val) -> 1 if present else 0. Leaf.
-.p2align 2
-imp_id_in_u64_vec:
-    ldp x2, x3, [x0, #V_P]
-    mov x4, #0
-1:  cmp x4, x3
-    b.hs 8f
-    ldr x5, [x2, x4, lsl #3]
-    cmp x5, x1
-    b.eq 9f
-    add x4, x4, #1
-    b 1b
-8:  mov x0, #0
-    ret
-9:  mov x0, #1
-    ret
-
-// imp_union_issue_cmts(x0 = VEC *base_cmts [CMR], x1 = const COMMENT *inc_arr, w2 = inc_cnt,
-//                      x3 = const STR *target_id, x4 = VEC *taken_ids [u64], x5 = int64_t *max_cmt_io,
-//                      x6 = uint64_t *added_out, x7 = uint64_t *dups_out) -> 0 or NOT_MINE.
-// Multiset union: appends incoming comments whose copy-count exceeds base_cmts's count for (sec, ns, author, text).
-.p2align 2
-imp_union_issue_cmts:
-    sub sp, sp, #240
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..191]  = CMR cur_cmr (96B)
-    // [sp, #192]      = base_orig_n
-    // [sp, #200]      = target_id STR*
-    // [sp, #208]      = taken_ids VEC*
-    // [sp, #216]      = max_cmt_io
-    // [sp, #224]      = added_out
-    // [sp, #232]      = dups_out
-    mov x19, x0                     // base_cmts VEC*
-    mov x20, x1                     // inc_arr
-    mov w21, w2                     // inc_cnt
-    str x3, [sp, #200]
-    str x4, [sp, #208]
-    str x5, [sp, #216]
-    str x6, [sp, #224]
-    str x7, [sp, #232]
-    ldr x9, [x19, #V_N]
-    str x9, [sp, #192]              // snapshot original base count!
-
-    cbz w21, .Luic_ok
-    // Pre-convert all inc_cnt incoming comments into temporary CMR[inc_cnt] so we can compare tuples cleanly
-    mov x9, #CMR_SIZE
-    mul x0, x21, x9
-    bl SYM(arena_alloc)
-    mov x22, x0                     // tmp_inc (CMR *)
-    mov x23, #0                     // j = 0
-1:  cmp x23, x21
-    b.hs 2f
-    mov x9, #COMMENT_SIZE
-    madd x24, x23, x9, x20          // COMMENT *src
-    mov x9, #CMR_SIZE
-    madd x25, x23, x9, x22          // CMR *dst
-    ldr x9, [x24, #C_NUMBER]
-    str x9, [x25, #CMR_ID]
-    ldr x9, [sp, #200]
-    ldp x10, x11, [x9]
-    stp x10, x11, [x25, #CMR_ISSUE]
-    ldp x10, x11, [x24, #C_AUTHOR]
-    stp x10, x11, [x25, #CMR_AUTHOR]
-    ldp x10, x11, [x24, #C_TEXT]
-    stp x10, x11, [x25, #CMR_TEXT]
-    ldp x0, x1, [x24, #C_CREATED_AT]
-    add x2, x25, #CMR_CREATED
-    bl imp_date_to_rfc_plus
-    cbnz x0, .Luic_err
-    // Parse C_CREATED_AT -> sec/ns (jsonl.S stores sec/ns at C_ORDER!)
-    ldr x9, [x24, #C_ORDER]
-    ldr w10, [x24, #(C_ORDER + 8)]
-    str x9, [x25, #CMR_SEC_OFF]
-    str w10, [x25, #CMR_NS_OFF]
-    add x23, x23, #1
-    b 1b
-
-2:  mov x23, #0                     // j = 0..inc_cnt-1
-.Luic_loop:
-    cmp x23, x21
-    b.hs .Luic_ok
-    mov x9, #CMR_SIZE
-    madd x24, x23, x9, x22          // &tmp_inc[j]
-    // Count matches in base_cmts[0 .. base_orig_n - 1] -> x25
-    mov x25, #0
-    mov x26, #0
-    ldr x27, [sp, #192]
-.Luic_cb:
-    cmp x26, x27
-    b.hs .Luic_cp
-    ldr x28, [x19, #V_P]
-    mov x9, #CMR_SIZE
-    madd x0, x26, x9, x28
-    mov x1, x24
-    bl imp_cmt_tuple_eq
-    add x25, x25, x0
-    add x26, x26, #1
-    b .Luic_cb
-
-.Luic_cp:
-    // Count matches in tmp_inc[0 .. j - 1] -> x26
-    mov x26, #0
-    mov x27, #0
-.Luic_cp_l:
-    cmp x27, x23
-    b.hs .Luic_decide
-    mov x9, #CMR_SIZE
-    madd x0, x27, x9, x22
-    mov x1, x24
-    bl imp_cmt_tuple_eq
-    add x26, x26, x0
-    add x27, x27, #1
-    b .Luic_cp_l
-
-.Luic_decide:
-    cmp x26, x25
-    b.hs .Luic_add
-    // Duplicate covered by existing base_cmts!
-    ldr x9, [sp, #232]
-    cbz x9, .Luic_next
-    ldr x10, [x9]
-    add x10, x10, #1
-    str x10, [x9]
-    b .Luic_next
-
-.Luic_add:
-    // Allocate ID: keep tmp_inc[j].id if > 0 and not taken, else ++(*max_cmt_io)
-    ldr x25, [x24, #CMR_ID]
-    cbz x25, .Luic_alloc_id
-    ldr x0, [sp, #208]
-    mov x1, x25
-    bl imp_id_in_u64_vec
-    cbnz x0, .Luic_alloc_id
-    ldr x9, [sp, #216]
-    ldr x10, [x9]
-    cmp x25, x10
-    csel x10, x25, x10, gt
-    str x10, [x9]
-    b .Luic_store_id
-.Luic_alloc_id:
-    ldr x9, [sp, #216]
-    ldr x25, [x9]
-    add x25, x25, #1
-    str x25, [x9]
-.Luic_store_id:
-    str x25, [x24, #CMR_ID]
-    // Mark ID as taken
-    ldr x0, [sp, #208]
-    mov x1, #8
-    bl imp_vec_push
-    str x25, [x0]
-    // Append to base_cmts
-    mov x0, x19
-    mov x1, #CMR_SIZE
-    bl imp_vec_push
-    mov x1, x24
-    mov x2, #CMR_SIZE
-    bl imp_memcpy
-    ldr x9, [sp, #224]
-    cbz x9, .Luic_next
-    ldr x10, [x9]
-    add x10, x10, #1
-    str x10, [x9]
-
-.Luic_next:
-    add x23, x23, #1
-    b .Luic_loop
-
-.Luic_ok:
-    mov x0, #0
-    b .Luic_ret
-.Luic_err:
-    mov x0, #NOT_MINE
-.Luic_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #240
     ret
 
 // imp_rename_str_if(x0 = const VEC *renames [KV], x1 = STR *s_io): if *s_io matches a rename key, replaces with value!
@@ -7382,9 +7736,24 @@ imp_apply_prefix_renames:
     b.hs .Lapr_rehash
     mov x9, #ISSUE_SIZE
     madd x28, x27, x9, x25
+    ldr x9, [x28, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 405f
+    add x0, sp, #96                 // one that another issue's old id becomes, too
+    ldp x1, x2, [x28, #I_EXTERNAL_REF]
+    bl imp_kv_find
+    cbnz x0, .Lapr_err
+405:
+    ldp x21, x22, [x28, #I_ID]
     add x0, sp, #96
     add x1, x28, #I_ID
     bl imp_rename_str_if
+    ldr x9, [x28, #I_ID]
+    cmp x9, x21
+    b.eq 406f
+    ldr x9, [x28, #(I_EXTERNAL_REF + 8)]
+    cbnz x9, 406f
+    stp x21, x22, [x28, #I_EXTERNAL_REF]  // its old id stays as this
+406:
     ldr x21, [x28, #I_DEPS]
     ldr w22, [x28, #I_NDEPS]
 41: cbz w22, 42f
@@ -7448,71 +7817,6 @@ imp_cmp_dates:
 1:  mov x0, #-1
     ret
 2:  mov x0, #1
-    ret
-
-// imp_issue_eq_inc(x0 = const ISSUE *db_iss, x1 = const STR *db_hash, x2 = const VEC *db_lbls,
-//                  x3 = const VEC *db_cmts, x4 = const ISSUE *inc, x5 = const STR *inc_hash) -> 1 if synced equal, 0 else.
-.p2align 2
-imp_issue_eq_inc:
-    stp x29, x30, [sp, #-80]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    mov x19, x0                     // db_iss
-    mov x20, x4                     // inc
-    mov x21, x2                     // db_lbls VEC*
-    mov x22, x3                     // db_cmts VEC*
-    // 1. content_hash equal
-    mov x0, x1
-    mov x1, x5
-    bl imp_str_eq_str
-    cbz x0, .Lie_no
-    // 2. created_at and updated_at equal
-    ldr x0, [x19, #I_CREATED_SEC]
-    ldr w1, [x19, #I_CREATED_NS]
-    ldr x2, [x20, #I_CREATED_SEC]
-    ldr w3, [x20, #I_CREATED_NS]
-    bl imp_cmp_dates
-    cbnz x0, .Lie_no
-    ldr x0, [x19, #I_UPDATED_SEC]
-    ldr w1, [x19, #I_UPDATED_NS]
-    ldr x2, [x20, #I_UPDATED_SEC]
-    ldr w3, [x20, #I_UPDATED_NS]
-    bl imp_cmp_dates
-    cbnz x0, .Lie_no
-    // 3. labels count & elements equal (both sorted!)
-    ldr x9, [x21, #V_N]
-    ldr w10, [x20, #I_NLABELS]
-    cmp x9, x10
-    b.ne .Lie_no
-    ldr x23, [x21, #V_P]
-    ldr x24, [x20, #I_LABELS]
-1:  cbz x9, 2f
-    stp x9, xzr, [sp, #-16]!
-    mov x0, x23
-    mov x1, x24
-    bl imp_str_eq_str
-    ldp x9, xzr, [sp], #16
-    cbz x0, .Lie_no
-    add x23, x23, #16
-    add x24, x24, #16
-    sub x9, x9, #1
-    b 1b
-2:  // 4. comment count matches (if DB has extra local-only comments -> uncertified -> needs_flush!)
-    ldr x9, [x22, #V_N]
-    ldr w10, [x20, #I_NCOMMENTS]
-    cmp x9, x10
-    b.ne .Lie_no
-    mov x0, #1
-    b .Lie_ret
-.Lie_no:
-    mov x0, #0
-.Lie_ret:
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
     ret
 
 // imp_format_id_list_json(x0 = STR *ids, x1 = count, x2 = STR *out_json):
@@ -7595,12 +7899,16 @@ imp_format_id_list_json:
 #define IMA_PAGER_OUT   48
 #define IMA_DB_OUT      56
 #define IMA_RES_OUT     64
+#define IMA_SETUP       72
 #define IMA_SIZE        80
 
 // imp_merge_into_db(x0 = const IMP_MERGE_ARGS *args) -> 0 or NOT_MINE.
-// Handles ALL 3 existing-DB modes: incremental merge, --force, and --rebuild (with optional --rename-prefix).
+// --force and --rebuild (with or without --rename-prefix) make a new database here. Any other import goes to imp_merge_in_place.
 .p2align 2
 imp_merge_into_db:
+    ldr x9, [x0, #IMA_FLAGS]
+    tst x9, #(IMPF_FORCE | IMPF_REBUILD)
+    b.eq imp_merge_in_place
     sub sp, sp, #464
     stp x29, x30, [sp]
     mov x29, sp
@@ -7611,7 +7919,6 @@ imp_merge_into_db:
     stp x27, x28, [sp, #80]
     // Stack layout:
     //   [sp, #96..159]  = SET inc_set (64B)
-    //   [sp, #160..223] = SET final_set (64B)
     //   [sp, #224..255] = VEC taken_cmt_ids (u64)
     //   [sp, #256..287] = VEC coll_renames (KV)
     //   [sp, #288..319] = VEC prefix_renames (IMPORT_RENAME)
@@ -7636,6 +7943,7 @@ imp_merge_into_db:
     // Hydrate existing schema-19 DB
     ldr x0, [x19, #IMA_OLD_DB]
     add x1, sp, #416                // temp HYD*
+    mov x2, #0
     bl imp_hydrate_old_db
     cbnz x0, .Lmid_err
     ldr x20, [sp, #416]             // x20 = HYD *hy
@@ -7673,6 +7981,12 @@ imp_merge_into_db:
     ldr w9, [x20, #HY_OLD_FCC]
     str w9, [x21, #IM_OLD_FCC]
 
+    ldr x0, [x19, #IMA_JSONL]       // before the lines get the ids that their issues have here
+    add x1, sp, #96
+    add x2, sp, #400
+    bl imp_build_row_hashes
+    cbnz x0, .Lmid_err
+
     // Optional --rename-prefix pass on inc_set!
     ldr x23, [x19, #IMA_FLAGS]
     tbz x23, #2, .Lmid_no_rnpfx     // IMPF_RENAME_PREFIX = 4 (bit 2)
@@ -7708,858 +8022,7 @@ imp_merge_into_db:
     str x9, [x22, #IR_RENAMES]
 
 .Lmid_no_rnpfx:
-    // Collect all existing DB comment IDs into taken_cmt_ids (sp+224)
-    ldp x24, x25, [x20, #(HY_ISSUES + V_P)] // db_issues, n_db
-    ldr x26, [x20, #HY_ISS_CMTS]
-    mov x27, #0                     // d = 0
-.Lmid_tk_d:
-    cmp x27, x25
-    b.hs .Lmid_mode_dispatch
-    add x9, x26, x27, lsl #5
-    ldp x28, x9, [x9, #V_P]         // cmts, n_cmts
-    stp x9, xzr, [sp, #-16]!
-.Lmid_tk_c:
-    ldr x9, [sp]
-    cbz x9, 4f
-    sub x9, x9, #1
-    str x9, [sp]
-    add x0, sp, #(224 + 16)
-    mov x1, #8
-    bl imp_vec_push
-    ldr x10, [x28, #CMR_ID]
-    str x10, [x0]
-    add x28, x28, #CMR_SIZE
-    b .Lmid_tk_c
-4:  add sp, sp, #16
-    add x27, x27, #1
-    b .Lmid_tk_d
-
-.Lmid_mode_dispatch:
-    // Mode dispatch:
-    //   If IMPF_REBUILD or IMPF_FORCE -> fresh base from inc_set + preserve DB tombstones (and newer dirty on rebuild)!
-    //   Else -> full incremental merge preserving DB rows, events, dirty_issues, config, close_metadata, cap_occ!
     ldr x23, [x19, #IMA_FLAGS]
-    tst x23, #(IMPF_FORCE | IMPF_REBUILD)
-    b.ne .Lmid_force_rebuild
-
-    // ========================================================================
-    // INCREMENTAL MERGE MODE (auto-import & `sync --import-only`)
-    // ========================================================================
-    // Copy preserved raw tables directly from HYD -> IMP_MAT!
-    ldp x9, x10, [x20, #(HY_EVENTS + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_EVENTS + V_P)]
-    ldr x9, [x20, #(HY_EVENTS + V_CAP)]
-    str x9, [x21, #(IM_RAW_EVENTS + V_CAP)]
-
-    ldp x9, x10, [x20, #(HY_CONFIG + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_CONFIG + V_P)]
-    ldr x9, [x20, #(HY_CONFIG + V_CAP)]
-    str x9, [x21, #(IM_RAW_CONFIG + V_CAP)]
-
-    ldp x9, x10, [x20, #(HY_META + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_META + V_P)]
-    ldr x9, [x20, #(HY_META + V_CAP)]
-    str x9, [x21, #(IM_RAW_META + V_CAP)]
-
-    ldp x9, x10, [x20, #(HY_DIRTY + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_DIRTY + V_P)]
-    ldr x9, [x20, #(HY_DIRTY + V_CAP)]
-    str x9, [x21, #(IM_RAW_DIRTY + V_CAP)]
-
-    ldp x9, x10, [x20, #(HY_CLOSE + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_CLOSE + V_P)]
-    ldr x9, [x20, #(HY_CLOSE + V_CAP)]
-    str x9, [x21, #(IM_RAW_CLOSE + V_CAP)]
-
-    ldp x9, x10, [x20, #(HY_CAPOCC + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_CAPOCC + V_P)]
-    ldr x9, [x20, #(HY_CAPOCC + V_CAP)]
-    str x9, [x21, #(IM_RAW_CAPOCC + V_CAP)]
-
-    ldp x9, x10, [x20, #(HY_SEQ + V_P)]
-    stp x9, x10, [x21, #(IM_RAW_SEQ + V_P)]
-    ldr x9, [x20, #(HY_SEQ + V_CAP)]
-    str x9, [x21, #(IM_RAW_SEQ + V_CAP)]
-
-    // Allocate action array IA[n_inc] + db_touched[n_db] (u8) + db_updated_by[n_db] (i32, -1 if untouched/skipped, else action_idx)
-    ldr x24, [sp, #(96 + S_COUNT)]  // n_inc
-    ldr x25, [x20, #(HY_ISSUES + V_N)] // n_db
-    mov x26, #0                     // actions ptr
-    cbz x24, .Lmid_inc_build_final
-    mov x9, #IA_SIZE
-    mul x0, x24, x9
-    bl SYM(arena_alloc)
-    mov x26, x0                     // actions (IA *)
-    // Allocate db_state[n_db] (u8: bit0=source_target, bit1=updated, bit2=certified) & db_inc_map[n_db] (i32)
-    add x0, x25, #16
-    bl SYM(arena_alloc)
-    mov x27, x0                     // db_flags (u8 *)
-    add x0, x25, #16
-    lsl x0, x0, #2
-    bl SYM(arena_alloc)
-    mov x28, x0                     // db_upd_inc (i32 *)
-
-    // Save x26, x27, x28 across phase 1? Keep x26=actions, x27=db_flags, x28=db_upd_inc!
-    // Use stack temp for loop counter `i` and `uncertified_local_wins`!
-    sub sp, sp, #64
-    // [sp, #0]  = i
-    // [sp, #8]  = uncertified_local_wins
-    // [sp, #16] = n_inc
-    // [sp, #24] = n_db
-    // [sp, #32] = db_ext_idx / scratch
-    // [sp, #40] = max_cmt_io (init from HY_MAX_CMT)
-    // [sp, #48] = actions ptr (backup)
-    // [sp, #56] = db_flags ptr (backup)
-    stp xzr, xzr, [sp, #0]
-    stp x24, x25, [sp, #16]
-    ldr x9, [x20, #HY_MAX_CMT]
-    str x9, [sp, #40]
-    stp x26, x27, [sp, #48]
-
-    // ---- Phase 1: For each incoming issue i, compute content_hash & match against DB (ext_ref -> id -> content_hash -> new)
-.Lmid_p1:
-    ldr x9, [sp, #0]                // i
-    ldr x10, [sp, #16]              // n_inc
-    cmp x9, x10
-    b.hs .Lmid_p2
-    ldr x11, [sp, #(96 + 64 + S_ISSUES)] // inc_issues
-    mov x12, #ISSUE_SIZE
-    madd x23, x9, x12, x11          // inc_iss
-    mov x12, #IA_SIZE
-    madd x24, x9, x12, x26          // act = &actions[i]
-    str x9, [x24, #IA_INC_IDX]
-
-    // Compute inc content_hash -> act->IA_INC_HASH
-    mov x0, x23
-    add x1, x24, #IA_INC_HASH
-    bl imp_content_hash
-    cbnz x0, .Lmid_err_sp64
-
-    mov x25, #-1                    // matched db_idx (-1 = none)
-    mov w9, #0                      // match_kind (0=none, 1=ext_ref, 2=id, 3=hash)
-    str w9, [sp, #32]
-
-    ldr x10, [sp, #24]              // n_db
-    cbz x10, .Lmid_p1_resolved
-
-    // 1a. Match by external_ref if non-empty
-    ldp x11, x12, [x23, #I_EXTERNAL_REF]
-    cbz x12, .Lmid_p1_id
-    mov x13, #0
-.Lmid_m_ext:
-    ldr x10, [sp, #24]
-    cmp x13, x10
-    b.hs .Lmid_p1_id
-    ldr x14, [x20, #(HY_ISSUES + V_P)]
-    mov x15, #ISSUE_SIZE
-    madd x14, x13, x15, x14
-    ldr x15, [x14, #(I_EXTERNAL_REF + 8)]
-    cmp x15, x12
-    b.ne 11f
-    stp x11, x12, [sp, #-16]!
-    stp x13, xzr, [sp, #-16]!
-    ldr x0, [x14, #I_EXTERNAL_REF]
-    mov x1, x11
-    mov x2, x12
-    bl SYM(k_equal)
-    mov x15, x0
-    ldp x13, xzr, [sp], #16
-    ldp x11, x12, [sp], #16
-    cbz x15, 11f
-    mov x25, x13
-    mov w9, #1
-    str w9, [sp, #32]
-    b .Lmid_p1_resolved
-11: add x13, x13, #1
-    b .Lmid_m_ext
-
-.Lmid_p1_id:
-    // 1b. Match by exact ID via HY_HT_TBL
-    ldr x0, [x20, #(HY_ISSUES + V_P)]
-    mov x1, #ISSUE_SIZE
-    ldr x2, [x20, #HY_HT_TBL]
-    ldr x3, [x20, #HY_HT_MASK]
-    ldp x4, x5, [x23, #I_ID]
-    bl imp_ht_find
-    tbnz x0, #63, .Lmid_p1_hash
-    mov x25, x0
-    mov w9, #2
-    str w9, [sp, #32]
-    // Verify created_at matches (if created_at differs -> ID collision -> NOT_MINE before touching disk!)
-    ldr x14, [x20, #(HY_ISSUES + V_P)]
-    mov x15, #ISSUE_SIZE
-    madd x14, x25, x15, x14
-    ldr x0, [x14, #I_CREATED_SEC]
-    ldr w1, [x14, #I_CREATED_NS]
-    ldr x2, [x23, #I_CREATED_SEC]
-    ldr w3, [x23, #I_CREATED_NS]
-    bl imp_cmp_dates
-    cbnz x0, .Lmid_err_sp64
-    b .Lmid_p1_resolved
-
-.Lmid_p1_hash:
-    // 1c. Match by content_hash
-    mov x13, #0
-.Lmid_m_hash:
-    ldr x10, [sp, #24]
-    cmp x13, x10
-    b.hs .Lmid_p1_resolved
-    ldr x14, [x20, #(HY_HASHES + V_P)]
-    stp x13, xzr, [sp, #-16]!
-    add x0, x14, x13, lsl #4
-    add x1, x24, #IA_INC_HASH
-    bl imp_str_eq_str
-    mov x15, x0
-    ldp x13, xzr, [sp], #16
-    cbz x15, 12f
-    // Guard: don't alias to a DB row whose ID is also present in inc_set with a different created_at!
-    mov x25, x13
-    mov w9, #3
-    str w9, [sp, #32]
-    b .Lmid_p1_resolved
-12: add x13, x13, #1
-    b .Lmid_m_hash
-
-.Lmid_p1_resolved:
-    str w25, [x24, #IA_DB_IDX]
-    tbnz x25, #63, .Lmid_p1_new
-    // Matched DB issue x25!
-    ldr x14, [x20, #(HY_ISSUES + V_P)]
-    mov x15, #ISSUE_SIZE
-    madd x14, x25, x15, x14          // db_iss
-    ldp x9, x10, [x14, #I_ID]
-    stp x9, x10, [x24, #IA_TARGET_ID]
-    // Mark db_flags[x25] |= 1 (source_target)
-    ldrb w11, [x27, x25]
-    orr w11, w11, #1
-    strb w11, [x27, x25]
-    // If target_id != inc.id, record collision rename (inc.id -> target_id)!
-    stp x14, xzr, [sp, #-16]!
-    add x0, x23, #I_ID
-    add x1, x24, #IA_TARGET_ID
-    bl imp_str_eq_str
-    ldp x14, xzr, [sp], #16
-    cbnz x0, 13f
-    stp x14, xzr, [sp, #-16]!
-    add x0, sp, #(256 + 64 + 16)    // coll_renames VEC
-    mov x1, #KV_SIZE
-    bl imp_vec_push
-    ldp x9, x10, [x23, #I_ID]
-    stp x9, x10, [x0, #KV_K]
-    ldp x9, x10, [x24, #IA_TARGET_ID]
-    stp x9, x10, [x0, #KV_V]
-    ldp x14, xzr, [sp], #16
-
-13: // Decide UPDATE (1), SKIP (2), or TOMB_SKIP (3)
-    stp x14, xzr, [sp, #-16]!
-    add x0, x14, #I_STATUS
-    ADDR x1, imp_s_tombstone
-    mov x2, #9
-    bl imp_str_eq
-    ldp x14, xzr, [sp], #16
-    cbz x0, 14f
-    // DB is tombstone!
-    add x0, x23, #I_STATUS
-    ADDR x1, imp_s_tombstone
-    mov x2, #9
-    bl imp_str_eq
-    cbnz x0, .Lmid_act_skip         // both tombstone -> skip
-    mov w9, #3                      // tomb_skip (resurrection blocked!)
-    str w9, [x24, #IA_KIND]
-    ldr x10, [x22, #IR_TOMB_SKIP]
-    add x10, x10, #1
-    str x10, [x22, #IR_TOMB_SKIP]
-    b .Lmid_p1_next
-
-14: // DB is live: compare db.updated < inc.updated
-    ldr x0, [x14, #I_UPDATED_SEC]
-    ldr w1, [x14, #I_UPDATED_NS]
-    ldr x2, [x23, #I_UPDATED_SEC]
-    ldr w3, [x23, #I_UPDATED_NS]
-    bl imp_cmp_dates
-    cmp x0, #0
-    b.ge .Lmid_act_skip
-    // UPDATE!
-    mov w9, #1
-    str w9, [x24, #IA_KIND]
-    ldrb w10, [x27, x25]
-    orr w10, w10, #2                // bit1 = updated
-    strb w10, [x27, x25]
-    ldr x10, [sp, #0]               // i
-    str w10, [x28, x25, lsl #2]     // db_upd_inc[db_idx] = i
-    ldr x10, [x22, #IR_UPDATED]
-    add x10, x10, #1
-    str x10, [x22, #IR_UPDATED]
-    b .Lmid_p1_next
-
-.Lmid_act_skip:
-    mov w9, #2
-    str w9, [x24, #IA_KIND]
-    ldr x10, [x22, #IR_SKIPPED]
-    add x10, x10, #1
-    str x10, [x22, #IR_SKIPPED]
-    b .Lmid_p1_next
-
-.Lmid_p1_new:
-    // INSERT!
-    mov w9, #0
-    str w9, [x24, #IA_KIND]
-    ldp x9, x10, [x23, #I_ID]
-    stp x9, x10, [x24, #IA_TARGET_ID]
-    ldr x10, [x22, #IR_CREATED]
-    add x10, x10, #1
-    str x10, [x22, #IR_CREATED]
-
-.Lmid_p1_next:
-    ldr x9, [sp, #0]
-    add x9, x9, #1
-    str x9, [sp, #0]
-    b .Lmid_p1
-
-.Lmid_p2:
-    // ---- Phase 2: Apply collision renames (if any) to incoming issues' deps & comments,
-    //               union incoming comments onto matched DB issues, and build final_issues!
-    ldr x9, [sp, #(256 + 64 + V_N)] // coll_renames.n
-    cbz x9, .Lmid_p2_apply
-    ldr x10, [sp, #16]              // n_inc
-    ldr x11, [sp, #(96 + 64 + S_ISSUES)]
-    mov x23, #0
-21: cmp x23, x10
-    b.hs .Lmid_p2_apply
-    mov x12, #ISSUE_SIZE
-    madd x24, x23, x12, x11
-    ldr x25, [x24, #I_DEPS]
-    ldr w9, [x24, #I_NDEPS]
-    stp x10, x11, [sp, #-16]!
-    stp x9, xzr, [sp, #-16]!
-22: ldr x9, [sp]
-    cbz x9, 23f
-    sub x9, x9, #1
-    str x9, [sp]
-    add x0, sp, #(256 + 64 + 32)
-    add x1, x25, #D_ISSUE_ID
-    bl imp_rename_str_if
-    add x0, sp, #(256 + 64 + 32)
-    add x1, x25, #D_TARGET
-    bl imp_rename_str_if
-    add x25, x25, #DEP_SIZE
-    b 22b
-23: add sp, sp, #16
-    ldp x10, x11, [sp], #16
-    add x23, x23, #1
-    b 21b
-
-.Lmid_p2_apply:
-    // Union comments onto all matched DB issues (UPDATE, SKIP, TOMB_SKIP) AND update certification!
-    mov x23, #0                     // i = 0..n_inc-1
-.Lmid_p2_c:
-    ldr x9, [sp, #16]
-    cmp x23, x9
-    b.hs .Lmid_p3_final
-    mov x10, #IA_SIZE
-    madd x24, x23, x10, x26         // act
-    ldr w9, [x24, #IA_KIND]
-    cbz w9, .Lmid_p2_c_next         // INSERT handled in Phase 3
-    ldrsw x25, [x24, #IA_DB_IDX]
-    ldr x11, [sp, #(96 + 64 + S_ISSUES)]
-    mov x12, #ISSUE_SIZE
-    madd x11, x23, x12, x11         // inc_iss
-    // Union inc_iss.comments into HY_ISS_CMTS[db_idx]!
-    ldr x0, [x20, #HY_ISS_CMTS]
-    add x0, x0, x25, lsl #5         // base_cmts VEC*
-    ldr x1, [x11, #I_COMMENTS]
-    ldr w2, [x11, #I_NCOMMENTS]
-    add x3, x24, #IA_TARGET_ID
-    add x4, sp, #(224 + 64)         // taken_cmt_ids
-    add x5, sp, #40                 // &max_cmt_io
-    mov x6, #0                      // added_out
-    mov x7, #0                      // dups_out (DB union matches are NOT same-line repeated comment objects!)
-    stp x11, xzr, [sp, #-16]!
-    bl imp_union_issue_cmts
-    ldp x11, xzr, [sp], #16
-    cbnz x0, .Lmid_err_sp64
-
-    // Check certification for export_hashes / needs_flush:
-    // On UPDATE (kind == 1): certified iff unioned comment count == inc_iss.ncomments!
-    // On SKIP/TOMB_SKIP (kind == 2 or 3): certified iff db_iss equals inc_iss!
-    ldr w9, [x24, #IA_KIND]
-    cmp w9, #1
-    b.ne 25f
-    ldr x10, [x20, #HY_ISS_CMTS]
-    add x10, x10, x25, lsl #5
-    ldr x10, [x10, #V_N]
-    ldr w12, [x11, #I_NCOMMENTS]
-    cmp x10, x12
-    b.eq 26f
-    b 27f
-25: // SKIP / TOMB_SKIP: compare db_iss vs inc_iss
-    ldr x0, [x20, #(HY_ISSUES + V_P)]
-    mov x12, #ISSUE_SIZE
-    madd x0, x25, x12, x0
-    ldr x1, [x20, #(HY_HASHES + V_P)]
-    add x1, x1, x25, lsl #4
-    ldr x2, [x20, #HY_ISS_LBLS]
-    add x2, x2, x25, lsl #5
-    ldr x3, [x20, #HY_ISS_CMTS]
-    add x3, x3, x25, lsl #5
-    mov x4, x11                     // inc_iss
-    add x5, x24, #IA_INC_HASH
-    bl imp_issue_eq_inc
-    cbz x0, 27f
-26: // Certified! Mark db_flags[db_idx] |= 4
-    ldrb w10, [x27, x25]
-    orr w10, w10, #4
-    strb w10, [x27, x25]
-    b .Lmid_p2_c_next
-27: // Uncertified local win!
-    ldr x10, [sp, #8]
-    add x10, x10, #1
-    str x10, [sp, #8]
-
-.Lmid_p2_c_next:
-    add x23, x23, #1
-    b .Lmid_p2_c
-
-.Lmid_p3_final:
-    // ---- Phase 3: Build final mat->issues, mat->hashes, mat->export_hashes, mat->labels, mat->deps, mat->comments, omit_ids!
-    // Total final issues = n_db + res->created
-    ldr x24, [sp, #24]              // n_db
-    ldr x9, [x22, #IR_CREATED]
-    add x25, x24, x9                // n_final
-    add x0, x21, #IM_ISSUES
-    mov x1, #ISSUE_SIZE
-    mov x2, x25
-    bl imp_vec_reserve
-    cbz x25, .Lmid_p3_pop_sp64
-    lsl x0, x25, #4
-    bl SYM(arena_alloc)
-    str x0, [x21, #IM_ISSUE_HASHES]
-
-    // 3a. Emit all n_db existing issues (updated or kept)
-    mov x23, #0                     // d = 0..n_db-1
-.Lmid_p3_db:
-    cmp x23, x24
-    b.hs .Lmid_p3_ins
-    add x0, x21, #IM_ISSUES
-    mov x1, #ISSUE_SIZE
-    bl imp_vec_push
-    mov x25, x0                     // dst ISSUE*
-    ldrb w9, [x27, x23]             // flags for d
-    tbnz w9, #1, .Lmid_p3_db_upd    // bit1 = updated
-    // Kept DB issue
-    ldr x10, [x20, #(HY_ISSUES + V_P)]
-    mov x11, #ISSUE_SIZE
-    madd x1, x23, x11, x10
-    mov x0, x25
-    mov x2, #ISSUE_SIZE
-    bl imp_memcpy
-    // Copy hash
-    ldr x10, [x20, #(HY_HASHES + V_P)]
-    add x10, x10, x23, lsl #4
-    ldp x11, x12, [x10]
-    ldr x13, [x21, #IM_ISSUE_HASHES]
-    add x13, x13, x23, lsl #4
-    stp x11, x12, [x13]
-    // Copy DB labels
-    ldr x10, [x20, #HY_ISS_LBLS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-31: ldp x11, x12, [sp]
-    cbz x12, 32f
-    sub x12, x12, #1
-    add x13, x11, #16
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_LABELS
-    mov x1, #LBR_SIZE
-    bl imp_vec_push
-    ldp x11, xzr, [sp], #16
-    ldp x9, x10, [x25, #I_ID]
-    stp x9, x10, [x0, #LBR_ISSUE]
-    ldp x9, x10, [x11]
-    stp x9, x10, [x0, #LBR_LABEL]
-    b 31b
-32: add sp, sp, #16
-    // If NOT source_target (bit 0 == 0) and NOT in dirty_issues -> add to omit_ids!
-    ldrb w9, [x27, x23]
-    tbnz w9, #0, .Lmid_p3_db_cert
-    add x0, x20, #HY_DIRTY
-    ldp x1, x2, [x25, #I_ID]
-    bl imp_kv_find
-    cbnz x0, .Lmid_p3_db_cert
-    add x0, sp, #(320 + 64)         // omit_ids VEC
-    mov x1, #16
-    bl imp_vec_push
-    ldp x9, x10, [x25, #I_ID]
-    stp x9, x10, [x0]
-    b .Lmid_p3_db_cert
-
-.Lmid_p3_db_upd:
-    // Updated DB issue from incoming action idx = db_upd_inc[d]
-    ldr w9, [x28, x23, lsl #2]      // action idx i
-    ldr x10, [sp, #(96 + 64 + S_ISSUES)]
-    mov x11, #ISSUE_SIZE
-    madd x1, x9, x11, x10           // inc_iss
-    mov x0, x25
-    mov x2, #ISSUE_SIZE
-    bl imp_memcpy
-    // Preserve target_id from action (in case external_ref or content_hash renamed it!)
-    ldr w9, [x28, x23, lsl #2]
-    mov x10, #IA_SIZE
-    madd x10, x9, x10, x26
-    ldp x11, x12, [x10, #IA_TARGET_ID]
-    stp x11, x12, [x25, #I_ID]
-    // Preserve DB source_repo_path if incoming source_repo_path is empty!
-    ldr x11, [x25, #(I_SOURCE_REPO_PATH + 8)]
-    cbnz x11, 33f
-    ldr x12, [x20, #(HY_ISSUES + V_P)]
-    mov x13, #ISSUE_SIZE
-    madd x12, x23, x13, x12
-    ldp x13, x14, [x12, #I_SOURCE_REPO_PATH]
-    cbz x14, 33f
-    stp x13, x14, [x25, #I_SOURCE_REPO_PATH]
-33: // Store content_hash
-    ldr w9, [x28, x23, lsl #2]
-    mov x10, #IA_SIZE
-    madd x10, x9, x10, x26
-    ldp x11, x12, [x10, #IA_INC_HASH]
-    ldr x13, [x21, #IM_ISSUE_HASHES]
-    add x13, x13, x23, lsl #4
-    stp x11, x12, [x13]
-    // Copy incoming labels
-    ldr x11, [x25, #I_LABELS]
-    ldr w12, [x25, #I_NLABELS]
-    stp x11, x12, [sp, #-16]!
-34: ldp x11, x12, [sp]
-    cbz x12, 35f
-    sub x12, x12, #1
-    add x13, x11, #16
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_LABELS
-    mov x1, #LBR_SIZE
-    bl imp_vec_push
-    ldp x11, xzr, [sp], #16
-    ldp x9, x10, [x25, #I_ID]
-    stp x9, x10, [x0, #LBR_ISSUE]
-    ldp x9, x10, [x11]
-    stp x9, x10, [x0, #LBR_LABEL]
-    b 34b
-35: add sp, sp, #16
-
-.Lmid_p3_db_cert:
-    // If certified (bit 2 set), add to export_hashes!
-    ldrb w9, [x27, x23]
-    tbz w9, #2, .Lmid_p3_db_cmts
-    add x0, x21, #IM_EXP_HASHES
-    mov x1, #EH_SIZE
-    bl imp_vec_push
-    ldp x9, x10, [x25, #I_ID]
-    stp x9, x10, [x0, #EH_ID]
-    ldr x11, [x21, #IM_ISSUE_HASHES]
-    add x11, x11, x23, lsl #4
-    ldp x9, x10, [x11]
-    stp x9, x10, [x0, #EH_HASH]
-    ldp x9, x10, [x21, #IM_NOW_RFC]
-    stp x9, x10, [x0, #EH_AT]
-
-.Lmid_p3_db_cmts:
-    // Append all unioned comments from HY_ISS_CMTS[d] into mat->comments
-    ldr x10, [x20, #HY_ISS_CMTS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-36: ldp x11, x12, [sp]
-    cbz x12, 37f
-    sub x12, x12, #1
-    add x13, x11, #CMR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_COMMENTS
-    mov x1, #CMR_SIZE
-    bl imp_vec_push
-    ldp x1, xzr, [sp], #16
-    mov x2, #CMR_SIZE
-    bl imp_memcpy
-    b 36b
-37: add sp, sp, #16
-    add x23, x23, #1
-    b .Lmid_p3_db
-
-.Lmid_p3_ins:
-    // 3b. Emit all INSERT incoming issues (kind == 0)
-    mov x23, #0                     // i = 0..n_inc-1
-.Lmid_p3_ins_l:
-    ldr x9, [sp, #16]               // n_inc
-    cmp x23, x9
-    b.hs .Lmid_p3_deps
-    mov x10, #IA_SIZE
-    madd x10, x23, x10, x26         // act
-    ldr w9, [x10, #IA_KIND]
-    cbnz w9, .Lmid_p3_ins_n
-    // Push into mat->issues
-    ldr x25, [x21, #(IM_ISSUES + V_N)] // new_idx
-    add x0, x21, #IM_ISSUES
-    mov x1, #ISSUE_SIZE
-    bl imp_vec_push
-    mov x24, x0                     // dst ISSUE* (reuse x24!)
-    ldr x11, [sp, #(96 + 64 + S_ISSUES)]
-    mov x12, #ISSUE_SIZE
-    madd x1, x23, x12, x11          // inc_iss
-    mov x0, x24
-    mov x2, #ISSUE_SIZE
-    bl imp_memcpy
-    // Store content_hash
-    mov x10, #IA_SIZE
-    madd x10, x23, x10, x26
-    ldp x11, x12, [x10, #IA_INC_HASH]
-    ldr x13, [x21, #IM_ISSUE_HASHES]
-    add x13, x13, x25, lsl #4
-    stp x11, x12, [x13]
-    // Add to export_hashes
-    add x0, x21, #IM_EXP_HASHES
-    mov x1, #EH_SIZE
-    bl imp_vec_push
-    ldp x9, x10, [x24, #I_ID]
-    stp x9, x10, [x0, #EH_ID]
-    ldr x11, [x21, #IM_ISSUE_HASHES]
-    add x11, x11, x25, lsl #4
-    ldp x9, x10, [x11]
-    stp x9, x10, [x0, #EH_HASH]
-    ldp x9, x10, [x21, #IM_NOW_RFC]
-    stp x9, x10, [x0, #EH_AT]
-    // Labels
-    ldr x11, [x24, #I_LABELS]
-    ldr w12, [x24, #I_NLABELS]
-    stp x11, x12, [sp, #-16]!
-38: ldp x11, x12, [sp]
-    cbz x12, 39f
-    sub x12, x12, #1
-    add x13, x11, #16
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_LABELS
-    mov x1, #LBR_SIZE
-    bl imp_vec_push
-    ldp x11, xzr, [sp], #16
-    ldp x9, x10, [x24, #I_ID]
-    stp x9, x10, [x0, #LBR_ISSUE]
-    ldp x9, x10, [x11]
-    stp x9, x10, [x0, #LBR_LABEL]
-    b 38b
-39: add sp, sp, #16
-    // Comments (union onto empty VEC so IDs avoid taken_cmt_ids & allocate ++max_cmt_io!)
-    sub sp, sp, #32                 // empty local VEC
-    stp xzr, xzr, [sp]
-    stp xzr, xzr, [sp, #16]
-    mov x0, sp
-    ldr x1, [x24, #I_COMMENTS]
-    ldr w2, [x24, #I_NCOMMENTS]
-    add x3, x24, #I_ID
-    add x4, sp, #(224 + 64 + 32)
-    add x5, sp, #(40 + 32)
-    mov x6, #0
-    mov x7, #0
-    bl imp_union_issue_cmts
-    cbnz x0, .Lmid_err_sp96
-    ldp x11, x12, [sp, #V_P]
-    add sp, sp, #32
-    stp x11, x12, [sp, #-16]!
-391:
-    ldp x11, x12, [sp]
-    cbz x12, 392f
-    sub x12, x12, #1
-    add x13, x11, #CMR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_COMMENTS
-    mov x1, #CMR_SIZE
-    bl imp_vec_push
-    ldp x1, xzr, [sp], #16
-    mov x2, #CMR_SIZE
-    bl imp_memcpy
-    b 391b
-392:
-    add sp, sp, #16
-.Lmid_p3_ins_n:
-    add x23, x23, #1
-    b .Lmid_p3_ins_l
-
-.Lmid_p3_deps:
-    // 3c. Build final_set hash table over mat->issues (so dangling dep pruning checks ALL final IDs!)
-    ldp x9, x10, [x21, #(IM_ISSUES + V_P)]
-    stp x9, x10, [sp, #(160 + 64 + S_ISSUES)]
-    mov x0, x9
-    mov x1, #ISSUE_SIZE
-    mov x2, x10
-    add x3, sp, #(160 + 64 + S_HASH)
-    add x4, sp, #(160 + 64 + S_HASH_MASK)
-    bl imp_ht_build
-
-    // Emit dependencies: for kept DB issues (0..n_db-1, bit1==0) copy HY_ISS_DEPS[d] verbatim;
-    // for updated DB issues (bit1==1) and newly inserted issues (n_db..n_final-1) emit via imp_add_issue_deps!
-    ldr x24, [sp, #24]              // n_db
-    ldr x25, [x21, #(IM_ISSUES + V_N)] // n_final
-    mov x23, #0
-.Lmid_p3_dep_l:
-    cmp x23, x25
-    b.hs .Lmid_p3_finish_inc
-    cmp x23, x24
-    b.hs .Lmid_p3_dep_inc
-    ldrb w9, [x27, x23]
-    tbnz w9, #1, .Lmid_p3_dep_inc
-    // Kept DB issue -> copy HY_ISS_DEPS[d]
-    ldr x10, [x20, #HY_ISS_DEPS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-41: ldp x11, x12, [sp]
-    cbz x12, 42f
-    sub x12, x12, #1
-    add x13, x11, #DPR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_DEPS
-    mov x1, #DPR_SIZE
-    bl imp_vec_push
-    ldp x1, xzr, [sp], #16
-    mov x2, #DPR_SIZE
-    bl imp_memcpy
-    b 41b
-42: add sp, sp, #16
-    b .Lmid_p3_dep_n
-
-.Lmid_p3_dep_inc:
-    ldr x10, [x21, #(IM_ISSUES + V_P)]
-    mov x11, #ISSUE_SIZE
-    madd x10, x23, x11, x10         // iss
-    stp x10, xzr, [sp, #-16]!
-    ldp x0, x1, [x10, #I_CREATED_AT]
-    add x2, sp, #(416 + 64 + 16)    // tmp_date STR
-    bl imp_date_to_rfc_plus
-    ldp x10, xzr, [sp], #16
-    cbnz x0, .Lmid_err_sp64
-    mov x0, x10
-    add x1, sp, #(416 + 64)
-    add x2, sp, #(160 + 64)         // final_set
-    add x3, x21, #IM_DEPS
-    bl imp_add_issue_deps
-.Lmid_p3_dep_n:
-    add x23, x23, #1
-    b .Lmid_p3_dep_l
-
-.Lmid_p3_finish_inc:
-    // Save final max_cmt_id & sort comments by ID
-    ldr x9, [sp, #40]
-    str x9, [x21, #IM_MAX_CMT_ID]
-    ldp x0, x1, [x21, #(IM_COMMENTS + V_P)]
-    bl imp_sort_cmrs_by_id
-    // Save uncertified_local_wins in x28 before popping 64 bytes!
-    ldr x28, [sp, #8]
-    add sp, sp, #64
-    b .Lmid_finalize_meta
-
-.Lmid_p3_pop_sp64:
-    mov x28, #0
-    add sp, sp, #64
-    b .Lmid_finalize_meta
-
-.Lmid_inc_build_final:
-    // n_inc == 0 (empty JSONL imported into existing DB): keep all DB issues untouched & record all non-dirty DB issues as omitted!
-    mov x28, #0
-    ldr x25, [x20, #(HY_ISSUES + V_N)]
-    cbz x25, .Lmid_finalize_meta
-    // Copy DB issues, hashes, labels, deps, comments verbatim
-    ldp x9, x10, [x20, #(HY_ISSUES + V_P)]
-    stp x9, x10, [x21, #(IM_ISSUES + V_P)]
-    ldr x9, [x20, #(HY_ISSUES + V_CAP)]
-    str x9, [x21, #(IM_ISSUES + V_CAP)]
-    ldr x9, [x20, #(HY_HASHES + V_P)]
-    str x9, [x21, #IM_ISSUE_HASHES]
-    ldr x9, [x20, #HY_MAX_CMT]
-    str x9, [x21, #IM_MAX_CMT_ID]
-    mov x23, #0
-51: cmp x23, x25
-    b.hs 59f
-    ldr x10, [x20, #(HY_ISSUES + V_P)]
-    mov x11, #ISSUE_SIZE
-    madd x24, x23, x11, x10
-    // Omit if not dirty
-    add x0, x20, #HY_DIRTY
-    ldp x1, x2, [x24, #I_ID]
-    bl imp_kv_find
-    cbnz x0, 52f
-    add x0, sp, #320
-    mov x1, #16
-    bl imp_vec_push
-    ldp x9, x10, [x24, #I_ID]
-    stp x9, x10, [x0]
-52: // Labels
-    ldr x10, [x20, #HY_ISS_LBLS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-53: ldp x11, x12, [sp]
-    cbz x12, 54f
-    sub x12, x12, #1
-    add x13, x11, #16
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_LABELS
-    mov x1, #LBR_SIZE
-    bl imp_vec_push
-    ldp x11, xzr, [sp], #16
-    ldp x9, x10, [x24, #I_ID]
-    stp x9, x10, [x0, #LBR_ISSUE]
-    ldp x9, x10, [x11]
-    stp x9, x10, [x0, #LBR_LABEL]
-    b 53b
-54: add sp, sp, #16
-    // Deps
-    ldr x10, [x20, #HY_ISS_DEPS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-55: ldp x11, x12, [sp]
-    cbz x12, 56f
-    sub x12, x12, #1
-    add x13, x11, #DPR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_DEPS
-    mov x1, #DPR_SIZE
-    bl imp_vec_push
-    ldp x1, xzr, [sp], #16
-    mov x2, #DPR_SIZE
-    bl imp_memcpy
-    b 55b
-56: add sp, sp, #16
-    // Comments
-    ldr x10, [x20, #HY_ISS_CMTS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-57: ldp x11, x12, [sp]
-    cbz x12, 58f
-    sub x12, x12, #1
-    add x13, x11, #CMR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_COMMENTS
-    mov x1, #CMR_SIZE
-    bl imp_vec_push
-    ldp x1, xzr, [sp], #16
-    mov x2, #CMR_SIZE
-    bl imp_memcpy
-    b 57b
-58: add sp, sp, #16
-    add x23, x23, #1
-    b 51b
-59: ldp x0, x1, [x21, #(IM_COMMENTS + V_P)]
-    bl imp_sort_cmrs_by_id
-    b .Lmid_finalize_meta
-
     // ========================================================================
     // FORCE / REBUILD MODE (fresh JSONL base + preserve DB tombstones & newer dirty live issues)
     // ========================================================================
@@ -8573,11 +8036,6 @@ imp_merge_into_db:
     // - Always preserve DB tombstones whose id is NOT a tombstone in inc_set!
     // - On --rebuild (without --rename-prefix): ALSO preserve dirty live DB issues absent from inc_set OR strictly newer than inc_set!
     mov x28, #0                     // uncertified_local_wins = 0
-    // Mark which inc_set indices are overridden by preserved DB rows: allocate inc_skip[n_inc] (u8)
-    ldr x24, [sp, #(96 + S_COUNT)]  // n_inc
-    add x0, x24, #16
-    bl SYM(arena_alloc)
-    mov x25, x0                     // inc_overridden (u8 *)
     // Build preserved_db_indices VEC (u64)
     sub sp, sp, #48
     // [sp, #0..31] = VEC preserved_db (u64)
@@ -8585,9 +8043,10 @@ imp_merge_into_db:
     // [sp, #40]    = res_attempts (u64)
     stp xzr, xzr, [sp]
     stp xzr, xzr, [sp, #16]
-    ldr x9, [x20, #HY_MAX_CMT]
-    str x9, [sp, #32]
     str xzr, [sp, #40]
+    add x0, sp, #(96 + 48)          // the new database has only the file's comments, and their numbers
+    bl imp_last_comment
+    str x0, [sp, #32]
 
     // Scan old DB issues 0..n_db-1
     ldr x26, [x20, #(HY_ISSUES + V_N)]
@@ -8620,8 +8079,6 @@ imp_merge_into_db:
     bl imp_str_eq
     cbnz x0, .Lfr_next_db           // JSONL already has tombstone -> JSONL wins
     // JSONL has live issue where DB has tombstone! DB tombstone wins & count resurrection attempt!
-    mov w9, #1
-    strb w9, [x25, x24]             // mark inc_overridden[inc_idx] = 1
     ldr x10, [sp, #40]
     add x10, x10, #1
     str x10, [sp, #40]
@@ -8665,8 +8122,6 @@ imp_merge_into_db:
     bl imp_cmp_dates
     cmp x0, #0
     b.ge .Lfr_next_db               // JSONL >= DB -> JSONL wins
-    mov w9, #1
-    strb w9, [x25, x24]
 .Lfr_keep_dirty:
     mov x0, sp
     mov x1, #8
@@ -8683,14 +8138,13 @@ imp_merge_into_db:
     bl imp_vec_push
     ldp q0, q1, [x24]
     stp q0, q1, [x0]
-    add x28, x28, #1                // uncertified -> needs_flush = true!
 
 .Lfr_next_db:
     add x27, x27, #1
     b .Lfr_scan_db
 
 .Lfr_build:
-    // Now assemble mat->issues = non-overridden inc_set issues + preserved_db issues!
+    // A new database of every line of the file, as `br` makes it, and then the issues that stay, on top of it
     ldr x24, [sp, #(96 + 48 + S_COUNT)] // n_inc
     ldr x26, [sp, #V_N]             // n_preserved
     add x23, x24, x26
@@ -8703,14 +8157,10 @@ imp_merge_into_db:
     bl SYM(arena_alloc)
     str x0, [x21, #IM_ISSUE_HASHES]
 
-    // First emit non-overridden incoming issues
-    mov x27, #0                     // i = 0..n_inc-1
+    mov x27, #0                     // the line
 .Lfr_inc:
     cmp x27, x24
-    b.hs .Lfr_pres
-    ldrb w9, [x25, x27]
-    cbnz w9, .Lfr_inc_n
-    ldr x23, [x21, #(IM_ISSUES + V_N)] // slot
+    b.hs .Lfr_inc_done
     add x0, x21, #IM_ISSUES
     mov x1, #ISSUE_SIZE
     bl imp_vec_push
@@ -8721,28 +8171,10 @@ imp_merge_into_db:
     mov x0, x26
     mov x2, #ISSUE_SIZE
     bl imp_memcpy
-    // Preserve DB source_repo_path if incoming is empty!
-    ldr x9, [x26, #(I_SOURCE_REPO_PATH + 8)]
-    cbnz x9, 61f
-    ldr x9, [x20, #(HY_ISSUES + V_N)]
-    cbz x9, 61f
-    ldr x0, [x20, #(HY_ISSUES + V_P)]
-    mov x1, #ISSUE_SIZE
-    ldr x2, [x20, #HY_HT_TBL]
-    ldr x3, [x20, #HY_HT_MASK]
-    ldp x4, x5, [x26, #I_ID]
-    bl imp_ht_find
-    tbnz x0, #63, 61f
-    ldr x9, [x20, #(HY_ISSUES + V_P)]
-    mov x10, #ISSUE_SIZE
-    madd x9, x0, x10, x9
-    ldp x10, x11, [x9, #I_SOURCE_REPO_PATH]
-    cbz x11, 61f
-    stp x10, x11, [x26, #I_SOURCE_REPO_PATH]
-61: // content_hash
+    // content_hash
     mov x0, x26
     ldr x1, [x21, #IM_ISSUE_HASHES]
-    add x1, x1, x23, lsl #4
+    add x1, x1, x27, lsl #4
     bl imp_content_hash
     cbnz x0, .Lmid_err_sp48
     // export_hashes
@@ -8752,92 +8184,108 @@ imp_merge_into_db:
     ldp x9, x10, [x26, #I_ID]
     stp x9, x10, [x0, #EH_ID]
     ldr x11, [x21, #IM_ISSUE_HASHES]
-    add x11, x11, x23, lsl #4
+    add x11, x11, x27, lsl #4
     ldp x9, x10, [x11]
     stp x9, x10, [x0, #EH_HASH]
     ldp x9, x10, [x21, #IM_NOW_RFC]
     stp x9, x10, [x0, #EH_AT]
     // labels
-    ldr x11, [x26, #I_LABELS]
-    ldr w12, [x26, #I_NLABELS]
-    stp x11, x12, [sp, #-16]!
-62: ldp x11, x12, [sp]
-    cbz x12, 63f
-    sub x12, x12, #1
-    add x13, x11, #16
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
+    ldr x23, [x26, #I_LABELS]
+    ldr w25, [x26, #I_NLABELS]
+62: cbz x25, 63f
     add x0, x21, #IM_LABELS
     mov x1, #LBR_SIZE
-    bl imp_vec_push
-    ldp x11, xzr, [sp], #16
+    bl imp_row_push
     ldp x9, x10, [x26, #I_ID]
     stp x9, x10, [x0, #LBR_ISSUE]
-    ldp x9, x10, [x11]
+    ldp x9, x10, [x23]
     stp x9, x10, [x0, #LBR_LABEL]
+    add x23, x23, #16
+    sub x25, x25, #1
     b 62b
-63: add sp, sp, #16
-    // comments
-    sub sp, sp, #32
-    stp xzr, xzr, [sp]
-    stp xzr, xzr, [sp, #16]
-    mov x0, sp
-    ldr x1, [x26, #I_COMMENTS]
-    ldr w2, [x26, #I_NCOMMENTS]
-    add x3, x26, #I_ID
-    add x4, sp, #(224 + 48 + 32)
-    add x5, sp, #(32 + 32)
-    mov x6, #0
-    mov x7, #0
-    bl imp_union_issue_cmts
-    cbnz x0, .Lmid_err_sp80
-    ldp x11, x12, [sp, #V_P]
-    add sp, sp, #32
-    stp x11, x12, [sp, #-16]!
-64: ldp x11, x12, [sp]
-    cbz x12, 65f
-    sub x12, x12, #1
-    add x13, x11, #CMR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
+63: // comments
+    sub sp, sp, #16
+    mov x0, x26
+    add x1, x26, #I_ID
+    mov x2, sp
+    mov x3, #C_NUMBER
+    bl imp_line_comments
+    cbnz x0, .Lmid_err_sp64
+    ldr x23, [sp]
+    add sp, sp, #16
+    ldr w25, [x26, #I_NCOMMENTS]
+64: cbz x25, 65f
     add x0, x21, #IM_COMMENTS
     mov x1, #CMR_SIZE
     bl imp_vec_push
-    ldp x1, xzr, [sp], #16
+    mov x1, x23
     mov x2, #CMR_SIZE
     bl imp_memcpy
+    add x23, x23, #CMR_SIZE
+    sub x25, x25, #1
     b 64b
-65: add sp, sp, #16
-.Lfr_inc_n:
+65: // links, wherever they lead to
+    ldp x0, x1, [x26, #I_CREATED_AT]
+    add x2, sp, #(416 + 48)
+    bl imp_date_to_rfc_plus
+    cbnz x0, .Lmid_err_sp48
+    mov x0, x26
+    add x1, sp, #(416 + 48)
+    mov x2, #0
+    add x3, x21, #IM_DEPS
+    bl imp_add_issue_deps
     add x27, x27, #1
     b .Lfr_inc
+.Lfr_inc_done:
+    add x0, x21, #IM_DEPS           // and those go that lead to nothing in the file
+    add x1, sp, #(96 + 48)
+    bl imp_links_prune
 
-.Lfr_pres:
-    // Save how many non-overridden incoming issues were emitted (in x25!)
-    ldr x25, [x21, #(IM_ISSUES + V_N)]
-    // Now emit preserved DB issues
-    ldp x26, x24, [sp, #V_P]        // pres_arr, n_pres
+    ldp x26, x24, [sp, #V_P]        // the issues that stay: their indexes in HY_ISSUES, and how many
     mov x27, #0
 .Lfr_pres_l:
     cmp x27, x24
-    b.hs .Lfr_deps
-    ldr x23, [x26, x27, lsl #3]     // db_idx
-    ldr x9, [x21, #(IM_ISSUES + V_N)] // slot
-    stp x9, xzr, [sp, #-16]!
-    add x0, x21, #IM_ISSUES
-    mov x1, #ISSUE_SIZE
-    bl imp_vec_push
-    mov x12, x0                     // dst
-    ldp x9, xzr, [sp], #16
+    b.hs 75f
+    ldr x23, [x26, x27, lsl #3]
     ldr x10, [x20, #(HY_ISSUES + V_P)]
     mov x11, #ISSUE_SIZE
-    madd x1, x23, x11, x10
-    mov x0, x12
+    madd x25, x23, x11, x10         // the issue
+    add x0, sp, #(96 + 48)
+    ldp x1, x2, [x25, #I_ID]
+    bl SYM(set_find)
+    tbnz x0, #63, 1f
+    str x0, [sp, #-16]!             // the line's row is its row now, and what hangs on it goes
+    add x0, x21, #IM_LABELS
+    mov x1, #LBR_SIZE
+    add x2, x25, #I_ID
+    mov x3, #LBR_ISSUE
+    bl imp_rows_drop
+    add x0, x21, #IM_DEPS
+    mov x1, #DPR_SIZE
+    add x2, x25, #I_ID
+    mov x3, #DPR_ISSUE
+    bl imp_rows_drop
+    add x0, x21, #IM_COMMENTS
+    mov x1, #CMR_SIZE
+    add x2, x25, #I_ID
+    mov x3, #CMR_ISSUE
+    bl imp_rows_drop
+    b 2f
+1:  add x0, x21, #IM_ISSUES
+    mov x1, #ISSUE_SIZE
+    bl imp_vec_push
+    ldr x9, [x21, #(IM_ISSUES + V_N)]
+    sub x9, x9, #1
+    str x9, [sp, #-16]!
+2:  ldr x9, [sp]
+    ldr x10, [x21, #(IM_ISSUES + V_P)]
+    mov x11, #ISSUE_SIZE
+    madd x0, x9, x11, x10
+    mov x1, x25
     mov x2, #ISSUE_SIZE
-    stp x9, x12, [sp, #-16]!
     bl imp_memcpy
-    ldp x9, x12, [sp], #16
-    // hash
+    ldr x9, [sp]
+    add sp, sp, #16
     ldr x10, [x20, #(HY_HASHES + V_P)]
     add x10, x10, x23, lsl #4
     ldp x13, x14, [x10]
@@ -8848,105 +8296,58 @@ imp_merge_into_db:
     ldr x10, [x20, #HY_ISS_LBLS]
     add x10, x10, x23, lsl #5
     ldp x11, x13, [x10, #V_P]
-    stp x12, xzr, [sp, #-16]!
+66: cbz x13, 67f
     stp x11, x13, [sp, #-16]!
-66: ldp x11, x13, [sp]
-    cbz x13, 67f
-    sub x13, x13, #1
-    add x14, x11, #16
-    stp x14, x13, [sp]
-    stp x11, xzr, [sp, #-16]!
     add x0, x21, #IM_LABELS
     mov x1, #LBR_SIZE
-    bl imp_vec_push
-    ldp x11, xzr, [sp], #16
-    ldr x12, [sp, #16]
-    ldp x9, x10, [x12, #I_ID]
+    bl imp_row_push
+    ldp x9, x10, [x25, #I_ID]
     stp x9, x10, [x0, #LBR_ISSUE]
+    ldp x11, x13, [sp], #16
     ldp x9, x10, [x11]
     stp x9, x10, [x0, #LBR_LABEL]
+    add x11, x11, #16
+    sub x13, x13, #1
     b 66b
-67: add sp, sp, #32
-    // comments
+67: // links
+    ldr x10, [x20, #HY_ISS_DEPS]
+    add x10, x10, x23, lsl #5
+    ldp x11, x13, [x10, #V_P]
+68: cbz x13, 69f
+    stp x11, x13, [sp, #-16]!
+    add x0, x21, #IM_DEPS
+    mov x1, #DPR_SIZE
+    bl imp_row_push
+    ldr x1, [sp]
+    mov x2, #DPR_ROWID
+    bl imp_memcpy
+    ldp x11, x13, [sp], #16
+    add x11, x11, #DPR_SIZE
+    sub x13, x13, #1
+    b 68b
+69: // comments
     ldr x10, [x20, #HY_ISS_CMTS]
     add x10, x10, x23, lsl #5
     ldp x11, x13, [x10, #V_P]
+70: cbz x13, 71f
     stp x11, x13, [sp, #-16]!
-68: ldp x11, x13, [sp]
-    cbz x13, 69f
-    sub x13, x13, #1
-    add x14, x11, #CMR_SIZE
-    stp x14, x13, [sp]
-    stp x11, xzr, [sp, #-16]!
+    mov x0, x11
+    add x1, x21, #IM_COMMENTS
+    add x2, sp, #(32 + 16)
+    bl imp_give_number
     add x0, x21, #IM_COMMENTS
     mov x1, #CMR_SIZE
     bl imp_vec_push
-    ldp x1, xzr, [sp], #16
+    ldr x1, [sp]
     mov x2, #CMR_SIZE
     bl imp_memcpy
-    b 68b
-69: add sp, sp, #16
-    add x27, x27, #1
+    ldp x11, x13, [sp], #16
+    add x11, x11, #CMR_SIZE
+    sub x13, x13, #1
+    b 70b
+71: add x27, x27, #1
     b .Lfr_pres_l
 
-.Lfr_deps:
-    // Build final_set over mat->issues and emit deps (incoming via imp_add_issue_deps, preserved from HY_ISS_DEPS)
-    ldp x9, x10, [x21, #(IM_ISSUES + V_P)]
-    stp x9, x10, [sp, #(160 + 48 + S_ISSUES)]
-    mov x0, x9
-    mov x1, #ISSUE_SIZE
-    mov x2, x10
-    add x3, sp, #(160 + 48 + S_HASH)
-    add x4, sp, #(160 + 48 + S_HASH_MASK)
-    bl imp_ht_build
-
-    // 0 .. x25-1: incoming issues
-    mov x27, #0
-71: cmp x27, x25
-    b.hs 72f
-    ldr x10, [x21, #(IM_ISSUES + V_P)]
-    mov x11, #ISSUE_SIZE
-    madd x10, x27, x11, x10
-    stp x10, xzr, [sp, #-16]!
-    ldp x0, x1, [x10, #I_CREATED_AT]
-    add x2, sp, #(416 + 48 + 16)
-    bl imp_date_to_rfc_plus
-    ldp x10, xzr, [sp], #16
-    cbnz x0, .Lmid_err_sp48
-    mov x0, x10
-    add x1, sp, #(416 + 48)
-    add x2, sp, #(160 + 48)
-    add x3, x21, #IM_DEPS
-    bl imp_add_issue_deps
-    add x27, x27, #1
-    b 71b
-72: // Preserved DB issues' deps
-    ldp x26, x24, [sp, #V_P]
-    mov x27, #0
-73: cmp x27, x24
-    b.hs 75f
-    ldr x23, [x26, x27, lsl #3]
-    ldr x10, [x20, #HY_ISS_DEPS]
-    add x10, x10, x23, lsl #5
-    ldp x11, x12, [x10, #V_P]
-    stp x11, x12, [sp, #-16]!
-74: ldp x11, x12, [sp]
-    cbz x12, 741f
-    sub x12, x12, #1
-    add x13, x11, #DPR_SIZE
-    stp x13, x12, [sp]
-    stp x11, xzr, [sp, #-16]!
-    add x0, x21, #IM_DEPS
-    mov x1, #DPR_SIZE
-    bl imp_vec_push
-    ldp x1, xzr, [sp], #16
-    mov x2, #DPR_SIZE
-    bl imp_memcpy
-    b 74b
-741:
-    add sp, sp, #16
-    add x27, x27, #1
-    b 73b
 75: // Finalize force/rebuild counts & comment sort
     ldr x9, [sp, #32]
     str x9, [x21, #IM_MAX_CMT_ID]
@@ -8968,6 +8369,8 @@ imp_merge_into_db:
     ldr x11, [sp, #(96 + 48 + S_COUNT)] // inc_set.count
     str x11, [x22, #IR_CREATED]
     str x9, [x22, #IR_TOMB_SKIP]
+    ldr x11, [sp, #(96 + 48 + S_DUP_CMTS)]
+    str x11, [x22, #IR_DUP_CMTS]
 77: add sp, sp, #48
 
     // ========================================================================
@@ -8986,12 +8389,6 @@ imp_merge_into_db:
     mov x1, x0
     add x0, sp, #352
     bl SYM(hex32)
-
-    // Compute jsonl_row_hashes from original disk JSONL (using inc_set)
-    ldr x0, [x19, #IMA_JSONL]
-    add x1, sp, #96
-    add x2, sp, #400
-    bl imp_build_row_hashes
 
     // Format import_omitted_ids JSON array (only stored when non-empty; deleted when empty!)
     ldr x9, [sp, #(320 + V_N)]
@@ -9164,6 +8561,1393 @@ imp_merge_into_db:
     ret
 
 // ============================================================================
+// SECTION 7b: The file's lines beside a database that is there: what is new, newer or the same (tables.S: change_import writes it)
+// ============================================================================
+
+// imp_key_add(x0 = VEC *keys, x1 = p, x2 = n, x3 = index): a text and the issue that has it
+#define KEY_SIZE 24
+.p2align 2
+imp_key_add:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x1
+    mov x20, x2
+    mov x21, x3
+    mov x1, #KEY_SIZE
+    bl imp_vec_push
+    stp x19, x20, [x0]
+    str x21, [x0, #16]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_key_index(x0 = VEC *keys): its table, right behind the VEC
+.p2align 2
+imp_key_index:
+    add x3, x0, #V_SIZE
+    add x4, x0, #(V_SIZE + 8)
+    ldp x9, x2, [x0, #V_P]
+    mov x0, x9
+    mov x1, #KEY_SIZE
+    b imp_ht_build
+
+// imp_key_find(x0 = const VEC *keys, x1 = p, x2 = n) -> the first issue that has it, or -1
+.p2align 2
+imp_key_find:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x4, x1
+    mov x5, x2
+    ldp x2, x3, [x0, #V_SIZE]
+    ldr x19, [x0, #V_P]
+    mov x0, x19
+    mov x1, #KEY_SIZE
+    bl imp_ht_find
+    tbnz x0, #63, 1f
+    mov x9, #KEY_SIZE
+    madd x9, x0, x9, x19
+    ldr x0, [x9, #16]
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_is_tombstone(x0 = const ISSUE *) -> 1 or 0
+.p2align 2
+imp_is_tombstone:
+    add x0, x0, #I_STATUS
+    ADDR x1, imp_s_tombstone
+    mov x2, #9
+    b imp_str_eq
+
+// imp_line_comments(x0 = const ISSUE *line, x1 = const STR *target, x2 = CMR **out, x3 = C_GIVEN or C_NUMBER): the line's comments, as the
+// target's, with that number. 0 or NOT_MINE
+.p2align 2
+imp_line_comments:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x1
+    mov x25, x2
+    mov x23, x3
+    ldr x20, [x0, #I_COMMENTS]
+    ldr w21, [x0, #I_NCOMMENTS]
+    mov x9, #CMR_SIZE
+    mul x0, x21, x9
+    bl SYM(arena_alloc)
+    str x0, [x25]
+    mov x22, x0
+1:  cbz x21, 8f
+    ldr x9, [x20, x23]
+    str x9, [x22, #CMR_ID]
+    ldp x9, x10, [x19]
+    stp x9, x10, [x22, #CMR_ISSUE]
+    ldp x9, x10, [x20, #C_AUTHOR]
+    stp x9, x10, [x22, #CMR_AUTHOR]
+    ldp x9, x10, [x20, #C_TEXT]
+    stp x9, x10, [x22, #CMR_TEXT]
+    ldr x9, [x20, #C_ORDER]
+    str x9, [x22, #CMR_SEC_OFF]
+    ldr w9, [x20, #(C_ORDER + 8)]
+    str w9, [x22, #CMR_NS_OFF]
+    ldp x0, x1, [x20, #C_CREATED_AT]
+    add x2, x22, #CMR_CREATED
+    bl imp_date_to_rfc_plus
+    cbnz x0, 9f
+    add x20, x20, #COMMENT_SIZE
+    add x22, x22, #CMR_SIZE
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_comment_order(x0 = const CMR *a, x1 = const CMR *b) -> below 0, 0 or above: by date, author, text and number
+.p2align 2
+imp_comment_order:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #CMR_SEC_OFF]
+    ldr w1, [x19, #CMR_NS_OFF]
+    ldr x2, [x20, #CMR_SEC_OFF]
+    ldr w3, [x20, #CMR_NS_OFF]
+    bl imp_cmp_dates
+    cbnz x0, 9f
+    add x0, x19, #CMR_AUTHOR
+    add x1, x20, #CMR_AUTHOR
+    bl SYM(k_compare)
+    cbnz x0, 9f
+    add x0, x19, #CMR_TEXT
+    add x1, x20, #CMR_TEXT
+    bl SYM(k_compare)
+    cbnz x0, 9f
+    ldr x9, [x19, #CMR_ID]
+    ldr x10, [x20, #CMR_ID]
+    mov x0, #0
+    cmp x9, x10
+    b.eq 9f
+    mov x0, #1
+    b.gt 9f
+    mov x0, #-1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_union(x0 = const CMR *first, x1 = how many, x2 = const CMR *second, x3 = how many, x4 = STR-like out: address and number): the first
+// ones, and those of the second that aren't among them, each as often as it is there. If there are some, all are sorted, and a number that
+// two have stays with the one in front: the other gets 0, a new one. 0 or NOT_MINE. union_comment_lists in br's sync/mod.rs.
+.p2align 2
+imp_union:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96] = out
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    str x4, [sp, #96]
+    stp x19, x20, [x4]
+    cbz x22, 8f
+    add x0, x20, x22
+    mov x9, #CMR_SIZE
+    mul x0, x0, x9
+    bl SYM(arena_alloc)
+    mov x23, x0                     // both
+    mov x24, x20                    // how many there are
+    mov x1, x19
+    mov x9, #CMR_SIZE
+    mul x2, x20, x9
+    bl imp_memcpy
+
+    mov x25, #0                     // each of the second
+1:  cmp x25, x22
+    b.hs 4f
+    mov x9, #CMR_SIZE
+    madd x26, x25, x9, x21
+    mov x27, #0                     // how often the first has it
+    mov x28, #0
+2:  cmp x28, x20
+    b.hs 25f
+    mov x9, #CMR_SIZE
+    madd x0, x28, x9, x19
+    mov x1, x26
+    bl imp_cmt_tuple_eq
+    add x27, x27, x0
+    add x28, x28, #1
+    b 2b
+25: mov x28, #0                     // less those that came before in the second
+3:  cbz x27, 35f
+    cmp x28, x25
+    b.hs 38f
+    mov x9, #CMR_SIZE
+    madd x0, x28, x9, x21
+    mov x1, x26
+    bl imp_cmt_tuple_eq
+    sub x27, x27, x0
+    add x28, x28, #1
+    b 3b
+35: mov x9, #CMR_SIZE
+    madd x0, x24, x9, x23
+    mov x1, x26
+    mov x2, #CMR_SIZE
+    bl imp_memcpy
+    add x24, x24, #1
+38: add x25, x25, #1
+    b 1b
+
+4:  cmp x24, x20
+    b.eq 8f                         // none came: the first ones as they are
+    ldr x9, [sp, #96]
+    stp x23, x24, [x9]
+    mov x25, #1                     // sorted by putting each in its place
+5:  cmp x25, x24
+    b.hs 6f
+    mov x26, x25
+55: cbz x26, 58f
+    mov x9, #CMR_SIZE
+    madd x27, x26, x9, x23
+    sub x28, x27, #CMR_SIZE
+    mov x0, x28
+    mov x1, x27
+    bl imp_comment_order
+    cmp x0, #0
+    b.le 58f
+    ldp q0, q1, [x27]
+    ldp q2, q3, [x28]
+    stp q2, q3, [x27]
+    stp q0, q1, [x28]
+    ldp q0, q1, [x27, #32]
+    ldp q2, q3, [x28, #32]
+    stp q2, q3, [x27, #32]
+    stp q0, q1, [x28, #32]
+    ldp q0, q1, [x27, #64]
+    ldp q2, q3, [x28, #64]
+    stp q2, q3, [x27, #64]
+    stp q0, q1, [x28, #64]
+    sub x26, x26, #1
+    b 55b
+58: add x25, x25, #1
+    b 5b
+
+6:  mov x25, #0                     // a number that one in front has, and the dates as br writes them
+65: cmp x25, x24
+    b.hs 8f
+    mov x9, #CMR_SIZE
+    madd x26, x25, x9, x23
+    ldp x0, x1, [x26, #CMR_CREATED]
+    add x2, x26, #CMR_CREATED
+    bl imp_date_to_rfc_plus
+    cbnz x0, 9f
+    ldr x10, [x26, #CMR_ID]
+    cmp x10, #0
+    b.le 69f
+    mov x11, x23
+67: cmp x11, x26
+    b.hs 69f
+    ldr x12, [x11, #CMR_ID]
+    cmp x12, x10
+    b.eq 68f
+    add x11, x11, #CMR_SIZE
+    b 67b
+68: str xzr, [x26, #CMR_ID]
+69: add x25, x25, #1
+    b 65b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// imp_same_columns(x0 = const DB_VAL a[39], x1 = const DB_VAL b[39]) -> 1 if they say the same of an issue. br doesn't look at content_hash (1),
+// created_at (13), updated_at (15) and source_repo_path (36) there, and an empty text is as none.
+.p2align 2
+imp_same_columns:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+1:  cmp x21, #1
+    b.eq 5f
+    cmp x21, #13
+    b.eq 5f
+    cmp x21, #15
+    b.eq 5f
+    cmp x21, #36
+    b.eq 5f
+    ldr x9, [x19, #DV_TYPE]
+    ldr x10, [x20, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 2f
+    ldr x11, [x19, #DV_LEN]
+    cbnz x11, 2f
+    mov x9, #DB_VAL_NULL
+2:  cmp x10, #DB_VAL_TEXT
+    b.ne 3f
+    ldr x11, [x20, #DV_LEN]
+    cbnz x11, 3f
+    mov x10, #DB_VAL_NULL
+3:  cmp x9, x10
+    b.ne 8f
+    cbz x9, 5f                      // DB_VAL_NULL
+    cmp x9, #DB_VAL_INT
+    b.ne 4f
+    ldr x9, [x19, #DV_INT]
+    ldr x10, [x20, #DV_INT]
+    cmp x9, x10
+    b.ne 8f
+    b 5f
+4:  cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, x19, #DV_PTR
+    add x1, x20, #DV_PTR
+    bl imp_str_eq_str
+    cbz x0, 8f
+5:  add x19, x19, #DV_SIZE
+    add x20, x20, #DV_SIZE
+    add x21, x21, #1
+    cmp x21, #39
+    b.lo 1b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_same_links(x0 = const VEC *a, x1 = const VEC *b, both of DPR_*) -> 1 if each link of one is in the other, 0 if not, NOT_MINE.
+// No two of an issue have the same target and type.
+.p2align 2
+imp_same_links:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80..95] = DATE, [sp, #96..111] = DATE
+    ldp x19, x20, [x0, #V_P]
+    ldp x21, x22, [x1, #V_P]
+    cmp x20, x22
+    b.ne 8f
+1:  cbz x20, 7f
+    mov x23, x21
+    mov x24, x22
+2:  cbz x24, 8f
+    add x0, x19, #DPR_TARGET
+    add x1, x23, #DPR_TARGET
+    bl imp_str_eq_str
+    cbz x0, 3f
+    add x0, x19, #DPR_TYPE
+    add x1, x23, #DPR_TYPE
+    bl imp_str_eq_str
+    cbnz x0, 4f
+3:  add x23, x23, #DPR_SIZE
+    sub x24, x24, #1
+    b 2b
+4:  mov x25, #DPR_BY                // who, the metadata and the thread
+5:  add x0, x19, x25
+    add x1, x23, x25
+    bl imp_str_eq_str
+    cbz x0, 8f
+    add x25, x25, #16
+    cmp x25, #DPR_THREAD
+    b.ls 5b
+    ldp x0, x1, [x19, #DPR_CREATED]
+    add x2, sp, #80
+    bl imp_parse_date_any
+    cbnz x0, 9f
+    ldp x0, x1, [x23, #DPR_CREATED]
+    add x2, sp, #96
+    bl imp_parse_date_any
+    cbnz x0, 9f
+    ldr x0, [sp, #80]
+    ldr w1, [sp, #88]
+    ldr x2, [sp, #96]
+    ldr w3, [sp, #104]
+    bl imp_cmp_dates
+    cbnz x0, 8f
+    add x19, x19, #DPR_SIZE
+    sub x20, x20, #1
+    b 1b
+7:  mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// imp_same_labels(x0 = const VEC *stored of STR, x1 = const ISSUE *line) -> 1 or 0. Both are sorted, and have each once
+.p2align 2
+imp_same_labels:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldp x19, x21, [x0, #V_P]
+    ldr x20, [x1, #I_LABELS]
+    ldr w9, [x1, #I_NLABELS]
+    cmp x21, x9
+    b.ne 8f
+1:  cbz x21, 7f
+    mov x0, x19
+    mov x1, x20
+    bl imp_str_eq_str
+    cbz x0, 8f
+    add x19, x19, #16
+    add x20, x20, #16
+    sub x21, x21, #1
+    b 1b
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// What the work on an existing database holds
+#define MP_HY         0     // HYD *
+#define MP_LOST       8     // uint64_t: the lines that don't say what the database has when all is done
+#define MP_NOW        16    // STR
+#define MP_TMP        32    // STR
+#define MP_SEEN       48    // uint8_t *: the issues of the database that a line is for
+#define MP_ACTIONS    56    // IA *
+#define MP_MOVED      64    // VEC of KV: a line's id, and the id that its issue has here
+#define MP_OMIT       96    // VEC of STR
+#define MP_ROWS       128   // VEC of IMPORT_ROW
+#define MP_CERTS      160   // VEC of KV
+#define MP_BEFORE     192   // VEC of KV
+#define MP_BEHIND     224   // VEC of KV
+#define MP_PREFIXED   256   // VEC of IMPORT_RENAME
+#define MP_REFS       288   // VEC of the external_refs, and its table (48)
+#define MP_HASHES     336   // VEC of the hashes, and its table (48)
+#define MP_LINKS      384   // VEC of DPR
+#define MP_UNION      416   // CMR *, how many
+#define MP_HEX        432   // STR
+#define MP_WITNESS    448   // STR
+#define MP_MTIME      464   // STR
+#define MP_BYTES      480   // STR
+#define MP_RHASHES    496   // STR
+#define MP_SET        512   // SET (64)
+#define MP_SHA        576   // 32 bytes
+#define MP_CHANGE     608   // CHANGE (64)
+#define MP_PLAN       672   // IMPORT_PLAN (96)
+#define MP_COUNTERS   768   // VEC of CC
+#define MP_OLD_VALS   800   // DB_VAL *
+#define MP_DISPLACED  808   // uint64_t: the line's issue takes the place of another one, which the file has under another id
+#define MP_STUCK      816   // const ISSUE *: the first one here that has comments and whose id another one takes
+#define MP_SIZE       832
+
+// imp_displaced(x0 = const SET *file, x1 = const ISSUE *here) -> 1 if the file has that issue unchanged under another id (the first one with its
+// date, author and title is asked), 0 if not, or NOT_MINE. IncomingIssueIdentity in br's sync/mod.rs.
+.p2align 2
+imp_displaced:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR, [sp, #64..79] = STR
+    mov x19, x1
+    ldp x20, x21, [x0, #S_ISSUES]
+1:  cbz x21, 8f
+    ldr x0, [x19, #I_CREATED_SEC]
+    ldr w1, [x19, #I_CREATED_NS]
+    ldr x2, [x20, #I_CREATED_SEC]
+    ldr w3, [x20, #I_CREATED_NS]
+    bl imp_cmp_dates
+    cbnz x0, 2f
+    add x0, x19, #I_CREATED_BY
+    add x1, x20, #I_CREATED_BY
+    bl imp_str_eq_str
+    cbz x0, 2f
+    add x0, x19, #I_TITLE
+    add x1, x20, #I_TITLE
+    bl imp_str_eq_str
+    cbnz x0, 3f
+2:  add x20, x20, #ISSUE_SIZE
+    sub x21, x21, #1
+    b 1b
+3:  mov x0, x19
+    add x1, sp, #48
+    bl imp_content_hash
+    cbnz x0, 9f
+    mov x0, x20
+    add x1, sp, #64
+    bl imp_content_hash
+    cbnz x0, 9f
+    add x0, sp, #48
+    add x1, sp, #64
+    bl imp_str_eq_str
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_say_collision(x0 = const ISSUE *line, x1 = const ISSUE *here): what br says of two issues with one id, for main.S (CTX_FAULT)
+.p2align 2
+imp_say_collision:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR, the line's date, [sp, #64..79] = STR, the other one, [sp, #80..95] = DATE
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #I_CREATED_SEC]
+    ldr w10, [x19, #I_CREATED_NS]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    add x1, sp, #48
+    bl imp_fmt_rfc_plus
+    ldr x9, [x20, #I_CREATED_SEC]
+    ldr w10, [x20, #I_CREATED_NS]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    add x1, sp, #64
+    bl imp_fmt_rfc_plus
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    ADDR x0, imp_col_1
+    mov x1, #imp_col_1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x20, #I_ID]
+    bl SYM(out_bytes)
+    ADDR x0, imp_col_2
+    mov x1, #imp_col_2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, imp_col_3
+    mov x1, #imp_col_3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x20, #I_ID]
+    bl SYM(out_bytes)
+    ADDR x0, imp_col_2
+    mov x1, #imp_col_2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    ADDR x0, imp_col_4
+    mov x1, #imp_col_4_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_sync_conflict)
+    mov x1, x22
+    bl SYM(fault_keep)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_say_stuck(x0 = const ISSUE *here): what br says of an issue whose id another one takes, and which has comments
+.p2align 2
+imp_say_stuck:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ADDR x0, imp_stuck_1
+    mov x1, #imp_stuck_1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #I_ID]
+    bl SYM(out_bytes)
+    ADDR x0, imp_stuck_2
+    mov x1, #imp_stuck_2_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #32
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #32]
+    bl SYM(error_sync_conflict)
+    mov x1, x20
+    bl SYM(fault_keep)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_last_comment(x0 = const SET *file) -> the highest number of a comment, or 0. Leaf.
+.p2align 2
+imp_last_comment:
+    ldp x9, x10, [x0, #S_ISSUES]
+    mov x0, #0
+1:  cbz x10, 4f
+    ldr x11, [x9, #I_COMMENTS]
+    ldr w12, [x9, #I_NCOMMENTS]
+2:  cbz x12, 3f
+    ldr x13, [x11, #C_NUMBER]
+    cmp x13, x0
+    csel x0, x13, x0, gt
+    add x11, x11, #COMMENT_SIZE
+    sub x12, x12, #1
+    b 2b
+3:  add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 1b
+4:  ret
+
+// imp_give_number(x0 = CMR *, x1 = const VEC *stored of CMR, x2 = int64_t *last): the comment keeps its number if it is above 0 and none of
+// those has it, or gets the next one. Leaf.
+.p2align 2
+imp_give_number:
+    ldr x9, [x0, #CMR_ID]
+    ldr x10, [x2]
+    cmp x9, #0
+    b.le 3f
+    cmp x9, x10
+    b.gt 4f                         // none is above the last one
+    ldp x11, x12, [x1, #V_P]
+1:  cbz x12, 5f
+    ldr x13, [x11, #CMR_ID]
+    cmp x13, x9
+    b.eq 3f
+    add x11, x11, #CMR_SIZE
+    sub x12, x12, #1
+    b 1b
+3:  add x9, x10, #1
+    str x9, [x0, #CMR_ID]
+4:  str x9, [x2]
+5:  ret
+
+// imp_merge_in_place(x0 = const IMP_MERGE_ARGS *): an import that keeps what is there, `sync --import-only` and what a command does before it
+// answers. IMA_PAGER_OUT has the changed pages. 0 or NOT_MINE. stream_import_actions_in_tx in br's sync/mod.rs.
+.p2align 2
+imp_merge_in_place:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // args
+    ldr x0, [x19, #IMA_NOW]
+    bl imp_valid_date
+    cbnz x0, .Lmp_no
+    mov x0, #MP_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    ldr x0, [x19, #IMA_OLD_DB]
+    add x1, x28, #MP_HY
+    mov x2, #1
+    bl imp_hydrate_old_db
+    cbnz x0, .Lmp_no
+    ldr x20, [x28, #MP_HY]
+    ldr x0, [x19, #IMA_JSONL]
+    add x1, x28, #MP_SET
+    bl SYM(jsonl_read)
+    cbnz x0, .Lmp_no
+    mov x0, #IR_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0                     // IMPORT_RESULT *
+    ldr x0, [x19, #IMA_JSONL]
+    bl imp_count_nonblank_lines
+    ldr x9, [x28, #(MP_SET + S_COUNT)]
+    sub x9, x0, x9
+    str x9, [x22, #IR_SKIPPED]      // the wisps
+    ldr x9, [x28, #(MP_SET + S_DUP_CMTS)]
+    str x9, [x22, #IR_DUP_CMTS]
+    mov x9, #1
+    str x9, [x22, #IR_BLK_REBUILT]
+    ldr x0, [x19, #IMA_NOW]
+    add x1, x28, #MP_NOW
+    bl imp_fmt_rfc_plus
+
+    ldr x0, [x19, #IMA_JSONL]       // before the lines get the ids that their issues have here
+    add x1, x28, #MP_SET
+    add x2, x28, #MP_RHASHES
+    bl imp_build_row_hashes
+    cbnz x0, .Lmp_no
+    ldr x9, [x19, #IMA_FLAGS]
+    tbz x9, #2, 2f                  // IMPF_RENAME_PREFIX
+    ldr x24, [x19, #IMA_PREFIX]
+    cbz x24, 1f
+    ldr x9, [x24, #8]
+    cbnz x9, 15f
+1:  add x0, x20, #HY_CONFIG
+    ADDR x1, imp_ck_prefix
+    mov x2, #imp_ck_prefix_len
+    bl imp_kv_find
+    cbz x0, .Lmp_no                 // br finds one in the file then, and keeps it
+    add x24, x0, #KV_V
+    ldr x9, [x24, #8]
+    cbz x9, .Lmp_no
+15: add x0, x28, #MP_SET
+    mov x1, x24
+    mov x2, x20
+    add x3, x28, #MP_PREFIXED
+    bl imp_apply_prefix_renames
+    cbnz x0, .Lmp_no
+    ldp x9, x10, [x28, #(MP_PREFIXED + V_P)]
+    str x10, [x22, #IR_NRENAMES]
+    str x9, [x22, #IR_RENAMES]
+2:  // What a line is matched with: an external_ref, an id, and the hash of an issue that isn't deleted
+    ldp x24, x25, [x20, #(HY_ISSUES + V_P)]
+    mov x23, #0
+3:  cmp x23, x25
+    b.hs 4f
+    ldp x1, x2, [x24, #I_EXTERNAL_REF]
+    cbz x2, 35f
+    add x0, x28, #MP_REFS
+    mov x3, x23
+    bl imp_key_add
+35: mov x0, x24
+    bl imp_is_tombstone
+    cbnz x0, 38f
+    ldr x9, [x20, #(HY_HASHES + V_P)]
+    add x9, x9, x23, lsl #4
+    ldp x1, x2, [x9]
+    add x0, x28, #MP_HASHES
+    mov x3, x23
+    bl imp_key_add
+38: add x24, x24, #ISSUE_SIZE
+    add x23, x23, #1
+    b 3b
+4:  add x0, x28, #MP_REFS
+    bl imp_key_index
+    add x0, x28, #MP_HASHES
+    bl imp_key_index
+
+    add x0, x25, #16
+    bl SYM(arena_alloc)
+    str x0, [x28, #MP_SEEN]
+    ldr x21, [x28, #(MP_SET + S_ISSUES)]
+    ldr x27, [x28, #(MP_SET + S_COUNT)]
+    mov x9, #IA_SIZE
+    mul x0, x27, x9
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    str x0, [x28, #MP_ACTIONS]
+
+    // ---- What becomes of each line
+    mov x23, #0
+.Lmp_line:
+    cmp x23, x27
+    b.hs .Lmp_moved
+    mov x9, #ISSUE_SIZE
+    madd x24, x23, x9, x21          // the line's issue
+    ldr x10, [x28, #MP_ACTIONS]
+    mov x9, #IA_SIZE
+    madd x25, x23, x9, x10          // IA *
+    mov x0, x24
+    add x1, x25, #IA_INC_HASH
+    bl imp_content_hash
+    cbnz x0, .Lmp_no
+
+    ldp x1, x2, [x24, #I_EXTERNAL_REF]
+    cbz x2, 1f
+    add x0, x28, #MP_REFS
+    bl imp_key_find
+    mov x26, x0
+    tbz x26, #63, .Lmp_known
+1:  ldr x0, [x20, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x20, #HY_HT_TBL]
+    ldr x3, [x20, #HY_HT_MASK]
+    ldp x4, x5, [x24, #I_ID]
+    bl imp_ht_find
+    mov x26, x0
+    tbnz x26, #63, 2f
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x9, x26, x10, x9
+    ldr x0, [x9, #I_CREATED_SEC]
+    ldr w1, [x9, #I_CREATED_NS]
+    ldr x2, [x24, #I_CREATED_SEC]
+    ldr w3, [x24, #I_CREATED_NS]
+    bl imp_cmp_dates
+    cbz x0, .Lmp_known
+    ldr x9, [x20, #(HY_ISSUES + V_P)]   // two issues with one id
+    mov x10, #ISSUE_SIZE
+    madd x1, x26, x10, x9
+    str x1, [x28, #MP_TMP]
+    add x0, x28, #MP_SET
+    bl imp_displaced
+    tbnz x0, #63, .Lmp_no
+    str x0, [x28, #MP_DISPLACED]
+    cbz x0, 15f
+    ldr x9, [x28, #MP_STUCK]
+    cbnz x9, .Lmp_known
+    ldr x9, [x20, #HY_ISS_CMTS]
+    add x9, x9, x26, lsl #5
+    ldr x9, [x9, #V_N]
+    cbz x9, .Lmp_known
+    ldr x9, [x28, #MP_TMP]
+    str x9, [x28, #MP_STUCK]
+    b .Lmp_known
+15: mov x0, x24
+    ldr x1, [x28, #MP_TMP]
+    bl imp_say_collision
+    b .Lmp_no
+2:  ldp x1, x2, [x25, #IA_INC_HASH]
+    add x0, x28, #MP_HASHES
+    bl imp_key_find
+    mov x26, x0
+    tbnz x26, #63, .Lmp_new
+    ldr x9, [x20, #(HY_ISSUES + V_P)]   // unless the file has another issue under that id
+    mov x10, #ISSUE_SIZE
+    madd x9, x26, x10, x9
+    str x9, [x28, #MP_TMP]
+    ldp x1, x2, [x9, #I_ID]
+    add x0, x28, #MP_SET
+    bl SYM(set_find)
+    tbnz x0, #63, .Lmp_known
+    mov x9, #ISSUE_SIZE
+    madd x10, x0, x9, x21
+    ldr x9, [x28, #MP_TMP]
+    ldr x0, [x9, #I_CREATED_SEC]
+    ldr w1, [x9, #I_CREATED_NS]
+    ldr x2, [x10, #I_CREATED_SEC]
+    ldr w3, [x10, #I_CREATED_NS]
+    bl imp_cmp_dates
+    cbnz x0, .Lmp_new
+
+.Lmp_known:
+    str w26, [x25, #IA_DB_IDX]
+    ldr x9, [x28, #MP_SEEN]
+    ldrb w10, [x9, x26]
+    cbnz w10, .Lmp_no               // two lines for one issue
+    mov w10, #1
+    strb w10, [x9, x26]
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x26, x26, x10, x9          // the issue here
+    ldp x9, x10, [x26, #I_ID]
+    stp x9, x10, [x25, #IA_TARGET_ID]
+    add x0, x24, #I_ID
+    add x1, x25, #IA_TARGET_ID
+    bl imp_str_eq_str
+    cbnz x0, 3f
+    add x0, x28, #MP_MOVED
+    mov x1, #KV_SIZE
+    bl imp_vec_push
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x0, #KV_K]
+    ldp x9, x10, [x25, #IA_TARGET_ID]
+    stp x9, x10, [x0, #KV_V]
+3:  ldr x9, [x28, #MP_DISPLACED]
+    str xzr, [x28, #MP_DISPLACED]
+    cbnz x9, 5f
+    mov x0, x26
+    bl imp_is_tombstone
+    cbz x0, 4f
+    mov w9, #3                      // what is deleted stays deleted
+    str w9, [x25, #IA_KIND]
+    ldr x9, [x22, #IR_TOMB_SKIP]
+    add x9, x9, #1
+    str x9, [x22, #IR_TOMB_SKIP]
+    b .Lmp_next
+4:  ldr x0, [x26, #I_UPDATED_SEC]
+    ldr w1, [x26, #I_UPDATED_NS]
+    ldr x2, [x24, #I_UPDATED_SEC]
+    ldr w3, [x24, #I_UPDATED_NS]
+    bl imp_cmp_dates
+    tbnz x0, #63, 5f
+    mov w9, #2
+    str w9, [x25, #IA_KIND]
+    ldr x9, [x22, #IR_SKIPPED]
+    add x9, x9, #1
+    str x9, [x22, #IR_SKIPPED]
+    b .Lmp_next
+5:  mov w9, #1
+    str w9, [x25, #IA_KIND]
+    ldr x9, [x22, #IR_UPDATED]
+    add x9, x9, #1
+    str x9, [x22, #IR_UPDATED]
+    b .Lmp_next
+.Lmp_new:
+    str wzr, [x25, #IA_KIND]
+    mov w9, #-1
+    str w9, [x25, #IA_DB_IDX]
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x25, #IA_TARGET_ID]
+    ldr x9, [x22, #IR_CREATED]
+    add x9, x9, #1
+    str x9, [x22, #IR_CREATED]
+.Lmp_next:
+    add x23, x23, #1
+    b .Lmp_line
+
+    // ---- The links' ends, where an issue has another id here
+.Lmp_moved:
+    ldr x0, [x28, #MP_STUCK]        // this comes behind the collisions of all lines
+    cbz x0, 0f
+    bl imp_say_stuck
+    b .Lmp_no
+0:
+    ldr x9, [x28, #(MP_MOVED + V_N)]
+    cbz x9, .Lmp_rows
+    mov x23, #0
+1:  cmp x23, x27
+    b.hs .Lmp_rows
+    mov x9, #ISSUE_SIZE
+    madd x24, x23, x9, x21
+    ldr x25, [x24, #I_DEPS]
+    ldr w26, [x24, #I_NDEPS]
+2:  cbz x26, 3f
+    add x0, x28, #MP_MOVED
+    add x1, x25, #D_TARGET
+    bl imp_rename_str_if
+    add x25, x25, #DEP_SIZE
+    sub x26, x26, #1
+    b 2b
+3:  add x23, x23, #1
+    b 1b
+
+    // ---- The rows, and which lines say what the database will have
+.Lmp_rows:
+    mov x23, #0
+.Lmp_row:
+    cmp x23, x27
+    b.hs .Lmp_left
+    mov x9, #ISSUE_SIZE
+    madd x24, x23, x9, x21
+    ldr x10, [x28, #MP_ACTIONS]
+    mov x9, #IA_SIZE
+    madd x25, x23, x9, x10
+    ldp x9, x10, [x25, #IA_TARGET_ID]
+    stp x9, x10, [x24, #I_ID]
+
+    mov x0, #(39 * DV_SIZE)         // its columns
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x0, x24
+    add x1, x25, #IA_INC_HASH
+    mov x2, x26
+    bl imp_issue_build_vals
+    cbnz x0, .Lmp_no
+
+    ldr w9, [x24, #I_NDEPS]         // its links
+    ldr x10, [x24, #I_DEPS]
+1:  cbz x9, 2f
+    ldr x11, [x10, #D_METADATA]
+    cbz x11, 15f
+    ldr x11, [x10, #(D_METADATA + 8)]
+    cbz x11, .Lmp_no                // br refuses it
+15: add x10, x10, #DEP_SIZE
+    sub x9, x9, #1
+    b 1b
+2:  add x9, x28, #MP_LINKS
+    stp xzr, xzr, [x9]
+    stp xzr, xzr, [x9, #16]
+    ldp x0, x1, [x24, #I_CREATED_AT]
+    add x2, x28, #MP_TMP
+    bl imp_date_to_rfc_plus
+    cbnz x0, .Lmp_no
+    mov x0, x24
+    add x1, x28, #MP_TMP
+    mov x2, #0                      // those to nothing, too
+    add x3, x28, #MP_LINKS
+    bl imp_add_issue_deps
+    ldr x9, [x28, #(MP_LINKS + V_N)]
+    ldr w10, [x24, #I_NDEPS]
+    cmp x9, x10
+    b.ne .Lmp_no                    // two that became one
+    ldr x10, [x28, #(MP_LINKS + V_P)]
+3:  cbz x9, 4f
+    stp x9, x10, [x28, #MP_TMP]
+    add x0, x10, #DPR_ISSUE
+    add x1, x10, #DPR_TARGET
+    bl imp_str_eq_str
+    cbnz x0, .Lmp_no                // a link to itself
+    ldp x9, x10, [x28, #MP_TMP]
+    add x10, x10, #DPR_SIZE
+    sub x9, x9, #1
+    b 3b
+
+4:  mov x0, x24                     // its comments
+    add x1, x25, #IA_TARGET_ID
+    add x2, x28, #MP_UNION
+    mov x3, #C_GIVEN
+    bl imp_line_comments
+    cbnz x0, .Lmp_no
+    ldr w9, [x24, #I_NCOMMENTS]
+    str x9, [x28, #(MP_UNION + 8)]
+    ldr w10, [x25, #IA_KIND]
+    cbz w10, .Lmp_write             // a new one
+    ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x12, [x20, #HY_ISS_CMTS]
+    add x12, x12, x11, lsl #5
+    ldp x2, x3, [x12, #V_P]
+    ldp x0, x1, [x28, #MP_UNION]
+    add x4, x28, #MP_UNION
+    cmp w10, #1
+    b.ne 5f
+    bl imp_union                    // a newer line: its own and those that only the database has
+    cbnz x0, .Lmp_no
+    b .Lmp_write
+5:  cbz x1, 6f                      // a line that isn't newer adds the comments that the database hasn't
+    mov x5, x0
+    mov x6, x1
+    mov x0, x2
+    mov x1, x3
+    mov x2, x5
+    mov x3, x6
+    bl imp_union
+    cbnz x0, .Lmp_no
+    b 7f
+6:  stp x2, x3, [x28, #MP_UNION]
+7:  ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x12, [x20, #HY_ISS_CMTS]
+    add x12, x12, x11, lsl #5
+    ldr x12, [x12, #V_N]
+    ldr x9, [x28, #(MP_UNION + 8)]
+    cmp x9, x12
+    b.eq 8f
+    add x0, x28, #MP_ROWS
+    mov x1, #IW_SIZE
+    bl imp_vec_push
+    mov w9, #IW_COMMENTS
+    str w9, [x0, #IW_KIND]
+    ldp x9, x10, [x25, #IA_TARGET_ID]
+    stp x9, x10, [x0, #IW_ID]
+    ldp x9, x10, [x28, #MP_UNION]
+    stp x9, x10, [x0, #IW_CMTS]
+8:  // Is the line what the database has?
+    ldr x9, [x28, #(MP_UNION + 8)]
+    ldr w10, [x24, #I_NCOMMENTS]
+    cmp x9, x10
+    b.ne .Lmp_other
+    ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x0, [x20, #HY_ISS_LBLS]
+    add x0, x0, x11, lsl #5
+    mov x1, x24
+    bl imp_same_labels
+    cbz x0, .Lmp_other
+    ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x0, [x20, #HY_ISS_DEPS]
+    add x0, x0, x11, lsl #5
+    add x1, x28, #MP_LINKS
+    bl imp_same_links
+    tbnz x0, #63, .Lmp_no
+    cbz x0, .Lmp_other
+    ldr x9, [x28, #MP_OLD_VALS]
+    cbnz x9, 9f
+    mov x0, #(39 * DV_SIZE)
+    bl SYM(arena_alloc)
+    str x0, [x28, #MP_OLD_VALS]
+9:  ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x0, [x20, #(HY_ISSUES + V_P)]
+    mov x9, #ISSUE_SIZE
+    madd x0, x11, x9, x0
+    ldr x1, [x20, #(HY_HASHES + V_P)]
+    add x1, x1, x11, lsl #4
+    ldr x2, [x28, #MP_OLD_VALS]
+    bl imp_issue_build_vals
+    cbnz x0, .Lmp_no
+    ldr x0, [x28, #MP_OLD_VALS]
+    mov x1, x26
+    bl imp_same_columns
+    cbz x0, .Lmp_other
+    b .Lmp_audit
+
+.Lmp_write:
+    add x0, x28, #MP_ROWS
+    mov x1, #IW_SIZE
+    bl imp_vec_push
+    ldr w9, [x25, #IA_KIND]         // 0 or 1: IW_NEW, IW_IN_PLACE
+    str w9, [x0, #IW_KIND]
+    ldp x9, x10, [x25, #IA_TARGET_ID]
+    stp x9, x10, [x0, #IW_ID]
+    str x26, [x0, #IW_VALS]
+    ldr x9, [x24, #I_LABELS]
+    ldr w10, [x24, #I_NLABELS]
+    stp x9, x10, [x0, #IW_LABELS]
+    ldp x9, x10, [x28, #(MP_LINKS + V_P)]
+    stp x9, x10, [x0, #IW_LINKS]
+    ldp x9, x10, [x28, #MP_UNION]
+    stp x9, x10, [x0, #IW_CMTS]
+    ldr w9, [x24, #I_NCOMMENTS]
+    cmp x9, x10
+    b.ne .Lmp_other                 // the database has comments that the line hasn't
+
+.Lmp_audit:                         // a close that went around the policy: the line says nothing of it
+    ldp x9, x10, [x20, #(HY_CLOSE + V_P)]
+1:  cbz x10, 2f
+    stp x9, x10, [x28, #MP_TMP]
+    mov x0, x9
+    add x1, x25, #IA_TARGET_ID
+    bl imp_str_eq_str
+    cbnz x0, .Lmp_other
+    ldp x9, x10, [x28, #MP_TMP]
+    add x9, x9, #16
+    sub x10, x10, #1
+    b 1b
+2:  add x0, x28, #MP_CERTS
+    mov x1, #KV_SIZE
+    bl imp_vec_push
+    ldp x9, x10, [x25, #IA_TARGET_ID]
+    stp x9, x10, [x0, #KV_K]
+    ldp x9, x10, [x25, #IA_INC_HASH]
+    stp x9, x10, [x0, #KV_V]
+    b .Lmp_row_next
+.Lmp_other:
+    ldr x9, [x28, #MP_LOST]
+    add x9, x9, #1
+    str x9, [x28, #MP_LOST]
+.Lmp_row_next:
+    add x23, x23, #1
+    b .Lmp_row
+
+    // ---- What the file has no line for: import_omitted_ids
+.Lmp_left:
+    ldp x24, x25, [x20, #(HY_ISSUES + V_P)]
+    mov x23, #0
+1:  cmp x23, x25
+    b.hs 5f
+    ldr x9, [x28, #MP_SEEN]
+    ldrb w9, [x9, x23]
+    cbnz w9, 4f
+    ldr w9, [x24, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne 4f
+    ldp x0, x1, [x24, #I_ID]
+    ADDR x2, imp_s_wisp_dash
+    mov x3, #6
+    bl imp_has_text
+    cbnz x0, 4f
+    add x0, x20, #HY_DIRTY
+    ldp x1, x2, [x24, #I_ID]
+    bl imp_kv_find
+    cbnz x0, 4f
+    mov x0, x24
+    bl imp_is_tombstone
+    cbz x0, 3f
+    add x0, x28, #MP_TMP
+    bl SYM(setup_retention_days)
+    cbnz x0, .Lmp_no                // is it one that is old enough to leave the file?
+3:  add x0, x28, #MP_OMIT
+    mov x1, #16
+    bl imp_vec_push
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x0]
+4:  add x24, x24, #ISSUE_SIZE
+    add x23, x23, #1
+    b 1b
+5:  add x0, x28, #MP_BEFORE
+    mov x1, #KV_SIZE
+    bl imp_vec_push
+    mov x24, x0
+    ADDR x9, imp_mk_omit
+    mov x10, #imp_mk_omit_len
+    stp x9, x10, [x24, #KV_K]
+    ldp x0, x1, [x28, #(MP_OMIT + V_P)]
+    cbz x1, 6f                      // none: the row goes
+    add x2, x24, #KV_V
+    bl imp_format_id_list_json
+
+6:  // needs_flush: "true" if a line lost, "false" if it was "true" and nothing is left to say
+    ldr x9, [x28, #MP_LOST]
+    ADDR x24, imp_s_true
+    mov x25, #4
+    cbnz x9, 7f
+    add x0, x20, #HY_META
+    ADDR x1, imp_mk_nflush
+    mov x2, #imp_mk_nflush_len
+    bl imp_kv_find
+    cbz x0, 8f
+    add x0, x0, #KV_V
+    mov x1, x24
+    mov x2, x25
+    bl imp_str_eq
+    cbz x0, 8f
+    add x0, x20, #HY_META
+    ADDR x1, imp_mk_purged
+    mov x2, #imp_mk_purged_len
+    bl imp_kv_find
+    cbnz x0, .Lmp_no                // issues that are gone for good and are still in the file
+    ADDR x24, imp_s_false
+    mov x25, #5
+7:  add x0, x28, #MP_BEFORE
+    ADDR x1, imp_mk_nflush
+    mov x2, #imp_mk_nflush_len
+    mov x3, x24
+    mov x4, x25
+    bl imp_kv_upsert
+
+8:  // What the file is, for the next command
+    ldr x9, [x19, #IMA_JSONL]
+    ldp x0, x1, [x9]
+    add x2, x28, #MP_SHA
+    bl SYM(jsonl_content_hash)
+    mov x0, #64
+    bl SYM(arena_alloc)
+    mov x9, #64
+    stp x0, x9, [x28, #MP_HEX]
+    mov x1, x0
+    add x0, x28, #MP_SHA
+    bl SYM(hex32)
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_limp
+    mov x2, #imp_mk_limp_len
+    ldp x3, x4, [x28, #MP_NOW]
+    bl imp_kv_upsert
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_chash
+    mov x2, #imp_mk_chash_len
+    ldp x3, x4, [x28, #MP_HEX]
+    bl imp_kv_upsert
+    ldr x9, [x19, #IMA_JSONL_PATH]
+    cbz x9, .Lmp_no
+    ldr x0, [x9]
+    cbz x0, .Lmp_no
+    add x1, x28, #MP_HEX
+    add x2, x28, #MP_WITNESS
+    add x3, x28, #MP_MTIME
+    add x4, x28, #MP_BYTES
+    bl imp_build_fast_witness
+    cbnz x0, .Lmp_no
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_mtime
+    mov x2, #imp_mk_mtime_len
+    ldp x3, x4, [x28, #MP_MTIME]
+    bl imp_kv_upsert
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_size
+    mov x2, #imp_mk_size_len
+    ldp x3, x4, [x28, #MP_BYTES]
+    bl imp_kv_upsert
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_fast
+    mov x2, #imp_mk_fast_len
+    ldp x3, x4, [x28, #MP_WITNESS]
+    bl imp_kv_upsert
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_rhash
+    mov x2, #imp_mk_rhash_len
+    ldp x3, x4, [x28, #MP_RHASHES]
+    bl imp_kv_upsert
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_rver
+    mov x2, #imp_mk_rver_len
+    ADDR x3, imp_s_one
+    mov x4, #1
+    bl imp_kv_upsert
+    add x0, x28, #MP_BEHIND
+    ADDR x1, imp_mk_unimp
+    mov x2, #imp_mk_unimp_len
+    ADDR x3, imp_s_false
+    mov x4, #5
+    bl imp_kv_upsert
+
+    // The children of each issue, the new ones, too
+    ldr x24, [x28, #(MP_ROWS + V_P)]
+    ldr x25, [x28, #(MP_ROWS + V_N)]
+1:  cbz x25, 3f
+    ldr w9, [x24, #IW_KIND]
+    cmp w9, #IW_NEW
+    b.ne 2f
+    add x0, x20, #HY_ISSUES
+    mov x1, #ISSUE_SIZE
+    bl imp_vec_push
+    ldp x9, x10, [x24, #IW_ID]
+    stp x9, x10, [x0, #I_ID]        // its id is all that is asked for
+2:  add x24, x24, #IW_SIZE
+    sub x25, x25, #1
+    b 1b
+3:  mov x0, #IM_SIZE
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x20, #(HY_ISSUES + V_P)]
+    stp x9, x10, [x0, #(IM_ISSUES + V_P)]
+    add x1, x28, #MP_COUNTERS
+    bl imp_compute_child_counters
+
+    // ---- And all of it into the database's pages
+    add x24, x28, #MP_PLAN
+    ldp x9, x10, [x28, #(MP_ROWS + V_P)]
+    stp x9, x10, [x24, #IP_ROWS]
+    ldp x9, x10, [x28, #(MP_CERTS + V_P)]
+    stp x9, x10, [x24, #IP_CERTS]
+    ldp x9, x10, [x28, #(MP_BEFORE + V_P)]
+    stp x9, x10, [x24, #IP_BEFORE]
+    ldp x9, x10, [x28, #(MP_BEHIND + V_P)]
+    stp x9, x10, [x24, #IP_BEHIND]
+    ldr x9, [x28, #(MP_COUNTERS + V_P)]
+    ldr x10, [x28, #(MP_COUNTERS + V_N)]
+    stp x9, x10, [x24, #IP_COUNTERS]
+    ldr x9, [x22, #IR_CREATED]
+    ldr x10, [x22, #IR_UPDATED]
+    orr x9, x9, x10
+    cmp x9, #0
+    cset x9, eq
+    str x9, [x24, #IP_ONLY_SKIPS]
+    ldr x9, [x19, #IMA_FLAGS]
+    tst x9, #IMPF_IS_AUTO
+    cset x9, eq
+    str x9, [x24, #IP_PACKED]
+    ldr x0, [x19, #IMA_OLD_DB]
+    ldr x1, [x19, #IMA_PAGER_OUT]
+    bl SYM(pager_open)
+    cbnz x0, .Lmp_no
+    add x25, x28, #MP_CHANGE        // CHANGE: pager, db, setup, actor, now, wish
+    ldr x9, [x19, #IMA_PAGER_OUT]
+    ldr x10, [x19, #IMA_OLD_DB]
+    stp x9, x10, [x25]
+    ldr x9, [x19, #IMA_SETUP]
+    str x9, [x25, #16]
+    ADDR x9, imp_s_import
+    mov x10, #6
+    stp x9, x10, [x25, #24]
+    ldr x9, [x19, #IMA_NOW]
+    ldp x9, x10, [x9]
+    stp x9, x10, [x25, #40]
+    str xzr, [x25, #56]
+    mov x0, x25
+    mov x1, x24
+    bl SYM(change_import)
+    cbnz x0, .Lmp_no
+    ldr x9, [x24, #IP_PRUNED]
+    str x9, [x22, #IR_ORPHANS]
+    ldr x0, [x19, #IMA_RES_OUT]
+    cbz x0, .Lmp_ok
+    mov x1, x22
+    mov x2, #IR_SIZE
+    bl imp_memcpy
+.Lmp_ok:
+    mov x0, #0
+    b .Lmp_ret
+.Lmp_no:
+    mov x0, #NOT_MINE
+.Lmp_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_has_text(x0 = p, x1 = n, x2 = what, x3 = its length) -> 1 if it is somewhere in there
+.p2align 2
+imp_has_text:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+1:  cmp x20, x22
+    b.lo 8f
+    mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(k_equal)
+    cbnz x0, 9f
+    add x19, x19, #1
+    sub x20, x20, #1
+    b 1b
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ============================================================================
 // SECTION 8: Old-Schema (< 19) Safe Audit (import_old_schema_safe)
 // Rules: S13.3.9, beads_rattle shell/src/store.rt::aged & store/old.rt::olds_of / is_carried.
 // ============================================================================
@@ -9190,7 +9974,8 @@ imp_merge_into_db:
 #define OA_HT_TBL       472     // u32 * (for OA_OLDS ids)
 #define OA_HT_MASK      480     // u64
 #define OA_CUR_TBL      488     // u32: 0=labels, 1=deps, 2=comments
-#define OA_SIZE         512
+#define OA_KINDS        496     // uint8_t[64]: KD_* of the active table's columns
+#define OA_SIZE         560
 
 // Old issue record OLR (32 bytes)
 #define OLR_ID          0       // STR (16)
@@ -9525,6 +10310,150 @@ imp_oa_dirty_cb:
     add sp, sp, #224
     ret
 
+// What `br` wants in a column of an older database before it makes a new one of the file (schema_heal.rs, decode_issue and decode_related)
+#define KD_DATE    1                // a date
+#define KD_FLAG    2                // a whole number
+#define KD_NUMBER  3                // one from 0 to 2^31 - 1
+#define KD_TEXT    4                // a text
+#define KD_ROW     5                // no text and no bytes
+#define KD_KIND    15
+#define KD_NEEDED  16               // not NULL
+#define KD_SAID    32               // not blank
+
+// imp_oa_kinds(x0 = OA *, x1 = table of { kind, length, name }): OA_KINDS of the columns in OA_COLS. 0, or NOT_MINE if there are more than
+// 48, or if one that is needed isn't there
+.p2align 2
+imp_oa_kinds:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    add x9, x19, #OA_KINDS
+    stp xzr, xzr, [x9]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    ldp x21, x22, [x19, #(OA_COLS + V_P)]
+    cmp x22, #48
+    b.hi 9f
+1:  ldrb w9, [x20]
+    cbz w9, 8f
+    mov x23, #0
+2:  cmp x23, x22
+    b.hs 4f
+    add x0, x21, x23, lsl #4
+    add x1, x20, #2
+    ldrb w2, [x20, #1]
+    bl imp_str_eq
+    cbnz x0, 3f
+    add x23, x23, #1
+    b 2b
+3:  ldrb w9, [x20]
+    add x10, x19, #OA_KINDS
+    strb w9, [x10, x23]
+    b 5f
+4:  ldrb w9, [x20]
+    tst w9, #KD_NEEDED
+    b.ne 9f
+5:  ldrb w9, [x20, #1]
+    add x20, x20, x9
+    add x20, x20, #2
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// imp_oa_row(x0 = OA *, x1 = const DB_VAL *): 0 if each value is what OA_KINDS says, else 1
+.p2align 2
+imp_oa_row:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = DATE
+    add x19, x0, #OA_KINDS
+    mov x20, x1
+    ldr x21, [x0, #(OA_COLS + V_N)]
+1:  cbz x21, 8f
+    ldrb w22, [x19], #1
+    ldr x9, [x20, #DV_TYPE]
+    and w10, w22, #KD_KIND
+    cbz w10, 7f
+    cbnz x9, 2f                     // DB_VAL_NULL
+    tst w22, #KD_NEEDED
+    b.ne 9f
+    b 7f
+2:  cmp w10, #KD_ROW
+    b.ne 3f
+    cmp x9, #DB_VAL_TEXT
+    b.hs 9f
+    b 7f
+3:  cmp w10, #KD_FLAG
+    b.eq 31f
+    cmp w10, #KD_NUMBER
+    b.ne 4f
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [x20, #DV_INT]
+    lsr x9, x9, #31
+    cbnz x9, 9f
+    b 7f
+31: cmp x9, #DB_VAL_INT
+    b.ne 9f
+    b 7f
+4:  cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [x20, #DV_PTR]
+    bl imp_trim_ascii_ws
+    and w10, w22, #KD_KIND
+    cmp w10, #KD_DATE
+    b.eq 5f
+    cbnz x1, 7f                     // a text
+    tst w22, #KD_SAID
+    b.ne 9f
+    b 7f
+5:  cbnz x1, 6f                     // a date
+    tst w22, #KD_NEEDED
+    b.ne 9f
+    b 7f
+6:  ldp x0, x1, [x20, #DV_PTR]
+    add x2, sp, #48
+    bl imp_parse_date_any
+    cbnz x0, 9f
+7:  add x20, x20, #DV_SIZE
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #1
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// imp_oa_text(x0 = OA *, x1 = const DB_VAL *, x2 = name): x0 = DB_VAL * of the column with that name, which is one of KD_NEEDED
+.p2align 2
+imp_oa_text:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x0, x0, #OA_COLS
+    mov x1, x2
+    bl imp_find_col
+    add x9, x0, x0, lsl #1
+    add x0, x19, x9, lsl #3
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // imp_oa_issue_cb(x0 = DB_ROW *, x1 = OA *oa) -> 0 or 1 (refuse/unreadable)
 .p2align 2
 imp_oa_issue_cb:
@@ -9546,101 +10475,22 @@ imp_oa_issue_cb:
     add x3, sp, #1216
     bl SYM(record_decode)
     cbnz x0, 9f
-    // Validate required columns: id, title, status, priority, issue_type, created_at, updated_at
-    // 1. id (non-blank TEXT)
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_id
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    cmp x0, #48
-    b.hs 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    add x10, x10, x9, lsl #3
-    ldr x11, [x10, #DV_TYPE]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-    ldp x0, x1, [x10, #DV_PTR]
-    str x0, [sp, #1240]
-    str x1, [sp, #1248]
-    bl imp_trim_ascii_ws
-    cbz x1, 9f
-    // 2. title, status, issue_type (TEXT)
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_title
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    ldr x11, [x10, x9, lsl #3]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_status
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    ldr x11, [x10, x9, lsl #3]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_issue_type
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    ldr x11, [x10, x9, lsl #3]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-
-    // 3. priority (INT < 2^31)
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_priority
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    add x10, x10, x9, lsl #3
-    ldr x11, [x10, #DV_TYPE]
-    cmp x11, #DB_VAL_INT
-    b.ne 9f
-    ldr x11, [x10, #DV_INT]
-    tbnz x11, #63, 9f
-    mov x12, #0x80000000
-    cmp x11, x12
-    b.hs 9f
-
-    // 4. created_at (valid date TEXT)
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_created_at
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    add x10, x10, x9, lsl #3
-    ldr x11, [x10, #DV_TYPE]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-    ldp x0, x1, [x10, #DV_PTR]
-    add x2, sp, #1224
-    bl imp_parse_date_any
+    mov x0, x20
+    add x1, sp, #64
+    bl imp_oa_row
     cbnz x0, 9f
-
-    // 5. updated_at (valid date TEXT -> saved in OLR!)
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_updated_at
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #64
-    add x10, x10, x9, lsl #3
-    ldr x11, [x10, #DV_TYPE]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-    ldp x0, x1, [x10, #DV_PTR]
+    mov x0, x20
+    add x1, sp, #64
+    ADDR x2, imp_c_id
+    bl imp_oa_text
+    ldp x9, x10, [x0, #DV_PTR]
+    str x9, [sp, #1240]
+    str x10, [sp, #1248]
+    mov x0, x20
+    add x1, sp, #64
+    ADDR x2, imp_c_updated_at
+    bl imp_oa_text
+    ldp x0, x1, [x0, #DV_PTR]
     add x2, sp, #1224
     bl imp_parse_date_any
     cbnz x0, 9f
@@ -9683,16 +10533,19 @@ imp_oa_issue_cb:
     add sp, sp, #1280
     ret
 
-// imp_oa_owned_cb(x0 = DB_ROW *, x1 = OA *oa) -> 0 or 1 (orphan/bad row -> refuse)
+// imp_oa_owned_cb(x0 = DB_ROW *, x1 = OA *oa) -> 0 or 1 (a row of labels, links or comments that `br` can't read, or whose issue is gone)
 .p2align 2
 imp_oa_owned_cb:
-    sub sp, sp, #304
+    sub sp, sp, #272
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #48..239] = DB_VAL[8] (192B), [sp, #240..255] = DATE, [sp, #256] = ncols
+    // [sp, #48..239] = DB_VAL[8] (192B), [sp, #256] = ncols
     mov x19, x0
     mov x20, x1
+    ldr x9, [x20, #(OA_COLS + V_N)]
+    cmp x9, #8
+    b.hi 9f
     add x0, sp, #48
     mov x1, #192
     bl imp_memzero
@@ -9702,52 +10555,29 @@ imp_oa_owned_cb:
     add x3, sp, #256
     bl SYM(record_decode)
     cbnz x0, 9f
-    // Check issue_id exists in OA_OLDS hash table
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_issue_id
-    bl imp_find_col
-    tbnz x0, #63, 9f
-    cmp x0, #8
-    b.hs 9f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #48
-    add x10, x10, x9, lsl #3
-    ldr x11, [x10, #DV_TYPE]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-    ldp x4, x5, [x10, #DV_PTR]
+    mov x0, x20
+    add x1, sp, #48
+    bl imp_oa_row
+    cbnz x0, 9f
+    ldr x2, [x20, #OA_HT_TBL]
+    cbz x2, 9f                      // no issue at all
+    mov x0, x20
+    add x1, sp, #48
+    ADDR x2, imp_c_issue_id
+    bl imp_oa_text
+    ldp x4, x5, [x0, #DV_PTR]
     ldr x0, [x20, #(OA_OLDS + V_P)]
     mov x1, #OLR_SIZE
     ldr x2, [x20, #OA_HT_TBL]
     ldr x3, [x20, #OA_HT_MASK]
     bl imp_ht_find
-    tbnz x0, #63, 9f                // orphan row -> refuse!
-    // Check optional created_at is NULL, blank, or valid date
-    add x0, x20, #OA_COLS
-    ADDR x1, imp_c_created_at
-    bl imp_find_col
-    tbnz x0, #63, 2f
-    cmp x0, #8
-    b.hs 2f
-    add x9, x0, x0, lsl #1
-    add x10, sp, #48
-    add x10, x10, x9, lsl #3
-    ldr x11, [x10, #DV_TYPE]
-    cbz x11, 2f
-    cmp x11, #DB_VAL_TEXT
-    b.ne 9f
-    ldp x0, x1, [x10, #DV_PTR]
-    bl imp_trim_ascii_ws
-    cbz x1, 2f
-    add x2, sp, #240
-    bl imp_parse_date_any
-    cbnz x0, 9f
-2:  mov x0, #0
+    tbnz x0, #63, 9f                // its issue is gone
+    mov x0, #0
     b 10f
 9:  mov x0, #1
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #304
+    add sp, sp, #272
     ret
 
 // int64_t import_old_schema_safe(const char *db_path, const STR *jsonl, uint32_t *ver_out)
@@ -9851,7 +10681,20 @@ FN(import_old_schema_safe)
     cbnz x0, 2f                     // no -wal -> clean!
     ldr x9, [sp, #168]              // wal.n
     cmp x9, #32
-    b.hi .Lios_nm                   // non-empty WAL on <19 schema -> NOT_MINE (safe!)
+    b.hs .Lios_nm                   // a whole header or more
+    cbnz x9, .Lios_nm               // a torn one `br` moves away and warns: not here yet
+    b 2f
+    add x0, x28, x27                // without its index `br` checks a copy of all of the database: not here
+    ADDR x1, imp_suf_shm
+    mov x2, #5
+    bl imp_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x28
+    sub sp, sp, #STAT_STRUCT
+    mov x2, sp
+    bl SYM(sys_statat)
+    add sp, sp, #STAT_STRUCT
+    cbnz x0, .Lios_nm
 
 2:  // Read user_version (bytes 60..63 BE of page 1)
     ldr w27, [x22, #60]
@@ -9869,6 +10712,9 @@ FN(import_old_schema_safe)
     bl SYM(jsonl_read)
     cbnz x0, .Lios_nm
 
+    add x0, x21, #OA_DB
+    bl SYM(db_old_schema)
+    cbnz x0, .Lios_nm
     // Walk sqlite_master (root = 1) using db.S::tree_walk!
     add x0, x21, #OA_DB
     mov w1, #1
@@ -9906,6 +10752,10 @@ FN(import_old_schema_safe)
     ldp x0, x1, [x21, #OA_SQL_ISSUES]
     add x2, x21, #OA_COLS
     bl imp_ddl_columns
+    mov x0, x21
+    ADDR x1, imp_kinds_issues
+    bl imp_oa_kinds
+    cbnz x0, .Lios_nm
     add x0, x21, #OA_DB
     ldr w1, [x21, #OA_RT_ISSUES]
     ADDR x2, imp_oa_issue_cb
@@ -9922,6 +10772,19 @@ FN(import_old_schema_safe)
     add x3, x21, #OA_HT_TBL
     add x4, x21, #OA_HT_MASK
     bl imp_ht_build
+    mov x24, #0
+0:  add x9, x22, x24, lsl #5        // OLR_SIZE = 32: each finds itself, or there are two of it
+    ldp x4, x5, [x9, #OLR_ID]
+    mov x0, x22
+    mov x1, #OLR_SIZE
+    ldr x2, [x21, #OA_HT_TBL]
+    ldr x3, [x21, #OA_HT_MASK]
+    bl imp_ht_find
+    cmp x0, x24
+    b.ne .Lios_refuse
+    add x24, x24, #1
+    cmp x24, x23
+    b.lo 0b
 
 .Lios_chk_rel:
     // Verify labels, dependencies, comments have no orphan/unreadable rows
@@ -9930,6 +10793,10 @@ FN(import_old_schema_safe)
     ldp x0, x1, [x21, #OA_SQL_LABELS]
     add x2, x21, #OA_COLS
     bl imp_ddl_columns
+    mov x0, x21
+    ADDR x1, imp_kinds_labels
+    bl imp_oa_kinds
+    cbnz x0, .Lios_nm
     add x0, x21, #OA_DB
     ldr w1, [x21, #OA_RT_LABELS]
     ADDR x2, imp_oa_owned_cb
@@ -9941,6 +10808,10 @@ FN(import_old_schema_safe)
     ldp x0, x1, [x21, #OA_SQL_DEPS]
     add x2, x21, #OA_COLS
     bl imp_ddl_columns
+    mov x0, x21
+    ADDR x1, imp_kinds_links
+    bl imp_oa_kinds
+    cbnz x0, .Lios_nm
     add x0, x21, #OA_DB
     ldr w1, [x21, #OA_RT_DEPS]
     ADDR x2, imp_oa_owned_cb
@@ -9952,6 +10823,10 @@ FN(import_old_schema_safe)
     ldp x0, x1, [x21, #OA_SQL_COMMENTS]
     add x2, x21, #OA_COLS
     bl imp_ddl_columns
+    mov x0, x21
+    ADDR x1, imp_kinds_said
+    bl imp_oa_kinds
+    cbnz x0, .Lios_nm
     add x0, x21, #OA_DB
     ldr w1, [x21, #OA_RT_COMMENTS]
     ADDR x2, imp_oa_owned_cb
@@ -10407,7 +11282,7 @@ FN(import_jsonl_to_db)
     add x0, sp, #IJD_JSONL
     add x1, sp, #IJD_SET_PRE
     bl SYM(jsonl_read)
-    cbnz x0, .Lijd_nm
+    cbnz x0, .Lijd_bad_file
 
     // Acquire write + db + jsonl + exclusive opener locks unless caller already holds them!
     tst x21, #IMPF_ALREADY_LOCKED
@@ -10416,6 +11291,16 @@ FN(import_jsonl_to_db)
 3:  add x20, sp, #IJD_HOLD
     mov x0, x19
     mov x1, #HOLD_ALL_WRITE
+    tbz x21, #3, 31f                // IMPF_IS_AUTO: `br` locks issues.jsonl only where it has no database
+    mov x0, x19
+    bl imp_sync_lock_ok
+    cbnz x0, .Lijd_nm
+    mov x0, x19
+    bl SYM(import_locks)
+    mov x1, x0
+    mov x0, x19
+    mov x2, x20
+31:
     mov x2, x20
     bl SYM(hold_take)
     cbnz x0, .Lijd_nm               // lock busy/failed -> NOT_MINE (caller can emit lock error if needed)
@@ -10444,7 +11329,10 @@ FN(import_jsonl_to_db)
     cmp w10, #S_IFREG
     b.ne .Lijd_drop_nm
     ldr x10, [x9, #STAT_SIZE_OFF]
-    cbz x10, .Lijd_fresh_case       // 0-byte empty DB -> fresh recovery!
+    cbnz x10, 41f
+    tbz x21, #3, .Lijd_fresh_case   // 0-byte empty DB -> fresh recovery!
+    b .Lijd_drop_nm                 // before a command `br` makes an empty database of it, or fails, by what lies beside it
+41:
 
     // Non-empty DB exists: try db_open (schema 19)
     ldr x0, [x19, #SU_DB]
@@ -10466,6 +11354,10 @@ FN(import_jsonl_to_db)
     mov x1, x19
     bl SYM(store_ready)
     cbz x0, .Lijd_drop_ok           // already up to date!
+    mov x0, x19                     // a damaged one is br's error, and no import
+    add x1, sp, #IJD_OLD_DB
+    bl SYM(write_ready)
+    cbnz x0, .Lijd_drop_nm
     b .Lijd_do_merge
 
 .Lijd_sync_v19:
@@ -10504,9 +11396,16 @@ FN(import_jsonl_to_db)
     str x9, [x27, #IMA_DB_OUT]
     ldr x9, [x25, #24]
     str x9, [x27, #IMA_RES_OUT]
+    str x19, [x27, #IMA_SETUP]
     mov x0, x27
     bl imp_merge_into_db
     cbnz x0, .Lijd_drop_nm
+    ldr x9, [x25, #8]
+    tst x9, #(IMPF_FORCE | IMPF_REBUILD)
+    b.eq .Lijd_commit
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
     b .Lijd_commit
 
 .Lijd_try_old_schema:
@@ -10517,6 +11416,9 @@ FN(import_jsonl_to_db)
     bl SYM(import_old_schema_safe)
     tbnz x0, #63, .Lijd_drop_nm     // NOT_MINE (corrupt / v20+ / non-v19 13..18)
     cbnz x0, .Lijd_drop_refuse      // 1 = refused (DB-only/dirty/newer rows)!
+    ldr x9, [x25, #8]
+    tst x9, #(IMPF_FORCE | IMPF_REBUILD | IMPF_RENAME_PREFIX)
+    b.ne .Lijd_drop_nm              // `br` makes it again when it opens it, and then once more for these
     // Safe to rebuild into fresh schema-19 DB!
     add x0, x19, #SU_PREFIX         // `br` stores the prefix in a database that it makes
     ldr x1, [x19, #SU_DIR]
@@ -10532,6 +11434,13 @@ FN(import_jsonl_to_db)
     add x5, sp, #IJD_NEW_DB
     ldr x6, [x25, #24]
     bl SYM(import_build_fresh)
+    cbnz x0, .Lijd_drop_nm
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    mov x0, x19
+    ldr w1, [x25, #32]
+    bl imp_notice_old
     cbnz x0, .Lijd_drop_nm
     // For sync --import-only (not auto/force/rebuild/rename): aged schema rebuild reports current!
     ldr x21, [x25, #8]
@@ -10621,6 +11530,12 @@ FN(import_jsonl_to_db)
     cbz x9, .Lijd_nm
     ldr x0, [x25, #40]
     bl SYM(hold_drop)
+    b .Lijd_nm
+.Lijd_bad_file:
+    mov x0, x19
+    add x1, sp, #IJD_JSONL
+    mov x2, x21
+    bl imp_bad_file
 .Lijd_nm:
     mov x0, #NOT_MINE
 .Lijd_ret:
@@ -10704,7 +11619,17 @@ imp_emit_result:
     ADDR x0, imp_txt_issues_nl
     mov x1, #imp_txt_issues_nl_len
     bl SYM(out_bytes)
-2:  // Optional Prefix renames (up to 32 shown)
+2:  ldr x9, [x19, #IR_DUP_CMTS]
+    cbz x9, 25f
+    ADDR x0, imp_txt_dup1
+    mov x1, #imp_txt_dup1_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #IR_DUP_CMTS]
+    bl SYM(out_u64)
+    ADDR x0, imp_txt_dup2
+    mov x1, #imp_txt_dup2_len
+    bl SYM(out_bytes)
+25: // Optional Prefix renames (up to 32 shown)
     ldr x23, [x19, #IR_NRENAMES]
     cbz x23, 5f
     ADDR x0, imp_txt_rn_hdr
@@ -10828,7 +11753,14 @@ imp_emit_result:
 8:  ADDR x0, imp_s_false
     mov x1, #5
 9:  bl SYM(out_bytes)
-    // Optional prefix_renames array
+    ldr x9, [x19, #IR_DUP_CMTS]
+    cbz x9, 95f
+    ADDR x0, imp_js_dup
+    mov x1, #imp_js_dup_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #IR_DUP_CMTS]
+    bl SYM(out_u64)
+95: // Optional prefix_renames array
     ldr x23, [x19, #IR_NRENAMES]
     cbz x23, 12f
     ADDR x0, imp_js_rn
@@ -10941,6 +11873,17 @@ imp_parse_orphan_mode:
 #define CSI_VARS   (CSI_HOLD + H_SIZE)
 // CSI_VARS: +0=use_json, +8=quiet, +16=imp_flags, +24=orphan_mode, +32=orphan_raw, +40=orig_flags
 #define CSI_FRAME  (((CSI_VARS + 64) + 15) & ~15)
+
+// csi_to_disk(x0 = const SETUP *, x1 = IMPF_*): 1 if an import with --no-db makes the database all the same: with --force or --rebuild, of a file
+// that is there
+.p2align 2
+csi_to_disk:
+    ldr w9, [x0, #SU_HAS_JSONL]
+    mov x0, #0
+    cbz w9, 1f
+    tst x1, #(IMPF_FORCE | IMPF_REBUILD)
+    cset x0, ne
+1:  ret
 
 FN(cmd_sync_import)
     sub sp, sp, #CSI_FRAME
@@ -11220,6 +12163,9 @@ FN(cmd_sync_import)
     cbnz x9, .Lcsi_nm
     ldr w9, [x20, #SU_HAS_DB]
     cbz w9, 30f
+    ldr x9, [x22, #16]
+    tst x9, #(IMPF_FORCE | IMPF_REBUILD)
+    b.ne .Lcsi_nm                   // `br` takes the database's place then, and keeps nothing of what only that one had
     sub sp, sp, #STAT_STRUCT
     mov x0, #AT_FDCWD
     ldr x1, [x20, #SU_DB]
@@ -11279,6 +12225,10 @@ FN(cmd_sync_import)
     cmp w10, #0x2000                // S_IFCHR (TTY)
     b.eq .Lcsi_nm
 305:
+    mov x0, x20
+    ldr x1, [x22, #16]
+    bl csi_to_disk
+    cbnz x0, 306f                   // import_jsonl_to_db takes the locks
     // Acquire HOLD_NO_DB (write + db + jsonl) to match br's locking
     add x28, sp, #CSI_HOLD
     mov x0, x20
@@ -11287,6 +12237,7 @@ FN(cmd_sync_import)
     bl SYM(hold_take)
     cbnz x0, .Lcsi_nm
 
+306:
     ldr w9, [x20, #SU_HAS_JSONL]
     cbnz w9, 31f
     mov x9, #IRF_MISSING
@@ -11367,6 +12318,16 @@ FN(cmd_sync_import)
     // force || rebuild: created = kept, skipped = wisps
     str x24, [x21, #IR_CREATED]
     str x25, [x21, #IR_SKIPPED]
+    mov x0, #IR_SIZE
+    bl SYM(arena_alloc)
+    mov x5, x0                      // what it says of the database isn't what `br` says with --no-db
+    mov x0, x20
+    mov x1, #0
+    mov x2, x26
+    mov x3, #IMPO_DEFAULT
+    mov x4, #0
+    bl SYM(import_jsonl_to_db)
+    cbnz x0, .Lcsi_nm
     b .Lcsi_nodb_emit
 36: // normal with wisps: count tombstones vs live among kept
     mov x27, #0                     // tombs
@@ -11396,9 +12357,13 @@ FN(cmd_sync_import)
     str x27, [x21, #IR_TOMB_SKIP]
 
 .Lcsi_nodb_emit:
+    mov x0, x20
+    ldr x1, [x22, #16]
+    bl csi_to_disk
+    cbnz x0, 1f
     add x0, sp, #CSI_HOLD
     bl SYM(hold_drop)
-    mov x0, x21
+1:  mov x0, x21
     ldr x1, [x22, #0]
     ldr x2, [x22, #8]
     mov x3, x20
@@ -11407,6 +12372,10 @@ FN(cmd_sync_import)
     b .Lcsi_ret
 
 .Lcsi_nodb_nm:
+    mov x0, x20
+    ldr x1, [x22, #16]
+    bl csi_to_disk
+    cbnz x0, .Lcsi_nm
     add x0, sp, #CSI_HOLD
     bl SYM(hold_drop)
 .Lcsi_nm:
@@ -11459,6 +12428,17 @@ imp_s_child_open:    .ascii ":child-open"
 imp_s_true:          .ascii "true"
 imp_s_false:         .ascii "false"
 imp_s_one:           .ascii "1"
+TEXT_LIT imp_col_1, "ID collision: JSONL issue "
+TEXT_LIT imp_stuck_1, "ID collision: local issue "
+TEXT_LIT imp_stuck_2, " has comments that cannot be assigned to a different replacement issue. Run `br sync --merge` to preserve both issue identities and their comments."
+TEXT_LIT imp_s_validation, "validation failed for issue"
+TEXT_LIT imp_s_struct, "expected struct issue with 44 elements"
+TEXT_LIT imp_js_dup, ",\"exact_duplicate_comments_deduplicated\":"
+TEXT_LIT imp_txt_dup1, "  Warning: deduplicated "
+TEXT_LIT imp_txt_dup2, " byte-identical repeated comment object(s); conflicting duplicate IDs are still rejected\n"
+TEXT_LIT imp_col_2, " (created "
+TEXT_LIT imp_col_3, ") is a different issue than local "
+TEXT_LIT imp_col_4, "), and the JSONL does not contain the local one. Importing would discard one of them; run `br sync --merge` to keep both."
 TEXT_LIT imp_mk_witness, "runtime_schema_witness_v1"
 TEXT_LIT imp_mv_witness, "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-62"
 TEXT_LIT imp_mk_blk_st,  "blocked_cache_state"
@@ -11467,12 +12447,144 @@ TEXT_LIT imp_mk_chash,   "jsonl_content_hash"
 TEXT_LIT imp_mk_fast,    "jsonl_fast_witness"
 TEXT_LIT imp_mk_mtime,   "jsonl_mtime"
 TEXT_LIT imp_mk_rhash,   "jsonl_row_hashes"
+imp_suf_shm: .asciz "-shm"
+imp_s_ready:   .asciz "ready"
+imp_s_blocked: .asciz "blocked"
+TEXT_LIT imp_s_old1, "br: tracker database was on schema "
+TEXT_LIT imp_s_old2, " (this br uses 19); rebuilt it from the JSONL \342\200\224 backup at "
+TEXT_LIT imp_s_old3, "/.br_recovery\n"
+TEXT_LIT imp_sync_name, "/.sync.lock\0"
+TEXT_LIT imp_s_twice_ref, "duplicate external_ref"
+// { KD_*, length, name } of the columns that `br` reads of an older database
+imp_kinds_issues:
+    .byte 52, 2
+    .ascii "id"
+    .byte 20, 5
+    .ascii "title"
+    .byte 20, 6
+    .ascii "status"
+    .byte 20, 10
+    .ascii "issue_type"
+    .byte 19, 8
+    .ascii "priority"
+    .byte 17, 10
+    .ascii "created_at"
+    .byte 17, 10
+    .ascii "updated_at"
+    .byte 1, 9
+    .ascii "closed_at"
+    .byte 1, 6
+    .ascii "due_at"
+    .byte 1, 11
+    .ascii "defer_until"
+    .byte 1, 10
+    .ascii "deleted_at"
+    .byte 1, 12
+    .ascii "compacted_at"
+    .byte 2, 9
+    .ascii "ephemeral"
+    .byte 2, 6
+    .ascii "pinned"
+    .byte 2, 11
+    .ascii "is_template"
+    .byte 2, 15
+    .ascii "bypassed_policy"
+    .byte 3, 17
+    .ascii "estimated_minutes"
+    .byte 3, 16
+    .ascii "compaction_level"
+    .byte 3, 13
+    .ascii "original_size"
+    .byte 4, 11
+    .ascii "description"
+    .byte 4, 6
+    .ascii "design"
+    .byte 4, 19
+    .ascii "acceptance_criteria"
+    .byte 4, 13
+    .ascii "prerequisites"
+    .byte 4, 5
+    .ascii "notes"
+    .byte 4, 8
+    .ascii "assignee"
+    .byte 4, 5
+    .ascii "owner"
+    .byte 4, 10
+    .ascii "created_by"
+    .byte 4, 12
+    .ascii "close_reason"
+    .byte 4, 17
+    .ascii "closed_by_session"
+    .byte 4, 13
+    .ascii "bypass_reason"
+    .byte 4, 12
+    .ascii "external_ref"
+    .byte 4, 13
+    .ascii "source_system"
+    .byte 4, 11
+    .ascii "source_repo"
+    .byte 4, 16
+    .ascii "source_repo_path"
+    .byte 4, 13
+    .ascii "agent_context"
+    .byte 4, 10
+    .ascii "deleted_by"
+    .byte 4, 13
+    .ascii "delete_reason"
+    .byte 4, 13
+    .ascii "original_type"
+    .byte 4, 19
+    .ascii "compacted_at_commit"
+    .byte 4, 6
+    .ascii "sender"
+    .byte 0
+imp_kinds_labels:
+    .byte 5, 2
+    .ascii "id"
+    .byte 52, 8
+    .ascii "issue_id"
+    .byte 52, 5
+    .ascii "label"
+    .byte 1, 10
+    .ascii "created_at"
+    .byte 0
+imp_kinds_links:
+    .byte 5, 2
+    .ascii "id"
+    .byte 52, 8
+    .ascii "issue_id"
+    .byte 20, 13
+    .ascii "depends_on_id"
+    .byte 20, 4
+    .ascii "type"
+    .byte 1, 10
+    .ascii "created_at"
+    .byte 4, 10
+    .ascii "created_by"
+    .byte 4, 8
+    .ascii "metadata"
+    .byte 4, 9
+    .ascii "thread_id"
+    .byte 0
+imp_kinds_said:
+    .byte 5, 2
+    .ascii "id"
+    .byte 52, 8
+    .ascii "issue_id"
+    .byte 20, 6
+    .ascii "author"
+    .byte 20, 4
+    .ascii "text"
+    .byte 1, 10
+    .ascii "created_at"
+    .byte 0
 TEXT_LIT imp_mk_rver,    "jsonl_row_receipt_version"
 TEXT_LIT imp_mk_size,    "jsonl_size"
 TEXT_LIT imp_mk_unimp,   "jsonl_unimported_source"
 TEXT_LIT imp_mk_lexp,    "last_export_time"
 TEXT_LIT imp_mk_limp,    "last_import_time"
 TEXT_LIT imp_mk_nflush,  "needs_flush"
+TEXT_LIT imp_mk_purged,  "purged_ids_pending_export"
 TEXT_LIT imp_mk_pend1,   "sync_merge_pending_v1"
 TEXT_LIT imp_mk_pend2,   "sync_merge_pending_v2"
 TEXT_LIT imp_ck_prefix,  "issue_prefix"

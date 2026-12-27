@@ -8095,10 +8095,18 @@ u_exec_txn:
     add x3, sp, #320
     bl SYM(write_dirty)
     cbnz x0, .uet_drop_rc
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    ldr x0, [sp, #(224 + CH_DB)]
+    ldr x1, [sp, #(224 + CH_PAGER)]
+    mov x2, x28
+    bl SYM(export_pager_view)
     add x0, x19, #UC_OLD_JSONL
     ldp x1, x2, [sp, #320]
-    add x3, x19, #UC_NEW_JSONL
-    bl SYM(export_file)
+    mov x3, x28
+    add x4, x19, #UC_NEW_JSONL
+    bl SYM(export_file_db)
     cbnz x0, .uet_drop_rc
     ldp x0, x1, [x19, #UC_NEW_JSONL]
     add x2, sp, #288

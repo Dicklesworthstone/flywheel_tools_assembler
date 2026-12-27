@@ -3666,6 +3666,11 @@ f_format_hist_stamp:
     ldp x29, x30, [sp], #64
     ret
 
+// void stamp_text(const DATE *when, uint8_t out[25]): YYYYMMDD_HHMMSS_NNNNNNNNN, as `br` names its copies
+FN(stamp_text)
+    b f_format_hist_stamp
+END(stamp_text)
+
 // f_unlink_pair(const STR *hist_dir, const STR *name): unlinks <hist>/<name> and <hist>/<name>.meta.json
 f_unlink_pair:
     stp x29, x30, [sp, #-48]!

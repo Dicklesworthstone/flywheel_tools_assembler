@@ -69,6 +69,40 @@
 #define IMPF_NO_DB          16
 #define IMPF_ALREADY_LOCKED 32  /* caller holds HOLD * */
 
+/* ---- IMPORT_PLAN: what an import changes in a database that is there. import.S decides, change_import in tables.S writes */
+#define IP_ROWS        0   /* IMPORT_ROW *, in the order of the file's lines */
+#define IP_NROWS       8
+#define IP_CERTS       16  /* pairs of STR, an id and its content hash: for these the file says what the database has */
+#define IP_NCERTS      24
+#define IP_BEFORE      32  /* pairs of STR, a key of `metadata` and its value (a pointer of 0: the row goes), before the caches */
+#define IP_NBEFORE     40
+#define IP_BEHIND      48  /* and behind them */
+#define IP_NBEHIND     56
+#define IP_COUNTERS    64  /* 32 bytes each: a parent (STR), its last child (uint64_t) */
+#define IP_NCOUNTERS   72
+#define IP_ONLY_SKIPS  80  /* uint64_t: no line is new or newer */
+#define IP_PRUNED      88  /* uint64_t, an answer: links that led to nothing */
+#define IP_PACKED      96  /* uint64_t: br packs the database behind it, as `sync --import-only` does */
+#define IP_SIZE        112
+
+/* ---- IMPORT_ROW */
+#define IW_KIND        0   /* uint32_t */
+#define IW_ID          8   /* STR */
+#define IW_VALS        24  /* DB_VAL[39]: the columns of `issues` */
+#define IW_LABELS      32  /* STR *, how many */
+#define IW_LINKS       48  /* IWL_SIZE bytes each: STR[7], the columns of `dependencies`, and 16 of import.S. How many */
+#define IW_CMTS        64  /* IMPORT_COMMENT *, how many */
+#define IW_SIZE        80
+#define IWL_SIZE       128
+#define IW_NEW         0
+#define IW_IN_PLACE    1
+#define IW_COMMENTS    2   /* its comments alone */
+
+/* ---- IMPORT_COMMENT */
+#define IWC_NUMBER      0   /* int64_t: it gets this one if it is above 0 and free */
+#define IWC_TEXTS       8   /* STR[4]: issue_id, author, text, created_at */
+#define IWC_SIZE        96
+
 /* ---- orphan modes */
 #define IMPO_DEFAULT   0
 #define IMPO_STRICT    1
@@ -122,6 +156,9 @@ typedef struct {
     IMPORT_RENAME *renames;
     uint64_t flags;
 } IMPORT_RESULT;
+
+/* tables.S */
+int64_t change_import(CHANGE *change, void *plan);   /* IMPORT_PLAN. Its rows, certificates, metadata and caches, into the pager's pages */
 
 /* newdb.S: brand-new schema-19 database, metadata/config upsert, bootstrap prefix, and `br init` */
 int64_t newdb_empty(PAGER *pager_out, DB *db_out);

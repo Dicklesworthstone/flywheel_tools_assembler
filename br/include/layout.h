@@ -29,7 +29,13 @@
 /* 96 is free */
 #define CTX_SNAP 104       /* rows.S: what the database's headers were before the first read, 0 without a database */
 #define CTX_NOTE 112       /* STR: what goes to standard error once the answer is out, or nothing */
+#define CTX_FAULT 128      /* FAULT *: an import that has to come before the command isn't possible, and what br says of it. 0: nothing */
 #define CTX_SIZE 256
+
+#define FT_STATUS 0        /* FAULT: the exit status */
+#define FT_NOTE 8          /* STR: for standard error */
+#define FT_OUT 24          /* STR: for standard output, with --json */
+#define FT_SIZE 48
 
 #define F_JSON 1           /* --json, --robot or --format json */
 #define F_NO_DB 2
@@ -116,6 +122,7 @@
 #define C_TEXT 40
 #define C_CREATED_AT 56
 #define C_ORDER 72         /* what store.S sorts by: seconds and u32 nanoseconds (the file), or the text of the row's date */
+#define C_GIVEN 88         /* i64, only from jsonl_read: the number that the file gives it. C_NUMBER is what a new database gives it */
 #define COMMENT_SIZE 96
 
 /* ---- setup: which files. Every path has a NUL behind it, which its length doesn't count. */
@@ -129,7 +136,14 @@
 #define SU_OPENED 80       /* rows.S: address of the DB once it is open and its rows may answer */
 #define SU_ASKS_WAITS 88   /* rows.S, u64: 1 if `br` would ask blocked_issues_cache who waits */
 #define SU_BAD_PREFIX 96   /* rows.S, u64: 1 if `config` has a prefix that br can't use, with which show, comments and writes fail */
+#define WRF_NO_EXPORT 1  // flags of write_run
+#define WRF_EARLY     2
 #define SU_SIZE 128
+
+/* g_keep: why the next commit takes the place of the database that is there, so that this is kept in .br_recovery. 0: it is changed */
+#define KEEP_REBUILT 1      /* made again of issues.jsonl */
+#define KEEP_PACKED 2       /* packed, behind an import */
+#define KEEP_DONE 3         /* it is there now (commit.S) */
 
 /* g_pending: a database that an import before the command made in memory. Nothing of it is on the disk yet */
 #define PN_IMAGE 0          /* STR: the whole database, or 0 */
@@ -156,6 +170,7 @@
 #define S_COUNT 8
 #define S_HASH 16          /* open addressing, u32 index + 1, by id; 0 is empty */
 #define S_HASH_MASK 24
+#define S_DUP_CMTS 32      /* uint64_t, only from jsonl_read: comments that were there twice */
 #define SET_SIZE 64
 
 /* RUN: a program that br starts too, for run_program (spawn.S) */

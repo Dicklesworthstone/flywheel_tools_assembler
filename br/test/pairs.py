@@ -13,7 +13,8 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --jsonl FILE         another issues.jsonl; --add LINE one more line; --swap 'OLD=>NEW' in its text
   --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
-  --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder
+  --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder.
+                       In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
 
 Not compared, since it is known and stands in the beads: row numbers of metadata, config and export_hashes, the three rows jsonl_mtime,
 jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database, and the order of rows that varies in br itself
@@ -45,6 +46,7 @@ ISSUES = [
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
+ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
 WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--env", "--put", "--link", "--mode")
 
 
@@ -133,7 +135,7 @@ def compare(port, words, base):
             to = place / path
             to.parent.mkdir(parents=True, exist_ok=True)
             if kind == "--put":
-                to.write_text(what)
+                to.write_bytes(ESCAPE.sub(lambda m: ESCAPES[m[1]], what).encode(errors="surrogateescape"))
             elif kind == "--link":
                 to.symlink_to(what)
             else:

@@ -1,5 +1,4 @@
-// store.S (arm64): the issues that a command asks for. With --no-db, and where no database is (DISC-018 of beads_rattle: the port
-// makes none), they come from issues.jsonl, read once.
+// store.S (arm64): the issues that a command asks for. With --no-db they come from issues.jsonl, read once.
 // Beside a database they come from its rows: rows.S.
 #include "asm.h"
 #include "layout.h"

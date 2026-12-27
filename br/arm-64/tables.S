@@ -392,10 +392,18 @@ tb_mk_needs_flush:      .ascii "needs_flush"
 tb_mk_row_hashes:       .ascii "jsonl_row_hashes"
 tb_mk_receipt_ver:      .ascii "jsonl_row_receipt_version"
 tb_mk_unimported:       .ascii "jsonl_unimported_source"
+TEXT_LIT tb_mk_witness, "runtime_schema_witness_v1"
+TEXT_LIT tb_mv_witness, "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-"
 tb_mk_blocked_state:    .ascii "blocked_cache_state"
 tb_mk_fast_witness:     .ascii "jsonl_fast_witness"
 tb_mk_mtime:            .ascii "jsonl_mtime"
 tb_mk_size:             .ascii "jsonl_size"
+TEXT_LIT tb_mk_purged,      "purged_ids_pending_export"
+TEXT_LIT tb_mk_omitted,     "import_omitted_ids"
+TEXT_LIT tb_mk_merge1,      "sync_merge_pending_v1"
+TEXT_LIT tb_mk_merge2,      "sync_merge_pending_v2"
+TEXT_LIT tb_s_inprogress,   "inprogress"
+TEXT_LIT tb_s_indashprog,   "in-progress"
 // Attribution env vars (refuse if set & non-blank)
 tb_env_agent:           .asciz "BR_AGENT_NAME="
 tb_env_harness:         .asciz "BR_HARNESS="
@@ -4822,11 +4830,11 @@ tb_load_col_str:
 1:  stp xzr, xzr, [x1]
     ret
 
-// tb_hydrate_issue(x0 = TB_CTX *tc, x1 = const STR *issue_id, x2 = ISSUE *out, x3 = STR *hash_out)
-// -> 0 (found), 1 (not found), NOT_MINE.
-// Populates ISSUE from tc->view (row + labels + deps + comments). Supports tombstones with NULL closed_at.
-tb_hydrate_issue:
-    sub sp, sp, #288
+// tb_fill_issue_from_vals(x0 = TB_CTX *tc, x1 = int64_t rowid, x2 = DB_VAL *vals39, x3 = ISSUE *out, x4 = STR *hash_out)
+// -> 0 or NOT_MINE. Populates *out from already-decoded vals[39] + labels + deps + comments on tc->view.
+// Caller must have called tb_sync_view(tc). Clobbers vals39[0..6] as scratch after copying scalar fields.
+tb_fill_issue_from_vals:
+    sub sp, sp, #240
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -4834,32 +4842,14 @@ tb_hydrate_issue:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = { rowid, count }
-    // [sp, #112..135] = DB_ROW (24B)
-    // [sp, #144..175] = VEC rowids (32B)
-    // [sp, #176..191] = DATE tmp
-    // [sp, #192..223] = VEC items (32B)
-    // [sp, #224..231] = ncols
+    // [sp, #96..119]  = DB_ROW (24B)
+    // [sp, #128..159] = VEC rowids (32B)
+    // [sp, #160..175] = DATE tmp
     mov x19, x0                     // tc
-    mov x20, x1                     // issue_id
-    mov x21, x2                     // out ISSUE *
-    mov x22, x3                     // hash_out (or 0)
-
-    mov x0, x19
-    bl tb_sync_view
-
-    // Find issue rowid via TR_I_ID
-    mov x0, x19
-    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
-    mov x2, x20
-    add x3, sp, #96
-    add x4, sp, #104
-    bl tb_find_one_text
-    cbnz x0, 99f
-    ldr x9, [sp, #104]
-    cbz x9, 98f                     // not found
-    cmp x9, #1
-    b.ne 99f
+    mov x23, x1                     // issue_rowid
+    mov x24, x2                     // vals[39]
+    mov x21, x3                     // out ISSUE *
+    mov x22, x4                     // hash_out (or 0)
 
     // Zero ISSUE
     mov x9, #0
@@ -4870,25 +4860,7 @@ tb_hydrate_issue:
     b.lo 0b
     mov x9, #(1 << 63)
     str x9, [x21, #I_DEFER_SEC]
-    ldr x23, [sp, #96]              // issue_rowid
     str x23, [x21, #I_ROWID]
-
-    // Seek and decode 39 issue columns into arena buffer (936B)
-    add x0, x19, #TC_VIEW
-    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
-    mov x2, x23
-    add x3, sp, #112
-    bl SYM(tree_seek)
-    cbnz x0, 99f
-    mov x0, #(ISSUE_COLS * DV_SIZE)
-    bl SYM(arena_alloc)
-    mov x24, x0                     // vals[39]
-    add x0, sp, #112
-    mov x1, x24
-    mov x2, #ISSUE_COLS
-    add x3, sp, #224
-    bl SYM(record_decode)
-    cbnz x0, 99f
 
     // Save content_hash (col 1) if requested
     cbz x22, 1f
@@ -5038,14 +5010,14 @@ tb_hydrate_issue:
     str x9, [x21, #I_MINUTES]
     orr w25, w25, #IB_MINUTES
 11: ldr x9, [x24, #(34 * DV_SIZE + DV_INT)]
-cbz x9, 12f
-orr w25, w25, #IB_PINNED
+    cbz x9, 12f
+    orr w25, w25, #IB_PINNED
 12: ldr x9, [x24, #(35 * DV_SIZE + DV_INT)]
-cbz x9, 13f
-orr w25, w25, #IB_TEMPLATE
+    cbz x9, 13f
+    orr w25, w25, #IB_TEMPLATE
 13: ldr x9, [x24, #(33 * DV_SIZE + DV_INT)]
-cbz x9, 14f
-orr w25, w25, #IB_WISP
+    cbz x9, 14f
+    orr w25, w25, #IB_WISP
 14: ldp x0, x1, [x21, #I_STATUS]
     bl tb_is_terminal
     cbz x0, 15f
@@ -5054,31 +5026,33 @@ orr w25, w25, #IB_WISP
 
     // Parse created_at and updated_at into sec/ns
     ldp x0, x1, [x21, #I_CREATED_AT]
-    add x2, sp, #176
+    add x2, sp, #160
     bl tb_parse_date_any
     cbnz x0, 99f
-    ldr x9, [sp, #176]
+    ldr x9, [sp, #160]
     str x9, [x21, #I_CREATED_SEC]
-    ldr w9, [sp, #184]
+    ldr w9, [sp, #168]
     str w9, [x21, #I_CREATED_NS]
 
     ldp x0, x1, [x21, #I_UPDATED_AT]
-    add x2, sp, #176
+    add x2, sp, #160
     bl tb_parse_date_any
     cbnz x0, 99f
-    ldr x9, [sp, #176]
+    ldr x9, [sp, #160]
     str x9, [x21, #I_UPDATED_SEC]
-    ldr w9, [sp, #184]
+    ldr w9, [sp, #168]
     str w9, [x21, #I_UPDATED_NS]
+
+    add x20, x21, #I_ID             // const STR *issue_id
 
     // Hydrate labels via TR_L_ISSUE
     mov x0, x19
     ldr w1, [x19, #(TC_ROOTS + TR_L_ISSUE)]
     mov x2, x20
-    add x3, sp, #144
+    add x3, sp, #128
     bl tb_find_all_text
     cbnz x0, 99f
-    ldp x25, x26, [sp, #144]        // rowids ptr, count
+    ldp x25, x26, [sp, #128]        // rowids ptr, count
     cbz x26, 30f
     lsl x0, x26, #4
     bl SYM(arena_alloc)
@@ -5091,10 +5065,10 @@ orr w25, w25, #IB_WISP
     add x0, x19, #TC_VIEW
     ldr w1, [x19, #(TC_ROOTS + TR_LABELS)]
     ldr x2, [x25, x28, lsl #3]
-    add x3, sp, #112
+    add x3, sp, #96
     bl SYM(tree_seek)
     cbnz x0, 99f
-    add x0, sp, #112
+    add x0, sp, #96
     mov x1, x24
     mov x2, #2
     mov x3, #0
@@ -5110,10 +5084,10 @@ orr w25, w25, #IB_WISP
     mov x0, x19
     ldr w1, [x19, #(TC_ROOTS + TR_D_ISSUE)]
     mov x2, x20
-    add x3, sp, #144
+    add x3, sp, #128
     bl tb_find_all_text
     cbnz x0, 99f
-    ldp x25, x26, [sp, #144]
+    ldp x25, x26, [sp, #128]
     cbz x26, 40f
     lsl x0, x26, #7                 // DEP_SIZE = 128
     bl SYM(arena_alloc)
@@ -5126,7 +5100,7 @@ orr w25, w25, #IB_WISP
     add x0, x19, #TC_VIEW
     ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
     ldr x2, [x25, x28, lsl #3]
-    add x3, sp, #112
+    add x3, sp, #96
     bl SYM(tree_seek)
     cbnz x0, 99f
     mov x9, #0
@@ -5135,7 +5109,7 @@ orr w25, w25, #IB_WISP
     add x9, x9, #8
     cmp x9, #(7 * DV_SIZE)
     b.lo 310b
-    add x0, sp, #112
+    add x0, sp, #96
     mov x1, x24
     mov x2, #7
     mov x3, #0
@@ -5171,12 +5145,12 @@ orr w25, w25, #IB_WISP
     mov x2, #0
     bl tb_load_col_str
     ldp x0, x1, [x23, #D_CREATED_AT]
-    add x2, sp, #176
+    add x2, sp, #160
     bl tb_parse_date_any
     cbnz x0, 99f
-    ldr x9, [sp, #176]
+    ldr x9, [sp, #160]
     str x9, [x23, #D_CREATED_SEC]
-    ldr w9, [sp, #184]
+    ldr w9, [sp, #168]
     str w9, [x23, #D_CREATED_NS]
     add x28, x28, #1
     b 31b
@@ -5185,10 +5159,10 @@ orr w25, w25, #IB_WISP
     mov x0, x19
     ldr w1, [x19, #(TC_ROOTS + TR_C_ISSUE)]
     mov x2, x20
-    add x3, sp, #144
+    add x3, sp, #128
     bl tb_find_all_text
     cbnz x0, 99f
-    ldp x25, x26, [sp, #144]
+    ldp x25, x26, [sp, #128]
     cbz x26, 80f
     mov x9, #COMMENT_SIZE
     mul x0, x26, x9
@@ -5203,7 +5177,7 @@ orr w25, w25, #IB_WISP
     add x0, x19, #TC_VIEW
     ldr w1, [x19, #(TC_ROOTS + TR_COMMENTS)]
     mov x2, x23
-    add x3, sp, #112
+    add x3, sp, #96
     bl SYM(tree_seek)
     cbnz x0, 99f
     mov x9, #0
@@ -5212,7 +5186,7 @@ orr w25, w25, #IB_WISP
     add x9, x9, #8
     cmp x9, #(5 * DV_SIZE)
     b.lo 410b
-    add x0, sp, #112
+    add x0, sp, #96
     mov x1, x24
     mov x2, #5
     mov x3, #0
@@ -5239,19 +5213,17 @@ orr w25, w25, #IB_WISP
     mov x2, #0
     bl tb_load_col_str
     ldp x0, x1, [x23, #C_CREATED_AT]
-    add x2, sp, #176
+    add x2, sp, #160
     bl tb_parse_date_any
     cbnz x0, 99f
-    ldr x9, [sp, #176]
+    ldr x9, [sp, #160]
     str x9, [x23, #C_ORDER]
-    ldr w9, [sp, #184]
+    ldr w9, [sp, #168]
     str w9, [x23, #(C_ORDER + 8)]
     add x28, x28, #1
     b 41b
 
 80: mov x0, #0
-    b 100f
-98: mov x0, #1
     b 100f
 99: mov x0, #NOT_MINE
 100:
@@ -5261,23 +5233,94 @@ orr w25, w25, #IB_WISP
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #288
+    add sp, sp, #240
+    ret
+
+// tb_hydrate_issue(x0 = TB_CTX *tc, x1 = const STR *issue_id, x2 = ISSUE *out, x3 = STR *hash_out)
+// -> 0 (found), 1 (not found), NOT_MINE.
+// Populates ISSUE from tc->view (row + labels + deps + comments). Supports tombstones with NULL closed_at.
+tb_hydrate_issue:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]   = { rowid, count }
+    // [sp, #80..103]  = DB_ROW (24B)
+    // [sp, #112]      = ncols
+    mov x19, x0                     // tc
+    mov x20, x1                     // issue_id
+    mov x21, x2                     // out ISSUE *
+    mov x22, x3                     // hash_out (or 0)
+
+    mov x0, x19
+    bl tb_sync_view
+
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    mov x2, x20
+    add x3, sp, #64
+    add x4, sp, #72
+    bl tb_find_one_text
+    cbnz x0, 99f
+    ldr x9, [sp, #72]
+    cbz x9, 98f
+    cmp x9, #1
+    b.ne 99f
+    ldr x23, [sp, #64]
+
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    mov x2, x23
+    add x3, sp, #80
+    bl SYM(tree_seek)
+    cbnz x0, 99f
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x24, x0
+    add x0, sp, #80
+    mov x1, x24
+    mov x2, #ISSUE_COLS
+    add x3, sp, #112
+    bl SYM(record_decode)
+    cbnz x0, 99f
+
+    mov x0, x19
+    mov x1, x23
+    mov x2, x24
+    mov x3, x21
+    mov x4, x22
+    bl tb_fill_issue_from_vals
+    b 100f
+98: mov x0, #1
+    b 100f
+99: mov x0, #NOT_MINE
+100:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
     ret
 
 // ---- JSONL row hashes (`metadata.jsonl_row_hashes`) updater ----
 
-// tb_hash_issue_line(x0 = const ISSUE *iss, x1 = STR *hex64_out) -> 0 or NOT_MINE.
-// Calls export_line(iss) into temporary slice of g_ctx out buffer, hashes with sha256 + hex32, restores out len.
+// tb_hash_issue_line(x0 = TB_CTX *tc, x1 = const ISSUE *iss, x2 = STR *hex64_out) -> 0 or NOT_MINE.
+// Calls export_line_db(iss, &tc->view) into temporary slice of g_ctx out buffer, hashes with sha256 + hex32, restores out len.
 tb_hash_issue_line:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     // [sp, #48..79] = sha256 digest (32B)
-    mov x19, x1                     // hex64_out
+    mov x19, x2                     // hex64_out
     ADDR x20, SYM(g_ctx)
     ldr x21, [x20, #CTX_OUT_LEN]
-    bl SYM(export_line)
+    add x9, x0, #TC_VIEW
+    mov x0, x1                      // iss
+    mov x1, x9                      // &tc->view
+    bl SYM(export_line_db)
     cbnz x0, 9f
     ldr x9, [x20, #CTX_OUT_LEN]
     sub x1, x9, x21                 // line len
@@ -5581,8 +5624,9 @@ tb_update_jsonl_row_hashes:
     mov x3, #0
     bl tb_hydrate_issue
     cbnz x0, 99f
-    mov x0, x24
-    add x1, sp, #160
+    mov x0, x19
+    mov x1, x24
+    add x2, sp, #160
     bl tb_hash_issue_line
     cbnz x0, 99f
     add x0, sp, #96
@@ -6679,6 +6723,21 @@ mov x5, #0
     cbnz x0, .ci_fail               // non-empty capacity_exemptions or error -> NOT_MINE
 
 15: // ==== UPDATE mutations ====
+    // When clearing deleted_at (old!=NULL -> new==NULL): after->I_DELETED_BY.p==0 (close) stores NULL; p!=0,n==0 (reopen) stores ''.
+    ldr x9, [x25, #(24 * DV_SIZE + DV_TYPE)]
+    cbz x9, 151f
+    ldr x9, [x24, #(24 * DV_SIZE + DV_TYPE)]
+    cbnz x9, 151f
+    ldr x9, [x21, #I_DELETED_BY]
+    cbnz x9, 150f
+    add x0, x24, #(25 * DV_SIZE)
+    bl tb_set_null
+150:
+    ldr x9, [x21, #I_DELETE_REASON]
+    cbnz x9, 151f
+    add x0, x24, #(26 * DV_SIZE)
+    bl tb_set_null
+151:
     // 1. Replace `issues` row & all 17 indexes (drop old indexes using old_vals, put row, put new indexes using new_vals)
     ldr x0, [x23, #TC_PAGER]
     add x1, x23, #TC_ROOTS
@@ -6877,8 +6936,9 @@ mov x5, #0
     cbnz x26, 25f                   // was already terminal
     stp xzr, xzr, [x22, #CI_EV_EXT]
     stp xzr, xzr, [x22, #(CI_EV_EXT + 16)]
-    ldp x9, x10, [x24, #(17 * DV_SIZE + DV_PTR)]    // close_reason (NULL if empty)
-    cbnz x10, 221f
+    ldp x9, x10, [x24, #(17 * DV_SIZE + DV_PTR)]    // close_reason: NULL if after->I_CLOSE_REASON.p==0 (update), '' if p!=0,n==0 (close --reason '')
+    ldr x11, [x21, #I_CLOSE_REASON]
+    cbnz x11, 221f
     mov x9, #0
 221:
     stp x9, x10, [x22, #(CI_EV_EXT + 32)]
@@ -8008,8 +8068,9 @@ FN(change_done)
     bl tb_export_hash_upsert
     cbnz x0, .cd_fail
     // Compute SHA-256 of canonical JSONL line for jsonl_row_hashes
-    mov x0, x24
-    add x1, sp, #184
+    mov x0, x21
+    mov x1, x24
+    add x2, sp, #184
     bl tb_hash_issue_line
     cbnz x0, .cd_fail
     add x0, sp, #136
@@ -8114,8 +8175,985 @@ FN(change_done)
     ret
 END(change_done)
 
-// int64_t change_metadata(CHANGE *change, const STR *key, const STR *value): this row of `metadata`, new or in place of the old one, and nothing
-// else. 0 or NOT_MINE
+// ============================================================================
+// Section 7: What an import writes into a database that is there (import.S decides, page.h has the plan)
+// ============================================================================
+
+// tb_texts(x0 = DB_VAL *, x1 = const STR *, x2 = how many): that many values of text
+tb_texts:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  cbz x21, 2f
+    mov x0, x19
+    ldp x1, x2, [x20]
+    bl tb_set_text
+    add x19, x19, #DV_SIZE
+    add x20, x20, #16
+    sub x21, x21, #1
+    b 1b
+2:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+#define DBC_SIZE 128                // an item of tb_rows_read with 5 columns: the row's number, and the values from 8 on
+
+// tb_comments_clear(x0 = TB_CTX *tc, x1 = const STR *issue_id): the rows of its comments go. 0 or NOT_MINE
+tb_comments_clear:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..79] = VEC of the rows
+    mov x19, x0
+    add x2, sp, #48
+    mov x3, #TR_C_ISSUE
+    mov x4, #TR_COMMENTS
+    mov x5, #5
+    bl tb_rows_read
+    cbnz x0, 9f
+    ldp x20, x21, [sp, #48]
+1:  cbz x21, 8f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_C_ISSUE)]
+    add x2, x20, #(8 + 1 * DV_SIZE)
+    ldr x3, [x20]
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_C_CREATED)]
+    add x2, x20, #(8 + 4 * DV_SIZE)
+    ldr x3, [x20]
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_COMMENTS)]
+    ldr x2, [x20]
+    bl SYM(table_drop)
+    cbnz x0, 9f
+    add x20, x20, #DBC_SIZE
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// tb_relations_clear(x0 = TB_CTX *tc, x1 = const STR *issue_id): the rows of its labels and of its links go. 0 or NOT_MINE
+tb_relations_clear:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79] = VEC of the rows
+    mov x19, x0
+    mov x22, x1
+    add x2, sp, #48
+    bl tb_labels_read
+    cbnz x0, 9f
+    ldp x20, x21, [sp, #48]
+1:  cbz x21, 2f
+    mov x0, x19
+    ldr x1, [x20, #DBL_ROWID]
+    add x2, x20, #DBL_VALS
+    bl tb_label_drop
+    cbnz x0, 9f
+    add x20, x20, #DBL_SIZE
+    sub x21, x21, #1
+    b 1b
+2:  mov x0, x19
+    mov x1, x22
+    add x2, sp, #48
+    bl tb_deps_read
+    cbnz x0, 9f
+    ldp x20, x21, [sp, #48]
+3:  cbz x21, 8f
+    mov x0, x19
+    ldr x1, [x20, #DBD_ROWID]
+    add x2, x20, #DBD_VALS
+    bl tb_dep_drop
+    cbnz x0, 9f
+    add x20, x20, #DBD_SIZE
+    sub x21, x21, #1
+    b 3b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// tb_link_put(x0 = TB_CTX *tc, x1 = const STR link[7]): a row of `dependencies`, its columns as they are. 0 or NOT_MINE
+tb_link_put:
+    sub sp, sp, #240
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..199] = DB_VAL[7], [sp, #200..215] = STR record, [sp, #216] = the row's number
+    mov x19, x0
+    add x0, sp, #32
+    mov x2, #7
+    bl tb_texts
+    add x0, sp, #32
+    mov x1, #7
+    add x2, sp, #200
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
+    add x2, sp, #216
+    bl SYM(table_last)
+    cbnz x0, 9f
+    ldr x20, [sp, #216]
+    add x20, x20, #1
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
+    mov x2, x20
+    add x3, sp, #200
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    add x2, sp, #32
+    mov x3, x20
+    mov x4, #1
+    bl tb_dep_indexes
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #240
+    ret
+
+// tb_seq_raise(x0 = TB_CTX *tc, x1 = name, x2 = its length, x3 = number): sqlite_sequence says at least that number. 0 or NOT_MINE
+tb_seq_raise:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #48..79] = { name, its row, its number }, [sp, #80] = the last row, [sp, #88..135] = DB_VAL[2], [sp, #136..151] = STR record
+    mov x19, x0
+    mov x20, x3
+    stp x1, x2, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    bl tb_sync_view
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_SEQUENCE)]
+    ADDR x2, tb_seq_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr x9, [sp, #64]
+    cbz x9, 1f
+    ldr x10, [sp, #72]
+    cmp x10, x20
+    b.ge 8f
+1:  add x0, sp, #88
+    ldp x1, x2, [sp, #48]
+    bl tb_set_text
+    add x0, sp, #(88 + DV_SIZE)
+    mov x1, x20
+    bl tb_set_int
+    add x0, sp, #88
+    mov x1, #2
+    add x2, sp, #136
+    bl SYM(record_make)
+    ldr x9, [sp, #64]
+    cbnz x9, 2f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_SEQUENCE)]
+    add x2, sp, #80
+    bl SYM(table_last)
+    cbnz x0, 9f
+    ldr x9, [sp, #80]
+    add x9, x9, #1
+2:  ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_SEQUENCE)]
+    mov x2, x9
+    add x3, sp, #136
+    bl SYM(table_put)
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+// tb_comment_import(x0 = TB_CTX *tc, x1 = const IMPORT_COMMENT *): a comment with the number that it has, if that one is above 0 and free,
+// and with the next one otherwise. 0 or NOT_MINE
+tb_comment_import:
+    sub sp, sp, #224
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..167] = DB_VAL[5], [sp, #168..183] = STR record, [sp, #184..207] = DB_ROW, [sp, #208] = a number
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x20, #IWC_NUMBER]
+    cmp x21, #0
+    b.le 1f
+    bl tb_sync_view
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_COMMENTS)]
+    mov x2, x21
+    add x3, sp, #184
+    bl SYM(tree_seek)
+    tbnz x0, #63, 9f
+    cbz x0, 1f                      // another one has it
+    mov x0, x19
+    ADDR x1, tb_s_comments
+    mov x2, #8
+    mov x3, x21
+    bl tb_seq_raise
+    cbnz x0, 9f
+    b 2f
+1:  mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_COMMENTS)]
+    ADDR x2, tb_s_comments
+    mov x3, #8
+    add x4, sp, #208
+    bl tb_next_seq
+    cbnz x0, 9f
+    ldr x21, [sp, #208]
+2:  add x0, sp, #48
+    bl tb_set_null
+    add x0, sp, #(48 + DV_SIZE)
+    add x1, x20, #IWC_TEXTS
+    mov x2, #4
+    bl tb_texts
+    add x0, sp, #48
+    mov x1, #5
+    add x2, sp, #168
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_COMMENTS)]
+    mov x2, x21
+    add x3, sp, #168
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_C_ISSUE)]
+    add x2, sp, #(48 + 1 * DV_SIZE)
+    mov x3, x21
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_C_CREATED)]
+    add x2, sp, #(48 + 4 * DV_SIZE)
+    mov x3, x21
+    mov x4, #1
+    bl tb_idx1
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #224
+    ret
+
+// tb_import_row(x0 = TB_CTX *tc, x1 = const IMPORT_ROW *): an issue with its labels, links and comments. 0 or NOT_MINE
+tb_import_row:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR record, [sp, #80] = the row's number, [sp, #88] = how many, [sp, #96..119] = DB_ROW
+    mov x19, x0
+    mov x20, x1
+    ldr w9, [x20, #IW_KIND]
+    cmp w9, #IW_COMMENTS
+    b.eq 7f
+    ldr x21, [x20, #IW_VALS]
+    cmp w9, #IW_NEW
+    b.eq 2f
+
+    // In place: the row keeps its number, and source_repo_path if it has one
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    add x2, x20, #IW_ID
+    add x3, sp, #80
+    add x4, sp, #88
+    bl tb_find_one_text
+    cbnz x0, 9f
+    ldr x9, [sp, #88]
+    cmp x9, #1
+    b.ne 9f
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #80]
+    add x3, sp, #96
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x22, x0
+    add x0, sp, #96
+    mov x1, x22
+    mov x2, #ISSUE_COLS
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [x22, #(36 * DV_SIZE + DV_TYPE)]
+    cbz x9, 1f                      // NULL
+    add x0, x21, #(36 * DV_SIZE)
+    add x1, x22, #(36 * DV_SIZE)
+    bl tb_copy_val
+1:  ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x22
+    ldr x3, [sp, #80]
+    mov x4, #0
+    bl tb_issue_indexes
+    cbnz x0, 9f
+    b 3f
+
+2:  ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    add x2, sp, #80
+    bl SYM(table_last)
+    cbnz x0, 9f
+    ldr x9, [sp, #80]
+    add x9, x9, #1
+    str x9, [sp, #80]
+
+3:  mov x0, x21
+    mov x1, #ISSUE_COLS
+    add x2, sp, #64
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #80]
+    add x3, sp, #64
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x21
+    ldr x3, [sp, #80]
+    mov x4, #1
+    bl tb_issue_indexes
+    cbnz x0, 9f
+
+    // Its labels and links: all of them go, and the file's come
+    ldr w9, [x20, #IW_KIND]
+    cmp w9, #IW_NEW
+    b.eq 4f
+    mov x0, x19
+    add x1, x20, #IW_ID
+    bl tb_relations_clear
+    cbnz x0, 9f
+4:  ldp x23, x24, [x20, #IW_LABELS]
+5:  cbz x24, 55f
+    mov x0, x19
+    add x1, x20, #IW_ID
+    mov x2, x23
+    bl tb_label_put
+    cbnz x0, 9f
+    add x23, x23, #16
+    sub x24, x24, #1
+    b 5b
+55: ldp x23, x24, [x20, #IW_LINKS]
+6:  cbz x24, 8f
+    mov x0, x19
+    mov x1, x23
+    bl tb_link_put
+    cbnz x0, 9f
+    add x23, x23, #IWL_SIZE
+    sub x24, x24, #1
+    b 6b
+
+7:  mov x0, x19                     // its comments alone
+    add x1, x20, #IW_ID
+    bl tb_comments_clear
+    cbnz x0, 9f
+8:  ldp x23, x24, [x20, #IW_CMTS]
+85: cbz x24, 88f
+    mov x0, x19
+    mov x1, x23
+    bl tb_comment_import
+    cbnz x0, 9f
+    add x23, x23, #IWC_SIZE
+    sub x24, x24, #1
+    b 85b
+88: mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
+    ret
+
+// A row of a table whose first column is its key
+#define KR_ROWID  0
+#define KR_KEY    8                 // STR
+#define KR_SECOND 24                // STR: the second column, if it is a text
+#define KR_SIZE   48
+
+// tb_keyed_cb(x0 = const DB_ROW *row, x1 = VEC * of KR_*)
+tb_keyed_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79] = DB_VAL[2]
+    mov x19, x0
+    mov x20, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    mov x0, x20
+    mov x1, #KR_SIZE
+    bl tb_vec_push
+    mov x20, x0
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x20, #KR_ROWID]
+    add x0, sp, #(32 + DV_PTR)
+    add x1, x20, #KR_KEY
+    bl tb_dup_str
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + DV_SIZE + DV_PTR)
+    add x1, x20, #KR_SECOND
+    bl tb_dup_str
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// tb_keyed_read(x0 = TB_CTX *tc, x1 = the table's place in TB_ROOTS, x2 = VEC *out of KR_*): all its rows. 0 or NOT_MINE
+tb_keyed_read:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    stp xzr, xzr, [x21]
+    str xzr, [x21, #V_CAP]
+    bl tb_sync_view
+    add x0, x19, #TC_VIEW
+    add x9, x19, #TC_ROOTS
+    ldr w1, [x9, x20]
+    ADDR x2, tb_keyed_cb
+    mov x3, x21
+    bl SYM(tree_walk)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_keyed_drop(x0 = TB_CTX *tc, x1 = the table's place, x2 = its index's, x3 = const KR *): the row goes. 0 or NOT_MINE
+tb_keyed_drop:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40..63] = DB_VAL
+    mov x19, x0
+    mov x20, x3
+    add x9, x19, #TC_ROOTS
+    ldr w21, [x9, x1]
+    ldr w10, [x9, x2]
+    str x10, [sp, #64]
+    add x0, sp, #40
+    ldp x1, x2, [x20, #KR_KEY]
+    bl tb_set_text
+    ldr x0, [x19, #TC_PAGER]
+    ldr x1, [sp, #64]
+    add x2, sp, #40
+    ldr x3, [x20, #KR_ROWID]
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    mov w1, w21
+    ldr x2, [x20, #KR_ROWID]
+    bl SYM(table_drop)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// tb_keyed_clear(x0 = TB_CTX *tc, x1 = the table's place, x2 = its index's): all rows go. 0 or NOT_MINE
+tb_keyed_clear:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #56..87] = VEC of KR_*
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    add x2, sp, #56
+    bl tb_keyed_read
+    cbnz x0, 9f
+    ldp x22, x23, [sp, #56]
+1:  cbz x23, 9f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl tb_keyed_drop
+    cbnz x0, 9f
+    add x22, x22, #KR_SIZE
+    sub x23, x23, #1
+    b 1b
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// tb_plan_pair(x0 = pairs of STR, x1 = how many, x2 = const STR *key, x3 = uint64_t *hint) -> the pair with that key, or 0. The search begins
+// at *hint, and *hint is the next one's place behind it: rows mostly come in the pairs' order
+tb_plan_pair:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldr x23, [x22]                  // the place
+    mov x24, x20                    // how many are left
+1:  cbz x24, 7f
+    cmp x23, x20
+    csel x23, x23, xzr, lo
+    add x0, x19, x23, lsl #5
+    mov x1, x21
+    bl tb_str_eq_str
+    cbnz x0, 2f
+    add x23, x23, #1
+    sub x24, x24, #1
+    b 1b
+2:  add x9, x23, #1
+    str x9, [x22]
+    add x0, x19, x23, lsl #5
+    b 8f
+7:  mov x0, #0
+8:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+#define DBE_SIZE 80                 // an item of tb_rows_read with 3 columns
+
+// tb_certificate_other(x0 = TB_CTX *tc, x1 = const STR pair[2], an id and a hash): its row of `export_hashes` goes if it has another hash
+tb_certificate_other:
+    sub sp, sp, #128
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79] = VEC of the rows, [sp, #80..127] = KR_*
+    mov x19, x0
+    mov x20, x1
+    add x2, sp, #48
+    mov x3, #TR_EH_AUTO
+    mov x4, #TR_EXPORT_HASHES
+    mov x5, #3
+    bl tb_rows_read
+    cbnz x0, 9f
+    ldp x21, x22, [sp, #48]
+1:  cbz x22, 8f
+    add x0, x21, #(8 + DV_SIZE + DV_PTR)
+    add x1, x20, #KV_VAL
+    bl tb_str_eq_str
+    cbnz x0, 2f
+    ldr x9, [x21]
+    str x9, [sp, #(80 + KR_ROWID)]
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #(80 + KR_KEY)]
+    mov x0, x19
+    mov x1, #TR_EXPORT_HASHES
+    mov x2, #TR_EH_AUTO
+    add x3, sp, #80
+    bl tb_keyed_drop
+    cbnz x0, 9f
+2:  add x21, x21, #DBE_SIZE
+    sub x22, x22, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #128
+    ret
+
+// tb_certificates(x0 = TB_CTX *tc, x1 = const IMPORT_PLAN *): the rows of `export_hashes`. 0 or NOT_MINE.
+// Where a line was new or newer all rows have gone before. Else a row that stays right stays as it is, another hash comes as a new row, and the
+// rows of what the file doesn't certify go last.
+tb_certificates:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64] = hint, [sp, #72..103] = VEC of KR_*, [sp, #104] = is there a row with another hash
+    mov x19, x0
+    mov x20, x1
+    str xzr, [sp, #64]
+    str xzr, [sp, #104]
+    ldr x9, [x20, #IP_ONLY_SKIPS]
+    cbz x9, 4f
+    mov x1, #TR_EXPORT_HASHES
+    add x2, sp, #72
+    bl tb_keyed_read
+    cbnz x0, 9f
+    ldp x21, x22, [sp, #72]
+1:  cbz x22, 4f                     // is there one with another hash?
+    ldp x0, x1, [x20, #IP_CERTS]
+    add x2, x21, #KR_KEY
+    add x3, sp, #64
+    bl tb_plan_pair
+    cbz x0, 2f
+    add x0, x0, #KV_VAL
+    add x1, x21, #KR_SECOND
+    bl tb_str_eq_str
+    cbnz x0, 3f
+    mov x9, #1
+    str x9, [sp, #104]
+    b 3f
+2:  mov x9, #1                      // not certified: later
+    str x9, [x21, #(KR_SIZE - 8)]
+3:  add x21, x21, #KR_SIZE
+    sub x22, x22, #1
+    b 1b
+4:  ldp x23, x24, [x20, #IP_CERTS]
+5:  cbz x24, 6f
+    ldr x9, [sp, #104]
+    cbz x9, 55f
+    mov x0, x19
+    mov x1, x23
+    bl tb_certificate_other         // one goes and comes before the next: that is what gives the new rows their numbers
+    cbnz x0, 9f
+55: mov x0, x19
+    mov x1, x23
+    add x2, x23, #KV_VAL
+    bl tb_export_hash_upsert
+    cbnz x0, 9f
+    add x23, x23, #KV_SIZE
+    sub x24, x24, #1
+    b 5b
+6:  ldr x9, [x20, #IP_ONLY_SKIPS]
+    cbz x9, 8f
+    ldp x21, x22, [sp, #72]
+7:  cbz x22, 8f
+    ldr x9, [x21, #(KR_SIZE - 8)]
+    cbz x9, 75f
+    mov x0, x19
+    mov x1, #TR_EXPORT_HASHES
+    mov x2, #TR_EH_AUTO
+    mov x3, x21
+    bl tb_keyed_drop
+    cbnz x0, 9f
+75: add x21, x21, #KR_SIZE
+    sub x22, x22, #1
+    b 7b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// tb_link_end_cb(x0 = const DB_ROW *, x1 = VEC * of KR_*): a link's row and what it leads to, unless that is another tracker's
+tb_link_end_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79] = DB_VAL[2]
+    mov x19, x0
+    mov x20, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    bl tb_starts_external
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, #KR_SIZE
+    bl tb_vec_push
+    mov x20, x0
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x20, #KR_ROWID]
+    add x0, sp, #(32 + DV_SIZE + DV_PTR)
+    add x1, x20, #KR_KEY
+    bl tb_dup_str
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// tb_links_prune(x0 = TB_CTX *tc, x1 = uint64_t *how_many): the links to what isn't an issue here go. 0 or NOT_MINE
+tb_links_prune:
+    sub sp, sp, #288
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79] = VEC of KR_*, [sp, #80] = how many, [sp, #88..111] = DB_ROW, [sp, #112..279] = DB_VAL[7]
+    mov x19, x0
+    mov x22, x1
+    str xzr, [x22]
+    stp xzr, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    bl tb_sync_view
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
+    ADDR x2, tb_link_end_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldp x20, x21, [sp, #48]
+1:  cbz x21, 8f
+    mov x0, x19
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    add x2, x20, #KR_KEY
+    mov x3, #0
+    add x4, sp, #80
+    bl tb_find_one_text
+    cbnz x0, 9f
+    ldr x9, [sp, #80]
+    cbnz x9, 2f
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
+    ldr x2, [x20, #KR_ROWID]
+    add x3, sp, #88
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, sp, #88
+    add x1, sp, #112
+    mov x2, #7
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    add x0, sp, #112
+    mov x1, #7
+    bl tb_dup_vals
+    mov x0, x19
+    ldr x1, [x20, #KR_ROWID]
+    add x2, sp, #112
+    bl tb_dep_drop
+    cbnz x0, 9f
+    ldr x9, [x22]
+    add x9, x9, #1
+    str x9, [x22]
+2:  add x20, x20, #KR_SIZE
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #288
+    ret
+
+// tb_counters(x0 = TB_CTX *tc, x1 = const IMPORT_PLAN *): `child_counters` anew. 0 or NOT_MINE
+tb_counters:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..95] = DB_VAL[2], [sp, #96..111] = STR record
+    mov x19, x0
+    ldp x20, x21, [x1, #IP_COUNTERS]
+    mov x1, #TR_CHILD_COUNTERS
+    mov x2, #TR_CC_AUTO
+    bl tb_keyed_clear
+    cbnz x0, 9f
+    mov x22, #1
+1:  cbz x21, 8f
+    add x0, sp, #48
+    ldp x1, x2, [x20]
+    bl tb_set_text
+    add x0, sp, #(48 + DV_SIZE)
+    ldr x1, [x20, #16]
+    bl tb_set_int
+    add x0, sp, #48
+    mov x1, #2
+    add x2, sp, #96
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CHILD_COUNTERS)]
+    mov x2, x22
+    add x3, sp, #96
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CC_AUTO)]
+    add x2, sp, #48
+    mov x3, x22
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+    add x20, x20, #KV_SIZE
+    add x22, x22, #1
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// tb_meta_pairs(x0 = TB_CTX *tc, x1 = pairs of STR, x2 = how many): keys of `metadata` and their values. A pointer of 0 takes the row away
+tb_meta_pairs:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  cbz x21, 8f
+    mov x0, x19
+    ldp x1, x2, [x20, #KV_KEY]
+    ldp x3, x4, [x20, #KV_VAL]
+    cbz x3, 2f
+    bl tb_meta_upsert
+    b 3f
+2:  bl tb_meta_delete
+3:  cbnz x0, 9f
+    add x20, x20, #KV_SIZE
+    sub x21, x21, #1
+    b 1b
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_compacted(x0 = TB_CTX *tc, x1 = const IMPORT_PLAN *): behind `sync --import-only` br packs the database, if a line was new or newer or one
+// of the two caches has a row. The packing shows in the number of the schema in the first page, which `metadata` repeats. 0 or NOT_MINE
+tb_compacted:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79] = VEC of KR_*, [sp, #80..99] = digits
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x20, #IP_PACKED]
+    cbz x9, 8f
+    ldr x9, [x20, #IP_ONLY_SKIPS]
+    cbz x9, 1f
+    ldr x9, [x20, #IP_NCOUNTERS]
+    cbnz x9, 1f
+    mov x0, x19
+    mov x1, #TR_BLOCKED
+    add x2, sp, #48
+    bl tb_keyed_read
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + V_N)]
+    cbz x9, 8f
+1:  ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_PACKED
+    str x10, [x9]
+    ldr x0, [x19, #TC_PAGER]
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 9f
+    ldr w21, [x0, #40]              // big-endian
+    rev w21, w21
+    add w21, w21, #1
+    rev w9, w21
+    str w9, [x0, #40]
+    mov x0, #(tb_mv_witness_len + 16)
+    bl SYM(arena_alloc)
+    mov x22, x0
+    ADDR x1, tb_mv_witness
+    mov x2, #0
+    mov x3, #tb_mv_witness_len
+2:  ldrb w9, [x1, x2]
+    strb w9, [x22, x2]
+    add x2, x2, #1
+    cmp x2, x3
+    b.lo 2b
+    add x4, sp, #100                // the number, from its end
+    mov w10, #10
+3:  udiv w9, w21, w10
+    msub w11, w9, w10, w21
+    add w11, w11, #'0'
+    sub x4, x4, #1
+    strb w11, [x4]
+    mov w21, w9
+    cbnz w21, 3b
+    add x5, sp, #100
+4:  ldrb w9, [x4]
+    strb w9, [x22, x2]
+    add x4, x4, #1
+    add x2, x2, #1
+    cmp x4, x5
+    b.lo 4b
+    mov x4, x2
+    mov x0, x19
+    ADDR x1, tb_mk_witness
+    mov x2, #tb_mk_witness_len
+    mov x3, x22
+    bl tb_meta_upsert
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t change_metadata(CHANGE *change, const STR *key, const STR *value): this row of metadata, new or in place of the old one. 0 or NOT_MINE
 FN(change_metadata)
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -8134,5 +9172,946 @@ FN(change_metadata)
     ldp x29, x30, [sp], #48
     ret
 END(change_metadata)
+
+// int64_t change_import(CHANGE *change, IMPORT_PLAN *plan): what an import changes, row by row and in br's order, so that the rows have the
+// numbers that br gives them. No events, and nothing is dirty for it. 0 or NOT_MINE.
+FN(change_import)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #56] = TB_CTX *
+    mov x20, x1
+    add x1, sp, #56
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr x19, [sp, #56]
+
+    // The comments of all that is replaced go first: a number can move from one issue to another, whatever the lines' order
+    ldp x21, x22, [x20, #IP_ROWS]
+1:  cbz x22, 2f
+    ldr w9, [x21, #IW_KIND]
+    cmp w9, #IW_IN_PLACE
+    b.ne 11f
+    mov x0, x19
+    add x1, x21, #IW_ID
+    bl tb_comments_clear
+    cbnz x0, 9f
+11: add x21, x21, #IW_SIZE
+    sub x22, x22, #1
+    b 1b
+2:  ldr x9, [x20, #IP_ONLY_SKIPS]
+    cbnz x9, 3f
+    mov x0, x19
+    mov x1, #TR_EXPORT_HASHES
+    mov x2, #TR_EH_AUTO
+    bl tb_keyed_clear
+    cbnz x0, 9f
+
+3:  ldp x21, x22, [x20, #IP_ROWS]
+4:  cbz x22, 5f
+    mov x0, x19
+    mov x1, x21
+    bl tb_import_row
+    cbnz x0, 9f
+    add x21, x21, #IW_SIZE
+    sub x22, x22, #1
+    b 4b
+
+5:  mov x0, x19
+    mov x1, x20
+    bl tb_certificates
+    cbnz x0, 9f
+    mov x0, x19
+    ldp x1, x2, [x20, #IP_BEFORE]
+    bl tb_meta_pairs
+    cbnz x0, 9f
+    mov x0, x19
+    add x1, x20, #IP_PRUNED
+    bl tb_links_prune
+    cbnz x0, 9f
+
+    mov x0, x19
+    bl tb_blocked_cache_rebuild
+    cbnz x0, 9f
+    mov x0, x19
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_dot               // not a pointer of 0: the text is empty
+    mov x4, #0
+    bl tb_meta_upsert
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    bl tb_counters
+    cbnz x0, 9f
+    mov x0, x19
+    ldp x1, x2, [x20, #IP_BEHIND]
+    bl tb_meta_pairs
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    bl tb_compacted
+    cbz x0, 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(change_import)
+
+// ============================================================================
+// Section 8: Full Export (change_all, change_done_all — fta-fyk.3.6)
+// ============================================================================
+
+// TB_ALL_CTX (80 bytes) for change_all index walk
+#define TAC_TC      0       // TB_CTX *
+#define TAC_DAYS    8       // uint64_t retention_days
+#define TAC_VALS    16      // DB_VAL * reusable vals[39] buffer
+#define TAC_VEC     24      // VEC of const ISSUE * (32 bytes: 24..55)
+#define TAC_PREV    56      // STR prev_id (16 bytes: 56..71)
+#define TAC_SIZE    80
+
+// tb_tomb_expired(x0 = const DATE *deleted_at, x1 = uint64_t days, x2 = const DATE *now) -> x0 (1 expired, 0 keep).
+// Exact match of beads_rust::model::tombstone_expired_at (clamped to 365_000 days, strict as_of > expiration_time).
+tb_tomb_expired:
+    cbz x1, 9f
+    movz x9, #0x91c8
+    movk x9, #0x0005, lsl #16       // 365_000
+    cmp x1, x9
+    csel x1, x9, x1, hi
+    movz x9, #0x5180
+    movk x9, #1, lsl #16            // 86_400
+    mul x9, x1, x9                  // delta_sec (<= 31_536_000_000)
+    ldr x10, [x0]                   // deleted_at.sec
+    adds x10, x10, x9               // expiration_sec
+    b.vs 9f                         // signed overflow -> retain
+    ldr x11, [x2]                   // now.sec
+    cmp x11, x10
+    b.gt 8f
+    b.lt 9f
+    ldr w12, [x2, #8]               // now.ns
+    ldr w13, [x0, #8]               // deleted_at.ns
+    cmp w12, w13
+    b.hi 8f
+9:  mov x0, #0
+    ret
+8:  mov x0, #1
+    ret
+
+// tb_is_lower_word(x0 = p, x1 = n) -> x0 (1 if non-empty UTF-8 with no ASCII A-Z and not "inprogress"/"in-progress").
+tb_is_lower_word:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    cbz x1, 9f
+    mov x19, x0
+    mov x20, x1
+    bl SYM(k_utf8)
+    cbz x0, 9f
+    mov x9, #0
+1:  cmp x9, x20
+    b.hs 2f
+    ldrb w10, [x19, x9]
+    sub w11, w10, #'A'
+    cmp w11, #26
+    b.lo 9f
+    add x9, x9, #1
+    b 1b
+2:  cmp x20, #10
+    b.ne 3f
+    mov x0, x19
+    ADDR x1, tb_s_inprogress
+    mov x2, #10
+    bl SYM(k_equal)
+    cbnz x0, 9f
+3:  cmp x20, #11
+    b.ne 8f
+    mov x0, x19
+    ADDR x1, tb_s_indashprog
+    mov x2, #11
+    bl SYM(k_equal)
+    cbnz x0, 9f
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_opt_date_ok(x0 = const DB_VAL *v) -> x0 (1 if NULL or TEXT, else 0). Leaf.
+tb_opt_date_ok:
+    ldr x9, [x0, #DV_TYPE]
+    cbz x9, 1f
+    cmp x9, #DB_VAL_TEXT
+    cset x0, eq
+    ret
+1:  mov x0, #1
+    ret
+
+// tb_all_walk_cb(x0 = const DB_ROW *idx_row, x1 = TB_ALL_CTX *ctx) -> 0 or NOT_MINE.
+// Walks sqlite_autoindex_issues_1 in ascending id order; hydrates exportable non-wisp, non-expired issues.
+tb_all_walk_cb:
+    sub sp, sp, #224
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..127]  = DB_VAL idx_vals[2] (48B)
+    // [sp, #128]      = ncols
+    // [sp, #136..159] = DB_ROW issue_row (24B)
+    // [sp, #160..175] = DATE del_date
+    // [sp, #176..191] = STR idx_id
+    mov x19, x1                     // TB_ALL_CTX *
+    ldr x20, [x19, #TAC_TC]         // TB_CTX *
+
+    add x1, sp, #80
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    add x3, sp, #128
+    bl SYM(record_decode)
+    cbnz x0, 99f
+    ldr x9, [sp, #128]
+    cmp x9, #2
+    b.ne 99f
+    ldr x9, [sp, #(80 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f
+    ldr x9, [sp, #(80 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 99f
+
+    ldp x21, x22, [sp, #(80 + 0 * DV_SIZE + DV_PTR)]  // id.p, id.n
+    cbz x22, 99f
+    stp x21, x22, [sp, #176]
+    ldr x23, [sp, #(80 + 1 * DV_SIZE + DV_INT)]       // rowid
+
+    // Verify strictly ascending id order
+    ldr x9, [x19, #(TAC_PREV + 8)]
+    cbz x9, 1f
+    add x0, x19, #TAC_PREV
+    add x1, sp, #176
+    bl SYM(k_compare)
+    tbz x0, #63, 99f
+1:  add x0, sp, #176
+    add x1, x19, #TAC_PREV
+    bl tb_dup_str
+
+    // SQL `id NOT LIKE '%-wisp-%'` (ASCII case-insensitive)
+    mov x0, x21
+    mov x1, x22
+    ADDR x2, tb_s_wisp
+    mov x3, #6
+    bl SYM(k_has)
+    cbnz x0, 80f                    // skip wisp
+
+    // Seek TR_ISSUES at rowid and decode 39 columns into reusable buffer
+    add x0, x20, #TC_VIEW
+    ldr w1, [x20, #(TC_ROOTS + TR_ISSUES)]
+    mov x2, x23
+    add x3, sp, #136
+    bl SYM(tree_seek)
+    cbnz x0, 99f
+    ldr x24, [x19, #TAC_VALS]       // DB_VAL vals[39]
+    mov x9, #0
+2:  str xzr, [x24, x9]
+    add x9, x9, #8
+    cmp x9, #(ISSUE_COLS * DV_SIZE)
+    b.lo 2b
+    add x0, sp, #136
+    mov x1, x24
+    mov x2, #ISSUE_COLS
+    add x3, sp, #128
+    bl SYM(record_decode)
+    cbnz x0, 99f
+    ldr x9, [sp, #128]
+    cmp x9, #ISSUE_COLS
+    b.hi 99f
+
+    // Verify row's id matches index id
+    ldr x9, [x24, #(0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f
+    add x0, x24, #(0 * DV_SIZE + DV_PTR)
+    add x1, sp, #176
+    bl tb_str_eq_str
+    cbz x0, 99f
+
+    // Exclude ephemeral issues (col 33 != 0)
+    ldr x9, [x24, #(33 * DV_SIZE + DV_TYPE)]
+    cbz x9, 3f                      // NULL -> 0
+    cmp x9, #DB_VAL_INT
+    b.ne 99f
+    ldr x9, [x24, #(33 * DV_SIZE + DV_INT)]
+    cbnz x9, 80f                    // skip ephemeral wisp
+
+3:  // Validate status (col 7) and issue_type (col 9)
+    ldr x9, [x24, #(7 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f
+    ldp x25, x26, [x24, #(7 * DV_SIZE + DV_PTR)]      // status.p, status.n
+    mov x0, x25
+    mov x1, x26
+    bl tb_is_lower_word
+    cbz x0, 99f
+
+    ldr x9, [x24, #(9 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f
+    ldp x0, x1, [x24, #(9 * DV_SIZE + DV_PTR)]
+    bl tb_is_lower_word
+    cbz x0, 99f
+
+    // Tombstone expiration check (col 24 deleted_at vs retention_days)
+    cmp x26, #9
+    b.ne 5f
+    mov x0, x25
+    ADDR x1, tb_s_tombstone
+    mov x2, #9
+    bl SYM(k_equal)
+    cbz x0, 5f
+    ldr x25, [x19, #TAC_DAYS]
+    cbz x25, 6f                     // retention disabled -> keep
+    ldr x9, [x24, #(24 * DV_SIZE + DV_TYPE)]
+    cbz x9, 6f                      // NULL deleted_at -> keep
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f                        // numeric/blob timestamp -> NOT_MINE
+    add x9, x24, #(24 * DV_SIZE)
+    ldp x0, x1, [x9, #DV_PTR]
+    cbz x1, 6f                      // empty deleted_at -> keep
+    add x2, sp, #160
+    bl tb_parse_date_any
+    cbnz x0, 99f
+    add x0, sp, #160
+    mov x1, x25
+    ldr x2, [x20, #TC_CH]
+    add x2, x2, #CH_NOW
+    bl tb_tomb_expired
+    cbnz x0, 80f                    // expired tombstone -> skip!
+    b 6f
+
+5:  // If status == "closed", closed_at (col 16) must be non-empty TEXT (else br omits it while export_line falls back)
+    cmp x26, #6
+    b.ne 6f
+    mov x0, x25
+    ADDR x1, tb_s_closed
+    mov x2, #6
+    bl SYM(k_equal)
+    cbz x0, 6f
+    ldr x9, [x24, #(16 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f
+    ldr x9, [x24, #(16 * DV_SIZE + DV_LEN)]
+    cbz x9, 99f
+
+6:  // Strict column-type checks so export_line matches br byte for byte
+    // priority (col 8), original_size (col 31) must be INT; compaction_level (col 28) INT or NULL
+    ldr x9, [x24, #(8 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 99f
+    ldr x9, [x24, #(31 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 99f
+    ldr x9, [x24, #(28 * DV_SIZE + DV_TYPE)]
+    cbz x9, 61f
+    cmp x9, #DB_VAL_INT
+    b.ne 99f
+61: // source_repo (col 23) must be non-empty TEXT
+    ldr x9, [x24, #(23 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 99f
+    ldr x9, [x24, #(23 * DV_SIZE + DV_LEN)]
+    cbz x9, 99f
+    // external_ref (col 21): empty TEXT "" is emitted by br as "", omitted by EF_TEXT -> NOT_MINE
+    ldr x9, [x24, #(21 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 62f
+    ldr x9, [x24, #(21 * DV_SIZE + DV_LEN)]
+    cbz x9, 99f
+62: // Optional dates (cols 16, 19, 20, 24, 29) must be NULL or TEXT
+    add x0, x24, #(16 * DV_SIZE)
+    bl tb_opt_date_ok
+    cbz x0, 99f
+    add x0, x24, #(19 * DV_SIZE)
+    bl tb_opt_date_ok
+    cbz x0, 99f
+    add x0, x24, #(20 * DV_SIZE)
+    bl tb_opt_date_ok
+    cbz x0, 99f
+    add x0, x24, #(24 * DV_SIZE)
+    bl tb_opt_date_ok
+    cbz x0, 99f
+    add x0, x24, #(29 * DV_SIZE)
+    bl tb_opt_date_ok
+    cbz x0, 99f
+
+    // Allocate ISSUE and hydrate all fields + labels + deps + comments
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0                     // ISSUE *iss
+    mov x0, x20                     // tc
+    mov x1, x23                     // rowid
+    mov x2, x24                     // vals39
+    mov x3, x25                     // iss
+    mov x4, #0                      // hash_out
+    bl tb_fill_issue_from_vals
+    cbnz x0, 99f
+
+    // Append iss pointer to ctx->issues
+    add x0, x19, #TAC_VEC
+    mov x1, #8
+    bl tb_vec_push
+    str x25, [x0]
+
+80: mov x0, #0
+    b 100f
+99: mov x0, #NOT_MINE
+100:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #224
+    ret
+
+// int64_t change_all(CHANGE *change, uint64_t days, ISSUES *out)
+// Walks sqlite_autoindex_issues_1 on the live pager view, hydrates every exportable issue
+// (leaving out wisps and tombstones past `days`), and stores sorted pointers in *out. 0 or NOT_MINE.
+FN(change_all)
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]       = TB_CTX *tc
+    // [sp, #64..143]  = TB_ALL_CTX (80B)
+    mov x19, x0                     // change
+    mov x20, x1                     // days
+    mov x21, x2                     // out
+    cbz x19, 9f
+    cbz x21, 9f
+    stp xzr, xzr, [x21]
+
+    mov x0, x19
+    add x1, sp, #48
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr x22, [sp, #48]              // tc
+    mov x0, x22
+    bl tb_sync_view
+
+    // Zero TB_ALL_CTX and allocate reusable vals[39] buffer
+    add x9, sp, #64
+    stp xzr, xzr, [x9]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    stp xzr, xzr, [x9, #48]
+    stp xzr, xzr, [x9, #64]
+    str x22, [x9, #TAC_TC]
+    str x20, [x9, #TAC_DAYS]
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    str x0, [sp, #(64 + TAC_VALS)]
+
+    add x0, x22, #TC_VIEW
+    ldr w1, [x22, #(TC_ROOTS + TR_I_ID)]
+    ADDR x2, tb_all_walk_cb
+    add x3, sp, #64
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+    ldp x9, x10, [sp, #(64 + TAC_VEC)]
+    stp x9, x10, [x21]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+END(change_all)
+
+// tb_issues_find(x0 = const ISSUES *all, x1 = const STR *id) -> x0 (index >= 0, or -1 if absent).
+// Binary search over sorted all->p[0..all->n).
+tb_issues_find:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    ldp x19, x22, [x0]              // ptrs, hi = n
+    mov x20, x1                     // id
+    mov x21, #0                     // lo = 0
+1:  cmp x21, x22
+    b.hs 8f
+    add x23, x21, x22
+    lsr x23, x23, #1                // mid
+    ldr x0, [x19, x23, lsl #3]      // &all->p[mid]->I_ID (offset 0)
+    mov x1, x20
+    bl SYM(k_compare)
+    cbz x0, 7f
+    tbz x0, #63, 2f
+    add x21, x23, #1                // mid < id -> lo = mid + 1
+    b 1b
+2:  mov x22, x23                    // mid > id -> hi = mid
+    b 1b
+7:  mov x0, x23
+    b 9f
+8:  mov x0, #-1
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// tb_dirty_ok_excluded(x0 = TB_CTX *tc, x1 = const STR *id) -> x0 (0 if excluded wisp or tombstone in issues, else NOT_MINE).
+// Matches beads_rust finalize_export_under_authority: dirty rows must be exported, skipped expired tombstones, or wisps.
+tb_dirty_ok_excluded:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]  = { rowid, count }
+    // [sp, #48..71]  = DB_ROW (24B)
+    // [sp, #72..95]  = DB_VAL (24B)
+    mov x19, x0                     // tc
+    mov x20, x1                     // id
+    mov x0, x19
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    mov x2, x20
+    add x3, sp, #32
+    add x4, sp, #40
+    bl tb_find_one_text
+    cbnz x0, 9f
+    ldr x9, [sp, #40]
+    cmp x9, #1
+    b.ne 9f                         // orphan dirty row (issue missing) -> br fails remaining_dirty_rows!
+
+    // Case-sensitive "-wisp-" in id -> intentionally excluded
+    ldp x0, x1, [x20]
+    bl tb_has_wisp_marker
+    cbnz x0, 8f
+
+    // Seek issue row to check ephemeral (col 33) or status == "tombstone" (col 7)
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #32]
+    add x3, sp, #48
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, sp, #48
+    mov x1, #33                     // ephemeral
+    add x2, sp, #72
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(72 + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 1f
+    ldr x9, [sp, #(72 + DV_INT)]
+    cbnz x9, 8f                     // ephemeral == 1 -> intentionally excluded
+1:  add x0, sp, #48
+    mov x1, #7                      // status
+    add x2, sp, #72
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(72 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x9, [sp, #(72 + DV_PTR)]
+    cmp x9, #9
+    b.ne 9f
+    ADDR x1, tb_s_tombstone
+    mov x2, #9
+    bl SYM(k_equal)
+    cbz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
+    ret
+
+// int64_t change_done_all(CHANGE *change, const uint8_t file_hash[32], const STR *new_file, const ISSUES *all)
+// Finalizes a full export: blocked cache as change_done step 1; dirty_issues validated and cleared;
+// export_hashes reconciled to exactly `all` (unchanged keep exported_at); jsonl_row_hashes computed
+// from `new_file`'s lines; metadata updated as change_done steps 5 & 6 with needs_flush="false",
+// purged_ids_pending_export and import_omitted_ids removed. Returns 0 or NOT_MINE.
+FN(change_done_all)
+    sub sp, sp, #352
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = TB_CTX *tc
+    // [sp, #104..119] = STR bc_state / tmp
+    // [sp, #120..151] = VEC dirty_rows / existing_eh (32B)
+    // [sp, #152..175] = DB_ROW (24B)
+    // [sp, #176..199] = DB_VAL (24B)
+    // [sp, #200..215] = STR hash_str
+    // [sp, #216..247] = uint8_t sha32[32]
+    // [sp, #248..311] = uint8_t hex64[64]
+    // [sp, #312]      = orig_out_len
+    // [sp, #320]      = const uint8_t *file_hash
+    // [sp, #328]      = const STR *new_file
+    // [sp, #336]      = const ISSUES *all
+
+    cbz x0, .cda_fail
+    cbz x1, .cda_fail
+    cbz x2, .cda_fail
+    cbz x3, .cda_fail
+    mov x19, x0                     // change
+    str x1, [sp, #320]              // file_hash
+    str x2, [sp, #328]              // new_file
+    str x3, [sp, #336]              // all
+
+    mov x0, x19
+    add x1, sp, #96
+    bl tb_init_ctx
+    cbnz x0, .cda_fail
+    ldr x20, [sp, #96]              // tc
+
+    // ---- 1. Rebuild blocked_issues_cache if blocked_cache_state == "stale" ----
+    mov x0, x20
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    add x3, sp, #104
+    bl tb_meta_get
+    tbnz x0, #63, .cda_fail
+    cbnz x0, 1f
+    add x0, sp, #104
+    ADDR x1, tb_s_stale
+    mov x2, #5
+    bl tb_str_eq
+    cbz x0, 2f
+    mov x0, x20
+    bl tb_blocked_cache_rebuild
+    cbnz x0, .cda_fail
+1:  mov x0, x20
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+
+2:  // ---- 2. Validate and clear ALL dirty_issues rows ----
+    stp xzr, xzr, [sp, #120]
+    str xzr, [sp, #136]
+    mov x0, x20
+    bl tb_sync_view
+    add x0, x20, #TC_VIEW
+    ldr w1, [x20, #(TC_ROOTS + TR_DIRTY)]
+    ADDR x2, tb_dirty_walk_cb
+    add x3, sp, #120
+    bl SYM(tree_walk)
+    cbnz x0, .cda_fail
+
+    ldp x21, x22, [sp, #120]        // dirty ptr, count
+    mov x23, #0
+21: cmp x23, x22
+    b.hs 3f
+    mov x9, #DI_SIZE
+    madd x24, x23, x9, x21          // &dirty[i]
+    ldr x0, [sp, #336]              // all
+    add x1, x24, #DI_ID
+    bl tb_issues_find
+    tbz x0, #63, 22f                // exported -> ok
+    mov x0, x20
+    add x1, x24, #DI_ID
+    bl tb_dirty_ok_excluded
+    cbnz x0, .cda_fail
+22: mov x0, x20
+    ldr x1, [x24, #DI_ROWID]
+    add x2, x24, #DI_ID
+    add x3, x24, #DI_MARKED
+    bl tb_dirty_drop_row
+    cbnz x0, .cda_fail
+    add x23, x23, #1
+    b 21b
+
+3:  // ---- 3. Reconcile export_hashes to exactly `all` (unchanged keep exported_at) ----
+    mov x0, x20
+    mov x1, #TR_EXPORT_HASHES
+    add x2, sp, #120
+    bl tb_keyed_read
+    cbnz x0, .cda_fail
+
+    // 3a. Drop stale export_hashes rows not in `all`
+    ldp x21, x22, [sp, #120]        // KR ptr, count
+    mov x23, #0
+31: cmp x23, x22
+    b.hs 32f
+    mov x9, #KR_SIZE
+    madd x24, x23, x9, x21
+    ldr x0, [sp, #336]
+    add x1, x24, #KR_KEY
+    bl tb_issues_find
+    tbz x0, #63, 315f               // present in all -> keep / upsert in 3b
+    mov x0, x20
+    mov x1, #TR_EXPORT_HASHES
+    mov x2, #TR_EH_AUTO
+    mov x3, x24
+    bl tb_keyed_drop
+    cbnz x0, .cda_fail
+315:
+    add x23, x23, #1
+    b 31b
+
+32: // 3b. Upsert export_hashes for each exported issue (preserves exported_at if hash unchanged)
+    mov x0, x20
+    bl tb_sync_view
+    ldr x9, [sp, #336]
+    ldp x21, x22, [x9]              // all->p, all->n
+    mov x23, #0
+33: cmp x23, x22
+    b.hs 4f
+    ldr x24, [x21, x23, lsl #3]     // const ISSUE *iss
+    ldr x2, [x24, #I_ROWID]
+    cmp x2, #0
+    b.le 335f
+    add x0, x20, #TC_VIEW
+    ldr w1, [x20, #(TC_ROOTS + TR_ISSUES)]
+    add x3, sp, #152
+    bl SYM(tree_seek)
+    cbnz x0, .cda_fail
+    add x0, sp, #152
+    mov x1, #1                      // col 1 = content_hash
+    add x2, sp, #176
+    bl SYM(record_column)
+    cbnz x0, .cda_fail
+    ldr x9, [sp, #(176 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 334f
+    add x0, sp, #(176 + DV_PTR)
+    add x1, sp, #200
+    bl tb_dup_str
+    b 336f
+334:
+    cbnz x9, .cda_fail              // non-NULL non-TEXT -> NOT_MINE
+335:
+    mov x0, x24
+    add x1, sp, #200
+    bl tb_content_hash
+    cbnz x0, .cda_fail
+336:
+    mov x0, x20
+    add x1, x24, #I_ID
+    add x2, sp, #200
+    bl tb_export_hash_upsert
+    cbnz x0, .cda_fail
+    add x23, x23, #1
+    b 33b
+
+4:  // ---- 4. Build metadata['jsonl_row_hashes'] directly from new_file's lines ----
+    ADDR x25, SYM(g_ctx)
+    ldr x9, [x25, #CTX_OUT_LEN]
+    str x9, [sp, #312]
+    mov w9, #'{'
+    strb w9, [sp, #104]
+    add x0, sp, #104
+    mov x1, #1
+    bl SYM(out_bytes)
+
+    ldr x9, [sp, #328]              // new_file
+    ldp x21, x22, [x9]              // cur, len
+    add x22, x21, x22               // end
+    ldr x9, [sp, #336]              // all
+    ldp x26, x27, [x9]              // all->p, all->n
+    mov x28, #0                     // line_idx
+
+41: cmp x21, x22
+    b.hs 45f
+    mov x0, x21
+    sub x1, x22, x21
+    bl SYM(k_line)
+    add x23, x21, x0                // line_end
+    mov x24, x23                    // next_cur
+    cmp x24, x22
+    b.hs 411f
+    add x24, x24, #1
+411:
+    // Strip trailing '\r'
+    cmp x23, x21
+    b.ls 44f
+    ldrb w9, [x23, #-1]
+    cmp w9, #13
+    b.ne 412f
+    sub x23, x23, #1
+    b 411b
+412:
+    sub x1, x23, x21                // line_len
+    cbz x1, 44f
+    cmp x28, x27
+    b.hs .cda_fail_out              // more lines than issues!
+
+    // SHA-256 of line bytes
+    mov x0, x21
+    add x2, sp, #216
+    bl SYM(sha256)
+    add x0, sp, #216
+    add x1, sp, #248
+    bl SYM(hex32)
+
+    cbz x28, 42f
+    mov w9, #','
+    strb w9, [sp, #104]
+    add x0, sp, #104
+    mov x1, #1
+    bl SYM(out_bytes)
+42: ldr x9, [x26, x28, lsl #3]      // all->p[line_idx]
+    ldp x0, x1, [x9, #I_ID]
+    bl SYM(out_quoted)
+    mov w9, #':'
+    strb w9, [sp, #104]
+    add x0, sp, #104
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, sp, #248
+    mov x1, #64
+    bl SYM(out_quoted)
+    add x28, x28, #1
+44: mov x21, x24
+    b 41b
+
+45: cmp x28, x27
+    b.ne .cda_fail_out              // line count must match all->n
+    mov w9, #'}'
+    strb w9, [sp, #104]
+    add x0, sp, #104
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x9, [x25, #CTX_OUT_LEN]
+    ldr x10, [sp, #312]
+    sub x22, x9, x10                // json_len
+    str x10, [x25, #CTX_OUT_LEN]
+    mov x0, x22
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x1, [x25, #CTX_OUT_PTR]
+    ldr x10, [sp, #312]
+    add x1, x1, x10
+    mov x2, x22
+    bl tb_memcpy
+
+    mov x0, x20
+    ADDR x1, tb_mk_row_hashes
+    mov x2, #16
+    mov x3, x21
+    mov x4, x22
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+
+    // ---- 5. Update core sync metadata keys (same as change_done step 5) ----
+    ldr x0, [sp, #320]              // file_hash
+    add x1, sp, #248
+    bl SYM(hex32)
+    mov x0, x20
+    ADDR x1, tb_mk_hash
+    mov x2, #18
+    add x3, sp, #248
+    mov x4, #64
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_export_time
+    mov x2, #16
+    ldp x3, x4, [x20, #TC_NOW_RFC]
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_needs_flush
+    mov x2, #11
+    ADDR x3, tb_s_false
+    mov x4, #5
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_receipt_ver
+    mov x2, #25
+    ADDR x3, tb_s_one
+    mov x4, #1
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_unimported
+    mov x2, #23
+    ADDR x3, tb_s_false
+    mov x4, #5
+    bl tb_meta_upsert
+    cbnz x0, .cda_fail
+
+    // ---- 6. Drop stale stat keys + purged_ids_pending_export + import_omitted_ids ----
+    mov x0, x20
+    ADDR x1, tb_mk_fast_witness
+    mov x2, #18
+    bl tb_meta_delete
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_mtime
+    mov x2, #11
+    bl tb_meta_delete
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_size
+    mov x2, #10
+    bl tb_meta_delete
+    cbnz x0, .cda_fail
+    mov x0, x20
+    ADDR x1, tb_mk_purged
+    mov x2, #tb_mk_purged_len
+    bl tb_meta_delete
+    cbnz x0, .cda_fail
+
+    // Only delete import_omitted_ids if no pending sync_merge receipt exists
+    mov x0, x20
+    ADDR x1, tb_mk_merge1
+    mov x2, #tb_mk_merge1_len
+    add x3, sp, #104
+    bl tb_meta_get
+    tbnz x0, #63, .cda_fail
+    cbz x0, .cda_ok
+    mov x0, x20
+    ADDR x1, tb_mk_merge2
+    mov x2, #tb_mk_merge2_len
+    add x3, sp, #104
+    bl tb_meta_get
+    tbnz x0, #63, .cda_fail
+    cbz x0, .cda_ok
+    mov x0, x20
+    ADDR x1, tb_mk_omitted
+    mov x2, #tb_mk_omitted_len
+    bl tb_meta_delete
+    cbnz x0, .cda_fail
+
+.cda_ok:
+    mov x0, #0
+    b .cda_ret
+.cda_fail_out:
+    ldr x10, [sp, #312]
+    str x10, [x25, #CTX_OUT_LEN]
+.cda_fail:
+    mov x0, #NOT_MINE
+.cda_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #352
+    ret
+END(change_done_all)
 
 NOTE_STACK
