@@ -3509,11 +3509,7 @@ FN(cmd_list)
     add x0, x19, #LS_SETUP
     bl SYM(read_failed)
     b 100f
-15: orr x9, x23, x26                // prefix is only checked for Text (neither JSON/TOON nor CSV)
-    cbnz x9, 2f
-    ldr x9, [x19, #(LS_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 99f
-2:  mov x0, x19
+15: mov x0, x19
     bl ls_validate_filters
     cbnz x0, 100f                   // 0 = ok, NOT_MINE = -1, >0 = emitted error status!
 3:  mov x0, x19
@@ -3535,7 +3531,25 @@ FN(cmd_list)
     // Text or CSV
     cbnz x24, 90f
     cbnz x26, 150f
-    bl SYM(view_mode)
+    ldr x9, [x19, #(LS_SETUP + SU_BAD_PREFIX)]
+    cbz x9, 16f                     // the text asks for the whole configuration, behind the note
+    add x0, x19, #LS_SETUP
+    sub sp, sp, #16
+    mov x1, sp
+    bl SYM(config_is_refused)
+    add sp, sp, #16
+    cbz x0, 16f
+    tbnz x0, #63, 99f
+    cmp x21, x22
+    b.eq 155f
+    mov x0, x19
+    mov x1, x22
+    bl ls_note
+155:
+    add x0, x19, #LS_SETUP
+    bl SYM(config_refused)
+    b 100f
+16: bl SYM(view_mode)
     tbnz x0, #63, 99f
     str x0, [x19, #LS_MODE]
     ldr w9, [x19, #LS_FLAGS]
@@ -3851,11 +3865,7 @@ FN(cmd_search)
     add x0, x19, #LS_SETUP
     bl SYM(read_failed)
     b 100f
-15: orr x9, x23, x27                // prefix only checked for Text
-    cbnz x9, 2f
-    ldr x9, [x19, #(LS_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 99f
-2:  cbz x25, 21f
+15: cbz x25, 21f
     ADDR x0, ls_fld_query
     ADDR x1, ls_err_qemp
     mov x2, #ls_err_qemp_len
@@ -3888,6 +3898,9 @@ FN(cmd_search)
     cbnz x23, 20f
     cbnz x24, 90f
     cbnz x27, 150f
+    add x0, x19, #LS_SETUP          // the text asks for the whole configuration
+    bl SYM(config_refused)
+    cbnz x0, 100f
     bl SYM(view_mode)
     tbnz x0, #63, 99f
     str x0, [x19, #LS_MODE]

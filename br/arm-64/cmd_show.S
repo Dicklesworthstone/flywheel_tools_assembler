@@ -1068,18 +1068,30 @@ sh_resolve_one:
 115:
     mov x25, #1
 12: cbnz x25, 20f
-    ldp x26, x27, [x19, #SU_PREFIX] // pfx.p, pfx.n
-    cbz x26, 20f
-    cbz x27, 20f
-    // Check prefix ASCII
-    mov x9, #0
-13: cmp x9, x27
-    b.hs 14f
-    ldrb w10, [x26, x9]
-    tbnz w10, #7, 95f
-    add x9, x9, #1
-    b 13b
-14: add x28, x27, #1
+    ldr x9, [x19, #(SU_PREFIX + 8)]
+    cbnz x9, 13f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_SNAP]
+    cbnz x9, 13f
+    ldr x9, [sp, #112]              // --no-db: the issues say it
+    ldr x10, [x9]
+    cbnz x10, 13f
+    mov x0, x19
+    mov x1, x22
+    bl SYM(issue_all)
+    cbnz x0, 95f
+    ldr x9, [sp, #112]
+    mov x10, #1
+    str x10, [x9]
+13: add x0, x19, #SU_PREFIX
+    mov x1, x22
+    sub sp, sp, #16
+    mov x2, sp
+    bl SYM(id_prefix_here)
+    ldp x26, x27, [sp]              // pfx.p, pfx.n
+    add sp, sp, #16
+    cbnz x0, 95f
+    add x28, x27, #1
     add x28, x28, x24               // pfx_len + 1 + norm_len
     mov x0, x28
     bl SYM(arena_alloc)
@@ -2521,8 +2533,9 @@ sh_emit_resolve_err:
     mov x19, x0                     // rc
     mov x20, x1                     // sw
     tbnz x19, #63, 9f
-    ldr x9, [x20, #(SW_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 9f
+    add x0, x20, #SW_SETUP
+    bl SYM(config_refused)
+    cbnz x0, 10f
     cmp x19, #1
     b.eq 1f
     cmp x19, #2
@@ -3560,8 +3573,6 @@ FN(cmd_show)
     b 10f
 21: mov x9, #1
     str x9, [x19, #SW_HAS_ALL]
-    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 9f
     add x0, x19, #SW_SETUP
     add x1, sp, #64
     bl sh_read_last_touched
@@ -3612,7 +3623,10 @@ FN(cmd_show)
     mov x1, x19
     bl sh_emit_resolve_err
     b 10f
-28: ldr w9, [x19, #SW_IS_QUIET]
+28: add x0, x19, #SW_SETUP
+    bl SYM(config_refused)
+    cbnz x0, 10f
+    ldr w9, [x19, #SW_IS_QUIET]
     cbnz w9, 5f
     mov x0, x19
     mov x1, x22
@@ -3652,8 +3666,6 @@ FN(cmd_show)
 5:
     subs w20, w20, #1
     b.ne 1b
-    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 9f
     ldr w9, [x19, #SW_IS_JSON]
     cbz w9, 6f
     SAY lit_rbrack_nl
@@ -3666,6 +3678,109 @@ FN(cmd_show)
     ldp x29, x30, [sp], #80
     ret
 END(cmd_show)
+
+// int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue): for a command that asks for one issue: the tracker, and the issue that the
+// word means. 0, a status after br's message, or NOT_MINE
+FN(issue_asked)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    mov x3, x2
+    mov x2, x1
+    mov x1, #1
+    add x0, sp, #16
+    bl SYM(issues_asked)
+    ldp x29, x30, [sp], #32
+    ret
+END(issue_asked)
+
+// int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues): the same for n words, at least one: an ISSUE for each
+//   x19 SW  x20 the issue  x21 the next word  x22 how many are left
+FN(issues_asked)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x2, x3, [sp, #48]
+    mov x21, x0
+    mov x22, x1
+    mov x0, #SW_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x9, #ISSUE_SIZE
+    mul x0, x22, x9
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldp x9, x10, [sp, #48]
+    str x20, [x10]
+    add x11, x19, #SW_SETUP
+    str x11, [x9]
+    mov x0, x19
+    ldr x1, [x21], #8
+    mov x2, x20
+    bl sh_asked
+1:  cbnz x0, 9f
+    sub x22, x22, #1
+    cbz x22, 9f
+    add x20, x20, #ISSUE_SIZE
+    mov x0, x19
+    ldr x1, [x21], #8
+    mov x2, x20
+    bl sh_asked_more
+    b 1b
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(issues_asked)
+
+// sh_asked(SW, const char *word, ISSUE *): the same for one, into SW_SETUP and there
+.p2align 2
+sh_asked:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x0, [sp, #16]
+    stp x1, x2, [sp, #32]
+    add x0, x0, #SW_SETUP
+    bl SYM(setup_open)
+    mov x9, x0
+    ldr x0, [sp, #16]
+    ldp x1, x2, [sp, #32]
+    ldp x29, x30, [sp], #48
+    cbz x9, sh_asked_more
+    mov x0, #NOT_MINE
+    ret
+
+// sh_asked_more(SW, const char *word, ISSUE *): the same, once the tracker is open
+//   x19 SW
+.p2align 2
+sh_asked_more:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    stp x1, x2, [sp, #32]
+    mov x19, x0
+    add x0, x19, #SW_SETUP
+    ldp x1, x2, [sp, #32]
+    add x3, x19, #SW_ALL
+    add x4, x19, #SW_HAS_ALL
+    add x5, x19, #SW_ERR
+    add x6, x19, #SW_MATCHES
+    add x7, x19, #(SW_MATCHES + 8)
+    bl sh_resolve_one
+    cbz x0, 2f
+    tbz x0, #63, 1f
+    add x0, x19, #SW_SETUP
+    bl sh_try_jsonl_err
+    b 9f
+1:  mov x1, x19
+    bl sh_emit_resolve_err
+    b 9f
+2:  add x0, x19, #SW_SETUP
+    bl SYM(config_refused)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 
 // int64_t cmd_comments(void): `br comments ID` and `br comments list ID` (S5.10, S21.5).
 // `br comments add` is in cmd_comments.S.
@@ -3704,9 +3819,7 @@ FN(cmd_comments)
     add x0, x19, #SW_SETUP
     bl sh_try_jsonl_err
     b 10f
-05: ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 9f
-    ADDR x0, fld_id
+05: ADDR x0, fld_id
     ADDR x1, msg_missing_id
     mov x2, #msg_missing_id_len
     bl SYM(error_validation)
@@ -3726,31 +3839,14 @@ FN(cmd_comments)
     cbnz w20, 2f
     tst x9, #F_QUIET
     cset w23, ne
-2:  add x0, x19, #SW_SETUP
-    bl SYM(setup_open)
-    cbnz x0, 9f
-    mov x0, #ISSUE_SIZE
+2:  mov x0, #ISSUE_SIZE
     bl SYM(arena_alloc)
     mov x22, x0
-    add x0, x19, #SW_SETUP
+    mov x0, x19
     ldr x1, [x21]
     mov x2, x22
-    add x3, x19, #SW_ALL
-    add x4, x19, #SW_HAS_ALL
-    add x5, x19, #SW_ERR
-    add x6, x19, #SW_MATCHES
-    add x7, x19, #(SW_MATCHES + 8)
-    bl sh_resolve_one
-    cbz x0, 25f
-    tbz x0, #63, 24f
-    add x0, x19, #SW_SETUP
-    bl sh_try_jsonl_err
-    b 10f
-24: mov x1, x19
-    bl sh_emit_resolve_err
-    b 10f
-25: ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, 9f
+    bl sh_asked
+    cbnz x0, 10f
     cbnz w23, 8f                    // quiet non-JSON prints nothing on success
     cbz w20, 5f
     // JSON

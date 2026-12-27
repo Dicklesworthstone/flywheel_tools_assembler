@@ -66,6 +66,9 @@ wh_git_name: .asciz ".git"
 wh_env_jsonl: .asciz "BEADS_JSONL="
 wh_key: .asciz "issue_prefix"
 wh_key_short: .asciz "prefix"
+TEXT_LIT wh_bad_1, "Configuration error: issue_prefix "
+TEXT_LIT wh_bad_2, " contains no usable ASCII letters, digits, or separators"
+wh_bad_code: .asciz "CONFIG_ERROR"
 // the names of the prefix in `config`, in this order
 wh_names:
     .byte 12
@@ -1049,16 +1052,235 @@ FN(id_prefix)
     ret
 END(id_prefix)
 
-// wh_file_prefix(WH) -> WH_FILE_*, with the prefix in WH_PREFIX if it is one; or NOT_MINE. Lines that are no JSON, tombstones and ids that are
-// none don't count
-//   x19 WH  x20 where  x21 the end  x22 this line's end
+// wh_named_row(row, ST_SIZE): what the database says under the three names of the prefix: issue_prefix and issue-prefix are one for `br`
+//   x19 the two STRs  x20 which name  x21 row
 .p2align 2
-wh_file_prefix:
-    stp x29, x30, [sp, #-128]!
+wh_named_row:
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    // [sp, #48] = STR, [sp, #64] = JSONV, [sp, #96] = JSONV_ERR
+    str x21, [sp, #32]
+    // [sp, #48] = DB_VAL
+    mov x21, x0
+    mov x19, x1
+    mov x1, #0
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #48]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f
+    add x0, sp, #(48 + DV_PTR)
+    ADDR x1, wh_names
+    bl wh_word
+    cbz x0, 7f
+    mov x20, x0
+    mov x0, x21
+    mov x1, #1
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #48]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f
+    ldp x9, x10, [sp, #(48 + DV_PTR)]
+    cmp x20, #3                     // "prefix" is the last of wh_names
+    cset x11, eq
+    add x11, x19, x11, lsl #4
+    stp x9, x10, [x11]
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t id_prefix_here(const STR *set, const SET *issues, STR *out): the prefix that an id without one gets (config/mod.rs,
+// load_config_from_startup_layers, and id_config_from_layer): that of the settings and the environment, `set`, if there is one. Else that in the
+// database; that of the file's first issue which is no tombstone; or "br". Without a database, that of the first of `issues`. 0 or NOT_MINE
+//   Where both `issue_prefix` and `prefix` are set, `br` takes either, as its hash map has them. This takes the first.
+//   x19 SETUP  x20 issues  x21 out
+FN(id_prefix_here)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = the two STRs of wh_named_row
+    mov x20, x1
+    mov x21, x2
+    cbz x0, 1f
+    ldp x0, x1, [x0]
+    cbz x0, 1f
+    cbnz x1, 5f
+1:  bl SYM(open_tracker)
+    cbz x0, 4f
+    mov x19, x0
+    ldr x0, [x19, #SU_OPENED]
+    stp xzr, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    ADDR x2, wh_named_row
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #48]
+    cbnz x1, 5f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 2f
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #48
+    bl wh_first_prefix
+    tbnz x0, #63, 9f
+    cbz x0, 2f
+    ldp x0, x1, [sp, #48]
+    b 5f
+2:  ldp x0, x1, [sp, #64]
+    b 5f
+4:  mov x0, x20
+    mov x1, x21
+    bl SYM(id_first_prefix)
+    ldp x0, x1, [x21]
+5:  mov x2, x21
+    bl SYM(id_normalize_prefix)     // "br" for nothing
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(id_prefix_here)
+
+// int64_t config_is_refused(const SETUP *, STR *what): whether `br` stops once it loads the whole configuration, as the prefix in the database, which is
+// open, has nothing in it that an id could begin with. 1 and the prefix, 0, or NOT_MINE
+//   x19 SETUP  x20 what
+FN(config_is_refused)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = the two STRs of wh_named_row
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbz x9, 7f
+    ldr x9, [x19, #(SU_PREFIX + 8)] // that of the settings comes before it
+    cbnz x9, 7f
+    ldr x0, [x19, #SU_OPENED]
+    cbz x0, 8f
+    stp xzr, xzr, [sp, #32]
+    stp xzr, xzr, [sp, #48]
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    ADDR x2, wh_named_row
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #32]
+    cbnz x0, 2f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 1f
+    ldr x0, [x19, #SU_JSONL]        // the file's is an issue_prefix, and `br` takes either of the two
+    mov x1, x20
+    bl wh_first_prefix
+    tbnz x0, #63, 9f
+    cbnz x0, 7f
+1:  ldp x0, x1, [sp, #48]
+    cbz x0, 8f
+2:  stp x0, x1, [x20]
+    bl SYM(yaml_is_usable_prefix)
+    eor x0, x0, #1
+    b 9f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(config_is_refused)
+
+// int64_t config_refused(const SETUP *): the same, with its error. The status, 0, or NOT_MINE. Call it before anything is put out
+FN(config_refused)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    // [sp, #16] = STR, [sp, #32] = STR[3]
+    add x1, sp, #16
+    bl SYM(config_is_refused)
+    cmp x0, #1
+    b.ne 9f
+    ldp x0, x1, [sp, #16]
+    add x2, sp, #48
+    bl SYM(err_debug_quote)
+    ADDR x9, wh_bad_1
+    mov x10, #wh_bad_1_len
+    stp x9, x10, [sp, #32]
+    ADDR x9, wh_bad_2
+    mov x10, #wh_bad_2_len
+    stp x9, x10, [sp, #64]
+    ADDR x0, wh_bad_code
+    add x1, sp, #32
+    mov x2, #3
+    mov x3, #0
+    mov x4, #0
+    bl SYM(error_put)
+9:  ldp x29, x30, [sp], #96
+    ret
+END(config_refused)
+
+// wh_first_prefix(const char *path, STR *out) -> 1 and what stands before the last - in the first id of the file that has something on both of its
+// sides, 0 if there is none, or NOT_MINE. Lines that are no JSON and tombstones don't count
+//   x19 out  x20 where  x21 the end
+.p2align 2
+wh_first_prefix:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = STR, [sp, #64] = JSONV, [sp, #88] = JSONV_ERR
+    mov x19, x1
+    add x1, sp, #48
+    bl SYM(file_map)
+    cbnz x0, 8f
+    ldp x20, x21, [sp, #48]
+    add x21, x20, x21
+1:  mov x0, #0
+    cmp x20, x21
+    b.hs 9f
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #48
+    bl wh_line_id
+    mov x20, x0
+    ldp x9, x10, [sp, #48]
+    cbz x10, 1b
+    sub x11, x10, #1
+    ldrb w12, [x9, x11]
+    cmp w12, #'-'
+    b.eq 1b                         // nothing behind it
+2:  cbz x11, 1b
+    sub x11, x11, #1
+    ldrb w12, [x9, x11]
+    cmp w12, #'-'
+    b.ne 2b
+    cbz x11, 1b
+    stp x9, x11, [x19]
+    mov x0, #1
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// wh_file_prefix(WH) -> WH_FILE_*, with the prefix in WH_PREFIX if it is one; or NOT_MINE. Lines that are no JSON, tombstones and ids that are
+// none don't count
+//   x19 WH  x20 where  x21 the end
+.p2align 2
+wh_file_prefix:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = STR
     mov x19, x0
     ldr x0, [x19, #(WH_SETUP + SU_JSONL)]
     add x1, sp, #48
@@ -1069,52 +1291,12 @@ wh_file_prefix:
 1:  cmp x20, x21
     b.hs 7f
     mov x0, x20
-    sub x1, x21, x20
-    bl SYM(k_line)
-    add x22, x20, x0
-    stp x20, x0, [sp, #48]
-    add x20, x22, #1
-    ldp x0, x1, [sp, #48]
-    bl SYM(k_utf8)
-    cbz x0, 1b
-    add x0, sp, #48
-    bl SYM(text_trim)
+    mov x1, x21
+    add x2, sp, #48
+    bl wh_line_id
+    mov x20, x0
     ldp x0, x1, [sp, #48]
     cbz x1, 1b
-    add x2, sp, #64
-    add x3, sp, #96
-    bl SYM(jsonv_parse)
-    cbnz x0, 1b
-    ldr x9, [sp, #64]
-    cmp x9, #7                      // JV_OBJECT
-    b.ne 1b
-    add x0, sp, #64
-    ADDR x1, wh_status
-    mov x2, #wh_status_len
-    bl SYM(jsonv_get)
-    cbz x0, 2f
-    ldr x9, [x0]
-    cmp x9, #5                      // JV_STR
-    b.ne 2f
-    ldp x9, x2, [x0, #8]
-    mov x10, #wh_tombstone_len
-    cmp x2, x10
-    b.ne 2f
-    mov x0, x9
-    ADDR x1, wh_tombstone
-    bl SYM(k_equal)
-    cbnz x0, 1b
-2:  add x0, sp, #64
-    ADDR x1, wh_id
-    mov x2, #wh_id_len
-    bl SYM(jsonv_get)
-    cbz x0, 1b
-    ldr x9, [x0]
-    cmp x9, #5
-    b.ne 1b
-    ldp x0, x1, [x0, #8]
-    cbz x1, 1b
-    str x0, [sp, #48]
     bl SYM(id_prefix)
     cbz x0, 1b
     ldr x9, [sp, #48]
@@ -1137,9 +1319,70 @@ wh_file_prefix:
     cset x0, ne                     // WH_FILE_ONE
     b 9f
 8:  mov x0, #NOT_MINE
-9:  ldp x21, x22, [sp, #32]
+9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #128
+    ldp x29, x30, [sp], #64
+    ret
+
+// wh_line_id(p, end, STR *out) -> where the next line begins, and the id in this one, or nothing: no JSON, no id, or a tombstone
+//   x19 out  x20 where the next line begins
+.p2align 2
+wh_line_id:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR, [sp, #48] = JSONV, [sp, #80] = JSONV_ERR
+    mov x19, x2
+    mov x20, x0
+    stp xzr, xzr, [x19]
+    sub x1, x1, x0
+    bl SYM(k_line)
+    stp x20, x0, [sp, #32]
+    add x20, x20, x0
+    add x20, x20, #1
+    ldp x0, x1, [sp, #32]
+    bl SYM(k_utf8)
+    cbz x0, 9f
+    add x0, sp, #32
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #32]
+    cbz x1, 9f
+    add x2, sp, #48
+    add x3, sp, #80
+    bl SYM(jsonv_parse)
+    cbnz x0, 9f
+    ldr x9, [sp, #48]
+    cmp x9, #7                      // JV_OBJECT
+    b.ne 9f
+    add x0, sp, #48
+    ADDR x1, wh_status
+    mov x2, #wh_status_len
+    bl SYM(jsonv_get)
+    cbz x0, 2f
+    ldr x9, [x0]
+    cmp x9, #5                      // JV_STR
+    b.ne 2f
+    ldp x9, x2, [x0, #8]
+    mov x10, #wh_tombstone_len
+    cmp x2, x10
+    b.ne 2f
+    mov x0, x9
+    ADDR x1, wh_tombstone
+    bl SYM(k_equal)
+    cbnz x0, 9f
+2:  add x0, sp, #48
+    ADDR x1, wh_id
+    mov x2, #wh_id_len
+    bl SYM(jsonv_get)
+    cbz x0, 9f
+    ldr x9, [x0]
+    cmp x9, #5
+    b.ne 9f
+    ldp x9, x10, [x0, #8]
+    stp x9, x10, [x19]
+9:  mov x0, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
     ret
 
 NOTE_STACK

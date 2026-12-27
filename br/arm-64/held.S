@@ -20,7 +20,8 @@
 #define HE_HOLD 64
 #define HE_LOOK (HE_HOLD + H_SIZE)
 #define HE_NOW (HE_LOOK + LOOK_SIZE)
-#define HE_SIZE (HE_NOW + LOOK_SIZE)
+#define HE_TRACKER (HE_NOW + LOOK_SIZE)    // SETUP *: whose locks hold_take was asked for last
+#define HE_SIZE (HE_TRACKER + 16)
 
 #define RUNS_MOST 20
 #define READ_AGAIN -2
@@ -29,6 +30,7 @@
 #define HE_FAST 1          // with the lease only
 #define HE_ACTIVITY 2      // so with --no-activity, or with both --no-auto-import and --no-auto-flush
 #define HE_LOCKED 3        // never so
+#define HE_WORDS 4         // so without words, or with both --no-auto-import and --no-auto-flush
 
 RODATA
 he_env: .asciz "BR_DISABLE_READ_ONLY_FAST_OPEN="
@@ -40,7 +42,7 @@ he_table:
     .byte CMD_LIST, HE_FAST, CMD_SEARCH, HE_FAST, CMD_SHOW, HE_FAST, CMD_READY, HE_FAST, CMD_BLOCKED, HE_FAST, CMD_COUNT, HE_FAST
     .byte CMD_STALE, HE_FAST, CMD_COMMENTS, HE_FAST, CMD_COMMENTS_LIST, HE_FAST, CMD_DEP_LIST, HE_FAST, CMD_DEP_TREE, HE_FAST
     .byte CMD_DEP_CYCLES, HE_FAST, CMD_STATS, HE_ACTIVITY, CMD_STATUS, HE_ACTIVITY, CMD_WHERE, HE_LOCKED, CMD_INFO, HE_LOCKED
-    .byte CMD_AUDIT_LOG, HE_LOCKED, CMD_AUDIT_SUMMARY, HE_LOCKED, 0xff
+    .byte CMD_AUDIT_LOG, HE_LOCKED, CMD_AUDIT_SUMMARY, HE_LOCKED, CMD_LINT, HE_WORDS, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
 
@@ -118,7 +120,12 @@ he_is_fast:
     add x1, sp, #48
     bl SYM(line_command)
     cbnz x0, 7f
-    add x0, sp, #48
+    cmp x19, #HE_WORDS
+    b.ne 4f
+    ldr w9, [sp, #(48 + L_NWORDS)]
+    cbz w9, 8f
+    b 7f
+4:  add x0, sp, #48
     mov w1, #OPT_NO_ACTIVITY
     bl SYM(line_flag)
     cbnz x0, 8f
@@ -181,6 +188,22 @@ he_anew:
     ret
 8:  mov x0, #0
     ret
+
+// SETUP *open_tracker(void): the tracker whose database is open, for a read or under a write's locks, or 0
+FN(open_tracker)
+    ADDR x9, SYM(g_ctx)
+    ldr x0, [x9, #CTX_SNAP]
+    cbz x0, 1f
+    ldr x0, [x0]                    // rows.S: SN_SETUP is the first word
+    b 2f
+1:  ADDR x9, SYM(g_held)
+    ldr x0, [x9, #HE_TRACKER]
+    cbz x0, 3f
+2:  ldr x9, [x0, #SU_OPENED]
+    cmp x9, #0
+    csel x0, x0, xzr, ne
+3:  ret
+END(open_tracker)
 
 // void read_begin(void): main.S, before the command runs
 FN(read_begin)
@@ -422,9 +445,10 @@ FN(read_settle)
     ret
 END(read_settle)
 
-// void read_release(void): lets go of what read_settle took. hold_take does this first: what comes now has locks of its own
+// void read_release(SETUP *setup): lets go of what read_settle took. hold_take does this first: what comes now has locks of its own, for this tracker
 FN(read_release)
     ADDR x9, SYM(g_held)
+    str x0, [x9, #HE_TRACKER]
     ldr x10, [x9, #HE_HELD]
     cbz x10, 1f
     str xzr, [x9, #HE_HELD]

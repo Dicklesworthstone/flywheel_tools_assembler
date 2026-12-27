@@ -326,7 +326,18 @@ cmd_common:
     mov x0, x19
     bl check_waits
     cbnz x0, .Lcc_not_mine
-    mov x0, x19
+    ldr w9, [x19, #RS_IS_BLOCKED]       // `blocked` loads the whole configuration first, unless it answers with JSON
+    cbz w9, 1f
+    ldr w9, [x19, #RS_IS_JSON]
+    cbnz w9, 11f
+    add x0, x19, #RS_SETUP
+    bl SYM(config_refused)
+    tbnz x0, #63, .Lcc_not_mine
+    cbnz x0, .Lcc_done
+    b 1f
+11: bl rs_others_refused
+    cbnz x0, .Lcc_not_mine
+1:  mov x0, x19
     bl check_priorities
     tbnz x0, #63, .Lcc_not_mine
     cbnz x0, .Lcc_done
@@ -337,7 +348,6 @@ cmd_common:
     b 4f
 3:  bl run_blocked
 4:  tbnz x0, #63, .Lcc_not_mine
-    mov x0, #0
     b .Lcc_done
 
 .Lcc_not_mine:
@@ -347,6 +357,21 @@ cmd_common:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// rs_others_refused(x19 = RSTATE *): NOT_MINE if `br` loads the configuration for the other projects, and wouldn't take it. Else 0
+rs_others_refused:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    mov x0, #0
+    ldr x9, [x19, #RS_EXT]
+    cbz x9, 9f
+    add x0, x19, #RS_SETUP
+    add x1, sp, #16
+    bl SYM(config_is_refused)
+    cmp x0, #0
+    csetm x0, ne
+9:  ldp x29, x30, [sp], #32
     ret
 
 // check_priorities(RSTATE *): --priority. 0, a status after the message, or NOT_MINE
@@ -2115,10 +2140,15 @@ run_ready:
     cmp x9, x23
     b.hs 1f
     mov x23, x9                         // truncated!
-1:  ldr w10, [x19, #RS_IS_JSON]
+1:  bl rs_others_refused
+    cbnz x0, .Lrr_ret
+    ldr w10, [x19, #RS_IS_JSON]
     cbnz w10, .Lrr_json
     ldr w10, [x19, #RS_IS_QUIET]
     cbnz w10, .Lrr_ok                   // quiet text prints nothing
+    add x0, x19, #RS_SETUP              // the whole configuration, for the text alone
+    bl SYM(config_refused)
+    cbnz x0, .Lrr_ret
     mov x0, x19
     mov x1, x21
     mov x2, x23

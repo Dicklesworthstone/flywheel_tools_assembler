@@ -794,8 +794,9 @@ sx_command:
     str x0, [x19, #SX_HAS_ACTIVITY]
 5:  tst x20, #F_JSON
     b.ne 7f
-    ldr x9, [x19, #(SX_SETUP + SU_BAD_PREFIX)]   // for the text it loads the whole configuration
-    cbnz x9, 6f
+    add x0, x19, #SX_SETUP          // for the text it loads the whole configuration
+    bl SYM(config_refused)
+    cbnz x0, 9f
     bl SYM(view_mode)
     tbnz x0, #63, 9f
     sub x9, x0, #1
@@ -807,8 +808,6 @@ sx_command:
 51: mov x0, x19
     bl sx_text
     b 8f
-6:  mov x0, #NOT_MINE
-    b 9f
 7:  mov x0, x19
     bl sx_say_json
 8:  mov x0, #0

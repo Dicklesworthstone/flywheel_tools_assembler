@@ -1,7 +1,7 @@
 // cmd_audit.S (arm64): `br audit record`, `br audit coordination`, `br audit label`,
 // plus shared `.beads/interactions.jsonl` reader `audit_interactions_read` / `audit_interactions_path`.
 // Rules: S30.11, S30.12, S30.13; beads_rust v0.7.6 src/cli/commands/audit.rs.
-// `audit log` and `audit summary` belong to the "panels" session and return NOT_MINE here.
+// `audit log` and `audit summary` are in cmd_events.S.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
@@ -3462,6 +3462,10 @@ FN(cmd_audit)
     b.eq 2f
     cmp x0, #CMD_AUDIT_LABEL
     b.eq 3f
+    cmp x0, #CMD_AUDIT_LOG
+    b.eq 4f
+    cmp x0, #CMD_AUDIT_SUMMARY
+    b.eq 5f
     mov x0, #NOT_MINE
     ldp x29, x30, [sp], #16
     ret
@@ -3471,6 +3475,10 @@ FN(cmd_audit)
     b SYM(cmd_audit_coordination)
 3:  ldp x29, x30, [sp], #16
     b SYM(cmd_audit_label)
+4:  ldp x29, x30, [sp], #16
+    b SYM(cmd_audit_log)
+5:  ldp x29, x30, [sp], #16
+    b SYM(cmd_audit_summary)
 END(cmd_audit)
 
 NOTE_STACK

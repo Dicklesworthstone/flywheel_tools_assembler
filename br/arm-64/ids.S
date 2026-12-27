@@ -1286,28 +1286,13 @@ FN(id_resolve)
     add x9, x9, #1
     b 11b
 
-12: // Determine effective prefix: caller's prefix if non-empty, else first_prefix(set), else "br"
-    stp xzr, xzr, [sp, #128]
-    cbz x20, 13f
-    ldp x0, x1, [x20]
-    cbz x0, 13f
-    cbz x1, 13f
-    bl SYM(k_utf8)
-    cbz x0, .ir_not_mine
+12: // Determine effective prefix: caller's prefix if non-empty, else the database's, the file's, or "br"
     mov x0, x20
-    add x1, sp, #128
-    bl SYM(text_lower)
-    b 14f
-13: mov x0, x19
-    add x1, sp, #128
-    bl SYM(id_first_prefix)
-    ldr x9, [sp, #136]
-    cbnz x9, 14f
-    ADDR x9, id_lit_br
-    mov x10, #2
-    stp x9, x10, [sp, #128]
-
-14: ldp x25, x26, [sp, #128]        // eff_pfx.p, eff_pfx.n (already lowercase)
+    mov x1, x19
+    add x2, sp, #128
+    bl SYM(id_prefix_here)
+    cbnz x0, .ir_not_mine
+    ldp x25, x26, [sp, #128]        // eff_pfx.p, eff_pfx.n (already lowercase)
     cbz x26, 20f
     add x27, x26, #1
     add x27, x27, x23               // cand_len

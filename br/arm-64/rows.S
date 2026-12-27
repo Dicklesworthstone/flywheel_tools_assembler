@@ -1742,29 +1742,13 @@ rw_config_row:
     mov x2, #6
     bl rw_is
     cbz x0, 8f
-3:  ldr x9, [sp, #(48 + DV_SIZE)]   // small letters, digits, - and _, and the first a letter or a digit
+3:  ldr x9, [sp, #(48 + DV_SIZE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 7f
-    ldp x9, x10, [sp, #(48 + DV_SIZE + DV_PTR)]
-    cbz x10, 7f
-    ldrb w11, [x9]
-    cmp w11, #'-'
-    b.eq 7f
-    cmp w11, #'_'
-    b.eq 7f
-4:  ldrb w11, [x9], #1
-    sub w12, w11, #'a'
-    cmp w12, #26
-    b.lo 5f
-    sub w12, w11, #'0'
-    cmp w12, #10
-    b.lo 5f
-    cmp w11, #'-'
-    b.eq 5f
-    cmp w11, #'_'
-    b.ne 7f
-5:  subs x10, x10, #1
-    b.ne 4b
+    ldp x0, x1, [sp, #(48 + DV_SIZE + DV_PTR)]
+    cbz x1, 7f
+    bl SYM(yaml_is_usable_prefix)   // `br` takes what is left of it once it is normalized, if that is anything
+    cbz x0, 7f
     b 8f
 11: mov x0, x19                     // the prefix twice: the last one counts, and these three don't ask for it
     ADDR x1, rw_prefix

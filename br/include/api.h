@@ -674,13 +674,26 @@ int64_t lease_path(const STR *real, STR *out);                   /* the lease of
 int64_t where_places(const SETUP *setup, STR out[5]);            /* the folder, how it was found or 0, (the prefix: nothing), the database, the JSONL file. 0 or NOT_MINE */
 uint64_t where_setting(const char *key, STR *out);               /* 1 if the settings have more than blanks there, and that, trimmed */
 uint64_t id_prefix(const uint8_t *id, uint64_t n);               /* how long its prefix is, or 0 if it is no id */
+int64_t config_is_refused(const SETUP *setup, STR *what);          /* 1 if br stops at the prefix in the open database once it loads the whole configuration, 0, or NOT_MINE */
+int64_t config_refused(const SETUP *setup);                      /* the same, with br's error: the status, 0, or NOT_MINE. Before anything is put out */
+int64_t id_prefix_here(const STR *set, const SET *issues, STR *out);   /* what an id without a prefix gets: SU_PREFIX, or what the tracker says. 0 or NOT_MINE */
 int64_t db_unmerged(const DB *db);                               /* 0, or NOT_MINE if a merge is half done */
+
+/* cmd_events.S: br audit log and br audit summary, which cmd_audit.S calls. cmd_show.S: how a command finds the issues that it is asked for */
+int64_t cmd_audit_log(void);
+int64_t cmd_audit_summary(void);
+int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
+int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues);   /* one ISSUE for each word. As issue_asked */
+
+/* cmd_lint.S */
+int64_t cmd_lint(void);
 
 /* held.S: the locks that br holds while a command reads, and another run for a read that somebody's commit came into. main.S calls the first three */
 void read_begin(void);
 int64_t read_again(int64_t status);                              /* behind the command: -2 if it has to run once more, else a status or NOT_MINE */
 int64_t read_settle(int64_t status);                             /* once a read has its answer: takes the locks. -> a status, NOT_MINE, or -2: run it once more */
 void read_watch(SETUP *setup);                                   /* a command that reads the database without rows_open says so before its first read */
-void read_release(void);                                         /* hold_take calls it */
+void read_release(SETUP *setup);                                 /* hold_take calls it: its locks are for this tracker */
+SETUP *open_tracker(void);                                       /* whose database is open, for a read or under a write's locks, or 0 */
 
 #endif
