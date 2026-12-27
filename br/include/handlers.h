@@ -2,6 +2,7 @@
  * The function takes nothing (g_ctx has the line), and returns a status or NOT_MINE. */
 HANDLER(version_flag, "--version", cmd_version_flag)
 HANDLER(version_short, "-V", cmd_version_flag)
+HANDLER(version, "version", cmd_version)
 HANDLER(ready, "ready", cmd_ready)
 HANDLER(blocked, "blocked", cmd_blocked)
 HANDLER(show, "show", cmd_show)
