@@ -70,6 +70,26 @@ END(sys_geteuid)
 FN(sys_isatty)                     // 1 if the file is a terminal
     CALL_LIBC32 _isatty
 END(sys_isatty)
+// sys_columns(fd): how many columns the terminal has, by TIOCGWINSZ
+FN(sys_columns)
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    lea rdx, [rbp - 8]              // struct winsize: rows, columns, and two more, 16 bits each
+    mov esi, 0x40087468
+    xor eax, eax
+    call _ioctl
+    cmp eax, -1
+    je 1f
+    movzx eax, word ptr [rbp - 6]
+    leave
+    ret
+1:  call ___error
+    movsxd rax, dword ptr [rax]
+    neg rax
+    leave
+    ret
+END(sys_columns)
 // sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
 FN(sys_entries)
     push rbp
@@ -242,6 +262,19 @@ FN(sys_isatty)                     // 1 if the file is a terminal
     mov eax, ecx
     ret
 END(sys_isatty)
+// sys_columns(fd): how many columns the terminal has, by TIOCGWINSZ
+FN(sys_columns)
+    sub rsp, 24
+    mov esi, 0x5413
+    mov rdx, rsp                    // struct winsize: rows, columns, and two more, 16 bits each
+    mov eax, NR_ioctl
+    syscall
+    movzx ecx, word ptr [rsp + 2]
+    test rax, rax
+    cmove rax, rcx
+    add rsp, 24
+    ret
+END(sys_columns)
 // sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
 FN(sys_entries)
     CALL_KERNEL NR_getdents64

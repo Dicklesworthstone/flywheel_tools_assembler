@@ -81,6 +81,25 @@ END(sys_geteuid)
 FN(sys_isatty)                     // 1 if the file is a terminal
     CALL_LIBC32 _isatty
 END(sys_isatty)
+// sys_columns(fd): how many columns the terminal has, by TIOCGWINSZ
+FN(sys_columns)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x9, sp, #16                // struct winsize: rows, columns, and two more, 16 bits each
+    str x9, [sp, #-16]!            // a variadic argument goes on the stack here
+    NUMBER w1, 0x40087468
+    bl _ioctl
+    add sp, sp, #16
+    cmn w0, #1
+    b.eq 1f
+    ldrh w0, [sp, #18]
+    b 2f
+1:  bl ___error
+    ldrsw x0, [x0]
+    neg x0, x0
+2:  ldp x29, x30, [sp], #32
+    ret
+END(sys_columns)
 FN(sys_entries)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -253,6 +272,19 @@ FN(sys_isatty)                     // 1 if the file is a terminal
     cset x0, eq
     ret
 END(sys_isatty)
+// sys_columns(fd): how many columns the terminal has, by TIOCGWINSZ
+FN(sys_columns)
+    sub sp, sp, #16
+    mov x1, #0x5413
+    mov x2, sp                     // struct winsize: rows, columns, and two more, 16 bits each
+    mov x8, #NR_ioctl
+    svc #0
+    ldrh w1, [sp, #2]
+    cmp x0, #0
+    csel x0, x1, x0, eq
+    add sp, sp, #16
+    ret
+END(sys_columns)
 FN(sys_entries)
     CALL_KERNEL NR_getdents64
 END(sys_entries)

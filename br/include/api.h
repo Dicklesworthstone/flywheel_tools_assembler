@@ -337,6 +337,7 @@ void hex32(const uint8_t in[32], uint8_t out[64]);
 int64_t jsonl_read(const STR *file, SET *out);                   /* every line, with labels, dependencies and comments */
 int64_t set_find(const SET *set, const uint8_t *p, uint64_t n);  /* an index, or -1. It never means NOT_MINE */
 void out_as_note(uint64_t from);                                 /* what was put out since that length goes to standard error instead */
+void out_as_note_first(uint64_t from);                           /* the same, but written before the answer: it matters where both go to one place */
 void out_clean(const uint8_t *p, uint64_t n, uint64_t has_lines);  /* control characters as escapes; with has_lines not \t and \n */
 void out_status_icon(const uint8_t *p, uint64_t n);
 int64_t issue_text(const ISSUE *issue, uint64_t offset, STR *out); /* a text of it, without the escapes of a line; 0 or NOT_MINE */
@@ -344,7 +345,7 @@ uint64_t link_kind(const uint8_t *p, uint64_t n);                 /* a DEP's typ
 int64_t natural_read(const char *digits, uint64_t *out);         /* 0 or NOT_MINE */
 int64_t priorities_read(const char *word, uint32_t *bits);       /* adds those of "0-1,P3"; 0 or NOT_MINE */
 KEY *keys_sorted(KEY *keys, uint64_t count, const ISSUE *issues);
-int64_t text_width(const uint8_t *p, uint64_t n);                 /* columns, or NOT_MINE */
+int64_t text_width(const uint8_t *p, uint64_t n);                 /* uni.S: columns, as br's own code counts them. Never NOT_MINE */
 int64_t out_wrapped(const uint8_t *p, uint64_t n, uint64_t width); /* a clean text, broken into lines; 0 or NOT_MINE */
 uint64_t white(const uint8_t *p, const uint8_t *end);            /* bytes of the white character there, or 0 */
 const uint8_t *skip_white(const uint8_t *p, const uint8_t *end);
@@ -393,6 +394,7 @@ int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   
 int64_t sys_readlink(const char *path, char *p, uint64_t cap);
 int64_t sys_getpid(void);
 int64_t sys_sleep(uint64_t milliseconds);
+int64_t sys_columns(int64_t fd);                                 /* how wide the terminal is, 0 and up */
 int64_t sys_random(void *p, uint64_t n);                         /* n up to 256 */
 
 /* ---- Writing. The order of a write command (write.S):
@@ -491,4 +493,85 @@ int64_t error_nothing_to_do(const uint8_t *reason, uint64_t n);
 int64_t error_close_incomplete(int64_t closed, int64_t skipped, const uint8_t *summary, uint64_t n);
 int64_t error_update_precondition(const STR *id, const STR *expected, const STR *actual);
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE */
+
+/* uni.S: what characters are. A text here is UTF-8 */
+uint64_t uni_kind(uint32_t c);                                   /* the word of uni.h for a character: UN_* in uni.S */
+uint64_t uni_char(const uint8_t *p);                             /* the character that begins there, and from bit 32 on its bytes */
+uint64_t uni_step(const uint8_t *p);                             /* the same, and from bit 40 on its columns */
+uint64_t uni_columns(uint32_t c);                                /* the columns of a character by itself */
+uint64_t uni_is_plain(uint32_t c);                               /* 1 if Rust's {:?} prints it as it is. Quotes and the backslash are up to you */
+uint32_t uni_fold(uint32_t c);                                   /* the same number for characters that are the same without case, as in a regex */
+void text_lower(const STR *text, STR *out);                      /* Rust's to_lowercase, all of Unicode. A new text, with a NUL behind it */
+void text_upper(const STR *text, STR *out);                      /* and to_uppercase */
+void text_fold(const STR *text, STR *out);                       /* for comparing without case, as the crate regex does */
+uint64_t text_has(const uint8_t *p, uint64_t n, const uint8_t *part, uint64_t m);   /* is the part in it, as br search looks: an ASCII part in small letters, any other from text_fold */
+void text_trim(STR *text);                                       /* without white space at both ends, as str::trim */
+uint64_t text_cells(const uint8_t *p, uint64_t n);               /* the columns of a text, each character for itself. text_width is what br counts */
+uint64_t text_fits(const uint8_t *p, uint64_t n, uint64_t width);   /* how many bytes from the start fit into so many columns */
+void text_cut(const STR *text, uint64_t width, STR *out);        /* a clean title for so many columns, with "..." if it was longer */
+
+/* spawn.S: starts the programs that br starts: git, curl, the editor, tput. Nothing else */
+int64_t run_program(void *run);                                  /* a RUN (layout.h). 0 it ran, 1 it couldn't be started, 2 killed at the limit, or NOT_MINE */
+/* What spawn.S needs of rt.S. The first is described there */
+int64_t sys_spawn(const char *name, const char *const *argv, const char *const *envp, const char *folder, const int32_t fds[3]);
+int64_t sys_pipe(int32_t fds[2]);
+int64_t sys_poll(void *fds, uint64_t n, int64_t milliseconds);
+int64_t sys_wait(int64_t pid, int32_t *status, uint64_t how);    /* how: 0, or WAIT_NOHANG */
+int64_t sys_kill(int64_t pid, uint64_t signal);
+
+/* panel.S: what br draws at a terminal: styled texts, panels and tables, as rich_rust 0.2.3 does. Styles (ST_*), TXT, COL and TABLE are in
+ * panel.h. All of it goes to the out buffer. Call rich_mode first: without it nothing has a color. */
+typedef struct TXT TXT;
+typedef struct COL COL;
+typedef struct TABLE TABLE;
+int64_t rich_mode(void);                                         /* 0 plain text, 1 panels without colors, 2 panels with colors, or NOT_MINE */
+int64_t rich_width(void);                                        /* the terminal's columns, 0 and up, 80 if nobody knows, or NOT_MINE. Ask before anything is written */
+void out_styled(uint64_t style, const uint8_t *p, uint64_t n);
+void out_spaces(uint64_t n);
+TXT *txt_new(uint64_t base);                                     /* an empty text, with a style under all of it */
+TXT *txt_of(uint64_t base, const uint8_t *p, uint64_t n);        /* Text::new. Not copied */
+TXT *txt_styled(uint64_t style, const uint8_t *p, uint64_t n);   /* Text::styled. Not copied */
+void txt_open(TXT *t, int64_t style);                            /* what is put from here on has this style. PC_PLAIN: none */
+void txt_put(TXT *t, const uint8_t *p, uint64_t n);
+void txt_spaces(TXT *t, uint64_t n);
+void txt_number(TXT *t, uint64_t value);
+void txt_add(TXT *t, int64_t style, const uint8_t *p, uint64_t n);   /* txt_open and txt_put */
+void txt_fmt(TXT *t, const uint8_t *format, const uint64_t *args);   /* a text of the T_ macros of panel.h */
+void txt_append(TXT *t, TXT *from, uint64_t start, uint64_t end);    /* bytes start to end of another text, with their styles */
+TXT *txt_wrap(TXT *t, uint64_t width);                           /* broken into lines, with \n between them */
+uint64_t txt_out(TXT *t, uint64_t start, uint64_t end, uint64_t width);   /* prints that part, at most so many columns of it. Returns how many */
+void txt_print(TXT *t);
+int64_t panel_out(TXT *body, TXT *title, uint64_t border);       /* as wide as the terminal. title may be 0. 0 or NOT_MINE */
+TABLE *table_new(TXT *title, const COL *cols, uint64_t ncols);   /* title may be 0 */
+void table_cell(TABLE *tb, TXT *cell);                           /* the next cell, row by row. Its base is the cell's style */
+int64_t table_out(TABLE *tb);                                    /* 0 or NOT_MINE */
+
+/* views.S: how list, ready and search print for people. Ask view_mode behind setup_open. 0: plain lines, however long, and up to you.
+ * 1, 2: a rich terminal, so the *_view of the command, or line_view for lines. 3: line_view for all of them */
+int64_t view_mode(void);
+uint64_t view_colored(void);                                     /* behind 0 or 3: 1 if plain text has colors all the same (display.color, TERM=DUMB) */
+int64_t view_width(void);                                        /* how wide br's lines may be: COLUMNS, or the terminal, or 80. Or NOT_MINE */
+int64_t line_view(const ISSUE *issue, const STR *before, uint64_t flags);   /* flags: 1 --wrap, 2 --long, 4 --pretty, 8 a line of ready. before: the tree's branches, or 0 */
+int64_t ready_line(const ISSUE *issue, uint64_t number, uint64_t wraps);   /* "1. " and so on */
+void text_clean(STR *text);                                      /* control characters become escapes, for one line */
+void text_clean_lines(STR *text);                                /* the same, but tabs and new lines stay */
+uint64_t style_state(const STR *name);                           /* ST_*, panel.h: the theme's style of a status, a type and a priority */
+uint64_t style_type(const STR *name);
+uint64_t style_priority(uint64_t priority);
+void out_info(void);                                             /* what stands before a message of ctx.info */
+int64_t list_view(const SET *set, const KEY *keys, uint64_t count, uint64_t is_long, uint64_t wraps);
+int64_t ready_view(const SET *set, const uint32_t *rows, uint64_t count, uint64_t wraps);
+int64_t blocked_view(const SET *set, const uint32_t *rows, uint64_t count, uint64_t total, const STR *const *waits, const uint32_t *nwaits, uint64_t flags);
+                                                                 /* all of br blocked's text, at a terminal or not. flags: 1 --wrap, 2 --detailed */
+int64_t search_view(const SET *set, const KEY *keys, uint64_t count, const STR *query, uint64_t flags);   /* 1 --wrap, 2 there are more */
+
+/* cards.S: panels at a rich terminal. 0, or NOT_MINE before anything is put out. CARD is in cards.h */
+typedef struct CARD CARD;
+int64_t comments_view(const ISSUE *issue, uint64_t wraps);       /* br comments ID */
+int64_t show_view(const ISSUE *issue, const CARD *card);         /* br show ID */
+void out_success(void);                                          /* what stands before a message of ctx.success */
+int64_t dep_list_view(const STR *id, uint64_t direction, const STR *down, uint64_t ndown, const STR *up, uint64_t nup);
+                                                                 /* br dep list ID. direction: 0 what it depends on, 1 what depends on it, 2 both. Four STRs for each link: the other's id, the kind, the status, the title */
+int64_t dep_tree_view(const void *rows, uint64_t count);         /* br dep tree ID. A row, 64 bytes: STR id, status, title; u64 depth; u64 flags, 1 truncated, 2 shown above. A row stands behind the one that it hangs on */
+int64_t dep_cycles_view(const STR *const *rings, const uint32_t *lengths, uint64_t count, uint64_t blocking);   /* br dep cycles: the ids of each, one or more */
 #endif
