@@ -25,7 +25,8 @@ READS = 'csel csinc csinv csneg cinc cinv cneg cset csetm ccmp'.split()
 EXTRA = '''cmhi v0.16b, v1.16b, v2.16b|cmhs v3.16b, v1.16b, v2.16b|cmlt v0.16b, v1.16b, #0|cmtst v0.16b, v1.16b, v2.16b|cneg x9, x10, lt|cneg w5, w1, eq
 ext v0.16b, v1.16b, v2.16b, #5|ext v0.16b, v0.16b, v3.16b, #15|rev64 v0.16b, v1.16b|ror x9, x10, #13|ror w5, w1, #7|shl v0.16b, v1.16b, #3|sxtb x9, w10|sxtb w5, w1
 umax v0.16b, v1.16b, v2.16b|umin v0.16b, v1.16b, v2.16b|umaxp v0.16b, v1.16b, v2.16b|umaxp v3.16b, v3.16b, v3.16b|umulh x9, x10, x1|umulh x5, x5, x2
-uqsub v0.16b, v1.16b, v2.16b|uxtb w9, w10|uxtb w5, w1|rbit x9, x10 ; clz x9, x9|rbit w5, w1 ; clz w5, w5|csneg x9, x10, x1, lt|cinv x9, x10, eq'''
+uqsub v0.16b, v1.16b, v2.16b|uxtb w9, w10|uxtb w5, w1|rbit x9, x10 ; clz x9, x9|rbit w5, w1 ; clz w5, w5|csneg x9, x10, x1, lt|cinv x9, x10, eq
+add x9, x10, #a_len+b_len+1|add x5, x20, #a_len+b_len+1|add x20, x20, #b_len+2|sub x9, x10, #a_len+2|cmp x9, #a_len+b_len ; cset x5, hi|add x9, x9, #a_len+7'''
 NOT_HERE = {'adr', 'adrp', 'br', 'b', 'bl', 'blr', 'ret', 'nop', 'brk', 'ctz', 'svc', 'movz'}      # jumps, addresses, the pair rbit + clz, and mov
 LEFT_OUT = 'bl blr br ret b adrp svc brk nop'.split()
 VECTORS = [*range(0, 8, 2), *range(16, 32, 2)]
@@ -187,6 +188,9 @@ def program(tests, raw):
     def all_registers(word):
         return ([f'{word}p q{n}, q{n + 1}, [x29, #{V + 16 * n}]' for n in VECTORS] + [f'{word}p x{n}, x{n + 1}, [x29, #{8 * n}]' for n in PAIRS] + ['ret'])
     out = ['#include "asm.h"', '#include "layout.h"', f'BSS_SYM(block, {SIZE}, 6)', 'TEXT']
+    for name, length in (('a', 13), ('b', 300)):      # lengths that the assembler works out
+        out += [f'{name}_text: .ascii "{name * length}"', f'{name}_len = . - {name}_text']
+    out += ['.p2align 4']
     out += ['load:', 'ADDR x29, SYM(block)', *all_registers('ld'), 'keep:', 'ADDR x29, SYM(block)', *all_registers('st')]
     for n, body in enumerate(tests):
         out += [f't{n}:', 'stp x29, x30, [sp, #-16]!', 'bl load', *body, 'bl keep', 'ldp x29, x30, [sp], #16', 'ret']

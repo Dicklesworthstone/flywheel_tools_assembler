@@ -253,8 +253,16 @@ class Module:
         value -= (1 << bits) if value >> (bits - 1) else 0
         return value if -(1 << 31) <= value < 1 << 31 else None
 
+    @staticmethod
+    def is_length(word):
+        return re.fullmatch(r'#?[A-Za-z_.$][\w.$]*([+-][\w.$]+)*', word) and not re.fullmatch(r'[xw]\d+|sp|[xw]zr', word)
+
     def operand(self, args, bits, own='r11'):
         """The last operand of add, cmp, and ..: an immediate as int, or an operand string; args are the words from it on."""
+        if len(args) == 1 and self.is_length(args[0]):
+            label = self.new()                       # a length, or a sum of some, that the assembler works out
+            self.put(f'.set {label}, {self.symbol(args[0].lstrip("#"))}', f'mov {self.name(own, 32)}, offset {label}')
+            return self.name(own, bits)
         value = number(args[0]) if args[0].startswith('#') else None
         if args[0].startswith('#'):
             if value is None:
@@ -503,7 +511,7 @@ class Module:
         elif isinstance(value, int):
             value = self.signed(value, bits)
         if base == 'add' and not flags and (keep or to not in (first, rest[0])) and len(rest) == 1:
-            second = self.use(rest[0], 'r11', 64)
+            second = 'r11' if self.is_length(rest[0]) else self.use(rest[0], 'r11', 64)
             own = self.target(to)
             self.put(f"lea {self.name(own, bits)}, [{self.use(first, 'rax', 64)} + {second}]")
             return self.store(to, own)
@@ -515,7 +523,8 @@ class Module:
             self.put(f"lea {self.name(own, bits)}, [{self.use(first, 'rax', 64)} + {second}*{1 << int(rest[1][-1])}]")
             return self.store(to, own)
         if base == 'sub' and keep and len(rest) == 1:
-            self.load('r11', rest[0], 64)
+            if not self.is_length(rest[0]):
+                self.load('r11', rest[0], 64)
             self.put('not r11')
             own = self.target(to)
             self.put(f"lea {self.name(own, bits)}, [{self.use(first, 'rax', 64)} + r11 + 1]")

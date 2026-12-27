@@ -65,6 +65,8 @@ FN(br_main)
     bl SYM(line_read)               // the global options and the command, into g_ctx
     cmn x0, #1
     b.eq 8f
+    mov x20, x0
+    cbnz x0, 2f                     // wrong use: the message is in the note, and no command runs
     // each handler in the table: name, function
     ADDR x20, handlers
     ldr x21, [x19, #CTX_CMD]
@@ -75,10 +77,10 @@ FN(br_main)
     cbz x2, 8f
     mov x0, x21
     bl SYM(c_equal)
-    cbnz x0, 2f
+    cbnz x0, 4f
     add x20, x20, #16
     b 1b
-2:  ldr x1, [x20, #8]
+4:  ldr x1, [x20, #8]
     blr x1
     cmn x0, #1
     b.eq 8f
@@ -90,7 +92,7 @@ FN(br_main)
     ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
     bl SYM(write_all)
-    ldp x1, x2, [x19, #CTX_NOTE]
+2:  ldp x1, x2, [x19, #CTX_NOTE]
     cbz x2, 3f
     mov x0, #2
     bl SYM(write_all)

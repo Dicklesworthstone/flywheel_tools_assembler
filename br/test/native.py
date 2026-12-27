@@ -11,6 +11,7 @@ native   the same status and standard output as br's
 missing  not ported yet: a gap, and work left to do
 WRONG    it answered, and otherwise than br. A bug, always
 These numbers say nothing about standard error: the oracle drops it, so the goldens have none. beads_rattle's legacy/errors_gate.py compares it.
+A golden whose error begins with `oracle:` holds a word that the oracle itself refuses: no program ran, so the case is left out.
 --command takes the first word, or two (`dep add`). The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
 """
 import argparse
@@ -58,6 +59,7 @@ def main():
     program, names = args.br.resolve(), args.names and args.names.resolve()
     os.chdir(args.port)
     cases, goldens = lib.read_cases(pathlib.Path("cases.tsv")), lib.read_goldens(pathlib.Path("goldens.json"))["cases"]
+    cases = [case for case in cases if not str(goldens.get(case.name, {}).get("err") or "").startswith("oracle:")]
     total = len(cases)
     wanted = set(args.command.split(",")) if args.command else None
     part, parts = map(int, args.part.split("/"))
