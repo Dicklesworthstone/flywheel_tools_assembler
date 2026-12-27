@@ -234,7 +234,7 @@ sh_is_tty_stdout:
     add x1, sp, #16
     bl SYM(sys_fstat)
     tbnz x0, #63, 1f
-#ifdef __APPLE__
+#ifdef OS_MAC
     ldrh w0, [sp, #(16 + STAT_MODE_OFF)]
 #else
     ldr w0, [sp, #(16 + STAT_MODE_OFF)]

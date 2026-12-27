@@ -2,27 +2,52 @@
 # build.sh [TARGET..]: assembles and links br for each target into br/out/TARGET/br. It takes about a second a target.
 # targets: mac-arm64 linux-arm64 linux-x64 mac-x64 (all four without an argument)
 # That one file is the whole program: it starts no other build of br, and needs none beside it.
+# A module is written once, in arm-64/. For x86-64 tools/a2x.py translates it, but for those in BYHAND, which x86-64/ has by hand.
 set -euo pipefail
 cd "$(dirname "$0")"
 CLANG=${CLANG:-$(command -v /opt/homebrew/opt/llvm/bin/clang || command -v clang)}
+MC=${MC:-$(command -v /opt/homebrew/opt/llvm/bin/llvm-mc || command -v llvm-mc || true)}
 LLD=${LLD:-$(command -v ld.lld || true)}
+BYHAND=" rt kern text shablock "
 [ $# -gt 0 ] || set -- mac-arm64 linux-arm64 linux-x64 mac-x64
+
+need() {
+  [ -n "$1" ] || { echo "error: $target needs $2 of LLVM: put it in PATH, or name it in $3" >&2; exit 2; }
+}
+# old OBJECT SOURCE..: is it missing, or older than a source or a header?
+old() {
+  local object=$1 source; shift
+  for source in "$@"; do [ "$object" -nt "$source" ] || return 0; done
+  [ -n "$(find include -newer "$object" -name '*.h')" ]
+}
+
 for target in "$@"; do
+  mac= numbers=(-DBR_FOR_X64)
   case $target in
     mac-arm64) dir=arm-64 triple=arm64-apple-macos12 flags=(-march=armv8.4-a+crypto+sha2) ;;
     linux-arm64) dir=arm-64 triple=aarch64-unknown-linux-gnu flags=(-march=armv8-a+crypto+crc) ;;
     linux-x64) dir=x86-64 triple=x86_64-unknown-linux-gnu flags=(-march=x86-64-v3 -msha -mpclmul) ;;
-    mac-x64) dir=x86-64 triple=x86_64-apple-macos12 flags=(-march=x86-64-v3 -msha -mpclmul) ;;
+    mac-x64) dir=x86-64 triple=x86_64-apple-macos12 flags=(-march=x86-64-v3 -msha -mpclmul) mac=--mac numbers+=(-DOS_MAC) ;;
     *) echo "error: unknown target $target" >&2; exit 2 ;;
   esac
+  case $target in linux-*) need "$LLD" ld.lld LLD ;; esac
+  [ $dir = arm-64 ] || need "$MC" llvm-mc MC
   out=out/$target
   mkdir -p "$out/obj"
   objects=()
-  for source in "$dir"/*.S; do
-    object=$out/obj/$(basename "$source" .S).o
+  for source in arm-64/*.S; do
+    name=$(basename "$source" .S) object=$out/obj/$(basename "$source" .S).o
     objects+=("$object")
-    if [ ! "$object" -nt "$source" ] || [ -n "$(find include -newer "$object" -name '*.h')" ]; then
-      "$CLANG" -target "$triple" "${flags[@]}" -Iinclude -g0 -c "$source" -o "$object"
+    if [ $dir = arm-64 ] || [[ $BYHAND == *" $name "* ]]; then
+      if old "$object" "$dir/$name.S"; then
+        "$CLANG" -target "$triple" "${flags[@]}" -Iinclude -g0 -c "$dir/$name.S" -o "$object"
+      fi
+    elif old "$object" "$source" tools/a2x.py; then
+      part=$out/obj/$name
+      "$CLANG" -target aarch64-unknown-linux-gnu -march=armv8-a+crypto+crc -Iinclude "${numbers[@]}" -E "$source" -o "$part.i"
+      "$MC" -triple aarch64-unknown-linux-gnu -mattr=+aes,+sha2,+crc -filetype=asm "$part.i" -o "$part.arm"
+      python3 -I tools/a2x.py "$part.arm" "$part.s" $mac
+      "$CLANG" -target "$triple" "${flags[@]}" -g0 -c "$part.s" -o "$object"
     fi
   done
   case $target in

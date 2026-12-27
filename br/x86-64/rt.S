@@ -60,6 +60,27 @@ END(sys_close)
 FN(sys_fstat)
     CALL_LIBC32 _fstat$INODE64
 END(sys_fstat)
+FN(sys_statat)                     // of a name in a folder that is open: folder, name, STAT *. No link is followed
+    mov ecx, AT_SYMLINK_NOFOLLOW
+    CALL_LIBC32 _fstatat$INODE64
+END(sys_statat)
+FN(sys_geteuid)
+    CALL_LIBC32 _geteuid
+END(sys_geteuid)
+FN(sys_isatty)                     // 1 if the file is a terminal
+    CALL_LIBC32 _isatty
+END(sys_isatty)
+// sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
+FN(sys_entries)
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    lea rcx, [rbp - 8]
+    mov qword ptr [rcx], 0
+    call ___getdirentries64
+    leave
+    ret
+END(sys_entries)
 // sys_mmap(length, prot, flags, fd): from offset 0, anywhere
 FN(sys_mmap)
     xor r9d, r9d
@@ -119,6 +140,30 @@ END(sys_close)
 FN(sys_fstat)
     CALL_KERNEL NR_fstat
 END(sys_fstat)
+FN(sys_statat)                     // of a name in a folder that is open: folder, name, STAT *. No link is followed
+    mov r10d, AT_SYMLINK_NOFOLLOW
+    CALL_KERNEL NR_newfstatat
+END(sys_statat)
+FN(sys_geteuid)
+    CALL_KERNEL NR_geteuid
+END(sys_geteuid)
+FN(sys_isatty)                     // 1 if the file is a terminal
+    sub rsp, 72
+    mov esi, 0x5401                 // TCGETS
+    mov rdx, rsp
+    mov eax, NR_ioctl
+    syscall
+    add rsp, 72
+    xor ecx, ecx
+    test rax, rax
+    sete cl
+    mov eax, ecx
+    ret
+END(sys_isatty)
+// sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
+FN(sys_entries)
+    CALL_KERNEL NR_getdents64
+END(sys_entries)
 FN(sys_mmap)
     xor r9d, r9d
     mov r8, rcx

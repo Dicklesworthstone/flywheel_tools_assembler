@@ -16,6 +16,7 @@ TEXT
     cmp w11, w12
     b.ne \otherwise\()f
     bl ks_by_id
+    cmp w0, #1                      // lo if it is less
 \otherwise:
 .endm
 
@@ -100,7 +101,7 @@ FN(keys_sorted)
     ret
 END(keys_sorted)
 
-// The flags of the ids behind the keys at x9 and x10. Keeps both.
+// w0 = 0 if the id behind the key at x9 is less than that at x10, else 1. Keeps both.
 ks_by_id:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -115,7 +116,6 @@ ks_by_id:
     ldp x29, x30, [sp], #32
     cmp x0, #0
     cset w0, ge
-    cmp w0, #1                      // lo if it is less
     ret
 
 NOTE_STACK

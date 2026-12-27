@@ -15,6 +15,9 @@ typedef struct KEY KEY;                                          /* K_*, 16 byte
 typedef struct SETUP SETUP;                                      /* SU_*, SU_SIZE bytes */
 typedef struct LINE LINE;                                        /* L_*, L_SIZE bytes */
 typedef struct DB DB;                                            /* include/db.h, lane 4 */
+#ifndef BR_DB_H
+typedef struct DB_VAL DB_VAL;                                    /* DV_*, 24 bytes */
+#endif
 
 /* rt.S */
 void *arena_alloc(uint64_t size);                                /* zeroed, aligned to 16. It never returns 0 */
@@ -79,4 +82,50 @@ int64_t issue_brief(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   
 int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
 int64_t issue_said(SETUP *setup, const SET *set, const STR *part, uint8_t *marks);   /* marks each issue with the part in a comment */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
+
+/* ---- Writing. The order of a write command (write.S):
+ *   1. read and check everything, as a read does. Anything odd: NOT_MINE, and nothing is touched.
+ *   2. hold_take. Then read again under the locks, since another process may have written. NOT_MINE is still possible.
+ *   3. work out the new issue, the new file and the new pages in memory. NOT_MINE is still possible.
+ *   4. history_keep, pager_commit, file_put, last_touched, in br's order. From here on there is no NOT_MINE: an error is br's error.
+ *   5. hold_drop, and the answer. */
+
+/* file.S: lane 2. HOLD_* and its size are in include/hold.h, which lane 2 writes */
+typedef struct HOLD HOLD;
+int64_t hold_take(SETUP *setup, uint64_t kind, HOLD *out);       /* br's locks in br's order, waiting as --lock-timeout says (S12.10, S13.7). 0, NOT_MINE, or a status after br's own error is put out */
+void hold_drop(HOLD *hold);
+int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
+int64_t history_keep(SETUP *setup, const STR *old, const DATE *now);   /* the old issues.jsonl into .br_history, and what is too old out of it (S12) */
+int64_t last_touched(SETUP *setup, const uint8_t *id, uint64_t n);
+
+/* btree.S: lane 4. PG_* are in include/page.h, which lane 4 writes. Pages are read where they are mapped; the first change copies one. */
+typedef struct PAGER PAGER;
+int64_t pager_open(DB *db, PAGER *out);
+const uint8_t *pager_read(PAGER *pager, uint32_t page);
+uint8_t *pager_write(PAGER *pager, uint32_t page);
+uint32_t pager_new(PAGER *pager);                                /* from the free list, else behind the last one */
+void pager_free(PAGER *pager, uint32_t page);
+void record_make(const DB_VAL *values, uint64_t count, STR *out);   /* SQLite's record format, with the shortest type of each number */
+int64_t table_put(PAGER *pager, uint32_t root, int64_t rowid, const STR *record);   /* a new row, or in place of the one that is there. 0 or NOT_MINE */
+int64_t table_drop(PAGER *pager, uint32_t root, int64_t rowid);     /* 0, 1 if there is none, NOT_MINE */
+int64_t table_last(PAGER *pager, uint32_t root, int64_t *rowid);    /* the highest rowid, 0 for an empty table */
+int64_t index_put(PAGER *pager, uint32_t root, const STR *key);     /* the key is a record that ends with the rowid */
+int64_t index_drop(PAGER *pager, uint32_t root, const STR *key);
+
+/* commit.S: lane 2. The new pages take the place of the old database, so that a stop at any point leaves one of the two (fta-fyk.3.2) */
+int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold);       /* 0 or -errno */
+
+/* tables.S: lane 3. A change of an issue as br stores it: the row, every index on it, and what stands beside it */
+typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; } CHANGE;
+int64_t change_issue(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* before is 0 for a new one. Its fields, labels, links, and a row of events for each */
+int64_t change_comment(CHANGE *change, const ISSUE *issue, const COMMENT *comment, uint64_t *id);   /* a new comment, its row in events, the issue's updated_at and hash */
+int64_t change_done(CHANGE *change, const uint8_t file_hash[32]);   /* dirty_issues, metadata, blocked_issues_cache, counters, the schema's own rows */
+
+/* export.S: lane 3. issues.jsonl as br writes it */
+int64_t export_line(const ISSUE *issue);                         /* one issue as a line of the file, behind the answer (out_*). 0 or NOT_MINE */
+int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count, STR *out);   /* the old file with these lines anew, in br's order */
+
+/* write.S: lane 6. What all write commands share */
+int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
+int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
 #endif

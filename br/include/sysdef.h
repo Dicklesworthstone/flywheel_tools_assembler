@@ -13,7 +13,7 @@
 #define MAP_PRIVATE 2
 #define AT_ENOENT 2
 
-#ifdef __APPLE__
+#ifdef OS_MAC
 #define O_NONBLOCK 0x4
 #define O_CREAT 0x200
 #define O_TRUNC 0x400
@@ -51,7 +51,7 @@
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define DE_TYPE 18
 #define DE_NAME 19
-#ifdef __aarch64__
+#if defined(__aarch64__) && !defined(BR_FOR_X64)
 #define O_DIRECTORY 0x4000
 #define O_NOFOLLOW 0x8000
 #define STAT_MODE_OFF 16   /* u32 */
@@ -103,6 +103,7 @@
 #define NR_execve 59
 #define NR_flock 73
 #define NR_fsync 74
+#define NR_getdents64 217
 #define NR_clock_gettime 228
 #define NR_exit_group 231
 #define NR_openat 257

@@ -95,7 +95,7 @@ st_has_leftovers:
     strb w10, [x11], #1
     cbnz w10, 4b
     mov x0, x19
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -118,12 +118,12 @@ st_has_temp:
     stp x19, x20, [sp, #16]
     ADDR x0, st_tmpdir
     bl SYM(env_find)
-#ifndef __APPLE__
+#ifndef OS_MAC
     cbnz x0, 1f
     ADDR x0, st_tmp
 #endif
 1:  cbz x0, 8f
-    ldr w1, =(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 8f

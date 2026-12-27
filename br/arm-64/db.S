@@ -1850,7 +1850,7 @@ FN(db_open)
     bl L_memcpy
     // 3. Open & map main db (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x0, x19
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #96                 // &main_mode
     add x3, sp, #104                // &main_size
     bl L_open_reg
@@ -1880,7 +1880,7 @@ FN(db_open)
     mov x2, #L_suf_journal_len
     bl L_memcpy
     mov x0, x22
-    mov w1, #(O_RDONLY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
     add x2, sp, #98                 // &side_mode
     add x3, sp, #104                // &tmp_size
     bl L_open_reg
@@ -1898,7 +1898,7 @@ FN(db_open)
     mov x2, #L_suf_gate_len
     bl L_memcpy
     mov x0, x22
-    mov w1, #(O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #98
     add x3, sp, #104
     bl L_open_reg
@@ -1924,7 +1924,7 @@ FN(db_open)
     mov x2, #L_suf_use_len
     bl L_memcpy
     mov x0, x22
-    mov w1, #(O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #98
     add x3, sp, #104
     bl L_open_reg
@@ -1952,7 +1952,7 @@ FN(db_open)
     mov x2, #L_suf_wal_len
     bl L_memcpy
     mov x0, x22
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #98
     add x3, sp, #104
     bl L_open_reg
@@ -1983,7 +1983,7 @@ FN(db_open)
     mov x2, #L_suf_shm_len
     bl L_memcpy
     mov x0, x22
-    mov w1, #(O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #98
     add x3, sp, #104
     bl L_open_reg

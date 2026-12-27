@@ -13,6 +13,12 @@
 #ifndef BR_ASM_H
 #define BR_ASM_H
 
+/* OS_MAC: the system's own numbers and structs are those of macOS (sysdef.h). Ask for this in a module, not for __APPLE__: a module that
+ * a2x.py translates is read as arm64 Linux, with OS_MAC and BR_FOR_X64 set by build.sh for the target. */
+#if defined(__APPLE__) && !defined(OS_MAC)
+#define OS_MAC 1
+#endif
+
 #define TEXT .text
 #define DATA .data
 
@@ -56,6 +62,11 @@
     add \reg, \reg, :lo12:\name
 .endm
 #endif
+/* Any number of 32 bits. The system's own (O_NOFOLLOW ..) don't all fit a mov on every target. */
+.macro NUMBER reg, value:vararg
+    movz \reg, #((\value) & 0xffff)
+    movk \reg, #((\value) >> 16), lsl #16
+.endm
 /* A frame: x29 and x30 first, then the pairs that you save above them. size is a multiple of 16. */
 .macro ENTER size
     stp x29, x30, [sp, #-\size]!

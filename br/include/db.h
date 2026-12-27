@@ -82,16 +82,17 @@
 #define DB_SIZE                       256
 
 #ifndef __ASSEMBLER__
+typedef struct DB_VAL DB_VAL;
 #include "api.h"
 
-typedef struct {
+struct DB_VAL {
     uint64_t type;
     union {
         int64_t i;
         double f;
         STR s;
     };
-} DB_VAL;
+};
 
 typedef struct {
     STR payload;

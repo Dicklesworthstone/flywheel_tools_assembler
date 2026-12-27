@@ -937,14 +937,15 @@ ls_json_rows:
     ldp x29, x30, [sp], #48
     ret
 
-// ls_is_white(w9 = a byte) -> flags: eq if it is white space of ASCII, 9 to 13 or 32. Changes w10.
+// ls_is_white(w9 = a byte): w10 = 0 if it is white space of ASCII, 9 to 13 or 32, else 1.
 ls_is_white:
     sub w10, w9, #9
     cmp w10, #4
     b.ls 1f
     cmp w9, #32
+    cset w10, ne
     ret
-1:  cmp w10, w10
+1:  mov w10, #0
     ret
 
 // ls_ask(LS *, const char *text): LS_ASKED and LS_PART. 0, or NOT_MINE for a text that is empty or not all ASCII
@@ -961,14 +962,14 @@ ls_ask:
 1:  cbz x21, 9f
     ldrb w9, [x20]
     bl ls_is_white
-    b.ne 2f
+    cbnz w10, 2f
     add x20, x20, #1
     sub x21, x21, #1
     b 1b
 2:  add x9, x20, x21                // the first one isn't white, so this ends
     ldurb w9, [x9, #-1]
     bl ls_is_white
-    b.ne 3f
+    cbnz w10, 3f
     sub x21, x21, #1
     b 2b
 3:  stp x20, x21, [x19, #LS_ASKED]

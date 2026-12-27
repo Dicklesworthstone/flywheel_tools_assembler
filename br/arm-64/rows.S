@@ -425,7 +425,7 @@ rw_is_witnessed:
     ldr x9, [x19, #M_FAST]
     cbz x9, 8f
     ldr x0, [x1, #SU_JSONL]
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 8f
@@ -466,7 +466,7 @@ rw_is_witnessed:
     ldr x0, [sp, #(WI_STAT + STAT_CTIME_OFF + 8)]
     bl SYM(out_u64)
     bl rw_semicolon
-#ifdef __APPLE__
+#ifdef OS_MAC
     ldrsw x0, [sp, #WI_STAT]
 #else
     ldr x0, [sp, #WI_STAT]
@@ -641,7 +641,7 @@ rw_look:
     strb w10, [x9], #1
     cbnz w10, 4b
     mov x0, x22
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 5f

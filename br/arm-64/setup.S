@@ -16,7 +16,7 @@ TEXT
 
 // Load st_mode from stat buffer in `reg` into w0
 .macro LOAD_MODE dst, base
-#ifdef __APPLE__
+#ifdef OS_MAC
     ldrh \dst, [\base, #STAT_MODE_OFF]
 #else
     ldr \dst, [\base, #STAT_MODE_OFF]
@@ -25,7 +25,7 @@ TEXT
 
 // and its number of names
 .macro LOAD_LINKS dst, base
-#ifdef __APPLE__
+#ifdef OS_MAC
     ldrh \dst, [\base, #STAT_LINKS_OFF]
 #else
     ldr \dst, [\base, #STAT_LINKS_OFF]
@@ -986,7 +986,7 @@ s_beside:
     mov w26, w1
     mov w27, w2
     ldr x0, [x19, #SU_DIR]
-    ldr w1, =(O_RDONLY | O_NONBLOCK | O_DIRECTORY)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_DIRECTORY)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 9f
@@ -1197,7 +1197,7 @@ FN(setup_open)
     mov x1, x26
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1211,7 +1211,7 @@ FN(setup_open)
     // 4. Walk upwards from "." to "/": find .beads, reject _beads, worktree .git file, and town mayor/town.json
 .su_walk:
     ADDR x0, str_dot
-    ldr w1, =(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, .su_fail
@@ -1253,7 +1253,7 @@ FN(setup_open)
     ADDR x1, str_beads
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1281,7 +1281,7 @@ FN(setup_open)
     ADDR x1, str_git
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1307,7 +1307,7 @@ FN(setup_open)
     ADDR x1, str_under_beads
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1333,7 +1333,7 @@ FN(setup_open)
     ADDR x1, str_town
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1362,7 +1362,7 @@ FN(setup_open)
     ADDR x1, str_dotdot
     bl s_copy_c
     mov x0, x24
-    ldr w1, =(O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, .su_fail
@@ -1459,7 +1459,7 @@ FN(setup_open)
     mov x1, x22
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1474,7 +1474,7 @@ FN(setup_open)
     ADDR x1, suf_metadata
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #112
     bl s_map_reg
     tbnz x0, #63, .su_fail
@@ -1489,7 +1489,7 @@ FN(setup_open)
     ADDR x1, suf_config
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
     add x2, sp, #112
     bl s_map_reg
     tbnz x0, #63, .su_fail
@@ -1502,7 +1502,7 @@ FN(setup_open)
     // 6d. Probe issues.jsonl (O_NOFOLLOW, must be S_IFREG) and fallback beads.jsonl
 .su_jsonl:
     ldr x0, [x19, #SU_JSONL]
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1530,7 +1530,7 @@ FN(setup_open)
     ADDR x1, suf_beads_jsonl
     bl s_copy_c
     mov x0, x24
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
@@ -1542,7 +1542,7 @@ FN(setup_open)
     // 6e. Probe beads.db (O_NOFOLLOW, must be S_IFREG if present)
 .su_db:
     ldr x0, [x19, #SU_DB]
-    mov w1, #(O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
