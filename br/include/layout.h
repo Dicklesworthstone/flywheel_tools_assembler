@@ -158,4 +158,22 @@
 #define S_HASH_MASK 24
 #define SET_SIZE 64
 
+/* RUN: a program that br starts too, for run_program (spawn.S) */
+#define RUN_NAME 0         /* C string: a path, or a name without a slash, which is looked for in PATH */
+#define RUN_ARGV 8         /* C strings, the first one is the program's own name, and 0 */
+#define RUN_ENVP 16        /* the same for its variables, or 0 for ours */
+#define RUN_FOLDER 24      /* C string, or 0 for ours */
+#define RUN_IN 32          /* u32: RUN_SAME, RUN_NOTHING */
+#define RUN_OUT 36         /* u32: RUN_SAME, RUN_NOTHING, RUN_READ */
+#define RUN_ERR 40         /* u32: the same */
+#define RUN_LIMIT 48       /* u64: milliseconds, then it is killed. 0 for no limit */
+#define RUN_SAID 56        /* STR and its room, with RUN_READ: all that it wrote */
+#define RUN_COMPLAINED 80  /* the same of standard error */
+#define RUN_STATUS 104     /* i64: how it ended, 0 to 255, or minus the signal */
+#define RUN_WHY 112        /* i64: the errno, where it couldn't be started */
+#define RUN_SIZE 128
+#define RUN_SAME 0         /* it gets what we have */
+#define RUN_NOTHING 1      /* /dev/null */
+#define RUN_READ 2
+
 #endif

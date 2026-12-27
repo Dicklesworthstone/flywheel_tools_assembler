@@ -1410,11 +1410,11 @@ jl_parse_date:
     ret
 
 // ============================================================================
-// jl_lower_ascii(x0=p, x1=n) -> x0=out_p (0 if non-ASCII), x1=n
+// jl_lower_ascii(x0=p, x1=n) -> x0=out_p, x1=n: in small letters, all of Unicode
 // Zero-copy if already all lowercase ASCII; else copies lowercased into arena.
 // ============================================================================
 jl_lower_ascii:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
@@ -1427,7 +1427,7 @@ jl_lower_ascii:
     b.hs 2f
     ldrb w10, [x19, x9]
     cmp w10, #127
-    b.hi 9f                         // non-ASCII -> NOT_MINE
+    b.hi 9f
     sub w11, w10, #'A'
     cmp w11, #25
     b.hi 15f
@@ -1452,10 +1452,14 @@ jl_lower_ascii:
 3:  mov x0, x19
 4:  mov x1, x20
     b 10f
-9:  mov x0, #0
+9:  stp x19, x20, [sp, #48]
+    add x0, sp, #48
+    add x1, sp, #48
+    bl SYM(text_lower)
+    ldp x0, x1, [sp, #48]
 10: ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // ============================================================================
@@ -1479,7 +1483,7 @@ jl_bytes_eq:
 // Normalizes ASCII status (len <= 50) per Issues.antt `status_of`.
 // ============================================================================
 jl_norm_status:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -1503,24 +1507,11 @@ jl_norm_status:
     b .Lns_ret
 
 .Lns_trim:
-    // Trim ASCII ws (BC_ASCII_WS = bit 1) to check is_closed_too
-    mov x21, x19                    // t_start
-    add x22, x19, x20               // t_end
-    ADDR x9, byte_class
-1:  cmp x21, x22
-    b.hs .Lns_keep
-    ldrb w10, [x21]
-    ldrb w11, [x9, x10]
-    tbz w11, #1, 2f
-    add x21, x21, #1
-    b 1b
-2:  sub x12, x22, #1
-    ldrb w10, [x12]
-    ldrb w11, [x9, x10]
-    tbz w11, #1, 3f
-    mov x22, x12
-    b 2b
-3:  sub x12, x22, x21               // trimmed len
+    // Without white space at its ends: is_closed_too
+    stp x19, x20, [sp, #48]
+    add x0, sp, #48
+    bl SYM(text_trim)
+    ldp x21, x12, [sp, #48]
     cmp x12, #4
     b.eq .Lns_c4
     cmp x12, #8
@@ -1576,7 +1567,7 @@ jl_norm_status:
 .Lns_ret:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // ============================================================================
@@ -2230,24 +2221,24 @@ jl_parse_deps:
     cbz x0, .Ldp_err
     cbnz x3, .Ldp_err
     mov x19, x0
-    // Reject case-insensitive "external:" prefix -> NOT_MINE
+    // Another project's is fine, but external: in other letters isn't: `br` asks with LIKE in some places and exactly in others
     cmp x2, #9
     b.lo .Ldp_t_ok
-    ldrb w9, [x1, #8]
-    cmp w9, #':'
-    b.ne .Ldp_t_ok
     ADDR x10, s_external_colon
     mov x11, #0
+    mov w13, #0                     // the difference in any letter
 .Ldp_ext_c:
     ldrb w9, [x1, x11]
-    orr w9, w9, #0x20
     ldrb w12, [x10, x11]
-    cmp w9, w12
+    eor w14, w9, w12
+    orr w13, w13, w14
+    and w14, w14, #0xffffffdf
+    cmp w14, #0
     b.ne .Ldp_t_ok
     add x11, x11, #1
-    cmp x11, #8
+    cmp x11, #9
     b.lo .Ldp_ext_c
-    b .Ldp_err                      // starts with external: -> NOT_MINE
+    cbnz w13, .Ldp_err
 .Ldp_t_ok:
     stp x1, x2, [x25, #D_TARGET]
     b .Ldp_kv_next
@@ -3024,7 +3015,7 @@ jl_parse_issue:
     cbz x0, .Lpi_fail
     cbnz x3, .Lpi_fail              // escape in external_ref -> NOT_MINE
     mov x19, x0
-    // Reject non-ASCII (Unicode ws trimming -> NOT_MINE) & trim ASCII ws
+    // White space at its ends doesn't count, and inside there is none
     ADDR x9, byte_class
     mov x10, #0
 .Lfk_er_asc:
@@ -3032,9 +3023,27 @@ jl_parse_issue:
     b.hs .Lfk_er_tr
     ldrb w11, [x1, x10]
     cmp w11, #127
-    b.hi .Lpi_fail
+    b.hi .Lfk_er_wide
     add x10, x10, #1
     b .Lfk_er_asc
+.Lfk_er_wide:
+    add x23, x21, #I_EXTERNAL_REF
+    stp x1, x2, [x23]
+    mov x0, x23
+    bl SYM(text_trim)
+    ldp x24, x9, [x23]
+    cmp x9, #200
+    b.hi .Lpi_fail
+    add x23, x24, x9
+.Lfk_er_wn:
+    cmp x24, x23
+    b.hs .Lpi_kv_next
+    mov x0, x24
+    mov x1, x23
+    bl SYM(white)
+    cbnz x0, .Lpi_fail
+    add x24, x24, #1
+    b .Lfk_er_wn
 .Lfk_er_tr:
     add x10, x1, x2                 // end
 .Lfk_er_tl:

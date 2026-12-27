@@ -8,6 +8,8 @@
 RODATA
 TEXT_LIT not_ported, "br: this port doesn't do that yet\n"
 
+BSS_SYM(note_first, 8, 3)         // 1 if the note goes out before the answer
+
 TEXT
 
 // text_is(address, length, C string): 1 if they are the same
@@ -94,7 +96,14 @@ FN(br_main)
     cbnz x0, 8f
     bl SYM(pending_settle)          // the database that an import before the command made
     cbnz x0, 8f
-5:  ldp x1, x2, [x19, #CTX_OUT_PTR]
+5:  ADDR x9, SYM(note_first)
+    ldr x9, [x9]
+    cbz x9, 6f
+    ldp x1, x2, [x19, #CTX_NOTE]
+    stp xzr, xzr, [x19, #CTX_NOTE]
+    mov x0, #2
+    bl SYM(write_all)
+6:  ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
     bl SYM(write_all)
 2:  ldp x1, x2, [x19, #CTX_NOTE]
@@ -138,6 +147,14 @@ FN(out_as_note)
     ldp x29, x30, [sp], #48
     ret
 END(out_as_note)
+
+// out_as_note_first(x0 = a length of the answer): the same, for what br writes before its answer: it matters where both go to one place
+FN(out_as_note_first)
+    ADDR x9, SYM(note_first)
+    mov x10, #1
+    str x10, [x9]
+    b SYM(out_as_note)
+END(out_as_note_first)
 
 // int64_t c_equal(const char *a, const char *b): 1 if they are the same text
 FN(c_equal)

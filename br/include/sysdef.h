@@ -17,8 +17,14 @@
 #define MAP_PRIVATE 2
 #define AT_ENOENT 2
 #define E_NOENT 2
+#define E_INTR 4
 #define E_ACCES 13
 #define E_EXIST 17
+#define E_NODEV 19
+#define E_NOTDIR 20
+#define SIG_KILL 9
+#define SIG_PIPE 13
+#define WAIT_NOHANG 1
 #define LOCK_SH 1
 #define LOCK_EX 2
 #define LOCK_NB 4
@@ -69,6 +75,9 @@
 #define STAT_STRUCT 144
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define E_WOULDBLOCK 11
+#define E_TIMEDOUT 110
+#define E_STALE 116
+#define CLONE_LIKE_VFORK 0x4111  /* CLONE_VM, CLONE_VFORK and SIGCHLD */
 #define F_SETLK 6
 #define F_RDLCK 0
 #define F_WRLCK 1
@@ -84,6 +93,14 @@
 #define STAT_UID_OFF 24
 #define STAT_GID_OFF 28
 #define NR_newfstatat 79
+#define NR_dup3 24
+#define NR_chdir 49
+#define NR_pipe2 59
+#define NR_ppoll 73
+#define NR_kill 129
+#define NR_rt_sigaction 134
+#define NR_clone 220
+#define NR_wait4 260
 #define NR_geteuid 175
 #define NR_fcntl 25
 #define NR_ioctl 29
@@ -121,6 +138,14 @@
 #define STAT_GID_OFF 32
 #define NR_geteuid 107
 #define NR_newfstatat 262
+#define NR_poll 7
+#define NR_rt_sigaction 13
+#define NR_clone 56
+#define NR_wait4 61
+#define NR_kill 62
+#define NR_chdir 80
+#define NR_dup3 292
+#define NR_pipe2 293
 #define NR_read 0
 #define NR_write 1
 #define NR_close 3

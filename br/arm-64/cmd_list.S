@@ -25,7 +25,6 @@
 #define LS_TIES_IN 384       // and how many others say so of it
 #define LS_MARKS 392         // `search`: a byte for each issue, 1 if the text is in it. 0 for `list`
 #define LS_ASKED 400         // STR: the text without white space at its ends
-#define LS_PART 416          // STR: that in small letters
 #define LS_RAW_STATES 432    // const char **, u64 count (deferred until after setup_open & issue_all)
 #define LS_RAW_PRIOS 448     // const char **, u64 count
 #define LS_RAW_SORT 464      // const char *
@@ -37,8 +36,9 @@
 #define LS_FIELDS 528         // STR (raw --fields, p=0 if unset)
 #define LS_FIELD_CODES 544    // uint8_t *codes, u64 count (JSON --fields or CSV cols)
 #define LS_IS_SEARCH 560      // u32 (0 = list, 1 = search)
-#define LS_TTY_W 568          // u64 (0 = non-TTY, >0 = plain TTY terminal width)
-#define LS_SIZE 576
+#define LS_MODE 568           // u64: what view_mode says, 0 for plain lines
+#define LS_PART 576          // ASKED: what of it counts
+#define LS_SIZE 608
 
 #define LF_ALL 1
 #define LF_UNASSIGNED 2
@@ -56,6 +56,7 @@
 #define LF_TREE 8192         // --tree
 #define LF_WRAP 16384        // --wrap
 #define LF_ANY_TERMINAL 32768 // any --status is closed or tombstone
+#define LF_FOLDED 65536      // `search`: the text isn't ASCII, and `br` looks for it with a regex, behind the database
 
 #define LO_STATUS 0
 #define LO_TYPE 1
@@ -125,6 +126,7 @@
 .endm
 
 RODATA
+ls_word_deferred: .asciz "deferred"
 .macro TAKES name, slot, value
     .p2align 5
     .asciz "\name"
@@ -320,8 +322,7 @@ ls_is_one_of:
     ldp x29, x30, [sp], #48
     ret
 
-// ls_word(x0 = C string, x1 = STR *): the word in small letters. It has to be ASCII, and to have no white space, which `br` cuts off in
-// some places and not in others. 0 or NOT_MINE
+// ls_word(x0 = C string, x1 = STR *): the word in small letters. 0
 ls_word:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -329,25 +330,12 @@ ls_word:
     mov x19, x0
     mov x20, x1
     bl ls_length
-    str x0, [x20, #8]
-    add x0, x0, #1
-    bl SYM(arena_alloc)
-    str x0, [x20]
-1:  ldrb w9, [x19], #1
-    cbz w9, 2f
-    sub w10, w9, #33
-    cmp w10, #93
-    b.hi 9f
-    sub w10, w9, #'A'
-    add w11, w9, #32
-    cmp w10, #26
-    csel w9, w11, w9, lo
-    strb w9, [x0], #1
-    b 1b
-2:  mov x0, #0
-    b 3f
-9:  mov x0, #NOT_MINE
-3:  ldp x19, x20, [sp, #16]
+    stp x19, x0, [x20]
+    mov x0, x20
+    mov x1, x20
+    bl SYM(text_lower)
+    mov x0, #0
+    ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -398,8 +386,8 @@ ls_parse_u8:
 9:  mov x0, #-1
     ret
 
-// ls_lower_copy(x0 = C string, x1 = STR *out, x2 = require_ascii): ASCII-lowercased copy into arena (p != 0 even if len == 0).
-// Returns 0 or NOT_MINE (if require_ascii != 0 and any byte >= 128).
+// ls_lower_copy(x0 = C string, x1 = STR *out, x2): the text in small letters. x2 = 0: only those of ASCII, as LIKE compares. 1: as Rust's
+// to_lowercase does it, for `list`. 2: as the crate regex compares, for `search`
 ls_lower_copy:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -410,12 +398,16 @@ ls_lower_copy:
     mov x21, x2
     bl ls_length
     mov x22, x0
+    stp x19, x22, [x20]
     cbz x21, 1f
-    mov x0, x19
-    mov x1, x22
-    bl SYM(k_ascii)
-    cmp x0, x22
-    b.ne 9f
+    mov x0, x20
+    mov x1, x20
+    cmp x21, #1
+    b.ne 3f
+    bl SYM(text_lower)
+    b 8f
+3:  bl SYM(text_fold)
+    b 8f
 1:  add x0, x22, #1
     bl SYM(arena_alloc)
     stp x0, x22, [x20]
@@ -431,9 +423,7 @@ ls_lower_copy:
     add x9, x9, #1
     b 2b
 8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -601,16 +591,18 @@ ls_read_options:
     bl ls_lower_copy
     cbnz x0, 99f
     b 80f
-22: mov x0, x24                     // LO_DESC_CONTAINS (requires ASCII needle; sets LF_CLIENT)
+22: mov x0, x24                     // LO_DESC_CONTAINS (sets LF_CLIENT)
     add x1, x19, #LS_DESC_CONTAINS
-    mov x2, #1
+    ldr w2, [x19, #LS_IS_SEARCH]
+    add x2, x2, #1
     bl ls_lower_copy
     cbnz x0, 99f
     orr x25, x25, #LF_CLIENT
     b 80f
-23: mov x0, x24                     // LO_NOTES_CONTAINS (requires ASCII needle; sets LF_CLIENT)
+23: mov x0, x24                     // LO_NOTES_CONTAINS (sets LF_CLIENT)
     add x1, x19, #LS_NOTES_CONTAINS
-    mov x2, #1
+    ldr w2, [x19, #LS_IS_SEARCH]
+    add x2, x2, #1
     bl ls_lower_copy
     cbnz x0, 99f
     orr x25, x25, #LF_CLIENT
@@ -785,21 +777,10 @@ ls_parse_prio_one:
     add x2, sp, #48                 // trimmed STR
     bl ls_trim_ascii
     cbnz x0, 95f
+    add x0, sp, #48
+    add x1, sp, #48
+    bl SYM(text_upper)
     ldp x19, x20, [sp, #48]
-    add x0, x20, #1
-    bl SYM(arena_alloc)
-    mov x9, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w10, [x19, x9]
-    sub w11, w10, #'a'
-    cmp w11, #25
-    b.hi 11f
-    sub w10, w10, #32
-11: strb w10, [x0, x9]
-    add x9, x9, #1
-    b 1b
-2:  mov x19, x0                     // upper.p
     cbz x20, 3f
     ldrb w9, [x19]
     cmp w9, #'P'
@@ -837,17 +818,34 @@ ls_parse_prio_one:
 
 // ls_validate_prios(LS *): returns 0 ok, NOT_MINE, or exit status (>0) after emitting INVALID_PRIORITY.
 ls_validate_prios:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldp x0, x1, [x19, #LS_RAW_PRIOS]
+    add x2, sp, #24
+    bl SYM(priority_filter)
+    cbnz x0, 1f
+    ldr w9, [sp, #24]
+    cbz w9, 1f                      // nothing asked for: they stay as they are, all of them
+    str w9, [x19, #LS_PRIOS]
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t priority_filter(const char *const *values, uint64_t count, uint32_t *bits): what --priority asks for, as "1", "P2", "0-2" or "1,3", a
+// bit for each. No bit if nothing is asked for. 0, a status after the message, or NOT_MINE
+FN(priority_filter)
     stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    mov x19, x0
-    ldp x20, x21, [x19, #LS_RAW_PRIOS]
-    cbz x21, 90f
+    mov x20, x0
+    mov x21, x1
+    mov x19, x2
     mov w22, #0                     // bits
-    mov x23, #0                     // seen_any_tok
 1:  cbz x21, 80f
     ldr x24, [x20], #8              // raw C string
     sub x21, x21, #1
@@ -922,7 +920,6 @@ ls_validate_prios:
     add w9, w9, #1
     cmp w9, w10
     b.le 10b
-    mov x23, #1
     b 70f
 20: // Single priority
     ldp x0, x1, [sp, #80]
@@ -933,14 +930,12 @@ ls_validate_prios:
     mov w10, #1
     lsl w10, w10, w9
     orr w22, w22, w10
-    mov x23, #1
 70: cmp x26, x25
     b.hs 1b
     add x24, x26, #1
     b 2b
-80: cbz x23, 90f                    // empty filter keeps all priorities (0x1f)
-    str w22, [x19, #LS_PRIOS]
-90: mov x0, #0
+80: str w22, [x19]
+    mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
 99: ldp x25, x26, [sp, #64]
@@ -949,6 +944,7 @@ ls_validate_prios:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #128
     ret
+END(priority_filter)
 
 // ls_validate_states(LS *): exact asking.rt::validate_status_filter_err + builds LS_STATES.
 // Returns 0 ok, NOT_MINE, or exit status (4) after emitting VALIDATION_FAILED.
@@ -995,6 +991,7 @@ ls_validate_states:
     str w9, [x19, #LS_FLAGS]
     mov x9, #1
     str x9, [x19, #(LS_STATES + 8)]
+    bl ls_asks_deferred
     b 90f
 2:  add x22, x22, #1
     b 1b
@@ -1006,25 +1003,12 @@ ls_validate_states:
     ldr x23, [x20, x22, lsl #3]     // raw C string
     mov x0, x23
     bl ls_length
-    mov x24, x0                     // len
-    // Verify all ASCII & lowercase into arena
-    add x0, x24, #1
-    bl SYM(arena_alloc)
-    mov x25, x0                     // low.p
-    mov x9, #0
-12: cmp x9, x24
-    b.hs 13f
-    ldrb w10, [x23, x9]
-    tbnz w10, #7, 95f               // non-ASCII status -> NOT_MINE
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 125f
-    add w10, w10, #32
-125:
-    strb w10, [x25, x9]
-    add x9, x9, #1
-    b 12b
-13: // Check built-in statuses (ls_states..ls_states_end + "inprogress")
+    stp x23, x0, [sp, #80]
+    add x0, sp, #80
+    add x1, sp, #80
+    bl SYM(text_lower)
+    ldp x25, x24, [sp, #80]
+    // Check built-in statuses (ls_states..ls_states_end + "inprogress")
     ADDR x26, ls_states
 14: ADDR x9, ls_states_end
     cmp x26, x9
@@ -1053,7 +1037,16 @@ ls_validate_states:
     str x9, [sp, #80]
     ldr w10, [x26, #I_BITS]
     tbnz w10, #2, 19f               // skip IB_WISP
-    ldp x10, x11, [x26, #I_STATUS]
+    ldp x0, x1, [x26, #I_STATUS]
+    stp x0, x1, [sp, #96]
+    bl SYM(k_ascii)
+    ldr x11, [sp, #104]
+    cmp x0, x11
+    b.eq 171f
+    add x0, sp, #96
+    add x1, sp, #96
+    bl SYM(text_lower)
+171: ldp x10, x11, [sp, #96]
     cmp x11, x24
     b.ne 19f
     mov x12, #0
@@ -1341,8 +1334,36 @@ ls_parse_fields_csv:
     ldp x29, x30, [sp], #112
     ret
 
+// ls_asks_deferred(x19 = LS *): LF_DEFERRED if one --status is `deferred`, beside `all`
+ls_asks_deferred:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    str x22, [sp, #32]
+    ldp x20, x21, [x19, #LS_RAW_STATES]
+1:  cbz x21, 3f
+    ldr x22, [x20], #8
+    sub x21, x21, #1
+    ADDR x9, ls_word_deferred
+2:  ldrb w10, [x22], #1
+    ldrb w11, [x9], #1
+    sub w12, w10, #'A'
+    add w13, w10, #32
+    cmp w12, #26
+    csel w10, w13, w10, lo
+    cmp w10, w11
+    b.ne 1b
+    cbnz w10, 2b
+    ldr w9, [x19, #LS_FLAGS]
+    orr w9, w9, #LF_DEFERRED
+    str w9, [x19, #LS_FLAGS]
+3:  ldr x22, [sp, #32]
+    ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // ls_parse_states_search(LS *): parses --status for `search` (no unknown-status rejection; sets LF_ASKS_ALL, LF_DEFERRED, LF_ANY_TERMINAL).
-// Returns 0 or NOT_MINE (non-ASCII).
+// Returns 0 or NOT_MINE.
 ls_parse_states_search:
     stp x29, x30, [sp, #-112]!
     mov x29, sp
@@ -1385,34 +1406,23 @@ ls_parse_states_search:
     str w9, [x19, #LS_FLAGS]
     mov x9, #1
     str x9, [x19, #(LS_STATES + 8)]
+    bl ls_asks_deferred
     b 90f
 2:  add x22, x22, #1
     b 1b
-10: // Pass 2: lowercase each status (must be ASCII), normalize "inprogress", record deferred/terminal flags
+10: // Pass 2: each status in small letters, normalize "inprogress", record deferred/terminal flags
     mov x22, #0
 11: cmp x22, x21
     b.hs 90f
     ldr x23, [x20, x22, lsl #3]
     mov x0, x23
     bl ls_length
-    mov x24, x0
-    add x0, x24, #1
-    bl SYM(arena_alloc)
-    mov x25, x0
-    mov x9, #0
-12: cmp x9, x24
-    b.hs 13f
-    ldrb w10, [x23, x9]
-    tbnz w10, #7, 95f
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 125f
-    add w10, w10, #32
-125:
-    strb w10, [x25, x9]
-    add x9, x9, #1
-    b 12b
-13: mov x0, x25
+    stp x23, x0, [sp, #80]
+    add x0, sp, #80
+    add x1, sp, #80
+    bl SYM(text_lower)
+    ldp x25, x24, [sp, #80]
+    mov x0, x25
     mov x1, x24
     ADDR x2, ls_inprogress
     bl ls_is
@@ -1694,117 +1704,45 @@ ls_validate_filters:
     ldr w9, [x19, #LS_FLAGS]
     tst w9, #LF_CLIENT
     b.ne 35b
+    tst w9, #LF_FOLDED
+    b.ne 35b
     b 31b
 99: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
 
 // ls_folded_has(x0 = hay.p, x1 = hay.n, x2 = needle.p, x3 = needle.n, x4 = for_search) -> x0 = 1 or 0
-// Exact S23.3 matching for ASCII needles: fast k_has when haystack is ASCII, else lower_list / lower_search into arena.
+// S23.3: x0, x1 the text, x2, x3 the part from ls_lower_copy, x4 = 1 for `search`. 1 if it is in there, else 0
 ls_folded_has:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    cbz x3, 8f                      // empty needle always matches
-    cbz x1, 7f                      // empty haystack cannot match non-empty needle
-    mov x19, x0                     // hay.p
-    mov x20, x1                     // hay.n
-    mov x21, x2                     // needle.p
-    mov x22, x3                     // needle.n
-    mov x23, x4                     // for_search
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
     bl SYM(k_ascii)
     cmp x0, x20
-    b.ne 1f
+    b.eq 2f
+    stp x19, x20, [sp, #64]
+    add x0, sp, #64
+    add x1, sp, #64
+    cbnz x23, 1f
+    bl SYM(text_lower)
+    b 3f
+1:  bl SYM(text_fold)
+3:  ldp x19, x20, [sp, #64]
+2:  mov x0, #1
+    cbz x22, 4f                     // nothing is in everything
     mov x0, x19
     mov x1, x20
     mov x2, x21
     mov x3, x22
     bl SYM(k_has)
-    b 9f
-1:  // Non-ASCII haystack: expand into arena (at most 3/2 * hay.n + 16)
-    add x0, x20, x20, lsr #1
-    add x0, x0, #16
-    bl SYM(arena_alloc)
-    mov x24, x0                     // dst start
-    mov x9, #0                      // src idx
-    mov x10, #0                     // dst idx
-2:  cmp x9, x20
-    b.hs 6f
-    ldrb w11, [x19, x9]
-    // Check 3-byte U+212A (E2 84 AA -> 'k') for both list and search
-    cmp w11, #0xe2
-    b.ne 3f
-    add x12, x9, #2
-    cmp x12, x20
-    b.hs 5f
-    ldrb w13, [x19, x9]
-    add x14, x9, #1
-    ldrb w13, [x19, x14]
-    cmp w13, #0x84
-    b.ne 5f
-    ldrb w13, [x19, x12]
-    cmp w13, #0xaa
-    b.ne 5f
-    mov w11, #'k'
-    strb w11, [x24, x10]
-    add x10, x10, #1
-    add x9, x9, #3
-    b 2b
-3:  cbnz x23, 4f
-    // list: U+0130 (C4 B0 -> 69 CC 87)
-    cmp w11, #0xc4
-    b.ne 5f
-    add x12, x9, #1
-    cmp x12, x20
-    b.hs 5f
-    ldrb w13, [x19, x12]
-    cmp w13, #0xb0
-    b.ne 5f
-    mov w11, #'i'
-    strb w11, [x24, x10]
-    mov w11, #0xcc
-    add x14, x10, #1
-    strb w11, [x24, x14]
-    mov w11, #0x87
-    add x14, x10, #2
-    strb w11, [x24, x14]
-    add x10, x10, #3
-    add x9, x9, #2
-    b 2b
-4:  // search: U+017F (C5 BF -> 's')
-    cmp w11, #0xc5
-    b.ne 5f
-    add x12, x9, #1
-    cmp x12, x20
-    b.hs 5f
-    ldrb w13, [x19, x12]
-    cmp w13, #0xbf
-    b.ne 5f
-    mov w11, #'s'
-    strb w11, [x24, x10]
-    add x10, x10, #1
-    add x9, x9, #2
-    b 2b
-5:  sub w12, w11, #'A'
-    cmp w12, #26
-    add w13, w11, #32
-    csel w11, w13, w11, lo
-    strb w11, [x24, x10]
-    add x10, x10, #1
-    add x9, x9, #1
-    b 2b
-6:  mov x0, x24
-    mov x1, x10
-    mov x2, x21
-    mov x3, x22
-    bl SYM(k_has)
-    b 9f
-7:  mov x0, #0
-    b 9f
-8:  mov x0, #1
-9:  ldp x23, x24, [sp, #48]
+4:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
@@ -2212,10 +2150,12 @@ ls_sort_by_title:
     lsl x0, x21, #4
     bl SYM(arena_alloc)
     mov x22, x0                     // titles STR *
-    // For search with LF_CLIENT, uni_lower is used: bail NOT_MINE if any matched title has non-ASCII
+    // `search` with LF_CLIENT or LF_FOLDED puts them in order itself, and there every letter counts as a small one
     ldr w9, [x19, #LS_IS_SEARCH]
     ldr w10, [x19, #LS_FLAGS]
-    and w10, w10, #LF_CLIENT
+    mov w11, #LF_FOLDED
+    orr w11, w11, #LF_CLIENT
+    and w10, w10, w11
     mov w23, #0
     cbz w9, 1f
     cbz w10, 1f
@@ -2235,12 +2175,9 @@ ls_sort_by_title:
     cbnz x0, 95f
     cbz w23, 3f
     add x9, x22, x24, lsl #4
-    ldp x0, x1, [x9]
-    bl SYM(k_ascii)
-    add x9, x22, x24, lsl #4
-    ldr x1, [x9, #8]
-    cmp x0, x1
-    b.ne 95f
+    mov x0, x9
+    mov x1, x9
+    bl SYM(text_lower)
 3:  add x24, x24, #1
     b 2b
 5:  lsl x0, x21, #4
@@ -2406,9 +2343,16 @@ ls_count_ties:
     ldp x29, x30, [sp], #80
     ret
 
-// ls_text_row(x0 = ISSUE *): "○ ID [● P2] [task] - TITLE". 0 or NOT_MINE
+// ls_text_row(x0 = ISSUE *, x1 = STR * of what stands before it at a terminal, or 0, x2 = LS *): an issue in a line. 0 or NOT_MINE.
+// (Where LS_MODE is 0, whoever calls puts out what stands before it.)
 ls_text_row:
-    stp x29, x30, [sp, #-48]!
+    ldr x9, [x2, #LS_MODE]
+    cbz x9, 1f
+    ldr w9, [x2, #LS_FLAGS]
+    lsr w9, w9, #14                 // LF_WRAP
+    and x2, x9, #1
+    b SYM(line_view)
+1:  stp x29, x30, [sp, #-48]!
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
@@ -2966,6 +2910,18 @@ ls_text_blocks:
     mov x11, #ISSUE_SIZE
     madd x24, x9, x11, x10          // ISSUE *
     mov x0, x24
+    ldr x9, [x19, #LS_MODE]
+    cbz x9, 21f
+    mov x1, #0
+    ldr w9, [x19, #LS_FLAGS]
+    lsr w2, w9, #14                 // LF_WRAP
+    and x2, x2, #1
+    orr x2, x2, x23, lsl #1
+    orr x2, x2, x22, lsl #2
+    bl SYM(line_view)
+    cbnz x0, 95f
+    b 49f
+21: mov x2, x19
     bl ls_text_row
     cbnz x0, 95f
     // Unescape assignee (sp+80) and owner (sp+96) and compute 9-bit detail mask in w25
@@ -3214,6 +3170,7 @@ ls_seg_less:
 #define TC_KEYS 8
 #define TC_COUNT 16
 #define TC_PARENTS 24
+#define TC_BEFORE 40         // STR: what stands before the next row at a terminal
 #define TC_ISSUES 32
 
 // ls_tree_node(x0 = TREE_CTX *, x1 = at, x2 = prefix_p, x3 = prefix_n, x4 = fuel) -> 0 or NOT_MINE
@@ -3238,6 +3195,8 @@ ls_tree_node:
     ldr x10, [x19, #TC_ISSUES]
     mov x11, #ISSUE_SIZE
     madd x0, x9, x11, x10
+    add x1, x19, #TC_BEFORE
+    ldr x2, [x19, #TC_LS]
     bl ls_text_row
     cbnz x0, 95f
     // Count direct children
@@ -3312,7 +3271,34 @@ ls_tree_node:
 52: mov x27, #0                     // child cursor
 6:  cmp x27, x25
     b.hs 90f
-    cbz x22, 61f
+    ldr x9, [x19, #TC_LS]
+    ldr x23, [x9, #LS_MODE]
+    cbz x23, 60f
+    add x0, x22, #16                // at a terminal: the prefix and the connector (10 bytes) in one text
+    bl SYM(arena_alloc)
+    add x9, x22, #10
+    stp x0, x9, [x19, #TC_BEFORE]
+    mov x9, #0
+601: cmp x9, x22
+    b.hs 602f
+    ldrb w10, [x21, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    b 601b
+602: add x0, x0, x22
+    ADDR x10, lt_br_mid
+    ADDR x11, lt_br_end
+    add x9, x27, #1
+    cmp x9, x25
+    csel x10, x11, x10, eq
+    mov x9, #0
+603: ldrb w11, [x10, x9]
+    strb w11, [x0, x9]
+    add x9, x9, #1
+    cmp x9, #10
+    b.lo 603b
+    b 61f
+60: cbz x22, 61f
     mov x0, x21
     mov x1, x22
     bl SYM(out_bytes)
@@ -3320,7 +3306,9 @@ ls_tree_node:
     cmp x9, x25
     b.eq 62f
     // Not last child: connector "├── ", child_prefix "│   " (6 bytes)
+    cbnz x23, 610f
     TELL lt_br_mid
+610:
     ADDR x9, lt_tr_pipe
     mov x16, #lt_tr_pipe_len
     mov x10, #0
@@ -3336,7 +3324,9 @@ ls_tree_node:
     add x3, x22, x16
     b 63f
 62: // Last child: connector "└── ", child_prefix "    " (4 bytes)
+    cbnz x23, 620f
     TELL lt_br_end
+620:
     ADDR x9, lt_tr_sp4
     mov x16, #lt_tr_sp4_len
     mov x10, #0
@@ -3372,7 +3362,7 @@ ls_tree_node:
 
 // ls_text_tree(x0 = LS *, x1 = KEY *, x2 = count): S22.3 --tree output. 0 or NOT_MINE.
 ls_text_tree:
-    stp x29, x30, [sp, #-144]!
+    stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -3443,6 +3433,7 @@ ls_text_tree:
     str x21, [sp, #(96 + TC_COUNT)]
     str x24, [sp, #(96 + TC_PARENTS)]
     str x25, [sp, #(96 + TC_ISSUES)]
+    stp xzr, xzr, [sp, #(96 + TC_BEFORE)]
     // Emit each root in shown order
     mov x26, #0
 8:  cmp x26, x21
@@ -3450,6 +3441,7 @@ ls_text_tree:
     ldr w9, [x24, x26, lsl #2]
     cmp x9, x21
     b.ne 81f
+    stp xzr, xzr, [sp, #(96 + TC_BEFORE)]   // the last one's child left its branch there
     add x0, sp, #96
     mov x1, x26
     mov x2, #0
@@ -3467,200 +3459,7 @@ ls_text_tree:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
-    ret
-
-// ls_parse_columns(): S77.2 parse_columns_terminal($COLUMNS), default 80.
-ls_parse_columns:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    ADDR x0, ls_env_cols
-    bl SYM(env_find)
-    cbz x0, 80f
-    mov x19, x0
-    bl ls_length
-    mov x1, x0
-    mov x0, x19
-    add x2, sp, #32
-    bl ls_trim_ascii
-    cbnz x0, 80f
-    ldp x9, x10, [sp, #32]
-    cbz x10, 80f
-    ldrb w11, [x9]
-    cmp w11, #'+'
-    b.ne 1f
-    add x9, x9, #1
-    sub x10, x10, #1
-    cbz x10, 80f
-1:  mov x11, #0                     // acc
-    ADDR x14, ls_max_div10
-    ldr x14, [x14]
-    mov x15, #10
-2:  cbz x10, 3f
-    ldrb w12, [x9], #1
-    sub x10, x10, #1
-    sub w12, w12, #'0'
-    cmp w12, #9
-    b.hi 80f
-    cmp x11, x14
-    b.hi 80f
-    b.ne 21f
-    cmp w12, #5
-    b.hi 80f
-21: madd x11, x11, x15, x12
-    b 2b
-3:  cbz x11, 80f
-    mov x0, x11
-    b 99f
-80: mov x0, #80
-99: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// ls_check_plain_tty(LS *): must be called after setup_open when Text mode (!JSON && !QUIET && !CSV).
-// Sets LS_TTY_W = 0 (non-TTY) or terminal width (plain no-color TTY). Returns 0 or NOT_MINE (rich/colored/block TTY).
-ls_check_plain_tty:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x19, [sp, #16]
-    mov x19, x0
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, 1f
-    str xzr, [x19, #LS_TTY_W]
-    mov x0, #0
-    b 99f
-1:  // TTY: allow only plain no-color mode (--no-color, non-empty NO_COLOR, TERM=="dumb", or display.color==false)
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tst x9, #F_NO_COLOR
-    b.ne 5f
-    ADDR x0, ls_env_nocolor
-    bl SYM(env_find)
-    cbz x0, 2f
-    ldrb w9, [x0]
-    cbnz w9, 5f
-2:  ADDR x0, ls_env_term
-    bl SYM(env_find)
-    cbz x0, 3f
-    mov x1, x0
-    bl ls_length
-    mov x2, x0
-    mov x0, x1
-    mov x1, x2
-    ADDR x2, ls_str_dumb
-    bl ls_is
-    cbnz x0, 5f
-3:  bl SYM(setup_display_color)
-    cbnz x0, 95f                    // rich or colored TTY -> NOT_MINE
-5:  // Plain TTY: list --tree/--pretty/--long need styled block/tree wrapping -> NOT_MINE
-    ldr w9, [x19, #LS_IS_SEARCH]
-    cbnz w9, 6f
-    ldr w9, [x19, #LS_FLAGS]
-    tst w9, #(LF_TREE | LF_PRETTY | LF_LONG)
-    b.ne 95f
-6:  bl ls_parse_columns
-    str x0, [x19, #LS_TTY_W]
-    mov x0, #0
-    b 99f
-95: mov x0, #NOT_MINE
-99: ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// ls_is_printable_ascii(x0 = p, x1 = n) -> x0 = 1 if every byte in [32..126], else 0. Changes x9, x10.
-ls_is_printable_ascii:
-    mov x9, #0
-1:  cmp x9, x1
-    b.hs 2f
-    ldrb w10, [x0, x9]
-    sub w10, w10, #32
-    cmp w10, #94
-    b.hi 3f
-    add x9, x9, #1
-    b 1b
-2:  mov x0, #1
-    ret
-3:  mov x0, #0
-    ret
-
-// ls_text_row_tty(x0 = ISSUE *, x1 = tty_w, x2 = wrap): plain-TTY row with S77.2 title truncation when !wrap. 0 or NOT_MINE.
-ls_text_row_tty:
-    stp x29, x30, [sp, #-80]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    cbz x1, 50f
-    cbnz x2, 50f
-    mov x19, x0                     // ISSUE *
-    mov x20, x1                     // tty_w
-    // Verify id, type, and unescaped title are printable ASCII (width == byte len)
-    ldp x0, x1, [x19, #I_ID]
-    bl ls_is_printable_ascii
-    cbz x0, 95f
-    ldp x0, x1, [x19, #I_TYPE]
-    bl ls_is_printable_ascii
-    cbz x0, 95f
-    mov x0, x19
-    mov x1, #I_TITLE
-    add x2, sp, #64
-    bl SYM(issue_text)
-    cbnz x0, 95f
-    ldp x0, x1, [sp, #64]
-    bl ls_is_printable_ascii
-    cbz x0, 95f
-    // Compute icon_w (2 for pinned, else 1) and pfx_w = icon_w + 14 + id.n + type.n
-    ldp x0, x1, [x19, #I_STATUS]
-    ADDR x2, ls_pinned
-    bl ls_is
-    add x21, x0, #1                 // icon_w (1 or 2)
-    add x21, x21, #14
-    ldr x9, [x19, #(I_ID + 8)]
-    add x21, x21, x9
-    ldr x9, [x19, #(I_TYPE + 8)]
-    add x21, x21, x9                // pfx_w
-    // budget = tty_w.saturating_sub(pfx_w)
-    subs x22, x20, x21
-    csel x22, x22, xzr, hi
-    // Emit prefix
-    ldp x0, x1, [x19, #I_STATUS]
-    bl SYM(out_status_icon)
-    TELL lt_space
-    ldp x0, x1, [x19, #I_ID]
-    bl SYM(out_bytes)
-    TELL lt_priority
-    ldr w0, [x19, #I_PRIORITY]
-    bl SYM(out_u64)
-    TELL lt_type
-    ldp x0, x1, [x19, #I_TYPE]
-    bl SYM(out_bytes)
-    TELL lt_title
-    // Emit truncated title
-    cbz x22, 10f
-    ldp x0, x1, [sp, #64]
-    cmp x1, x22
-    b.ls 5f
-    cmp x22, #3
-    b.hi 4f
-    mov x1, x22
-    b 5f
-4:  sub x1, x22, #3
-    bl SYM(out_bytes)
-    TELL lt_dots
-    b 10f
-5:  bl SYM(out_bytes)
-10: TELL lt_line
-    mov x0, #0
-    b 99f
-50: bl ls_text_row
-    b 99f
-95: mov x0, #NOT_MINE
-99: ldr x23, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #160
     ret
 
 // int64_t cmd_list(void)
@@ -3731,27 +3530,39 @@ FN(cmd_list)
     // Text or CSV
     cbnz x24, 90f
     cbnz x26, 150f
-    mov x0, x19
-    bl ls_check_plain_tty
-    cbnz x0, 99f
+    bl SYM(view_mode)
+    tbnz x0, #63, 99f
+    str x0, [x19, #LS_MODE]
     ldr w9, [x19, #LS_FLAGS]
     tst w9, #LF_TREE
     b.ne 130f
-    tst w9, #(LF_LONG | LF_PRETTY)
+    tst w9, #LF_PRETTY
+    b.ne 140f
+    sub x0, x0, #1
+    cmp x0, #1
+    b.ls 10f
+    tst w9, #LF_LONG
     b.ne 140f
 11: cbz x25, 125f
     ldr w9, [x20, #K_INDEX]
     ldr x10, [x19, #(LS_SET + S_ISSUES)]
     mov x11, #ISSUE_SIZE
     madd x0, x9, x11, x10
-    ldr x1, [x19, #LS_TTY_W]
-    ldr w2, [x19, #LS_FLAGS]
-    and w2, w2, #LF_WRAP
-    bl ls_text_row_tty
+    mov x1, #0
+    mov x2, x19
+    bl ls_text_row
     cbnz x0, 99f
     add x20, x20, #16
     sub x25, x25, #1
     b 11b
+10: add x0, x19, #LS_SET            // a rich terminal: a table
+    mov x1, x20
+    mov x2, x25
+    and x3, x9, #LF_LONG
+    and x4, x9, #LF_WRAP
+    bl SYM(list_view)
+    cbnz x0, 99f
+    b 125f
 130:
     mov x0, x19
     mov x1, x20
@@ -3870,7 +3681,7 @@ ls_is_white:
 
 // ls_ask(LS *, const char *text): LS_ASKED and LS_PART.
 // Trims ASCII and Unicode whitespace via ls_trim_ascii.
-// Returns 0 = ok, 1 = empty/blank query (VALIDATION_FAILED), NOT_MINE = non-ASCII query body or invalid UTF-8.
+// Returns 0 = ok, 1 = empty/blank query (VALIDATION_FAILED), NOT_MINE = invalid UTF-8. LF_FOLDED if it isn't ASCII.
 ls_ask:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -3888,22 +3699,15 @@ ls_ask:
     ldp x20, x21, [sp, #48]
     cbz x21, 8f
     stp x20, x21, [x19, #LS_ASKED]
-    mov x0, x20
-    mov x1, x21
-    bl SYM(k_ascii)
-    cmp x0, x21
-    b.ne 9f
-    mov x0, x21
-    bl SYM(arena_alloc)
-    stp x0, x21, [x19, #LS_PART]
-4:  ldrb w9, [x20], #1
-    sub w10, w9, #'A'
-    add w11, w9, #32
-    cmp w10, #26
-    csel w9, w11, w9, lo
-    strb w9, [x0], #1
-    subs x21, x21, #1
-    b.ne 4b
+    add x0, x19, #LS_ASKED
+    add x1, x19, #LS_PART
+    bl SYM(text_ask)
+    ldr w9, [x19, #LS_FLAGS]
+    mov w10, #LF_FOLDED
+    orr w10, w9, w10
+    cmp x0, #0
+    csel w9, w10, w9, ne
+    str w9, [x19, #LS_FLAGS]
     mov x0, #0
     b 10f
 8:  mov x0, #1
@@ -3944,8 +3748,8 @@ ls_mark:
     ldrb w9, [x22]
     cbnz w9, 5f
     ldp x0, x1, [x20, #I_ID]
-    ldp x2, x3, [x19, #LS_PART]
-    bl SYM(k_has)
+    add x2, x19, #LS_PART
+    bl SYM(text_has)
     cbnz x0, 4f
     mov x23, #I_TITLE
 2:  mov x0, x20
@@ -3954,8 +3758,8 @@ ls_mark:
     bl SYM(issue_text)
     cbnz x0, 9f
     ldp x0, x1, [sp, #80]
-    ldp x2, x3, [x19, #LS_PART]
-    bl SYM(k_has)
+    add x2, x19, #LS_PART
+    bl SYM(text_has)
     cbnz x0, 4f
     cmp x23, #I_DESCRIPTION
     b.eq 6f
@@ -4079,10 +3883,26 @@ FN(cmd_search)
     cbnz x23, 20f
     cbnz x24, 90f
     cbnz x27, 150f
-    mov x0, x19
-    bl ls_check_plain_tty
+    bl SYM(view_mode)
+    tbnz x0, #63, 99f
+    str x0, [x19, #LS_MODE]
+    sub x0, x0, #1
+    cmp x0, #1
+    b.hi 9f
+    ldr w9, [x19, #LS_FLAGS]        // a rich terminal: a table
+    tst w9, #LF_WRAP
+    cset x4, ne
+    orr x4, x4, x26, lsl #1
+    add x0, x19, #LS_SET
+    mov x1, x20
+    mov x2, x21
+    add x3, x19, #LS_ASKED
+    bl SYM(search_view)
     cbnz x0, 99f
-    // Text
+    cbz x22, 14f
+    bl SYM(out_info)
+    b 13f
+9:  // Text
     cbnz w26, 10f
     TELL lf_found
     b 11f
@@ -4100,10 +3920,9 @@ FN(cmd_search)
     ldr x10, [x19, #(LS_SET + S_ISSUES)]
     mov x11, #ISSUE_SIZE
     madd x0, x9, x11, x10
-    ldr x1, [x19, #LS_TTY_W]
-    ldr w2, [x19, #LS_FLAGS]
-    and w2, w2, #LF_WRAP
-    bl ls_text_row_tty
+    mov x1, #0
+    mov x2, x19
+    bl ls_text_row
     cbnz x0, 99f
     add x20, x20, #16
     sub x25, x25, #1
@@ -4198,7 +4017,7 @@ ls_note:
     mov x19, x0
     mov x20, x1
     ADDR x21, SYM(g_ctx)
-    ldr x9, [x21, #CTX_OUT_LEN]     // it is written behind the answer, and then taken off
+    ldr x9, [x21, #CTX_OUT_LEN]     // it is written behind the answer, and then taken off, for br says it first
     str x9, [sp, #40]
     ldr w9, [x19, #LS_FLAGS]
     tst w9, #LF_CLIENT
@@ -4215,7 +4034,7 @@ ls_note:
     bl SYM(out_u64)
 2:  TELL lt_cut_2
     ldr x0, [sp, #40]
-    bl SYM(out_as_note)
+    bl SYM(out_as_note_first)
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48

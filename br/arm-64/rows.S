@@ -307,13 +307,16 @@ FN(row_issue)
     ldr x9, [x19, #(I_SOURCE_REPO + 8)]
     cbz x9, 9f
     ldp x9, x10, [x19, #I_EXTERNAL_REF]
-83: cbz x10, 84f                    // printable and no space: nothing to trim
-    ldrb w11, [x9], #1
-    sub x10, x10, #1
-    sub w11, w11, #33
-    cmp w11, #93
-    b.ls 83b
-    b 9f
+    add x20, x9, x10
+    mov x21, x9
+83: cmp x21, x20                    // no white space: nothing to trim
+    b.hs 84f
+    mov x0, x21
+    mov x1, x20
+    bl SYM(white)
+    cbnz x0, 9f
+    add x21, x21, #1
+    b 83b
 84: ldr x9, [x19, #I_CREATED_SEC]   // no change before it was made
     ldr w10, [x19, #I_CREATED_NS]
     ldr x11, [x19, #I_UPDATED_SEC]
@@ -1481,7 +1484,7 @@ FN(row_one)
     ret
 END(row_one)
 
-// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the STR of a part, and a byte for each issue): 1 in the issue's if the comment has the part
+// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the ASKED of a part, and a byte for each issue): 1 in the issue's if the comment has the part
 rw_said_row:
     stp x29, x30, [sp, #-176]!
     mov x29, sp
@@ -1511,9 +1514,8 @@ rw_said_row:
     bl rw_text
     cbnz x0, 9f
     ldp x0, x1, [sp, #32]
-    ldr x9, [x20, #16]
-    ldp x2, x3, [x9]
-    bl SYM(k_has)
+    ldr x2, [x20, #16]
+    bl SYM(text_has)
     cbz x0, 2f
     ldr x9, [x20, #24]
     strb w0, [x9, x19]
@@ -1685,26 +1687,48 @@ rw_config_row:
     ldp x29, x30, [sp], #112
     ret
 
-// rw_is_word(x0, x1 = a text): 1 if it isn't empty and has only small letters, digits, _ and -, which is how `br` writes a status, a
-// type and the kind of a link. Of others the case may matter.
+// rw_is_word(x0, x1 = a text): 1 if it isn't empty and is written in small letters, as `br` writes a status, a type and the kind of a link.
+// Of others the case may matter
 rw_is_word:
     cbz x1, 2f
-1:  ldrb w9, [x0], #1
-    sub w10, w9, #'a'
-    cmp w10, #26
-    b.lo 3f
-    sub w10, w9, #'0'
-    cmp w10, #10
-    b.lo 3f
-    cmp w9, #'_'
-    b.eq 3f
-    cmp w9, #'-'
-    b.ne 2f
-3:  subs x1, x1, #1
+    mov x10, x0
+    mov x11, x1
+1:  ldrb w9, [x10], #1
+    sub w12, w9, #'A'
+    cmp w12, #26
+    b.lo 2f
+    tbnz w9, #7, 4f
+    subs x11, x11, #1
     b.ne 1b
-    mov x0, #1
+3:  cmp x1, #10                     // `br` reads this one as in_progress, but the database doesn't
+    b.ne 5f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x1, rw_inprogress
+    mov x2, #10
+    bl SYM(k_equal)
+    eor x0, x0, #1
+    ldp x29, x30, [sp], #16
+    ret
+5:  mov x0, #1
     ret
 2:  mov x0, #0
+    ret
+4:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    add x0, sp, #16
+    add x1, sp, #32
+    bl SYM(text_lower)
+    ldp x0, x9, [sp, #16]
+    ldp x1, x2, [sp, #32]
+    cmp x2, x9
+    mov x9, x0
+    mov x0, #0
+    b.ne 6f
+    mov x0, x9
+    bl SYM(k_equal)
+6:  ldp x29, x30, [sp], #48
     ret
 
 RODATA
@@ -1783,6 +1807,7 @@ rw_true:      .ascii "true"
 rw_one:       .ascii "1"
 rw_stale:     .ascii "stale"
 rw_closed:    .ascii "closed"
+rw_inprogress: .ascii "inprogress"
 rw_tombstone: .ascii "tombstone"
 rw_v1:        .ascii "v1;"
 rw_utc:       .ascii "+00:00"

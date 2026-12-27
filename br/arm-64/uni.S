@@ -765,35 +765,47 @@ FN(text_fold)
     ret
 END(text_fold)
 
-// uint64_t text_has(const uint8_t *p, uint64_t n, const uint8_t *part, uint64_t m): 1 if the part is in it, as `br search` looks for it. An ASCII
-// part is in small letters, and only the letters of ASCII are the same without case then. Any other part is text_fold's, and all letters are
-FN(text_has)
-    stp x29, x30, [sp, #-64]!
+// uint64_t text_ask(const STR *text, ASKED *out): what `br search` looks for, for text_has: without case, and behind it if any of its letters is
+// outside ASCII, which is the answer, too. After that it may be ASCII: the Kelvin sign is a k
+FN(text_ask)
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
     mov x19, x0
     mov x20, x1
-    mov x21, x2
-    mov x22, x3
-    mov x0, x2
-    mov x1, x3
+    ldp x0, x1, [x19]
     bl SYM(k_ascii)
-    cmp x0, x22
-    b.eq 1f
-    stp x19, x20, [sp, #48]
-    add x0, sp, #48
-    add x1, sp, #48
-    bl SYM(text_fold)
-    ldp x19, x20, [sp, #48]
-1:  mov x0, x19
+    ldr x9, [x19, #8]
+    cmp x0, x9
+    cset x9, ne
+    str x9, [x20, #16]
+    mov x0, x19
     mov x1, x20
-    mov x2, x21
-    mov x3, x22
-    bl SYM(k_has)
-    ldp x21, x22, [sp, #32]
+    bl SYM(text_fold)
+    ldr x0, [x20, #16]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #32
+    ret
+END(text_ask)
+
+// uint64_t text_has(const uint8_t *p, uint64_t n, const ASKED *asked): 1 if what is asked for is in it, as `br search` sees it. If that was
+// ASCII, only the letters of ASCII are the same without case
+FN(text_has)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    ldr x9, [x19, #16]
+    cbz x9, 1f
+    stp x0, x1, [sp, #32]
+    add x0, sp, #32
+    add x1, sp, #32
+    bl SYM(text_fold)
+    ldp x0, x1, [sp, #32]
+1:  ldp x2, x3, [x19]
+    bl SYM(k_has)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 END(text_has)
 

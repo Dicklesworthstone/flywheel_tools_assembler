@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "layout.h"
 typedef struct { const uint8_t *p; uint64_t n; } STR;            /* p is 0 for a missing text */
+typedef struct { STR part; uint64_t wide; } ASKED;               /* what br search looks for: without case, and whether it had letters outside ASCII */
 typedef struct { int64_t sec; uint32_t ns; uint32_t zero; } DATE;
 typedef struct ISSUE ISSUE;                                      /* I_*, ISSUE_SIZE bytes */
 typedef struct DEP DEP;                                          /* D_*, DEP_SIZE bytes */
@@ -68,6 +69,8 @@ int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br norm
 #define DB_PLACE_EXTERNAL 2
 int64_t setup_config_get(const char *key, STR *out);             /* canonical key lookup in merged 4-layer config; 1 if found, 0 else */
 int64_t setup_no_db(void);                                       /* 1 if config/env/CLI enables no-db */
+int64_t setup_external_projects(void);                           /* 1 if the configuration names the folder of another project */
+int64_t setup_asks_others(const SET *set);                       /* 1 if that is so, and a link leads out of this tracker: br asks the other one, after an import there */
 int64_t setup_no_auto_import(void);                              /* 1 if config/env/CLI disables auto-import */
 int64_t setup_no_auto_flush(void);                               /* 1 if config/env/CLI disables auto-flush */
 int64_t setup_history_enabled(void);                             /* 1 if history enabled (default 1), 0 if disabled */
@@ -374,7 +377,7 @@ int64_t store_waits(SETUP *setup, WAIT **out, uint64_t *count);  /* 1 if `br` wo
 int64_t issue_one(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* 0, 1 if there is none, NOT_MINE. Everything of it */
 int64_t issue_brief(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* as issue_one, perhaps without labels, links, comments */
 int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
-int64_t issue_said(SETUP *setup, const SET *set, const STR *part, uint8_t *marks);   /* marks each issue with the part in a comment */
+int64_t issue_said(SETUP *setup, const SET *set, const ASKED *part, uint8_t *marks);   /* marks each issue with the part in a comment */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
 
 /* rt.S, what a write needs of the system. Each gives a result of 0 and up, or -errno. The program handles no signals,
@@ -524,7 +527,8 @@ uint32_t uni_fold(uint32_t c);                                   /* the same num
 void text_lower(const STR *text, STR *out);                      /* Rust's to_lowercase, all of Unicode. A new text, with a NUL behind it */
 void text_upper(const STR *text, STR *out);                      /* and to_uppercase */
 void text_fold(const STR *text, STR *out);                       /* for comparing without case, as the crate regex does */
-uint64_t text_has(const uint8_t *p, uint64_t n, const uint8_t *part, uint64_t m);   /* is the part in it, as br search looks: an ASCII part in small letters, any other from text_fold */
+uint64_t text_ask(const STR *text, ASKED *out);                 /* its wide */
+uint64_t text_has(const uint8_t *p, uint64_t n, const ASKED *asked);   /* is it in there, as br search sees it */
 void text_trim(STR *text);                                       /* without white space at both ends, as str::trim */
 uint64_t text_cells(const uint8_t *p, uint64_t n);               /* the columns of a text, each character for itself. text_width is what br counts */
 uint64_t text_fits(const uint8_t *p, uint64_t n, uint64_t width);   /* how many bytes from the start fit into so many columns */

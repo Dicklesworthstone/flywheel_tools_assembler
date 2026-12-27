@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "line.h"
+#include "cards.h"
 
 #define SH_OPT_FORMAT  1
 #define SH_OPT_WRAP    2
@@ -15,18 +16,6 @@
 #define MODE_JSON   1
 #define MODE_QUIET  2
 
-// TIE_ITEM (80 bytes): one resolved dependency or dependent for text output
-#define TI_ID       0   // STR (16)
-#define TI_TITLE    16  // STR (16)
-#define TI_TYPE     32  // STR (16)
-#define TI_SEC      48  // i64
-#define TI_NS       56  // u32
-#define TI_PRIO     60  // u32
-#define TI_EXT      64  // u32 (0 = local issue, 1 = external:)
-#define TI_ORIG     68  // u32
-#define TI_STATUS   80  // STR (16)
-#define TI_SIZE     96
-
 // CMT_ITEM (48 bytes): one parsed comment for sorting and rendering
 #define CI_PTR      0   // const COMMENT*
 #define CI_DAY      8   // i64 floor(sec / 86400)
@@ -36,22 +25,14 @@
 #define CI_NUM      32  // i64
 #define CI_SIZE     48
 
-// ROLL_ITEM (32 bytes): descendant status count
-#define RI_STATUS   0   // STR (16)
-#define RI_COUNT    16  // u64
-#define RI_SIZE     32
-
 RODATA
 opt_format:  .asciz "--format"
 opt_wrap:    .asciz "--wrap"
 opt_no_wrap: .asciz "--no-wrap"
 opt_stats:   .asciz "--stats"
 
-str_dumb:    .asciz "dumb"
 
 env_inh:     .asciz "BR_INHERITED_CONTEXT="
-env_nocolor: .asciz "NO_COLOR="
-env_term:    .asciz "TERM="
 env_dispcol: .asciz "BD_DISPLAY_COLOR="
 env_user:    .asciz "USER="
 env_cols:    .asciz "COLUMNS="
@@ -378,77 +359,27 @@ FN(issue_text)
     LEAVE 16
 END(issue_text)
 
-// sh_trim_ascii_lower(const char *raw, STR *trimmed_out, STR *lower_out):
-// Checks every byte < 128; trims ASCII whitespace (9..13, 32); allocates lowercased copy in arena.
-// Returns 0 on success, NOT_MINE if any byte >= 128.
+// sh_trim_ascii_lower(const char *raw, STR *trimmed_out, STR *lower_out): without white space at its ends, and that in small letters. 0
 .p2align 2
 sh_trim_ascii_lower:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    mov x19, x0                     // raw
-    mov x20, x1                     // trimmed_out
-    mov x21, x2                     // lower_out
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
     bl sh_c_len
-    mov x22, x0                     // raw_len
-    // Verify all ASCII
-    mov x3, #0
-1:  cmp x3, x22
-    b.hs 2f
-    ldrb w4, [x19, x3]
-    tbnz w4, #7, 9f
-    add x3, x3, #1
-    b 1b
-    // Trim leading
-2:  mov x23, x19                    // p
-    mov x24, x22                    // n
-3:  cbz x24, 6f
-    ldrb w4, [x23]
-    cmp w4, #32
-    b.eq 4f
-    sub w5, w4, #9
-    cmp w5, #4
-    b.hi 5f
-4:  add x23, x23, #1
-    sub x24, x24, #1
-    b 3b
-    // Trim trailing
-5:  cbz x24, 6f
-    sub x5, x24, #1
-    ldrb w4, [x23, x5]
-    cmp w4, #32
-    b.eq 55f
-    sub w6, w4, #9
-    cmp w6, #4
-    b.hi 6f
-55: sub x24, x24, #1
-    b 5b
-6:  stp x23, x24, [x20]
-    cbz x24, 7f
-    mov x0, x24
-    bl SYM(arena_alloc)
-    stp x0, x24, [x21]
-    mov x3, #0
-65: cmp x3, x24
-    b.hs 8f
-    ldrb w4, [x23, x3]
-    sub w5, w4, #'A'
-    cmp w5, #25
-    b.hi 66f
-    add w4, w4, #32
-66: strb w4, [x0, x3]
-    add x3, x3, #1
-    b 65b
-7:  stp xzr, xzr, [x21]
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+    stp x19, x0, [x20]
+    mov x0, x20
+    bl SYM(text_trim)
+    mov x0, x20
+    mov x1, x21
+    bl SYM(text_lower)
+    mov x0, #0
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #48
     ret
 
 // sh_contains(needle_p, needle_n, hay_p, hay_n): 1 if needle in hay, else 0
@@ -1037,7 +968,7 @@ sh_has_rust_log:
 
 // sh_read_last_touched(SETUP *su, const char **id_out):
 // Reads <SU_DIR>/last-touched per write.rt::read_last_touched (max 4096 bytes, valid UTF-8, first line trimmed).
-// Returns: 1 = found id into *id_out (NUL-terminated in arena), 0 = absent/blank/invalid, NOT_MINE = non-ASCII edge byte.
+// Returns: 1 = found id into *id_out (NUL-terminated in arena), 0 = absent/blank/invalid, never NOT_MINE.
 .p2align 2
 sh_read_last_touched:
     stp x29, x30, [sp, #-80]!
@@ -1079,29 +1010,11 @@ sh_read_last_touched:
     mov x1, x22
     bl SYM(k_line)
     mov x22, x0
-    // Trim leading ASCII whitespace; bail NOT_MINE on non-ASCII boundary byte
-10: cbz x22, 80f
-    ldrb w9, [x21]
-    tbnz w9, #7, 95f
-    cmp w9, #32
-    b.eq 11f
-    sub w10, w9, #9
-    cmp w10, #4
-    b.hi 12f
-11: add x21, x21, #1
-    sub x22, x22, #1
-    b 10b
-12: cbz x22, 80f
-    sub x9, x22, #1
-    ldrb w10, [x21, x9]
-    tbnz w10, #7, 95f
-    cmp w10, #32
-    b.eq 13f
-    sub w11, w10, #9
-    cmp w11, #4
-    b.hi 14f
-13: sub x22, x22, #1
-    b 12b
+    stp x21, x22, [sp, #48]
+    add x0, sp, #48
+    bl SYM(text_trim)
+    ldp x21, x22, [sp, #48]
+    cbz x22, 80f
 14: add x0, x22, #1
     bl SYM(arena_alloc)
     mov x9, #0
@@ -1785,10 +1698,6 @@ sh_rollup_collect:
 
 // ---- What an issue has to do with others (specs/Relations.antt)
 
-#define TS_ITEMS 0           // TIE_ITEM **, in the order in which they are printed
-#define TS_COUNT 8
-#define TS_PARENT 16         // STR: the last parent that there is (S4.5.2), only for its own links
-#define TS_SIZE 32
 
 // sh_ties(SETUP *su, const DEP *deps, uint64_t count, uint64_t is_out, TIES *out): 0 or NOT_MINE. A link to an issue that isn't there
 // counts for nothing, unless it leads outside.
@@ -2333,7 +2242,7 @@ sh_json_tasks:
 #define SW_TEXT 384          // STR
 #define SW_WIDTH 400         // u64: how wide text is, 0 for any
 #define SW_USER 408          // STR
-#define SW_COLORED 424       // u32: 1 for @TERM=DUMB crossterm colored plain text
+#define SW_COLORED 424       // u32: 0 plain text, 1 with crossterm's colors, 2 a panel
 #define SW_INHERIT 428       // u32: 1 if BR_INHERITED_CONTEXT enabled
 #define SW_SEEN_INH 432      // STR* (8), u64 count (8)
 #define SW_SIZE 448
@@ -2559,21 +2468,11 @@ sh_check_jsonl_divergence:
     bl sh_c_len
     mov x24, x0                     // raw_len
     cbz x24, 9f
-    // ASCII-lowercase raw into arena
-    add x0, x24, #1
-    bl SYM(arena_alloc)
-    mov x25, x0                     // low.p
-    mov x9, #0
-3:  cmp x9, x24
-    b.hs 4f
-    ldrb w10, [x23, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 31f
-    add w10, w10, #32
-31: strb w10, [x25, x9]
-    add x9, x9, #1
-    b 3b
+    stp x23, x24, [sp, #96]         // in small letters
+    add x0, sp, #96
+    add x1, sp, #96
+    bl SYM(text_lower)
+    ldp x25, x24, [sp, #96]
 4:  // Is low in disk_file?
     ldp x0, x1, [sp, #80]
     mov x2, x25
@@ -3332,108 +3231,6 @@ sh_out_prio_col:
     ldp x29, x30, [sp], #32
     ret
 
-// sh_term_is_dumb_ci(x0 = C string): 1 if case-insensitively "dumb" (and len == 4), else 0
-.p2align 2
-sh_term_is_dumb_ci:
-    ldrb w9, [x0]
-    orr w9, w9, #32
-    cmp w9, #'d'
-    b.ne 9f
-    ldrb w9, [x0, #1]
-    orr w9, w9, #32
-    cmp w9, #'u'
-    b.ne 9f
-    ldrb w9, [x0, #2]
-    orr w9, w9, #32
-    cmp w9, #'m'
-    b.ne 9f
-    ldrb w9, [x0, #3]
-    orr w9, w9, #32
-    cmp w9, #'b'
-    b.ne 9f
-    ldrb w9, [x0, #4]
-    cbnz w9, 9f
-    mov x0, #1
-    ret
-9:  mov x0, #0
-    ret
-
-// sh_text_color_mode(): 0 = plain text, 1 = colored plain text (@TERM=DUMB on TTY), 2 = rich TTY / forced color (NOT_MINE)
-// Must be called after setup_open so setup_display_color() reflects config/env.
-.p2align 2
-sh_text_color_mode:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tst x9, #F_NO_COLOR
-    b.ne 80f
-    ADDR x0, env_nocolor
-    bl sh_env_find
-    cbz x0, 1f
-    ldrb w9, [x0]
-    cbnz w9, 80f
-1:  ADDR x0, env_term
-    bl sh_env_find
-    mov x19, x0                     // term or 0
-    cbz x19, 15f
-    ADDR x1, str_dumb
-    bl sh_c_eq
-    cbnz x0, 80f                    // exact lowercase "dumb" -> plain text
-15: bl SYM(setup_display_color)
-    mov x20, x0                     // -1 unset, 0 false, 1 true
-    cbz x20, 80f                    // display.color: false -> plain text even on TTY
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, 2f
-    // Non-TTY: forced color (display.color: true) -> NOT_MINE; otherwise plain text
-    cmp x20, #1
-    b.eq 82f
-    b 80f
-2:  // TTY with color enabled: if TERM is case-insensitively "dumb" (e.g. "DUMB") -> mode 1 (colored plain)!
-    cbz x19, 82f
-    mov x0, x19
-    bl sh_term_is_dumb_ci
-    cbnz x0, 81f
-82: mov x0, #2                      // rich panel TTY / forced color
-    b 99f
-81: mov x0, #1
-    b 99f
-80: mov x0, #0
-99: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// sh_comments_is_plain(): 0 if comments uses plain text (!tty || F_NO_COLOR || NO_COLOR non-empty || TERM ci=="dumb"), else NOT_MINE.
-// Matches shell/src/panels.rt::tty_info(flags.no_color) (comments does NOT check display.color).
-.p2align 2
-sh_comments_is_plain:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbz x0, 80f
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tst x9, #F_NO_COLOR
-    b.ne 80f
-    ADDR x0, env_nocolor
-    bl sh_env_find
-    cbz x0, 1f
-    ldrb w9, [x0]
-    cbnz w9, 80f
-1:  ADDR x0, env_term
-    bl sh_env_find
-    cbz x0, 95f
-    bl sh_term_is_dumb_ci
-    cbnz x0, 80f
-95: mov x0, #NOT_MINE
-    b 99f
-80: mov x0, #0
-99: ldp x29, x30, [sp], #16
-    ret
-
 // sh_text_setup(SW *, uint64_t no_wrap): checks plain/colored-plain eligibility, width, and fallback owner. 0 or NOT_MINE
 .p2align 2
 sh_text_setup:
@@ -3443,8 +3240,15 @@ sh_text_setup:
     str x21, [sp, #32]
     mov x19, x0
     mov x21, x1                     // no_wrap
-    bl sh_text_color_mode
-    str w0, [x19, #SW_COLORED]      // 0 = plain, 1 = colored plain (@TERM=DUMB), 2 = rich TTY (defer NOT_MINE until found issue)
+    bl SYM(view_mode)
+    tbnz x0, #63, 9f
+    cmp x0, #3
+    b.lo 5f
+    bl SYM(view_colored)
+    b 6f
+5:  cbz x0, 6f
+    mov x0, #2
+6:  str w0, [x19, #SW_COLORED]      // 0 plain text, 1 with crossterm's colors, 2 a panel
     cbnz x21, 1f
     bl sh_parse_columns
     str x0, [x19, #SW_WIDTH]
@@ -3698,6 +3502,31 @@ sh_try_jsonl_err:
     ldp x29, x30, [sp], #64
     ret
 
+// sh_panel(SW *, const ISSUE *): the issue as a panel. 0 or NOT_MINE
+.p2align 2
+sh_panel:
+    stp x29, x30, [sp, #-(32 + CD_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x9, x19, #SW_OUT
+    add x10, x19, #SW_IN
+    stp x9, x10, [sp, #(32 + CD_OUT)]
+    ldp x0, x1, [x19, #SW_COUNTS]
+    stp x0, x1, [sp, #(32 + CD_COUNTS)]
+    ldr x9, [x19, #SW_WIDTH]        // 0 for --no-wrap
+    str x9, [sp, #(32 + CD_WRAPS)]
+    cbz x1, 1f
+    add x2, sp, #(32 + CD_ROLLUP)
+    bl sh_foremost
+1:  mov x0, x20
+    add x1, sp, #32
+    bl SYM(show_view)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(32 + CD_SIZE)
+    ret
+
 // int64_t cmd_show(void)
 FN(cmd_show)
     stp x29, x30, [sp, #-80]!
@@ -3731,7 +3560,18 @@ FN(cmd_show)
     mov x0, x19
     bl sh_run_no_db
     b 10f
-2:
+2:  bl SYM(setup_external_projects)
+    cbz x0, 24f
+    add x0, x19, #SW_SETUP          // only then the links of all issues count
+    add x1, x19, #SW_ALL
+    bl SYM(issue_all)
+    cbnz x0, 9f
+    mov x9, #1
+    str x9, [x19, #SW_HAS_ALL]
+    add x0, x19, #SW_ALL
+    bl SYM(setup_asks_others)
+    cbnz x0, 9f
+24:
     ldr w20, [x19, #(SW_LINE + L_NWORDS)]
     ldr x21, [x19, #(SW_LINE + L_WORDS)]
     cbnz w20, 25f
@@ -3815,17 +3655,22 @@ FN(cmd_show)
     bl sh_json_one
     cbnz x0, 9f
     b 5f
-4:  ldr w9, [x19, #SW_COLORED]
-    cmp w9, #2
-    b.eq 9f
-    ADDR x23, lit_nl
+4:  ADDR x23, lit_nl
     ldr w9, [x19, #SW_INHERIT]
     cbz w9, 45f
     mov x0, x19
     mov x1, x22
     bl sh_emit_inh_db_text
     cbnz x0, 9f
-45: mov x0, x19
+45: ldr w9, [x19, #SW_COLORED]
+    cmp w9, #2
+    b.ne 46f
+    mov x0, x19
+    mov x1, x22
+    bl sh_panel
+    cbnz x0, 9f
+    b 5f
+46: mov x0, x19
     mov x1, x22
     bl sh_text_one
     cbnz x0, 9f
@@ -3943,9 +3788,14 @@ FN(cmd_comments)
     b 8f
 4:  SAY lit_no_list
     b 8f
-    // Text (check plain vs rich TTY only after ID resolved so TTY errors emit natively via errors.S)
-5:  bl sh_comments_is_plain
-    cbnz x0, 9f
+5:  bl SYM(rich_mode)               // display.color doesn't count here
+    tbnz x0, #63, 9f
+    cbz x0, 51f
+    mov x0, x22
+    ldr w1, [x19, #(SW_LINE + L_NOPTIONS)]   // --wrap is the only one that there is
+    bl SYM(comments_view)
+    b 10f
+51:
     ldr w20, [x22, #I_NCOMMENTS]
     ldr x21, [x22, #I_COMMENTS]
     cbnz w20, 6f
@@ -4823,43 +4673,17 @@ nd_read_str_arr:
     ldp x29, x30, [sp], #96
     ret
 
-// nd_ascii_lower_str(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, NOT_MINE if non-ASCII
+// nd_ascii_lower_str(x0 = p, x1 = n, x2 = STR *out) -> 0: in small letters
 .p2align 2
 nd_ascii_lower_str:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-16]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    mov x9, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w10, [x19, x9]
-    tbnz w10, #7, 9f
-    add x9, x9, #1
-    b 1b
-2:  add x0, x20, #1
-    bl SYM(arena_alloc)
-    stp x0, x20, [x21]
-    mov x9, #0
-3:  cmp x9, x20
-    b.hs 4f
-    ldrb w10, [x19, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 35f
-    add w10, w10, #32
-35: strb w10, [x0, x9]
-    add x9, x9, #1
-    b 3b
-4:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    stp x0, x1, [x2]
+    mov x0, x2
+    mov x1, x2
+    bl SYM(text_lower)
+    mov x0, #0
+    ldp x29, x30, [sp], #16
     ret
 
 // nd_read_deps(x0 = cur, x1 = end, x2 = ND_DEP **arr_out, x3 = u64 *cnt_out) -> x0 = new cur, 0=err, -1=NOT_MINE
@@ -6945,7 +6769,23 @@ sh_run_no_db:
     bl SYM(error_jsonl)
     b 99f
 
-1:  ldp x20, x21, [sp, #128]        // rows, nrows
+1:  bl SYM(setup_external_projects)
+    cbz x0, 15f
+    ldp x20, x21, [sp, #128]        // `br` asks another project's tracker if a link leads there
+13: cbz x21, 15f
+    ldr x22, [x20, #NDR_DEPS_P]
+    ldr x23, [x20, #NDR_NDEPS]
+14: cbz x23, 145f
+    ldp x0, x1, [x22, #NDD_TARGET]
+    bl SYM(id_is_external)
+    cbnz x0, 95f
+    add x22, x22, #NDD_SIZE
+    sub x23, x23, #1
+    b 14b
+145: add x20, x20, #NDR_SIZE
+    sub x21, x21, #1
+    b 13b
+15: ldp x20, x21, [sp, #128]        // rows, nrows
     // Determine default_prefix: SU_PREFIX if set, else first row ID's prefix before last '-', else "br"
     ldp x0, x1, [x19, #(SW_SETUP + SU_PREFIX)]
     cbz x0, 2f

@@ -1034,7 +1034,7 @@ e_write_u_esc:
 
 // void err_debug_quote(const uint8_t *p, uint64_t n, STR *out): Rust {:?}-quoted string in arena
 FN(err_debug_quote)
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -1069,42 +1069,27 @@ FN(err_debug_quote)
     b.lo 15f
     cmp w9, #0x7f
     b.eq 15f
-    // C1 controls, U+00A0 and U+00AD: 0xc2 0x80..0xa0, 0xad
-    cmp w9, #0xc2
-    b.ne 20f
-    add x10, x24, #1
-    cmp x10, x20
-    b.hs 30f
-    ldrb w11, [x19, x10]
-    cmp w11, #0xad
-    b.eq 21f
-    sub w12, w11, #0x80
-    cmp w12, #0x20
-    b.hi 30f
-21: mov w0, w11
+    tbz w9, #7, 30f
+    add x0, x19, x24                // any other: as it is, if Rust prints it
+    bl SYM(uni_char)
+    str x0, [sp, #64]
+    mov w0, w0
+    bl SYM(uni_is_plain)
+    ldr x9, [sp, #64]
+    lsr x10, x9, #32
+    cbnz x0, 21f
+    add x24, x24, x10
+    mov w0, w9
     add x1, x22, x23
     bl e_write_u_esc
     add x23, x23, x0
-    add x24, x24, #2
     b 1b
-20: // BOM: 0xef 0xbb 0xbf -> \u{feff}
-    cmp w9, #0xef
-    b.ne 30f
-    add x10, x24, #2
-    cmp x10, x20
-    b.hs 30f
-    add x11, x24, #1
-    ldrb w12, [x19, x11]
-    cmp w12, #0xbb
-    b.ne 30f
-    ldrb w12, [x19, x10]
-    cmp w12, #0xbf
-    b.ne 30f
-    mov w0, #0xfeff
-    add x1, x22, x23
-    bl e_write_u_esc
-    add x23, x23, x0
-    add x24, x24, #3
+21: ldrb w9, [x19, x24]
+    strb w9, [x22, x23]
+    add x23, x23, #1
+    add x24, x24, #1
+    subs x10, x10, #1
+    b.ne 21b
     b 1b
 10: mov w10, #'\\'
     strb w10, [x22, x23]
@@ -1145,7 +1130,7 @@ FN(err_debug_quote)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 END(err_debug_quote)
 
@@ -1980,32 +1965,15 @@ END(error_validation_hint)
 
 // ---- Status / Type / Priority intent detection (brerror.rt)
 
-// e_ascii_lower(x0 = p, x1 = n, x2 = STR *out)
+// e_ascii_lower(x0 = p, x1 = n, x2 = STR *out): in small letters, all of Unicode
 e_ascii_lower:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-16]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    add x0, x20, #1
-    bl SYM(arena_alloc)
-    stp x0, x20, [x21]
-    mov x9, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w10, [x19, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 11f
-    add w10, w10, #32
-11: strb w10, [x0, x9]
-    add x9, x9, #1
-    b 1b
-2:  ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    stp x0, x1, [x2]
+    mov x0, x2
+    mov x1, x2
+    bl SYM(text_lower)
+    ldp x29, x30, [sp], #16
     ret
 
 // e_detect(x0 = input_p, x1 = input_n, x2 = valid_table, x3 = syn_table) -> x0 = matched C string or 0
@@ -6324,62 +6292,24 @@ jr_dup_or_miss:
     ldp x29, x30, [sp], #128
     ret
 
-// jr_lower_ascii_check(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, NOT_MINE if any byte >= 128
+// jr_lower_ascii_check(x0 = p, x1 = n, x2 = STR *out) -> 0: in small letters
 jr_lower_ascii_check:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-16]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    mov x9, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w10, [x19, x9]
-    tbnz w10, #7, 9f
-    add x9, x9, #1
-    b 1b
-2:  mov x0, x19
-    mov x1, x20
-    mov x2, x21
     bl e_ascii_lower
     mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #16
     ret
 
-// jr_trim_ascii(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, NOT_MINE if edge byte >= 128
+// jr_trim_ascii(x0 = p, x1 = n, x2 = STR *out) -> 0: without white space at both ends
 jr_trim_ascii:
-1:  cbz x1, 5f
-    ldrb w9, [x0]
-    tbnz w9, #7, 9f
-    cmp w9, #32
-    b.eq 2f
-    sub w10, w9, #9
-    cmp w10, #4
-    b.hi 3f
-2:  add x0, x0, #1
-    sub x1, x1, #1
-    b 1b
-3:  cbz x1, 5f
-    sub x9, x1, #1
-    ldrb w10, [x0, x9]
-    tbnz w10, #7, 9f
-    cmp w10, #32
-    b.eq 4f
-    sub w11, w10, #9
-    cmp w11, #4
-    b.hi 5f
-4:  sub x1, x1, #1
-    b 3b
-5:  stp x0, x1, [x2]
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [x2]
+    mov x0, x2
+    bl SYM(text_trim)
     mov x0, #0
-    ret
-9:  mov x0, #NOT_MINE
+    ldp x29, x30, [sp], #16
     ret
 
 // jr_parse_dep_type(x0 = p, x1 = n, x2 = STR *out, x3 = u32 *custom_out) -> 0 ok, NOT_MINE

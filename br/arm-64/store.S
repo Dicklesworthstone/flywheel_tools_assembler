@@ -179,7 +179,7 @@ st_is_rows:
     cset w10, ne
     ret
 
-// int64_t issue_said(SETUP *, const SET *, const STR *part, uint8_t *marks): 1 in the byte of each issue that has a comment with `part` in
+// int64_t issue_said(SETUP *, const SET *, const ASKED *part, uint8_t *marks): 1 in the byte of each issue that has a comment with `part` in
 // it, which is in small letters. The SET is issue_all's. 0 or NOT_MINE
 FN(issue_said)
     stp x29, x30, [sp, #-64]!
@@ -199,8 +199,8 @@ FN(issue_said)
     ldr w24, [x19, #I_NCOMMENTS]
 3:  cbz w24, 5f
     ldp x0, x1, [x23, #C_TEXT]
-    ldp x2, x3, [x20]
-    bl SYM(k_has)
+    mov x2, x20
+    bl SYM(text_has)
     cbnz x0, 4f
     add x23, x23, #COMMENT_SIZE
     sub w24, w24, #1

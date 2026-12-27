@@ -9,7 +9,7 @@
 #include "db.h"
 #include "page.h"
 #include "hold.h"
-#include "width.h"
+#include "panel.h"
 
 #define S_IFMT         0xF000
 #define S_IFDIR        0x4000
@@ -51,7 +51,6 @@
 #define IC_DB          400 // DB (256)
 #define IC_PAGER       656 // PAGER (128)
 #define IC_MODE        784 // u32
-#define IC_COLORED     788 // u32
 #define IC_FORCE       792 // u32
 #define IC_HAVE_HOLD   796 // u32
 #define IC_DIR_CR      800 // u32 (0 existing, 1 created)
@@ -419,162 +418,6 @@ nd_prefix_of:
 15: strb wzr, [x23, x9]
     stp x23, x9, [x22]
 90: ldr x23, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-
-// nd_char_width(w0=codepoint) -> x0 (0, 1, 2, or -1 if unknown/ambiguous in width.h)
-// Matches toon_start.rt::char_cell_width (control < 32 and 127..159 => 0!).
-.p2align 2
-nd_char_width:
-    cmp w0, #32
-    b.lo 80f
-    cmp w0, #127
-    b.lo 81f
-    cmp w0, #160
-    b.lo 80f
-    // Binary search nd_widths (WIDTH_WORDS from width.h)
-    lsl w9, w0, #4
-    orr w9, w9, #15
-    ADDR x10, nd_widths
-    mov x11, #0
-    mov x12, #WIDTH_COUNT
-1:  sub x13, x12, x11
-    cmp x13, #1
-    b.ls 2f
-    add x13, x11, x13, lsr #1
-    ldr w14, [x10, x13, lsl #2]
-    cmp w14, w9
-    csel x11, x13, x11, ls
-    csel x12, x12, x13, ls
-    b 1b
-2:  ldr w14, [x10, x11, lsl #2]
-    and w14, w14, #15
-    cmp w14, #15
-    b.eq 99f
-    mov x0, x14
-    ret
-80: mov x0, #0
-    ret
-81: mov x0, #1
-    ret
-99: mov x0, #-1
-    ret
-
-// nd_utf8_step(x0=p, x1=end) -> (x0=codepoint, x1=step_bytes)
-.p2align 2
-nd_utf8_step:
-    ldrb w2, [x0]
-    cmp w2, #128
-    b.lo 1f
-    sub x3, x1, x0
-    cmp w2, #194
-    b.lo 1f
-    cmp w2, #223
-    b.hi 2f
-    cmp x3, #2
-    b.lo 1f
-    ldrb w4, [x0, #1]
-    and w2, w2, #0x1f
-    and w4, w4, #0x3f
-    lsl w2, w2, #6
-    orr w0, w2, w4
-    mov x1, #2
-    ret
-2:  cmp w2, #239
-    b.hi 3f
-    cmp x3, #3
-    b.lo 1f
-    ldrb w4, [x0, #1]
-    ldrb w5, [x0, #2]
-    and w2, w2, #0x0f
-    and w4, w4, #0x3f
-    and w5, w5, #0x3f
-    lsl w2, w2, #12
-    orr w2, w2, w4, lsl #6
-    orr w0, w2, w5
-    mov x1, #3
-    ret
-3:  cmp w2, #244
-    b.hi 1f
-    cmp x3, #4
-    b.lo 1f
-    ldrb w4, [x0, #1]
-    ldrb w5, [x0, #2]
-    ldrb w6, [x0, #3]
-    and w2, w2, #0x07
-    and w4, w4, #0x3f
-    and w5, w5, #0x3f
-    and w6, w6, #0x3f
-    lsl w2, w2, #18
-    orr w2, w2, w4, lsl #12
-    orr w2, w2, w5, lsl #6
-    orr w0, w2, w6
-    mov x1, #4
-    ret
-1:  mov w0, w2
-    mov x1, #1
-    ret
-
-// nd_cell_len(x0=p, x1=n) -> x0=total_cells (or -1 if unknown width)
-.p2align 2
-nd_cell_len:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0                     // cur
-    add x20, x0, x1                 // end
-    mov x21, #0                     // total
-1:  cmp x19, x20
-    b.hs 8f
-    mov x0, x19
-    mov x1, x20
-    bl nd_utf8_step                 // x0=cp, x1=step
-    add x19, x19, x1
-    bl nd_char_width
-    tbnz x0, #63, 9f
-    add x21, x21, x0
-    b 1b
-8:  mov x0, x21
-    b 10f
-9:  mov x0, #-1
-10: ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// nd_take_cells(x0=p, x1=n, x2=max_cells) -> x0=byte_prefix_len fitting <= max_cells
-.p2align 2
-nd_take_cells:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    mov x19, x0                     // start
-    mov x20, x0                     // cur
-    add x21, x0, x1                 // end
-    mov x22, x2                     // max_cells
-    mov x23, #0                     // used
-1:  cmp x20, x21
-    b.hs 8f
-    mov x0, x20
-    mov x1, x21
-    bl nd_utf8_step                 // x0=cp, x1=step
-    stp x1, xzr, [sp, #-16]!
-    bl nd_char_width
-    ldp x1, xzr, [sp], #16
-    tbnz x0, #63, 8f
-    add x2, x23, x0
-    cmp x2, x22
-    b.hi 8f
-    mov x23, x2
-    add x20, x20, x1
-    b 1b
-8:  sub x0, x20, x19
-    ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
@@ -2426,506 +2269,54 @@ nd_emit_init_plain:
     ldp x29, x30, [sp], #32
     ret
 
-// ---- Rich TTY panel helpers (exact match to toon_start.rt::init_rich_in, width=80, inner_w=78)
-// Panel line entry (48 bytes): up to 2 styled segments
-//   +0:  u64 st0   +8:  const uint8_t *p0   +16: u64 n0
-//   +24: u64 st1   +32: const uint8_t *p1   +40: u64 n1
-#define PL_ST0  0
-#define PL_P0   8
-#define PL_N0   16
-#define PL_ST1  24
-#define PL_P1   32
-#define PL_N1   40
-#define PL_SIZE 48
-
-// nd_out_styled(w0=colored, w1=style, x2=p, x3=n)
-.p2align 2
-nd_out_styled:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov w19, w0                     // colored
-    mov w20, w1                     // style
-    mov x21, x2                     // p
-    mov x22, x3                     // n
-    cbz x22, 95f
-    cbz w19, 5f
-    cbz w20, 5f
-    // Emit SGR prefix for style 1,2,5,6,7,8
-    cmp w20, #1
-    b.ne 11f
-    ADDR x0, nd_sgr_1
-    mov x1, #nd_sgr_1_len
-    b 20f
-11: cmp w20, #2
-    b.ne 12f
-    ADDR x0, nd_sgr_2
-    mov x1, #nd_sgr_2_len
-    b 20f
-12: cmp w20, #5
-    b.ne 13f
-    ADDR x0, nd_sgr_5
-    mov x1, #nd_sgr_5_len
-    b 20f
-13: cmp w20, #6
-    b.ne 14f
-    ADDR x0, nd_sgr_6
-    mov x1, #nd_sgr_6_len
-    b 20f
-14: cmp w20, #7
-    b.ne 15f
-    ADDR x0, nd_sgr_7
-    mov x1, #nd_sgr_7_len
-    b 20f
-15: ADDR x0, nd_sgr_8
-    mov x1, #nd_sgr_8_len
-20: bl SYM(out_bytes)
-    mov x0, x21
-    mov x1, x22
-    bl SYM(out_bytes)
-    ADDR x0, nd_sgr_0
-    mov x1, #nd_sgr_0_len
-    bl SYM(out_bytes)
-    b 95f
-5:  mov x0, x21
-    mov x1, x22
-    bl SYM(out_bytes)
-95: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// nd_out_spaces(x0=count)
-.p2align 2
-nd_out_spaces:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x19, [sp, #16]
-    mov x19, x0
-1:  cbz x19, 2f
-    cmp x19, #64
-    mov x1, #64
-    csel x1, x19, x1, lo
-    sub x19, x19, x1
-    ADDR x0, nd_spaces64
-    bl SYM(out_bytes)
-    b 1b
-2:  ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// nd_push_pl_1(x0=pl_cur, x1=st0, x2=p0, x3=n0) -> x0=next_pl
-.p2align 2
-nd_push_pl_1:
-    stp x1, x2, [x0, #PL_ST0]
-    str x3, [x0, #PL_N0]
-    stp xzr, xzr, [x0, #PL_ST1]
-    str xzr, [x0, #PL_N1]
-    add x0, x0, #PL_SIZE
-    ret
-
-// nd_push_pl_step(x0=pl_cur, w1=status [0/1/2], x2=label_p, x3=label_n) -> x0=next_pl
-.p2align 2
-nd_push_pl_step:
-    cmp w1, #1
-    b.eq 1f
-    cmp w1, #2
-    b.eq 2f
-    mov x4, #2
-    ADDR x5, nd_tag_eq
-    b 3f
-1:  mov x4, #7
-    ADDR x5, nd_tag_plus
-    b 3f
-2:  mov x4, #8
-    ADDR x5, nd_tag_star
-3:  mov x6, #4
-    stp x4, x5, [x0, #PL_ST0]
-    str x6, [x0, #PL_N0]
-    mov x4, #1
-    stp x4, x2, [x0, #PL_ST1]
-    str x3, [x0, #PL_N1]
-    add x0, x0, #PL_SIZE
-    ret
-
-// nd_push_pl_split(x0=pl_cur, x1=st0, x2=p0, x3=n0, x4=st1, x5=STR *body) -> x0=next_pl
-// Splits body on '\n' across 1+ panel lines: first line gets (st0,p0,n0) + (st1,chunk0), subsequent lines get (st1,chunkK).
-.p2align 2
-nd_push_pl_split:
-    ldp x6, x7, [x5]                // body_p, body_n
-    add x8, x6, x7                  // body_end
-    mov x9, #1                      // first_line = 1
-1:  // Find next '\n' in [x6..x8)
-    mov x10, x6
-2:  cmp x10, x8
-    b.hs 3f
-    ldrb w11, [x10]
-    cmp w11, #10
-    b.eq 3f
-    add x10, x10, #1
-    b 2b
-3:  // chunk is [x6..x10), len = x10 - x6
-    sub x11, x10, x6
-    cbz x9, 4f
-    mov x9, #0
-    stp x1, x2, [x0, #PL_ST0]
-    str x3, [x0, #PL_N0]
-    stp x4, x6, [x0, #PL_ST1]
-    str x11, [x0, #PL_N1]
-    b 5f
-4:  stp x4, x6, [x0, #PL_ST0]
-    str x11, [x0, #PL_N0]
-    stp xzr, xzr, [x0, #PL_ST1]
-    str xzr, [x0, #PL_N1]
-5:  add x0, x0, #PL_SIZE
-    cmp x10, x8
-    b.hs 6f
-    add x6, x10, #1                 // past '\n'
-    b 1b
-6:  ret
-
-// nd_emit_init_rich(x0=INIT_CTX *ic)
+// nd_emit_init_rich(x0=INIT_CTX *ic): what init says at a terminal (init.rs render_init_rich). rich_mode and rich_width have answered
 .p2align 2
 nd_emit_init_rich:
-    // Frame: 96 saved regs + 80 locals = 176 bytes
-    //   [sp, #96..111]:  STR plabel ("Issue prefix set to '" + prefix + "'")
-    //   [sp, #112]:      lines_base
-    //   [sp, #120]:      nlines
-    //   [sp, #128]:      pad_left
-    //   [sp, #136]:      pad_right
-    //   [sp, #144]:      content_w
-    //   [sp, #152]:      colored
-    stp x29, x30, [sp, #-176]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    mov x19, x0                     // ic
-    ldr w9, [x19, #IC_COLORED]
-    str x9, [sp, #152]
-
-    // Build plabel = "Issue prefix set to '" + prefix + "'"
-    ldp x20, x21, [x19, #IC_PREFIX]
-    add x0, x21, #24
-    bl SYM(arena_alloc)
-    mov x22, x0                     // plabel.p
-    add x23, x21, #22               // 21 + prefix_n + 1
-    stp x22, x23, [sp, #96]
-    ADDR x1, nd_r_pfx_pre
-    mov x2, #nd_r_pfx_pre_len       // 21
-    bl nd_memcpy
-    add x0, x22, #21
-    mov x1, x20
-    mov x2, x21
-    bl nd_memcpy
-    add x0, x22, #21
-    mov w9, #'\''
-    strb w9, [x0, x21]
-
-    // Count newlines in display + plabel to size line array generously
-    mov x24, #40
-    ldp x9, x10, [x19, #IC_DISPLAY]
-1:  cbz x10, 2f
-    ldrb w11, [x9], #1
-    cmp w11, #10
-    cinc x24, x24, eq
-    sub x10, x10, #1
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+    ADDR x1, nd_rich_head
+    add x2, x19, #IC_DISPLAY
+    bl SYM(txt_fmt)
+    ADDR x21, nd_rich_steps
+1:  ldr x9, [x21]
+    cbz x9, 2f
+    ldr w9, [x19, x9]               // 0 it was there, 1 created, 2 updated
+    ADDR x10, nd_rich_styles
+    ldrh w10, [x10, x9, lsl #1]
+    ADDR x3, nd_rich_tags
+    add x3, x3, x9, lsl #2
+    mov x4, #4
+    stp x10, x3, [sp, #48]          // [sp, #48]: style, tag (STR), label (STR)
+    str x4, [sp, #64]
+    ldp x3, x4, [x21, #8]
+    stp x3, x4, [sp, #72]
+    mov x0, x20
+    ADDR x1, nd_rich_step
+    add x2, sp, #48
+    bl SYM(txt_fmt)
+    add x21, x21, #24
     b 1b
-2:  mov x9, x22
-    mov x10, x23
-3:  cbz x10, 4f
-    ldrb w11, [x9], #1
-    cmp w11, #10
-    cinc x24, x24, eq
-    sub x10, x10, #1
-    b 3b
-4:  mov x9, #PL_SIZE
-    mul x0, x24, x9
-    bl SYM(arena_alloc)
-    str x0, [sp, #112]              // lines_base
-    mov x25, x0                     // pl_cur
-
-    // Populate all lines matching toon_start.rt::init_rich_in
-    mov x0, x25
-    mov x1, #1
-    ADDR x2, nd_r_ws_init
-    mov x3, #nd_r_ws_init_len
-    bl nd_push_pl_1
-    mov x1, #0
-    mov x2, #0
-    mov x3, #0
-    bl nd_push_pl_1
-    // Location: <display> (split on '\n')
-    mov x1, #2
-    ADDR x2, nd_r_loc
-    mov x3, #nd_r_loc_len
-    mov x4, #5
-    add x5, x19, #IC_DISPLAY
-    bl nd_push_pl_split
-    // Blank + Steps:
-    mov x1, #0
-    mov x2, #0
-    mov x3, #0
-    bl nd_push_pl_1
-    mov x1, #1
-    ADDR x2, nd_r_steps
-    mov x3, #nd_r_steps_len
-    bl nd_push_pl_1
-    // 6 file steps
-    ldr w1, [x19, #IC_DIR_CR]
-    ADDR x2, nd_r_s_dir
-    mov x3, #nd_r_s_dir_len
-    bl nd_push_pl_step
-    ldr w1, [x19, #IC_DB_CR]
-    ADDR x2, nd_r_s_db
-    mov x3, #nd_r_s_db_len
-    bl nd_push_pl_step
-    ldr w1, [x19, #IC_META_ST]
-    ADDR x2, nd_r_s_meta
-    mov x3, #nd_r_s_meta_len
-    bl nd_push_pl_step
-    ldr w1, [x19, #IC_CFG_CR]
-    ADDR x2, nd_r_s_cfg
-    mov x3, #nd_r_s_cfg_len
-    bl nd_push_pl_step
-    ldr w1, [x19, #IC_GIT_CR]
-    ADDR x2, nd_r_s_git
-    mov x3, #nd_r_s_git_len
-    bl nd_push_pl_step
-    ldr w1, [x19, #IC_JSONL_CR]
-    ADDR x2, nd_r_s_jl
-    mov x3, #nd_r_s_jl_len
-    bl nd_push_pl_step
-    // Prefix step (split on '\n')
-    mov x1, #8
-    ADDR x2, nd_tag_star
-    mov x3, #4
-    mov x4, #1
-    add x5, sp, #96                 // &plabel
-    bl nd_push_pl_split
-    // Blank + Layout + tree + Blank + Next steps + 2 commands + trailing blank (from final '\n')
-    mov x1, #0
-    mov x2, #0
-    mov x3, #0
-    bl nd_push_pl_1
-    mov x1, #1
-    ADDR x2, nd_r_layout
-    mov x3, #nd_r_layout_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_l0
-    mov x3, #nd_r_l0_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_l1
-    mov x3, #nd_r_l1_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_l2
-    mov x3, #nd_r_l2_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_l3
-    mov x3, #nd_r_l3_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_l4
-    mov x3, #nd_r_l4_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_l5
-    mov x3, #nd_r_l5_len
-    bl nd_push_pl_1
-    mov x1, #0
-    mov x2, #0
-    mov x3, #0
-    bl nd_push_pl_1
-    mov x1, #1
-    ADDR x2, nd_r_next
-    mov x3, #nd_r_next_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_n0
-    mov x3, #nd_r_n0_len
-    bl nd_push_pl_1
-    mov x1, #0
-    ADDR x2, nd_r_n1
-    mov x3, #nd_r_n1_len
-    bl nd_push_pl_1
-    mov x1, #0
-    mov x2, #0
-    mov x3, #0
-    bl nd_push_pl_1
-    mov x25, x0                     // lines_end
-
-    // Compute nlines and max_cw
-    ldr x20, [sp, #112]             // lines_base
-    sub x9, x25, x20
-    mov x10, #PL_SIZE
-    udiv x21, x9, x10
-    str x21, [sp, #120]             // nlines
-    mov x22, #0                     // max_cw
-    mov x23, x20                    // cur
-10: cmp x23, x25
-    b.hs 15f
-    ldp x0, x1, [x23, #PL_P0]
-    mov x24, #0
-    cbz x1, 11f
-    bl nd_cell_len
-    mov x24, x0
-11: ldp x0, x1, [x23, #PL_P1]
-    cbz x1, 12f
-    bl nd_cell_len
-    add x24, x24, x0
-12: cmp x24, x22
-    csel x22, x24, x22, hi
-    add x23, x23, #PL_SIZE
-    b 10b
-
-15: // Compute pad_left, pad_right, content_w (inner_w = 78)
-    cmp x22, #78
-    b.hi 16f
-    mov x9, #78
-    sub x10, x9, x22                // avail = 78 - max_cw
-    cmp x10, #1
-    mov x11, #1
-    csel x11, x11, x10, hi          // pad_left = min(1, avail)
-    sub x12, x10, x11
-    cmp x12, #1
-    mov x13, #1
-    csel x13, x13, x12, hi          // pad_right = min(1, avail - pad_left)
-    b 17f
-16: mov x11, #1
-    mov x13, #1
-17: mov x9, #78
-    sub x14, x9, x11
-    sub x14, x14, x13               // content_w = 78 - pad_left - pad_right
-    str x11, [sp, #128]             // pad_left
-    str x13, [sp, #136]             // pad_right
-    str x14, [sp, #144]             // content_w
-
-    // Emit top border line (constant for width=80, title="Beads Initialized"!)
-    ldr x9, [sp, #152]
-    cbz x9, 18f
-    ADDR x0, nd_r_top_color
-    mov x1, #nd_r_top_color_len
-    b 19f
-18: ADDR x0, nd_r_top_plain
-    mov x1, #nd_r_top_plain_len
-19: bl SYM(out_bytes)
-
-    // Emit each body line
-    ldr x23, [sp, #112]             // cur
-    ldr x26, [sp, #144]             // content_w
-    ldr x27, [sp, #152]             // colored
-20: cmp x23, x25
-    b.hs 40f
-    // Left border + pad_left spaces
-    mov w0, w27
-    mov w1, #6
-    ADDR x2, nd_box_v
-    mov x3, #3
-    bl nd_out_styled
-    ldr x0, [sp, #128]
-    bl nd_out_spaces
-
-    // Measure seg0 and seg1 cell widths
-    mov x24, #0                     // w0
-    ldp x0, x1, [x23, #PL_P0]
-    cbz x1, 21f
-    bl nd_cell_len
-    mov x24, x0
-21: mov x28, #0                     // w1
-    ldp x0, x1, [x23, #PL_P1]
-    cbz x1, 22f
-    bl nd_cell_len
-    mov x28, x0
-22: add x9, x24, x28                // lw = w0 + w1
-    cmp x9, x26
-    b.hi 30f
-    // Fits (lw <= content_w): emit seg0, seg1, then (content_w - lw) spaces
-    str x9, [sp, #160]
-    mov w0, w27
-    ldr x1, [x23, #PL_ST0]
-    ldp x2, x3, [x23, #PL_P0]
-    bl nd_out_styled
-    mov w0, w27
-    ldr x1, [x23, #PL_ST1]
-    ldp x2, x3, [x23, #PL_P1]
-    bl nd_out_styled
-    ldr x9, [sp, #160]
-    sub x0, x26, x9
-    bl nd_out_spaces
-    b 35f
-30: // Truncate (lw > content_w): push_segs_trunc (NO trailing spaces if wide char cut!)
-    mov x20, x26                    // left_rem = content_w
-    cbz x20, 35f
-    ldp x0, x1, [x23, #PL_P0]
-    cbz x1, 32f
-    cmp x24, x20
-    b.hi 31f
-    mov w0, w27
-    ldr x1, [x23, #PL_ST0]
-    ldp x2, x3, [x23, #PL_P0]
-    bl nd_out_styled
-    sub x20, x20, x24
-    b 32f
-31: mov x2, x20
-    bl nd_take_cells
-    mov x3, x0
-    mov w0, w27
-    ldr x1, [x23, #PL_ST0]
-    ldr x2, [x23, #PL_P0]
-    bl nd_out_styled
-    b 35f
-32: cbz x20, 35f
-    ldp x0, x1, [x23, #PL_P1]
-    cbz x1, 35f
-    cmp x28, x20
-    b.hi 33f
-    mov w0, w27
-    ldr x1, [x23, #PL_ST1]
-    ldp x2, x3, [x23, #PL_P1]
-    bl nd_out_styled
-    b 35f
-33: mov x2, x20
-    bl nd_take_cells
-    mov x3, x0
-    mov w0, w27
-    ldr x1, [x23, #PL_ST1]
-    ldr x2, [x23, #PL_P1]
-    bl nd_out_styled
-35: // pad_right spaces + right border + '\n'
-    ldr x0, [sp, #136]
-    bl nd_out_spaces
-    mov w0, w27
-    mov w1, #6
-    ADDR x2, nd_box_v
-    mov x3, #3
-    bl nd_out_styled
-    ADDR x0, nd_nl
-    mov x1, #1
-    bl SYM(out_bytes)
-    add x23, x23, #PL_SIZE
-    b 20b
-
-40: // Bottom border line
-    cbz x27, 41f
-    ADDR x0, nd_r_bot_color
-    mov x1, #nd_r_bot_color_len
-    b 42f
-41: ADDR x0, nd_r_bot_plain
-    mov x1, #nd_r_bot_plain_len
-42: bl SYM(out_bytes)
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+2:  mov x0, x20
+    ADDR x1, nd_rich_rest
+    add x2, x19, #IC_PREFIX
+    bl SYM(txt_fmt)
+    mov x0, #ST_NONE
+    ADDR x1, nd_r_title
+    mov x2, #nd_r_title_len
+    bl SYM(txt_of)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_MUTED
+    bl SYM(panel_out)
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #176
+    ldp x29, x30, [sp], #96
     ret
 
 // ============================================================================
@@ -3028,51 +2419,11 @@ FN(cmd_init)
     mov w9, #IM_TOON
     str w9, [x19, #IC_MODE]
     b 29f
-25: // Check is_tty_styled(no_color)
-    tbnz x20, #3, 28f               // F_NO_COLOR -> IM_PLAIN
-    mov w0, #1
-    bl SYM(sys_isatty)
-    cmp x0, #1
-    b.ne 28f
-    ADDR x0, nd_env_no_color
-    bl SYM(env_find)
-    cbz x0, 26f
-    ldrb w9, [x0]
-    cbnz w9, 28f
-26: ADDR x0, nd_env_term
-    bl SYM(env_find)
-    cbz x0, 27f
-    mov x21, x0
-    bl nd_c_len
-    mov x1, x0
-    mov x0, x21
-    ADDR x2, nd_str_dumb
-    bl nd_ci_eq_c
-    cbnz x0, 28f
-    // Check colored: !(trimmed(TERM) ci_eq "unknown" || "dumb")
-    mov x0, x21
-    bl nd_c_len
-    mov x1, x0
-    mov x0, x21
-    bl nd_trim_ascii
-    mov x21, x0
-    mov x22, x1
-    ADDR x2, nd_str_unknown
-    bl nd_ci_eq_c
-    cbnz x0, 261f
-    mov x0, x21
-    mov x1, x22
-    ADDR x2, nd_str_dumb
-    bl nd_ci_eq_c
-    cbnz x0, 261f
-    mov w9, #1
-    b 271f
-261:
-    mov w9, #0
-    b 271f
-27: mov w9, #1                      // TERM unset -> colored=1
-271:
-    str w9, [x19, #IC_COLORED]
+25: bl SYM(rich_mode)
+    tbnz x0, #63, .Lci_notmine
+    cbz x0, 28f
+    bl SYM(rich_width)              // a terminal without a size: not a file is touched yet
+    tbnz x0, #63, .Lci_notmine
     mov w9, #IM_RICH
     str w9, [x19, #IC_MODE]
     b 29f
@@ -3145,16 +2496,16 @@ FN(cmd_init)
     add x3, x19, #IC_PREFIX
     bl nd_prefix_of
 
-    // Pre-check Rich Unicode widths BEFORE touching disk!
+    // panel.S reads UTF-8 only
     ldr w9, [x19, #IC_MODE]
     cmp w9, #IM_RICH
     b.ne 33f
     ldp x0, x1, [x19, #IC_DISPLAY]
-    bl nd_cell_len
-    tbnz x0, #63, .Lci_notmine
+    bl SYM(k_utf8)
+    cbz x0, .Lci_notmine
     ldp x0, x1, [x19, #IC_PREFIX]
-    bl nd_cell_len
-    tbnz x0, #63, .Lci_notmine
+    bl SYM(k_utf8)
+    cbz x0, .Lci_notmine
 
 33: // Build db_path = target + "/beads.db"
     ldp x0, x1, [x19, #IC_TARGET]
@@ -3567,13 +2918,9 @@ FN(newdb_master_table)
 END(newdb_master_table)
 
 // ============================================================================
-// SECTION 4: Read-only Data, Templates, Unicode Width Table & Verbatim MASTER_19
+// SECTION 4: Read-only Data, Templates & Verbatim MASTER_19
 // ============================================================================
 RODATA
-.p2align 3
-nd_widths:
-    WIDTH_WORDS
-
 .p2align 3
 nd_sqlite_magic:     .ascii "SQLite format 3\0"
 nd_str_table:        .ascii "table"
@@ -3602,16 +2949,12 @@ nd_env_cache_dir:    .asciz "BEADS_CACHE_DIR="
 nd_env_rust_log:     .asciz "RUST_LOG="
 nd_env_br_fmt:       .asciz "BR_OUTPUT_FORMAT="
 nd_env_toon_fmt:     .asciz "TOON_DEFAULT_FORMAT="
-nd_env_no_color:     .asciz "NO_COLOR="
-nd_env_term:         .asciz "TERM="
 
 nd_fmt_json:         .asciz "json"
 nd_fmt_toon:         .asciz "toon"
 nd_fmt_text:         .asciz "text"
 nd_fmt_plain:        .asciz "plain"
 nd_fmt_csv:          .asciz "csv"
-nd_str_dumb:         .asciz "dumb"
-nd_str_unknown:      .asciz "unknown"
 
 nd_ec_schema_mismatch: .asciz "SCHEMA_MISMATCH"
 nd_ek_expected:        .asciz "expected"
@@ -3677,89 +3020,68 @@ TEXT_LIT nd_p_pfx,         "Prefix set to: "
 TEXT_LIT nd_p_dir,         "\nInitialized beads workspace in "
 nd_nl: .byte 10
 
-// Rich TTY panel literals
-nd_spaces64: .ascii "                                                                "
-nd_box_v:    .byte 226, 148, 130
-nd_tag_plus: .ascii "[+] "
-nd_tag_star: .ascii "[*] "
-nd_tag_eq:   .ascii "[=] "
-TEXT_LIT nd_sgr_0, "\x1b[0m"
-TEXT_LIT nd_sgr_1, "\x1b[1m"
-TEXT_LIT nd_sgr_2, "\x1b[2m"
-TEXT_LIT nd_sgr_5, "\x1b[36m"
-TEXT_LIT nd_sgr_6, "\x1b[90m"
-TEXT_LIT nd_sgr_7, "\x1b[1;32m"
-TEXT_LIT nd_sgr_8, "\x1b[1;33m"
-TEXT_LIT nd_r_ws_init, "Workspace initialized"
-TEXT_LIT nd_r_loc,     "Location: "
-TEXT_LIT nd_r_steps,   "Steps:"
+// Init's panel, for txt_fmt
+TEXT_LIT nd_r_title,   "Beads Initialized"
 TEXT_LIT nd_r_s_dir,   ".beads/ directory"
 TEXT_LIT nd_r_s_db,    "SQLite database (beads.db)"
 TEXT_LIT nd_r_s_meta,  "metadata.json"
 TEXT_LIT nd_r_s_cfg,   "config.yaml"
 TEXT_LIT nd_r_s_git,   ".gitignore"
 TEXT_LIT nd_r_s_jl,    "issues.jsonl (for bv compatibility)"
-TEXT_LIT nd_r_pfx_pre, "Issue prefix set to '"
-TEXT_LIT nd_r_layout,  "Layout:"
-TEXT_LIT nd_r_l0,      "  .beads/"
-TEXT_LIT nd_r_l1,      "    |-- beads.db"
-TEXT_LIT nd_r_l2,      "    |-- metadata.json"
-TEXT_LIT nd_r_l3,      "    |-- config.yaml"
-TEXT_LIT nd_r_l4,      "    |-- .gitignore"
-TEXT_LIT nd_r_l5,      "    `-- issues.jsonl"
-TEXT_LIT nd_r_next,    "Next steps:"
-TEXT_LIT nd_r_n0,      "  br create \"My first issue\""
-TEXT_LIT nd_r_n1,      "  br list"
-
-// Exact width=80 top & bottom borders (inner_w=78, title="Beads Initialized", left_rule=29, right_rule=30)
-nd_r_top_color:
-    .ascii "\x1b[90m"
-    .byte 226,149,173, 226,148,128
-    .ascii "\x1b[0m\x1b[90m"
-    .rept 28
-    .byte 226,148,128
-    .endr
-    .ascii "\x1b[0m\x1b[90m \x1b[0mBeads Initialized\x1b[90m \x1b[0m\x1b[90m"
-    .rept 29
-    .byte 226,148,128
-    .endr
-    .ascii "\x1b[0m\x1b[90m"
-    .byte 226,148,128, 226,149,174
-    .ascii "\x1b[0m\n"
-    .set nd_r_top_color_len, . - nd_r_top_color
-
-nd_r_top_plain:
-    .byte 226,149,173
-    .rept 29
-    .byte 226,148,128
-    .endr
-    .ascii " Beads Initialized "
-    .rept 30
-    .byte 226,148,128
-    .endr
-    .byte 226,149,174, 10
-    .set nd_r_top_plain_len, . - nd_r_top_plain
-
-nd_r_bot_color:
-    .ascii "\x1b[90m"
-    .byte 226,149,176
-    .rept 78
-    .byte 226,148,128
-    .endr
-    .byte 226,149,175
-    .ascii "\x1b[0m\n"
-    .set nd_r_bot_color_len, . - nd_r_bot_color
-
-nd_r_bot_plain:
-    .byte 226,149,176
-    .rept 78
-    .byte 226,148,128
-    .endr
-    .byte 226,149,175, 10
-    .set nd_r_bot_plain_len, . - nd_r_bot_plain
+nd_rich_tags: .ascii "[=] [+] [*] "
+.p2align 1
+nd_rich_styles: .hword ST_DIM, ST_SUCCESS, ST_WARNING
+nd_rich_head:                       // args: the folder
+    T_STYLE ST_BOLD
+    .ascii "Workspace initialized\n"
+    T_PLAIN
+    .ascii "\n"
+    T_STYLE ST_DIM
+    .ascii "Location: "
+    T_STYLE ST_ACCENT
+    T_ARG 0
+    T_PLAIN
+    .ascii "\n\n"
+    T_STYLE ST_BOLD
+    .ascii "Steps:\n"
+    T_END
+nd_rich_step:                       // args: the tag's style, the tag, the label
+    T_STYLE_ARG 0
+    T_ARG 1
+    T_STYLE ST_BOLD
+    T_ARG 3
+    T_PLAIN
+    .ascii "\n"
+    T_END
+nd_rich_rest:                       // args: the prefix
+    T_STYLE ST_WARNING
+    .ascii "[*] "
+    T_STYLE ST_BOLD
+    .ascii "Issue prefix set to '"
+    T_ARG 0
+    .ascii "'"
+    T_PLAIN
+    .ascii "\n\n"
+    T_STYLE ST_BOLD
+    .ascii "Layout:\n"
+    T_PLAIN
+    .ascii "  .beads/\n    |-- beads.db\n    |-- metadata.json\n    |-- config.yaml\n    |-- .gitignore\n    `-- issues.jsonl\n\n"
+    T_STYLE ST_BOLD
+    .ascii "Next steps:\n"
+    T_PLAIN
+    .ascii "  br create \"My first issue\"\n  br list\n"
+    T_END
 
 RELRO
 .p2align 3
+nd_rich_steps:                      // where INIT_CTX says what happened, and the label
+    .quad IC_DIR_CR, nd_r_s_dir, nd_r_s_dir_len
+    .quad IC_DB_CR, nd_r_s_db, nd_r_s_db_len
+    .quad IC_META_ST, nd_r_s_meta, nd_r_s_meta_len
+    .quad IC_CFG_CR, nd_r_s_cfg, nd_r_s_cfg_len
+    .quad IC_GIT_CR, nd_r_s_git, nd_r_s_git_len
+    .quad IC_JSONL_CR, nd_r_s_jl, nd_r_s_jl_len
+    .quad 0
 nd_sidecar_sufs:
     .quad nd_sc_0, nd_sc_1, nd_sc_2, nd_sc_3, nd_sc_4, nd_sc_5, nd_sc_6, nd_sc_7, 0
 

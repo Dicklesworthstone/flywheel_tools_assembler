@@ -7902,6 +7902,26 @@ FN(setup_open)
     ldrsb w0, [x20, #SC_DISPLAY_COLOR]
     cmp w0, #1
     b.ne .su_probe_jsonl
+    cmp x21, #CMD_LIST              // for these, views.S prints them
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_READY
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_SEARCH
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_BLOCKED
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_SHOW              // cards.S
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_COMMENTS
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_COMMENTS_LIST
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_DEP_LIST
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_DEP_TREE
+    b.eq .su_probe_jsonl
+    cmp x21, #CMD_DEP_CYCLES
+    b.eq .su_probe_jsonl
     mov w0, #(F_JSON | F_QUIET | F_NO_COLOR)
     tst x22, x0
     b.ne .su_probe_jsonl
@@ -8092,6 +8112,69 @@ FN(setup_config_get)
     ldp x29, x30, [sp], #64
     ret
 END(setup_config_get)
+
+// int64_t setup_external_projects(void): 1 if the configuration names the folder of another project (external_projects.NAME)
+FN(setup_external_projects)
+    ADDR x0, SYM(g_setup_cfg)
+    mov w9, #2                      // the values of the start, and the others
+1:  ldp x1, x2, [x0, #YV_PTR]
+2:  cbz x2, 5f
+    ldp x3, x4, [x1, #YKV_KEY_P]
+    add x1, x1, #YKV_SIZE
+    sub x2, x2, #1
+    cmp x4, #18
+    b.lo 2b
+    ADDR x5, sp_ext_proj
+    mov x6, #0
+3:  ldrb w7, [x3, x6]
+    ldrb w8, [x5, x6]
+    cmp w7, #'_'
+    mov w10, #'-'
+    csel w7, w10, w7, eq
+    cmp w7, w8
+    b.ne 2b
+    add x6, x6, #1
+    cmp x6, #18
+    b.lo 3b
+    mov x0, #1
+    ret
+5:  add x0, x0, #SC_RUN_P
+    subs w9, w9, #1
+    b.ne 1b
+    mov x0, #0
+    ret
+END(setup_external_projects)
+
+// int64_t setup_asks_others(const SET *set): 1 if `br` would ask another project's tracker, after an import there if that one is old:
+// a link leads out of this tracker, and the folder of a project is known
+FN(setup_asks_others)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    bl SYM(setup_external_projects)
+    cbz x0, 9f
+    ldp x19, x20, [x19, #S_ISSUES]
+1:  cbz x20, 8f
+    ldr x21, [x19, #I_DEPS]
+    ldr w22, [x19, #I_NDEPS]
+2:  cbz w22, 3f
+    ldp x0, x1, [x21, #D_TARGET]
+    bl SYM(id_is_external)
+    cbnz x0, 9f
+    add x21, x21, #DEP_SIZE
+    sub w22, w22, #1
+    b 2b
+3:  add x19, x19, #ISSUE_SIZE
+    sub x20, x20, #1
+    b 1b
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(setup_asks_others)
 
 FN(setup_no_db)
     ADDR x1, SYM(g_setup_cfg)

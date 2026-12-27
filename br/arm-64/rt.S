@@ -47,6 +47,7 @@ FN(sys_open)
     mov x29, sp
     sub sp, sp, #16
     str x2, [sp]
+    orr w1, w1, #O_CLOEXEC         // no program that we start gets it
     bl _open
     add sp, sp, #16
     sxtw x0, w0
@@ -209,6 +210,101 @@ FN(sys_sleep)
     sxtw x0, w0
     LEAVE 32
 END(sys_sleep)
+// ---- Starting a program. spawn.S is the one that calls these
+// sys_spawn(name, argv, envp, folder, i32 fds[3]): its pid, or -errno if it can't be started. The name is looked for in PATH. fds become its
+// first three files, -1 leaves one as it is; none may be below 3. folder may be 0
+FN(sys_spawn)
+    ENTER 96                       // the actions at 64, the attributes at 72, the pid at 80, a set of signals at 84
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    add x0, sp, #64
+    bl _posix_spawn_file_actions_init
+    cbnz w0, 8f
+    add x0, sp, #72
+    bl _posix_spawnattr_init
+    cbnz w0, 8f
+    mov x24, #0
+1:  ldr w1, [x23, x24, lsl #2]
+    tbnz w1, #31, 2f
+    add x0, sp, #64
+    mov w2, w24
+    bl _posix_spawn_file_actions_adddup2
+    cbnz w0, 8f
+2:  add x24, x24, #1
+    cmp x24, #3
+    b.lo 1b
+    cbz x22, 3f
+    add x0, sp, #64
+    mov x1, x22
+    bl _posix_spawn_file_actions_addchdir_np
+    cbnz w0, 8f
+3:  mov w9, #(1 << (SIG_PIPE - 1)) // that signal ends it, whatever we were told
+    str w9, [sp, #84]
+    add x0, sp, #72
+    add x1, sp, #84
+    bl _posix_spawnattr_setsigdefault
+    cbnz w0, 8f
+    add x0, sp, #72
+    mov w1, #4                     // POSIX_SPAWN_SETSIGDEF
+    bl _posix_spawnattr_setflags
+    cbnz w0, 8f
+    add x0, sp, #80
+    mov x1, x19
+    add x2, sp, #64
+    add x3, sp, #72
+    mov x4, x20
+    mov x5, x21
+    bl _posix_spawnp
+    cbnz w0, 8f
+    ldrsw x0, [sp, #80]
+    b 9f
+8:  sxtw x0, w0
+    neg x0, x0
+9:  ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x23, x24, [sp, #48]
+    LEAVE 96
+END(sys_spawn)
+FN(sys_pipe)                       // i32 fds[2]: the end to read from, and the one to write to
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl _pipe
+    sxtw x0, w0
+    cbnz x0, 1f
+    ldr w0, [x19]
+    mov x1, #2                     // F_SETFD, FD_CLOEXEC
+    mov x2, #1
+    bl rt_fcntl
+    cbnz x0, 2f
+    ldr w0, [x19, #4]
+    mov x1, #2
+    mov x2, #1
+    bl rt_fcntl
+    b 2f
+1:  bl ___error
+    ldrsw x0, [x0]
+    neg x0, x0
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(sys_pipe)
+FN(sys_poll)                       // struct pollfd *, how many, milliseconds or -1
+    CALL_LIBC32 _poll
+END(sys_poll)
+FN(sys_wait)                       // pid, i32 *status, WAIT_NOHANG or 0: the pid, or 0 if it runs on
+    CALL_LIBC32 _waitpid
+END(sys_wait)
+FN(sys_kill)                       // pid, signal
+    CALL_LIBC32 _kill
+END(sys_kill)
 FN(sys_exit)
     bl __exit
     brk #1
@@ -237,7 +333,7 @@ END(_start)
 .endm
 FN(sys_open)
     mov x3, x2
-    mov x2, x1
+    orr w2, w1, #O_CLOEXEC         // no program that we start gets it
     mov x1, x0
     mov x0, #AT_FDCWD
     CALL_KERNEL NR_openat
@@ -397,6 +493,128 @@ FN(sys_sleep)
     add sp, sp, #16
     ret
 END(sys_sleep)
+// ---- Starting a program. spawn.S is the one that calls these
+// sys_spawn(paths, argv, envp, folder, i32 fds[3]): its pid, or -errno if it can't be started. paths are C strings, one behind the other, and an
+// empty one: the first that can be run is it (glibc's execvpe). fds become its first three files, -1 leaves one as it is; none may be
+// below 3. folder may be 0. The child runs in our memory, on this very frame, until it is the program (or has written why it can't be)
+FN(sys_spawn)
+    sub sp, sp, #48
+    stp xzr, xzr, [sp]             // struct sigaction: the default
+    stp xzr, xzr, [sp, #16]
+    str xzr, [sp, #32]             // why it can't be started
+    mov x9, x0
+    mov x10, x1
+    mov x11, x2
+    mov x12, x3
+    mov x13, x4
+    mov x0, #CLONE_LIKE_VFORK
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #NR_clone
+    svc #0
+    cbz x0, 3f
+    tbnz x0, #63, 2f
+    ldr x10, [sp, #32]
+    cbz x10, 2f
+    mov x9, x0
+1:  mov x0, x9
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x8, #NR_wait4
+    svc #0
+    cmn x0, #E_INTR
+    b.eq 1b
+    mov x0, x10
+2:  add sp, sp, #48
+    ret
+3:  mov x0, #SIG_PIPE              // that signal ends it, whatever we were told
+    mov x1, sp
+    mov x2, #0
+    mov x3, #8
+    mov x8, #NR_rt_sigaction
+    svc #0
+    mov x14, #0
+4:  ldrsw x0, [x13, x14, lsl #2]
+    tbnz x0, #63, 5f
+    mov x1, x14
+    mov x2, #0
+    mov x8, #NR_dup3
+    svc #0
+    tbnz x0, #63, 9f
+5:  add x14, x14, #1
+    cmp x14, #3
+    b.lo 4b
+    cbz x12, 6f
+    mov x0, x12
+    mov x8, #NR_chdir
+    svc #0
+    tbnz x0, #63, 9f
+6:  mov x0, #-E_NOENT
+    mov x14, #0                    // 1: one was there that we may not run
+7:  ldrb w1, [x9]
+    cbz w1, 8f
+    mov x0, x9
+    mov x1, x10
+    mov x2, x11
+    mov x8, #NR_execve
+    svc #0
+    cmn x0, #E_ACCES
+    csinc x14, x14, xzr, ne
+    b.eq 71f
+    cmn x0, #E_NOENT
+    b.eq 71f
+    cmn x0, #E_NOTDIR
+    b.eq 71f
+    cmn x0, #E_NODEV
+    b.eq 71f
+    cmn x0, #E_STALE
+    b.eq 71f
+    cmn x0, #E_TIMEDOUT
+    b.ne 9f
+71: ldrb w1, [x9], #1
+    cbnz w1, 71b
+    b 7b
+8:  cbz x14, 9f
+    mov x0, #-E_ACCES
+9:  str x0, [sp, #32]
+    mov x0, #127
+    mov x8, #NR_exit_group
+    svc #0
+    brk #1
+END(sys_spawn)
+FN(sys_pipe)                       // i32 fds[2]: the end to read from, and the one to write to
+    mov x1, #O_CLOEXEC
+    CALL_KERNEL NR_pipe2
+END(sys_pipe)
+FN(sys_poll)                       // struct pollfd *, how many, milliseconds or -1
+    sub sp, sp, #16
+    mov x9, #1000
+    udiv x10, x2, x9
+    msub x11, x10, x9, x2
+    movz x9, #0x4240               // 1,000,000
+    movk x9, #0xf, lsl #16
+    mul x11, x11, x9
+    stp x10, x11, [sp]
+    cmp x2, #0
+    mov x9, sp
+    csel x2, x9, xzr, ge
+    mov x3, #0
+    mov x4, #0
+    mov x8, #NR_ppoll
+    svc #0
+    add sp, sp, #16
+    ret
+END(sys_poll)
+FN(sys_wait)                       // pid, i32 *status, WAIT_NOHANG or 0: the pid, or 0 if it runs on
+    mov x3, #0
+    CALL_KERNEL NR_wait4
+END(sys_wait)
+FN(sys_kill)                       // pid, signal
+    CALL_KERNEL NR_kill
+END(sys_kill)
 FN(sys_exit)
     mov x8, #NR_exit_group
     svc #0

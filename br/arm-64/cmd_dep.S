@@ -199,8 +199,9 @@ TEXT_LIT dc_t_warn2,     " cycle(s):\n"
 TEXT_LIT dc_t_bdep,      "blocking dependency"
 TEXT_LIT dc_t_dep,       "dependency"
 TEXT_LIT dc_t_dot_sp,    ". "
-TEXT_LIT dc_t_no,        "\xe2\x9c\x93 No "
-TEXT_LIT dc_t_no_act,    "\xe2\x9c\x93 No active "
+TEXT_LIT dc_t_check,     "\xe2\x9c\x93 "
+TEXT_LIT dc_t_no,        "No "
+TEXT_LIT dc_t_no_act,    "No active "
 TEXT_LIT dc_t_det_nl,    " cycles detected.\n"
 TEXT_LIT dc_t_det_sp,    " cycles detected. "
 TEXT_LIT dc_t_arch_hid,  " archived closed-only cycle(s) hidden; rerun with --include-closed to inspect them.\n"
@@ -835,12 +836,15 @@ dp_resolve_id:
 // dp_match_dep_type(x0 = p, x1 = n) -> x0 = canonical index 0..10, or -1 if unknown.
 .p2align 2
 dp_match_dep_type:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    mov x19, x0
-    mov x20, x1
+    stp x0, x1, [sp, #48]
+    add x0, sp, #48
+    add x1, sp, #48
+    bl SYM(text_lower)
+    ldp x19, x20, [sp, #48]
     ADDR x21, dp_dt_table
     mov x22, #0
 1:  cmp x22, #11
@@ -858,7 +862,7 @@ dp_match_dep_type:
 9:  mov x0, #-1
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // dp_levenshtein_u32(x0 = const u32 *a, x1 = m, x2 = const u32 *b, x3 = n) -> x0 = edit distance (capped at 99).
@@ -1097,6 +1101,11 @@ dp_emit_dep_type_err_wrapped:
 54: sub x25, x23, x24               // trimmed_len
     mov x26, #-1                    // best_idx (-1 = none)
     cbz x25, 70f
+    stp x24, x25, [sp, #96]
+    add x0, sp, #96
+    add x1, sp, #96
+    bl SYM(text_lower)
+    ldp x24, x25, [sp, #96]
 
     // Decode trimmed into u32 normalized chars
     add x0, x25, #1
@@ -1931,6 +1940,8 @@ dep_cmd_cycles:
     // [sp, #216] = alone_arr
     // [sp, #224] = bfs_q / ahead / scc_marks / dfs_seen struct ptr
     // [sp, #232] = dwc ptr
+    // [sp, #240] = 1 for a rich terminal
+    str xzr, [sp, #240]
     bl dp_has_rust_log
     cbnz x0, .dcc_not_mine
 
@@ -1969,8 +1980,9 @@ dep_cmd_cycles:
     cset x11, ne
     str x11, [sp, #104]             // is_quiet
     cbnz x11, 2f
-    bl dp_is_rich
-    cbnz x0, .dcc_not_mine          // TTY rich panel -> NOT_MINE
+    bl SYM(rich_mode)               // whatever display.color says
+    tbnz x0, #63, .dcc_not_mine
+    str x0, [sp, #240]
     b 2f
 1:  str xzr, [sp, #104]
 2:  add x0, x19, #DW_SETUP
@@ -2314,6 +2326,8 @@ dep_cmd_cycles:
     cmp x26, #0
     csel x27, x24, x22, ne          // shown_cnt
     cbz x27, .dcc_plain_none
+    ldr x9, [sp, #240]
+    cbnz x9, .dcc_rich
 
     // Numbered cycle lines on stdout
     mov x21, #0                     // ring i
@@ -2351,7 +2365,7 @@ dep_cmd_cycles:
 44: add x21, x21, #1
     b 40b
 
-45: // Warning to stderr via out_as_note
+45: // Warning to stderr, which br writes before the cycles
     ADDR x9, SYM(g_ctx)
     ldr x21, [x9, #CTX_OUT_LEN]
     DPUT dc_t_warn1
@@ -2365,10 +2379,58 @@ dep_cmd_cycles:
 46: DPUT dc_t_dep
 47: DPUT dc_t_warn2
     mov x0, x21
-    bl SYM(out_as_note)
+    bl SYM(out_as_note_first)
+    b .dcc_done
+
+.dcc_rich:                          // the ids of each cycle, for a panel
+    lsl x0, x27, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #200]
+    lsl x0, x27, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #208]
+    mov x21, #0                     // ring
+    mov x28, #0                     // of those that are shown
+60: cmp x21, x24
+    b.hs 64f
+    ldr x9, [sp, #160]
+    add x22, x9, x21, lsl #4
+    add x21, x21, #1
+    cbnz x26, 61f
+    ldr w10, [x22, #RG_OVER]
+    cbnz w10, 60b
+61: ldr w19, [x22, #RG_LEN]
+    lsl x0, x19, #4
+    bl SYM(arena_alloc)
+    ldr x9, [sp, #200]
+    str x0, [x9, x28, lsl #3]
+    ldr x9, [sp, #208]
+    str w19, [x9, x28, lsl #2]
+    add x28, x28, #1
+    ldr x9, [x22, #RG_PATH]
+62: cbz x19, 60b
+    ldr w10, [x9], #4
+    mov x11, #ISSUE_SIZE
+    madd x10, x10, x11, x20
+    ldp x11, x12, [x10, #I_ID]
+    stp x11, x12, [x0], #16
+    sub x19, x19, #1
+    b 62b
+64: ldr x0, [sp, #200]
+    ldr x1, [sp, #208]
+    mov x2, x28
+    ldr x3, [sp, #112]
+    bl SYM(dep_cycles_view)
+    cbnz x0, .dcc_not_mine
     b .dcc_done
 
 .dcc_plain_none:
+    ldr x9, [sp, #240]
+    cbz x9, 65f
+    bl SYM(out_success)
+    b 66f
+65: DPUT dc_t_check
+66:
     cbnz x26, 50f
     cbz x23, 50f
     // Hidden archived closed-only cycles
@@ -2634,7 +2696,7 @@ dl_emit_json_row:
 // dep_cmd_list(void) -> exit status or NOT_MINE.
 .p2align 2
 dep_cmd_list:
-    sub sp, sp, #224
+    sub sp, sp, #240
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -2654,6 +2716,8 @@ dep_cmd_list:
     // [sp, #168] = nup
     // [sp, #176..207] = DLC (32 bytes)
     // [sp, #208..223] = STR title tmp
+    // [sp, #224] = 1 for a rich terminal, [sp, #232] = what else is counted
+    str xzr, [sp, #224]
     bl dp_has_rust_log
     cbnz x0, .dcl_not_mine
 
@@ -2704,8 +2768,8 @@ dep_cmd_list:
     cset x11, ne
     str x11, [sp, #120]             // is_quiet
     cbnz x11, 4f
-    bl dp_is_rich
-    cbnz x0, .dcl_not_mine
+    mov x9, #1                      // asked behind setup_open
+    str x9, [sp, #224]
     b 4f
 3:  str xzr, [sp, #120]
 
@@ -2721,6 +2785,17 @@ dep_cmd_list:
     b .dcl_ret
 5:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .dcl_not_mine
+    add x0, x19, #DW_SET
+    bl SYM(setup_asks_others)
+    cbnz x0, .dcl_not_mine
+    ldr x9, [sp, #224]
+    cbz x9, 51f
+    bl SYM(view_mode)
+    tbnz x0, #63, .dcl_not_mine
+    cmp x0, #3
+    csel x0, xzr, x0, eq
+    str x0, [sp, #224]
+51:
 
     // Resolve issue ID FIRST (matching shell/src/links.rt:115)
     ldr x9, [x19, #(DW_LINE + L_WORDS)]
@@ -2915,7 +2990,10 @@ dep_cmd_list:
 .dcl_plain:
     cbnz x25, 35f
     // Empty text
-    ldr x9, [sp, #96]
+    ldr x9, [sp, #224]
+    cbz x9, 30f
+    bl SYM(out_info)
+30: ldr x9, [sp, #96]
     cmp x9, #DIR_DOWN
     b.eq 31f
     cmp x9, #DIR_UP
@@ -2930,7 +3008,9 @@ dep_cmd_list:
     DPUT dp_nl
     b .dcl_ok
 
-35: // Non-empty plain text
+35: ldr x9, [sp, #224]
+    cbnz x9, .dcl_rich
+    // Non-empty plain text
     ldr x9, [sp, #96]
     cmp x9, #DIR_DOWN
     b.eq 36f
@@ -3018,6 +3098,72 @@ dep_cmd_list:
     add x21, x21, #1
     b 41b
 
+.dcl_rich:                          // four STRs for each link, those that it depends on and the others apart
+    lsl x0, x25, #2
+    bl SYM(arena_alloc)
+    mov x28, x0
+    mov x9, #0
+60: str w9, [x28, x9, lsl #2]
+    add x9, x9, #1
+    cmp x9, x25
+    b.lo 60b
+    mov x0, x28
+    mov x1, x25
+    ADDR x2, dl_cmp_text
+    add x3, sp, #176
+    bl dp_mergesort
+    lsl x0, x25, #7
+    bl SYM(arena_alloc)
+    str x0, [sp, #232]              // the others behind them, from the middle on
+    mov x21, #0
+    mov x26, #0                     // that it depends on
+61: cmp x21, x25
+    b.hs 66f
+    ldr w9, [x28, x21, lsl #2]
+    mov x10, #DR_SIZE
+    madd x22, x9, x10, x24          // row
+    ldr x27, [sp, #232]
+    ldr w9, [x22, #DR_DOWN]
+    cbz w9, 62f
+    add x27, x27, x26, lsl #6
+    add x26, x26, #1
+    b 63f
+62: add x9, x25, x21
+    sub x9, x9, x26
+    add x27, x27, x9, lsl #6
+63: ldp x9, x10, [x22, #DR_KIND]
+    stp x9, x10, [x27, #16]
+    ldr w9, [x22, #DR_IS_EXT]
+    cbnz w9, 64f
+    ldr x9, [x22, #DR_PEER]
+    mov x10, #ISSUE_SIZE
+    madd x0, x9, x10, x20           // the other issue
+    ldp x9, x10, [x0, #I_ID]
+    stp x9, x10, [x27]
+    ldp x9, x10, [x0, #I_STATUS]
+    stp x9, x10, [x27, #32]
+    add x1, x27, #48
+    bl dp_title_of
+    cbnz x0, .dcl_not_mine
+    b 65f
+64: ldp x0, x1, [x22, #DR_EXT]
+    stp x0, x1, [x27]
+    ADDR x9, dp_lit_blocked
+    mov x10, #7
+    stp x9, x10, [x27, #32]
+    add x2, x27, #48
+    bl dp_ext_title
+65: add x21, x21, #1
+    b 61b
+66: add x0, x23, #I_ID
+    ldr x1, [sp, #96]
+    ldr x2, [sp, #232]
+    mov x3, x26
+    add x4, x2, x25, lsl #6
+    sub x5, x25, x26
+    bl SYM(dep_list_view)
+    cbnz x0, .dcl_not_mine
+
 .dcl_ok:
     mov x0, #0
     b .dcl_ret
@@ -3030,7 +3176,7 @@ dep_cmd_list:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #224
+    add sp, sp, #240
     ret
 
 // ============================================================================
@@ -3342,6 +3488,8 @@ dep_cmd_tree:
     // [sp, #256] = path_len
     // [sp, #264] = path_cap
     // [sp, #272] = next_key
+    // [sp, #296] = 1 for a rich terminal
+    str xzr, [sp, #296]
     // [sp, #280] = cur_frame (TFRAME* / copy) -> use [sp, #280..295] temp nbrs ptr + count
     bl dp_has_rust_log
     cbnz x0, .dct_not_mine
@@ -3450,9 +3598,9 @@ dep_cmd_tree:
     cbnz x9, 56f
     cbnz x26, 55f
     cbnz x20, 57f
-    // Plain text: refuse Rich TTY (panel.S)
-    bl dp_is_rich
-    cbnz x0, .dct_not_mine
+    bl SYM(rich_mode)               // whatever display.color says
+    tbnz x0, #63, .dct_not_mine
+    str x0, [sp, #296]
 55: mov x9, #0                      // Text
     str x9, [sp, #112]
     b 6f
@@ -3474,6 +3622,9 @@ dep_cmd_tree:
     b .dct_ret
 7:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .dct_not_mine
+    add x0, x19, #DW_SET
+    bl SYM(setup_asks_others)
+    cbnz x0, .dct_not_mine
 
     ldr x9, [x19, #(DW_LINE + L_WORDS)]
     ldr x1, [x9]
@@ -3806,6 +3957,9 @@ dep_cmd_tree:
     cmp x22, #2
     b.eq .dct_render_mermaid
 
+    ldr x9, [sp, #296]
+    cbnz x9, .dct_render_rich
+
     // Plain text rendering
     mov x24, #0
 40: cmp x24, x21
@@ -3842,6 +3996,33 @@ dep_cmd_tree:
     DPUT dp_rbrack_ln
     add x24, x24, #1
     b 40b
+
+.dct_render_rich:                   // 64 bytes for each node: id, status and title, how deep it lies, and what was left out below it
+    lsl x0, x21, #6
+    bl SYM(arena_alloc)
+    mov x9, x0
+    mov x10, x20
+    mov x11, x21
+45: ldr w12, [x10, #TN_AT]
+    add x12, x23, x12, lsl #6       // item
+    ldp x13, x14, [x12, #TI_ID]
+    stp x13, x14, [x9]
+    ldp x13, x14, [x12, #TI_STATUS]
+    stp x13, x14, [x9, #16]
+    ldp x13, x14, [x12, #TI_TITLE]
+    stp x13, x14, [x9, #32]
+    ldr x13, [x10, #TN_DEPTH]
+    ldrb w14, [x10, #TN_TRUNC]
+    ldrb w12, [x10, #TN_REPEAT]
+    orr w14, w14, w12, lsl #1
+    stp x13, x14, [x9, #48]
+    add x9, x9, #64
+    add x10, x10, #TN_SIZE
+    subs x11, x11, #1
+    b.ne 45b
+    mov x1, x21
+    bl SYM(dep_tree_view)
+    b .dct_ret
 
 .dct_render_json:
     DPUT dp_lbrack

@@ -1253,7 +1253,7 @@ id_exact_ci_scan:
 //   1 = not found (res->id = trimmed raw input)
 //   2 = ambiguous (res->id = trimmed raw input, res->matches[0..res->nmatches) sorted unique STRs)
 //   3 = empty/blank after trimming (res->id = {p, 0})
-//   NOT_MINE (-1) = non-ASCII input/ID needing wide.S uni_lower, or wisp match
+//   NOT_MINE (-1) = an ID that isn't ASCII is in the set, or wisp match
 FN(id_resolve)
     sub sp, sp, #240
     stp x29, x30, [sp]
@@ -1264,7 +1264,7 @@ FN(id_resolve)
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
     // [sp, #96..111]  = STR trimmed_raw
-    // [sp, #112..127] = STR norm (lowercased ASCII)
+    // [sp, #112..127] = STR norm (in small letters)
     // [sp, #128..143] = STR eff_pfx
     // [sp, #144]      = pfx_with_dash_len
     // [sp, #152]      = search_base.p
@@ -1298,32 +1298,10 @@ FN(id_resolve)
     mov x0, #3                      // INVALID_ID (empty)
     b .ir_ret
 
-1:  // Verify trimmed input is ASCII (non-ASCII -> NOT_MINE until wide.S uni_lower)
-    mov x9, #0
-2:  cmp x9, x23
-    b.hs 3f
-    ldrb w10, [x22, x9]
-    tbnz w10, #7, .ir_not_mine
-    add x9, x9, #1
-    b 2b
-
-3:  // Allocate lowercased ASCII norm
-    add x0, x23, #1
-    bl SYM(arena_alloc)
-    mov x24, x0                     // norm.p
-    mov x9, #0
-4:  cmp x9, x23
-    b.hs 5f
-    ldrb w10, [x22, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 45f
-    add w10, w10, #32
-45: strb w10, [x24, x9]
-    add x9, x9, #1
-    b 4b
-5:  strb wzr, [x24, x23]
-    stp x24, x23, [sp, #112]
+1:  add x0, sp, #96
+    add x1, sp, #112
+    bl SYM(text_lower)
+    ldp x24, x23, [sp, #112]        // norm.p, norm.n
 
     // 2. Fast exact match via S_HASH if available
     ldr x9, [x19, #S_HASH]

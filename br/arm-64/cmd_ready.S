@@ -46,7 +46,12 @@
 #define RS_REASONS_CNT    424   // u32[N]
 #define RS_WAITS          432   // WAIT*: the rows of blocked_issues_cache
 #define RS_WAIT_OF        440   // u32[N] (row + 1), or 0 where `br` doesn't ask them
-#define RSTATE_SIZE       448
+#define RS_RAW_PRIOS      448   // char**, and how many: --priority
+#define RS_LOCAL          464   // u8[N]: RS_MARKS without what waits for another project, which blocked_issues_cache doesn't know. 0 if nothing does
+#define RS_EXT            472   // u8[N]: who waits for another project itself, 0 if nobody
+#define RS_ONLY_LOCAL     480   // u64: build_reasons_for leaves other projects out
+#define RS_NWAITS         488   // u64: how many rows blocked_issues_cache has
+#define RSTATE_SIZE       496
 
 // Option slots
 #define OPT_LIMIT            1
@@ -74,6 +79,7 @@ RODATA
 lit_list_open:  .ascii "["
 lit_list_comma: .ascii ","
 lit_list_close: .ascii "]"
+lit_external:   .ascii "external:"
 // Option names (NUL-terminated for line_options)
 s_opt_limit:            .asciz "--limit"
 s_opt_sort:             .asciz "--sort"
@@ -154,20 +160,12 @@ TEXT_LIT t_ready_many,            " issues with no blockers):\n\n"
 TEXT_LIT t_ready_mid1,            ". [\xe2\x97\x8f P"
 TEXT_LIT t_mid_bracket,           "] ["
 TEXT_LIT t_rbrack_sp,             "] "
+TEXT_LIT t_note_1,                "[note] Showing "
+TEXT_LIT t_note_2,                " of "
+TEXT_LIT t_note_ready,            " ready issues. Use --limit 0 for all results.\n"
+TEXT_LIT t_note_blocked,          " blocked issues. Use --limit 0 for all results.\n"
 TEXT_LIT t_colon_sp,              ": "
 TEXT_LIT t_nl,                    "\n"
-TEXT_LIT t_no_blocked,            "\xe2\x9c\xa8 No blocked issues\n"
-TEXT_LIT t_blocked_hdr,           "\n\xf0\x9f\x9a\xab Blocked issues ("
-TEXT_LIT t_blocked_hdr_end,       "):\n\n"
-TEXT_LIT t_blocked_p,             "[\xe2\x97\x8f P"
-TEXT_LIT t_blocked_by_n,          "  Blocked by "
-TEXT_LIT t_blocked_open_deps,     " open dependencies: ["
-TEXT_LIT t_rbrack_nl,             "]\n"
-TEXT_LIT t_comma_sp,              ", "
-TEXT_LIT t_blocked_by_det,        "  Blocked by:\n"
-TEXT_LIT t_bullet,                "    \xe2\x80\xa2 "
-TEXT_LIT t_not_found_nl,          " (not found)\n"
-TEXT_LIT t_det_p,                 " [P"
 TEXT_LIT t_esc_t,                 "\\t"
 TEXT_LIT t_esc_n,                 "\\n"
 TEXT_LIT t_esc_r,                 "\\r"
@@ -298,10 +296,6 @@ cmd_common:
     cbnz w10, .Lcc_clock
     ldr w11, [x19, #RS_IS_QUIET]
     cbnz w11, .Lcc_clock
-    cbz w21, .Lcc_clock                 // ready: empty result prints plain ready_text even on TTY
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .Lcc_not_mine
 
 .Lcc_clock:
     // Ready needs clock; reject outside [0, 253402300799] or last ms (SQLite f64 rounding)
@@ -330,15 +324,6 @@ cmd_common:
     bl parse_opts
     tbnz x0, #63, .Lcc_not_mine
 
-    // Blocked text + --wrap -> NOT_MINE (Unicode width truncation)
-    cbz w21, .Lcc_open
-    ldr w9, [x19, #RS_IS_JSON]
-    cbnz w9, .Lcc_open
-    ldr w9, [x19, #RS_IS_QUIET]
-    cbnz w9, .Lcc_open
-    ldr w9, [x19, #RS_WRAP]
-    cbnz w9, .Lcc_not_mine
-
 .Lcc_open:
     add x0, x19, #RS_SETUP
     bl SYM(setup_open)
@@ -355,6 +340,10 @@ cmd_common:
     mov x0, x19
     bl check_waits
     cbnz x0, .Lcc_not_mine
+    mov x0, x19
+    bl check_priorities
+    tbnz x0, #63, .Lcc_not_mine
+    cbnz x0, .Lcc_done
 
     mov x0, x19
     cbnz w21, 3f
@@ -372,6 +361,70 @@ cmd_common:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// check_priorities(RSTATE *): --priority. 0, a status after the message, or NOT_MINE
+check_priorities:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldp x0, x1, [x19, #RS_RAW_PRIOS]
+    cbz x1, 8f
+    ldr w9, [x19, #RS_IS_BLOCKED]   // as JSON, `blocked` reads it only if anything may be blocked
+    ldr w10, [x19, #RS_IS_JSON]
+    tst w9, w10
+    b.eq 1f
+    ldr x9, [x19, #RS_EXT]
+    cbnz x9, 1f
+    ldr x9, [x19, #RS_WAIT_OF]
+    cbz x9, 1f
+    ldr x9, [x19, #RS_NWAITS]
+    cbz x9, 8f
+1:  add x2, x19, #RS_PRIO_MASK
+    bl SYM(priority_filter)
+    cbnz x0, 2f
+    ldr w9, [x19, #RS_PRIO_MASK]    // nothing asked for: any for `ready`, and none for `blocked`
+    ldr w10, [x19, #RS_IS_BLOCKED]
+    orr w10, w9, w10
+    cmp w10, #0
+    cset w10, ne
+    str w10, [x19, #RS_HAS_PRIO]
+    cbz w9, 8f
+    mov w10, #1
+    str w10, [x19, #RS_RESTRICTIVE]
+    b 8f
+2:  ldr w9, [x19, #RS_IS_BLOCKED]   // and if the port can't tell whether `br` sees anything in its rows, it has to be there
+    ldr w10, [x19, #RS_IS_JSON]
+    tst w9, w10
+    b.eq 9f
+    ldr x9, [x19, #RS_EXT]
+    ldr x10, [x19, #RS_WAIT_OF]
+    orr x9, x9, x10
+    cbnz x9, 9f
+    ldr x11, [x19, #(RS_SET + S_COUNT)]
+    ldr x12, [x19, #RS_TERM]
+    ldr x13, [x19, #RS_MARKS]
+    ldr x14, [x19, #RS_IS_EPIC]
+    ldr x15, [x19, #RS_HAS_OPEN_CHILD]
+    mov x9, #0
+3:  cmp x9, x11
+    b.hs 7f
+    ldrb w10, [x12, x9]
+    cbnz w10, 4f
+    ldrb w10, [x13, x9]
+    cbnz w10, 9f
+    ldrb w10, [x14, x9]
+    ldrb w16, [x15, x9]
+    tst w10, w16
+    b.ne 9f
+4:  add x9, x9, #1
+    b 3b
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // local_strlen(const char *s): length of C string
@@ -415,160 +468,6 @@ FN(natural_read)
 9:  mov x0, #NOT_MINE
     ret
 END(natural_read)
-
-// parse_one_prio_tok(const uint8_t *p, uint64_t n): returns 0..4 or NOT_MINE.
-// Accepts optional 'P'/'p' followed by single digit '0'..'4'.
-parse_one_prio_tok:
-    cbz x1, 9f
-    ldrb w2, [x0]
-    cmp w2, #'P'
-    b.eq 1f
-    cmp w2, #'p'
-    b.ne 2f
-1:  add x0, x0, #1
-    sub x1, x1, #1
-2:  cmp x1, #1
-    b.ne 9f
-    ldrb w2, [x0]
-    sub w2, w2, #'0'
-    cmp w2, #4
-    b.hi 9f
-    mov x0, x2
-    ret
-9:  mov x0, #NOT_MINE
-    ret
-
-// trim_ascii_ws(const uint8_t *p, uint64_t n) -> x0=new_p, x1=new_n (space & tab only)
-trim_ascii_ws:
-1:  cbz x1, 3f
-    ldrb w2, [x0]
-    cmp w2, #' '
-    b.eq 2f
-    cmp w2, #9
-    b.ne 3f
-2:  add x0, x0, #1
-    sub x1, x1, #1
-    b 1b
-3:  cbz x1, 5f
-    sub x3, x1, #1
-    ldrb w2, [x0, x3]
-    cmp w2, #' '
-    b.eq 4f
-    cmp w2, #9
-    b.ne 5f
-4:  sub x1, x1, #1
-    b 3b
-5:  ret
-
-// priorities_read(const char *s, uint32_t *mask_inout): ORs bits 0..4 into *mask_inout.
-// Comma-separated tokens, each non-empty after ASCII trim; single or lo-hi range.
-FN(priorities_read)
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-
-    mov x19, x0                         // cur ptr
-    mov x20, x1                         // mask ptr
-    ldrb w9, [x19]
-    cbz w9, .Lppf_bad                   // empty value -> NOT_MINE
-    ldr w21, [x20]                      // mask
-
-.Lppf_tok:
-    // Find comma or NUL
-    mov x22, x19                        // tok start
-    mov x23, #0                         // tok len
-1:  ldrb w9, [x22, x23]
-    cbz w9, 2f
-    cmp w9, #','
-    b.eq 2f
-    cmp w9, #127
-    b.hi .Lppf_bad                      // non-ASCII -> NOT_MINE
-    add x23, x23, #1
-    b 1b
-2:  // Save next start in x24 (0 if NUL)
-    cbz w9, 3f
-    add x24, x22, x23
-    add x24, x24, #1
-    // Trailing comma -> empty next token -> bad
-    ldrb w10, [x24]
-    cbz w10, .Lppf_bad
-    b 4f
-3:  mov x24, #0
-4:  mov x0, x22
-    mov x1, x23
-    bl trim_ascii_ws
-    mov x22, x0
-    mov x23, x1
-    cbz x23, .Lppf_bad                  // empty token -> NOT_MINE
-
-    // Search for '-' inside trimmed token
-    mov x9, #0
-5:  cmp x9, x23
-    b.hs .Lppf_single
-    ldrb w10, [x22, x9]
-    cmp w10, #'-'
-    b.eq .Lppf_range
-    add x9, x9, #1
-    b 5b
-
-.Lppf_single:
-    mov x0, x22
-    mov x1, x23
-    bl parse_one_prio_tok
-    tbnz x0, #63, .Lppf_bad
-    mov w9, #1
-    lsl w9, w9, w0
-    orr w21, w21, w9
-    b .Lppf_next
-
-.Lppf_range:
-    // Left side: [x22, x9), Right side: [x22+x9+1, x23-x9-1)
-    mov x19, x9                         // save dash idx
-    mov x0, x22
-    mov x1, x19
-    bl trim_ascii_ws
-    bl parse_one_prio_tok
-    tbnz x0, #63, .Lppf_bad
-    mov w11, w0                         // lo (save in x19? no, use stack or callee-saved)
-    // Compute right slice before clobbering x19
-    add x0, x22, x19
-    add x0, x0, #1
-    sub x1, x23, x19
-    sub x1, x1, #1
-    mov w19, w11                        // x19 = lo
-    bl trim_ascii_ws
-    bl parse_one_prio_tok
-    tbnz x0, #63, .Lppf_bad
-    cmp w19, w0
-    b.hi .Lppf_bad                      // lo > hi -> invalid
-6:  mov w9, #1
-    lsl w9, w9, w19
-    orr w21, w21, w9
-    cmp w19, w0
-    b.eq .Lppf_next
-    add w19, w19, #1
-    b 6b
-
-.Lppf_next:
-    cbz x24, .Lppf_ok
-    mov x19, x24
-    b .Lppf_tok
-
-.Lppf_ok:
-    str w21, [x20]
-    mov x0, #0
-    b .Lppf_ret
-.Lppf_bad:
-    mov x0, #NOT_MINE
-.Lppf_ret:
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-END(priorities_read)
 
 // parse_opts(RSTATE *st): parses L_OPTIONS into RSTATE. 0 or NOT_MINE.
 parse_opts:
@@ -774,57 +673,34 @@ parse_opts:
     b .Lpo_next
 
 .Lpo_type:
-    // Reject "-x" (keep "-" alone); require pure ASCII for exact ASCII lowercase == uni_lower
-    ldrb w9, [x26]
-    cmp w9, #'-'
-    b.ne 1f
-    ldrb w10, [x26, #1]
-    cbnz w10, .Lpo_bad
-1:  mov x0, x26
-    bl local_strlen
-    mov x21, x0
     mov x0, x26
-    mov x1, x21
-    bl SYM(k_ascii)
-    cmp x0, x21
-    b.ne .Lpo_bad
-    // Lowercase copy into arena
-    add x0, x21, #1
-    bl SYM(arena_alloc)
-    mov x9, #0
-2:  cmp x9, x21
-    b.hs 3f
-    ldrb w10, [x26, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 4f
-    add w10, w10, #32
-4:  strb w10, [x0, x9]
-    add x9, x9, #1
-    b 2b
-3:  ldr x9, [x19, #RS_TYPES]
+    bl local_strlen
+    ldr x9, [x19, #RS_TYPES]
     ldr w10, [x19, #RS_NTYPES]
-    uxtw x11, w10
-    lsl x11, x11, #4
-    add x16, x9, x11
-    stp x0, x21, [x16]
+    add x9, x9, x10, lsl #4
+    stp x26, x0, [x9]
+    mov x0, x9
+    mov x1, x9
+    bl SYM(text_lower)
+    ldr w10, [x19, #RS_NTYPES]
     add w10, w10, #1
     str w10, [x19, #RS_NTYPES]
     mov w9, #1
     str w9, [x19, #RS_RESTRICTIVE]
     b .Lpo_next
 
-.Lpo_priority:
-    ldrb w9, [x26]
-    cmp w9, #'-'
-    b.eq .Lpo_bad                       // "-x" or "-0" -> NOT_MINE
-    mov x0, x26
-    add x1, x19, #RS_PRIO_MASK
-    bl SYM(priorities_read)
-    tbnz x0, #63, .Lpo_bad
-    mov w9, #1
-    str w9, [x19, #RS_HAS_PRIO]
-    str w9, [x19, #RS_RESTRICTIVE]
+.Lpo_priority:                      // read behind the database
+    ldr x9, [x19, #RS_RAW_PRIOS]
+    cbnz x9, 1f
+    uxtw x0, w20
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x19, #RS_RAW_PRIOS]
+    mov x9, x0
+1:  ldr x10, [x19, #(RS_RAW_PRIOS + 8)]
+    str x26, [x9, x10, lsl #3]
+    add x10, x10, #1
+    str x10, [x19, #(RS_RAW_PRIOS + 8)]
     b .Lpo_next
 
 .Lpo_brief:
@@ -975,23 +851,27 @@ classify_dep_type:
     ret
 END(link_kind)
 
-// is_external_exact(const uint8_t *p, uint64_t n) -> 1 if starts with "external:", else 0.
-is_external_exact:
+// is_external(const uint8_t *p, uint64_t n) -> 1 if it begins with "external:", 2 if it does with other letters than small ones, else 0
+is_external:
     cmp x1, #9
-    b.lo 1f
-    ldr x2, [x0]
-    // "external" little-endian: 0x6c616e7265747865
-    movz x3, #0x7865
-    movk x3, #0x6574, lsl #16
-    movk x3, #0x6e72, lsl #32
-    movk x3, #0x6c61, lsl #48
-    cmp x2, x3
-    b.ne 1f
-    ldrb w4, [x0, #8]
-    cmp w4, #':'
-    cset x0, eq
+    b.lo 3f
+    ADDR x2, lit_external
+    mov x3, #0
+    mov x6, #1
+1:  ldrb w4, [x0, x3]
+    ldrb w5, [x2, x3]
+    cmp w4, w5
+    b.eq 2f
+    sub w7, w5, #32
+    cmp w4, w7
+    b.ne 3f
+    mov x6, #2
+2:  add x3, x3, #1
+    cmp x3, #9
+    b.lo 1b
+    mov x0, x6
     ret
-1:  mov x0, #0
+3:  mov x0, #0
     ret
 
 // is_terminal_str(const uint8_t *p, uint64_t n) -> 1 if "closed" or "tombstone", else 0.
@@ -1126,10 +1006,17 @@ build_graph:
     cmp x22, x20
     b.hs .Lbg_bfs
     ldr w9, [x24, #I_BITS]
-    tbnz w9, #2, .Lbg_p2_next           // IB_WISP
     ldr w25, [x24, #I_NDEPS]
     cbz w25, .Lbg_p2_next
     ldr x21, [x24, #I_DEPS]             // reuse x21 temporarily for DEP*
+    tbz w9, #2, .Lbg_dep_loop           // IB_WISP: of these only another project counts for `br`, and the port can't tell for whom
+11: ldp x0, x1, [x21, #D_TARGET]
+    bl is_external
+    cbnz x0, .Lbg_bad
+    add x21, x21, #DEP_SIZE
+    subs w25, w25, #1
+    b.ne 11b
+    b .Lbg_p2_next
     // Note: restore x21 not needed since we use x24 for ISSUE*
 
 .Lbg_dep_loop:
@@ -1150,17 +1037,26 @@ build_graph:
     ldr x9, [x19, #RS_MARKS]
     mov w10, #1
     strb w10, [x9, x22]
-1:  // Also check external: prefix (Graph.antt: is_held || is_ext_held_edges)
+1:  // Another project's? For these `br` looks behind the others (Graph.antt: is_held || is_ext_held_edges)
     ldp x0, x1, [x21, #D_TARGET]
-    bl is_external_exact
+    bl is_external
     cbz x0, .Lbg_dep_next
-    ldr x9, [x19, #RS_MARKS]
-    mov w10, #1
-    strb w10, [x9, x22]
+    cmp x0, #1
+    b.ne .Lbg_bad
+    ldr x0, [x19, #RS_EXT]
+    cbnz x0, 12f
+    mov x0, x20
+    bl SYM(arena_alloc)
+    str x0, [x19, #RS_EXT]
+12: mov w10, #1
+    strb w10, [x0, x22]
     b .Lbg_dep_next
 
 .Lbg_dep_pc:
     // kind == 2 (parent-child: i is child, j is parent)
+    ldp x0, x1, [x24, #I_ID]
+    bl is_external
+    cbnz x0, .Lbg_bad
     add x0, x19, #RS_SET
     ldp x1, x2, [x21, #D_TARGET]
     bl SYM(set_find)
@@ -1239,6 +1135,11 @@ build_graph:
 
 .Lbg_ok:
     mov x0, #0
+    ldr x9, [x19, #RS_EXT]
+    cbz x9, .Lbg_ret
+    mov x0, x19
+    mov x1, x26
+    bl add_external
     b .Lbg_ret
 .Lbg_bad:
     mov x0, #NOT_MINE
@@ -1248,6 +1149,74 @@ build_graph:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
+    ret
+
+// add_external(RSTATE *, u32 *room for all): RS_MARKS gets who waits for another project and all of their children, and RS_LOCAL what it was.
+// As no other project is configured, none of its work counts as done. 0 or NOT_MINE
+add_external:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x21, x1
+    bl SYM(setup_external_projects)
+    cbnz x0, 9f
+    ldp x9, x20, [x19, #(RS_SET + S_ISSUES)]
+    mov x10, #0
+1:  cmp x10, x20                    // `br` goes through wisps here, and the graph doesn't
+    b.hs 2f
+    ldr w11, [x9, #I_BITS]
+    tbnz w11, #2, 9f
+    add x9, x9, #ISSUE_SIZE
+    add x10, x10, #1
+    b 1b
+2:  mov x0, x20
+    bl SYM(arena_alloc)
+    str x0, [x19, #RS_LOCAL]
+    ldr x22, [x19, #RS_MARKS]
+    ldr x23, [x19, #RS_EXT]
+    mov x10, #0
+    mov x11, #0                     // how many are in the room
+3:  ldrb w12, [x22, x10]
+    strb w12, [x0, x10]
+    ldrb w13, [x23, x10]
+    cbz w13, 4f
+    mov w12, #1
+    strb w12, [x22, x10]
+    str w10, [x21, x11, lsl #2]
+    add x11, x11, #1
+4:  add x10, x10, #1
+    cmp x10, x20
+    b.lo 3b
+    ldr x12, [x19, #RS_PC_HEAD]
+    ldr x13, [x19, #RS_PC_CHILD]
+    ldr x14, [x19, #RS_PC_NEXT]
+    mov w15, #1
+    mov x10, #0
+5:  cmp x10, x11
+    b.hs 8f
+    ldr w0, [x21, x10, lsl #2]
+    add x10, x10, #1
+    ldr w1, [x12, x0, lsl #2]
+6:  cbz w1, 5b
+    sub w2, w1, #1
+    ldr w3, [x13, x2, lsl #2]
+    ldr w1, [x14, x2, lsl #2]
+    ldrb w4, [x22, x3]
+    cbnz w4, 6b
+    strb w15, [x22, x3]
+    str w3, [x21, x11, lsl #2]
+    add x11, x11, #1
+    b 6b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // has_label(const ISSUE *it, const uint8_t *p, uint64_t n) -> 1 if present in I_LABELS, else 0.
@@ -2154,14 +2123,18 @@ run_ready:
     cbnz w10, .Lrr_json
     ldr w10, [x19, #RS_IS_QUIET]
     cbnz w10, .Lrr_ok                   // quiet text prints nothing
-    // If truncated in non-quiet text mode, br writes stderr note -> NOT_MINE
-    cmp x23, x22
-    b.lo .Lrr_bad
     mov x0, x19
     mov x1, x21
     mov x2, x23
     bl emit_ready_text
-    b .Lrr_ret
+    cbnz x0, .Lrr_ret
+    cmp x23, x22
+    b.hs .Lrr_ok
+    mov x0, x23
+    mov x1, x22
+    mov x2, #0
+    bl rs_note
+    b .Lrr_ok
 
 .Lrr_json:
     mov x0, x19
@@ -2528,9 +2501,19 @@ emit_ready_text:
     b .Lert_ok
 
 .Lert_nonempty:
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .Lert_bad
+    bl SYM(view_mode)
+    tbnz x0, #63, .Lert_bad
+    mov x24, x0
+    sub x0, x0, #1
+    cmp x0, #1
+    b.hi .Lert_lines
+    add x0, x19, #RS_SET            // a rich terminal: a table
+    mov x1, x20
+    mov x2, x21
+    ldr w3, [x19, #RS_WRAP]
+    bl SYM(ready_view)
+    b .Lert_ret
+.Lert_lines:
     ADDR x0, t_ready_hdr
     mov x1, #t_ready_hdr_len
     bl SYM(out_bytes)
@@ -2553,7 +2536,16 @@ emit_ready_text:
     ldr x10, [x19, #(RS_SET + S_ISSUES)]
     mov x11, #ISSUE_SIZE
     madd x23, x9, x11, x10
+    cbz x24, .Lert_plain
+    mov x0, x23
+    add x1, x22, #1
+    ldr w2, [x19, #RS_WRAP]
+    bl SYM(ready_line)
+    cbnz x0, .Lert_ret
+    add x22, x22, #1
+    b .Lert_row
 
+.Lert_plain:
     add x0, x22, #1
     bl SYM(out_u64)
     ADDR x0, t_ready_mid1
@@ -2696,8 +2688,10 @@ build_reasons_for:
     add x24, x24, #1
 
 .Lbrf_dep_ext:
+    ldr x9, [x19, #RS_ONLY_LOCAL]
+    cbnz x9, .Lbrf_dep_next
     ldp x0, x1, [x26, #D_TARGET]
-    bl is_external_exact
+    bl is_external
     cbz x0, .Lbrf_dep_next
     ldp x0, x1, [x26, #D_TARGET]
     ADDR x2, lit_blocked_word
@@ -2714,6 +2708,10 @@ build_reasons_for:
     bl SYM(set_find)
     tbnz x0, #63, .Lbrf_dep_next
     ldr x9, [x19, #RS_MARKS]
+    ldr x10, [x19, #RS_ONLY_LOCAL]
+    ldr x11, [x19, #RS_LOCAL]
+    cmp x10, #0
+    csel x9, x9, x11, eq
     ldrb w10, [x9, x0]
     cbz w10, .Lbrf_dep_next
     // Check parent not wisp (marks[wisp] is always 0 anyway)
@@ -2828,6 +2826,7 @@ check_waits:
     cbnz x0, 9f
     ldp x20, x21, [sp, #64]             // WAIT *, how many
     str x20, [x19, #RS_WAITS]
+    str x21, [x19, #RS_NWAITS]
     ldr x22, [x19, #(RS_SET + S_COUNT)]
     lsl x0, x22, #2
     bl SYM(arena_alloc)
@@ -2861,6 +2860,9 @@ check_waits:
     ldrb w11, [x9, x24]
     and w10, w10, w11
     ldr x9, [x19, #RS_MARKS]
+    ldr x11, [x19, #RS_LOCAL]
+    cmp x11, #0
+    csel x9, x9, x11, eq
     ldrb w11, [x9, x24]
     orr w10, w10, w11
     cmp w10, #0
@@ -2989,16 +2991,35 @@ run_blocked:
     tbnz x0, #63, .Lrb_bad
     cbz x0, .Lrb_next
 
-    // Build sorted deduplicated reasons for issue i
-    mov x0, x19
+    // Build sorted deduplicated reasons for issue i. Those that `br` has stored don't know about other projects
+    ldr x9, [x19, #RS_LOCAL]
+    cbz x9, 2f
+    ldrb w10, [x9, x24]
+    ldr x9, [x19, #RS_IS_EPIC]
+    ldrb w11, [x9, x24]
+    ldr x9, [x19, #RS_HAS_OPEN_CHILD]
+    ldrb w12, [x9, x24]
+    and w11, w11, w12
+    orr w10, w10, w11
+    cbz w10, 3f                     // it waits for another project, and for nothing else
+    mov x9, #1
+    str x9, [x19, #RS_ONLY_LOCAL]
+2:  mov x0, x19
     mov x1, x24
     bl build_reasons_for
     tbnz x0, #63, .Lrb_bad
-    ldr x9, [x19, #RS_REASONS_CNT]
     mov x0, x19
     mov x1, x24
     bl check_reasons
     cbnz x0, .Lrb_bad
+    ldr x9, [x19, #RS_ONLY_LOCAL]
+    cbz x9, 4f
+    str xzr, [x19, #RS_ONLY_LOCAL]
+3:  mov x0, x19
+    mov x1, x24
+    bl build_reasons_for
+    tbnz x0, #63, .Lrb_bad
+4:
     ldr x9, [x19, #RS_REASONS_CNT]
     ldr w10, [x9, x24, lsl #2]
     cbz w10, .Lrb_next
@@ -3030,12 +3051,22 @@ run_blocked:
     ldr w10, [x19, #RS_IS_QUIET]
     cbnz w10, .Lrb_ok
     cmp x23, x22
-    b.lo .Lrb_bad                       // truncated text needs stderr note -> NOT_MINE
-    mov x0, x19
+    b.hs 2f
+    mov x0, x23
+    mov x1, x22
+    mov x2, #1
+    bl rs_note
+2:
+    add x0, x19, #RS_SET
     mov x1, x21
     mov x2, x23
     mov x3, x22
-    bl emit_blocked_text
+    ldr x4, [x19, #RS_REASONS_PTR]
+    ldr x5, [x19, #RS_REASONS_CNT]
+    ldr w6, [x19, #RS_WRAP]
+    ldr w9, [x19, #RS_DETAILED]
+    orr x6, x6, x9, lsl #1
+    bl SYM(blocked_view)
     b .Lrb_ret
 
 .Lrb_json:
@@ -3282,239 +3313,42 @@ emit_blocked_json:
     ldp x29, x30, [sp], #96
     ret
 
-// emit_blocked_text(RSTATE *st, uint32_t *items, uint64_t shown, uint64_t total) -> 0 or NOT_MINE.
-emit_blocked_text:
-    stp x29, x30, [sp, #-96]!
+// rs_note(shown, total, is_blocked): the note on standard error that --limit cut the list. blocked's comes before the answer, ready's behind it
+rs_note:
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80..95] = scratch STR
-
-    mov x19, x0                         // RSTATE*
-    mov x20, x1                         // items
-    mov x21, x2                         // shown
-    mov x22, x3                         // total
-
-    cbnz x22, .Lebt_nonempty
-    ADDR x0, t_no_blocked
-    mov x1, #t_no_blocked_len
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ADDR x0, t_note_1
+    mov x1, #t_note_1_len
     bl SYM(out_bytes)
-    mov x0, #0
-    b .Lebt_ret
-
-.Lebt_nonempty:
-    ADDR x0, t_blocked_hdr
-    mov x1, #t_blocked_hdr_len
+    mov x0, x19
+    bl SYM(out_u64)
+    ADDR x0, t_note_2
+    mov x1, #t_note_2_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    cbnz x21, 1f
+    ADDR x0, t_note_ready
+    mov x1, #t_note_ready_len
     bl SYM(out_bytes)
     mov x0, x22
-    bl SYM(out_u64)
-    ADDR x0, t_blocked_hdr_end
-    mov x1, #t_blocked_hdr_end_len
+    bl SYM(out_as_note)
+    b 2f
+1:  ADDR x0, t_note_blocked
+    mov x1, #t_note_blocked_len
     bl SYM(out_bytes)
-
-    mov x23, #0                         // k = 0
-.Lebt_row:
-    cmp x23, x21
-    b.hs .Lebt_ok
-    ldr w24, [x20, x23, lsl #2]         // idx
-    ldr x9, [x19, #(RS_SET + S_ISSUES)]
-    mov x10, #ISSUE_SIZE
-    madd x25, x24, x10, x9              // ISSUE*
-
-    ADDR x0, t_blocked_p
-    mov x1, #t_blocked_p_len
-    bl SYM(out_bytes)
-    ldr w0, [x25, #I_PRIORITY]
-    bl SYM(out_u64)
-    ADDR x0, t_rbrack_sp
-    mov x1, #t_rbrack_sp_len
-    bl SYM(out_bytes)
-
-    mov x0, x25
-    mov x1, #I_ID
-    add x2, sp, #80
-    bl get_issue_str
-    tbnz x0, #63, .Lebt_bad
-    ldp x0, x1, [sp, #80]
-    cbz x1, 1f
-    bl SYM(out_bytes)
-1:  ADDR x0, t_colon_sp
-    mov x1, #t_colon_sp_len
-    bl SYM(out_bytes)
-
-    mov x0, x25
-    mov x1, #I_TITLE
-    add x2, sp, #80
-    bl get_issue_str
-    tbnz x0, #63, .Lebt_bad
-    ldp x0, x1, [sp, #80]
-    bl out_clean
-    ADDR x0, t_nl
-    mov x1, #t_nl_len
-    bl SYM(out_bytes)
-
-    ldr x9, [x19, #RS_REASONS_CNT]
-    ldr w26, [x9, x24, lsl #2]          // rcnt
-    ldr w9, [x19, #RS_DETAILED]
-    cbnz w9, .Lebt_detailed
-
-    // Compact: "  Blocked by N open dependencies: [id1, id2]\n"
-    ADDR x0, t_blocked_by_n
-    mov x1, #t_blocked_by_n_len
-    bl SYM(out_bytes)
-    uxtw x0, w26
-    bl SYM(out_u64)
-    ADDR x0, t_blocked_open_deps
-    mov x1, #t_blocked_open_deps_len
-    bl SYM(out_bytes)
-
-    ldr x9, [x19, #RS_REASONS_PTR]
-    ldr x9, [x9, x24, lsl #3]
-    sub sp, sp, #16
-    str x9, [sp]
-    str wzr, [sp, #8]                   // r = 0
-2:  ldr w10, [sp, #8]
-    cmp w10, w26
-    b.hs 3f
-    cbz w10, 4f
-    ADDR x0, t_comma_sp
-    mov x1, #t_comma_sp_len
-    bl SYM(out_bytes)
-    ldr w10, [sp, #8]
-4:  ldr x9, [sp]
-    uxtw x11, w10
-    lsl x11, x11, #4
-    add x16, x9, x11
-    ldp x0, x1, [x16]
-    bl strip_last_colon
-    mov x1, x0
-    cbz x1, 5f
-    ldr w10, [sp, #8]
-    ldr x9, [sp]
-    uxtw x11, w10
-    lsl x11, x11, #4
-    ldr x0, [x9, x11]
-    bl SYM(out_bytes)
-5:  ldr w10, [sp, #8]
-    add w10, w10, #1
-    str w10, [sp, #8]
-    b 2b
-3:  add sp, sp, #16
-    ADDR x0, t_rbrack_nl
-    mov x1, #t_rbrack_nl_len
-    bl SYM(out_bytes)
-    b .Lebt_next
-
-.Lebt_detailed:
-    ADDR x0, t_blocked_by_det
-    mov x1, #t_blocked_by_det_len
-    bl SYM(out_bytes)
-
-    ldr x9, [x19, #RS_REASONS_PTR]
-    ldr x9, [x9, x24, lsl #3]
-    sub sp, sp, #32
-    str x9, [sp]                        // reasons ptr
-    str wzr, [sp, #8]                   // r = 0
-6:  ldr w10, [sp, #8]
-    cmp w10, w26
-    b.hs 9f
-    ADDR x0, t_bullet
-    mov x1, #t_bullet_len
-    bl SYM(out_bytes)
-
-    ldr w10, [sp, #8]
-    ldr x9, [sp]
-    uxtw x11, w10
-    lsl x11, x11, #4
-    add x16, x9, x11
-    ldp x0, x1, [x16]
-    stp x0, x1, [sp, #16]               // save full reason STR
-    bl strip_last_colon
-    mov x2, x0                          // bid len
-    ldr x1, [sp, #16]                   // bid ptr
-    add x0, x19, #RS_SET
-    bl SYM(set_find)
-    tbnz x0, #63, 7f
-    ldr x9, [x19, #(RS_SET + S_ISSUES)]
-    mov x10, #ISSUE_SIZE
-    madd x25, x0, x10, x9               // blocker ISSUE* (reuses x25 safely; reloaded next row)
-    ldr w9, [x25, #I_BITS]
-    tbnz w9, #2, 7f                     // wisp -> not found
-
-    // Found: "id: clean(title) [Pprio] [clean(status)]\n"
-    mov x0, x25
-    mov x1, #I_ID
-    add x2, sp, #(32 + 80)
-    bl get_issue_str
-    tbnz x0, #63, .Lebt_det_bad
-    ldp x0, x1, [sp, #(32 + 80)]
-    cbz x1, 10f
-    bl SYM(out_bytes)
-10: ADDR x0, t_colon_sp
-    mov x1, #t_colon_sp_len
-    bl SYM(out_bytes)
-    mov x0, x25
-    mov x1, #I_TITLE
-    add x2, sp, #(32 + 80)
-    bl get_issue_str
-    tbnz x0, #63, .Lebt_det_bad
-    ldp x0, x1, [sp, #(32 + 80)]
-    bl out_clean
-    ADDR x0, t_det_p
-    mov x1, #t_det_p_len
-    bl SYM(out_bytes)
-    ldr w0, [x25, #I_PRIORITY]
-    bl SYM(out_u64)
-    ADDR x0, t_mid_bracket
-    mov x1, #t_mid_bracket_len
-    bl SYM(out_bytes)
-    mov x0, x25
-    mov x1, #I_STATUS
-    add x2, sp, #(32 + 80)
-    bl get_issue_str
-    tbnz x0, #63, .Lebt_det_bad
-    ldp x0, x1, [sp, #(32 + 80)]
-    bl out_clean
-    ADDR x0, t_rbrack_nl
-    mov x1, #t_rbrack_nl_len
-    bl SYM(out_bytes)
-    b 8f
-
-7:  // Not found (e.g. external:): "clean(reason) (not found)\n"
-    ldp x0, x1, [sp, #16]
-    bl out_clean
-    ADDR x0, t_not_found_nl
-    mov x1, #t_not_found_nl_len
-    bl SYM(out_bytes)
-
-8:  ldr w10, [sp, #8]
-    add w10, w10, #1
-    str w10, [sp, #8]
-    b 6b
-
-.Lebt_det_bad:
-    add sp, sp, #32
-    b .Lebt_bad
-
-9:  add sp, sp, #32
-
-.Lebt_next:
-    add x23, x23, #1
-    b .Lebt_row
-
-.Lebt_ok:
-    mov x0, #0
-    b .Lebt_ret
-.Lebt_bad:
-    mov x0, #NOT_MINE
-.Lebt_ret:
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+    mov x0, x22
+    bl SYM(out_as_note_first)
+2:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #48
     ret
 
 NOTE_STACK
