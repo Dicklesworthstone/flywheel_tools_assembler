@@ -1,9 +1,11 @@
-// held.S (arm64): the locks that `br` holds while a command reads (main.rs, startup), and a second run for a read that somebody's commit came into.
+// held.S (arm64): the locks that `br` holds while a command reads (main.rs, startup), and a second run for a command that somebody's commit came into.
 // `br` takes its locks first and reads then. Here nothing may be locked before it is sure that there is an answer: so the command reads, main.S
 // takes the locks (read_settle), and if the database isn't what it was, the command runs once more, now under them. They stay until the
 // program ends, as br's do.
 //   Most reads (br's "fast open") hold the lease of those who have the database open, .br-db-openers-*.lock, and never wait for a writer.
 //   The others hold .write.lock and .br-db-write-*.lock, too: they wait for a writer, as long as --lock-timeout says, and then end with br's error.
+//   A command that isn't a read begins anew as well, as long as it has changed nothing (rt_changed, in rt.S): then all that this program knows is as
+// it was before the first run, and no file is open. br holds its locks from the start, so there nobody can come in between.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
@@ -21,7 +23,10 @@
 #define HE_LOOK (HE_HOLD + H_SIZE)
 #define HE_NOW (HE_LOOK + LOOK_SIZE)
 #define HE_TRACKER (HE_NOW + LOOK_SIZE)    // SETUP *: whose locks hold_take was asked for last
-#define HE_SIZE (HE_TRACKER + 16)
+#define HE_SNAP (HE_TRACKER + 8)           // CTX_SNAP as it was when hold_take was called first: the look that the command began with
+#define HE_COPY (HE_TRACKER + 16)          // u8 *: what the program knew before the first run (rt_state)
+#define HE_STATE (HE_TRACKER + 24)         // u8 *, u64: where that belongs, and its length
+#define HE_SIZE (HE_TRACKER + 48)
 
 #define RUNS_MOST 20
 #define READ_AGAIN -2
@@ -48,9 +53,10 @@ he_table:
     .byte CMD_COORDINATION, HE_FAST, CMD_COORDINATION_STATUS, HE_FAST, CMD_SCHEDULER, HE_FAST
     .byte CMD_EPIC_STATUS, HE_FAST, CMD_LABEL_LIST_ALL, HE_FAST, CMD_LABEL_LIST, HE_LABEL_LIST
     .byte CMD_QUERY_LIST, HE_FAST, CMD_QUERY_RUN, HE_FAST
-    .byte CMD_CONFIG_LIST, HE_LOCKED, CMD_CONFIG_GET, HE_LOCKED, CMD_GATE_LIST, HE_LOCKED, 0xff
+    .byte CMD_CONFIG_LIST, HE_LOCKED, CMD_CONFIG_GET, HE_LOCKED, CMD_GATE_LIST, HE_LOCKED, CMD_GRAPH, HE_FAST, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
+BSS_SYM(clock_given, 8, 3)          // not 0 with --now (line.S): then the time stands still
 
 TEXT
 
@@ -181,9 +187,38 @@ he_moved:
     ldp x29, x30, [sp], #32
     ret
 
+// he_copy(to, from, n) (leaf)
+.p2align 2
+he_copy:
+    cmp x2, #8
+    b.lo 2f
+1:  ldr x9, [x1], #8
+    str x9, [x0], #8
+    sub x2, x2, #8
+    cmp x2, #8
+    b.hs 1b
+2:  cbz x2, 9f
+    ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    sub x2, x2, #1
+    b 2b
+9:  ret
+
+// he_place(x0 = the address of a BSS_SYM) -> where the copy has it (leaf)
+.p2align 2
+he_place:
+    ADDR x9, SYM(g_held)
+    ldr x10, [x9, #HE_STATE]
+    ldr x11, [x9, #HE_COPY]
+    sub x0, x0, x10
+    add x0, x0, x11
+    ret
+
 // he_anew() -> 1, and everything is as it was before the first run; or 0 if it has run often enough
 .p2align 2
 he_anew:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     ADDR x9, SYM(g_held)
     ldr x10, [x9, #HE_RUNS]
     cmp x10, #RUNS_MOST
@@ -191,21 +226,54 @@ he_anew:
     add x10, x10, #1
     str x10, [x9, #HE_RUNS]
     str xzr, [x9, #HE_SETUP]
-    ADDR x11, SYM(g_ctx)
-    ldp x12, x13, [x9, #HE_FLAGS]
-    str x12, [x11, #CTX_FLAGS]
-    str x13, [x11, #CTX_OUT_LEN]
-    ldp x12, x13, [x9, #HE_NOTE]
-    stp x12, x13, [x11, #CTX_NOTE]
-    str xzr, [x11, #CTX_FAULT]
-    str xzr, [x11, #CTX_SNAP]
-    ADDR x9, SYM(note_first)
-    str xzr, [x9]
-    ADDR x9, SYM(g_pol_state)       // the warning about unknown keys of the policy went with the note
-    str xzr, [x9]
+    str xzr, [x9, #HE_TRACKER]
+    str xzr, [x9, #HE_SNAP]
+    ADDR x0, SYM(g_held)            // what stays goes into the copy: this,
+    bl he_place
+    ADDR x1, SYM(g_held)
+    mov x2, #HE_SIZE
+    bl he_copy
+    ADDR x0, SYM(g_ctx)             // what is taken of the arena,
+    bl he_place
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_ARENA_CUR]
+    str x10, [x0, #CTX_ARENA_CUR]
+    ADDR x0, SYM(rt_files)          // and which files are open
+    bl he_place
+    ADDR x9, SYM(rt_files)
+    ldr x10, [x9]
+    str x10, [x0]
+    ADDR x9, SYM(g_held)
+    ldr x1, [x9, #HE_COPY]
+    ldr x0, [x9, #HE_STATE]
+    ldr x2, [x9, #(HE_STATE + 8)]
+    bl he_copy
+    bl SYM(clock_anew)
     mov x0, #1
-    ret
+    b 9f
 8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// he_close_all(): no file is open any more, and so no lock is held
+//   x19 the bits  x20 the file
+.p2align 2
+he_close_all:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x9, SYM(rt_files)
+    ldr x19, [x9]
+    mov x20, #0
+1:  cbz x19, 9f
+    tbz x19, #0, 2f
+    mov x0, x20
+    bl SYM(sys_close)
+2:  lsr x19, x19, #1
+    add x20, x20, #1
+    b 1b
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // SETUP *open_tracker(void): the tracker whose database is open, for a read or under a write's locks, or 0
@@ -224,8 +292,22 @@ FN(open_tracker)
 3:  ret
 END(open_tracker)
 
+// void clock_anew(void): the time of this command is now. br holds its lock before it looks at anything, so all that it writes down has a time
+// behind the wait, and behind what others wrote meanwhile
+FN(clock_anew)
+    ADDR x9, SYM(clock_given)
+    ldr x9, [x9]
+    cbnz x9, 1f
+    ADDR x0, SYM(g_ctx)
+    add x0, x0, #CTX_NOW_SEC
+    b SYM(sys_clock)
+1:  ret
+END(clock_anew)
+
 // void read_begin(void): main.S, before the command runs
 FN(read_begin)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     ADDR x9, SYM(g_ctx)
     ADDR x10, SYM(g_held)
     ldr x11, [x9, #CTX_FLAGS]
@@ -233,8 +315,35 @@ FN(read_begin)
     stp x11, x12, [x10, #HE_FLAGS]
     ldp x11, x12, [x9, #CTX_NOTE]
     stp x11, x12, [x10, #HE_NOTE]
+    add x0, x10, #HE_STATE
+    bl SYM(rt_state)
+    ADDR x9, SYM(g_held)
+    ldr x0, [x9, #(HE_STATE + 8)]
+    bl SYM(arena_alloc)
+    ADDR x9, SYM(g_held)
+    str x0, [x9, #HE_COPY]
+    ldr x1, [x9, #HE_STATE]
+    ldr x2, [x9, #(HE_STATE + 8)]
+    bl he_copy
+    ldp x29, x30, [sp], #16
     ret
 END(read_begin)
+
+// void changes_done(void): what this command has changed so far is whole in itself, as an old database that was rebuilt, so it may begin anew after it.
+// What g_notice says of it stays
+FN(changes_done)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(rt_changed)
+    str xzr, [x9]
+    ADDR x0, SYM(g_notice)
+    bl he_place
+    ADDR x9, SYM(g_notice)
+    ldp x10, x11, [x9]
+    stp x10, x11, [x0]
+    ldp x29, x30, [sp], #16
+    ret
+END(changes_done)
 
 // void read_watch(SETUP *setup): a command that reads the database without rows_open says so here, before its first read, also if there is none
 FN(read_watch)
@@ -310,9 +419,59 @@ he_error:
     str xzr, [x9, #CTX_FAULT]
     ret
 
-// int64_t read_again(int64_t status): main.S, behind the command, with what it returned. READ_AGAIN if it is a read that somebody's commit came
-// into: then an error or a NOT_MINE of this run counts for nothing. Else what the command returned, or the status of br's error in its place.
-// What isn't in the table above ends with NOT_MINE if somebody has committed.
+// int64_t command_again(void): for a command that ends with NOT_MINE. READ_AGAIN if somebody else's commit may be the reason, and it has changed nothing
+// so far: then it has to run once more. Else NOT_MINE, or the status of br's error where a writer goes on for longer than --lock-timeout
+//   x19 HELD  x20 SETUP
+FN(command_again)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x19, SYM(g_held)
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    ldr x9, [x19, #HE_SNAP]         // it has let go of its look, or taken another one, once it had the locks
+    cbz x9, 1f
+    ADDR x10, SYM(g_ctx)
+    str x9, [x10, #CTX_SNAP]
+1:  bl he_setup
+    mov x20, x0
+    cbnz x20, 2f
+    ldr x20, [x19, #HE_TRACKER]
+    cbz x20, 8f                     // it has nothing to do with a tracker
+2:  ldr x9, [x19, #HE_HELD]
+    cbz x9, 3f
+    str xzr, [x19, #HE_HELD]
+    add x0, x19, #HE_HOLD
+    bl SYM(hold_drop)
+3:  bl he_close_all
+    bl he_moved
+    cbnz x0, 6f
+    mov x0, x20
+    bl he_writer
+    cbz x0, 5f
+    mov x0, #HOLD_TWO
+    mov x1, x20
+    bl he_take
+    cbz x0, 6f
+    bl he_error
+    b 9f
+5:  ldr x9, [x19, #HE_DOUBTS]
+    cbnz x9, 8f
+    mov x9, #1
+    str x9, [x19, #HE_DOUBTS]
+6:  bl he_anew
+    cbz x0, 8f
+    mov x0, #READ_AGAIN
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(command_again)
+
+// int64_t read_again(int64_t status): main.S, behind the command, with what it returned. READ_AGAIN if somebody's commit came into it:
+// then an error or a NOT_MINE of this run counts for nothing. Else what the command returned, or the status of br's error in its place.
 //   A read without an answer may have come between a writer's commit and its new issues.jsonl: the two don't belong together then. `br` waits for
 // the writer there, with the writer's locks, and looks again.
 //   x19 the status  x20 HELD  x21 SETUP
@@ -333,7 +492,7 @@ FN(read_again)
     cmn x19, #1
     b.ne 8f
     bl he_setup
-    cbz x0, 8f
+    cbz x0, 71f                     // an import before it came to nothing, perhaps
     mov x21, x0
     ldr x9, [x20, #HE_HELD]
     tst x9, #HOLD_WRITE
@@ -356,9 +515,11 @@ FN(read_again)
     mov x0, #READ_AGAIN
     b 9f
 7:  cmn x19, #1
-    b.eq 8f
+    b.eq 71f
     bl SYM(store_unchanged)
-    cbnz x0, 9f
+    cbz x0, 8f
+71: bl SYM(command_again)
+    b 9f
 8:  mov x0, x19
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -468,6 +629,12 @@ END(read_settle)
 FN(read_release)
     ADDR x9, SYM(g_held)
     str x0, [x9, #HE_TRACKER]
+    ldr x10, [x9, #HE_SNAP]
+    cbnz x10, 2f
+    ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_SNAP]
+    str x10, [x9, #HE_SNAP]
+2:
     ldr x10, [x9, #HE_HELD]
     cbz x10, 1f
     str xzr, [x9, #HE_HELD]

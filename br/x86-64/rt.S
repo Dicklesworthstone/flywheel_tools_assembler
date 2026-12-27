@@ -6,6 +6,13 @@
 #include "sysdef.h"
 
 BSS_SYM(g_ctx, CTX_SIZE, 6)
+BSS_SYM(rt_changed, 8, 3)           // not 0 once this program has changed something, started a program, or read its standard input
+BSS_SYM(rt_files, 8, 3)             // a bit for each file that is open, of the first 64
+
+.macro CHANGES
+    lea rax, [rip + SYM(rt_changed)]
+    mov [rax], rax
+.endm
 
 TEXT
 
@@ -45,19 +52,22 @@ END(main)
     movsxd rax, eax
     ERRNO
 .endm
-FN(sys_open)
+rt_open:
     or esi, O_CLOEXEC               // no program that we start gets it
     CALL_LIBC32 _open
-END(sys_open)
 FN(sys_read)
+    test rdi, rdi
+    jnz 3f
+    CHANGES                         // what was read there is gone
+3:
     CALL_LIBC _read
 END(sys_read)
 FN(sys_write)
+    CHANGES
     CALL_LIBC _write
 END(sys_write)
-FN(sys_close)
+rt_close:
     CALL_LIBC32 _close
-END(sys_close)
 FN(sys_fstat)
     CALL_LIBC32 _fstat$INODE64
 END(sys_fstat)
@@ -120,24 +130,30 @@ FN(sys_clock)
 END(sys_clock)
 // ---- What a write needs. api.h says what each is
 FN(sys_rename)
+    CHANGES
     CALL_LIBC32 _rename
 END(sys_rename)
 FN(sys_unlink)
+    CHANGES
     CALL_LIBC32 _unlink
 END(sys_unlink)
 FN(sys_mkdir)
+    CHANGES
     CALL_LIBC32 _mkdir
 END(sys_mkdir)
 FN(sys_chmod)
+    CHANGES
     CALL_LIBC32 _chmod
 END(sys_chmod)
 FN(sys_ftruncate)
+    CHANGES
     CALL_LIBC32 _ftruncate
 END(sys_ftruncate)
 FN(sys_pread)
     CALL_LIBC _pread
 END(sys_pread)
 FN(sys_pwrite)
+    CHANGES
     CALL_LIBC _pwrite
 END(sys_pwrite)
 FN(sys_flock)
@@ -220,6 +236,7 @@ END(sys_sleep)
 // sys_spawn(name, argv, envp, folder, i32 fds[3]): its pid, or -errno if it can't be started. The name is looked for in PATH. fds become its
 // first three files, -1 leaves one as it is; none may be below 3. folder may be 0
 FN(sys_spawn)
+    CHANGES
     push rbp
     mov rbp, rsp
     push rbx
@@ -359,23 +376,26 @@ END(_start)
     syscall
     ret
 .endm
-FN(sys_open)
+rt_open:
     mov r10, rdx
     mov edx, esi
     or edx, O_CLOEXEC               // no program that we start gets it
     mov rsi, rdi
     mov rdi, AT_FDCWD
     CALL_KERNEL NR_openat
-END(sys_open)
 FN(sys_read)
+    test rdi, rdi
+    jnz 3f
+    CHANGES                         // what was read there is gone
+3:
     CALL_KERNEL NR_read
 END(sys_read)
 FN(sys_write)
+    CHANGES
     CALL_KERNEL NR_write
 END(sys_write)
-FN(sys_close)
+rt_close:
     CALL_KERNEL NR_close
-END(sys_close)
 FN(sys_fstat)
     CALL_KERNEL NR_fstat
 END(sys_fstat)
@@ -439,15 +459,19 @@ FN(sys_stat)
     CALL_KERNEL NR_newfstatat
 END(sys_stat)
 FN(sys_rename)
+    CHANGES
     CALL_KERNEL NR_rename
 END(sys_rename)
 FN(sys_unlink)
+    CHANGES
     CALL_KERNEL NR_unlink
 END(sys_unlink)
 FN(sys_mkdir)
+    CHANGES
     CALL_KERNEL NR_mkdir
 END(sys_mkdir)
 FN(sys_chmod)
+    CHANGES
     CALL_KERNEL NR_chmod
 END(sys_chmod)
 FN(sys_readlink)
@@ -458,6 +482,7 @@ FN(sys_pread)
     CALL_KERNEL NR_pread64
 END(sys_pread)
 FN(sys_pwrite)
+    CHANGES
     mov r10, rcx
     CALL_KERNEL NR_pwrite64
 END(sys_pwrite)
@@ -465,6 +490,7 @@ FN(sys_fsync)
     CALL_KERNEL NR_fsync
 END(sys_fsync)
 FN(sys_ftruncate)
+    CHANGES
     CALL_KERNEL NR_ftruncate
 END(sys_ftruncate)
 FN(sys_flock)
@@ -520,6 +546,7 @@ END(sys_sleep)
 // empty one: the first that can be run is it (glibc's execvpe). fds become its first three files, -1 leaves one as it is; none may be
 // below 3. folder may be 0. The child runs in our memory, on this very frame, until it is the program (or has written why it can't be)
 FN(sys_spawn)
+    CHANGES
     push rbx
     push r12
     push r13
@@ -648,6 +675,49 @@ FN(sys_exit)
     ud2
 END(sys_exit)
 #endif
+
+// sys_open(path, flags, mode). To make a file that has to be new, or to empty one, is a change. A lock's file isn't: who comes next makes it, too
+FN(sys_open)
+    push rbp
+    mov rbp, rsp
+    test esi, (O_TRUNC | O_EXCL)
+    jz 1f
+    CHANGES
+1:  call rt_open
+    test rax, rax
+    js 3f
+    cmp rax, 64
+    jae 2f
+    bts qword ptr [rip + SYM(rt_files)], rax
+    jmp 3f
+2:  mov rcx, rax                    // nobody will know that it is open
+    CHANGES
+    mov rax, rcx
+3:  pop rbp
+    ret
+END(sys_open)
+FN(sys_close)
+    cmp rdi, 64
+    jae 1f
+    btr qword ptr [rip + SYM(rt_files)], rdi
+1:  jmp rt_close
+END(sys_close)
+
+// rt_state(u64 out[2]): where the memory of all BSS_SYMs begins, and its length. It is all that the program keeps from one step to the next, but for
+// the arena
+FN(rt_state)
+#ifdef __APPLE__
+    lea rax, [rip + section$start$__DATA$__common]
+    lea rcx, [rip + section$end$__DATA$__common]
+#else
+    lea rax, [rip + __bss_start]
+    lea rcx, [rip + _end]
+#endif
+    sub rcx, rax
+    mov [rdi], rax
+    mov [rdi + 8], rcx
+    ret
+END(rt_state)
 
 // rt_init(argc, argv, envp): the context, and address space for the arena and the answer. Pages come as they are touched.
 FN(rt_init)

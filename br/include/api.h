@@ -539,6 +539,8 @@ int64_t error_prefix_mismatch(const STR *expected, const STR *found);
 int64_t error_import_collision(int64_t count);
 int64_t error_dependency_cycle(const uint8_t *path, uint64_t n);
 int64_t error_self_dependency(const uint8_t *id, uint64_t n);
+const STR *link_outside(const STR *type, const STR *id, const STR *target);
+int64_t link_refused(const STR *type, const STR *id, const STR *target);
 int64_t error_dependency_not_found(const uint8_t *id, uint64_t n);
 int64_t error_duplicate_dependency(const STR *from, const STR *to);
 int64_t error_has_dependents(const uint8_t *id, uint64_t n, int64_t count);
@@ -694,6 +696,9 @@ int64_t read_again(int64_t status);                              /* behind the c
 int64_t read_settle(int64_t status);                             /* once a read has its answer: takes the locks. -> a status, NOT_MINE, or -2: run it once more */
 void read_watch(SETUP *setup);                                   /* a command that reads the database without rows_open says so before its first read */
 void read_release(SETUP *setup);                                 /* hold_take calls it: its locks are for this tracker */
+void clock_anew(void);                                           /* hold_take calls it: the time that this command writes down is now, but for --now */
+int64_t command_again(void);                                     /* main.S, for a command that ends with NOT_MINE behind read_again: -2 if it has to run once more, NOT_MINE, or a status */
+void changes_done(void);                                         /* what the command has changed so far is whole in itself (an old database, rebuilt): it may begin anew after it */
 SETUP *open_tracker(void);                                       /* whose database is open, for a read or under a write's locks, or 0 */
 
 /* damage.S, refuse.S: br's words for a database that can't be opened, or that is found damaged later. Those that end with _err put them out and

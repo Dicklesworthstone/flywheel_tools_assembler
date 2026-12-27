@@ -2535,7 +2535,10 @@ f_hold_take_impl:
     str x9, [x21, #H_HELD]
 
 .Lht_ok:
-    mov x0, #0
+    tbz x20, #0, 6f                 // HOLD_WRITE
+    tbnz x20, #6, 6f                // HOLD_ADD
+    bl SYM(clock_anew)
+6:  mov x0, #0
     b .Lht_ret
 
 .Lht_drop_notmine:

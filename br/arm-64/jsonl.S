@@ -3729,6 +3729,15 @@ jl_parse_issue:
     bl SYM(k_equal)
     cbnz x0, .Lpi_fail              // self-dependency!
 .Lpi_dp1_n:
+    ldr w9, [x21, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne .Lpi_dp1_o                 // nobody imports it
+    add x0, x25, #D_TYPE
+    add x1, x21, #I_ID
+    add x2, x25, #D_TARGET
+    bl SYM(link_outside)
+    cbnz x0, .Lpi_fail              // a parent in another project
+.Lpi_dp1_o:
     add x24, x24, #1
     cmp x24, x22
     b.lo .Lpi_dp1

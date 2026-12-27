@@ -4095,6 +4095,8 @@ l_commit_opt:
     add x1, x9, #CTX_NOW_SEC
     add x2, x9, #CTX_NOW_NSEC
     bl l_parse_now
+    ADDR x9, SYM(clock_given)
+    str x9, [x9]
     b 44f
 43: cmp w24, #OPT_FORMAT
     b.ne 44f

@@ -148,7 +148,7 @@ FN(br_main)
     cbnz x0, 8f
     mov x0, x20
     bl SYM(sync_settle)
-    cbnz x0, 8f
+    cbnz x0, 47f
     cbz x21, 46f
     mov x0, x20
     bl SYM(read_settle)             // the locks that `br` reads with
@@ -159,7 +159,16 @@ FN(br_main)
     mov x20, x0
 46:
     bl SYM(pending_settle)          // the database that an import before the command made
-    cbnz x0, 8f
+    cbz x0, 5f
+47: cbz x21, 8f                     // somebody else's commit was faster
+    bl SYM(command_again)
+    cmn x0, #2
+    b.eq 41b
+    cmn x0, #1
+    b.eq 8f
+    mov x20, x0
+    mov x21, #0
+    b 45b
 5:  ADDR x9, SYM(g_notice)
     ldp x1, x2, [x9]
     cbz x2, 55f

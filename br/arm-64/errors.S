@@ -2929,6 +2929,79 @@ FN(error_dependency_cycle)
     ret
 END(error_dependency_cycle)
 
+// const STR *link_outside(const STR *type, const STR *id, const STR *target) -> 0, or that one of the two that is an issue of another project, if
+// the link is one of a child to its parent: br refuses it (validate_parent_child_endpoints)
+FN(link_outside)
+    ldp x9, x10, [x0]
+    cmp x10, #12
+    b.ne 8f
+    ADDR x11, je_parent
+1:  ldrb w12, [x9], #1
+    ldrb w13, [x11], #1
+    sub w14, w12, #'A'
+    cmp w14, #26
+    b.hs 2f
+    orr w12, w12, #0x20
+2:  cmp w12, w13
+    b.ne 8f
+    subs x10, x10, #1
+    b.ne 1b
+    mov x0, x1
+3:  ldp x9, x10, [x0]
+    cmp x10, #9
+    b.lo 5f
+    ADDR x11, je_external
+    mov x10, #9
+4:  ldrb w12, [x9], #1
+    ldrb w13, [x11], #1
+    cmp w12, w13
+    b.ne 5f
+    subs x10, x10, #1
+    b.ne 4b
+    ret
+5:  cmp x0, x2
+    b.eq 8f
+    mov x0, x2
+    b 3b
+8:  mov x0, #0
+    ret
+END(link_outside)
+
+// int64_t link_refused(const STR *type, const STR *id, const STR *target) -> 0, or the status of br's refusal of such a link
+//   x19 what link_outside found  x20 the field's name  x21 CTX_OUT_LEN
+FN(link_refused)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] STR
+    mov x19, x1
+    bl SYM(link_outside)
+    cbz x0, 9f
+    ADDR x20, je_f_from
+    cmp x0, x19
+    b.eq 1f
+    ADDR x20, je_f_to
+1:  mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, je_dep_local
+    mov x1, #je_dep_local_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19]
+    bl SYM(out_bytes)
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(out_taken)
+    mov x0, x20
+    ldp x1, x2, [sp, #48]
+    bl SYM(error_validation)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(link_refused)
+
 // int64_t error_self_dependency(const uint8_t *id, uint64_t n)
 FN(error_self_dependency)
     stp x29, x30, [sp, #-112]!
@@ -3540,6 +3613,11 @@ TEXT_LIT je_mv_cclose,   "]}"
 je_f_cmt_iid:   .asciz "comment.issue_id"
 je_f_cmt_id:    .asciz "comment.id"
 je_f_dep_iid:   .asciz "dependency.issue_id"
+je_f_from:      .asciz "issue_id"
+je_f_to:        .asciz "depends_on_id"
+je_parent:      .ascii "parent-child"
+je_external:    .ascii "external:"
+TEXT_LIT je_dep_local, "parent-child dependencies must link local issues: "
 je_f_content:   .asciz "content"
 je_f_author:    .asciz "author"
 
@@ -9420,7 +9498,12 @@ FN(error_jsonl)
     ldp x1, x2, [sp, #216]
     bl SYM(error_validation)
     b 99f
-69: add x28, x28, #1
+69: add x0, x23, #PDEP_TYPE
+    add x1, x25, #PI_ID
+    add x2, x23, #PDEP_TARGET
+    bl SYM(link_refused)
+    cbnz x0, 99f
+    add x28, x28, #1
     b 62b
 
 70: // Comment content / author checks (single error -> error_validation; multi-error -> ValidationErrors)

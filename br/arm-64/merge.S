@@ -7031,7 +7031,12 @@ mg_validate_unstored:
     ldp x0, x1, [x23, #I_ID]
     bl SYM(error_self_dependency)
     b .Lmvu_ret
-33: add x26, x26, #1
+33: add x0, x27, #D_TYPE
+    mov x1, x23
+    add x2, x27, #D_TARGET
+    bl SYM(link_refused)
+    cbnz x0, .Lmvu_ret
+    add x26, x26, #1
     b 32b
 
 34: // Comments: issue_id == rec.id, non-empty text/author, no NUL in text, author <= 200, dup positive id if MF_WHOLE_CMTS

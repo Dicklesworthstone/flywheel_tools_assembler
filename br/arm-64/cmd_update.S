@@ -8378,6 +8378,9 @@ u_exec_txn:
     str xzr, [x22, #SU_OPENED]
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
+    ldp x10, x11, [x9, #CTX_NOW_SEC]    // hold_take has read the clock again
+    str x10, [x19, #UC_NOW]
+    str w11, [x19, #(UC_NOW + 8)]
 
     // Step 0 pre-lock error emitted under HOLD_TWO (before HOLD_JSONL!)
     ldr x9, [x19, #UC_PRE_ERR_KIND]

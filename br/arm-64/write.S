@@ -3408,6 +3408,9 @@ FN(write_one)
     str xzr, [x19, #SU_OPENED]
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
+    ldp x25, x26, [x9, #CTX_NOW_SEC]    // hold_take has read the clock again
+    str x25, [x23, #(WW_CHANGE + CH_NOW)]
+    str w26, [x23, #(WW_CHANGE + CH_NOW + 8)]
 
     // Map old issues.jsonl if currently present as a regular file under locks
     mov x0, x19
@@ -4335,6 +4338,9 @@ FN(write_run)
     str xzr, [x19, #SU_OPENED]
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
+    ldp x25, x26, [x9, #CTX_NOW_SEC]    // as in write_one
+    str x25, [x23, #(WR_WC + WC_CHANGE + CH_NOW)]
+    str w26, [x23, #(WR_WC + WC_CHANGE + CH_NOW + 8)]
 
     // Map old issues.jsonl if currently present as a regular file under locks
     mov x0, x19
