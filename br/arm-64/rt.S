@@ -537,19 +537,27 @@ END(sys_sleep)
 // ---- Starting a program. spawn.S is the one that calls these
 // sys_spawn(paths, argv, envp, folder, i32 fds[3]): its pid, or -errno if it can't be started. paths are C strings, one behind the other, and an
 // empty one: the first that can be run is it (glibc's execvpe). fds become its first three files, -1 leaves one as it is; none may be
-// below 3. folder may be 0. The child runs in our memory, on this very frame, until it is the program (or has written why it can't be)
+// below 3. folder may be 0. The child runs in our memory, on this very frame, until it is the program (or has written why it can't be).
+// Under qemu it has a copy of our memory, so the reason comes through a pipe, too, which is closed once it is the program
 FN(sys_spawn)
     CHANGES
     sub sp, sp, #48
     stp xzr, xzr, [sp]             // struct sigaction: the default
     stp xzr, xzr, [sp, #16]
-    str xzr, [sp, #32]             // why it can't be started
+    str xzr, [sp, #32]             // why it can't be started. The pipe is at 40
     mov x9, x0
     mov x10, x1
     mov x11, x2
     mov x12, x3
     mov x13, x4
-    mov x0, #CLONE_LIKE_VFORK
+    add x0, sp, #40
+    mov x1, #O_CLOEXEC
+    mov x8, #NR_pipe2
+    svc #0
+    tbz x0, #63, 20f
+    mov x0, #-1                    // without one, then
+    str x0, [sp, #40]
+20: mov x0, #CLONE_LIKE_VFORK
     mov x1, #0
     mov x2, #0
     mov x3, #0
@@ -557,10 +565,25 @@ FN(sys_spawn)
     mov x8, #NR_clone
     svc #0
     cbz x0, 3f
-    tbnz x0, #63, 2f
+    mov x9, x0
+    ldrsw x0, [sp, #44]
+    mov x8, #NR_close
+    svc #0
+    tbnz x9, #63, 22f
+21: ldrsw x0, [sp, #40]
+    add x1, sp, #32
+    mov x2, #8
+    mov x8, #NR_read
+    svc #0
+    cmn x0, #E_INTR
+    b.eq 21b
+22: ldrsw x0, [sp, #40]
+    mov x8, #NR_close
+    svc #0
+    mov x0, x9
+    tbnz x9, #63, 2f
     ldr x10, [sp, #32]
     cbz x10, 2f
-    mov x9, x0
 1:  mov x0, x9
     mov x1, #0
     mov x2, #0
@@ -622,7 +645,14 @@ FN(sys_spawn)
 8:  cbz x14, 9f
     mov x0, #-E_ACCES
 9:  str x0, [sp, #32]
-    mov x0, #127
+    ldrsw x0, [sp, #44]
+    cmp x0, #3                     // below that it may be one of the program's own files by now
+    b.lt 91f
+    add x1, sp, #32
+    mov x2, #8
+    mov x8, #NR_write
+    svc #0
+91: mov x0, #127
     mov x8, #NR_exit_group
     svc #0
     brk #1

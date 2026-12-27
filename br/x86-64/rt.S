@@ -544,7 +544,8 @@ END(sys_sleep)
 // ---- Starting a program. spawn.S is the one that calls these
 // sys_spawn(paths, argv, envp, folder, i32 fds[3]): its pid, or -errno if it can't be started. paths are C strings, one behind the other, and an
 // empty one: the first that can be run is it (glibc's execvpe). fds become its first three files, -1 leaves one as it is; none may be
-// below 3. folder may be 0. The child runs in our memory, on this very frame, until it is the program (or has written why it can't be)
+// below 3. folder may be 0. The child runs in our memory, on this very frame, until it is the program (or has written why it can't be).
+// Under qemu it has a copy of our memory, so the reason comes through a pipe, too, which is closed once it is the program
 FN(sys_spawn)
     CHANGES
     push rbx
@@ -563,8 +564,15 @@ FN(sys_spawn)
     mov [rsp + 8], rax
     mov [rsp + 16], rax
     mov [rsp + 24], rax
-    mov [rsp + 32], rax             // why it can't be started
-    mov edi, CLONE_LIKE_VFORK
+    mov [rsp + 32], rax             // why it can't be started. The pipe is at 40
+    lea rdi, [rsp + 40]
+    mov esi, O_CLOEXEC
+    mov eax, NR_pipe2
+    syscall
+    test rax, rax
+    jns 20f
+    mov qword ptr [rsp + 40], -1    // without one, then
+20: mov edi, CLONE_LIKE_VFORK
     xor esi, esi
     xor edx, edx
     xor r10d, r10d
@@ -573,10 +581,27 @@ FN(sys_spawn)
     syscall
     test rax, rax
     jz 3f
+    mov rbx, rax
+    movsxd rdi, dword ptr [rsp + 44]
+    mov eax, NR_close
+    syscall
+    test rbx, rbx
+    js 22f
+21: movsxd rdi, dword ptr [rsp + 40]
+    lea rsi, [rsp + 32]
+    mov edx, 8
+    mov eax, NR_read
+    syscall
+    cmp rax, -E_INTR
+    je 21b
+22: movsxd rdi, dword ptr [rsp + 40]
+    mov eax, NR_close
+    syscall
+    mov rax, rbx
+    test rbx, rbx
     js 2f
     cmp qword ptr [rsp + 32], 0
     je 2f
-    mov rbx, rax
 1:  mov rdi, rbx
     xor esi, esi
     xor edx, edx
@@ -650,7 +675,14 @@ FN(sys_spawn)
     jz 9f
     mov rax, -E_ACCES
 9:  mov [rsp + 32], rax
-    mov edi, 127
+    movsxd rdi, dword ptr [rsp + 44]
+    cmp rdi, 3                      // below that it may be one of the program's own files by now
+    jl 91f
+    lea rsi, [rsp + 32]
+    mov edx, 8
+    mov eax, NR_write
+    syscall
+91: mov edi, 127
     mov eax, NR_exit_group
     syscall
     ud2
