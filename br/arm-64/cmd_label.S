@@ -118,10 +118,6 @@
 
 RODATA
 lbl_env_rust_log:   .asciz "RUST_LOG="
-lbl_env_no_color:   .asciz "NO_COLOR="
-lbl_env_term:       .asciz "TERM="
-lbl_lit_dumb:       .asciz "dumb"
-lbl_lit_unknown:    .asciz "unknown"
 lbl_lit_tombstone:  .ascii "tombstone"
 lbl_lit_events:     .ascii "events"
 lbl_lit_index:      .ascii "index"
@@ -261,23 +257,6 @@ lbl_str_eq:
     mov x2, x3
     b SYM(k_equal)
 8:  mov x0, #1
-    ret
-9:  mov x0, #0
-    ret
-
-// lbl_cstr_eq_lower(x0 = cstr, x1 = lower_cstr) -> x0 = 1 if ASCII case-insensitive equal, else 0. Leaf.
-.p2align 2
-lbl_cstr_eq_lower:
-1:  ldrb w2, [x0], #1
-    ldrb w3, [x1], #1
-    sub w4, w2, #'A'
-    cmp w4, #25
-    b.hi 2f
-    add w2, w2, #32
-2:  cmp w2, w3
-    b.ne 9f
-    cbnz w2, 1b
-    mov x0, #1
     ret
 9:  mov x0, #0
     ret
@@ -606,64 +585,26 @@ lbl_check_label:
 9:  ldp x29, x30, [sp], #16
     ret
 
-// lbl_tty_mode(x0 = u64 *is_rich_out, x1 = u64 *color_on_out) -> 0 ok, NOT_MINE if mixed-case TERM=DUMB on TTY.
-// Call after setup_open (uses setup_display_color).
+// lbl_tty_mode(x0 = u64 *is_rich_out, x1 = u64 *color_on_out) -> 0, or NOT_MINE for a terminal that rich_mode doesn't know. br takes its
+// mode from the arguments and the environment: display.color has no say here.
 .p2align 2
 lbl_tty_mode:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
     mov x19, x0
     mov x20, x1
-    str xzr, [x19]
-    str xzr, [x20]
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbnz x9, #3, .tm_plain          // F_NO_COLOR
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbz x0, .tm_plain
-    ADDR x0, lbl_env_no_color
-    bl SYM(env_find)
-    cbz x0, 1f
-    ldrb w9, [x0]
-    cbnz w9, .tm_plain
-1:  mov x21, #1                     // color_on default 1
-    ADDR x0, lbl_env_term
-    bl SYM(env_find)
-    cbz x0, 3f
-    mov x9, x0                      // save term ptr
-    ADDR x1, lbl_lit_dumb
-    bl lbl_cstr_eq_lower
-    cbz x0, 2f
-    // TERM case-insensitively "dumb": if exact "dumb" -> plain; if mixed-case "DUMB" -> NOT_MINE (crossterm color)
-    ADDR x0, lbl_env_term
-    bl SYM(env_find)
-    ADDR x1, lbl_lit_dumb
-    bl SYM(c_equal)
-    cbnz x0, .tm_plain
-    bl SYM(setup_display_color)
-    cbz x0, .tm_plain
-    mov x0, #NOT_MINE
-    b .tm_ret
-2:  ADDR x0, lbl_env_term
-    bl SYM(env_find)
-    ADDR x1, lbl_lit_unknown
-    bl lbl_cstr_eq_lower
-    cbz x0, 3f
-    mov x21, #0                     // TERM=unknown -> rich without ANSI colors
-3:  bl SYM(setup_display_color)
-    cbz x0, .tm_plain               // display.color: false -> plain
-    mov x9, #1
+    bl SYM(rich_mode)
+    tbnz x0, #63, 1f
+    cmp x0, #0
+    cset x9, ne
     str x9, [x19]
-    str x21, [x20]
-.tm_plain:
+    cmp x0, #2
+    cset x9, eq
+    str x9, [x20]
     mov x0, #0
-.tm_ret:
-    ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+1:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // lbl_color_fg(x0 = p, x1 = n) -> x0 = ANSI fg code (32..36 or 92..96). Leaf.

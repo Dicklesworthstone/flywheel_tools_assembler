@@ -138,6 +138,8 @@
 #define SC_FSQLITE_SHARED       392     // u8: 1 if FSQLITE_TRUSTED_UNIX_DATABASE or FSQLITE_TRUSTED_UNIX_GID set
 #define SC_DB_BAD               393     // u8: 1 if SU_DB exists and is non-reg/symlink/unreadable/nlink!=1/ro-fast-open
 #define SC_DB_EXISTS            394     // u8: 1 if lstat(SU_DB) succeeded
+#define SC_ONLY_PATHS           395     // u8: 1 for setup_settings
+#define SC_FOUND                396     // u8: 1 once the tracker's folder is found
 #define SC_SIZE                 512
 
 BSS_SYM(g_setup_cfg, SC_SIZE, 4)
@@ -4677,7 +4679,19 @@ s_cfg_insert:
     add x4, sp, #64                 // canon STR
     bl s_key_norm_buf
     cbz x0, 9f
-    ldp x0, x1, [sp, #48]
+    // db: a blank one doesn't hide the one of a file that counts less, so the last one that isn't blank is kept here
+    ldp x0, x1, [sp, #64]
+    ADDR x2, ck_db
+    bl s_memeq_c
+    cbz x0, 2f
+    mov x0, x21
+    mov x1, x22
+    bl s_trim_uni_impl
+    cbz x1, 2f
+    bl s_dup_z
+    ADDR x5, SYM(g_setup_cfg)
+    stp x0, x1, [x5, #SC_DB_OV_P]
+2:  ldp x0, x1, [sp, #48]
     bl s_is_startup_key
     ADDR x5, SYM(g_setup_cfg)
     cbnz x0, 1f
@@ -7050,6 +7064,36 @@ FN(setup_open_base)
     ret
 END(setup_open_base)
 
+// int64_t setup_settings(SETUP *out): only the tracker's folder and the settings, for a command that looks at no file by itself (cmd_vcs.S).
+// SU_DB and SU_JSONL are the two names as metadata.json has them, the second one 0 if it has none. -> 0; 1 if the folder is there, but the
+// settings can't be read, with br's error kept (fault_keep); or NOT_MINE, with br's error kept if it has one
+FN(setup_settings)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x1, #3
+    bl s_setup_open_impl
+    cbz x0, 9f
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w9, [x9, #SC_FOUND]
+    cbz w9, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, 9f
+    mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+END(setup_settings)
+
+// uint64_t setup_db_setting(STR *out): the database that a setting names (db:, BD_DB), as it is written there. 1, or 0 if none does
+FN(setup_db_setting)
+    ADDR x9, SYM(g_setup_cfg)
+    ldp x10, x11, [x9, #SC_DB_OV_P]
+    stp x10, x11, [x0]
+    cmp x10, #0
+    cset x0, ne
+    ret
+END(setup_db_setting)
+
 #define SO_FRAME (448 + STAT_STRUCT)
 s_setup_open_impl:
     sub sp, sp, #SO_FRAME
@@ -7073,7 +7117,7 @@ s_setup_open_impl:
     //   [sp, #448..]     STAT_STRUCT (144 bytes)
 
     mov x19, x0                     // x19 = SETUP *out
-    mov x26, x1                     // x26 = emit_fault (0 or 1)
+    mov x26, x1                     // x26 = 1: emit faults, 2: only the settings (setup_settings)
     ADDR x20, SYM(g_setup_cfg)      // x20 = g_setup_cfg *
 
     // 0. Zero SETUP (128 bytes) and g_setup_cfg (512 bytes)
@@ -7090,7 +7134,10 @@ s_setup_open_impl:
     cmp x1, #SC_SIZE
     b.lo 02b
     // Defaults
-    strb w26, [x20, #SC_EMIT_FAULT]
+    and w9, w26, #1
+    strb w9, [x20, #SC_EMIT_FAULT]
+    lsr w9, w26, #1
+    strb w9, [x20, #SC_ONLY_PATHS]
     mov w1, #1
     strb w1, [x20, #SC_HISTORY_ENABLED]
     mov w1, #-1
@@ -7458,7 +7505,8 @@ s_setup_open_impl:
     cbnz x9, 1f
     ldp x9, x10, [x19, #SU_DIR]     // found on the way up, where links and redirects are refused
     stp x9, x10, [x20, #SC_SOURCE_P]
-1:
+1:  ldrb w9, [x20, #SC_ONLY_PATHS]
+    cbnz w9, .su_have_dir
     // Normalize & classify raw_cli_db (x21, len x22) against SU_DIR
     // Reject if raw_cli_db itself is an existing directory
     mov x0, x21
@@ -7799,6 +7847,8 @@ s_setup_open_impl:
 
     // 3. We have resolved SU_DIR! Policy & routes are validated by policy.S (or policy_setup_compat).
 .su_have_dir:
+    mov w9, #1
+    strb w9, [x20, #SC_FOUND]
     b .su_load_meta
 
     // 4. Parse <SU_DIR>/metadata.json
@@ -8051,19 +8101,8 @@ s_setup_open_impl:
     bl s_dup_z
     stp x0, x1, [x20, #SC_ACTOR_P]
 
-220: // db override (trimmed non-empty)
-    mov x0, x20
-    ADDR x1, ck_db
-    add x2, sp, #112
-    bl s_cfg_find_vec
-    cbz x0, 221f
-    ldp x0, x1, [sp, #112]
-    bl s_trim_uni_impl
-    cbz x1, 221f
-    bl s_dup_z
-    stp x0, x1, [x20, #SC_DB_OV_P]
-
-221: // display.color / display_color (startup then runtime)
+220: // db override: s_cfg_insert has kept it
+    // display.color / display_color (startup then runtime)
     mov x0, x20
     ADDR x1, ck_disp_dot_col
     add x2, sp, #112
@@ -8142,7 +8181,15 @@ s_setup_open_impl:
 
     // 6. Resolve final SU_DB (with --db it is known) and SU_JSONL
 .su_resolve_paths:
-    ldrb w0, [x20, #SC_HAS_CLI_DB]
+    ldrb w9, [x20, #SC_ONLY_PATHS]
+    cbz w9, 1f
+    ldp x0, x1, [x20, #SC_META_DB_P]
+    stp x0, x1, [x19, #SU_DB]
+    ldp x0, x1, [x20, #SC_META_JSONL_P]
+    stp x0, x1, [x19, #SU_JSONL]
+    mov x0, #0
+    b .su_ret
+1:  ldrb w0, [x20, #SC_HAS_CLI_DB]
     cbnz w0, .su_jsonl_resolve
 
     // 6a. SU_DB

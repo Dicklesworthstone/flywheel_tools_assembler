@@ -49,6 +49,8 @@ void text_lossy(const char *p, uint64_t n, STR *out);            /* bytes as Str
 const char *line_global(uint32_t slot);                          /* last value of a global option (OPT_DB..OPT_NO_COLOR) from line_read(), "" for a flag, or 0 */
 int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files (with policy compat guard) */
 int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without blanket policy.yaml / routes.jsonl refusal; call policy_load / routes_load after */
+int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
+uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
 int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
 int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command follows routes.jsonl / mayor/town.json, else 0 */
 int64_t setup_cmd_opens_storage(int64_t cmd_id);                 /* 1 if setup_open makes a database for this command where only issues.jsonl is there (write_makes_db), else 0 */
@@ -691,9 +693,11 @@ int64_t cmd_audit_summary(void);
 int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
 int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues);   /* one ISSUE for each word. As issue_asked */
 
-/* cmd_lint.S, cmd_orphans.S */
+/* cmd_lint.S, cmd_orphans.S, cmd_vcs.S, sha1.S */
 int64_t cmd_lint(void);
 int64_t cmd_orphans(void);
+int64_t cmd_vcs_status(void);
+void sha1(const uint8_t *p, uint64_t n, uint8_t out[20]);
 
 /* held.S: the locks that br holds while a command reads, and another run for a read that somebody's commit came into. main.S calls the first three */
 void read_begin(void);
