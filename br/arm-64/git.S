@@ -21,6 +21,7 @@
 .endm
 
 BSS_SYM(gt_vars, 8, 3)             // git's variables if they aren't ours, C strings and a 0 (git_clock)
+BSS_SYM(gt_failed, 8, 3)           // RUN *: the last git that ran and said that something is wrong, or 0
 
 RODATA
 gt_env_path: .asciz "PATH="
@@ -690,16 +691,20 @@ FN(git_run)
     str w10, [x23, #RUN_OUT]
     str w10, [x23, #RUN_ERR]
     mov x0, x23
+    ADDR x9, SYM(gt_failed)
+    str xzr, [x9]
     bl SYM(run_program)
     tbnz x0, #63, 9f
     cbnz x0, 8f
     ldr x9, [x23, #RUN_STATUS]
-    cbnz x9, 8f
+    cbnz x9, 7f
     cbz x22, 5f
     ldp x9, x10, [x23, #RUN_SAID]
     stp x9, x10, [x22]
 5:  mov x0, #1
     b 9f
+7:  ADDR x9, SYM(gt_failed)
+    str x23, [x9]
 8:  mov x0, #0
 9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -707,5 +712,18 @@ FN(git_run)
     ldp x29, x30, [sp], #64
     ret
 END(git_run)
+
+// uint64_t git_complained(STR *text): behind a git_run that gave 0: 1 and git's standard error, or 0 if it couldn't be started (leaf)
+FN(git_complained)
+    ADDR x9, SYM(gt_failed)
+    ldr x9, [x9]
+    cbz x9, 8f
+    ldp x10, x11, [x9, #RUN_COMPLAINED]
+    stp x10, x11, [x0]
+    mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+END(git_complained)
 
 NOTE_STACK

@@ -122,6 +122,7 @@ TEXT_LIT vw_t_showing, "showing "
 TEXT_LIT vw_t_result, " result"
 TEXT_LIT vw_t_results, " results"
 TEXT_LIT vw_t_id_match, "ID match"
+TEXT_LIT vw_t_orphans, "Orphan Issues ("
 TEXT_LIT vl_bullet, " [\342\227\217 "   // ●
 TEXT_LIT vl_type, "] ["
 TEXT_LIT vl_title, "] - "
@@ -972,6 +973,7 @@ vw_table:
     mov x0, x20
     mov x1, x25
     bl SYM(table_cell)
+    tbz x23, #2, 11f                // VC_STATUS
     mov x0, x24
     mov x1, #I_STATUS
     add x2, sp, #80
@@ -987,6 +989,7 @@ vw_table:
     mov x1, x25
     add x2, sp, #80
     bl vw_cell
+11: tbz x23, #3, 11f                // VC_TYPE
     mov x0, x24
     mov x1, #I_TYPE
     add x2, sp, #80
@@ -1002,7 +1005,7 @@ vw_table:
     mov x1, x25
     add x2, sp, #80
     bl vw_cell
-    mov x0, x24
+11: mov x0, x24
     mov x1, #I_TITLE
     add x2, sp, #80
     bl vw_field
@@ -1143,6 +1146,49 @@ FN(ready_view)
     ldp x29, x30, [sp], #48
     ret
 END(ready_view)
+
+// int64_t orphans_view(const SET *set, const uint32_t *rows, uint64_t count, const STR *contexts): br orphans, if there are some. contexts, or
+// 0: for each row what its last column says
+//   x19 the view  x20 how many  x21 the title
+FN(orphans_view)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x20, x2
+    mov x21, x3
+    mov x3, x2
+    mov x2, #4
+    mov x4, #0
+    bl vw_new
+    mov x19, x0
+    str x21, [x19, #VW_HINTS]
+    mov x9, #(VC_ID | VC_PRIORITY | VC_TITLE)
+    mov x10, #(VC_ID | VC_PRIORITY | VC_TITLE | VC_CONTEXT)
+    cmp x21, #0
+    csel x9, x10, x9, ne
+    str x9, [x19, #VW_COLUMNS]
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x21, x0
+    str x0, [x19, #VW_TITLE]
+    ADDR x1, vw_t_orphans
+    mov x2, #vw_t_orphans_len
+    bl SYM(txt_put)
+    mov x0, x21
+    mov x1, x20
+    bl SYM(txt_number)
+    mov x0, x21
+    ADDR x1, vw_t_close
+    mov x2, #vw_t_close_len
+    bl SYM(txt_put)
+    mov x0, x19
+    bl vw_table
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(orphans_view)
 
 // int64_t search_view(const SET *set, const KEY *keys, uint64_t count, const STR *query, uint64_t flags): br search. The query has no white
 // space around it. flags: 1 is --wrap, 2 that there are more

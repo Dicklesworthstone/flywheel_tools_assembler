@@ -619,6 +619,7 @@ int64_t list_view(const SET *set, const KEY *keys, uint64_t count, uint64_t is_l
 int64_t ready_view(const SET *set, const uint32_t *rows, uint64_t count, uint64_t wraps);
 int64_t blocked_view(const SET *set, const uint32_t *rows, uint64_t count, uint64_t total, const STR *const *waits, const uint32_t *nwaits, uint64_t flags);
                                                                  /* all of br blocked's text, at a terminal or not. flags: 1 --wrap, 2 --detailed */
+int64_t orphans_view(const SET *set, const uint32_t *rows, uint64_t count, const STR *contexts);   /* br orphans. contexts, or 0: the last column */
 int64_t search_view(const SET *set, const KEY *keys, uint64_t count, const STR *query, uint64_t flags);   /* 1 --wrap, 2 there are more */
 
 /* cards.S: panels at a rich terminal. 0, or NOT_MINE before anything is put out. CARD is in cards.h */
@@ -656,6 +657,7 @@ int64_t file_canon_dir(const char *path, STR *out);              /* file.S: a fo
 int64_t git_root(const char *folder, STR *root, STR *head);      /* the repository around a folder, and what HEAD is. 1, 0 if there is none, or NOT_MINE */
 void git_clock(const LINE *line);                                /* before the first git_run: with --now git has that clock too */
 int64_t git_run(const char *folder, const char *const *words, uint64_t how, STR *said);   /* git and these words, up to a 0. 1 it ended with 0, 0 it didn't, or NOT_MINE */
+uint64_t git_complained(STR *text);                              /* behind a git_run that gave 0: 1 and its standard error, or 0 if it couldn't be started */
 int64_t issue_parses(const uint8_t *p, uint64_t n);               /* errors.S: 1 if serde takes this line for an issue, 0, or NOT_MINE */
 int64_t activity_read(SETUP *setup, uint64_t hours, ACTIVITY *out);   /* behind issue_all: what git says of issues.jsonl. 1, 0 if br says nothing of it, or NOT_MINE */
 void activity_json(const ACTIVITY *activity);
@@ -687,8 +689,9 @@ int64_t cmd_audit_summary(void);
 int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
 int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues);   /* one ISSUE for each word. As issue_asked */
 
-/* cmd_lint.S */
+/* cmd_lint.S, cmd_orphans.S */
 int64_t cmd_lint(void);
+int64_t cmd_orphans(void);
 
 /* held.S: the locks that br holds while a command reads, and another run for a read that somebody's commit came into. main.S calls the first three */
 void read_begin(void);
@@ -697,6 +700,7 @@ int64_t read_settle(int64_t status);                             /* once a read 
 void read_watch(SETUP *setup);                                   /* a command that reads the database without rows_open says so before its first read */
 void read_release(SETUP *setup);                                 /* hold_take calls it: its locks are for this tracker */
 void clock_anew(void);                                           /* hold_take calls it: the time that this command writes down is now, but for --now */
+void run_keep(void *place, uint64_t n);                          /* what stands in this BSS_SYM outlasts another run of the command. n: a multiple of 8 */
 int64_t command_again(void);                                     /* main.S, for a command that ends with NOT_MINE behind read_again: -2 if it has to run once more, NOT_MINE, or a status */
 void changes_done(void);                                         /* what the command has changed so far is whole in itself (an old database, rebuilt): it may begin anew after it */
 SETUP *open_tracker(void);                                       /* whose database is open, for a read or under a write's locks, or 0 */

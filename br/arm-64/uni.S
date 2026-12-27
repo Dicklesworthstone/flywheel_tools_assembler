@@ -13,6 +13,7 @@
 #define UN_ZERO 128        /* is_transparent_zero_width */
 #define UN_CASED 512       /* is_cased */
 #define UN_IGNORED 1024    /* is_case_ignorable */
+#define UN_WORD 2048       /* \w of the crate regex */
 #define UN_PLAIN 256       /* Debug doesn't escape it, if it is no quote and no backslash */
 
 #define WI_LINE_FEED 1     /* WidthInfo */

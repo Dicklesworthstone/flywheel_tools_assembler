@@ -37,6 +37,7 @@
 #define HE_LOCKED 3        // never so
 #define HE_WORDS 4         // so without words, or with both --no-auto-import and --no-auto-flush
 #define HE_LABEL_LIST 5    // so without words, and never with one
+#define HE_ORPHANS 6       // so with both --no-auto-import and --no-auto-flush, but not with --fix
 
 RODATA
 he_env: .asciz "BR_DISABLE_READ_ONLY_FAST_OPEN="
@@ -53,7 +54,8 @@ he_table:
     .byte CMD_COORDINATION, HE_FAST, CMD_COORDINATION_STATUS, HE_FAST, CMD_SCHEDULER, HE_FAST
     .byte CMD_EPIC_STATUS, HE_FAST, CMD_LABEL_LIST_ALL, HE_FAST, CMD_LABEL_LIST, HE_LABEL_LIST
     .byte CMD_QUERY_LIST, HE_FAST, CMD_QUERY_RUN, HE_FAST
-    .byte CMD_CONFIG_LIST, HE_LOCKED, CMD_CONFIG_GET, HE_LOCKED, CMD_GATE_LIST, HE_LOCKED, CMD_GRAPH, HE_FAST, 0xff
+    .byte CMD_CONFIG_LIST, HE_LOCKED, CMD_CONFIG_GET, HE_LOCKED, CMD_GATE_LIST, HE_LOCKED, CMD_GRAPH, HE_FAST
+    .byte CMD_ORPHANS, HE_ORPHANS, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
 BSS_SYM(clock_given, 8, 3)          // not 0 with --now (line.S): then the time stands still
@@ -140,8 +142,21 @@ he_is_fast:
     cbz x0, 3f
     mov w0, #OPT_NO_AUTO_FLUSH
     bl SYM(line_global)
-    cbnz x0, 8f
-3:  bl SYM(line_cmd_id)
+    cbz x0, 3f
+    cmp x19, #HE_ORPHANS
+    b.ne 8f
+    mov x0, #CMD_ORPHANS
+    add x1, sp, #48
+    bl SYM(line_command)
+    cbnz x0, 7f
+    add x0, sp, #48
+    mov w1, #OPT_FIX
+    bl SYM(line_flag)
+    cbnz x0, 7f
+    b 8f
+3:  cmp x19, #HE_ORPHANS
+    b.eq 7f
+    bl SYM(line_cmd_id)
     add x1, sp, #48
     bl SYM(line_command)
     cbnz x0, 7f
@@ -213,6 +228,26 @@ he_place:
     sub x0, x0, x10
     add x0, x0, x11
     ret
+
+// void run_keep(void *place, uint64_t n): what stands in this BSS_SYM now outlasts another run of the command, too. For what can be had only once,
+// as what was typed. n is a multiple of 8
+FN(run_keep)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_held)
+    ldr x9, [x9, #HE_COPY]
+    cbz x9, 9f
+    bl he_place
+    mov x1, x19
+    mov x2, x20
+    bl he_copy
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(run_keep)
 
 // he_anew() -> 1, and everything is as it was before the first run; or 0 if it has run often enough
 .p2align 2

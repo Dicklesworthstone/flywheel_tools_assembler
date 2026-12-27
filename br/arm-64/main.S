@@ -146,9 +146,6 @@ FN(br_main)
     mov x20, x0
 45: bl SYM(toon_finish)             // --format toon, for all commands
     cbnz x0, 8f
-    mov x0, x20
-    bl SYM(sync_settle)
-    cbnz x0, 47f
     cbz x21, 46f
     mov x0, x20
     bl SYM(read_settle)             // the locks that `br` reads with
@@ -157,7 +154,9 @@ FN(br_main)
     cmn x0, #1
     b.eq 8f
     mov x20, x0
-46:
+46: mov x0, x20
+    bl SYM(sync_settle)             // behind those: orphans --fix has both
+    cbnz x0, 47f
     bl SYM(pending_settle)          // the database that an import before the command made
     cbz x0, 5f
 47: cbz x21, 8f                     // somebody else's commit was faster

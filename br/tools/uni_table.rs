@@ -23,6 +23,9 @@ mod lookup {
 mod folding {
     include!(concat!(env!("R"), "/src/unicode_tables/case_folding_simple.rs"));
 }
+mod word {
+    include!(concat!(env!("R"), "/src/unicode_tables/perl_word.rs"));
+}
 
 fn has(on: bool, bit: u32) -> u32 {
     if on { 1 << bit } else { 0 }
@@ -46,6 +49,7 @@ fn kind(c: char) -> u32 {
         | has(plain, 8)
         | has(c.is_cased(), 9)
         | has(c.is_case_ignorable(), 10)
+        | has(word::PERL_WORD.iter().any(|&(lo, hi)| (lo..=hi).contains(&c)), 11)
         | u32::from(info.0) << 16
 }
 
