@@ -68,14 +68,15 @@ Coverage is counted and never estimated. Each of the 26,128 cases is `native` (t
 | .. all others | 2,414 of 24,739 | 2,414 of 24,739 |
 | Cases answered otherwise | **0** | **0** |
 | Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `dep tree`, `dep list`, `init`, `--version` | The same |
-| Text output at a terminal | Not yet: only piped text, JSON and TOON | The same |
+| Text output at a terminal | Not yet, but for `init`: only piped text, JSON and TOON | The same |
 | Commands that write | `init` | `init` |
 | Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
 
 Counted at commit [`cd2bae8`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8) on Linux, x86-64 on a real
 processor and arm64 under qemu. A gate of beads_rattle compared standard error too, on x86-64. It is the same, except in two kinds of
 case. In six with `-v`, `br` prints its log, and the port prints nothing. In one, `show --format text` with `BR_OUTPUT_FORMAT=json` on a
-damaged file, the error comes as JSON where `br` prints text.
+damaged file, the error comes as JSON where `br` prints text. The cases can't show two more differences, because their terminal always has 80
+columns, and standard error is never one: see [Known Differences](#known-differences).
 
 ---
 
@@ -251,9 +252,9 @@ Cases of each command that the program answers as `br` 0.7.6 does, at `cd2bae8`.
 | Command | Answers | Wrong use | Cases | What works |
 |---|---|---|---|---|
 | `list` | 722 | 100 | 2,914 | With the common filters, `--sort`, `--limit`, `--offset`, `--all` |
-| `show` | 469 | 19 | 1,074 | Text is wrapped by Unicode width |
+| `show` | 469 | 19 | 1,074 | With `--format`. Text is wrapped by Unicode width |
 | `ready` | 431 | 47 | 1,165 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
-| `dep` | 293 | 118 | 1,589 | `dep cycles`, `dep tree`, `dep list` |
+| `dep` | 293 | 118 | 1,589 | `dep cycles`, also with cycles, `dep tree`, `dep list` |
 | `blocked` | 163 | 19 | 377 | With `--type`, `--priority`, `--label`, `--limit`, `--detailed` |
 | `init` | 136 | 11 | 153 | With `--prefix`, `--force`, `--json`. It writes the folder, the database and the files |
 | `search` | 90 | 37 | 431 | ASCII search texts, with `--all` and `--limit` |
@@ -261,9 +262,9 @@ Cases of each command that the program answers as `br` 0.7.6 does, at `cd2bae8`.
 | Everything else | 28 | 985 | 15,037 | Of the answers 25 are `--version` and `-V` |
 | **Total** | **2,414** | **1,389** | **26,128** | |
 
-Each of these prints JSON with `--json`, and text into a pipe or a file. `list`, `ready`, `blocked` and `search` have `--format json` and
-`--format toon` too, and `BR_OUTPUT_FORMAT=toon` works with all of them. Text at a terminal, where `br` draws panels and colors, isn't
-ported and ends with 97, also with `--no-color`. JSON, TOON and `--version` work there.
+Each of these prints JSON with `--json`, and text into a pipe or a file. `list`, `ready`, `blocked`, `search` and `show` have
+`--format json` and `--format toon` too, and `BR_OUTPUT_FORMAT=toon` works with all of them. Text at a terminal, where `br` draws panels
+and colors, isn't ported and ends with 97, also with `--no-color`. JSON, TOON, `--version` and `init` work there.
 
 arm64 and x86-64 answer the same cases: both programs come from one source (see [Files](#files)).
 
@@ -294,10 +295,12 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Source | Today |
 |---|---|
-| `config.yaml`, and the user's `~/.config/beads/config.yaml` | Read, in `br`'s order. `no-db: true` and YAML with a mistake end with 97 |
+| `config.yaml`, and the user's `~/.config/beads/config.yaml` | Read, in `br`'s order. YAML with a mistake ends with 97, and so do `no-db: true` with `show`, and `display: color: true` with text |
 | `BEADS_DIR`, `BEADS_DB`, `BEADS_JSONL`, `BD_ACTOR`, `BR_AGENT_NAME` | Read |
 | A `redirect` in `.beads/` | Followed |
 | `policy.yaml` | Status 97 |
+| `routes.jsonl` | Status 97 with `show`, `comments` and `dep` |
+| Any `FSQLITE_*` variable | Status 97 |
 | `BR_OUTPUT_FORMAT`, `TOON_DEFAULT_FORMAT`, `TOON_STATS` | Read |
 | `RUST_LOG` | Not read. `br` prints its log to standard error with `info` or `debug`, and the port doesn't |
 
@@ -440,10 +443,21 @@ both outputs, and a tracker that shows it, if you can make one without private d
 | **Intel Macs** | The program is built, and has never been run |
 | **Windows** | Planned, not started |
 | **Text at a terminal** | Panels, tables and colors. Pipe the output, or use `--json` |
-| **CSV output** | `--format csv`, and `--format` with `show` |
+| **CSV output** | `--format csv` |
 | **Error messages of `br`** | Wrong command lines get `br`'s message. Many other failing calls still end with 97 |
 | **The log of `br`** | `-v`, `RUST_LOG=info` and `RUST_LOG=debug` print nothing here |
 | **Older processors** | No fallback without the extensions in [Processors](#processors) |
+
+### Known Differences
+
+Everywhere else, what isn't ported ends with 97. In these places the port answers, and not quite as `br` does:
+
+| Where | `br` | This port |
+|---|---|---|
+| `-v`, `RUST_LOG=info`, `RUST_LOG=debug` | Prints its log to standard error | Prints nothing there |
+| A wrong command line, with standard error at a terminal | The message in color | The same message without color |
+| `init` at a terminal | A panel as wide as the window | The panel is always made for 80 columns |
+| `init`, beside the new database | Leaves the side files of its database engine | Leaves none. `br` makes them when it opens the database |
 
 ---
 

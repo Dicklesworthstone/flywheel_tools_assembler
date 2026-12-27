@@ -74,8 +74,8 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 - **`list`** as JSON and text, with its common filters ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
 - **`comments ID`** as JSON and text ([ef5adae](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ef5adae)). `comments add` is a write, and missing.
 - **`search`** with `--all` and `--limit`, for ASCII texts ([3620bf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3620bf6)).
-- **`dep cycles`**, only where there is no cycle ([2e611ad](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/2e611ad)). With a cycle it ends with 97.
-- **TOON**, made from the JSON answer ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)): `--format toon` for `list`, `ready`, `blocked` and `search`, and `BR_OUTPUT_FORMAT` and `TOON_DEFAULT_FORMAT` for these and `show`, `comments` and `dep cycles`.
+- **`dep cycles`**, first only where there is no cycle ([2e611ad](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/2e611ad)), and with cycles too since [cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8).
+- **TOON**, made from the JSON answer ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)): `--format toon` for `list`, `ready`, `blocked` and `search`, for `show` since cd2bae8, and `BR_OUTPUT_FORMAT` and `TOON_DEFAULT_FORMAT` for these and `show`, `comments` and `dep cycles`.
 - One parser knows the options of every command of `br` ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)). That a line is understood doesn't mean that its command is ported.
 - **Wrong command lines** end with status 2 and `br`'s message, for every command ([cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8)): all 1,389 such cases.
 - `dep tree` and `dep list`, more forms of `show`, `list` and `comments ID`, and settings from `config.yaml`, the user's files and the environment ([cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8)).
@@ -88,7 +88,7 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 
 ### Toward writes
 
-- **`init`** makes a tracker ([cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8)): 136 of its 153 cases are answered. `br` reads the new databases as it reads its own.
+- **`init`** makes a tracker ([cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8)): 136 of its 153 cases are answered. `br` reads the new databases as it reads its own. The side files of `br`'s database engine aren't made: `br` makes them when it opens the database.
 
 No other command writes yet. These parts are there with tests of their own, and only `init` calls some of them:
 
@@ -122,4 +122,5 @@ No other command writes yet. These parts are there with tests of their own, and 
 
 - All writes, most commands, text at a terminal, and Windows. Many calls that `br` answers with an error end with 97 here.
 - `br`'s log to standard error (`-v`, `RUST_LOG=info` or `debug`) isn't printed.
+- At a terminal, messages on wrong command lines have no color, and the panel of `init` is always made for 80 columns. The counts don't show it, because the terminal of the captured cases always has 80 columns, and standard error is never one.
 - The work left is in `.beads/issues.jsonl`: 74 beads that cover all of `br` 0.7.6 ([ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1)).
