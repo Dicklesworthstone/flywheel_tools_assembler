@@ -11,6 +11,7 @@
 #include "db.h"
 #include "page.h"
 #include "hold.h"
+#include "panel.h"
 
 #define S_IFMT          0xF000
 #define S_IFREG         0x8000
@@ -444,7 +445,11 @@ imp_bad_file:
     add x1, sp, #64
     bl SYM(jsonl_full_path)
     cbnz x0, 8f
-    eor w2, w22, #1                 // before it makes a new database, `br` goes over the whole file and says it in other words
+    mov x10, #(IMPF_RENAME_PREFIX | IMPF_DEFER)
+    tst x21, x10
+    b.eq 12f
+    cbz w22, 8f                    // `br` leaves an empty database there
+12: eor w2, w22, #1                 // before it makes a new database, `br` goes over the whole file and says it in other words
     str x2, [sp, #80]
     cbz w2, 13f
     bl imp_reads_first
@@ -6662,9 +6667,7 @@ FN(import_build_fresh)
     bl imp_memzero
     ldr x9, [sp, #(96 + S_COUNT)]   // created = kept issues
     str x9, [x25, #IR_CREATED]
-    ldr x10, [sp, #312]             // total nonblank lines
-    sub x10, x10, x9                // skipped wisps
-    str x10, [x25, #IR_SKIPPED]
+    str xzr, [x25, #IR_SKIPPED]     // of the wisps `br` says nothing here
     mov x11, #1
     str x11, [x25, #IR_BLK_REBUILT]
 
@@ -6689,7 +6692,6 @@ END(import_build_fresh)
 // ============================================================================
 
 // Internal flag bit in I_BITS for a DB tombstone whose closed_at was NULL
-#define IB_OPEN_TOMB_NULL 32
 
 // Hydrated DB struct HYD (arena-allocated)
 #define HY_DB           0       // DB *
@@ -6976,7 +6978,11 @@ imp_hyd_issue_cb:
     bl SYM(row_issue)
     cbnz x0, 9f
     ldr w9, [x21, #I_BITS]
-    tbnz w9, #6, 9f                 // IB_ODD: what the import compares and stores again has to be sound
+    tbz w9, #6, 0f
+    tbz w9, #5, 9f                  // IB_ODD: what the import compares and stores again has to be sound
+    bic w9, w9, #IB_ODD             // only a tombstone of `br delete`
+    str w9, [x21, #I_BITS]
+0:
     // If status == "tombstone" and I_CLOSED_AT.p == 0, set IB_OPEN_TOMB_NULL!
     add x0, x21, #I_STATUS
     ADDR x1, imp_s_tombstone
@@ -8062,6 +8068,7 @@ imp_merge_into_db:
     // Optional --rename-prefix pass on inc_set!
     ldr x23, [x19, #IMA_FLAGS]
     tbz x23, #2, .Lmid_no_rnpfx     // IMPF_RENAME_PREFIX = 4 (bit 2)
+    cbnz x27, .Lmid_err             // `br` gives the wisps new ids, too, and lists them, and those aren't in the set
     // Determine effective prefix (configured -> detected -> "br")
     ldr x24, [x19, #IMA_PREFIX]
     cbz x24, 1f
@@ -8077,11 +8084,20 @@ imp_merge_into_db:
     cbz x9, 2f
     add x24, x0, #KV_V
     b 3f
-2:  // Fallback "br"
-    add x24, sp, #416
+2:  mov x0, #16
+    bl SYM(arena_alloc)
+    mov x24, x0
+    ldr x0, [x19, #IMA_JSONL]
+    mov x1, x24
+    bl SYM(newdb_seen_prefix)
+    tbnz x0, #63, .Lmid_err
+    cbnz x0, 21f
     ADDR x9, imp_s_br
     mov x10, #2
     stp x9, x10, [x24]
+21: tst x23, #(IMPF_FORCE | IMPF_REBUILD)
+    b.eq 3f
+    str x24, [x19, #IMA_PREFIX]     // a forced import keeps what it took
 3:  add x0, sp, #96                 // inc_set
     mov x1, x24                     // eff_prefix
     tst x23, #(IMPF_FORCE | IMPF_REBUILD)
@@ -8437,6 +8453,7 @@ imp_merge_into_db:
     // --rebuild (without --rename-prefix): recovery output, created = total final issues
     ldr x11, [x21, #(IM_ISSUES + V_N)]
     str x11, [x22, #IR_CREATED]
+    str xzr, [x22, #IR_SKIPPED]
     mov x11, #IRF_RECOVERY
     str x11, [x22, #IR_FLAGS]
     b 77f
@@ -9338,6 +9355,8 @@ imp_merge_in_place:
     cbnz x0, .Lmp_no
     ldr x9, [x19, #IMA_FLAGS]
     tbz x9, #2, 2f                  // IMPF_RENAME_PREFIX
+    ldr x9, [x22, #IR_SKIPPED]      // `br` gives the wisps new ids, too, and lists them, and those aren't in the set
+    cbnz x9, .Lmp_no
     ldr x24, [x19, #IMA_PREFIX]
     cbz x24, 1f
     ldr x9, [x24, #8]
@@ -9346,10 +9365,33 @@ imp_merge_in_place:
     ADDR x1, imp_ck_prefix
     mov x2, #imp_ck_prefix_len
     bl imp_kv_find
-    cbz x0, .Lmp_no                 // br finds one in the file then, and keeps it
+    cbz x0, 11f
     add x24, x0, #KV_V
     ldr x9, [x24, #8]
     cbz x9, .Lmp_no
+    b 15f
+11: mov x0, #32
+    bl SYM(arena_alloc)
+    mov x24, x0
+    ldr x0, [x19, #IMA_JSONL]
+    mov x1, x24
+    bl SYM(newdb_seen_prefix)
+    tbnz x0, #63, .Lmp_no
+    cbnz x0, 12f
+    ADDR x9, imp_s_br
+    mov x10, #2
+    stp x9, x10, [x24]
+    b 15f
+12: ldp x9, x10, [x24]              // only of its own default does it think that nobody has chosen it, and stores that
+    cmp x10, #2
+    b.ne 15f
+    ldrh w9, [x9]
+    mov w10, #0x7262                // "br"
+    cmp w9, w10
+    b.ne 15f
+    mov x9, #1
+    str x9, [x24, #16]
+    str x24, [x19, #IMA_PREFIX]
 15: add x0, x28, #MP_SET
     mov x1, x24
     mov x2, x20
@@ -9979,6 +10021,12 @@ imp_merge_in_place:
     mov x0, x25
     mov x1, x24
     bl SYM(change_import)
+    cbnz x0, .Lmp_no
+    mov x0, x19
+    ldr x1, [x24, #IP_NCERTS]
+    bl imp_salvage_flush
+    cbnz x0, .Lmp_no
+    bl imp_keeps_prefix
     cbnz x0, .Lmp_no
     ldr x9, [x24, #IP_PRUNED]
     str x9, [x22, #IR_ORPHANS]
@@ -11317,9 +11365,119 @@ imp_auto_db_is_dirty:
     ldp x29, x30, [sp], #48
     ret
 
+// imp_file_text(const char *path, STR *text): issues.jsonl, or what --skip-invalid-records keeps of it. 0 or NOT_MINE
+.p2align 2
+imp_file_text:
+    ADDR x9, SYM(g_salvage)
+    ldr x9, [x9]
+    cbz x9, 1f
+    ldp x10, x11, [x9, #SG_KEPT]
+    stp x10, x11, [x1]
+    mov x0, #0
+    ret
+1:  b SYM(file_map)
+
+// imp_stored_prefix(x0 = DB *, x1 = STR *out): 1 and the row issue_prefix of `config`, 0 if there is none, or NOT_MINE
+.p2align 2
+imp_stored_prefix:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = HYD *
+    mov x19, x1
+    add x1, sp, #32
+    mov x2, #0
+    bl imp_hydrate_old_db
+    cbnz x0, 9f
+    ldr x0, [sp, #32]
+    add x0, x0, #HY_CONFIG
+    ADDR x1, imp_ck_prefix
+    mov x2, #imp_ck_prefix_len
+    bl imp_kv_find
+    cbz x0, 10f
+    ldp x9, x10, [x0, #KV_V]
+    stp x9, x10, [x19]
+    mov x0, #1
+    cbnz x10, 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_keeps_prefix(): in imp_merge_in_place, x19 = IMP_MERGE_ARGS *: a prefix that was found in the file goes into `config`. 0 or NOT_MINE
+.p2align 2
+imp_keeps_prefix:
+    ldr x9, [x19, #IMA_SETUP]
+    add x9, x9, #SU_PREFIX
+    ldr x10, [x19, #IMA_PREFIX]
+    cmp x9, x10
+    b.eq 1f
+    cbz x10, 1f
+    ldr x9, [x10, #16]
+    cbz x9, 1f
+    ldp x4, x5, [x10]
+    ldr x0, [x19, #IMA_PAGER_OUT]
+    ldr x1, [x19, #IMA_OLD_DB]
+    ADDR x2, imp_ck_prefix
+    mov x3, #imp_ck_prefix_len
+    b SYM(newdb_set_config)
+1:  mov x0, #0
+    ret
+
+// imp_salvage_flush(x0 = const IMP_MERGE_ARGS *, x1 = how many issues the file has as the database has them) -> 0 or NOT_MINE. After an import of
+// what was left of a file, `br` counts the issues that the file hasn't, and has the next command write them.
+.p2align 2
+imp_salvage_flush:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79] = CS
+    ADDR x21, SYM(g_salvage)
+    ldr x21, [x21]
+    cbz x21, 8f
+    mov x19, x0
+    mov x20, x1
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    ldr x0, [x19, #IMA_OLD_DB]
+    ldr x1, [x19, #IMA_PAGER_OUT]
+    mov x2, x22
+    bl SYM(export_pager_view)
+    stp xzr, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    mov x0, x22
+    ldr w1, [x22, #DB_ROOT_ISSUES]
+    ADDR x2, imp_cs_issue_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + CS_OUT)]
+    subs x9, x9, x20
+    csel x9, xzr, x9, lo
+    str x9, [x21, #SG_EXPORTS]
+    cbz x9, 8f
+    ldr x0, [x19, #IMA_PAGER_OUT]
+    ldr x1, [x19, #IMA_OLD_DB]
+    ADDR x2, imp_mk_nflush
+    mov x3, #imp_mk_nflush_len
+    ADDR x4, imp_s_true
+    mov x5, #4
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // int64_t import_jsonl_to_db(SETUP *setup, HOLD *hold_or_null, uint64_t flags, uint64_t orphan_mode,
 //                            const DATE *now, IMPORT_RESULT *res_out)
-// Returns: 0 ok, 1 clean refusal (old schema DB-only rows), NOT_MINE (-1) unhandled (disk untouched!).
+// Returns: 0 ok, 1 clean refusal (old schema DB-only rows), 2 orphan_mode is IMPO_BAD and `br` says so now, NOT_MINE (-1) unhandled (disk
+// untouched!).
 #define IJD_STAT     96
 #define IJD_HOLD     (IJD_STAT + STAT_STRUCT)
 #define IJD_OLD_DB   (IJD_HOLD + H_SIZE)
@@ -11359,7 +11517,7 @@ FN(import_jsonl_to_db)
     str x20, [x25, #40]             // active_hold
 
     cbz x19, .Lijd_nm
-    cmp x22, #IMPO_ALLOW
+    cmp x22, #IMPO_BAD
     b.hi .Lijd_nm
     cbz x24, 1f
     mov x0, x24
@@ -11430,14 +11588,22 @@ FN(import_jsonl_to_db)
 2:  // Pre-validate issues.jsonl BEFORE locking anything (so invalid/unsupported JSONL leaves zero locks/files!)
     ldr x0, [x19, #SU_JSONL]
     add x1, sp, #IJD_JSONL
-    bl SYM(file_map)
+    bl imp_file_text
     cbnz x0, .Lijd_nm
+    cmp x22, #IMPO_BAD              // `br` doesn't come as far as the lines then, but for a database that it has to make
+    b.ne 21f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 21f
+    and x9, x21, #(IMPF_REBUILD | IMPF_RENAME_PREFIX)
+    cmp x9, #IMPF_REBUILD
+    b.ne 22f
+21:
     add x0, sp, #IJD_JSONL
     add x1, sp, #IJD_SET_PRE
     bl SYM(jsonl_read)
     cbnz x0, .Lijd_bad_file
 
-    // Acquire write + db + jsonl + exclusive opener locks unless caller already holds them!
+22: // Acquire write + db + jsonl + exclusive opener locks unless caller already holds them!
     tst x21, #IMPF_ALREADY_LOCKED
     b.eq 3f
     cbnz x20, 4f
@@ -11464,7 +11630,7 @@ FN(import_jsonl_to_db)
 4:  // Re-map issues.jsonl under locks!
     ldr x0, [x19, #SU_JSONL]
     add x1, sp, #IJD_JSONL
-    bl SYM(file_map)
+    bl imp_file_text
     cbnz x0, .Lijd_drop_nm
 
     // Stat SU_DB under locks
@@ -11491,6 +11657,13 @@ FN(import_jsonl_to_db)
     ldr x0, [x19, #SU_DB]
     add x1, sp, #IJD_OLD_DB
     bl SYM(db_open)
+    tbz x21, #4, 411f               // IMPF_NO_DB: a new one takes its place, and nothing of it is read
+    cbnz x0, .Lijd_drop_nm
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    b .Lijd_fresh_case
+411:
     cbnz x0, .Lijd_try_old_schema
 
     // ---- Existing schema-19 DB!
@@ -11530,6 +11703,14 @@ FN(import_jsonl_to_db)
     b .Lijd_drop_ok
 
 .Lijd_do_merge:
+    ldr x9, [x25, #16]
+    cmp x9, #IMPO_BAD
+    b.ne 1f
+    ldr x9, [x25, #8]               // --rebuild alone is done while `br` opens the database, and it never comes to the word
+    and x9, x9, #(IMPF_REBUILD | IMPF_RENAME_PREFIX)
+    cmp x9, #IMPF_REBUILD
+    b.ne .Lijd_drop_orphans
+1:
     add x27, sp, #IJD_ARGS
     add x9, sp, #IJD_OLD_DB
     str x9, [x27, #IMA_OLD_DB]
@@ -11570,7 +11751,8 @@ FN(import_jsonl_to_db)
     tbnz x0, #63, .Lijd_drop_nm     // NOT_MINE (corrupt / v20+ / non-v19 13..18)
     cbnz x0, .Lijd_drop_refuse      // 1 = refused (DB-only/dirty/newer rows)!
     ldr x9, [x25, #8]
-    tst x9, #(IMPF_FORCE | IMPF_REBUILD | IMPF_RENAME_PREFIX)
+    mov x10, #(IMPF_FORCE | IMPF_REBUILD | IMPF_RENAME_PREFIX | IMPF_DEFER)
+    tst x9, x10
     b.ne .Lijd_drop_nm              // `br` makes it again when it opens it, and then once more for these
     // Safe to rebuild into fresh schema-19 DB!
     add x0, x19, #SU_PREFIX         // `br` stores the prefix in a database that it makes
@@ -11611,7 +11793,9 @@ FN(import_jsonl_to_db)
 .Lijd_fresh_case:
     // Missing or 0-byte DB -> build fresh schema-19 DB!
     ldr x21, [x25, #8]
-    tbnz x21, #2, .Lijd_fresh_rnpfx // IMPF_RENAME_PREFIX -> build empty DB and run merge with force|rename
+    mov x10, #(IMPF_RENAME_PREFIX | IMPF_DEFER)
+    tst x21, x10
+    b.ne .Lijd_fresh_empty
     add x0, x19, #SU_PREFIX         // `br` stores the prefix in a database that it makes
     ldr x1, [x19, #SU_DIR]
     add x2, sp, #IJD_JSONL
@@ -11635,18 +11819,65 @@ FN(import_jsonl_to_db)
     str x9, [x24, #IR_FLAGS]
     b .Lijd_commit
 
-.Lijd_fresh_rnpfx:
-    // Missing DB + --rename-prefix: create empty schema-19 DB in memory (via newdb_empty + serialize? No, even cleaner:
-    // run imp_apply_prefix_renames directly or use newdb_empty! Actually newdb_empty writes to PAGER, not DB_MAIN,
-    // so materialize empty DB -> serialize -> attach to IJD_OLD_DB? Even simpler: call imp_build_fresh with prefix rename?
-    // Let's handle missing DB + --rename-prefix cleanly via newdb_empty + newdb_serialize -> db_open_mem? No:
-    // just return NOT_MINE on missing DB + --rename-prefix OR write a 15-line helper! We can handle it in 15 lines
-    // by populating an empty HYD directly in imp_merge_into_db when IMA_OLD_DB == NULL! Let's return NOT_MINE for now
-    // if missing DB + --rename-prefix and test how many goldens hit it -> add if needed!)
-    b .Lijd_drop_nm
+.Lijd_fresh_empty:
+    // With these two `br` opens an empty database, and imports the file into that as into any other
+    ldr x9, [x25, #16]
+    cmp x9, #IMPO_BAD
+    b.eq .Lijd_drop_nm              // and leaves it there, empty, when it doesn't like the word
+    add x0, sp, #IJD_PAGER
+    add x1, sp, #IJD_NEW_DB
+    bl SYM(newdb_fresh)
+    cbnz x0, .Lijd_drop_nm
+    tbz x21, #4, 12f                // IMPF_NO_DB: there the prefix is stored, too
+    add x0, x19, #SU_PREFIX
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
+    b 13f
+12: tbz x21, #2, 1f                 // and by a forced import with IMPF_RENAME_PREFIX
+    tst x21, #(IMPF_FORCE | IMPF_REBUILD)
+    b.eq 1f
+    ldp x9, x10, [x19, #SU_PREFIX]
+    stp x9, x10, [x25, #48]
+    cbnz x10, 13f
+    add x0, sp, #IJD_JSONL
+    add x1, x25, #48
+    bl SYM(newdb_seen_prefix)
+    tbnz x0, #63, .Lijd_drop_nm
+    cbnz x0, 13f
+    ADDR x9, imp_s_br
+    mov x10, #2
+    stp x9, x10, [x25, #48]
+13: add x0, sp, #IJD_PAGER
+    add x1, sp, #IJD_NEW_DB
+    ADDR x2, imp_ck_prefix
+    mov x3, #imp_ck_prefix_len
+    ldp x4, x5, [x25, #48]
+    bl SYM(newdb_set_config)
+    cbnz x0, .Lijd_drop_nm
+1:  add x0, sp, #IJD_PAGER          // the import counts both one further, and `br` ends with 62 and 1
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, .Lijd_drop_nm
+    mov w9, #(IMP_SCHEMA_COOK - 1)
+    add x10, sp, #IJD_NEW_DB
+    str w9, [x10, #DB_SCHEMA_COOKIE]
+    rev w9, w9
+    str w9, [x0, #40]
+    str wzr, [x0, #24]
+    str wzr, [x0, #92]
+    add x0, sp, #IJD_NEW_DB
+    add x1, sp, #IJD_PAGER
+    add x2, sp, #IJD_OLD_DB
+    bl SYM(export_pager_view)
+    b .Lijd_do_merge
 
 .Lijd_commit:
     ldr x9, [x25, #8]               // before a command it stays in memory until the command has its answer
+    tst x9, #IMPF_TRY
+    b.ne .Lijd_drop_ok
     tbz x9, #3, 1f                  // IMPF_IS_AUTO
     mov x0, x19
     add x1, sp, #IJD_PAGER
@@ -11676,6 +11907,23 @@ FN(import_jsonl_to_db)
     ldr x0, [x25, #40]
     bl SYM(hold_drop)
 1:  mov x0, #1
+    b .Lijd_ret
+
+.Lijd_drop_orphans:
+    ldr x9, [x25, #8]
+    tbz x9, #2, 11f                 // IMPF_RENAME_PREFIX without a prefix: `br` looks for one first, and stores it
+    bl SYM(setup_has_configured_prefix)
+    cbnz x0, 11f
+    add x0, sp, #IJD_OLD_DB
+    add x1, x25, #48
+    bl imp_stored_prefix
+    cmp x0, #1
+    b.ne .Lijd_drop_nm
+11: ldr x9, [x25, #0]
+    cbz x9, 1f
+    ldr x0, [x25, #40]
+    bl SYM(hold_drop)
+1:  mov x0, #2
     b .Lijd_ret
 
 .Lijd_drop_nm:
@@ -11709,7 +11957,356 @@ FN(import_jsonl_to_db)
     ret
 END(import_jsonl_to_db)
 
-// ---- Helper: emit IMPORT_RESULT JSON or plain text (x0 = const IMPORT_RESULT *, x1 = use_json, x2 = quiet, x3 = SETUP *)
+// imp_backup_path(x0 = SETUP *, x1 = SALVAGE *, x2 = STR *out): the copy's whole name
+.p2align 2
+imp_backup_path:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..63] = STR the tracker's folder
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    tbz x0, #63, 1f
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [sp, #48]
+1:  ldp x0, x1, [sp, #48]
+    ADDR x2, imp_s_history
+    mov x3, #imp_s_history_len
+    mov x4, x21
+    bl SYM(path_join)
+    ldp x0, x1, [x21]
+    ldp x2, x3, [x20, #SG_BACKUP]
+    mov x4, x21
+    bl SYM(path_join)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+.macro SAY label                    // a text of this file as it stands
+    ADDR x0, \label
+    mov x1, #\label\()_len
+    bl SYM(out_bytes)
+.endm
+
+// imp_told_salvage(x0 = SETUP *): the lines about --skip-invalid-records in the plain text
+.p2align 2
+imp_told_salvage:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR
+    ADDR x19, SYM(g_salvage)
+    ldr x19, [x19]
+    cbz x19, 9f
+    mov x1, x19
+    add x2, sp, #48
+    bl imp_backup_path
+    SAY imp_txt_salv1
+    ldr x0, [x19, #SG_VALID]
+    bl SYM(out_u64)
+    SAY imp_txt_salv2
+    ldr x0, [x19, #SG_NREJECTED]
+    bl SYM(out_u64)
+    SAY imp_txt_salv3
+    ldp x0, x1, [sp, #48]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY imp_txt_newline
+    ldp x20, x21, [x19, #SG_REJECTED]
+    mov x9, #32
+    cmp x21, x9
+    csel x22, x9, x21, hi
+1:  cbz x22, 2f
+    SAY imp_txt_salv4
+    ldr x0, [x20, #SGR_LINE]
+    bl SYM(out_u64)
+    SAY imp_txt_colon
+    ldp x0, x1, [x20, #SGR_ERROR]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY imp_txt_newline
+    add x20, x20, #SGR_SIZE
+    sub x22, x22, #1
+    b 1b
+2:  cmp x21, #32
+    b.ls 3f
+    SAY imp_txt_more1
+    sub x0, x21, #32
+    bl SYM(out_u64)
+    SAY imp_txt_salv5
+3:  ldr x9, [x19, #SG_EXPORTS]
+    cbz x9, 9f
+    SAY imp_txt_salv6
+    ldr x0, [x19, #SG_EXPORTS]
+    bl SYM(out_u64)
+    SAY imp_txt_salv7
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// imp_json_salvage(x0 = SETUP *): the receipt of --skip-invalid-records in the JSON
+.p2align 2
+imp_json_salvage:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR
+    ADDR x19, SYM(g_salvage)
+    ldr x19, [x19]
+    cbz x19, 9f
+    mov x1, x19
+    add x2, sp, #48
+    bl imp_backup_path
+    SAY imp_js_salv1
+    add x0, x19, #SG_OLD
+    bl imp_sha_said
+    SAY imp_js_salv2
+    add x0, x19, #SG_KEPT
+    bl imp_sha_said
+    SAY imp_js_salv3
+    ldr x0, [x19, #SG_VALID]
+    bl SYM(out_u64)
+    SAY imp_js_salv4
+    ldp x20, x21, [x19, #SG_REJECTED]
+    mov x22, #0
+1:  cmp x22, x21
+    b.hs 3f
+    cbz x22, 2f
+    ADDR x0, imp_s_comma
+    mov x1, #1
+    bl SYM(out_bytes)
+2:  SAY imp_js_salv5
+    ldr x0, [x20, #SGR_LINE]
+    bl SYM(out_u64)
+    SAY imp_js_salv6
+    ldp x0, x1, [x20, #SGR_ERROR]
+    bl SYM(out_quoted)
+    ADDR x0, imp_s_rbrace
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x20, x20, #SGR_SIZE
+    add x22, x22, #1
+    b 1b
+3:  SAY imp_js_salv7
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_quoted)
+    SAY imp_js_salv8
+    ldr x0, [x19, #SG_EXPORTS]
+    bl SYM(out_u64)
+    SAY imp_js_salv9
+    ldr x9, [x19, #SG_EXPORTS]
+    ADDR x0, imp_s_true
+    mov x1, #4
+    cbnz x9, 4f
+    ADDR x0, imp_s_false
+    mov x1, #5
+4:  bl SYM(out_bytes)
+    ADDR x0, imp_s_rbrace
+    mov x1, #1
+    bl SYM(out_bytes)
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+#define RW_CREATED  0       /* the words of the panel */
+#define RW_UPDATED  1
+#define RW_SKIPPED  2
+#define RW_TOMBS    3
+#define RW_ORPHANS  4
+#define RW_RENAMES  5
+#define RW_MORE     6
+#define RW_OLD      7
+#define RW_NEW      9
+#define RW_REASON   11
+#define RW_WORDS    14
+
+// imp_sha_said(x0 = const STR *): its SHA-256 as a JSON string
+.p2align 2
+imp_sha_said:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    // [sp, #16..47] = the 32 bytes, [sp, #48..111] = in hex
+    ldp x0, x1, [x0]
+    add x2, sp, #16
+    bl SYM(sha256)
+    add x0, sp, #16
+    add x1, sp, #48
+    bl SYM(hex32)
+    add x0, sp, #48
+    mov x1, #64
+    bl SYM(out_quoted)
+    ldp x29, x30, [sp], #112
+    ret
+
+// imp_warned(x0 = CTX_OUT_LEN before it): what was put out since then becomes a warning of ctx.warning at a terminal
+.p2align 2
+imp_warned:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    // [sp, #16..31] = STR what it says
+    add x1, sp, #16
+    bl SYM(out_taken)
+    add x0, sp, #16
+    bl SYM(text_clean)
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    str x19, [sp, #32]
+    mov x19, x0
+    ADDR x1, imp_rp_warning
+    add x2, sp, #16
+    bl SYM(txt_fmt)
+    mov x0, x19
+    bl SYM(txt_print)
+    ldr x19, [sp, #32]
+    ldp x29, x30, [sp], #48
+    ret
+
+.macro PANEL_SAYS format            // more of the text in x20, with the words at sp + 64
+    mov x0, x20
+    ADDR x1, \format
+    add x2, sp, #64
+    bl SYM(txt_fmt)
+.endm
+
+// imp_rich_result(x0 = const IMPORT_RESULT *, x1 = SETUP *) -> 0 or NOT_MINE: render_import_result_rich, and the warnings behind it
+.p2align 2
+imp_rich_result:
+    stp x29, x30, [sp, #-(64 + 8 * RW_WORDS)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x24, x1
+    ldr x9, [x19, #IR_CREATED]
+    ldr x10, [x19, #IR_UPDATED]
+    stp x9, x10, [sp, #(64 + 8 * RW_CREATED)]
+    ldr x9, [x19, #IR_SKIPPED]
+    ldr x10, [x19, #IR_TOMB_SKIP]
+    stp x9, x10, [sp, #(64 + 8 * RW_SKIPPED)]
+    ldr x9, [x19, #IR_NRENAMES]
+    sub x10, x9, #32
+    stp x9, x10, [sp, #(64 + 8 * RW_RENAMES)]
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+    PANEL_SAYS imp_rp_head
+    ldr x9, [x19, #IR_SKIPPED]
+    cbz x9, 1f
+    PANEL_SAYS imp_rp_skipped
+1:  ldr x9, [x19, #IR_TOMB_SKIP]
+    cbz x9, 2f
+    PANEL_SAYS imp_rp_tombs
+2:  ldr x22, [x19, #IR_NRENAMES]
+    cbz x22, 6f
+    PANEL_SAYS imp_rp_renames
+    ldr x21, [x19, #IR_RENAMES]
+    mov x9, #32
+    cmp x22, x9
+    csel x23, x9, x22, hi
+3:  cbz x23, 5f
+    ldp x9, x10, [x21, #IRN_OLD]
+    stp x9, x10, [sp, #(64 + 8 * RW_OLD)]
+    ldp x9, x10, [x21, #IRN_NEW]
+    stp x9, x10, [sp, #(64 + 8 * RW_NEW)]
+    ldp x9, x10, [x21, #IRN_FALLBACK]
+    stp x9, x10, [sp, #(64 + 8 * RW_REASON)]
+    PANEL_SAYS imp_rp_rename
+    ldr x9, [x21, #(IRN_FALLBACK + 8)]
+    cbz x9, 4f
+    PANEL_SAYS imp_rp_reason
+4:  PANEL_SAYS imp_rp_newline
+    add x21, x21, #IRN_SIZE
+    sub x23, x23, #1
+    b 3b
+5:  cmp x22, #32
+    b.ls 6f
+    PANEL_SAYS imp_rp_more
+6:  PANEL_SAYS imp_rp_end
+    mov x0, #ST_NONE
+    ADDR x1, imp_rp_title
+    mov x2, #imp_rp_title_len
+    bl SYM(txt_of)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+    cbnz x0, .Lrr_ret
+
+    ADDR x23, SYM(g_ctx)
+    ldr x9, [x19, #IR_DUP_CMTS]
+    cbz x9, 7f
+    ldr x22, [x23, #CTX_OUT_LEN]
+    SAY imp_rw_dup1
+    ldr x0, [x19, #IR_DUP_CMTS]
+    bl SYM(out_u64)
+    SAY imp_rw_dup2
+    mov x0, x22
+    bl imp_warned
+7:  ADDR x19, SYM(g_salvage)
+    ldr x19, [x19]
+    cbz x19, .Lrr_ok
+    mov x0, x24
+    mov x1, x19
+    add x2, sp, #(64 + 8 * RW_OLD)
+    bl imp_backup_path
+    ldr x22, [x23, #CTX_OUT_LEN]
+    SAY imp_rw_salv1
+    ldr x0, [x19, #SG_VALID]
+    bl SYM(out_u64)
+    SAY imp_txt_salv2
+    ldr x0, [x19, #SG_NREJECTED]
+    bl SYM(out_u64)
+    SAY imp_rw_salv3
+    ldp x0, x1, [sp, #(64 + 8 * RW_OLD)]
+    bl SYM(out_bytes)
+    mov x0, x22
+    bl imp_warned
+    ldp x20, x21, [x19, #SG_REJECTED]
+    mov x9, #32
+    cmp x21, x9
+    csel x21, x9, x21, hi
+8:  cbz x21, 9f
+    ldr x22, [x23, #CTX_OUT_LEN]
+    SAY imp_rw_salv4
+    ldr x0, [x20, #SGR_LINE]
+    bl SYM(out_u64)
+    SAY imp_txt_colon
+    ldp x0, x1, [x20, #SGR_ERROR]
+    bl SYM(out_bytes)
+    mov x0, x22
+    bl imp_warned
+    add x20, x20, #SGR_SIZE
+    sub x21, x21, #1
+    b 8b
+9:  ldr x9, [x19, #SG_EXPORTS]
+    cbz x9, .Lrr_ok
+    ldr x22, [x23, #CTX_OUT_LEN]
+    ldr x0, [x19, #SG_EXPORTS]
+    bl SYM(out_u64)
+    SAY imp_rw_salv7
+    mov x0, x22
+    bl imp_warned
+.Lrr_ok:
+    mov x0, #0
+.Lrr_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(64 + 8 * RW_WORDS)
+    ret
+
+// ---- Helper: emit IMPORT_RESULT (x0 = const IMPORT_RESULT *, x1 = use_json, x2 = quiet, x3 = SETUP *, x4 = 1 or 2 to draw it) -> 0 or NOT_MINE
 .p2align 2
 imp_emit_result:
     stp x29, x30, [sp, #-96]!
@@ -11717,7 +12314,8 @@ imp_emit_result:
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79] = STR canon_dir
+    // [sp, #64..79] = STR canon_dir, [sp, #80] = x4, [sp, #88] = setup
+    stp x4, x3, [sp, #80]
     mov x19, x0                     // res
     mov x20, x1                     // use_json
     mov x21, x2                     // quiet
@@ -11730,6 +12328,8 @@ imp_emit_result:
     // Plain text output
     tbnz x23, #0, .Ler_cur_txt      // IRF_CURRENT
     tbnz x23, #1, .Ler_mis_txt      // IRF_MISSING
+    ldr x9, [sp, #80]
+    cbnz x9, .Ler_rich
     tbnz x23, #2, .Ler_rec_txt      // IRF_RECOVERY
 
     // Full import plain text
@@ -11819,7 +12419,17 @@ imp_emit_result:
     bl SYM(out_bytes)
     ldp x0, x1, [x22, #IRN_NEW]
     bl SYM(out_bytes)
-    ADDR x0, imp_s_nl
+    ldr x9, [x22, #(IRN_FALLBACK + 8)]
+    cbz x9, 31f
+    ADDR x0, imp_txt_fall1
+    mov x1, #imp_txt_fall1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x22, #IRN_FALLBACK]
+    bl SYM(out_bytes)
+    ADDR x0, imp_s_rparen
+    mov x1, #1
+    bl SYM(out_bytes)
+31: ADDR x0, imp_s_nl
     mov x1, #1
     bl SYM(out_bytes)
     add x20, x20, #1
@@ -11834,10 +12444,18 @@ imp_emit_result:
     ADDR x0, imp_txt_more2
     mov x1, #imp_txt_more2_len
     bl SYM(out_bytes)
-5:  ADDR x0, imp_txt_rebuilt
+5:  ldr x0, [sp, #88]
+    bl imp_told_salvage
+    ADDR x0, imp_txt_rebuilt
     mov x1, #imp_txt_rebuilt_len
     bl SYM(out_bytes)
     b .Ler_done
+
+.Ler_rich:
+    mov x0, x19
+    mov x1, x22
+    bl imp_rich_result
+    b .Ler_ret
 
 .Ler_cur_txt:
     ADDR x0, imp_txt_current
@@ -11947,6 +12565,14 @@ imp_emit_result:
     bl SYM(out_bytes)
     ldp x0, x1, [x22, #IRN_NEW]
     bl SYM(out_quoted)
+    ldr x9, [x22, #(IRN_FALLBACK + 8)]
+    cbz x9, 102f
+    ADDR x0, imp_js_fall
+    mov x1, #imp_js_fall_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x22, #IRN_FALLBACK]
+    bl SYM(out_quoted)
+102:
     ADDR x0, imp_s_rbrace
     mov x1, #1
     bl SYM(out_bytes)
@@ -11955,18 +12581,22 @@ imp_emit_result:
 11: ADDR x0, imp_s_rbrack
     mov x1, #1
     bl SYM(out_bytes)
-12: ADDR x0, imp_js_end
+12: ldr x0, [sp, #88]
+    bl imp_json_salvage
+    ADDR x0, imp_js_end
     mov x1, #2
     bl SYM(out_bytes)
 
 .Ler_done:
+    mov x0, #0
+.Ler_ret:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
 
-// imp_parse_orphan_mode(x0 = const char *word) -> 0..4, or NOT_MINE on invalid value.
+// imp_parse_orphan_mode(x0 = const char *word, or 0) -> IMPO_*
 .p2align 2
 imp_parse_orphan_mode:
     cbz x0, 0f
@@ -12008,7 +12638,7 @@ imp_parse_orphan_mode:
     mov x2, #5
     bl SYM(k_equal)
     cbnz x0, 64f
-9:  mov x0, #NOT_MINE
+9:  mov x0, #IMPO_BAD
     b 10f
 61: mov x0, #IMPO_STRICT
     b 10f
@@ -12031,7 +12661,7 @@ imp_parse_orphan_mode:
 #define CSI_SET    (CSI_JSONL + 16)
 #define CSI_HOLD   (CSI_SET + SET_SIZE)
 #define CSI_VARS   (CSI_HOLD + H_SIZE)
-// CSI_VARS: +0=use_json, +8=quiet, +16=imp_flags, +24=orphan_mode, +32=orphan_raw, +40=orig_flags
+// CSI_VARS: +0=use_json, +8=quiet, +16=imp_flags, +24=csi_rich, +32=orphan_raw, +40=orig_flags, +48=skip_invalid_records
 #define CSI_FRAME  (((CSI_VARS + 64) + 15) & ~15)
 
 // csi_to_disk(x0 = const SETUP *, x1 = IMPF_*): 1 if an import with --no-db makes the database all the same: with --force or --rebuild, of a file
@@ -12044,6 +12674,345 @@ csi_to_disk:
     tst x1, #(IMPF_FORCE | IMPF_REBUILD)
     cset x0, ne
 1:  ret
+
+// csi_writes_rows(x0 = const SETUP *, x1 = const SET *): 1 if an import that skips each line of the file writes rows all the same, 0, or
+// NOT_MINE. Those are the ones for blocked issues, and the counters of children. With --no-db `br` wants to compact the database behind that,
+// has none, and stops
+TEXT_LIT imp_txt_compact, "Persistent database compaction requires attached database-family authority"
+.p2align 2
+csi_writes_rows:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = the marks, [sp, #48..79] = VEC
+    mov x19, x0
+    mov x20, x1
+    mov x0, #IM_SIZE
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x20, #S_ISSUES]
+    stp x9, x10, [x0, #(IM_ISSUES + V_P)]
+    add x1, sp, #48
+    bl imp_compute_child_counters
+    ldr x9, [sp, #(48 + V_N)]
+    cbnz x9, 2f
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #32
+    bl SYM(blocked_marks)
+    cbnz x0, 4f
+    ldr x9, [sp, #32]
+    ldr x10, [x20, #S_COUNT]
+1:  cbz x10, 3f
+    ldrb w11, [x9], #1
+    sub x10, x10, #1
+    tbz w11, #0, 1b
+2:  mov x0, #1
+    b 5f
+3:  mov x0, #0
+    b 5f
+4:  mov x0, #NOT_MINE
+5:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// csi_rich(x0 = CSI_VARS): how the result is told goes to +24: 0 as text or JSON or not at all, 1 or 2 as `br` draws it at a terminal.
+// 0 or NOT_MINE
+.p2align 2
+csi_rich:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    str xzr, [x19, #24]
+    ldp x9, x10, [x19]              // JSON, silence
+    orr x9, x9, x10
+    cbnz x9, 1f
+    ldr x9, [x19, #40]              // the flags as they were given
+    tst x9, #(F_NO_COLOR | F_TOON)
+    b.ne 1f
+    bl SYM(rich_mode)
+    tbnz x0, #63, 2f
+    cbz x0, 2f
+    str x0, [x19, #24]
+    bl SYM(rich_width)
+    tbnz x0, #63, 2f
+1:  mov x0, #0
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_leaves_copy(x0 = SETUP *, x1 = const STR *): `br` writes the good lines beside the file, as issues.jsonl.PID.tmp, before it knows whether it
+// needs them, and where it doesn't it leaves them there. A name that is taken it doesn't touch: then it is PID * 100 + 1, and so on
+TEXT_LIT imp_copy_1, ".jsonl."
+TEXT_LIT imp_copy_2, ".tmp\0"
+.p2align 2
+imp_leaves_copy:
+    sub sp, sp, #(80 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79] = STR the name
+    mov x20, x1
+    ldr x19, [x0, #SU_JSONL]
+    mov x0, x19
+    bl SYM(c_length)
+    mov x21, x0                     // up to the last . of the file's name, if something stands before that
+1:  cbz x0, 3f
+    sub x0, x0, #1
+    ldrb w9, [x19, x0]
+    cmp w9, #'/'
+    b.eq 3f
+    cmp w9, #'.'
+    b.ne 1b
+    cbz x0, 3f
+    sub x10, x0, #1
+    ldrb w9, [x19, x10]
+    cmp w9, #'/'
+    b.eq 3f
+    mov x21, x0
+3:  bl SYM(sys_getpid)
+    mov x22, x0
+    mov x23, #0
+4:  ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_OUT_LEN]
+    str x9, [sp, #56]
+    mov x0, x19
+    mov x1, x21
+    bl SYM(out_bytes)
+    ADDR x0, imp_copy_1
+    mov x1, #imp_copy_1_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    cbz x23, 5f
+    mov x9, #100
+    madd x0, x22, x9, x23
+5:  bl SYM(out_u64)
+    ADDR x0, imp_copy_2
+    mov x1, #imp_copy_2_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #56]
+    add x1, sp, #64
+    bl SYM(out_taken)
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #64]
+    add x2, sp, #80
+    bl SYM(sys_statat)
+    tbnz x0, #63, 6f
+    add x23, x23, #1
+    cmp x23, #64
+    b.lo 4b
+    b 7f
+6:  ldr x0, [sp, #64]
+    ldp x1, x2, [x20]
+    bl SYM(file_put)
+7:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + STAT_STRUCT)
+    ret
+
+// imp_salvage_run(x0 = SETUP *, x1 = IMPO_*, x2 = IMPORT_RESULT *): `--skip-invalid-records` with an issues.jsonl that is there. As
+// import_jsonl_to_db, and 3: `br` stops with an error, imp_status is its number, and it is printed.
+// `br` takes the bad lines out of the file, for good, before it imports. So the import is tried in memory first, on what is left of the file:
+// nothing is locked or written before it is sure that this can be done to the end.
+#define ISR_HOLD   64
+#define ISR_TEXT   (ISR_HOLD + H_SIZE)          // STR
+#define ISR_NOW    (ISR_TEXT + 16)              // DATE
+#define ISR_STAT   (ISR_NOW + 16)
+#define ISR_FRAME  ((ISR_STAT + STAT_STRUCT + 15) & ~15)
+.p2align 2
+imp_salvage_run:
+    sub sp, sp, #ISR_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x0, #AT_FDCWD               // of a link `br` says that it is no regular file
+    ldr x1, [x19, #SU_JSONL]
+    add x2, sp, #ISR_STAT
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lisr_no
+    add x9, sp, #ISR_STAT
+    IMP_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .Lisr_no
+    mov x0, #(SG_SIZE + 2 * LOOK_SIZE)
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x0, x19
+    add x1, x22, #SG_SIZE
+    bl SYM(store_look)
+    ldr x0, [x19, #SU_JSONL]
+    add x1, x22, #SG_OLD
+    bl SYM(file_map)
+    cbnz x0, .Lisr_no
+    add x0, x22, #SG_OLD
+    mov x1, x22
+    bl SYM(jsonl_salvage)
+    tbnz x0, #63, .Lisr_no
+    cmp x0, #2
+    b.eq .Lisr_whole
+    cbnz x0, 1f
+    mov x0, x19                     // nothing is wrong with it
+    mov x1, #0
+    mov x2, #IMPF_DEFER
+    mov x3, x20
+    mov x4, #0
+    mov x5, x21
+    bl SYM(import_jsonl_to_db)
+    cmp x0, #1                      // `br` didn't come that far
+    b.eq .Lisr_ret
+    mov x23, x0
+    tbz x23, #63, 11f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, .Lisr_ret
+11: mov x0, x19
+    add x1, x22, #SG_OLD
+    bl imp_leaves_copy
+    mov x0, x23
+    b .Lisr_ret
+1:  ldr x9, [x22, #SG_VALID]
+    cbz x9, .Lisr_nothing
+    mov x0, x19
+    bl SYM(history_ready)
+    cbnz x0, .Lisr_no
+    ADDR x9, SYM(g_salvage)
+    str x22, [x9]
+    mov x0, x19
+    add x1, sp, #ISR_HOLD           // it isn't looked at: nothing is written
+    mov x2, #(IMPF_ALREADY_LOCKED | IMPF_DEFER | IMPF_TRY)
+    mov x3, x20
+    mov x4, #0
+    mov x5, x21
+    bl SYM(import_jsonl_to_db)
+    mov x23, x0
+    cmp x23, #1                     // a database of an old schema that `br` doesn't make again
+    b.eq .Lisr_no
+    tbz x23, #63, 2f
+    ADDR x9, SYM(g_ctx)             // where `br` stops with an error now, the bad lines are gone all the same
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, .Lisr_no
+
+2:  mov x0, x19
+    mov x1, #HOLD_ALL_WRITE
+    add x2, sp, #ISR_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lisr_no
+    mov x0, x19                     // is all of it still what the trial saw? If not, main.S begins anew
+    add x1, x22, #(SG_SIZE + LOOK_SIZE)
+    bl SYM(store_look)
+    add x0, x22, #SG_SIZE
+    add x1, x22, #(SG_SIZE + LOOK_SIZE)
+    mov x2, #LOOK_SIZE
+    bl SYM(k_equal)
+    cbz x0, .Lisr_drop_no
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #ISR_TEXT
+    bl SYM(file_map)
+    cbnz x0, .Lisr_drop_no
+    ldp x0, x2, [sp, #ISR_TEXT]
+    ldp x1, x9, [x22, #SG_OLD]
+    cmp x2, x9
+    b.ne .Lisr_drop_no
+    bl SYM(k_equal)
+    cbz x0, .Lisr_drop_no
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    stp x10, x11, [sp, #ISR_NOW]
+    mov x0, x19
+    add x1, x22, #SG_OLD
+    add x2, sp, #ISR_NOW
+    add x3, x22, #SG_BACKUP
+    bl SYM(history_salvage)
+    cbnz x0, .Lisr_io
+    ldr x0, [x19, #SU_JSONL]
+    ldp x1, x2, [x22, #SG_KEPT]
+    bl SYM(file_put)
+    cbnz x0, .Lisr_io
+    mov x0, x23
+    cbnz x0, .Lisr_drop
+    mov x0, x19
+    add x1, sp, #ISR_HOLD
+    mov x2, #(IMPF_ALREADY_LOCKED | IMPF_DEFER)
+    mov x3, x20
+    mov x4, #0
+    mov x5, x21
+    bl SYM(import_jsonl_to_db)
+.Lisr_drop:
+    mov x23, x0
+    add x0, sp, #ISR_HOLD
+    bl SYM(hold_drop)
+    mov x0, x23
+    b .Lisr_ret
+
+.Lisr_whole:                        // it isn't UTF-8, or has the marks of a merge
+    mov x0, x19
+    add x1, x22, #SG_OLD
+    mov x2, #IMPF_DEFER
+    bl imp_bad_file
+    b .Lisr_ret
+.Lisr_nothing:                      // no line is any good
+    ldr w9, [x19, #SU_HAS_DB]       // without a database `br` leaves an empty one there
+    cbz w9, .Lisr_no
+    mov x0, #DB_SIZE                // and a damaged one comes first
+    bl SYM(arena_alloc)
+    mov x23, x0
+    ldr x0, [x19, #SU_DB]
+    mov x1, x23
+    bl SYM(db_open)
+    cbnz x0, .Lisr_no
+    mov x0, x23
+    bl imp_auto_db_is_dirty
+    tbnz x0, #63, .Lisr_no
+    mov x0, x19
+    mov x1, x23
+    bl SYM(write_ready)
+    cbnz x0, .Lisr_no
+    mov x0, x19
+    mov x1, #HOLD_ALL_WRITE
+    add x2, sp, #ISR_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lisr_no
+    mov x0, x19
+    add x1, x22, #SG_KEPT
+    bl imp_leaves_copy
+    ADDR x0, imp_txt_salv_none
+    mov x1, #imp_txt_salv_none_len
+    bl SYM(error_config)
+    b .Lisr_error
+.Lisr_io:                           // the file or the copy can't be written
+    add x1, sp, #ISR_TEXT
+    bl SYM(error_os)
+    cbnz x0, .Lisr_drop_no
+    ldp x0, x1, [sp, #ISR_TEXT]
+    bl SYM(error_io)
+.Lisr_error:
+    tbnz x0, #63, .Lisr_drop
+    ADDR x9, SYM(g_salvage)
+    str x0, [x9, #8]
+    mov x0, #3
+    b .Lisr_drop
+.Lisr_drop_no:
+    mov x0, #NOT_MINE
+    b .Lisr_drop
+.Lisr_no:
+    mov x0, #NOT_MINE
+.Lisr_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #ISR_FRAME
+    ret
 
 FN(cmd_sync_import)
     sub sp, sp, #CSI_FRAME
@@ -12059,7 +13028,7 @@ FN(cmd_sync_import)
     add x21, sp, #CSI_RES
     add x22, sp, #CSI_VARS
     mov x0, x22
-    mov x1, #48
+    mov x1, #64
     bl imp_memzero
 
     // Parse CMD_SYNC via line_command
@@ -12068,7 +13037,7 @@ FN(cmd_sync_import)
     bl SYM(line_command)
     cbnz x0, .Lcsi_nm
 
-    // Must be --import-only, no positional words, no --jsonl, no --skip-invalid-records, no conflicting mode flags!
+    // Must be --import-only, no positional words, no --jsonl, no conflicting mode flags!
     mov x0, x19
     mov w1, #OPT_IMPORT_ONLY
     bl SYM(line_flag)
@@ -12082,7 +13051,7 @@ FN(cmd_sync_import)
     mov x0, x19
     mov w1, #OPT_SKIP_INVALID_RECORDS
     bl SYM(line_flag)
-    cbnz x0, .Lcsi_nm
+    str x0, [x22, #48]
 
     // Reject conflicting mode/arg flags before touching disk (let validation or br handle)
     mov x0, x19
@@ -12187,6 +13156,10 @@ FN(cmd_sync_import)
     cbz x0, 15f
     orr x26, x26, #IMPF_RENAME_PREFIX
 15: str x26, [x22, #16]             // imp_flags
+    cbz x26, 16f
+    ldr x9, [x22, #48]              // `br` refuses these together, and cmd_sync says so
+    cbnz x9, .Lcsi_nm
+16:
 
     // Save raw --orphans value (validated ONLY on non-shortcut paths!)
     mov x0, x19
@@ -12206,111 +13179,44 @@ FN(cmd_sync_import)
     cbnz x0, .Lcsi_nodb
 
     // ---- DB path:
-    // If --force or --rebuild: validate --orphans BEFORE touching disk!
-    ldr x26, [x22, #16]
-    tst x26, #(IMPF_FORCE | IMPF_REBUILD)
-    b.eq 2f
     ldr x0, [x22, #32]
     bl imp_parse_orphan_mode
+    mov x27, x0                     // orphan_mode
+    mov x0, x22
+    bl csi_rich                     // before anything is written: can the answer be drawn?
     tbnz x0, #63, .Lcsi_nm
-    str x0, [x22, #24]
-
-2:  // Note: if non-JSON, non-quiet, not env_toon, and stdout is a TTY (rich box):
-    // we only allow plain TTY on IRF_CURRENT! Check TTY if needed?
-    // Actually on TTY `br` prints rich box for non-current unless --no-color or BR_OUTPUT_FORMAT=toon.
-    // Let's check: in oracle/native.py, TTY cases have TERM set or stdout isatty; check via sys_fstat(1) -> S_IFCHR!
-    // Wait: if stdout is S_IFCHR and !use_json and !quiet and !(orig_flags & F_NO_COLOR) and !(orig_flags & F_TOON):
-    // if DB is NOT current, return NOT_MINE before locking!
-    // Let's run import_jsonl_to_db — first check orphan mode if DB won't take current shortcut!
-    ldr x0, [x22, #32]
-    bl imp_parse_orphan_mode
-    mov x27, x0                     // orphan_mode (or NOT_MINE if bogus!)
-    // If bogus orphan mode, ONLY allow if DB is currently up-to-date (current shortcut ignores --orphans)!
-    tbz x27, #63, 21f
-    ldr w9, [x20, #SU_HAS_DB]
-    cbz w9, .Lcsi_nm
-    ldr w9, [x20, #SU_HAS_JSONL]
-    cbz w9, .Lcsi_nm
-    mov x27, #IMPO_DEFAULT
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    mov x28, x0
-    ldr x0, [x20, #SU_DB]
-    mov x1, x28
-    bl SYM(db_open)
-    cbnz x0, .Lcsi_nm
-    ldr x0, [x20, #SU_JSONL]
-    add x1, sp, #CSI_JSONL
-    bl SYM(file_map)
-    cbnz x0, .Lcsi_nm
-    mov x0, x28
-    add x1, sp, #CSI_JSONL
-    bl imp_db_is_current_for_sync
-    cmp x0, #1
-    b.ne .Lcsi_nm                   // bogus --orphans on non-current DB -> NOT_MINE before touching disk!
-
-21: // TTY rich-box guard: if stdout is a TTY (S_IFCHR) and !use_json and !quiet and !(orig_flags & (F_NO_COLOR|F_TOON)),
-    // br renders a Unicode rich panel for non-current imports; refuse (NOT_MINE) before touching disk unless current/missing!
-    ldr x9, [x22, #0]               // use_json
-    cbnz x9, 22f
-    ldr x9, [x22, #8]               // quiet
-    cbnz x9, 22f
-    ldr x9, [x22, #40]              // orig_flags
-    tst x9, #(F_NO_COLOR | F_TOON)
-    b.ne 22f
-    sub sp, sp, #STAT_STRUCT
-    mov x0, #1
-    mov x1, sp
-    bl SYM(sys_fstat)
-    mov x9, sp
-    IMP_LOAD_MODE w10, x9
-    add sp, sp, #STAT_STRUCT
-    tbnz x0, #63, 22f
-    and w10, w10, #S_IFMT
-    cmp w10, #0x2000                // S_IFCHR (TTY)
-    b.ne 22f
-    // On a rich TTY: allow ONLY missing JSONL or current shortcut (force/rebuild never shortcut!)
+    ldr x9, [x22, #48]
+    cbz x9, 22f
     ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 22f
-    ldr x9, [x22, #16]
-    tst x9, #(IMPF_FORCE | IMPF_REBUILD)
-    b.ne .Lcsi_nm
-    ldr w9, [x20, #SU_HAS_DB]
-    cbz w9, .Lcsi_nm
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    mov x28, x0
-    ldr x0, [x20, #SU_DB]
-    mov x1, x28
-    bl SYM(db_open)
-    cbnz x0, .Lcsi_nm
-    ldr x0, [x20, #SU_JSONL]
-    add x1, sp, #CSI_JSONL
-    bl SYM(file_map)
-    cbnz x0, .Lcsi_nm
-    mov x0, x28
-    add x1, sp, #CSI_JSONL
-    bl imp_db_is_current_for_sync
-    cmp x0, #1
-    b.ne .Lcsi_nm
-
-22: // Execute import_jsonl_to_db!
-    mov x0, x20                     // setup
+    mov x0, x20
+    mov x1, x27
+    mov x2, x21
+    bl imp_salvage_run
+    b 23f
+22: mov x0, x20                     // setup
     mov x1, #0                      // hold_or_null
     ldr x2, [x22, #16]              // imp_flags
     mov x3, x27                     // orphan_mode
     mov x4, #0                      // now
     mov x5, x21                     // res_out
     bl SYM(import_jsonl_to_db)
-    cbnz x0, .Lcsi_nm
-
+23: cbz x0, 24f
+    cmp x0, #2
+    b.eq .Lcsi_orphans
+    cmp x0, #3                      // imp_salvage_run: `br` stops with an error, and imp_status has its number
+    b.ne .Lcsi_nm
+    ADDR x9, SYM(g_salvage)
+    ldr x0, [x9, #8]
+    b .Lcsi_ret
+24:
     // Emit formatted result
     mov x0, x21
     ldr x1, [x22, #0]               // use_json
     ldr x2, [x22, #8]               // quiet
     mov x3, x20                     // setup
+    ldr x4, [x22, #24]
     bl imp_emit_result
-    mov x0, #0
     b .Lcsi_ret
 
 .Lcsi_nodb:
@@ -12323,9 +13229,6 @@ FN(cmd_sync_import)
     cbnz x9, .Lcsi_nm
     ldr w9, [x20, #SU_HAS_DB]
     cbz w9, 30f
-    ldr x9, [x22, #16]
-    tst x9, #(IMPF_FORCE | IMPF_REBUILD)
-    b.ne .Lcsi_nm                   // `br` takes the database's place then, and keeps nothing of what only that one had
     sub sp, sp, #STAT_STRUCT
     mov x0, #AT_FDCWD
     ldr x1, [x20, #SU_DB]
@@ -12355,35 +13258,23 @@ FN(cmd_sync_import)
     add x0, sp, #CSI_JSONL
     add x1, sp, #CSI_SET
     bl SYM(jsonl_read)
-    cbnz x0, .Lcsi_nm
+    cbnz x0, .Lcsi_nodb_bad
     add x0, sp, #CSI_JSONL
     bl imp_count_nonblank_lines
     ldr x24, [sp, #(CSI_SET + S_COUNT)]
     sub x25, x0, x24                // wisp_count
     ldr x26, [x22, #16]
-    // TTY rich-box guard for non-shortcut --no-db (fetched_imp_nodb_force_tty, ttyp_sync_imp_nodb)
-    tst x26, #(IMPF_FORCE | IMPF_REBUILD)
-    b.ne 301f
-    cbz x25, 305f                   // current shortcut -> plain text even on TTY!
-301:
-    ldr x9, [x22, #0]               // use_json
-    cbnz x9, 305f
-    ldr x9, [x22, #8]               // quiet
-    cbnz x9, 305f
-    ldr x9, [x22, #40]              // orig_flags
-    tst x9, #(F_NO_COLOR | F_TOON)
-    b.ne 305f
-    sub sp, sp, #STAT_STRUCT
-    mov x0, #1
-    mov x1, sp
-    bl SYM(sys_fstat)
-    mov x9, sp
-    IMP_LOAD_MODE w10, x9
-    add sp, sp, #STAT_STRUCT
-    tbnz x0, #63, 305f
-    and w10, w10, #S_IFMT
-    cmp w10, #0x2000                // S_IFCHR (TTY)
-    b.eq .Lcsi_nm
+    cbz x25, 304f
+    tst x26, #(IMPF_FORCE | IMPF_REBUILD | IMPF_RENAME_PREFIX)
+    b.ne 304f
+    mov x0, x20
+    add x1, sp, #CSI_SET
+    bl csi_writes_rows
+    tbnz x0, #63, .Lcsi_nm
+304:
+    mov x0, x22
+    bl csi_rich
+    tbnz x0, #63, .Lcsi_nm
 305:
     mov x0, x20
     ldr x1, [x22, #16]
@@ -12418,6 +13309,12 @@ FN(cmd_sync_import)
     ldr x24, [sp, #(CSI_SET + S_COUNT)] // kept_count
     sub x25, x0, x24                // wisp_count
     ldr x26, [x22, #16]             // imp_flags
+    ldr x9, [x22, #48]
+    cbz x9, 311f                    // --skip-invalid-records
+    mov x0, x20
+    add x1, sp, #CSI_JSONL
+    bl imp_leaves_copy
+311:
 
     // If !force && !rebuild && wisp_count == 0 -> current shortcut!
     tst x26, #(IMPF_FORCE | IMPF_REBUILD)
@@ -12430,9 +13327,27 @@ FN(cmd_sync_import)
 32: // Non-shortcut --no-db: validate --orphans!
     ldr x0, [x22, #32]
     bl imp_parse_orphan_mode
-    tbnz x0, #63, .Lcsi_nodb_nm
-    // --rename-prefix on --no-db -> NOT_MINE for now (safe!)
-    tbnz x26, #2, .Lcsi_nodb_nm
+    cmp x0, #IMPO_BAD
+    b.ne 325f
+    mov x0, x20
+    ldr x1, [x22, #16]
+    bl csi_to_disk
+    cbz x0, 321f                    // the locks are held already
+    mov x0, x20
+    mov x1, #HOLD_NO_DB
+    add x2, sp, #CSI_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lcsi_nm
+321:
+    add x0, sp, #CSI_HOLD
+    bl SYM(hold_drop)
+    b .Lcsi_orphans
+325:
+    tbz x26, #2, 326f               // --rename-prefix: only where the database is made again
+    tst x26, #(IMPF_FORCE | IMPF_REBUILD)
+    b.eq .Lcsi_nodb_nm
+    b 35f
+326:
     // If rebuild && !force: verify prefix match (else NOT_MINE so br emits prefix mismatch)
     tbz x26, #1, 35f
     tbnz x26, #0, 35f
@@ -12480,16 +13395,24 @@ FN(cmd_sync_import)
     str x25, [x21, #IR_SKIPPED]
     mov x0, #IR_SIZE
     bl SYM(arena_alloc)
-    mov x5, x0                      // what it says of the database isn't what `br` says with --no-db
+    mov x23, x0                     // what it says of the database isn't what `br` says with --no-db
+    mov x5, x0
     mov x0, x20
     mov x1, #0
-    mov x2, x26
+    orr x2, x26, #IMPF_NO_DB
     mov x3, #IMPO_DEFAULT
     mov x4, #0
     bl SYM(import_jsonl_to_db)
     cbnz x0, .Lcsi_nm
+    ldp x9, x10, [x23, #IR_NRENAMES]
+    stp x9, x10, [x21, #IR_NRENAMES]
     b .Lcsi_nodb_emit
 36: // normal with wisps: count tombstones vs live among kept
+    mov x0, x20
+    add x1, sp, #CSI_SET
+    bl csi_writes_rows
+    tbnz x0, #63, .Lcsi_nodb_nm
+    cbnz x0, .Lcsi_nodb_compact
     mov x27, #0                     // tombs
     mov x28, #0                     // live
     mov x10, #0
@@ -12527,8 +13450,66 @@ FN(cmd_sync_import)
     ldr x1, [x22, #0]
     ldr x2, [x22, #8]
     mov x3, x20
+    ldr x4, [x22, #24]
     bl imp_emit_result
-    mov x0, #0
+    b .Lcsi_ret
+
+.Lcsi_orphans:
+    ADDR x9, SYM(g_ctx)
+    ldr x23, [x9, #CTX_OUT_LEN]
+    ADDR x0, imp_txt_orph1
+    mov x1, #imp_txt_orph1_len
+    bl SYM(out_bytes)
+    ldr x24, [x22, #32]
+    mov x0, x24
+    bl SYM(c_length)
+    mov x1, x0
+    mov x0, x24
+    bl SYM(out_bytes)
+    ADDR x0, imp_txt_orph2
+    mov x1, #imp_txt_orph2_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    add x1, sp, #CSI_JSONL
+    bl SYM(out_taken)
+    ldp x1, x2, [sp, #CSI_JSONL]
+    ADDR x0, imp_c_orphans
+    bl SYM(error_validation)
+    b .Lcsi_ret
+
+.Lcsi_nodb_bad:                     // with --no-db `br` reads the whole file before anything else, and stops at the first bad line
+    ADDR x9, SYM(g_ctx)
+    ldr x23, [x9, #CTX_OUT_LEN]
+    mov x0, x20
+    add x1, sp, #CSI_SET
+    bl SYM(jsonl_full_path)
+    cbnz x0, .Lcsi_nm
+    add x0, sp, #CSI_JSONL
+    add x1, sp, #CSI_SET
+    mov x2, #0
+    bl SYM(error_jsonl)
+    tbnz x0, #63, .Lcsi_nm
+    mov x24, x0
+    mov x0, x20
+    mov x1, #HOLD_TWO
+    add x2, sp, #CSI_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 1f
+    add x0, sp, #CSI_HOLD
+    bl SYM(hold_drop)
+    mov x0, x24
+    b .Lcsi_ret
+1:  ADDR x9, SYM(g_ctx)
+    str x23, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    b .Lcsi_nm
+
+.Lcsi_nodb_compact:
+    add x0, sp, #CSI_HOLD
+    bl SYM(hold_drop)
+    ADDR x0, imp_txt_compact
+    mov x1, #imp_txt_compact_len
+    bl SYM(error_sync_conflict)
     b .Lcsi_ret
 
 .Lcsi_nodb_nm:
@@ -12551,6 +13532,7 @@ FN(cmd_sync_import)
     ret
 END(cmd_sync_import)
 
+BSS_SYM(g_salvage, 16, 3)           // SALVAGE *, what --skip-invalid-records left of the file, or 0. The status of an error of br's about it
 RODATA
 .p2align 3
 imp_sqlite_magic:    .ascii "SQLite format 3\0"
@@ -12778,6 +13760,140 @@ imp_txt_arrow:               .ascii " -> "
 TEXT_LIT imp_txt_more1,      "    ... "
 TEXT_LIT imp_txt_more2,      " more; use --json for the complete mapping\n"
 TEXT_LIT imp_txt_rebuilt,    "  Rebuilt blocked cache\n"
+imp_s_rparen:                .ascii ")"
+TEXT_LIT imp_s_history,      ".br_history"
+TEXT_LIT imp_txt_newline,    "\n"
+TEXT_LIT imp_txt_colon,      ": "
+TEXT_LIT imp_txt_fall1,      " (fallback: "
+TEXT_LIT imp_js_fall,        ",\"fallback\":"
+TEXT_LIT imp_txt_orph1,      "Invalid orphan mode: "
+TEXT_LIT imp_txt_orph2,      ". Must be one of: strict, resurrect, skip, allow"
+imp_c_orphans:               .asciz "orphans"
+TEXT_LIT imp_txt_salv_none,  "Refusing JSONL salvage because no valid issue records would remain"
+TEXT_LIT imp_txt_salv1,      "  JSONL salvage: retained "
+TEXT_LIT imp_txt_salv2,      " valid record(s), rejected "
+TEXT_LIT imp_txt_salv3,      " invalid record(s)\n  Exact source backup: "
+TEXT_LIT imp_txt_salv4,      "    Rejected line "
+TEXT_LIT imp_txt_salv5,      " more; use --json for the complete rejection receipt\n"
+TEXT_LIT imp_txt_salv6,      "  Follow-up: "
+TEXT_LIT imp_txt_salv7,      " preserved database record(s) require `br sync --flush-only`\n"
+TEXT_LIT imp_js_salv1,       ",\"salvage\":{\"original_raw_sha256\":"
+TEXT_LIT imp_js_salv2,       ",\"recovered_raw_sha256\":"
+TEXT_LIT imp_js_salv3,       ",\"valid_records\":"
+TEXT_LIT imp_js_salv4,       ",\"rejected_records\":["
+TEXT_LIT imp_js_salv5,       "{\"line\":"
+TEXT_LIT imp_js_salv6,       ",\"error\":"
+TEXT_LIT imp_js_salv7,       "],\"backup_path\":"
+TEXT_LIT imp_js_salv8,       ",\"publication_atomicity\":\"exchange-and-verify\",\"database_records_requiring_export\":"
+TEXT_LIT imp_js_salv9,       ",\"needs_flush_set\":"
+TEXT_LIT imp_rw_dup1,        "Deduplicated "
+TEXT_LIT imp_rw_dup2,        " byte-identical repeated comment object(s); conflicting duplicate IDs are still rejected"
+TEXT_LIT imp_rw_salv1,       "JSONL salvage retained "
+TEXT_LIT imp_rw_salv3,       " invalid record(s); exact source backup: "
+TEXT_LIT imp_rw_salv4,       "Rejected JSONL line "
+TEXT_LIT imp_rw_salv7,       " preserved database record(s) require `br sync --flush-only` to restore JSONL coverage"
+TEXT_LIT imp_rp_title,       "Import"
+imp_rp_head:
+    T_STYLE ST_SUCCESS
+    .ascii "\342\234\223 "
+    T_STYLE ST_SUCCESS
+    .ascii "Import Complete"
+    T_PLAIN
+    .ascii "\n\n"
+    T_STYLE ST_DIM
+    .ascii "Direction          "
+    T_STYLE ST_INFO
+    .ascii "JSONL \342\206\222 SQLite"
+    T_PLAIN
+    .ascii "\n"
+    T_STYLE ST_DIM
+    .ascii "Created            "
+    T_STYLE ST_ACCENT
+    T_NUMBER RW_CREATED
+    T_STYLE ST_DIM
+    .ascii " issues"
+    T_PLAIN
+    .ascii "\n"
+    T_STYLE ST_DIM
+    .ascii "Updated            "
+    T_STYLE ST_ACCENT
+    T_NUMBER RW_UPDATED
+    T_STYLE ST_DIM
+    .ascii " issues"
+    T_PLAIN
+    .ascii "\n"
+    T_END
+imp_rp_skipped:
+    T_STYLE ST_DIM
+    .ascii "Skipped            "
+    T_PLAIN
+    T_NUMBER RW_SKIPPED
+    T_STYLE ST_MUTED
+    .ascii " (up-to-date)"
+    T_PLAIN
+    .ascii "\n"
+    T_END
+imp_rp_tombs:
+    T_STYLE ST_DIM
+    .ascii "Tombstone protected "
+    T_PLAIN
+    T_NUMBER RW_TOMBS
+    .ascii "\n"
+    T_END
+imp_rp_renames:
+    T_STYLE ST_DIM
+    .ascii "Prefix renames     "
+    T_STYLE ST_ACCENT
+    T_NUMBER RW_RENAMES
+    T_STYLE ST_DIM
+    .ascii " issues"
+    T_PLAIN
+    .ascii "\n"
+    T_END
+imp_rp_rename:
+    T_STYLE ST_DIM
+    .ascii "  "
+    T_PLAIN
+    T_ARG RW_OLD
+    T_STYLE ST_DIM
+    .ascii " -> "
+    T_STYLE ST_INFO
+    T_ARG RW_NEW
+    T_END
+imp_rp_reason:
+    T_STYLE ST_WARNING
+    .ascii " (fallback: "
+    T_ARG RW_REASON
+    .ascii ")"
+    T_END
+imp_rp_newline:
+    T_PLAIN
+    .ascii "\n"
+    T_END
+imp_rp_more:
+    T_STYLE ST_MUTED
+    .ascii "  ... "
+    T_NUMBER RW_MORE
+    .ascii " more; use --json for the complete mapping\n"
+    T_END
+imp_rp_end:
+    T_PLAIN
+    .ascii "\n"
+    T_STYLE ST_SUCCESS
+    .ascii "\342\234\223 "
+    T_STYLE ST_MUTED
+    .ascii "Blocked cache rebuilt"
+    T_END
+imp_rp_warning:
+    T_STYLE ST_WARNING
+    .ascii "\342\232\240"
+    T_PLAIN
+    .ascii " "
+    T_STYLE ST_WARNING
+    T_ARG 0
+    T_PLAIN
+    .ascii "\n"
+    T_END
 TEXT_LIT imp_js_1,           "{\"created\":"
 TEXT_LIT imp_js_2,           ",\"updated\":"
 TEXT_LIT imp_js_3,           ",\"skipped\":"

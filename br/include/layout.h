@@ -106,7 +106,8 @@
 #define IB_WISP 4
 #define IB_MINUTES 8
 #define IB_TERMINAL 16     /* closed or tombstone */
-#define IB_ODD 64          /* from a row that `br` reads, but wouldn't take from a file (rows.S); 32 is import.S's */
+#define IB_ODD 64          /* from a row that `br` reads, but wouldn't take from a file (rows.S) */
+#define IB_OPEN_TOMB_NULL 32 /* a tombstone from a row without closed_at, as `br delete` leaves it. With IB_ODD: nothing else is odd */
 
 #define D_ISSUE_ID 0       /* DEP: STRs, then the date */
 #define D_TARGET 16

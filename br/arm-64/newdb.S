@@ -1212,29 +1212,16 @@ nd_top_text:
 9:  mov x0, #-1
     ret
 
-// int64_t newdb_bootstrap_prefix(const STR *settings, const char *beads_dir, const STR *jsonl, STR *out) -> 0 or NOT_MINE.
-// The prefix that br stores in a database that it makes of a file: the one of the settings and the environment (SU_PREFIX), else what stands
-// before the last - of the file's first id whose status isn't `tombstone`, a wisp's too, else the name of the folder above beads_dir.
-FN(newdb_bootstrap_prefix)
-    stp x29, x30, [sp, #-96]!
+// int64_t newdb_seen_prefix(const STR *jsonl, STR *out): config.rs::first_prefix_from_jsonl_reader: what stands before the last - of the first
+// line's id that isn't a tombstone's and has something on both sides of it. Wisps count. 1, 0 if there is none, or NOT_MINE
+FN(newdb_seen_prefix)
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79]: STR the folder's path
-    mov x19, x1                     // beads_dir
-    mov x20, x2                     // the file
-    mov x21, x3                     // out
-    ldp x1, x2, [x0]
-    cbz x2, 30f
-    mov x0, x1
-    mov x1, x2
-    mov x2, x21
-    bl nd_normalize_db_prefix
-    mov x0, #0
-    b 95f
-30: cbz x20, 6f
-    ldp x22, x24, [x20]
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    mov x21, x1
+    cbz x0, 6f
+    ldp x22, x24, [x0]
     cbz x22, 6f
     add x24, x22, x24               // the file's end
 31: cmp x22, x24
@@ -1282,12 +1269,47 @@ FN(newdb_bootstrap_prefix)
     mov x1, x2
     mov x2, x21
     bl nd_normalize_db_prefix
-    mov x0, #0
+    mov x0, #1
     b 95f
 39: add x22, x23, #1
     b 31b
 
 94: mov x0, #NOT_MINE
+    b 95f
+6:  mov x0, #0
+95: ldp x23, x24, [sp, #32]
+    ldp x21, x22, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(newdb_seen_prefix)
+
+// int64_t newdb_bootstrap_prefix(const STR *settings, const char *beads_dir, const STR *jsonl, STR *out) -> 0 or NOT_MINE.
+// The prefix that br stores in a database that it makes of a file: the one of the settings and the environment (SU_PREFIX), else what stands
+// before the last - of the file's first id whose status isn't `tombstone`, a wisp's too, else the name of the folder above beads_dir.
+FN(newdb_bootstrap_prefix)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]: STR the folder's path
+    mov x19, x1                     // beads_dir
+    mov x20, x2                     // the file
+    mov x21, x3                     // out
+    ldp x1, x2, [x0]
+    cbz x2, 30f
+    mov x0, x1
+    mov x1, x2
+    mov x2, x21
+    bl nd_normalize_db_prefix
+    mov x0, #0
+    b 95f
+30: mov x0, x20
+    mov x1, x21
+    bl SYM(newdb_seen_prefix)
+    cbz x0, 6f
+    tbnz x0, #63, 95f
+    mov x0, #0
     b 95f
 6:  // 4. Parent directory name of canonical beads_dir (or ".")
     mov x0, x19

@@ -435,6 +435,7 @@ int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint6
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
 int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
 int64_t history_failed(SETUP *setup, int64_t rc);                /* with --no-db: br's error behind a history_keep that failed. -> the exit status */
+int64_t history_salvage(SETUP *setup, const STR *old, const DATE *now, STR *name);   /* the same, always, protected, and nothing is taken out: before lines are thrown away. The copy's name */
 int64_t history_keep(SETUP *setup, const STR *old, const DATE *now);   /* the old issues.jsonl into .br_history, and what is too old out of it (S12) */
 int64_t last_touched(SETUP *setup, const uint8_t *id, uint64_t n);
 
@@ -547,6 +548,7 @@ int64_t error_has_dependents(const uint8_t *id, uint64_t n, int64_t count);
 int64_t error_nothing_to_do(const uint8_t *reason, uint64_t n);
 int64_t error_close_incomplete(int64_t closed, int64_t skipped, const uint8_t *summary, uint64_t n);
 int64_t error_update_precondition(const STR *id, const STR *expected, const STR *actual);
+int64_t jsonl_salvage(const STR *file, void *salvage);              /* SG_* of page.h: what --skip-invalid-records keeps. 0 every line is good, 1 filled, 2 error_jsonl has something to say of the whole file, or NOT_MINE */
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE */
 
 /* uni.S: what characters are. A text here is UTF-8 */

@@ -226,7 +226,9 @@ TEXT_LIT f_lit_false,     "false"
 TEXT_LIT f_sc_1,          "{\"target\":{\"kind\":\""
 TEXT_LIT f_sc_2,          "\",\"path\":"
 TEXT_LIT f_sc_3,          "},\"protected\":false,\"raw_sha256\":\""
+TEXT_LIT f_sc_3p,         "},\"protected\":true,\"raw_sha256\":\""
 TEXT_LIT f_sc_4,          "\"}"
+TEXT_LIT f_presalvage,    ".pre-salvage"
 
 TEXT_LIT f_tmp_mid,       ".tmp."
 
@@ -3963,6 +3965,20 @@ END(history_ready)
 // honoring dedup, min-interval throttle, 30-day max age, max 100 copies, and BR_HISTORY_MAX_BYTES budget.
 // Returns 0 on success (including disabled/skipped), or -errno on failure.
 FN(history_keep)
+    mov x3, #0
+    b f_history_make
+END(history_keep)
+
+// int64_t history_salvage(SETUP *setup, const STR *old, const DATE *now, STR *name): a copy of issues.jsonl before bad lines are thrown out
+// of it, <stem>.pre-salvage.<time>.jsonl. Whatever the settings of the history say: it is made, it is protected, and no other one goes for it.
+// `name` is the copy's name. 0 or -errno.
+FN(history_salvage)
+    b f_history_make
+END(history_salvage)
+
+// f_history_make(setup, old, now, name): both. name is 0 for history_keep
+.p2align 2
+f_history_make:
     sub sp, sp, #(368 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -3985,19 +4001,22 @@ FN(history_keep)
     //   [sp, #328]:      copy_path ptr
     //   [sp, #336]:      meta_path ptr
     //   [sp, #344..359]: mapped legacy file STR
+    //   [sp, #360]:      name STR*, or 0
     //   [sp, #368..]:    stat buf
     mov x19, x0                     // setup
     mov x20, x1                     // old STR*
     mov x21, x2                     // now DATE*
+    str x3, [sp, #360]
     cbz x19, .Lhk_inval
     cbz x20, .Lhk_inval
     cbz x21, .Lhk_inval
 
     // 1. Check disabled via BD_NO_HISTORY or config.yaml
+    cbnz x3, 1f
     mov x0, x19
     bl f_history_disabled
     cbnz x0, .Lhk_ok
-
+1:
     // 2. Build hist_dir = "<SU_DIR>/.br_history" and validate / create
     add x0, x19, #SU_DIR
     ADDR x1, f_name_history
@@ -4095,7 +4114,22 @@ FN(history_keep)
     add x0, sp, #192
     add x1, sp, #224
     bl SYM(hex32)
-
+    ldr x9, [sp, #360]
+    cbz x9, 57f
+    ldr x24, [sp, #136]             // stem.n
+    mov x9, #f_presalvage_len
+    add x24, x24, x9
+    mov x0, x24
+    bl SYM(arena_alloc)
+    mov x25, x0
+    ldp x1, x2, [sp, #128]
+    bl f_copy_n
+    ADDR x1, f_presalvage
+    mov x2, #f_presalvage_len
+    bl f_copy_n
+    stp x25, x24, [sp, #128]
+    b .Lhk_create
+57:
     // 5. Scan existing copies and check is_needed
     add x0, sp, #96                 // hist_dir
     add x1, sp, #128                // stem
@@ -4304,7 +4338,11 @@ FN(history_keep)
     bl f_buf_append_quoted
     ADDR x1, f_sc_3
     mov x2, #f_sc_3_len
-    bl f_copy_n
+    ldr x9, [sp, #360]
+    cbz x9, 85f
+    ADDR x1, f_sc_3p
+    mov x2, #f_sc_3p_len
+85: bl f_copy_n
     add x1, sp, #224                // hex64
     mov x2, #64
     bl f_copy_n
@@ -4330,6 +4368,16 @@ FN(history_keep)
     bl SYM(sys_close)
     tbnz x0, #63, .Lhk_fail_meta
 
+    ldr x9, [sp, #360]
+    cbz x9, 86f
+    ldr x10, [sp, #328]
+    ldr x11, [sp, #104]             // hist_dir.n
+    add x11, x11, #1
+    add x10, x10, x11
+    sub x11, x24, x11
+    stp x10, x11, [x9]
+    b .Lhk_ok
+86:
     // 7. Prune (rotate_for): pass 1 (age > 30d or newer >= 100)
     add x0, sp, #96
     add x1, sp, #128

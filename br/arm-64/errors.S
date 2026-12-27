@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "line.h"
 #include "sysdef.h"
+#include "page.h"
 
 RODATA
 // ---- Error code strings
@@ -8720,6 +8721,221 @@ je_capture_out_to_arena:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+
+// int64_t jsonl_salvage(const STR *file, SALVAGE *out): what `sync --import-only --skip-invalid-records` keeps of issues.jsonl
+// (salvage_invalid_jsonl_records_under_authority in br's sync/mod.rs). A line goes if it isn't an issue, if the issue isn't valid, or if its id
+// was there before. Empty lines stay. 0: every line is good, 1: SG_KEPT to SG_NREJECTED are filled, 2: the file isn't UTF-8 or has the marks
+// of a merge, and error_jsonl tells what `br` says of that. Or NOT_MINE.
+.macro ASCII_WHITE byte, scratch, no      // goes on if it is space, \t, \n, \f or \r
+    cmp \byte, #32
+    b.eq 991f
+    sub \scratch, \byte, #9
+    cmp \scratch, #4
+    b.hi \no
+    cmp \scratch, #2
+    b.eq \no
+991:
+.endm
+#define JS_LINE    96               // the line's number
+#define JS_NEXT    104              // where the next one begins
+#define JS_ISSUE   112              // PISS *
+#define JS_IDS     120              // STR[JS_MASK + 1]: the ids so far, by their hash
+#define JS_MASK    128
+#define JS_JR      136              // JR
+#define JS_TEXT    200              // STR: the line without white space at its ends
+#define JS_WRONG   216              // STR: what is wrong with it
+#define JS_PARTS   232              // STR[3]
+#define JS_LINES   280
+#define JS_MARKS   288              // two words
+#define JS_FRAME   304
+FN(jsonl_salvage)
+    stp x29, x30, [sp, #-JS_FRAME]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    ldp x19, x20, [x0]
+    mov x21, x1
+    mov x0, x19
+    mov x1, x20
+    bl SYM(k_utf8)
+    cbz x0, .Ljs_whole
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #JS_IDS
+    add x3, sp, #JS_LINES
+    bl je_split_lines
+    ldr x0, [sp, #JS_IDS]
+    ldr x1, [sp, #JS_LINES]
+    add x2, sp, #JS_MARKS
+    add x3, sp, #(JS_MARKS + 8)
+    bl je_scan_markers
+    cbnz x0, .Ljs_no
+    ldr x9, [sp, #(JS_MARKS + 8)]
+    cbnz x9, .Ljs_whole
+    ldr x22, [sp, #JS_LINES]
+    add x20, x19, x20               // the file's end
+
+    mov x9, #16
+    lsl x10, x22, #1
+1:  cmp x9, x10
+    b.hs 2f
+    lsl x9, x9, #1
+    b 1b
+2:  sub x10, x9, #1
+    str x10, [sp, #JS_MASK]
+    lsl x0, x9, #4
+    bl SYM(arena_alloc)
+    str x0, [sp, #JS_IDS]
+    add x9, x22, #1
+    mov x10, #SGR_SIZE
+    mul x0, x9, x10
+    bl SYM(arena_alloc)
+    mov x26, x0                     // the bad ones
+    sub x0, x20, x19
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x24, x0                     // what is kept
+    mov x0, #PI_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #JS_ISSUE]
+    str xzr, [sp, #JS_LINE]
+    mov x23, #0                     // good ones
+    mov x25, #0                     // bytes that are kept
+    mov x27, #0                     // bad ones
+    mov x28, x19
+
+.Ljs_line:
+    cmp x28, x20
+    b.hs .Ljs_done
+    ldr x9, [sp, #JS_LINE]
+    add x9, x9, #1
+    str x9, [sp, #JS_LINE]
+    mov x9, x28
+1:  cmp x9, x20
+    b.hs 2f
+    ldrb w10, [x9], #1
+    cmp w10, #10
+    b.ne 1b
+2:  str x9, [sp, #JS_NEXT]
+    mov x10, x28
+3:  cmp x10, x9                     // <[u8]>::trim_ascii: space, \t, \n, \f and \r
+    b.hs .Ljs_keep
+    ldrb w11, [x10]
+    ASCII_WHITE w11, w12, 4f
+    add x10, x10, #1
+    b 3b
+4:  sub x13, x9, #1
+    ldrb w11, [x13]
+    ASCII_WHITE w11, w12, 5f
+    mov x9, x13
+    b 4b
+5:  sub x9, x9, x10
+    stp x10, x9, [sp, #JS_TEXT]
+    stp x10, x9, [sp, #JS_JR]
+    stp xzr, xzr, [sp, #(JS_JR + 16)]
+    stp xzr, xzr, [sp, #(JS_JR + 32)]
+    stp xzr, xzr, [sp, #(JS_JR + 48)]
+    ldr x22, [sp, #JS_ISSUE]
+    mov x9, #0
+6:  add x10, x22, x9
+    stp xzr, xzr, [x10]
+    add x9, x9, #16
+    cmp x9, #PI_SIZE
+    b.lo 6b
+    add x0, sp, #JS_JR
+    mov x1, x22
+    bl jr_parse_issue_line
+    tbnz x0, #63, .Ljs_no
+    cbz x0, 7f
+    add x0, sp, #JS_JR
+    add x1, sp, #JS_WRONG
+    bl jr_format_serde
+    b .Ljs_bad
+7:  mov x0, x22
+    bl je_normalize_issue
+    cbnz x0, .Ljs_no
+    mov x0, x22
+    add x1, sp, #JS_WRONG
+    bl je_validate_issue
+    tbnz x0, #63, .Ljs_no
+    cbnz x0, .Ljs_bad
+    ldp x0, x1, [x22, #PI_ID]       // is its id there already?
+    bl SYM(k_hash)
+    mov w9, w0
+    str x9, [sp, #JS_MARKS]
+8:  ldr x9, [sp, #JS_MARKS]
+    ldr x10, [sp, #JS_MASK]
+    and x9, x9, x10
+    ldr x10, [sp, #JS_IDS]
+    add x10, x10, x9, lsl #4
+    ldp x11, x12, [x10]
+    ldp x1, x2, [x22, #PI_ID]
+    cbz x11, 9f
+    add x9, x9, #1
+    str x9, [sp, #JS_MARKS]
+    cmp x12, x2
+    b.ne 8b
+    mov x0, x11
+    bl SYM(k_equal)
+    cbz x0, 8b
+    ADDR x9, je_pf_dup1
+    mov x10, #je_pf_dup1_len
+    stp x9, x10, [sp, #JS_PARTS]
+    ldp x9, x10, [x22, #PI_ID]
+    stp x9, x10, [sp, #(JS_PARTS + 16)]
+    ADDR x9, je_pf_sq
+    mov x10, #1
+    stp x9, x10, [sp, #(JS_PARTS + 32)]
+    add x0, sp, #JS_PARTS
+    mov x1, #3
+    add x2, sp, #JS_WRONG
+    bl e_cat
+    b .Ljs_bad
+9:  stp x1, x2, [x10]
+    add x23, x23, #1
+.Ljs_keep:
+    ldr x9, [sp, #JS_NEXT]
+1:  cmp x28, x9
+    b.hs .Ljs_line
+    ldrb w10, [x28], #1
+    strb w10, [x24, x25]
+    add x25, x25, #1
+    b 1b
+.Ljs_bad:
+    mov x9, #SGR_SIZE
+    madd x9, x27, x9, x26
+    ldr x10, [sp, #JS_LINE]
+    str x10, [x9, #SGR_LINE]
+    ldp x10, x11, [sp, #JS_WRONG]
+    stp x10, x11, [x9, #SGR_ERROR]
+    add x27, x27, #1
+    ldr x28, [sp, #JS_NEXT]
+    b .Ljs_line
+
+.Ljs_done:
+    stp x24, x25, [x21, #SG_KEPT]
+    str x23, [x21, #SG_VALID]
+    stp x26, x27, [x21, #SG_REJECTED]
+    cmp x27, #0
+    cset x0, ne
+    b .Ljs_ret
+.Ljs_whole:
+    mov x0, #2
+    b .Ljs_ret
+.Ljs_no:
+    mov x0, #NOT_MINE
+.Ljs_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #JS_FRAME
+    ret
+END(jsonl_salvage)
 
 // int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight)
 // Full JSONL error diagnostics matching jsonlerr.rt::diagnose_jsonl.

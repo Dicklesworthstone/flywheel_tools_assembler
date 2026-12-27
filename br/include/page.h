@@ -68,6 +68,21 @@
 #define IMPF_IS_AUTO        8   /* auto-import before read/write */
 #define IMPF_NO_DB          16
 #define IMPF_ALREADY_LOCKED 32  /* caller holds HOLD * */
+#define IMPF_DEFER          64  /* a database that isn't there is made empty, and then the file is imported (--skip-invalid-records) */
+#define IMPF_TRY            128 /* all of it but for the writing */
+
+/* ---- SALVAGE: what --skip-invalid-records did. jsonl_salvage in errors.S fills the first four */
+#define SG_KEPT        0   /* STR: the file without the bad lines */
+#define SG_VALID       16  /* uint64_t */
+#define SG_REJECTED    24  /* SGR_SIZE bytes each */
+#define SG_NREJECTED   32
+#define SG_BACKUP      40  /* STR: the copy's name in .br_history */
+#define SG_EXPORTS     56  /* uint64_t: issues of the database that the file hasn't */
+#define SG_OLD         64  /* STR: the file as it was */
+#define SG_SIZE        80
+#define SGR_LINE       0   /* uint64_t, from 1 */
+#define SGR_ERROR      8   /* STR */
+#define SGR_SIZE       24
 
 /* ---- IMPORT_PLAN: what an import changes in a database that is there. import.S decides, change_import in tables.S writes */
 #define IP_ROWS        0   /* IMPORT_ROW *, in the order of the file's lines */
@@ -111,6 +126,7 @@
 #define IMPO_RESURRECT 2
 #define IMPO_SKIP      3
 #define IMPO_ALLOW     4
+#define IMPO_BAD       5   /* a word that isn't one of them. br looks at it late */
 
 #ifndef __ASSEMBLER__
 #include "api.h"
@@ -169,6 +185,7 @@ int64_t newdb_set_metadata(PAGER *pager, const DB *db, const uint8_t *key, uint6
 int64_t newdb_set_config(PAGER *pager, const DB *db, const uint8_t *key, uint64_t klen, const uint8_t *val, uint64_t vlen);
 int64_t newdb_serialize(PAGER *pager, STR *out);
 int64_t newdb_schema_version(const char *db_path, uint32_t *ver_out);
+int64_t newdb_seen_prefix(const STR *jsonl, STR *out);           /* the prefix of the first usable id in the file: 1, 0 if there is none, or NOT_MINE */
 int64_t newdb_bootstrap_prefix(const char *beads_dir, const STR *disk_jsonl, STR *out);
 const void *newdb_master_table(void);
 int64_t cmd_init(void);

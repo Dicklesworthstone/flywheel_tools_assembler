@@ -349,7 +349,17 @@ FN(row_issue)
     cmp x12, #0
     cset w14, ne
     cmp w13, w14
+    b.eq 842f
+    cbz w13, 841f                   // the date, but not closed
+    ldr x11, [x19, #(I_STATUS + 8)]
+    cmp x11, #9
     b.ne 841f
+    ldr w9, [x19, #I_BITS]          // `br delete` leaves a tombstone without the date. That row is sound, and says itself that it has none
+    mov w10, #(IB_ODD | IB_OPEN_TOMB_NULL)
+    orr w9, w9, w10
+    str w9, [x19, #I_BITS]
+    b 85f
+842:
     cbz w13, 85f
     ldr x11, [sp, #RI_CLOSED]
     ldr w12, [sp, #(RI_CLOSED + 8)]
@@ -363,6 +373,7 @@ FN(row_issue)
     cbz x0, 9f
     ldr w9, [x19, #I_BITS]
     orr w9, w9, #IB_ODD
+    bic w9, w9, #IB_OPEN_TOMB_NULL
     str w9, [x19, #I_BITS]
 86: mov x0, #0
     b 10f
