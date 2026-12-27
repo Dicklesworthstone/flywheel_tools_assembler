@@ -15,9 +15,10 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is an early work in progress, and not a replacement for `br` yet.** It answers 1,675 of 26,130 captured cases of `br` (6.4 %), on
-> arm64 and on x86-64, all of them reads, and none with another status or standard output. No command that writes is ported, and there is
-> no Windows build. What isn't ported says so and ends with status 97.
+> **This is an early work in progress, and not a replacement for `br` yet.** It answers 3,803 of 26,128 captured cases of `br` (14.6 %), on
+> arm64 and on x86-64, and none with another status or standard output. 1,389 of them are wrong command lines, where the answer is `br`'s
+> error message. The other 2,414 are reads and `init`, the only command that writes so far. There is no Windows build. What isn't ported
+> says so and ends with status 97.
 
 ---
 
@@ -31,7 +32,7 @@ Two earlier projects made it practical to go below the compiler:
 1. **[beads_rust](https://github.com/Dicklesworthstone/beads_rust)** is `br` itself, the behavior to match.
 2. **[beads_rattle](https://github.com/Dicklesworthstone/beads_rattle)** is a port of `br` to
    [Rattle](https://github.com/anthropics/rattle), a language close to Rust whose compiler checks proofs. It has a written spec of what
-   `br` does and 26,130 captured cases to test a port against.
+   `br` does and 26,130 captured cases to test a port against (two of them test nothing, so the counts here are of 26,128).
 
 With a spec and that many cases, the question became how far the same behavior can go in hand-written assembly: SIMD scans, the
 processors' SHA-256 instructions, a SQLite file read in place, no runtime and no allocator. This repository tries it on `br`. If it
@@ -55,23 +56,26 @@ br/out/mac-arm64/br ready --json     # ported: the same bytes as br 0.7.6
 br/out/mac-arm64/br stats            # not ported: says so, status 97
 ```
 
-Coverage is counted and never estimated. Each of the 26,130 cases is `native` (the same status and standard output as `br`), `missing`
+Coverage is counted and never estimated. Each of the 26,128 cases is `native` (the same status and standard output as `br`), `missing`
 (status 97) or `WRONG` (anything else). `WRONG` has to be 0.
 
 ### Where It Stands
 
 | | arm64 | x86-64 |
 |---|---|---|
-| Cases answered as `br` does | **1,675** of 26,130 | **1,675** of 26,130 |
+| Cases answered as `br` does | **3,803** of 26,128 | **3,803** of 26,128 |
+| .. of these, wrong command lines (status 2) | 1,389 of 1,389 | 1,389 of 1,389 |
+| .. all others | 2,414 of 24,739 | 2,414 of 24,739 |
 | Cases answered otherwise | **0** | **0** |
-| Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `--version` | The same |
+| Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `dep tree`, `dep list`, `init`, `--version` | The same |
 | Text output at a terminal | Not yet: only piped text, JSON and TOON | The same |
-| Commands that write | None | None |
+| Commands that write | `init` | `init` |
 | Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
 
-Counted at commit [`1ddbcd7`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7) on Linux, x86-64 on a real
-processor and arm64 under qemu. A gate of beads_rattle compared standard error too, on x86-64. It is the same, except in five cases with
-`-v`: there `br` prints its log, and the port prints nothing.
+Counted at commit [`cd2bae8`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8) on Linux, x86-64 on a real
+processor and arm64 under qemu. A gate of beads_rattle compared standard error too, on x86-64. It is the same, except in two kinds of
+case. In six with `-v`, `br` prints its log, and the port prints nothing. In one, `show --format text` with `BR_OUTPUT_FORMAT=json` on a
+damaged file, the error comes as JSON where `br` prints text.
 
 ---
 
@@ -147,8 +151,8 @@ comment above each global function that says what it takes and returns.
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
 | Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **No** |
-| Coverage of the 26,130 cases | The reference | Almost all | 1,675 |
-| Writes | Yes | Yes | Not yet |
+| Coverage of the 26,128 cases | The reference | Almost all | 3,803 |
+| Writes | Yes | Yes | `init` only |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
 | Platforms | Linux, macOS, Windows | x86-64 Linux | macOS and Linux |
 
@@ -172,7 +176,7 @@ times anything.
 
 Read it with these limits in mind:
 
-- These are five reads out of a port that covers 6.4 % of the cases. They say nothing about writes, which don't exist here yet.
+- These are five reads out of a port that covers a small part of `br`. They say nothing about writes, of which only `init` exists.
 - The machine was heavily loaded with other work, so the table has processor time and not wall time. Expect other numbers on yours.
 - Binary sizes aren't compared, because a program that lacks most commands is small for that reason alone.
 
@@ -242,19 +246,20 @@ python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 
 ## Commands
 
-Cases of each command that the program answers as `br` 0.7.6 does, at `1ddbcd7`. The rest end with 97.
+Cases of each command that the program answers as `br` 0.7.6 does, at `cd2bae8`. The rest end with 97.
 
-| Command | Native | Cases | What works |
-|---|---|---|---|
-| `list` | 579 | 2,851 | With the common filters, `--sort`, `--limit`, `--offset`, `--all` |
-| `ready` | 419 | 1,160 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
-| `show` | 299 | 1,066 | Text is wrapped by Unicode width. `--format` isn't ported |
-| `blocked` | 160 | 374 | With `--type`, `--priority`, `--label`, `--limit`, `--detailed` |
-| `search` | 88 | 429 | ASCII search texts, with `--all` and `--limit` |
-| `comments` | 65 | 3,372 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
-| `dep` | 35 | 1,582 | `dep cycles`, where there is no cycle |
-| Everything else | 30 | 15,296 | 25 of them are `--version` and `-V` |
-| **Total** | **1,675** | **26,130** | |
+| Command | Answers | Wrong use | Cases | What works |
+|---|---|---|---|---|
+| `list` | 722 | 100 | 2,914 | With the common filters, `--sort`, `--limit`, `--offset`, `--all` |
+| `show` | 469 | 19 | 1,074 | Text is wrapped by Unicode width |
+| `ready` | 431 | 47 | 1,165 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
+| `dep` | 293 | 118 | 1,589 | `dep cycles`, `dep tree`, `dep list` |
+| `blocked` | 163 | 19 | 377 | With `--type`, `--priority`, `--label`, `--limit`, `--detailed` |
+| `init` | 136 | 11 | 153 | With `--prefix`, `--force`, `--json`. It writes the folder, the database and the files |
+| `search` | 90 | 37 | 431 | ASCII search texts, with `--all` and `--limit` |
+| `comments` | 82 | 53 | 3,388 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
+| Everything else | 28 | 985 | 15,037 | Of the answers 25 are `--version` and `-V` |
+| **Total** | **2,414** | **1,389** | **26,128** | |
 
 Each of these prints JSON with `--json`, and text into a pipe or a file. `list`, `ready`, `blocked` and `search` have `--format json` and
 `--format toon` too, and `BR_OUTPUT_FORMAT=toon` works with all of them. Text at a terminal, where `br` draws panels and colors, isn't
@@ -271,7 +276,7 @@ arm64 and x86-64 answer the same cases: both programs come from one source (see 
 | `--quiet`, `-q`, `--no-color`, `--no-daemon` | As in `br` |
 | `--no-auto-import`, `--no-auto-flush`, `--allow-stale`, `--actor`, `--lock-timeout` | As in `br`, for the reads that are ported |
 | `--verbose`, `-v` | The answer is the same, but `br` prints its log to standard error, and the port doesn't |
-| `--db` | Status 97 |
+| `--db PATH` | Another database, as in `br` |
 | `--now N` | The clock, in seconds since 1970. This one isn't in `br`: tests need it to get the same answer every time |
 
 ### Exit Codes
@@ -289,13 +294,11 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Source | Today |
 |---|---|
-| `issue_prefix` or `prefix` in `config.yaml` | Read |
-| Any other key in `config.yaml` | Status 97 |
-| User-level files such as `~/.config/beads/config.yaml` | Status 97 if there is one |
-| `policy.yaml`, `routes.jsonl`, a `redirect` | Status 97 |
-| A linked worktree of git, where `.git` is a file | Status 97 |
+| `config.yaml`, and the user's `~/.config/beads/config.yaml` | Read, in `br`'s order. `no-db: true` and YAML with a mistake end with 97 |
+| `BEADS_DIR`, `BEADS_DB`, `BEADS_JSONL`, `BD_ACTOR`, `BR_AGENT_NAME` | Read |
+| A `redirect` in `.beads/` | Followed |
+| `policy.yaml` | Status 97 |
 | `BR_OUTPUT_FORMAT`, `TOON_DEFAULT_FORMAT`, `TOON_STATS` | Read |
-| Any other `BEADS_*`, `BD_*`, `BR_*`, `TOON_*` or `FSQLITE_*` variable | Status 97 |
 | `RUST_LOG` | Not read. `br` prints its log to standard error with `info` or `debug`, and the port doesn't |
 
 ---
@@ -329,7 +332,7 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 └──────────────────────────────────────────────────────────────┘
         kernels: kern.S  text.S  find.S  sha256.S  shablock.S  order.S
         system:  rt.S, the only file that makes system calls
-        writes:  btree.S  commit.S  export.S  file.S  tables.S (not used yet)
+        writes:  btree.S  commit.S  export.S  file.S  tables.S  newdb.S (so far only for init)
 ```
 
 ### Files
@@ -351,7 +354,7 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Guard | How |
 |---|---|
-| Your tracker isn't changed | No command that writes is ported. The parts for writing are in the program, but nothing calls them yet. The only write calls go to standard output and standard error, and files are mapped read-only. A few of the database's side files are opened for writing, as `br` does, and nothing is written to them |
+| Your tracker isn't changed | `init` is the only command that writes, and it makes a new tracker, or with `--force` does what `br init --force` does. No other command that writes is ported. Reads print to standard output and standard error, and map files read-only. A few of the database's side files are opened for writing, as `br` does, and nothing is written to them |
 | A stale database doesn't answer | `store_ready` checks for unimported and unflushed changes as `br` does, and returns `NOT_MINE` if `br` would import first |
 | A commit during a read is noticed | `store_unchanged` checks again before the answer goes out |
 | Nothing half-done is printed | The answer is collected in memory and written at the end |
@@ -381,12 +384,13 @@ The tests:
 | `br/test/kern.c` | Kernels against a plain C version of each, with unreadable pages on both sides |
 | `br/test/plain.c` | Widths, wrapping and SHA-256 against beads_rattle and the system |
 | `br/test/toon.c` | TOON of JSON texts, to compare with another encoder |
-| `btree.c`, `commit.c`, `export.c`, `file.c`, `tables.c`, `sys.c` in `br/test/` | The parts for writing, which no command uses yet |
+| `btree.c`, `commit.c`, `export.c`, `file.c`, `tables.c`, `newdb.c`, `sys.c` in `br/test/` | The parts for writing. Of the commands only `init` uses some of them yet |
+| `dates.c`, `jsonv.c` in `br/test/` | Dates as people type them, and JSON values, against libc and `br` |
 | `br/test/smoke.sh` | The program works alone, in an empty folder |
 | `br/test/bench.py` | Times both programs, only where their status, output and standard error are equal |
 
 **Two of the 26,130 cases test nothing.** They have a word that the test harness doesn't know, so it stops before it starts any program.
-`native.py` finds them native, whatever the port does. The numbers here leave them out: it prints 1,677 where this page says 1,675.
+`native.py` leaves them out, so it counts 26,128.
 
 **You can't run the whole count from this repository alone.** `native.py` needs a checkout of
 [beads_rattle](https://github.com/Dicklesworthstone/beads_rattle) for the cases, and the `cases.py` of the `porting-to-rattle` skill, which
@@ -431,13 +435,13 @@ both outputs, and a tracker that shows it, if you can make one without private d
 
 | Missing today | Notes |
 |---|---|
-| **Every write** | `create`, `update`, `close`, `comments add`, `sync` and the rest |
+| **Every write but `init`** | `create`, `update`, `close`, `comments add`, `sync` and the rest |
 | **Most commands** | `br` has 101. See [Commands](#commands) |
 | **Intel Macs** | The program is built, and has never been run |
 | **Windows** | Planned, not started |
 | **Text at a terminal** | Panels, tables and colors. Pipe the output, or use `--json` |
 | **CSV output** | `--format csv`, and `--format` with `show` |
-| **Error messages of `br`** | Many failing calls end with 97, where `br` has its own message and status |
+| **Error messages of `br`** | Wrong command lines get `br`'s message. Many other failing calls still end with 97 |
 | **The log of `br`** | `-v`, `RUST_LOG=info` and `RUST_LOG=debug` print nothing here |
 | **Older processors** | No fallback without the extensions in [Processors](#processors) |
 
