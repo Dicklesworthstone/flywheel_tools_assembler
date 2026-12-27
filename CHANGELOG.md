@@ -10,10 +10,10 @@ This changelog is organized by capability rather than diff order. Each version s
 
 - **Release** = published GitHub Release with pre-built binaries attached.
 - **Tag** = git tag without a published GitHub Release.
-- **Native** = a captured case of `br` that the port answers with the same status and standard output. Standard error isn't compared. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
+- **Native** = a captured case of `br` that the port answers with the same status and standard output. From 4a9bb05 on, standard error is compared too, on x86-64. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
 - Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
 
-**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1), 2026-12-26. Counts are those that each commit recorded; the last commit that changed code is [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf).
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7), 2026-12-26. Later commits aren't described yet. Counts are those that each commit recorded.
 
 ## Version Timeline
 
@@ -21,7 +21,7 @@ There are no releases or tags yet. The first release waits until the port can st
 
 | Version | Date | Kind | Headline |
 |---|---|---|---|
-| [Unreleased](#unreleased) | 2026-12-26 | None | Reads: 1,470 of 26,130 captured cases native on arm64 and on x86-64, 0 wrong. No writes, no Windows |
+| [Unreleased](#unreleased) | 2026-12-26 | None | Reads: 1,675 of 26,130 captured cases native on arm64 and on x86-64, 0 wrong. No writes, no Windows |
 
 How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
 
@@ -34,13 +34,16 @@ How the count grew. The first rows cover only the commands that were being porte
 | [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) | Everything: 26,130 cases | 1,473 | 0 |
 | [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) | The same, and x86-64 for the first time: 1,473, from 28 | 1,473 | 0 |
 | [4a9bb05](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4a9bb05) | The same, with standard error compared too | 1,470 | 0 |
+| [1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7) | The same | 1,677 | 0 |
 
-Up to 803773e the counts say nothing about standard error. Three of those 1,473 answers were wrong there: `br` moves a torn WAL away and warns, and the port said nothing. It ends with 97 there now.
+**The counts of all 26,130 cases are 2 too high as recorded.** Two cases have a word that the test harness doesn't know, so it stops before it starts any program, and `native.py` finds them native whatever the port does. Without them the last four rows are 1,471, 1,471, 1,468 and 1,675.
+Up to 803773e the counts say nothing about standard error. Three of those 1,473 answers were wrong there: `br` moves a torn WAL away and warns, and the port said nothing. It ends with 97 there now. Five of the native cases at 1ddbcd7 have `-v`, where `br` prints its log to standard error and the port prints nothing.
 
 ## Representative commits
 
 The commits to read first:
 
+- [1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7) -- TOON, one parser for the options of every command, and the parts of a write.
 - [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) -- x86-64 from the same source as arm64, by a translator, and the test of each instruction line.
 - [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) -- one binary: the hand-over to a second program is removed, and what isn't ported ends with 97.
 - [59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73) -- the first answers from `br`'s SQLite database, read in place.
@@ -70,12 +73,21 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 - **`comments ID`** as JSON and text ([ef5adae](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ef5adae)). `comments add` is a write, and missing.
 - **`search`** with `--all` and `--limit`, for ASCII texts ([3620bf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3620bf6)).
 - **`dep cycles`**, only where there is no cycle ([2e611ad](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/2e611ad)). With a cycle it ends with 97.
+- **TOON**, made from the JSON answer ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)): `--format toon` for `list`, `ready`, `blocked` and `search`, and `BR_OUTPUT_FORMAT` and `TOON_DEFAULT_FORMAT` for these and `show`, `comments` and `dep cycles`.
+- One parser knows the options of every command of `br` ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)). That a line is understood doesn't mean that its command is ported.
 
 ### Reading the tracker
 
 - `beads.db` and its WAL are mapped and read in place. Before the rows may answer, the port checks for what `br` would import or flush first ([59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73)).
 - Locks and leftover files beside a missing database are recognized ([992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc)), and every read looks at the database's other files ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
 - `issues.jsonl` is read in one pass. Dates with offsets, other forms of the file, and wisps are read too ([502bf70](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/502bf70)).
+
+### Toward writes
+
+No command writes yet. These parts are there with tests of their own, and nothing in the program calls them:
+
+- The system calls that a write needs ([55e2008](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/55e2008)).
+- Locks, history and whole files (`file.S`), SQLite's pages and trees (`btree.S`), the commit of a change (`commit.S`), the lines of `issues.jsonl` (`export.S`), and the rows that each change makes (`tables.S`) ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)).
 
 ### Kernels
 
@@ -88,6 +100,8 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 - The program starts on four targets: `mac-arm64`, `linux-arm64`, `linux-x64` and `mac-x64`. Linux programs are static and use no libc ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd)).
 - **x86-64 answers the same cases as arm64** ([803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e)). A module is written once, for arm64, and `br/tools/a2x.py` translates it when it is built. Before that commit only `--version` and `-V` worked there.
 - `br/test/a2x_test.py` runs each instruction line of the modules, and each shape of a line again with other registers, on random states on both machines: 18,441 tests with 40 states each, no difference.
+- `br/tools/calls.py` stops the build where a register is still needed behind a call that destroys it ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)). It found two such places, and one went wrong on x86-64 only.
+- The x86-64 targets need `llvm-mc` and Python to build, since [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e).
 - The Intel Mac build links, and has never been run. Windows isn't started.
 
 ### Proofs, tests and measurement
@@ -101,5 +115,5 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 ### Known gaps
 
 - All writes, most commands, text at a terminal, and Windows. Many calls that `br` answers with an error end with 97 here.
-- `br`'s log to standard error (`RUST_LOG=info` or `debug`) isn't printed.
+- `br`'s log to standard error (`-v`, `RUST_LOG=info` or `debug`) isn't printed.
 - The work left is in `.beads/issues.jsonl`: 74 beads that cover all of `br` 0.7.6 ([ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1)).

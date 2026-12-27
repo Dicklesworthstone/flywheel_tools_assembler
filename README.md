@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT%2BOpenAI%2FAnthropic%20Rider-blue.svg)](./LICENSE)
 [![Assembly](https://img.shields.io/badge/assembly-arm64%20%7C%20x86--64-orange.svg)](br/)
-[![Native cases](https://img.shields.io/badge/native%20cases-1%2C473%20of%2026%2C130-yellow.svg)](#commands)
+[![Native cases](https://img.shields.io/badge/native%20cases-1%2C675%20of%2026%2C130-yellow.svg)](#commands)
 [![Wrong answers](https://img.shields.io/badge/wrong%20answers-0-green.svg)](#how-it-is-checked)
 
 </div>
@@ -15,9 +15,9 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is an early work in progress, and not a replacement for `br` yet.** It answers 1,470 of 26,130 captured cases of `br` (5.6 %), on
-> arm64 and on x86-64, all of them reads, and none wrongly in status, standard output or standard error. No command that writes is ported, and there is no
-> Windows build. What isn't ported says so and ends with status 97.
+> **This is an early work in progress, and not a replacement for `br` yet.** It answers 1,675 of 26,130 captured cases of `br` (6.4 %), on
+> arm64 and on x86-64, all of them reads, and none with another status or standard output. No command that writes is ported, and there is
+> no Windows build. What isn't ported says so and ends with status 97.
 
 ---
 
@@ -62,15 +62,16 @@ Coverage is counted and never estimated. Each of the 26,130 cases is `native` (t
 
 | | arm64 | x86-64 |
 |---|---|---|
-| Cases answered as `br` does | **1,470** of 26,130 | **1,470** of 26,130 |
+| Cases answered as `br` does | **1,675** of 26,130 | **1,675** of 26,130 |
 | Cases answered otherwise | **0** | **0** |
 | Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `--version` | The same |
-| Text output at a terminal | Not yet: only piped text, and JSON | Not yet |
+| Text output at a terminal | Not yet: only piped text, JSON and TOON | The same |
 | Commands that write | None | None |
 | Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
 
-Counted at commit [`4a9bb05`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4a9bb05) on Linux, x86-64 on a real processor and arm64 under qemu.
-Standard error is compared on x86-64, by a gate of beads_rattle.
+Counted at commit [`1ddbcd7`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7) on Linux, x86-64 on a real
+processor and arm64 under qemu. A gate of beads_rattle compared standard error too, on x86-64. It is the same, except in five cases with
+`-v`: there `br` prints its log, and the port prints nothing.
 
 ---
 
@@ -82,7 +83,7 @@ The tracker here was made by the real `br`. The port reads the same `.beads/` fo
 # Build it
 git clone https://github.com/Dicklesworthstone/flywheel_tools_assembler
 cd flywheel_tools_assembler
-bash br/build.sh mac-arm64          # or linux-arm64
+bash br/build.sh mac-arm64          # or linux-x64, linux-arm64
 ASM=$PWD/br/out/mac-arm64/br
 
 # In any repository that br tracks
@@ -95,7 +96,7 @@ $ASM ready | cat
 
 $ASM show my-project-lqo --json
 $ASM list --json --status open --limit 20
-$ASM search auth --json
+$ASM search auth --format toon
 $ASM dep cycles --json
 
 # The same bytes as br
@@ -134,9 +135,9 @@ of cases that are native.
 
 ### 5. Vectors Where It Is Long, Plain Code for the Rest
 
-NEON on arm64 and AVX2 on x86-64 do the scans, comparisons and UTF-8 checks. Substring search is vectorized too, and SHA-256
-uses the processor's own instructions, with plain code for an x86-64 processor that has none. The logic around them is ordinary assembly, with a comment above each global function that says
-what it takes and returns.
+NEON on arm64 and AVX2 on x86-64 do the scans, comparisons and UTF-8 checks. Substring search is vectorized too, and SHA-256 uses the
+processor's own instructions, with plain code for an x86-64 processor that has none. The logic around them is ordinary assembly, with a
+comment above each global function that says what it takes and returns.
 
 ---
 
@@ -146,7 +147,7 @@ what it takes and returns.
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
 | Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **No** |
-| Coverage of the 26,130 cases | The reference | Almost all | 1,470 |
+| Coverage of the 26,130 cases | The reference | Almost all | 1,675 |
 | Writes | Yes | Yes | Not yet |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
 | Platforms | Linux, macOS, Windows | x86-64 Linux | macOS and Linux |
@@ -157,20 +158,21 @@ what it takes and returns.
 
 ### Speed
 
-Processor time of the whole process, median of 9 runs each, taking turns with `br` 0.7.6 on a synthetic tracker of 1,000 issues with its
-database (Apple silicon). Both programs gave equal output in the same run, which `br/test/bench.py` requires before it times anything.
+Processor time of the whole process at `1ddbcd7`, median of 9 runs each, taking turns with `br` 0.7.6 on a synthetic tracker of 1,000
+issues with its database (Apple silicon). Both programs gave equal output in the same run, which `br/test/bench.py` requires before it
+times anything.
 
 | Command | This port | `br` 0.7.6 | Ratio | Peak memory |
 |---|---|---|---|---|
-| `show ID --json` | 5.7 ms | 61.9 ms | 10.9x | 4.4 MB vs 36.7 MB |
-| `search TEXT --json` | 6.8 ms | 66.2 ms | 9.8x | 7.9 MB vs 48.3 MB |
-| `ready --json` | 6.5 ms | 52.4 ms | 8.1x | 8.1 MB vs 48.3 MB |
-| `list --json` | 7.3 ms | 44.2 ms | 6.0x | 8.5 MB vs 31.0 MB |
-| `dep cycles --json` | 6.5 ms | 38.5 ms | 5.9x | 7.8 MB vs 29.0 MB |
+| `show ID --json` | 6.3 ms | 64.0 ms | 10.2x | 4.4 MB vs 35.6 MB |
+| `search TEXT --json` | 8.2 ms | 79.7 ms | 9.8x | 8.0 MB vs 48.3 MB |
+| `ready --json` | 8.4 ms | 68.9 ms | 8.2x | 8.3 MB vs 48.4 MB |
+| `list --json` | 7.8 ms | 54.2 ms | 6.9x | 8.6 MB vs 31.1 MB |
+| `dep cycles --json` | 8.2 ms | 51.1 ms | 6.2x | 7.9 MB vs 29.0 MB |
 
 Read it with these limits in mind:
 
-- These are five reads out of a port that covers 5.6 % of the cases. They say nothing about writes, which don't exist here yet.
+- These are five reads out of a port that covers 6.4 % of the cases. They say nothing about writes, which don't exist here yet.
 - The machine was heavily loaded with other work, so the table has processor time and not wall time. Expect other numbers on yours.
 - Binary sizes aren't compared, because a program that lacks most commands is small for that reason alone.
 
@@ -187,6 +189,7 @@ There is no installer, package or prebuilt binary, and there won't be one until 
 |---|---|
 | `clang` (on Apple silicon, Homebrew's LLVM is picked up if it is there) | Every target |
 | `ld.lld` | The two Linux targets |
+| `llvm-mc` and `python3` | The two x86-64 targets, which are translated from the arm64 source |
 | Xcode Command Line Tools | The two macOS targets, which only build on a Mac |
 
 ```bash
@@ -195,11 +198,12 @@ brew install llvm lld
 bash br/build.sh
 
 # Linux, here Debian or Ubuntu: the two Linux targets
-sudo apt install clang lld
+sudo apt install clang lld llvm python3
 bash br/build.sh linux-arm64 linux-x64
 ```
 
-`CLANG` and `LLD` in the environment name other tools to use.
+`CLANG`, `LLD` and `MC` in the environment name other tools to use. Homebrew's `llvm-mc` is found by itself only in `/opt/homebrew`. On an
+Intel Mac, set `MC=$(brew --prefix llvm)/bin/llvm-mc`.
 
 ### Processors
 
@@ -224,7 +228,7 @@ it.
 
 ## Quick Start
 
-1. **Build** the target for your machine: `bash br/build.sh mac-arm64`.
+1. **Build** the target for your machine: `bash br/build.sh mac-arm64`, or `linux-x64`, `linux-arm64`.
 2. **Point it at a tracker** that `br` made: with `ASM=$PWD/br/out/mac-arm64/br`, run `$ASM ready --json` anywhere below a folder with
    `.beads/`.
 3. **Compare** it with `br`: `diff <($ASM ready --json) <(br ready --json)`.
@@ -238,22 +242,23 @@ python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 
 ## Commands
 
-Cases of each command that the program answers as `br` 0.7.6 does, at `4a9bb05`. The rest end with 97.
+Cases of each command that the program answers as `br` 0.7.6 does, at `1ddbcd7`. The rest end with 97.
 
 | Command | Native | Cases | What works |
 |---|---|---|---|
-| `list` | 493 | 2,851 | With the common filters, `--sort`, `--limit`, `--all`, `--format json` |
-| `ready` | 372 | 1,160 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
-| `show` | 283 | 1,066 | Text is wrapped by Unicode width |
-| `blocked` | 137 | 374 | With `--limit` |
-| `search` | 73 | 429 | ASCII search texts, with `--all`, `--limit`, `--format json` |
-| `comments` | 53 | 3,372 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
-| `dep` | 28 | 1,582 | `dep cycles`, where there is no cycle |
-| Everything else | 31 | 15,296 | 25 of them are `--version` and `-V` |
-| **Total** | **1,470** | **26,130** | |
+| `list` | 579 | 2,851 | With the common filters, `--sort`, `--limit`, `--offset`, `--all` |
+| `ready` | 419 | 1,160 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
+| `show` | 299 | 1,066 | Text is wrapped by Unicode width. `--format` isn't ported |
+| `blocked` | 160 | 374 | With `--type`, `--priority`, `--label`, `--limit`, `--detailed` |
+| `search` | 88 | 429 | ASCII search texts, with `--all` and `--limit` |
+| `comments` | 65 | 3,372 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
+| `dep` | 35 | 1,582 | `dep cycles`, where there is no cycle |
+| Everything else | 30 | 15,296 | 25 of them are `--version` and `-V` |
+| **Total** | **1,675** | **26,130** | |
 
-Each of these prints JSON with `--json`, and text into a pipe or a file. Text at a terminal, where `br` draws panels and colors, isn't
-ported and ends with 97, also with `--no-color`. Only `--version` works there.
+Each of these prints JSON with `--json`, and text into a pipe or a file. `list`, `ready`, `blocked` and `search` have `--format json` and
+`--format toon` too, and `BR_OUTPUT_FORMAT=toon` works with all of them. Text at a terminal, where `br` draws panels and colors, isn't
+ported and ends with 97, also with `--no-color`. JSON, TOON and `--version` work there.
 
 arm64 and x86-64 answer the same cases: both programs come from one source (see [Files](#files)).
 
@@ -264,6 +269,9 @@ arm64 and x86-64 answer the same cases: both programs come from one source (see 
 | `--json` | JSON output |
 | `--no-db` | Answer from `issues.jsonl` alone |
 | `--quiet`, `-q`, `--no-color`, `--no-daemon` | As in `br` |
+| `--no-auto-import`, `--no-auto-flush`, `--allow-stale`, `--actor`, `--lock-timeout` | As in `br`, for the reads that are ported |
+| `--verbose`, `-v` | The answer is the same, but `br` prints its log to standard error, and the port doesn't |
+| `--db` | Status 97 |
 | `--now N` | The clock, in seconds since 1970. This one isn't in `br`: tests need it to get the same answer every time |
 
 ### Exit Codes
@@ -285,7 +293,9 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 | Any other key in `config.yaml` | Status 97 |
 | User-level files such as `~/.config/beads/config.yaml` | Status 97 if there is one |
 | `policy.yaml`, `routes.jsonl`, a `redirect` | Status 97 |
-| Any `BEADS_*`, `BD_*`, `BR_*`, `TOON_*` or `FSQLITE_*` variable | Status 97 |
+| A linked worktree of git, where `.git` is a file | Status 97 |
+| `BR_OUTPUT_FORMAT`, `TOON_DEFAULT_FORMAT`, `TOON_STATS` | Read |
+| Any other `BEADS_*`, `BD_*`, `BR_*`, `TOON_*` or `FSQLITE_*` variable | Status 97 |
 | `RUST_LOG` | Not read. `br` prints its log to standard error with `info` or `debug`, and the port doesn't |
 
 ---
@@ -314,10 +324,12 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 ┌──────────────────────────────────────────────────────────────┐
 │  store.S                 one view of the issues              │
 │  cmd_*.S                 ready, blocked, show, list, ...     │
-│  record.S, plain.S       JSON and text output                │
+│  record.S, plain.S        JSON and text output               │
+│  toon.S                   a JSON answer as TOON              │
 └──────────────────────────────────────────────────────────────┘
-        kernels: kern.S  text.S  find.S  sha256.S  order.S
+        kernels: kern.S  text.S  find.S  sha256.S  shablock.S  order.S
         system:  rt.S, the only file that makes system calls
+        writes:  btree.S  commit.S  export.S  file.S  tables.S (not used yet)
 ```
 
 ### Files
@@ -326,9 +338,11 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 |---|---|
 | `br/arm-64/` | The modules. Each is written once, for arm64 |
 | `br/tools/a2x.py` | Translates a module to x86-64 when it is built. A line that it doesn't know stops the build |
-| `br/x86-64/` | What is written by hand for x86-64: `rt`, `kern`, `text` and `shablock` |
+| `br/tools/calls.py` | Finds registers that a call destroys while they are still needed, and stops the build |
+| `br/x86-64/` | What is written by hand for x86-64: `rt`, `kern`, `text` and `shablock`. The other three files there are older, and aren't built |
 | `br/include/layout.h`, `br/include/api.h` | Struct offsets, and every function that one module offers another |
-| `br/include/handlers.h` | The list of ported commands |
+| `br/include/handlers.h` | The list of commands with ported forms |
+| `br/include/line.h` | The commands of `br` and their options, for `line.S` |
 | `br/build.sh` | Assembles and links all targets |
 | `br/test/` | Smoke test, case counter, kernel tests, benchmark |
 | `br/proofs/` | The kernels that Rattle proves |
@@ -337,7 +351,7 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Guard | How |
 |---|---|
-| Your tracker isn't changed | No command that writes is ported. The only write calls go to standard output and standard error, and files are mapped read-only. A few of the database's side files are opened for writing, as `br` does, and nothing is written to them |
+| Your tracker isn't changed | No command that writes is ported. The parts for writing are in the program, but nothing calls them yet. The only write calls go to standard output and standard error, and files are mapped read-only. A few of the database's side files are opened for writing, as `br` does, and nothing is written to them |
 | A stale database doesn't answer | `store_ready` checks for unimported and unflushed changes as `br` does, and returns `NOT_MINE` if `br` would import first |
 | A commit during a read is noticed | `store_unchanged` checks again before the answer goes out |
 | Nothing half-done is printed | The answer is collected in memory and written at the end |
@@ -362,11 +376,17 @@ The tests:
 | Test | What it does |
 |---|---|
 | `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error |
+| `br/test/a2x_test.py` | Runs each instruction line of the modules on random states, as arm64 and as translated for x86-64, and compares them |
 | `br/test/kernels.c` | Kernels on random texts, against beads_rattle's own functions. Each text ends right before an unreadable page, so a read past the end is a crash |
 | `br/test/kern.c` | Kernels against a plain C version of each, with unreadable pages on both sides |
 | `br/test/plain.c` | Widths, wrapping and SHA-256 against beads_rattle and the system |
+| `br/test/toon.c` | TOON of JSON texts, to compare with another encoder |
+| `btree.c`, `commit.c`, `export.c`, `file.c`, `tables.c`, `sys.c` in `br/test/` | The parts for writing, which no command uses yet |
 | `br/test/smoke.sh` | The program works alone, in an empty folder |
 | `br/test/bench.py` | Times both programs, only where their status, output and standard error are equal |
+
+**Two of the 26,130 cases test nothing.** They have a word that the test harness doesn't know, so it stops before it starts any program.
+`native.py` finds them native, whatever the port does. The numbers here leave them out: it prints 1,677 where this page says 1,675.
 
 **You can't run the whole count from this repository alone.** `native.py` needs a checkout of
 [beads_rattle](https://github.com/Dicklesworthstone/beads_rattle) for the cases, and the `cases.py` of the `porting-to-rattle` skill, which
@@ -391,9 +411,10 @@ Text output at a terminal isn't ported. Add `--json`, or pipe it: `$ASM ready | 
 `br` would probably import or repair something before it answers, for instance after `issues.jsonl` changed. The port can't do that yet. Run
 any `br` command once, and try again.
 
-### `ld.lld` is missing
+### `ld.lld` or `llvm-mc` is missing
 
-Only the Linux targets need it. Install LLVM's linker, or build a macOS target alone: `bash br/build.sh mac-arm64`.
+Only the Linux targets need `ld.lld`, and only the x86-64 targets need `llvm-mc`. Both belong to LLVM: see [From Source](#from-source).
+`bash br/build.sh mac-arm64` needs neither.
 
 ### `Illegal instruction`
 
@@ -415,9 +436,9 @@ both outputs, and a tracker that shows it, if you can make one without private d
 | **Intel Macs** | The program is built, and has never been run |
 | **Windows** | Planned, not started |
 | **Text at a terminal** | Panels, tables and colors. Pipe the output, or use `--json` |
-| **CSV and TOON output** | `--format csv`, `--format toon` |
+| **CSV output** | `--format csv`, and `--format` with `show` |
 | **Error messages of `br`** | Many failing calls end with 97, where `br` has its own message and status |
-| **The log of `br`** | `RUST_LOG=info` and `debug` print nothing here |
+| **The log of `br`** | `-v`, `RUST_LOG=info` and `RUST_LOG=debug` print nothing here |
 | **Older processors** | No fallback without the extensions in [Processors](#processors) |
 
 ---
