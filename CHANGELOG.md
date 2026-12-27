@@ -10,10 +10,10 @@ This changelog is organized by capability rather than diff order. Each version s
 
 - **Release** = published GitHub Release with pre-built binaries attached.
 - **Tag** = git tag without a published GitHub Release.
-- **Native** = a captured case of `br` that the port answers with the same status and output. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
+- **Native** = a captured case of `br` that the port answers with the same status and standard output. Standard error isn't compared. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
 - Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
 
-**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf), 2026-12-26. Counts are those that each commit recorded.
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1), 2026-12-26. Counts are those that each commit recorded; the last commit that changed code is [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf).
 
 ## Version Timeline
 
@@ -57,6 +57,8 @@ Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattl
 
 ### Commands on arm64
 
+Text output means text into a pipe or a file. At a terminal, where `br` draws panels and colors, it ends with 97.
+
 - **`ready` and `blocked`** ([ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7), [59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73)): first from `issues.jsonl`, then from `br`'s database, with labels read by their index and `blocked_issues_cache` used where `br` uses it.
 - **`show`** as JSON ([992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc)) and as text ([7c8cbc9](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/7c8cbc9)). The database answers by its indexes, without a scan of the table. Text is wrapped by Unicode width.
 - **`list`** as JSON and text, with its common filters ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
@@ -79,7 +81,7 @@ Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattl
 ### Platforms
 
 - The program starts on four targets: `mac-arm64`, `linux-arm64`, `linux-x64` and `mac-x64`. Linux programs are static and use no libc ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd)).
-- On x86-64 only `--version` and `-V` are connected. Windows isn't started.
+- On x86-64 only `--version` and `-V` are connected. The Intel Mac build links, and hasn't been run yet. Windows isn't started.
 
 ### Proofs, tests and measurement
 
@@ -91,4 +93,6 @@ Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattl
 
 ### Known gaps
 
-- All writes, most commands, all commands on x86-64, and Windows. Many calls that `br` answers with an error end with 97 here. Each gap belongs to an open bead in `.beads/issues.jsonl`.
+- All writes, most commands, text at a terminal, all commands on x86-64, and Windows. Many calls that `br` answers with an error end with 97 here.
+- `br`'s log to standard error (`RUST_LOG=info` or `debug`) isn't printed.
+- The work left is in `.beads/issues.jsonl`: 74 beads that cover all of `br` 0.7.6 ([ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1)).

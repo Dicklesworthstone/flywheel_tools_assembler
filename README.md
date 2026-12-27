@@ -51,12 +51,12 @@ easy part can look finished long before it is.
 **One binary per platform, which answers exactly as `br` does or says that it can't yet.**
 
 ```bash
-br ready --json        # ported: the same bytes as br 0.7.6
-br stats               # not ported: "br: this port doesn't do that yet", status 97
+br/out/mac-arm64/br ready --json     # ported: the same bytes as br 0.7.6
+br/out/mac-arm64/br stats            # not ported: "br: this port doesn't do that yet", status 97
 ```
 
-Coverage is counted and never estimated. Each of the 26,130 cases is `native` (the same answer as `br`), `missing` (status 97) or `WRONG`
-(a different answer). `WRONG` has to be 0.
+Coverage is counted and never estimated. Each of the 26,130 cases is `native` (the same status and standard output as `br`), `missing`
+(status 97) or `WRONG` (anything else). `WRONG` has to be 0.
 
 ### Where It Stands
 
@@ -65,10 +65,11 @@ Coverage is counted and never estimated. Each of the 26,130 cases is `native` (t
 | Cases answered as `br` does | **1,473** of 26,130 | **28** of 26,130 |
 | Cases answered otherwise | **0** | **0** |
 | Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `--version` | `--version` |
+| Text output at a terminal | Not yet: only piped text, and JSON | Not yet |
 | Commands that write | None | None |
-| Platforms | macOS, Linux | macOS, Linux |
+| Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
 
-Counted at commit [`c2b0cdf`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf), arm64 under qemu.
+Counted at commit [`c2b0cdf`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf), arm64 on Linux under qemu.
 
 ---
 
@@ -85,7 +86,7 @@ ASM=$PWD/br/out/mac-arm64/br
 
 # In any repository that br tracks
 cd ~/my-project
-$ASM ready
+$ASM ready | cat                    # as text only into a pipe: at a terminal it ends with 97
 # 📋 Ready work (1 issue with no blockers):
 #
 # 1. [● P1] [task] my-project-lqo: Set up database schema
@@ -93,7 +94,7 @@ $ASM ready
 $ASM show my-project-lqo --json
 $ASM list --json --status open --limit 20
 $ASM search auth --json
-$ASM dep cycles
+$ASM dep cycles --json
 
 # The same bytes as br
 diff <($ASM ready --json) <(br ready --json) && echo same
@@ -132,8 +133,8 @@ of cases that are native.
 ### 5. Vectors Where It Is Long, Plain Code for the Rest
 
 NEON on arm64 and AVX2 on x86-64 do the scans, comparisons and UTF-8 checks. On arm64, substring search is vectorized too, and SHA-256
-uses the processor's own instructions. The logic around them is ordinary assembly, with a comment above each function that says what it
-takes and returns.
+uses the processor's own instructions. The logic around them is ordinary assembly, with a comment above each global function that says
+what it takes and returns.
 
 ---
 
@@ -182,7 +183,7 @@ There is no installer, package or prebuilt binary, and there won't be one until 
 
 | You need | For |
 |---|---|
-| `clang` (Homebrew's LLVM is picked up if it is there) | Every target |
+| `clang` (on Apple silicon, Homebrew's LLVM is picked up if it is there) | Every target |
 | `ld.lld` | The two Linux targets |
 | Xcode Command Line Tools | The two macOS targets, which only build on a Mac |
 
@@ -191,7 +192,8 @@ There is no installer, package or prebuilt binary, and there won't be one until 
 brew install llvm lld
 bash br/build.sh
 
-# Linux
+# Linux, here Debian or Ubuntu: the two Linux targets
+sudo apt install clang lld
 bash br/build.sh linux-arm64 linux-x64
 ```
 
@@ -221,7 +223,8 @@ it.
 ## Quick Start
 
 1. **Build** the target for your machine: `bash br/build.sh mac-arm64`.
-2. **Point it at a tracker** that `br` made: with `ASM=$PWD/br/out/mac-arm64/br`, run `$ASM ready` anywhere below a folder with `.beads/`.
+2. **Point it at a tracker** that `br` made: with `ASM=$PWD/br/out/mac-arm64/br`, run `$ASM ready --json` anywhere below a folder with
+   `.beads/`.
 3. **Compare** it with `br`: `diff <($ASM ready --json) <(br ready --json)`.
 4. **Time both**, where the answers are equal:
 
@@ -237,15 +240,18 @@ Cases of each command that the arm64 program answers exactly as `br` 0.7.6 does,
 
 | Command | Native | Cases | What works |
 |---|---|---|---|
-| `list` | 496 | 2,851 | JSON and text, with the common filters, `--limit`, `--all` |
-| `ready` | 372 | 1,160 | JSON and text, with the common filters |
-| `show` | 283 | 1,066 | JSON and text, wrapped by Unicode width |
-| `blocked` | 137 | 374 | JSON and text |
-| `search` | 73 | 429 | ASCII search texts, with `--all` and `--limit` |
+| `list` | 496 | 2,851 | With the common filters, `--sort`, `--limit`, `--all`, `--format json` |
+| `ready` | 372 | 1,160 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
+| `show` | 283 | 1,066 | Text is wrapped by Unicode width |
+| `blocked` | 137 | 374 | With `--limit` |
+| `search` | 73 | 429 | ASCII search texts, with `--all`, `--limit`, `--format json` |
 | `comments` | 53 | 3,372 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
 | `dep` | 28 | 1,582 | `dep cycles`, where there is no cycle |
-| Everything else | 31 | 15,296 | Mostly `--version` |
+| Everything else | 31 | 15,296 | 25 of them are `--version` and `-V` |
 | **Total** | **1,473** | **26,130** | |
+
+Each of these prints JSON with `--json`, and text into a pipe or a file. Text at a terminal, where `br` draws panels and colors, isn't
+ported and ends with 97, also with `--no-color`. Only `--version` works there.
 
 On x86-64 only `--version` and `-V` are connected. The vector kernels and text functions are written for it, and the commands that use them
 aren't yet.
@@ -254,10 +260,9 @@ aren't yet.
 
 | Flag | Meaning |
 |---|---|
-| `--json`, `--robot`, `--format json` | JSON output |
+| `--json` | JSON output |
 | `--no-db` | Answer from `issues.jsonl` alone |
-| `--quiet`, `-q` | As in `br` |
-| `--no-color` | As in `br` |
+| `--quiet`, `-q`, `--no-color`, `--no-daemon` | As in `br` |
 | `--now N` | The clock, in seconds since 1970. This one isn't in `br`: tests need it to get the same answer every time |
 
 ### Exit Codes
@@ -275,11 +280,12 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Source | Today |
 |---|---|
-| `issue_prefix` in `config.yaml` | Read |
-| Other keys in `config.yaml` that could change an answer | Status 97 |
+| `issue_prefix` or `prefix` in `config.yaml` | Read |
+| Any other key in `config.yaml` | Status 97 |
 | User-level files such as `~/.config/beads/config.yaml` | Status 97 if there is one |
 | `policy.yaml`, `routes.jsonl`, a `redirect` | Status 97 |
-| `BEADS_*`, `BD_*`, `BR_*`, `TOON_*`, `FSQLITE_*` variables that could change an answer | Status 97 |
+| Any `BEADS_*`, `BD_*`, `BR_*`, `TOON_*` or `FSQLITE_*` variable | Status 97 |
+| `RUST_LOG` | Not read. `br` prints its log to standard error with `info` or `debug`, and the port doesn't |
 
 ---
 
@@ -317,7 +323,8 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Path | What it is |
 |---|---|
-| `br/arm-64/`, `br/x86-64/` | The same modules and functions for each processor |
+| `br/arm-64/` | The 20 modules for arm64 |
+| `br/x86-64/` | The same modules for x86-64. Six of them are there so far |
 | `br/include/layout.h`, `br/include/api.h` | Struct offsets, and every function that one module offers another |
 | `br/include/handlers.h` | The list of ported commands |
 | `br/build.sh` | Assembles and links all targets |
@@ -352,15 +359,17 @@ The tests:
 
 | Test | What it does |
 |---|---|
-| `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG` |
-| `br/test/kernels.c`, `kern.c` | Vector kernels on random texts, against beads_rattle's functions. Each text ends right before an unreadable page, so a read past the end is a crash |
+| `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error |
+| `br/test/kernels.c` | Kernels on random texts, against beads_rattle's own functions. Each text ends right before an unreadable page, so a read past the end is a crash |
+| `br/test/kern.c` | Kernels against a plain C version of each, with unreadable pages on both sides |
 | `br/test/plain.c` | Widths, wrapping and SHA-256 against beads_rattle and the system |
 | `br/test/smoke.sh` | The program works alone, in an empty folder |
-| `br/test/bench.py` | Times both programs, only where their answers are equal |
+| `br/test/bench.py` | Times both programs, only where their status, output and standard error are equal |
 
 **You can't run the whole count from this repository alone.** `native.py` needs a checkout of
 [beads_rattle](https://github.com/Dicklesworthstone/beads_rattle) for the cases, and the `cases.py` of the `porting-to-rattle` skill, which
-isn't public. The smoke test, the build and `bench.py` need neither.
+isn't public. `kernels.c` and `plain.c` need a library made from beads_rattle's source with another script of that skill. The build,
+`smoke.sh`, `kern.c` and `bench.py` need neither.
 
 ---
 
@@ -370,6 +379,10 @@ isn't public. The smoke test, the build and `bench.py` need neither.
 
 The command, an option, or something in the tracker isn't ported. Run the same line with the real `br`. To see which part it is, start from
 the plain command and add options one at a time.
+
+### It works in a pipe and not at a terminal
+
+Text output at a terminal isn't ported. Add `--json`, or pipe it: `$ASM ready | cat`.
 
 ### It works with `--no-db` and not without
 
@@ -399,8 +412,10 @@ both outputs, and a tracker that shows it, if you can make one without private d
 | **Most commands** | `br` has 101. See [Commands](#commands) |
 | **Commands on x86-64** | Only `--version`. Each module comes to arm64 first |
 | **Windows** | Planned, not started |
+| **Text at a terminal** | Panels, tables and colors. Pipe the output, or use `--json` |
 | **CSV and TOON output** | `--format csv`, `--format toon` |
 | **Error messages of `br`** | Many failing calls end with 97, where `br` has its own message and status |
+| **The log of `br`** | `RUST_LOG=info` and `debug` print nothing here |
 | **Older processors** | No fallback without the extensions in [Processors](#processors) |
 
 ---
@@ -413,8 +428,8 @@ No. It can't create or change an issue, and most commands end with 97.
 
 ### Q: Why assembly, and not better Rust?
 
-To find out what it is worth. `br` pays for generality that a port with a fixed target can skip: a full SQLite engine, a command-line
-parser for every option, a runtime. How much of the gain is left once everything is ported is the open question, which is why each number
+To find out what it is worth. `br` pays for generality that a port with a fixed target can skip: a full SQLite engine and a command-line
+parser for every option, for instance. How much of the gain is left once everything is ported is the open question, which is why each number
 here comes with its count.
 
 ### Q: Is it proved correct?
@@ -442,7 +457,7 @@ until its cases are native and none is wrong.
 Agents that work on this repository start with [AGENTS.md](AGENTS.md). It has the rule about one binary, the order of sources for what `br`
 does, the calling conventions, and how to coordinate.
 
-The open work is tracked in this repository's own `.beads/`, with the released `br`:
+The open work is tracked in this repository's own `.beads/`, with the released `br`. It covers all of `br` 0.7.6, not only the next steps:
 
 ```bash
 br ready --json          # what can be worked on
