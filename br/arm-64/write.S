@@ -25,6 +25,7 @@
 #define WW_SET       112    // SET (64) for --no-db
 #define WW_HASH      176    // uint8_t[32]: jsonl_content_hash
 #define WW_ONE_PTR   208    // const ISSUE *[1] (8 bytes)
+#define WW_NO_FLUSH  216    // u64: 1 if only the database is written (--no-auto-flush, or the configuration's)
 #define WW_EMPTY     224    // STR {0, 0} (16 bytes)
 #define WW_HOLD      240    // HOLD (H_SIZE = 128 bytes)
 #define WW_SIZE      (240 + H_SIZE)
@@ -34,22 +35,16 @@ w_env_user:     .asciz "USER="
 w_env_rust_log: .asciz "RUST_LOG="
 w_env_tmpdir:   .asciz "TMPDIR="
 w_lit_tmp:      .asciz "/tmp"
-w_suf_config:   .asciz "/config.yaml"
 w_sqlite_magic: .ascii "SQLite format 3\0"
 w_sync_pend1:   .ascii "sync_merge_pending_v1"
 w_sync_pend2:   .ascii "sync_merge_pending_v2"
 w_lit_nflush:   .ascii "needs_flush"
 w_lit_jchash:   .ascii "jsonl_content_hash"
 w_lit_unknown:  .ascii "unknown"
-w_lit_actor:    .ascii "actor"
-w_lit_actor_c:  .ascii "actor: "
-w_lit_null:     .ascii "null"
 w_lit_true:     .ascii "true"
-w_lit_false:    .ascii "false"
 w_lit_ext:      .ascii "external:"
 w_pfx_db_dash:  .ascii "beads.db-"
 w_pfx_openers:  .ascii ".br-db-openers-"
-w_yaml_bad_ch:  .ascii "+-.~|>&*!%@`[{\"'#"
 w_cert_magic:   .ascii "FSQLCERT\004\000"
 w_suf_wal:      .asciz "-wal"
 w_suf_shm:      .asciz "-shm"
@@ -62,6 +57,11 @@ w_suf_mig:      .asciz ".fsqlite-migration-state"
 TEXT_LIT w_hist_pre,  "History directory '"
 TEXT_LIT w_hist_link, "/.br_history' must not be a symlink"
 TEXT_LIT w_hist_dir,  "/.br_history' must be a directory"
+
+RELRO
+.p2align 3
+w_beside:
+    .quad w_suf_wal, w_suf_shm, w_suf_journal, w_suf_cert, w_suf_chead, w_suf_ns_gate, w_suf_ns_use, w_suf_mig, 0
 
 TEXT
 
@@ -219,361 +219,41 @@ FN(write_date_str)
     ret
 END(write_date_str)
 
-// w_is_bad_unquoted_actor(x0 = p, x1 = n) -> x0 = 1 if empty, starts with digit or YAML indicator, or is null/true/false.
-.p2align 2
-w_is_bad_unquoted_actor:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x0
-    mov x20, x1
-    cbz x20, 8f
-    ldrb w9, [x19]
-    sub w10, w9, #'0'
-    cmp w10, #9
-    b.ls 8f
-    ADDR x10, w_yaml_bad_ch
-    mov x11, #17
-1:  cbz x11, 2f
-    ldrb w12, [x10], #1
-    cmp w9, w12
-    b.eq 8f
-    sub x11, x11, #1
-    b 1b
-2:  mov x0, x19
-    mov x1, x20
-    ADDR x2, w_lit_null
-    mov x3, #4
-    bl w_eq_lower
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, w_lit_true
-    mov x3, #4
-    bl w_eq_lower
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, w_lit_false
-    mov x3, #5
-    bl w_eq_lower
-    cbnz x0, 8f
-    mov x0, #0
-    b 9f
-8:  mov x0, #1
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// w_config_actor(x0 = SETUP *setup, x1 = STR *out) -> 0 if found, 1 if absent/blank, NOT_MINE if odd YAML or IO error.
-// Mirrors shell/src/write.rt::actor_in + load_config trim.
-.p2align 2
-w_config_actor:
-    stp x29, x30, [sp, #-144]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = STR file
-    // [sp, #112..127] = STR val
-    // [sp, #128]      = found_flag (0 or 1)
-    // [sp, #136]      = STR *out (saved)
-    mov x19, x0                     // setup
-    str x1, [sp, #136]
-    stp xzr, xzr, [x1]
-    str xzr, [sp, #128]
-
-    // Build "<SU_DIR>/config.yaml"
-    ldp x20, x21, [x19, #SU_DIR]
-    cbz x20, .wca_absent
-    add x0, x21, #16
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x9, #0
-1:  cmp x9, x21
-    b.hs 2f
-    ldrb w10, [x20, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b 1b
-2:  ADDR x10, w_suf_config
-    add x11, x22, x21
-3:  ldrb w12, [x10], #1
-    strb w12, [x11], #1
-    cbnz w12, 3b
-
-    mov x0, x22
-    add x1, sp, #96
-    bl SYM(file_map)
-    cmn x0, #E_NOENT
-    b.eq .wca_absent
-    tbnz x0, #63, .wca_fail
-    ldp x23, x24, [sp, #96]         // cur, len
-    cbz x24, .wca_absent
-    mov x0, x23
-    mov x1, x24
-    bl SYM(k_utf8)
-    cbz x0, .wca_fail
-
-    add x25, x23, x24               // file_end
-    mov x26, #0                     // found.p
-    mov x27, #0                     // found.n
-
-.wca_line:
-    cmp x23, x25
-    b.hs .wca_done
-    mov x0, x23
-    sub x1, x25, x23
-    bl SYM(k_line)
-    mov x24, x0                     // line_len
-    add x28, x23, x24               // line_end
-    cmp x28, x25
-    b.hs 10f
-    add x28, x28, #1                // next_cur (skip '\n')
-10:
-    // Check if line starts with "actor", "\"actor", or "'actor"
-    mov x0, x23
-    mov x1, x24
-    ADDR x2, w_lit_actor
-    mov x3, #5
-    bl w_starts_bytes
-    cbnz x0, 20f
-    cmp x24, #6
-    b.lo .wca_next
-    ldrb w9, [x23]
-    cmp w9, #'"'
-    b.eq 15f
-    cmp w9, #'\''
-    b.ne .wca_next
-15: add x0, x23, #1
-    sub x1, x24, #1
-    ADDR x2, w_lit_actor
-    mov x3, #5
-    bl w_starts_bytes
-    cbnz x0, .wca_fail              // quoted key "actor / 'actor -> NOT_MINE
-    b .wca_next
-
-20: // Must start with "actor: " (7 bytes)
-    mov x0, x23
-    mov x1, x24
-    ADDR x2, w_lit_actor_c
-    mov x3, #7
-    bl w_starts_bytes
-    cbz x0, .wca_fail
-
-    // Trim value starting at line[6..]
-    add x0, x23, #6
-    sub x1, x24, #6
-    add x2, sp, #112
-    bl w_trim_utf8
-    ldp x20, x21, [sp, #112]        // val.p, val.n
-
-    // Strip inline comment: (byte == ' ' || byte == '\t') && next == '#'
-    mov x9, #0
-21: add x10, x9, #1
-    cmp x10, x21
-    b.hs 23f
-    ldrb w11, [x20, x9]
-    cmp w11, #' '
-    b.eq 22f
-    cmp w11, #'\t'
-    b.ne 225f
-22: ldrb w12, [x20, x10]
-    cmp w12, #'#'
-    b.ne 225f
-    mov x0, x20
-    mov x1, x9
-    add x2, sp, #112
-    bl w_trim_utf8
-    ldp x20, x21, [sp, #112]
-    b 23f
-225:
-    add x9, x9, #1
-    b 21b
-
-23: // Check matching quotes "..." or '...'
-    cmp x21, #2
-    b.lo 27f
-    ldrb w9, [x20]
-    sub x10, x21, #1
-    ldrb w11, [x20, x10]
-    cmp w9, w11
-    b.ne 27f
-    cmp w9, #'"'
-    b.eq 24f
-    cmp w9, #'\''
-    b.ne 27f
-24: add x20, x20, #1
-    sub x21, x21, #2
-    // Reject \, ", or ' inside quoted value
-    mov x9, #0
-25: cmp x9, x21
-    b.hs 28f
-    ldrb w10, [x20, x9]
-    cmp w10, #'\\'
-    b.eq .wca_fail
-    cmp w10, #'"'
-    b.eq .wca_fail
-    cmp w10, #'\''
-    b.eq .wca_fail
-    add x9, x9, #1
-    b 25b
-
-27: // Unquoted value: check not empty, not typed, not YAML indicator
-    mov x0, x20
-    mov x1, x21
-    bl w_is_bad_unquoted_actor
-    cbnz x0, .wca_fail
-
-28: mov x26, x20
-    mov x27, x21
-    mov x9, #1
-    str x9, [sp, #128]
-
-.wca_next:
-    mov x23, x28
-    b .wca_line
-
-.wca_done:
-    ldr x9, [sp, #128]
-    cbz x9, .wca_absent
-    mov x0, x26
-    mov x1, x27
-    ldr x2, [sp, #136]
-    bl w_trim_utf8
-    ldr x2, [sp, #136]
-    ldr x9, [x2, #8]
-    cbz x9, .wca_absent
-    mov x0, #0
-    b .wca_ret
-.wca_absent:
-    mov x0, #1
-    b .wca_ret
-.wca_fail:
-    mov x0, #NOT_MINE
-.wca_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
-    ret
-
 // int64_t write_layer_actor(SETUP *setup, const LINE *line, STR *out):
-// S12.4 configuration-layer actor: --actor, else BD_ACTOR (any ASCII case after BD_), else config.yaml actor.
-// Trimmed; if the winning layer is present but blank, returns 1 (absent) without falling through.
-// Returns 0 if found, 1 if absent/blank, NOT_MINE on odd config/env.
+// S12.4 the actor that somebody set: --actor, else setup.S's, from BD_ACTOR and the configuration's files. Trimmed. Where the one that counts
+// is blank, there is none. 0 if found, 1 if not. Behind setup_open.
 FN(write_layer_actor)
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    mov x19, x0                     // setup
-    mov x20, x1                     // line (may be 0)
+    str x21, [sp, #32]
+    mov x19, x1                     // line (may be 0)
     mov x21, x2                     // out
     stp xzr, xzr, [x21]
-
-    // 1. CLI --actor (from line, else from line_global)
-    mov x22, #0
-    cbz x20, 1f
-    mov x0, x20
+    cbz x19, 1f
+    mov x0, x19
     mov w1, #OPT_ACTOR
     bl SYM(line_value)
-    mov x22, x0
-1:  cbnz x22, 2f
-    mov w0, #OPT_ACTOR
+    cbnz x0, 2f
+1:  mov w0, #OPT_ACTOR
     bl SYM(line_global)
-    mov x22, x0
-2:  cbz x22, 10f
-    mov x0, x22
+    cbz x0, 3f
+2:  mov x20, x0
     bl w_c_len
     mov x1, x0
-    mov x0, x22
+    mov x0, x20
     mov x2, x21
     bl w_trim_utf8
     ldr x9, [x21, #8]
     cmp x9, #0
-    cset x0, eq                     // 0 if non-empty, 1 if blank
-    b 99f
-
-10: // 2. Env BD_<case-insensitive "actor">=
-    ADDR x9, SYM(g_ctx)
-    ldr x22, [x9, #CTX_ENVP]
-    cbz x22, 20f
-    mov x23, #0                     // matched value ptr
-    mov x24, #0                     // match count
-11: ldr x20, [x22], #8
-    cbz x20, 15f
-    ldrb w9, [x20]
-    cmp w9, #'B'
-    b.ne 11b
-    ldrb w9, [x20, #1]
-    cmp w9, #'D'
-    b.ne 11b
-    ldrb w9, [x20, #2]
-    cmp w9, #'_'
-    b.ne 11b
-    ldrb w9, [x20, #3]
-    orr w9, w9, #0x20
-    cmp w9, #'a'
-    b.ne 11b
-    ldrb w9, [x20, #4]
-    orr w9, w9, #0x20
-    cmp w9, #'c'
-    b.ne 11b
-    ldrb w9, [x20, #5]
-    orr w9, w9, #0x20
-    cmp w9, #'t'
-    b.ne 11b
-    ldrb w9, [x20, #6]
-    orr w9, w9, #0x20
-    cmp w9, #'o'
-    b.ne 11b
-    ldrb w9, [x20, #7]
-    orr w9, w9, #0x20
-    cmp w9, #'r'
-    b.ne 11b
-    ldrb w9, [x20, #8]
-    cmp w9, #'='
-    b.ne 11b
-    add x23, x20, #9
-    add x24, x24, #1
-    b 11b
-
-15: cbz x24, 20f
-    cmp x24, #1
-    b.ne 95f                        // multiple BD_actor casings -> NOT_MINE
-    mov x0, x23
-    bl w_c_len
-    mov x24, x0
-    mov x0, x23
-    mov x1, x24
-    bl SYM(k_utf8)
-    cbz x0, 95f
-    mov x0, x23
-    mov x1, x24
-    mov x2, x21
-    bl w_trim_utf8
-    ldr x9, [x21, #8]
-    cmp x9, #0
-    cset x0, eq                     // 0 if non-empty, 1 if blank
-    b 99f
-
-20: // 3. .beads/config.yaml actor
-    mov x0, x19
-    mov x1, x21
-    bl w_config_actor
-    b 99f
-
-95: mov x0, #NOT_MINE
-99: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+    cset x0, eq
+    b 9f
+3:  mov x0, x21
+    bl SYM(setup_actor)
+    eor x0, x0, #1
+9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #48
     ret
 END(write_layer_actor)
 
@@ -855,7 +535,12 @@ FN(write_ready)
     mov x19, x0                     // setup
     mov x20, x1                     // db
 
-    // 1. Check main DB: regular file, nlink == 1, O_RDWR openable, and is_of_one_format (main[18]==main[19] in {1,2})
+    ADDR x9, SYM(g_pending)         // one that is only in memory, where none was: there is no file to look at
+    ldr x10, [x9, #PN_IMAGE]
+    cbz x10, 1f
+    ldr x10, [x9, #PN_HAD]
+    cbz x10, 80f
+1:  // 1. Check main DB: regular file, nlink == 1, O_RDWR openable, and is_of_one_format (main[18]==main[19] in {1,2})
     ldp x21, x22, [x19, #SU_DB]     // db_path.p, db_path.n
     mov x0, #AT_FDCWD
     mov x1, x21
@@ -1446,6 +1131,109 @@ FN(history_failed)
     ret
 END(history_failed)
 
+// int64_t pending_settle(void): writes the database that an import before the command made, if the command itself didn't write it. main.S calls
+// this behind the last thing that can end with 97, and before the answer goes out. 0 or NOT_MINE.
+FN(pending_settle)
+    sub sp, sp, #(32 + H_SIZE + DB_SIZE + PG_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x20, SYM(g_pending)
+    ldr x9, [x20, #PN_IMAGE]
+    cbz x9, 8f
+    ldr x19, [x20, #PN_SETUP]
+    mov x0, x19
+    mov x1, #HOLD_ALL_WRITE
+    add x2, sp, #32
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    ldr x0, [x19, #SU_DB]
+    add x1, sp, #(32 + H_SIZE)
+    bl SYM(db_open)
+    ldr x9, [x20, #PN_IMAGE]
+    cbz x9, 7f                      // somebody else has made it meanwhile
+    cbnz x0, 6f
+    add x0, sp, #(32 + H_SIZE)
+    add x1, sp, #(32 + H_SIZE + DB_SIZE)
+    bl SYM(pager_open)
+    cbnz x0, 6f
+    add x0, sp, #(32 + H_SIZE + DB_SIZE)
+    mov x1, x19
+    add x2, sp, #32
+    bl SYM(pager_commit)
+    cbz x0, 7f
+6:  add x0, sp, #32
+    bl SYM(hold_drop)
+    b 9f
+7:  add x0, sp, #32
+    bl SYM(hold_drop)
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + H_SIZE + DB_SIZE + PG_SIZE)
+    ret
+END(pending_settle)
+
+// int64_t write_makes_db(SETUP *setup): in a tracker with issues.jsonl and no database `br` makes the database of the file at its start,
+// before it looks at anything of the command, and leaves it also where the command then fails. Here it is pending until the command has its
+// answer. 0 if there is one now (or was), NOT_MINE if this can't be done as `br` does it. Without --no-db, before the write's own locks.
+FN(write_makes_db)
+    stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 9f
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbnz x9, 9f
+    bl SYM(setup_prefix_unusable)
+    cbnz x0, 9f
+    bl SYM(setup_db_place)
+    cbnz x0, 9f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 9f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 9f
+    ADDR x20, w_beside              // what a database that is gone left behind: `br` mends or fails, by what it is
+1:  ldr x2, [x20], #8
+    cbz x2, 2f
+    ldp x0, x1, [x19, #SU_DB]
+    bl w_join_suffix
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 1b
+    b 9f
+2:  mov x0, x19                     // without a place for the copy `br` leaves issues.jsonl as it is
+    bl SYM(history_ready)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, #0
+    mov x2, #IMPF_IS_AUTO
+    mov x3, #IMPO_DEFAULT
+    mov x4, #0
+    mov x5, #0
+    bl SYM(import_jsonl_to_db)
+    cbnz x0, 9f
+    str xzr, [x19, #SU_CACHE]       // what was read of the file
+    str xzr, [x19, #SU_OPENED]
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_SNAP]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + STAT_STRUCT)
+    ret
+END(write_makes_db)
+
 // int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more)
 // Executes the 5 steps in api.h around one change of one issue.
 // Returns 0 on success, NOT_MINE if anything before step 4 isn't ported yet (nothing touched on disk),
@@ -1481,9 +1269,6 @@ FN(write_one)
     mov w0, #OPT_PORT_JSONL
     bl SYM(line_global)
     cbnz x0, .wo_not_mine
-    mov w0, #OPT_NO_AUTO_FLUSH
-    bl SYM(line_global)
-    cbnz x0, .wo_not_mine
 
     ADDR x23, SYM(g_ctx)
     ldr x9, [x23, #CTX_FLAGS]
@@ -1492,8 +1277,6 @@ FN(write_one)
 
     // Must be either --no-db (with SU_HAS_JSONL) or beside an existing DB + JSONL (SU_HAS_DB && SU_HAS_JSONL)
     cbnz x24, 2f
-    ldr w9, [x19, #SU_HAS_DB]
-    cbz w9, .wo_not_mine            // brand-new DB -> newdb.S (fta-fyk.3.4)
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, .wo_not_mine            // no existing JSONL -> needs full DB export
     b 3f
@@ -1530,6 +1313,10 @@ FN(write_one)
     mov x0, #WW_SIZE
     bl SYM(arena_alloc)
     mov x23, x0                     // x23 = WW *
+    cbnz x24, 35f                   // with --no-db the file is all there is, and `br` writes it whatever the setting says
+    bl SYM(setup_no_auto_flush)
+    str x0, [x23, #WW_NO_FLUSH]
+35:
 
     // Store CH_NOW and resolve CH_ACTOR before taking any lock
     str x25, [x23, #(WW_CHANGE + CH_NOW)]
@@ -1552,10 +1339,18 @@ FN(write_one)
     add x9, x9, #1
     b 4b
 5:  stp x0, x28, [x23, #WW_TARGET]
-
+    cbnz x24, 55f
+    mov x0, x19
+    bl SYM(write_makes_db)
+    cbnz x0, .wo_not_mine
+55:
     // ---- Step 2: hold_take, then re-read under locks ----
     mov x0, x19
     mov x9, #HOLD_ALL_WRITE
+    mov x10, #(HOLD_TWO | HOLD_OPENERS_EX)
+    ldr x11, [x23, #WW_NO_FLUSH]    // the file's lock is for an export
+    cmp x11, #0
+    csel x9, x10, x9, ne
     mov x10, #HOLD_NO_DB
     cmp x24, #0
     csel x1, x10, x9, ne
@@ -1633,6 +1428,8 @@ FN(write_one)
     mov x1, x25
     bl SYM(write_ready)
     cbnz x0, .wo_drop_not_mine
+    ldr x9, [x23, #WW_NO_FLUSH]     // what follows is about the export alone
+    cbnz x9, 16f
     // Refuse if close_metadata has any row (layout.h/export.S do not emit bypassed_policy yet)
     ldr w1, [x25, #DB_ROOT_CLOSE_META]
     cbz w1, 15f
@@ -1657,7 +1454,7 @@ FN(write_one)
     tbnz x0, #63, .wo_drop_not_mine
     ldr x9, [sp, #104]
     cbnz x9, .wo_drop_not_mine
-    str x25, [x19, #SU_OPENED]
+16: str x25, [x19, #SU_OPENED]
 
     mov x0, x19
     ldp x1, x2, [x23, #WW_TARGET]
@@ -1720,6 +1517,14 @@ FN(write_one)
     b .wo_step4
 
 .wo_export_db:
+    ldr x9, [x23, #WW_NO_FLUSH]
+    cbz x9, 36f
+    add x0, x23, #WW_CHANGE
+    mov x1, #0
+    bl SYM(change_done)
+    cbnz x0, .wo_drop_rc
+    b .wo_step4
+36:
     // Database export (S12.7): update changed issue line in place, then finalize DB metadata/caches
     str x20, [x23, #WW_ONE_PTR]
     add x0, x23, #WW_OLD
@@ -1738,6 +1543,8 @@ FN(write_one)
 
     // ---- Step 4: commit to disk (NO NOT_MINE from here on) ----
 .wo_step4:
+    ldr x9, [x23, #WW_NO_FLUSH]
+    cbnz x9, 30f
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 30f
     mov x0, x19
@@ -1753,13 +1560,15 @@ FN(write_one)
     add x2, x23, #WW_HOLD
     bl SYM(pager_commit)
     cbnz x0, .wo_commit_err
+    ldr x9, [x23, #WW_NO_FLUSH]
+    cbnz x9, 32f
 
 31: ldr x0, [x19, #SU_JSONL]
     ldp x1, x2, [x23, #WW_NEW]
     bl SYM(file_put)
     cbnz x0, .wo_commit_err
 
-    mov x0, x19
+32: mov x0, x19
     ldp x1, x2, [x20, #I_ID]
     bl SYM(last_touched)
 
@@ -1824,6 +1633,7 @@ END(write_one)
 #define WC_CHANGED      88     // const ISSUE **
 #define WC_NCHANGED     96     // u64
 #define WC_TOUCHED      104    // STR (16 bytes)
+#define WC_NO_FLUSH     120    // u64: as WW_NO_FLUSH
 #define WC_SIZE         128
 
 // write_run work frame (allocated in arena)
@@ -1994,9 +1804,6 @@ FN(write_run)
     mov w0, #OPT_PORT_JSONL
     bl SYM(line_global)
     cbnz x0, .wr_not_mine
-    mov w0, #OPT_NO_AUTO_FLUSH
-    bl SYM(line_global)
-    cbnz x0, .wr_not_mine
 
     ADDR x23, SYM(g_ctx)
     ldr x9, [x23, #CTX_FLAGS]
@@ -2008,8 +1815,6 @@ FN(write_run)
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
     cbnz x0, .wr_not_mine
-    ldr w9, [x19, #SU_HAS_DB]
-    cbz w9, .wr_not_mine
     b 3f
 2:  // --no-db mode: require writable TMPDIR, and safe beads.db if present (SU_HAS_JSONL==0 -> empty issue set)
     bl w_has_temp
@@ -2046,12 +1851,20 @@ FN(write_run)
     str wzr, [x23, #(WR_WC + WC_CHANGE + CH_NOW + 12)]
     str x19, [x23, #(WR_WC + WC_CHANGE + CH_SETUP)]
     str x24, [x23, #(WR_WC + WC_IS_NO_DB)]
+    cbnz x24, 35f                   // as in write_one
+    bl SYM(setup_no_auto_flush)
+    str x0, [x23, #(WR_WC + WC_NO_FLUSH)]
+35:
     mov x0, x19
     mov x1, #0
     add x2, x23, #(WR_WC + WC_CHANGE + CH_ACTOR)
     bl SYM(write_actor)
     cbnz x0, .wr_not_mine
-
+    cbnz x24, 35f
+    mov x0, x19
+    bl SYM(write_makes_db)
+    cbnz x0, .wr_not_mine
+35:
     // ---- Step 2: initial locks (HOLD_NO_DB for --no-db, HOLD_TWO | HOLD_OPENERS_SH for DB) ----
     mov x0, x19
     mov x9, #(HOLD_TWO | HOLD_OPENERS_SH)
@@ -2114,6 +1927,9 @@ FN(write_run)
     mov x1, x25
     bl SYM(write_ready)
     cbnz x0, .wr_drop_not_mine
+    str xzr, [sp, #104]
+    ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
+    cbnz x9, 18f                    // what follows is about the export alone
 
     // Determine DB export/flush readiness flags in [sp, #104]:
     //   bit 0 (1): pre-existing dirty_issues or needs_flush=="true" (br flushes even on rc==0 no-ops!)
@@ -2258,6 +2074,14 @@ FN(write_run)
     b .wr_step4
 
 .wr_export_db:
+    ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
+    cbz x9, 36f
+    add x0, x23, #(WR_WC + WC_CHANGE)
+    mov x1, #0
+    bl SYM(change_done)
+    cbnz x0, .wr_drop_rc
+    b .wr_step4
+36:
     // Verify single-line export is safe and no modified issue has a close_metadata row
     ldr x9, [sp, #104]
     cbnz x9, .wr_drop_not_mine
@@ -2288,17 +2112,24 @@ FN(write_run)
     ldr x24, [sp, #96]              // is_no_db
     cbnz x24, 30f
     mov x0, x19
-    mov x1, #(HOLD_ADD | HOLD_JSONL | HOLD_OPENERS_EX)
+    mov x9, #(HOLD_ADD | HOLD_JSONL | HOLD_OPENERS_EX)
+    mov x10, #(HOLD_ADD | HOLD_OPENERS_EX)
+    ldr x11, [x23, #(WR_WC + WC_NO_FLUSH)]
+    cmp x11, #0
+    csel x1, x10, x9, ne
     add x2, x23, #WR_HOLD
     bl SYM(hold_take)
     cbnz x0, .wr_drop_rc
 
+    ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
+    cbnz x9, 305f
 30: mov x0, x19
     add x1, x23, #WR_OLD
     add x2, x23, #(WR_WC + WC_CHANGE + CH_NOW)
     bl SYM(history_keep)
     cbnz x0, .wr_history_err
 
+305:
     ldr x24, [sp, #96]
     cbnz x24, 31f
     ldr x0, [x23, #(WR_WC + WC_CHANGE + CH_PAGER)]
@@ -2306,6 +2137,8 @@ FN(write_run)
     add x2, x23, #WR_HOLD
     bl SYM(pager_commit)
     cbnz x0, .wr_commit_err
+    ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
+    cbnz x9, .wr_noop
 
 31: ldr x0, [x19, #SU_JSONL]
     ldp x1, x2, [x23, #WR_NEW]

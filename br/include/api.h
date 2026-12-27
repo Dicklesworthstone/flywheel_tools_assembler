@@ -44,6 +44,7 @@ int64_t line_command(uint64_t cmd, LINE *out);                   /* fills LINE (
 const char *line_value(const LINE *line, uint32_t slot);         /* asks for a value: last C string of `slot`, "" for a flag that is there, or 0 */
 uint64_t line_flag(const LINE *line, uint32_t slot);             /* asks for a flag: how many times `slot` appeared (0 if absent, 1 for a flag, N for repeated/-v) */
 uint64_t line_values(const LINE *line, uint32_t slot, const char ***out); /* asks for a list of values: arena array of C strings in CLI order into *out; returns count */
+void text_lossy(const char *p, uint64_t n, STR *out);            /* bytes as String::from_utf8_lossy shows them */
 const char *line_global(uint32_t slot);                          /* last value of a global option (OPT_DB..OPT_NO_COLOR) from line_read(), "" for a flag, or 0 */
 int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files (with policy compat guard) */
 int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without blanket policy.yaml / routes.jsonl refusal; call policy_load / routes_load after */
@@ -344,6 +345,7 @@ int64_t issue_text(const ISSUE *issue, uint64_t offset, STR *out); /* a text of 
 uint64_t link_kind(const uint8_t *p, uint64_t n);                 /* a DEP's type: 1 blocks, 2 is parent-child, 0 does nothing */
 int64_t natural_read(const char *digits, uint64_t *out);         /* 0 or NOT_MINE */
 int64_t priorities_read(const char *word, uint32_t *bits);       /* adds those of "0-1,P3"; 0 or NOT_MINE */
+int64_t priority_filter(const char *const *values, uint64_t count, uint32_t *bits);   /* cmd_list.S: all of --priority. No bit: nothing asked for. 0, a status after br's message, or NOT_MINE */
 KEY *keys_sorted(KEY *keys, uint64_t count, const ISSUE *issues);
 int64_t text_width(const uint8_t *p, uint64_t n);                 /* uni.S: columns, as br's own code counts them. Never NOT_MINE */
 int64_t out_wrapped(const uint8_t *p, uint64_t n, uint64_t width); /* a clean text, broken into lines; 0 or NOT_MINE */
@@ -357,7 +359,12 @@ int64_t toon_finish(void);                                       /* main.S asks 
 int64_t toon_answer(uint64_t is_list, uint64_t has_stats);       /* the JSON that was put out becomes TOON; is_list: as the page of `list`. 0, or NOT_MINE if it is no JSON */
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
-int64_t db_open(const char *path, DB *out);
+int64_t db_open(const char *path, DB *out);                      /* the pending database if there is one for this path and nobody has written since */
+int64_t db_open_image(const char *path, DB *out, const STR *image);   /* image 0: always the file */
+typedef struct PAGER PAGER;
+int64_t pending_set(SETUP *setup, PAGER *pager);                 /* import.S, under the locks: this is the database now, in memory. 0 or NOT_MINE */
+int64_t pending_settle(void);                                    /* main.S: writes what is still pending once the command has its answer. 0 or NOT_MINE */
+void store_look(const SETUP *setup, uint8_t out[LOOK_SIZE]);     /* what a commit by anybody changes */
 int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a write: 0 if the list of free pages, and with is_strict the first page of each tree, is sound, or NOT_MINE */
 int64_t store_ready(DB *db, SETUP *setup);                       /* 0: the rows may answer */
 SET *rows_set(SETUP *setup);                                     /* store.S asks it: every issue of the database, or 0 */
@@ -432,10 +439,22 @@ int64_t index_drop(PAGER *pager, uint32_t root, const STR *key);
 int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold);       /* 0 or -errno */
 
 /* tables.S: lane 3. A change of an issue as br stores it: the row, every index on it, and what stands beside it */
-typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; } CHANGE;
+/* What `update` was asked for. br's rows of `events` and `labels` tell that, and not only what is different afterwards. */
+typedef struct {
+    const STR *labels_in; uint64_t nlabels_in;       /* --add-label, in the order of the command line */
+    const STR *labels_out; uint64_t nlabels_out;     /* --remove-label */
+    const STR *labels_set; uint64_t nlabels_set;     /* --set-labels, what is between its commas */
+    uint64_t sets_labels;                            /* 1 if --set-labels was there */
+    uint64_t sets_title;                             /* 1 if --title was there: br tells of it if it is the same, too */
+    uint64_t is_written;                             /* 1 once this transaction has written: br then finds an issue's labels in their order, and not in that of the rows */
+    STR comment;                                     /* --transition-comment: its event stands behind that of the status */
+} WISH;
+typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; WISH *wish; } CHANGE;   /* wish: 0, but for `update` */
 int64_t change_issue(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* before is 0 for a new one. Its fields, labels, links, and a row of events for each */
+int64_t change_labels(CHANGE *change, const ISSUE *issue);       /* behind change_issue with a wish: the labels as it says */
+int64_t change_parent(CHANGE *change, const ISSUE *issue);       /* behind the change_issue of all issues with a wish: issue's parent instead of those that it had */
 int64_t change_comment(CHANGE *change, const ISSUE *issue, const COMMENT *comment, uint64_t *id);   /* a new comment, its row in events, the issue's updated_at and hash */
-int64_t change_done(CHANGE *change, const uint8_t file_hash[32]);   /* dirty_issues, metadata, blocked_issues_cache, counters, the schema's own rows */
+int64_t change_done(CHANGE *change, const uint8_t file_hash[32]);   /* dirty_issues, metadata, blocked_issues_cache, counters, the schema's own rows. file_hash 0: nothing is exported, so only blocked_issues_cache */
 
 /* export.S: lane 3. issues.jsonl as br writes it */
 int64_t export_line(const ISSUE *issue);                         /* one issue as a line of the file, behind the answer (out_*). 0 or NOT_MINE */
@@ -444,6 +463,7 @@ int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count,
 /* write.S: lane 6. What all write commands share */
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
+int64_t write_makes_db(SETUP *setup);                            /* before the locks: with issues.jsonl and no database, makes one of the file as br does. 0 or NOT_MINE */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
 
 /* errors.S: lane 5. br's structured errors (JSON on stdout or sanitized text on stderr) and JSONL error diagnostics.

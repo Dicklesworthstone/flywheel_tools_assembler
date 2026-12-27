@@ -131,6 +131,14 @@
 #define SU_BAD_PREFIX 96   /* rows.S, u64: 1 if `config` has a prefix that br can't use, with which show, comments and writes fail */
 #define SU_SIZE 128
 
+/* g_pending: a database that an import before the command made in memory. Nothing of it is on the disk yet */
+#define PN_IMAGE 0          /* STR: the whole database, or 0 */
+#define PN_SETUP 16         /* SETUP *: whose */
+#define PN_HAD 24           /* u64: 1 if there was a database before */
+#define PN_LOOK 32          /* store_look when the import held the locks */
+#define LOOK_SIZE 288       /* bytes of store_look: the headers of the database, its -wal and its -shm */
+#define PN_SIZE (32 + LOOK_SIZE)
+
 /* ---- key: what issues are sorted by, 16 bytes; equal ones go by id (order.S) */
 #define K_HIGH 0           /* u64 */
 #define K_LOW 8            /* u32 */

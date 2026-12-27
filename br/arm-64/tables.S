@@ -15,6 +15,15 @@
 #define CH_SETUP 16
 #define CH_ACTOR 24
 #define CH_NOW   40
+#define CH_WISH  56      // WISH *
+#define WH_IN      0     // STR *, u64
+#define WH_OUT     16    // STR *, u64
+#define WH_SET     32    // STR *, u64
+#define WH_SETS    48    // u64
+#define WH_TITLE   56    // u64
+#define WH_WRITTEN 64    // u64
+#define WH_COMMENT 72    // STR
+#define WH_SIZE    96
 #define CH_SIZE  64
 
 // ---- Dynamic arena vector (32 bytes)
@@ -362,6 +371,13 @@ tb_c_created:           .ascii "Created issue: "
 tb_c_title:             .ascii "Title changed"
 tb_c_deleted:           .ascii "Deleted issue: "
 tb_c_lbl_add:           .ascii "Added label "
+tb_c_lbl_set:           .ascii "Labels "
+tb_c_lbl_gone:          .ascii "removed: "
+tb_c_lbl_new:           .ascii "added: "
+tb_c_lbl_semi:          .ascii "; "
+tb_c_lbl_comma:         .ascii ", "
+tb_c_parent_set:        .ascii "Set parent to "
+tb_c_parent_gone:       .ascii "Removed parent"
 tb_c_lbl_rem:           .ascii "Removed label "
 tb_c_dep_add:           .ascii "Added dependency on "
 tb_c_dep_rem:           .ascii "Removed dependency on "
@@ -2146,7 +2162,7 @@ tb_issue_build_vals:
     mov x0, x20
     mov x1, #I_ASSIGNEE
     add x2, x21, #(10 * DV_SIZE)
-    mov x3, #1
+    mov x3, #2
     bl tb_bv_str
     cbnz x0, 9f
     mov x0, x20
@@ -2933,6 +2949,12 @@ bl tb_set_text_opt
     add x2, sp, #336
     bl SYM(record_make)
 
+    ldr x9, [x19, #TC_CH]
+    ldr x9, [x9, #CH_WISH]
+    cbz x9, 3f
+    mov x10, #1
+    str x10, [x9, #WH_WRITTEN]
+3:
     ldr x24, [sp, #352]             // new_id
     ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_EVENTS)]
@@ -5796,7 +5818,12 @@ FN(change_comment)
     bl tb_idx1
     cbnz x0, 99f
 
-    // 3. Insert 'commented' event (actor = comment->author, matching add_comment in sqlite.rs)
+    // 3. Insert 'commented' event (actor = comment->author, matching add_comment in sqlite.rs), unless change_issue has done it
+    ldr x9, [x19, #CH_WISH]
+    cbz x9, 3f
+    ldr x9, [x9, #WH_COMMENT]
+    cbnz x9, 4f
+3:
     ADDR x9, tb_ev_commented
     mov x10, #9
     stp x9, x10, [sp, #176]
@@ -5812,7 +5839,7 @@ FN(change_comment)
     bl tb_event_put
     cbnz x0, 99f
 
-    // 4. Mark dirty_issues
+4:  // 4. Mark dirty_issues
     mov x0, x23
     add x1, sp, #112
     bl tb_dirty_mark
@@ -6687,10 +6714,16 @@ mov x5, #0
     add x2, x22, #CI_TMP1
     bl tb_issue_str
     cbnz x0, .ci_fail
-    add x0, x22, #CI_TMP1
+    ldr x9, [x19, #CH_WISH]
+    cbz x9, 19f
+    ldr x9, [x9, #WH_TITLE]
+    cbz x9, 20f
+    b 195f
+19: add x0, x22, #CI_TMP1
     add x1, x24, #(2 * DV_SIZE + DV_PTR)
     bl tb_str_eq_str
     cbnz x0, 20f
+195:
     ldp x9, x10, [x22, #CI_TMP1]
     stp x9, x10, [x22, #CI_EV_EXT]
     ldp x9, x10, [x24, #(2 * DV_SIZE + DV_PTR)]
@@ -6789,6 +6822,10 @@ mov x5, #0
     add x4, x22, #CI_EV_EXT
     bl tb_event_put
     cbnz x0, .ci_fail
+    mov x0, x23
+    mov x1, x22
+    bl tb_tell_comment
+    cbnz x0, .ci_fail
     cbnz x26, 25f
     stp xzr, xzr, [x22, #CI_EV_EXT]
     stp xzr, xzr, [x22, #(CI_EV_EXT + 16)]
@@ -6827,6 +6864,10 @@ mov x5, #0
     bl tb_event_put
     cbnz x0, .ci_fail
 
+    mov x0, x23
+    mov x1, x22
+    bl tb_tell_comment
+    cbnz x0, .ci_fail
     // Check if now closed
     add x0, x24, #(7 * DV_SIZE + DV_PTR)
     ADDR x1, tb_s_closed
@@ -6960,44 +7001,14 @@ mov x5, #0
     bl tb_event_put
     cbnz x0, .ci_fail
 
-40: // 3. Sync `labels` table (add new first, then drop removed — matching apply_label_update_in_tx)
+40: ldr x9, [x19, #CH_WISH]         // with a wish: change_labels and change_parent do the rest
+    cbnz x9, .ci_finish
+    // 3. Sync `labels` table (add new first, then drop removed — matching apply_label_update_in_tx)
     mov x0, x23
-    bl tb_sync_view
-    mov x0, x23
-    ldr w1, [x23, #(TC_ROOTS + TR_L_ISSUE)]
-    add x2, x22, #CI_ISS_ID
-    add x3, x22, #CI_ROWIDS
-    bl tb_find_all_text
+    add x1, x22, #CI_ISS_ID
+    add x2, x22, #CI_DB_ITEMS
+    bl tb_labels_read
     cbnz x0, .ci_fail
-    stp xzr, xzr, [x22, #CI_DB_ITEMS]
-    str xzr, [x22, #(CI_DB_ITEMS + V_CAP)]
-    ldp x25, x26, [x22, #CI_ROWIDS]
-    mov x27, #0
-41: cmp x27, x26
-    b.hs 42f
-    ldr x2, [x25, x27, lsl #3]
-    add x0, x23, #TC_VIEW
-    ldr w1, [x23, #(TC_ROOTS + TR_LABELS)]
-    add x3, x22, #CI_DB_ROW
-    bl SYM(tree_seek)
-    cbnz x0, .ci_fail
-    add x0, x22, #CI_DB_ITEMS
-    mov x1, #DBL_SIZE
-    bl tb_vec_push
-    mov x28, x0
-    ldr x9, [x25, x27, lsl #3]
-    str x9, [x28, #DBL_ROWID]
-    add x0, x22, #CI_DB_ROW
-    add x1, x28, #DBL_VALS
-    mov x2, #2
-    mov x3, #0
-    bl SYM(record_decode)
-    cbnz x0, .ci_fail
-    add x0, x28, #DBL_VALS
-    mov x1, #2
-    bl tb_dup_vals
-    add x27, x27, #1
-    b 41b
 
 42: // Add labels in after->labels not in CI_DB_ITEMS (deduplicated)
     ldr x25, [x21, #I_LABELS]
@@ -7111,42 +7122,10 @@ mov x5, #0
 
 50: // 4. Sync `dependencies` table (outgoing deps of iss_id, keyed by (target, type))
     mov x0, x23
-    bl tb_sync_view
-    mov x0, x23
-    ldr w1, [x23, #(TC_ROOTS + TR_D_ISSUE)]
-    add x2, x22, #CI_ISS_ID
-    add x3, x22, #CI_ROWIDS
-    bl tb_find_all_text
+    add x1, x22, #CI_ISS_ID
+    add x2, x22, #CI_DB_ITEMS
+    bl tb_deps_read
     cbnz x0, .ci_fail
-    stp xzr, xzr, [x22, #CI_DB_ITEMS]
-    str xzr, [x22, #(CI_DB_ITEMS + V_CAP)]
-    ldp x25, x26, [x22, #CI_ROWIDS]
-    mov x27, #0
-51: cmp x27, x26
-    b.hs 52f
-    ldr x2, [x25, x27, lsl #3]
-    add x0, x23, #TC_VIEW
-    ldr w1, [x23, #(TC_ROOTS + TR_DEPS)]
-    add x3, x22, #CI_DB_ROW
-    bl SYM(tree_seek)
-    cbnz x0, .ci_fail
-    add x0, x22, #CI_DB_ITEMS
-    mov x1, #DBD_SIZE
-    bl tb_vec_push
-    mov x28, x0
-    ldr x9, [x25, x27, lsl #3]
-    str x9, [x28, #DBD_ROWID]
-    add x0, x22, #CI_DB_ROW
-    add x1, x28, #DBD_VALS
-    mov x2, #7
-    mov x3, #0
-    bl SYM(record_decode)
-    cbnz x0, .ci_fail
-    add x0, x28, #DBD_VALS
-    mov x1, #7
-    bl tb_dup_vals
-    add x27, x27, #1
-    b 51b
 
 52: // Add deps in after->deps not in CI_DB_ITEMS
     ldr x25, [x21, #I_DEPS]
@@ -7306,6 +7285,585 @@ mov x5, #0
     ret
 END(change_issue)
 
+// tb_tell_comment(x0 = TB_CTX *tc, x1 = CI *ci): the event of --transition-comment, if there is one. 0 or NOT_MINE.
+tb_tell_comment:
+    ldr x9, [x0, #TC_CH]
+    ldr x9, [x9, #CH_WISH]
+    cbz x9, 1f
+    ldp x10, x11, [x9, #WH_COMMENT]
+    cbz x10, 1f
+    stp xzr, xzr, [x1, #CI_EV_EXT]
+    stp xzr, xzr, [x1, #(CI_EV_EXT + 16)]
+    stp x10, x11, [x1, #(CI_EV_EXT + 32)]
+    ADDR x9, tb_ev_commented
+    mov x10, #9
+    stp x9, x10, [x1, #CI_EV_TYPE]
+    mov x9, x1
+    add x1, x9, #CI_ISS_ID
+    add x2, x9, #CI_EV_TYPE
+    add x3, x9, #CI_ACTOR
+    add x4, x9, #CI_EV_EXT
+    b tb_event_put
+1:  mov x0, #0
+    ret
+
+// tb_labels_read(x0 = TB_CTX *tc, x1 = const STR *issue_id, x2 = VEC *out): the issue's rows of `labels` as DBL_*, in the rows' order.
+// tb_deps_read: those of `dependencies` as DBD_*. 0 or NOT_MINE.
+tb_labels_read:
+    mov x3, #TR_L_ISSUE
+    mov x4, #TR_LABELS
+    mov x5, #2
+    b tb_rows_read
+tb_deps_read:
+    mov x3, #TR_D_ISSUE
+    mov x4, #TR_DEPS
+    mov x5, #7
+tb_rows_read:                       // x3 = index's place in TB_ROOTS, x4 = table's, x5 = columns. An item is the row's number and its values
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..111]  = VEC rowids
+    // [sp, #112..135] = DB_ROW row
+    // [sp, #144..159] = STR issue_id
+    mov x19, x0                     // tc
+    mov x21, x2                     // out
+    mov x22, x4
+    mov x23, x5                     // columns
+    mov x24, x3
+    ldp x9, x10, [x1]
+    stp x9, x10, [sp, #144]
+    stp xzr, xzr, [x21]
+    str xzr, [x21, #V_CAP]
+    stp xzr, xzr, [sp, #80]
+    stp xzr, xzr, [sp, #96]
+    bl tb_sync_view
+    add x9, x19, #TC_ROOTS
+    ldr w1, [x9, x24]
+    mov x0, x19
+    add x2, sp, #144
+    add x3, sp, #80
+    bl tb_find_all_text
+    cbnz x0, 9f
+    ldp x25, x26, [sp, #80]
+1:  cbz x26, 8f
+    ldr x2, [x25]
+    add x0, x19, #TC_VIEW
+    add x9, x19, #TC_ROOTS
+    ldr w1, [x9, x22]
+    add x3, sp, #112
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    mov x0, x21
+    mov x9, #DV_SIZE
+    mul x1, x23, x9
+    add x1, x1, #(8 + 15)
+    and x1, x1, #~15                // DBL_SIZE, DBD_SIZE
+    bl tb_vec_push
+    mov x20, x0
+    ldr x9, [x25], #8
+    str x9, [x20]
+    add x0, sp, #112
+    add x1, x20, #8
+    mov x2, x23
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    add x0, x20, #8
+    mov x1, x23
+    bl tb_dup_vals
+    sub x26, x26, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+
+// tb_among(x0 = const STR *label, x1 = VEC * of DBL_*) -> x0 = its item, or 0.
+tb_among:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldp x20, x21, [x1]
+1:  cbz x21, 2f
+    add x0, x20, #(DBL_VALS + 1 * DV_SIZE + DV_PTR)
+    mov x1, x19
+    bl tb_str_eq_str
+    cbnz x0, 3f
+    add x20, x20, #DBL_SIZE
+    sub x21, x21, #1
+    b 1b
+2:  mov x20, #0
+3:  mov x0, x20
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_among_strs(x0 = const STR *label, x1 = const STR *labels, x2 = count) -> x0 = 1 or 0.
+tb_among_strs:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  cbz x21, 2f
+    mov x0, x20
+    mov x1, x19
+    bl tb_str_eq_str
+    cbnz x0, 3f
+    add x20, x20, #16
+    sub x21, x21, #1
+    b 1b
+2:  mov x0, #0
+3:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_sort_labels(x0 = VEC * of DBL_*): by the bytes of the label. A few of them, so one goes in after the other. Leaf.
+tb_sort_labels:
+    ldp x1, x2, [x0]
+    mov x3, #DBL_SIZE
+    madd x2, x2, x3, x1             // the end
+    add x3, x1, #DBL_SIZE           // the next to go in
+1:  cmp x3, x2
+    b.hs 9f
+    mov x4, x3
+2:  cmp x4, x1
+    b.ls 8f
+    ldp x9, x10, [x4, #(DBL_VALS + 1 * DV_SIZE + DV_PTR - DBL_SIZE)]    // the one before it
+    ldp x11, x12, [x4, #(DBL_VALS + 1 * DV_SIZE + DV_PTR)]
+3:  cbz x12, 6f                     // x4's text ends first, or they are the same
+    cbz x10, 8f
+    ldrb w13, [x9], #1
+    ldrb w14, [x11], #1
+    sub x10, x10, #1
+    sub x12, x12, #1
+    cmp w14, w13
+    b.eq 3b
+    b.hi 8f
+    b 7f
+6:  cbz x10, 8f
+7:  sub x5, x4, #DBL_SIZE           // before it: they change places
+    ldp q0, q1, [x4]
+    ldp q2, q3, [x4, #32]
+    ldp q4, q5, [x5]
+    ldp q6, q7, [x5, #32]
+    stp q4, q5, [x4]
+    stp q6, q7, [x4, #32]
+    stp q0, q1, [x5]
+    stp q2, q3, [x5, #32]
+    mov x4, x5
+    b 2b
+8:  add x3, x3, #DBL_SIZE
+    b 1b
+9:  ret
+
+// The frame of change_labels and change_parent, behind the saved registers
+#define CL_ROWS   80                // VEC
+#define CL_ID     112               // STR
+#define CL_TC     128               // TB_CTX *
+#define CL_TYPE   144               // STR
+#define CL_EXT    160               // STR[3]
+#define CL_ACTOR  208               // STR
+#define CL_FRAME  240
+
+// tb_wish_open(x0 = CHANGE *, x1 = const ISSUE *, x2 = the frame of the caller): its context, the issue's id, the actor. 0 or NOT_MINE.
+tb_wish_open:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x9, [x19, #CH_WISH]
+    cbz x9, 9f
+    ldp x9, x10, [x19, #CH_ACTOR]
+    stp x9, x10, [x21, #CL_ACTOR]
+    add x1, x21, #CL_TC
+    bl tb_init_ctx
+    cbnz x0, 9f
+    mov x0, x20
+    mov x1, #I_ID
+    add x2, x21, #CL_ID
+    bl tb_issue_str
+    cbnz x0, 9f
+    ldr x9, [x21, #(CL_ID + 8)]
+    cbz x9, 9f
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_wish_tell(x0 = the frame of the caller, x1 = event, x2 = its length, x3 = comment, x4 = its length): one event. 0 or NOT_MINE.
+tb_wish_tell:
+    stp x1, x2, [x0, #CL_TYPE]
+    stp xzr, xzr, [x0, #CL_EXT]
+    stp xzr, xzr, [x0, #(CL_EXT + 16)]
+    stp x3, x4, [x0, #(CL_EXT + 32)]
+    mov x9, x0
+    ldr x0, [x9, #CL_TC]
+    add x1, x9, #CL_ID
+    add x2, x9, #CL_TYPE
+    add x3, x9, #CL_ACTOR
+    add x4, x9, #CL_EXT
+    b tb_event_put
+
+// change_labels(CHANGE *, const ISSUE *) as api.h says: those of --add-label, those of --remove-label, and then the list of --set-labels
+// (apply_label_update_in_tx, set_labels_in_tx).
+FN(change_labels)
+    sub sp, sp, #CL_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    ldr x20, [x0, #CH_WISH]
+    mov x2, sp
+    bl tb_wish_open
+    cbnz x0, .cl_fail
+    ldr x19, [sp, #CL_TC]
+    mov x0, x19
+    add x1, sp, #CL_ID
+    add x2, sp, #CL_ROWS
+    bl tb_labels_read
+    cbnz x0, .cl_fail
+
+    ldp x21, x22, [x20, #WH_IN]
+1:  cbz x22, 3f
+    mov x0, x21
+    add x1, sp, #CL_ROWS
+    bl tb_among
+    cbnz x0, 2f
+    mov x0, x19
+    add x1, sp, #CL_ID
+    mov x2, x21
+    bl tb_label_put
+    cbnz x0, .cl_fail
+    ADDR x0, tb_c_lbl_add
+    mov x1, #12
+    ldp x2, x3, [x21]
+    add x4, sp, #CL_EXT
+    bl tb_concat2
+    ldp x3, x4, [sp, #CL_EXT]
+    mov x0, sp
+    ADDR x1, tb_ev_lbl_add
+    mov x2, #11
+    bl tb_wish_tell
+    cbnz x0, .cl_fail
+    mov x0, x19
+    add x1, sp, #CL_ID
+    add x2, sp, #CL_ROWS
+    bl tb_labels_read
+    cbnz x0, .cl_fail
+2:  add x21, x21, #16
+    sub x22, x22, #1
+    b 1b
+
+3:  ldp x21, x22, [x20, #WH_OUT]
+4:  cbz x22, 6f
+    mov x0, x21
+    add x1, sp, #CL_ROWS
+    bl tb_among
+    cbz x0, 5f
+    ldr x1, [x0, #DBL_ROWID]
+    add x2, x0, #DBL_VALS
+    mov x0, x19
+    bl tb_label_drop
+    cbnz x0, .cl_fail
+    ADDR x0, tb_c_lbl_rem
+    mov x1, #14
+    ldp x2, x3, [x21]
+    add x4, sp, #CL_EXT
+    bl tb_concat2
+    ldp x3, x4, [sp, #CL_EXT]
+    mov x0, sp
+    ADDR x1, tb_ev_lbl_rem
+    mov x2, #13
+    bl tb_wish_tell
+    cbnz x0, .cl_fail
+    mov x0, x19
+    add x1, sp, #CL_ID
+    add x2, sp, #CL_ROWS
+    bl tb_labels_read
+    cbnz x0, .cl_fail
+5:  add x21, x21, #16
+    sub x22, x22, #1
+    b 4b
+
+6:  ldr x9, [x20, #WH_SETS]
+    cbz x9, .cl_ok
+    ldr x9, [x20, #WH_WRITTEN]
+    ldr x10, [x20, #(WH_OUT + 8)]   // a --remove-label is a statement that writes, if it finds nothing, too
+    orr x9, x9, x10
+    cbz x9, 7f
+    add x0, sp, #CL_ROWS
+    bl tb_sort_labels
+7:  // How long can the comment be: all texts with ", " before them, and 32 bytes of words
+    mov x23, #32
+    ldp x21, x22, [sp, #CL_ROWS]
+8:  cbz x22, 9f
+    ldr x9, [x21, #(DBL_VALS + 1 * DV_SIZE + DV_PTR + 8)]
+    add x23, x23, x9
+    add x23, x23, #2
+    add x21, x21, #DBL_SIZE
+    sub x22, x22, #1
+    b 8b
+9:  ldp x21, x22, [x20, #WH_SET]
+10: cbz x22, 11f
+    ldr x9, [x21, #8]
+    add x23, x23, x9
+    add x23, x23, #2
+    add x21, x21, #16
+    sub x22, x22, #1
+    b 10b
+11: mov x0, x23
+    bl SYM(arena_alloc)
+    mov x24, x0                     // the comment
+    ADDR x1, tb_c_lbl_set
+    mov x2, #7
+    bl tb_memcpy
+    add x23, x24, #7                // where it goes on
+    mov x26, #0                     // how many went or came
+    // Those that go
+    ldp x21, x22, [sp, #CL_ROWS]
+12: cbz x22, 14f
+    add x0, x21, #(DBL_VALS + 1 * DV_SIZE + DV_PTR)
+    ldp x1, x2, [x20, #WH_SET]
+    bl tb_among_strs
+    cbnz x0, 13f
+    ADDR x1, tb_c_lbl_gone
+    mov x2, #9
+    add x0, x21, #(DBL_VALS + 1 * DV_SIZE + DV_PTR)
+    bl tb_push_label
+13: add x21, x21, #DBL_SIZE
+    sub x22, x22, #1
+    b 12b
+14: // Those that come, each once
+    mov x25, x26
+    mov x26, #0
+    ldp x21, x22, [x20, #WH_SET]
+15: cbz x22, 18f
+    mov x0, x21
+    add x1, sp, #CL_ROWS
+    bl tb_among
+    cbnz x0, 17f
+    mov x0, x21
+    ldr x1, [x20, #WH_SET]
+    sub x2, x21, x1
+    lsr x2, x2, #4
+    bl tb_among_strs
+    cbnz x0, 17f
+    cbnz x26, 16f
+    cbz x25, 16f
+    mov x0, x23                     // behind "removed: .."
+    ADDR x1, tb_c_lbl_semi
+    mov x2, #2
+    bl tb_memcpy
+    add x23, x23, #2
+16: ADDR x1, tb_c_lbl_new
+    mov x2, #7
+    mov x0, x21
+    bl tb_push_label
+17: add x21, x21, #16
+    sub x22, x22, #1
+    b 15b
+18: orr x9, x25, x26
+    cbz x9, .cl_ok                  // the same ones
+    // All of them go, and the list comes in, in its order
+    ldp x21, x22, [sp, #CL_ROWS]
+19: cbz x22, 20f
+    mov x0, x19
+    ldr x1, [x21, #DBL_ROWID]
+    add x2, x21, #DBL_VALS
+    bl tb_label_drop
+    cbnz x0, .cl_fail
+    add x21, x21, #DBL_SIZE
+    sub x22, x22, #1
+    b 19b
+20: ldp x21, x22, [x20, #WH_SET]
+21: cbz x22, 23f
+    mov x0, x21
+    ldr x1, [x20, #WH_SET]
+    sub x2, x21, x1
+    lsr x2, x2, #4
+    bl tb_among_strs
+    cbnz x0, 22f
+    mov x0, x19
+    add x1, sp, #CL_ID
+    mov x2, x21
+    bl tb_label_put
+    cbnz x0, .cl_fail
+22: add x21, x21, #16
+    sub x22, x22, #1
+    b 21b
+23: mov x0, sp
+    ADDR x1, tb_ev_updated
+    mov x2, #7
+    mov x3, x24
+    sub x4, x23, x24
+    bl tb_wish_tell
+    cbnz x0, .cl_fail
+.cl_ok:
+    mov x0, #0
+    b .cl_ret
+.cl_fail:
+    mov x0, #NOT_MINE
+.cl_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #CL_FRAME
+    ret
+
+// Of change_labels alone: the label (x0 = STR *) goes behind x23, with the words (x1, x2) before the first of its kind, and ", " before the
+// others. x26 counts them.
+tb_push_label:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    cbz x26, 1f
+    ADDR x1, tb_c_lbl_comma
+    mov x2, #2
+1:  str x2, [sp, #24]
+    mov x0, x23
+    bl tb_memcpy
+    ldr x9, [sp, #24]
+    add x23, x23, x9
+    ldr x9, [sp, #16]
+    ldp x1, x2, [x9]
+    str x2, [sp, #24]
+    mov x0, x23
+    bl tb_memcpy
+    ldr x9, [sp, #24]
+    add x23, x23, x9
+    add x26, x26, #1
+    ldp x29, x30, [sp], #32
+    ret
+END(change_labels)
+
+// change_parent(CHANGE *, const ISSUE *) as api.h says (set_parent_with_options): nothing if the only parent is the same one. Else all go,
+// the new one comes, and one event tells it.
+FN(change_parent)
+    sub sp, sp, #CL_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x20, x1                     // issue
+    mov x2, sp
+    bl tb_wish_open
+    cbnz x0, .cl_fail
+    ldr x19, [sp, #CL_TC]
+    mov x0, x19
+    add x1, sp, #CL_ID
+    add x2, sp, #CL_ROWS
+    bl tb_deps_read
+    cbnz x0, .cl_fail
+
+    mov x21, #0                     // DEP * of the parent now, or 0
+    ldr x25, [x20, #I_DEPS]
+    ldr w26, [x20, #I_NDEPS]
+1:  cbz x26, 3f
+    add x0, x25, #D_TYPE
+    ADDR x1, tb_s_parent_child
+    mov x2, #12
+    bl tb_str_eq
+    cbz x0, 2f
+    mov x21, x25
+2:  add x25, x25, #DEP_SIZE
+    sub x26, x26, #1
+    b 1b
+3:  mov x22, #0                     // how many parents it had
+    mov x24, #0                     // the last one's DBD *
+    ldp x25, x26, [sp, #CL_ROWS]
+4:  cbz x26, 6f
+    add x0, x25, #(DBD_VALS + 2 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_parent_child
+    mov x2, #12
+    bl tb_str_eq
+    cbz x0, 5f
+    add x22, x22, #1
+    mov x24, x25
+5:  add x25, x25, #DBD_SIZE
+    sub x26, x26, #1
+    b 4b
+6:  cbnz x21, 7f
+    cbz x22, .cl_ok                 // none before and none now
+    b 8f
+7:  cmp x22, #1
+    b.ne 8f
+    add x0, x24, #(DBD_VALS + 1 * DV_SIZE + DV_PTR)
+    add x1, x21, #D_TARGET
+    bl tb_str_eq_str
+    cbnz x0, .cl_ok                 // the same
+8:  ldp x25, x26, [sp, #CL_ROWS]
+9:  cbz x26, 11f
+    add x0, x25, #(DBD_VALS + 2 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_parent_child
+    mov x2, #12
+    bl tb_str_eq
+    cbz x0, 10f
+    mov x0, x19
+    ldr x1, [x25, #DBD_ROWID]
+    add x2, x25, #DBD_VALS
+    bl tb_dep_drop
+    cbnz x0, .cl_fail
+10: add x25, x25, #DBD_SIZE
+    sub x26, x26, #1
+    b 9b
+11: cbz x21, 12f
+    mov x0, x19
+    add x1, sp, #CL_ID
+    mov x2, x21
+    bl tb_dep_put
+    cbnz x0, .cl_fail
+    ADDR x0, tb_c_parent_set
+    mov x1, #14
+    ldp x2, x3, [x21, #D_TARGET]
+    add x4, sp, #CL_EXT
+    bl tb_concat2
+    ldp x3, x4, [sp, #CL_EXT]
+    ADDR x1, tb_ev_dep_add
+    mov x2, #16
+    b 13f
+12: ADDR x3, tb_c_parent_gone
+    mov x4, #14
+    ADDR x1, tb_ev_dep_rem
+    mov x2, #18
+13: mov x0, sp
+    bl tb_wish_tell
+    cbnz x0, .cl_fail
+    mov x0, x19                     // who is blocked can be different now
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_stale
+    mov x4, #5
+    bl tb_meta_upsert
+    cbnz x0, .cl_fail
+    b .cl_ok
+END(change_parent)
+
 // Walk callback collecting all rows from dirty_issues into VEC of DI_* (48B).
 tb_dirty_walk_cb:
     stp x29, x30, [sp, #-112]!
@@ -7345,7 +7903,8 @@ tb_dirty_walk_cb:
 // Finalizes a flushed write transaction: rebuilds blocked_issues_cache if stale, reconciles export_hashes
 // and jsonl_row_hashes for all dirty issues, clears dirty_issues, and updates metadata
 // (jsonl_content_hash, last_export_time, needs_flush, jsonl_row_receipt_version, jsonl_unimported_source,
-// blocked_cache_state, clearing stale fast-witness/mtime/size). Returns 0 or NOT_MINE (-1).
+// blocked_cache_state, clearing stale fast-witness/mtime/size). Without a hash nothing was exported: then blocked_issues_cache is all.
+// Returns 0 or NOT_MINE (-1).
 FN(change_done)
     sub sp, sp, #288
     stp x29, x30, [sp]
@@ -7364,7 +7923,6 @@ FN(change_done)
     mov x19, x0                     // change
     mov x20, x1                     // file_hash[32]
     cbz x19, .cd_fail
-    cbz x20, .cd_fail
 
     mov x0, x19
     add x1, sp, #80
@@ -7396,7 +7954,8 @@ FN(change_done)
     bl tb_meta_upsert
     cbnz x0, .cd_fail
 
-2:  // 2. Collect all dirty_issues rows
+2:  cbz x20, .cd_ok                 // no export
+    // 2. Collect all dirty_issues rows
     stp xzr, xzr, [sp, #104]
     str xzr, [sp, #120]
     stp xzr, xzr, [sp, #136]
@@ -7540,6 +8099,7 @@ FN(change_done)
     bl tb_meta_delete
     cbnz x0, .cd_fail
 
+.cd_ok:
     mov x0, #0
     b .cd_ret
 .cd_fail:

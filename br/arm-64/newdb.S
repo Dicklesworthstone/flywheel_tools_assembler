@@ -1285,271 +1285,167 @@ FN(newdb_schema_version)
     ret
 END(newdb_schema_version)
 
-// Internal helper: nd_yaml_prefix_in(x0=p, x1=n, x2=STR *out) -> 1 if issue_prefix/issue-prefix found & non-empty, 0 else.
+RODATA
+TEXT_LIT nd_key_id, "id"
+TEXT_LIT nd_key_status, "status"
+TEXT_LIT nd_tombstone, "tombstone"
+
+TEXT
+// nd_top_text(x0 = line, x1 = its end, x2 = key, x3 = the key's length) -> x0 = the text that the line's object has there, x1 = its length.
+// x0 = 0 if the key isn't there or has no text, and -1 if there is a \ in the text. The line is JSON, which jsonl_read has to say.
 .p2align 2
-nd_yaml_prefix_in:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    mov x19, x0                     // cur
-    add x20, x0, x1                 // end
-    mov x21, x2                     // out
-1:  cmp x19, x20
-    b.hs 90f
-    // Find end of line
-    mov x22, x19
-2:  cmp x22, x20
-    b.hs 3f
-    ldrb w3, [x22]
-    cmp w3, #10
+nd_top_text:
+    mov x4, #0                      // how deep
+1:  cmp x0, x1
+    b.hs 8f
+    ldrb w6, [x0], #1
+    cmp w6, #'"'
     b.eq 3f
-    add x22, x22, #1
-    b 2b
-3:  // Line is [x19..x22); advance next line pointer
-    mov x23, x22
-    cmp x23, x20
-    b.hs 31f
-    add x23, x23, #1
-31: mov x0, x19
-    sub x1, x22, x19
-    bl nd_trim_ascii
-    mov x19, x23                    // next line ready
-    cbz x1, 1b
-    ldrb w3, [x0]
-    cmp w3, #'#'
-    b.eq 1b
-    // Check prefix "issue_prefix:" or "issue-prefix:" (13 bytes)
-    cmp x1, #13
-    b.lo 1b
-    stp x0, x1, [sp, #-16]!
-    ADDR x1, nd_yml_ip1
-    mov x2, #13
-    bl nd_bytes_eq
-    cbnz x0, 4f
-    ldp x0, x1, [sp]
-    ADDR x1, nd_yml_ip2
-    mov x2, #13
-    bl nd_bytes_eq
-    cbnz x0, 4f
-    add sp, sp, #16
+    orr w6, w6, #0x20               // [ and { are 0x5b and 0x7b
+    cmp w6, #'{'
+    b.ne 2f
+    add x4, x4, #1
     b 1b
-4:  ldp x0, x1, [sp], #16
-    add x0, x0, #13
-    sub x1, x1, #13
-    bl nd_trim_ascii
-    // Strip optional matching quotes "..." or '...'
-    cmp x1, #2
-    b.lo 5f
-    ldrb w3, [x0]
-    sub x4, x1, #1
-    ldrb w5, [x0, x4]
-    cmp w3, w5
-    b.ne 5f
-    cmp w3, #'"'
-    b.eq 41f
-    cmp w3, #'\''
-    b.ne 5f
-41: add x0, x0, #1
-    sub x1, x1, #2
-5:  bl nd_trim_ascii
-    cbz x1, 1b
-    stp x0, x1, [x21]
-    mov x0, #1
-    b 95f
-90: mov x0, #0
-95: ldr x23, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+2:  cmp w6, #'}'
+    b.ne 1b
+    sub x4, x4, #1
+    b 1b
+3:  mov x5, x0                      // a text begins
+4:  cmp x0, x1
+    b.hs 8f
+    ldrb w6, [x0], #1
+    cmp w6, #'"'
+    b.eq 5f
+    cmp w6, #92                     // a backslash, and what it protects
+    b.ne 4b
+    add x0, x0, #1
+    b 4b
+5:  cmp x4, #1
+    b.ne 1b
+    sub x7, x0, x5
+    sub x7, x7, #1                  // its length
+51: cmp x0, x1
+    b.hs 8f
+    ldrb w6, [x0]
+    cmp w6, #':'
+    b.eq 52f
+    cmp w6, #' '
+    b.hi 1b                         // a value, and no key
+    add x0, x0, #1
+    b 51b
+52: add x0, x0, #1
+    cmp x7, x3
+    b.ne 1b
+    mov x8, #0
+53: cmp x8, x3
+    b.hs 6f
+    ldrb w6, [x5, x8]
+    ldrb w7, [x2, x8]
+    cmp w6, w7
+    b.ne 1b
+    add x8, x8, #1
+    b 53b
+6:  cmp x0, x1                      // the key's value
+    b.hs 8f
+    ldrb w6, [x0], #1
+    cmp w6, #' '
+    b.ls 6b
+    cmp w6, #'"'
+    b.ne 8f
+    mov x5, x0
+7:  cmp x0, x1
+    b.hs 8f
+    ldrb w6, [x0], #1
+    cmp w6, #92
+    b.eq 9f
+    cmp w6, #'"'
+    b.ne 7b
+    sub x1, x0, x5
+    sub x1, x1, #1
+    mov x0, x5
+    ret
+8:  mov x0, #0
+    ret
+9:  mov x0, #-1
     ret
 
-// int64_t newdb_bootstrap_prefix(const char *beads_dir, const STR *disk_jsonl, STR *out) -> 0.
-// Matches dbmade.rt::resolve_bootstrap_prefix: BD_ISSUE_PREFIX -> BD_PREFIX -> beads_dir/config.yaml ->
-// $HOME/.config/{beads,bd}/config.yaml -> $HOME/.beads/config.yaml -> first JSONL non-tombstone id prefix ->
-// canonical parent dir name -> "br".
+// int64_t newdb_bootstrap_prefix(const STR *settings, const char *beads_dir, const STR *jsonl, STR *out) -> 0 or NOT_MINE.
+// The prefix that br stores in a database that it makes of a file: the one of the settings and the environment (SU_PREFIX), else what stands
+// before the last - of the file's first id whose status isn't `tombstone`, a wisp's too, else the name of the folder above beads_dir.
 FN(newdb_bootstrap_prefix)
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79]: tmp STR 1, [sp, #80..95]: tmp STR 2
-    mov x19, x0                     // beads_dir
-    mov x20, x1                     // disk_jsonl (may be 0)
-    mov x21, x2                     // out
-    // 1. Env BD_ISSUE_PREFIX, BD_PREFIX
-    ADDR x0, nd_env_bd_ip
-    bl SYM(env_find)
-    cbnz x0, 1f
-    ADDR x0, nd_env_bd_p
-    bl SYM(env_find)
-    cbz x0, 2f
-1:  mov x22, x0
-    bl nd_c_len
-    mov x1, x0
-    mov x0, x22
-    bl nd_trim_ascii
-    cbz x1, 2f
+    // [sp, #64..79]: STR the folder's path
+    mov x19, x1                     // beads_dir
+    mov x20, x2                     // the file
+    mov x21, x3                     // out
+    ldp x1, x2, [x0]
+    cbz x2, 30f
+    mov x0, x1
+    mov x1, x2
     mov x2, x21
     bl nd_normalize_db_prefix
     mov x0, #0
     b 95f
-2:  // 2. beads_dir/config.yaml
-    cbz x19, 3f
-    mov x0, x19
-    bl nd_c_len
-    mov x1, x0
-    mov x0, x19
-    ADDR x2, nd_f_config_yaml
-    add x3, sp, #64
-    bl nd_join_path
-    add x1, sp, #80
-    bl SYM(file_map)
-    tbnz x0, #63, 3f
-    ldp x0, x1, [sp, #80]
-    add x2, sp, #64
-    bl nd_yaml_prefix_in
-    cbz x0, 3f
-    ldp x0, x1, [sp, #64]
-    mov x2, x21
-    bl nd_normalize_db_prefix
-    mov x0, #0
-    b 95f
-3:  // 2b. $HOME/.config/beads/config.yaml (if exists) else $HOME/.config/bd/config.yaml, then $HOME/.beads/config.yaml
-    ADDR x0, nd_env_home
-    bl SYM(env_find)
-    cbz x0, 30f
-    mov x22, x0                     // home_p
-    bl nd_c_len
-    mov x23, x0                     // home_n
-    cbz x23, 30f
-    // Check $HOME/.config/beads/config.yaml
-    mov x0, x22
-    mov x1, x23
-    ADDR x2, nd_home_cfg_beads
-    add x3, sp, #64
-    bl nd_join_path
-    add x1, sp, #80
-    bl SYM(file_map)
-    tbz x0, #63, 28f
-    // Not present/readable -> try $HOME/.config/bd/config.yaml
-    mov x0, x22
-    mov x1, x23
-    ADDR x2, nd_home_cfg_bd
-    add x3, sp, #64
-    bl nd_join_path
-    add x1, sp, #80
-    bl SYM(file_map)
-    tbnz x0, #63, 29f
-28: ldp x0, x1, [sp, #80]
-    add x2, sp, #64
-    bl nd_yaml_prefix_in
-    cbz x0, 29f
-    ldp x0, x1, [sp, #64]
-    mov x2, x21
-    bl nd_normalize_db_prefix
-    mov x0, #0
-    b 95f
-29: // Try $HOME/.beads/config.yaml
-    mov x0, x22
-    mov x1, x23
-    ADDR x2, nd_home_legacy_cfg
-    add x3, sp, #64
-    bl nd_join_path
-    add x1, sp, #80
-    bl SYM(file_map)
-    tbnz x0, #63, 30f
-    ldp x0, x1, [sp, #80]
-    add x2, sp, #64
-    bl nd_yaml_prefix_in
-    cbz x0, 30f
-    ldp x0, x1, [sp, #64]
-    mov x2, x21
-    bl nd_normalize_db_prefix
-    mov x0, #0
-    b 95f
-30: // 3. First non-tombstone id prefix from disk_jsonl (if provided)
-    cbz x20, 6f
-    ldp x22, x23, [x20]
+30: cbz x20, 6f
+    ldp x22, x24, [x20]
     cbz x22, 6f
-    cbz x23, 6f
-    // Use jsonl_read if small or quick line scan for "id":"..." and "status":"tombstone"
-    // Scan lines cleanly: find `"id":"` on any line without `"status":"tombstone"`
-    add x24, x22, x23               // end
+    add x24, x22, x24               // the file's end
 31: cmp x22, x24
     b.hs 6f
-    mov x9, x22
-32: cmp x9, x24
+    mov x23, x22                    // the line's end
+32: cmp x23, x24
     b.hs 33f
-    ldrb w10, [x9]
+    ldrb w10, [x23]
     cmp w10, #10
     b.eq 33f
-    add x9, x9, #1
+    add x23, x23, #1
     b 32b
-33: // Line is [x22..x9)
-    mov x10, x9
-    cmp x10, x24
-    b.hs 34f
-    add x10, x10, #1
-34: // Check if line contains `"tombstone"` near `"status"` via k_has
-    stp x10, x9, [sp, #-16]!
-    mov x0, x22
-    sub x1, x9, x22
-    ADDR x2, nd_pat_tomb
-    mov x3, #nd_pat_tomb_len
-    bl SYM(k_has)
-    ldp x10, x9, [sp], #16
-    cbnz x0, 39f
-    // Find `"id":"` in [x22..x9)
-    mov x11, x22
-35: add x12, x11, #6
-    cmp x12, x9
-    b.hi 39f
-    stp x9, x10, [sp, #-16]!
-    stp x11, xzr, [sp, #-16]!
-    mov x0, x11
-    ADDR x1, nd_pat_id
-    mov x2, #6
+33: mov x0, x22
+    mov x1, x23
+    ADDR x2, nd_key_status
+    mov x3, #nd_key_status_len
+    bl nd_top_text
+    cmn x0, #1
+    b.eq 94f
+    cbz x0, 34f
+    cmp x1, #9                      // nd_tombstone_len: cmp takes no name of a length
+    b.ne 34f
+    ADDR x1, nd_tombstone
+    mov x2, #nd_tombstone_len
     bl nd_bytes_eq
-    ldp x11, xzr, [sp], #16
-    ldp x9, x10, [sp], #16
-    cbnz x0, 36f
-    add x11, x11, #1
-    b 35b
-36: add x11, x11, #6                // id_start
-    mov x12, x11
-37: cmp x12, x9
+    cbnz x0, 39f
+34: mov x0, x22
+    mov x1, x23
+    ADDR x2, nd_key_id
+    mov x3, #nd_key_id_len
+    bl nd_top_text
+    cmn x0, #1
+    b.eq 94f
+    cbz x0, 39f
+    mov x2, x1                      // up to its last -
+35: cbz x2, 39f
+    sub x2, x2, #1
+    ldrb w3, [x0, x2]
+    cmp w3, #'-'
+    b.ne 35b
+    cbz x2, 39f
+    add x3, x2, #1
+    cmp x3, x1
     b.hs 39f
-    ldrb w13, [x12]
-    cmp w13, #'"'
-    b.eq 38f
-    add x12, x12, #1
-    b 37b
-38: // Found id [x11..x12); rfind '-'
-    mov x13, x12
-381:
-    cmp x13, x11
-    b.ls 39f
-    sub x13, x13, #1
-    ldrb w14, [x13]
-    cmp w14, #'-'
-    b.ne 381b
-    cmp x13, x11
-    b.eq 39f
-    add x14, x13, #1
-    cmp x14, x12
-    b.hs 39f
-    mov x0, x11
-    sub x1, x13, x11
+    mov x1, x2
     mov x2, x21
     bl nd_normalize_db_prefix
     mov x0, #0
     b 95f
-39: mov x22, x10
+39: add x22, x23, #1
     b 31b
 
+94: mov x0, #NOT_MINE
+    b 95f
 6:  // 4. Parent directory name of canonical beads_dir (or ".")
     mov x0, x19
     cbnz x0, 61f
@@ -3689,10 +3585,6 @@ nd_kw_false:         .ascii "false"
 nd_kw_null:          .ascii "null"
 nd_mk_database:      .ascii "database"
 nd_mk_jsonl_export:  .ascii "jsonl_export"
-nd_yml_ip1:          .ascii "issue_prefix:"
-nd_yml_ip2:          .ascii "issue-prefix:"
-nd_pat_id:           .ascii "\"id\":\""
-TEXT_LIT nd_pat_tomb, "\"tombstone\""
 
 nd_dot:              .asciz "."
 nd_f_dot_beads:      .asciz ".beads"
@@ -3704,13 +3596,7 @@ nd_f_gitignore:      .asciz ".gitignore"
 nd_f_issues_jsonl:   .asciz "issues.jsonl"
 nd_f_br_recovery:    .asciz ".br_recovery"
 nd_suf_orphaned:     .asciz ".orphaned-sidecar"
-nd_home_cfg_beads:   .asciz ".config/beads/config.yaml"
-nd_home_cfg_bd:      .asciz ".config/bd/config.yaml"
-nd_home_legacy_cfg:  .asciz ".beads/config.yaml"
 
-nd_env_bd_ip:        .asciz "BD_ISSUE_PREFIX="
-nd_env_bd_p:         .asciz "BD_PREFIX="
-nd_env_home:         .asciz "HOME="
 nd_env_beads_dir:    .asciz "BEADS_DIR="
 nd_env_cache_dir:    .asciz "BEADS_CACHE_DIR="
 nd_env_rust_log:     .asciz "RUST_LOG="

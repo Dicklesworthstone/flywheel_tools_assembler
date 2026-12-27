@@ -140,6 +140,7 @@
 #define CH_SETUP         16
 #define CH_ACTOR         24
 #define CH_NOW           40
+#define CH_WISH          56
 #define CH_SIZE          64
 
 // Dynamic STR vector (24 bytes)
@@ -6481,6 +6482,7 @@ sy_run_flush_only:
     stp xzr, xzr, [sp, #(96 + CH_ACTOR)]
     ldp x9, x10, [x19, #SY_NOW]
     stp x9, x10, [sp, #(96 + CH_NOW)]
+    str xzr, [sp, #(96 + CH_WISH)]
     add x0, sp, #96
     add x1, x20, #SM_EXP_HASH_RAW
     bl SYM(change_done)

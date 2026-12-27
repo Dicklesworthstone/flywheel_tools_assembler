@@ -557,10 +557,6 @@ FN(cmd_comments_add)
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .ca_not_mine
-    add x0, x19, #CA_LINE
-    mov w1, #OPT_NO_AUTO_FLUSH
-    bl SYM(line_value)
-    cbnz x0, .ca_not_mine
 
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_FLAGS]

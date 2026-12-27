@@ -22,7 +22,7 @@
 // The headers of beads.db (100 bytes), its -wal (32) and its -shm (136), before the first read and at the end
 #define SN_SETUP 0
 #define SN_BYTES 16
-#define SN_HALF 288
+#define SN_HALF LOOK_SIZE
 #define SN_SIZE (16 + 2 * SN_HALF)
 
 // What a column of `issues` has to be. NULL is right where the number is odd
@@ -609,8 +609,8 @@ FN(store_ready)
     ret
 END(store_ready)
 
-// rw_look(x0 = SETUP *, x1 = where SN_HALF bytes go): the headers of the three files. What isn't there leaves zeros.
-rw_look:
+// void store_look(const SETUP *setup, uint8_t out[LOOK_SIZE]): the headers of the three files. What isn't there leaves zeros.
+FN(store_look)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -673,7 +673,7 @@ FN(store_unchanged)
     cbz x19, 1f
     ldr x0, [x19, #SN_SETUP]
     add x1, x19, #(SN_BYTES + SN_HALF)
-    bl rw_look
+    bl SYM(store_look)
     add x0, x19, #SN_BYTES
     add x1, x19, #(SN_BYTES + SN_HALF)
     mov x2, #SN_HALF
@@ -702,7 +702,7 @@ rw_db:
     str x19, [x21, #SN_SETUP]
     mov x0, x19
     add x1, x21, #SN_BYTES
-    bl rw_look
+    bl SYM(store_look)
     ADDR x9, SYM(g_ctx)
     str x21, [x9, #CTX_SNAP]
     mov x0, #DB_SIZE

@@ -1069,17 +1069,19 @@ FN(err_debug_quote)
     b.lo 15f
     cmp w9, #0x7f
     b.eq 15f
-    // C1 control: 0xc2 0x80..0x9f
+    // C1 controls, U+00A0 and U+00AD: 0xc2 0x80..0xa0, 0xad
     cmp w9, #0xc2
     b.ne 20f
     add x10, x24, #1
     cmp x10, x20
     b.hs 30f
     ldrb w11, [x19, x10]
+    cmp w11, #0xad
+    b.eq 21f
     sub w12, w11, #0x80
-    cmp w12, #0x1f
+    cmp w12, #0x20
     b.hi 30f
-    mov w0, w11
+21: mov w0, w11
     add x1, x22, x23
     bl e_write_u_esc
     add x23, x23, x0

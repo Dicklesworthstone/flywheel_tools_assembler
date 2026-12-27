@@ -658,6 +658,9 @@ FN(pager_commit)
     ldr w25, [x19, #PG_PAGE_COUNT]
     cbz w25, .Lpc_inval
 
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 1f                     // nothing of this database is on the disk yet
     // No-op check: 0 dirty pages on an existing DB with unchanged page count -> done!
     ldr w9, [x19, #PG_NDIRTY]
     cbnz w9, 1f
@@ -761,6 +764,9 @@ FN(pager_commit)
     cbz x26, 41f
     ldr x9, [x26, #DB_MAIN]
     cbz x9, 41f
+    ADDR x9, SYM(g_pending)         // then x26 is an image, and knows nothing of the file's -wal
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 41f
     ldr x10, [x26, #DB_WAL_TABLE]
     cbz x10, .Lpc_sidecars          // DB already opened & verified 0 committed WAL frames!
     str x26, [sp, #232]
@@ -784,13 +790,14 @@ FN(pager_commit)
     ldr x11, [x9, #STAT_SIZE_OFF]
     cmp x11, #32
     b.ls .Lpc_sidecars
-    // Open old DB via db_open so we can merge its committed WAL frames
+    // Open the old file so we can merge its committed WAL frames
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x26, x0
     mov x0, x22
     mov x1, x26
-    bl SYM(db_open)
+    mov x2, #0
+    bl SYM(db_open_image)
     cbnz x0, .Lpc_sidecars
     ldr x10, [x26, #DB_WAL_TABLE]
     cbz x10, .Lpc_sidecars
@@ -890,6 +897,8 @@ FN(pager_commit)
     bl c_name_file
 
 .Lpc_ok:
+    ADDR x9, SYM(g_pending)
+    stp xzr, xzr, [x9, #PN_IMAGE]
     mov x0, #0
     b .Lpc_cleanup
 

@@ -1,0 +1,320 @@
+# Lines for pairs.py: SETTINGS -- COMMAND [+ COMMAND ..]. The tracker has zz-1 (open, two labels), zz-2 (in progress, blocked by zz-1, one
+# comment) and zz-3 (closed).
+
+# what br's import stores for odd files
+-- comments add zz-2 hi_there --json
+-- comments add zz-2 hi_there
+-- update zz-1 --status in_progress --json
+-- update zz-1 zz-2 --priority 0 --json
+-- update zz-3 --add-label x --json
+-- dep remove zz-2 zz-1 --json
+-- comments add zz-2 one + comments add zz-1 two + update zz-3 --add-label x + dep add zz-3 zz-1 + dep remove zz-2 zz-1
+--db -- comments add zz-2 hi_there --json
+--db -- comments add zz-2 one + comments add zz-1 two + update zz-3 --add-label x + dep add zz-3 zz-1 + dep remove zz-2 zz-1
+--put .beads/.br_history=x -- comments add zz-2 hi --json --no-db
+--link .beads/.br_history=other -- comments add zz-2 hi --json --no-db
+--put .beads/.br_history=x -- comments add zz-2 hi --no-db
+--put .beads/.br_history=x -- update zz-1 --status in_progress --json --no-db
+--put .beads/.br_history=x -- update zz-1 zz-2 --status in_progress --json --no-db
+--put .beads/.br_history=x -- dep add zz-3 zz-1 --json --no-db
+--put .beads/.br_history=x -- comments add zz-2 hi --json
+--mode .beads/.br_history=555 -- comments add zz-2 hi --json --no-db
+--put .beads/config.yaml=issue_prefix:_QQ -- comments add zz-2 hi --json
+--put .beads/config.yaml=issue_prefix:\ QQ -- comments add zz-2 hi --json
+-- dep add zz-3 zz-1 --json
+--env BD_ISSUE_PREFIX=Kk -- comments add zz-2 hi --json
+--env BD_PREFIX=Kk -- comments add zz-2 hi --json
+--put .beads/config.yaml=prefix:\ pp -- comments add zz-2 hi --json
+--put .beads/config.yaml=issue-prefix:\ "Q-q-" -- comments add zz-2 hi --json
+--put .beads/config.yaml=x:\ 1 -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id": "zz-1"' -- comments add zz-2 hi --json
+--swap '"status":"open"=>"status":"tombstone"' -- comments add zz-2 hi --json
+--swap '"core"=>"tombstone"' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"aa-bb-1"' --swap 'on_id":"zz-1=>on_id":"aa-bb-1' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"aa-wisp-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"zz-1","ephemeral":true' -- comments add zz-2 hi --json
+--swap '"id":"zz-1","title":"First thing"=>"title":"First thing","id":"zz-1"' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"ZZ-1"' --swap 'on_id":"zz-1=>on_id":"ZZ-1' -- comments add zz-2 hi --json
+--swap '"comments":[{"id":1,=>"comments":[{"id":7,' -- comments add zz-2 hi --json
+--swap '"comments":[{"id":1,=>"comments":[{"id":0,' -- comments add zz-2 hi --json
+--swap '"comments":[{"id":1,=>"comments":[{' -- comments add zz-2 hi --json
+--swap '"source_repo":".",=>' -- comments add zz-2 hi --json
+--swap ',"compaction_level":0,"original_size":0=>' -- update zz-2 --priority 0 --json
+--swap '"title":"First thing"=>"title":"First thing","estimated_minutes":30,"due_at":"2026-02-01T00:00:00Z","external_ref":"gh-1"' -- update zz-2 --priority 0 --json
+--swap 'T10:00:00Z=>T10:00:00.123456789Z' -- update zz-2 --priority 0 --json
+--swap 'T10:00:00Z=>T10:00:00+02:00' -- update zz-2 --priority 0 --json
+--swap '"priority":1=>"priority":1,"later_field":5' -- update zz-2 --priority 0 --json
+--put .beads/config.yaml=a:\ {issue_prefix:\ nn} -- comments add zz-2 hi --json
+--env BD_ISSUE_PREFIX=Kk --put .beads/config.yaml=issue_prefix:\ QQ -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id": "aa-1"' --swap 'on_id":"zz-1=>on_id":"aa-1' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id" : "aa-1"' --swap 'on_id":"zz-1=>on_id":"aa-1' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"aa-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' --swap '"core"=>"tombstone"' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"aa-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' --swap '"title":"First thing"=>"title":"tombstone"' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"aa-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' --swap '"status":"open"=>"status":"tombstone"' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"aa-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' --swap '"status":"open"=>"status":"Tombstone"' -- comments add zz-2 hi --json
+--swap '"id":"zz-1","title":"First thing"=>"title":"First \"id\":\"xx-1\"","id":"aa-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"id":"\u0061a-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"labels2":["id",{"id":"cc-1"}],"id":"aa-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' -- comments add zz-2 hi --json
+--swap '"id":"zz-1"=>"title2":"id","id":"aa.b-1"' --swap 'on_id":"zz-1=>on_id":"zz-3' -- comments add zz-2 hi --json
+
+# the settings: no-auto-flush, who the actor is
+--db --env BD_NO_AUTO_FLUSH=true -- comments add zz-2 hi --json
+--db --put .beads/config.yaml=no-auto-flush:\ true -- comments add zz-2 hi --json
+--db --put .beads/config.yaml=no-auto-flush:\ true -- update zz-1 --priority 0 --json
+--db --put .beads/config.yaml=no-auto-flush:\ true -- update zz-1 zz-2 --priority 0 --json
+--db --put .beads/config.yaml=no-auto-flush:\ true -- dep add zz-3 zz-1 --json
+--db -- comments add zz-2 hi --json --no-auto-flush
+--db -- update zz-1 --priority 0 --json --no-auto-flush
+--db -- dep add zz-3 zz-1 --json --no-auto-flush
+--db -- comments add zz-2 hi --json --no-auto-flush + update zz-1 --priority 0 --json + comments add zz-1 hey --json
+--db --env BD_ACTOR --put .beads/config.yaml=actor:\ carol -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put .beads/config.yaml=Actor:\ carol -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env BD_Actor=eve -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env HOME=HERE/myhome --put myhome/.config/beads/config.yaml=actor:\ hx -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env HOME=HERE/myhome --put myhome/.beads/config.yaml=actor:\ hx -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env HOME=HERE/myhome --put myhome/.config/beads/config.yaml=actor:\ hx -- update zz-1 --priority 0 --json
+--db --env BD_ACTOR --env HOME=HERE/myhome --put myhome/.config/beads/config.yaml=actor:\ hx -- dep add zz-3 zz-1 --json
+--db --env BD_ACTOR --env USER=zed -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env BEADS_ACTOR=bea -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env BR_ACTOR=bra -- comments add zz-2 hi --json
+--db -- comments add zz-2 hi --json --actor kim
+--db -- comments add zz-2 hi --json --author kim
+--db --swap '"status":"in_progress"=>"status":"open"' -- update zz-2 --status in_progress --json
+--db --swap '"status":"in_progress"=>"status":"open"' -- update zz-2 --status in_progress --force --json
+--db --swap '"status":"in_progress"=>"status":"open"' -- update zz-2 --claim --json
+--db --swap '"title":"First thing"=>"title":"First thing","compacted_at_commit":"","is_template":true' -- comments add zz-2 hi --json
+--db --swap '"title":"First thing"=>"title":"First thing","compacted_at_commit":"","is_template":true' -- update zz-1 --priority 0 --json
+--db --swap '"title":"First thing"=>"title":"First thing","pinned":true,"compacted_at":"2025-04-01T00:00:00Z","compacted_at_commit":"abc"' -- update zz-1 --priority 0 --json
+--db --swap '"title":"First thing"=>"title":"First thing","sender":"","external_ref":"","source_system":"","deleted_reason":""' -- update zz-1 --priority 0 --json
+--db --swap '"title":"First thing"=>"title":"First thing","design":"","notes":"","acceptance_criteria":"","owner":"","assignee":""' -- update zz-1 --priority 0 --json
+--db --env BD_Actor=eve -- comments add zz-2 hi --json
+--db --env BD_ACTOR= --put .beads/config.yaml=actor:\ carol -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put .beads/config.yaml=actor:\ 123 -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put .beads/config.yaml=actor:\ null -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put .beads/config.yaml=actor:\ [a] -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put .beads/config.yaml=actor:\ true -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put '.beads/config.yaml=actor: "x\ty"' -- comments add zz-2 hi --json
+--db --env BD_ACTOR --put .beads/config.yaml=actor:\ 007 -- comments add zz-2 hi --json
+--db --env BD_ACTOR --env HOME=HERE/myhome --put .beads/config.yaml=actor:\ carol --put myhome/.config/beads/config.yaml=actor:\ hx -- update zz-1 --claim --json
+-- comments add zz-2 hi --json --no-db
+--env BD_NO_AUTO_FLUSH=true -- comments add zz-2 hi --json --no-db
+--env BD_NO_AUTO_FLUSH=true -- comments add zz-2 hi --json + comments add zz-1 ho --json
+--env BD_NO_AUTO_FLUSH=true -- dep add zz-3 zz-1 --json + dep add zz-3 zz-2 --json
+--db --swap '"assignee":"bob"=>"assignee":""' -- update zz-2 --assignee '' --json
+--db -- update zz-2 --assignee '' --json
+
+# empty texts and null, a closed issue that is blocked
+--swap '"title":"Closed","status":"closed"=>"title":"Closed","dependencies":[{"issue_id":"zz-3","depends_on_id":"zz-1","type":"blocks","created_at":"2025-03-01T11:00:00Z"}],"status":"closed"' -- update zz-3 --status in_progress --json
+--db --swap '"title":"Closed","status":"closed"=>"title":"Closed","dependencies":[{"issue_id":"zz-3","depends_on_id":"zz-1","type":"blocks","created_at":"2025-03-01T11:00:00Z"}],"status":"closed"' -- update zz-3 --status in_progress --json
+--db --swap '"title":"Closed","status":"closed"=>"title":"Closed","dependencies":[{"issue_id":"zz-3","depends_on_id":"zz-1","type":"blocks","created_at":"2025-03-01T11:00:00Z"}],"status":"closed"' -- update zz-3 --status open --json
+--swap '"title":"Closed","status":"closed"=>"title":"Closed","dependencies":[{"issue_id":"zz-3","depends_on_id":"zz-1","type":"blocks","created_at":"2025-03-01T11:00:00Z"}],"status":"closed"' -- comments add zz-3 hi --json
+--swap '"assignee":"bob"=>"assignee":""' -- comments add zz-2 hi --json
+--swap '"assignee":"bob"=>"assignee":"","owner":"","external_ref":""' -- update zz-1 --priority 0 --json
+--swap '"assignee":"bob"=>"assignee":null' -- comments add zz-2 hi --json
+
+# several writes behind each other, some without an export
+--db -- update zz-1 --status in_progress --json --no-auto-flush
+--db -- update zz-1 --status deferred --json --no-auto-flush
+--db -- update zz-1 --status deferred --json --no-auto-flush + update zz-2 --title Other --json
+--db -- update zz-1 --title New --json --no-auto-flush + sync --flush-only --json
+--db -- comments add zz-1 a --json --no-auto-flush + comments add zz-2 b --json --no-auto-flush + sync --flush-only --json
+--db -- dep add zz-3 zz-1 --json --no-auto-flush + comments add zz-3 b --json
+--db -- dep add zz-3 zz-1 --json --no-auto-flush + dep remove zz-3 zz-1 --json --no-auto-flush
+--db -- dep remove zz-2 zz-1 --json --no-auto-flush + dep add zz-2 zz-1 --type related --json
+--db -- dep add zz-1 zz-3 --type parent-child --json
+--db -- dep add zz-3 zz-2 --type parent-child --json
+--db -- update zz-2 --assignee '' --json --no-auto-flush
+--db -- update zz-2 --assignee '' --owner '' --json
+--db -- update zz-2 --assignee kim --owner lee --json
+--db -- update zz-1 --add-label x --json --no-auto-flush
+--db --env BD_NO_AUTO_FLUSH=1 -- update zz-1 --parent zz-3 --json
+--db -- comments add zz-404 hi --json --no-auto-flush
+--db -- update zz-404 --title x --json --no-auto-flush
+--db --put .beads/config.yaml=sync:\n\ \ auto_flush:\ false -- comments add zz-2 hi --json
+--env BD_ACTOR -- comments add zz-2 hi --json --no-auto-flush
+--swap '"title":"Closed","status":"closed"=>"title":"Closed","dependencies":[{"issue_id":"zz-3","depends_on_id":"zz-2","type":"parent-child","created_at":"2025-03-01T11:00:00Z"}],"status":"closed"' -- comments add zz-3 hi --json
+--swap '"status":"open","priority":1,"issue_type":"task"=>"status":"closed","closed_at":"2025-03-02T10:00:00Z","priority":1,"issue_type":"epic"' --swap '"type":"blocks"=>"type":"parent-child"' -- comments add zz-1 hi --json
+--swap '"status":"open","priority":1,"issue_type":"task"=>"status":"open","priority":1,"issue_type":"epic"' --swap '"type":"blocks"=>"type":"parent-child"' -- comments add zz-1 hi --json
+
+# update: every option
+--db -- update zz-1 --parent zz-3 --json
+--db -- update zz-1 --parent zz-3 --json + update zz-1 --parent zz-2 --json
+--db -- update zz-1 --parent zz-3 --json + update zz-1 --parent zz-3 --json
+--db -- update zz-1 --parent zz-3 --json + update zz-1 --parent '' --json
+--db -- update zz-1 --parent '' --json
+--db -- update zz-2 --parent zz-3 --title New --add-label q --json
+--db -- update zz-2 --parent zz-3 --status open --priority 0 --assignee kim --add-label q --remove-label nothing --json
+--db -- update zz-2 --parent zz-3 --notes more --design plan --json
+--db -- update zz-1 zz-2 --parent zz-3 --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- update zz-2 --parent zz-3 --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- update zz-2 --parent '' --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- update zz-2 --parent zz-1 --json
+--db -- update zz-2 --parent zz-1 --json
+--db -- update zz-1 --parent zz-2 --json
+--db -- update zz-1 --parent zz-1 --json
+--db -- update zz-1 --title New --description D --design E --acceptance-criteria F --notes G --owner lee --estimate 5 --json
+--db -- update zz-1 --type bug --external-ref x-1 --due 2026-05-05 --defer 2026-06-06 --json
+--db -- update zz-1 --set-labels a,b,c --json
+--db -- update zz-2 --status open --json + update zz-2 --status in_progress --force --json
+--db -- update zz-3 --status open --json
+--db -- update zz-1 --claim --json
+--db -- update zz-1 --claim --json + update zz-1 --status open --assignee '' --json
+--db -- update zz-1 --append-notes one --json + update zz-1 --append-notes two --json
+--db -- update zz-1 --title New --transition-comment why --status in_progress --json
+-- update zz-1 --parent zz-3 --json
+-- update zz-1 --title New --status in_progress --add-label q --json
+--db -- update zz-1 --add-label q --add-label b --json
+--db -- update zz-1 zz-2 --add-label q --add-label b --json
+--db -- update zz-1 zz-2 --add-label q --add-label b --title Both --json
+--db -- update zz-1 --remove-label ui --remove-label core --json
+--db -- update zz-1 --add-label q --remove-label core --add-label b --priority 0 --json
+--db -- update zz-1 --add-label q --remove-label q --json
+--db -- update zz-1 --add-label q --set-labels z,core --json
+--db -- update zz-1 --set-labels ui,core --json
+--db -- update zz-1 --set-labels '' --json
+--db -- update zz-1 --set-labels core --json
+--db -- update zz-1 --set-labels z,core,a --title New --json
+--db -- update zz-1 zz-2 --set-labels z,a --json
+--db -- update zz-1 --status done --json
+--db -- update zz-1 --status done --transition-comment why --priority 0 --json
+--db -- update zz-1 --status closed --json
+--db -- update zz-1 --status in_progress --transition-comment why --priority 0 --assignee kim --json
+--db -- update zz-1 zz-2 --status deferred --transition-comment why --priority 0 --json
+--db -- update zz-1 zz-2 --title Both --parent zz-3 --add-label q --json
+--db -- update zz-1 zz-2 --parent '' --title Both --json
+--db -- update zz-1 --title New --title Newer --json
+--db -- update zz-1 --priority 1 --title New --json + update zz-1 --priority 1 --title New --json
+--db -- update zz-1 --title New --json + update zz-1 --title New --notes x --json
+--db -- update zz-1 --claim --status open --json
+--db -- update zz-1 --claim --priority 0 --add-label b --add-label a --json
+--db -- update zz-1 --assignee kim --json + update zz-1 --assignee '' --json
+--db -- update zz-3 --status open --priority 0 --json
+--db -- update zz-3 --status in_progress --json
+--db -- update zz-1 --add-label q --json + update zz-1 --remove-label q --add-label r --json + update zz-1 --set-labels r,q --json
+--db -- update zz-1 --owner x --add-label b --add-label a --json
+--db -- update zz-1 --parent zz-3 --add-label b --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --title T --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --status open --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --priority 1 --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --remove-label nope --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --add-label core --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-2 zz-1 --set-labels x --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --parent zz-3 --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --description d --json
+--db -- update zz-1 --add-label z --add-label a --json + update zz-1 --set-labels x --append-notes d --json
+--db -- update zz-1 --add-label q --add-label q --json
+--db -- update zz-1 --set-labels 'b, b ,a,,b' --json
+--db -- update zz-1 --set-labels b --set-labels a --json
+--db -- update zz-1 --remove-label ui --add-label ui --json
+--db -- update zz-1 zz-1 --add-label q --json
+--db -- update zz-1 zz-3 zz-2 --remove-label core --remove-label ui --json
+--db -- update zz-1 --status OPEN --json
+--db -- update zz-1 --status Done --json
+--db -- update zz-1 --status in-progress --json
+--db -- update zz-1 --status tombstone --transition-comment gone --json
+--db -- update zz-1 --status tombstone --json
+--db -- update zz-1 --title 'Fix the parser' --json
+--db -- update zz-1 zz-2 --parent zz-3 --add-label q --set-labels m,k --json
+--db -- update zz-1 --title New --no-auto-flush --add-label q --parent zz-3 --json
+--db -- update zz-1 --parent zz-3 --no-auto-flush --json + update zz-1 --set-labels a --no-auto-flush --json
+--db -- comments add zz-1 hello --no-auto-flush --json
+--db -- dep add zz-1 zz-3 --no-auto-flush --json
+--db -- dep add zz-1 zz-3 --type parent-child --json + update zz-1 --parent zz-2 --json
+--db -- update zz-1 --assignee '  ' --json
+--db -- update zz-1 --claim --transition-comment mine --add-label q --json
+-- update zz-1 zz-2 --parent zz-3 --add-label q --json
+-- update zz-1 --add-label q --add-label b --json
+
+# a write behind one that wasn't exported
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-2 --title B --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-1 --title B --json
+--db -- update zz-3 --title A --no-auto-flush --json + update zz-1 --title B --json + update zz-2 --title C --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-2 zz-3 --priority 0 --json
+--db -- update zz-1 zz-2 zz-3 --priority 0 --no-auto-flush --json + comments add zz-2 hello --json
+--db -- comments add zz-3 hello --no-auto-flush --json + comments add zz-2 hello --json
+--db -- comments add zz-3 hello --no-auto-flush --json + dep add zz-1 zz-3 --json
+--db -- dep add zz-1 zz-3 --no-auto-flush --json + dep remove zz-1 zz-3 --json
+--db -- dep add zz-1 zz-3 --no-auto-flush --json + dep remove zz-2 zz-1 --json
+--db -- update zz-1 --title A --no-auto-flush --json + dep add zz-2 zz-1 --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-2 --status in_progress --json
+--db -- update zz-2 --parent zz-3 --no-auto-flush --json + update zz-1 --set-labels a --no-auto-flush --json + comments add zz-1 x --json
+--db -- update zz-1 --title A --no-auto-flush --json + show zz-1 --json + list --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-2 --title B --json --no-db
+--db -- update zz-1 --title A --no-auto-flush --json + sync --flush-only --json + update zz-1 --title B --json
+
+# comments add: its errors
+--db -- comments add zz-404 hi --json
+--db -- comments add zz-404 hi
+--db -- comments add zz-404 --json
+--db -- comments add zz-404
+--db -- comments add zz-404 -m '' --json
+--db -- comments add zz-404 -m ''
+--db -- comments add '' hi --json
+--db -- comments add '' hi
+--db -- comments add zz hi --json
+--db -- comments add zz hi
+--db -- comments add zz-1 --json
+--db -- comments add zz-1
+--db -- comments add zz-1 '' --json
+--db -- comments add zz-1 ''
+--db -- comments add zz-1 -m '' --json
+--db -- comments add zz-1 -m ''
+--db -- comments add zz-1 '  ' --json
+--db -- comments add zz-1 '  '
+--db -- comments add zz-1 -m '   ' --json
+--db -- comments add zz-1 -m '   '
+--db -- comments add zz-1 hi --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- comments add zz-1 hi --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--db -- comments add zz-1 --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- comments add zz-1 --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--db -- comments add zz-1 '' --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- comments add zz-1 '' --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--db -- comments add zz-404 hi --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- comments add zz-404 hi --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--db -- comments add ZZ-404 hi --json
+--db -- comments add ZZ-404 hi
+--db -- comments add 1 hi --json
+--db -- comments add 1 hi
+--db -- comments add 404 hi --json
+--db -- comments add 404 hi
+--db -- comments add 9 hi --json
+--db -- comments add 9 hi
+--db -- comments add zz-1x hi --json
+--db -- comments add zz-1x hi
+--db -- comments add zz-1.1 hi --json
+--db -- comments add zz-1.1 hi
+--db -- comments add 'zz 1' hi --json
+--db -- comments add 'zz 1' hi
+--db -- comments add '../a' hi --json
+--db -- comments add '../a' hi
+--db -- comments add ü hi --json
+--db -- comments add ü hi
+--db -- comments add zz-404 hi --json --no-db
+-- comments add zz-404 hi --json
+--db -- comments add zz-404 --json --no-db
+-- comments add zz-404 --json
+--db -- comments add zz-404 -m '' --json --no-db
+-- comments add zz-404 -m '' --json
+--db -- comments add '' hi --json --no-db
+-- comments add '' hi --json
+--db -- comments add zz hi --json --no-db
+-- comments add zz hi --json
+--db -- comments add zz-1 --json --no-db
+-- comments add zz-1 --json
+--db -- comments add zz-1 '' --json --no-db
+-- comments add zz-1 '' --json
+--db -- comments add zz-1 -m '' --json --no-db
+-- comments add zz-1 -m '' --json
+--db -- comments add zz-1 '  ' --json --no-db
+-- comments add zz-1 '  ' --json
+--db -- comments add zz-1 -m '   ' --json --no-db
+-- comments add zz-1 -m '   ' --json
+--db -- comments add zz-1 hi --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json --no-db
+-- comments add zz-1 hi --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- comments add zz-1 --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json --no-db
+-- comments add zz-1 --author xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- delete zz-2 --force --json + comments add zz-2 hi --json
+--db -- delete zz-2 --force --json + comments add zz-2 --json
+--db -- delete zz-2 --force --json + comments add zz-2 hi --json --no-db
+--db -- comments add zz-404 hi -q

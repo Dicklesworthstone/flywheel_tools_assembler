@@ -666,6 +666,18 @@ lb_finish_note:
 
 // ---- Exact Rust String::from_utf8_lossy (RFC 3629 maximal subpart -> U+FFFD) ----
 
+// text_lossy(p, n, STR *out) as api.h says
+FN(text_lossy)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x2, [sp, #16]
+    bl l_lossy_utf8_n
+    ldr x9, [sp, #16]
+    stp x0, x1, [x9]
+    ldp x29, x30, [sp], #32
+    ret
+END(text_lossy)
+
 // l_lossy_utf8_n(x0 = src, x1 = n) -> x0 = NUL-terminated arena C string, x1 = byte len.
 l_lossy_utf8_n:
     stp x29, x30, [sp, #-80]!

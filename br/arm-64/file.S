@@ -98,26 +98,20 @@ f_name_issues:      .asciz "issues"
 f_suf_jsonl:        .asciz ".jsonl"
 f_suf_meta_json:    .asciz ".meta.json"
 f_dot:              .asciz "."
-f_dotdot:           .asciz ".."
 f_slash:            .asciz "/"
 f_proc_cwd:         .asciz "/proc/self/cwd"
 
 f_opt_lock_timeout:    .asciz "--lock-timeout"
 f_opt_lock_timeout_eq: .asciz "--lock-timeout="
-f_opt_actor:           .asciz "--actor"
-f_opt_actor_eq:        .asciz "--actor="
 f_opt_dashdash:        .asciz "--"
 
 f_env_pwd:          .asciz "PWD="
-f_env_bd_actor:     .asciz "BD_ACTOR="
-f_env_user:         .asciz "USER="
 f_env_no_color:     .asciz "NO_COLOR="
 f_env_term:         .asciz "TERM="
 f_env_no_history:   .asciz "BD_NO_HISTORY="
 f_env_hist_min:     .asciz "BR_HISTORY_MIN_INTERVAL_SECS="
 f_env_hist_max:     .asciz "BR_HISTORY_MAX_BYTES="
 f_str_dumb:         .asciz "dumb"
-f_str_unknown:      .asciz "unknown"
 f_str_relative:     .asciz "relative"
 f_str_absolute:     .asciz "absolute"
 f_str_target:       .asciz "target"
@@ -2657,10 +2651,6 @@ f_cfg_hist_en:     .asciz "history_enabled:"
 f_cfg_sync_hist:   .asciz "sync.history_enabled:"
 f_cfg_no_hist:     .asciz "no_history:"
 f_cfg_sync_sec:    .asciz "sync:"
-f_cfg_actor_pfx:   .asciz "actor"
-f_cfg_actor_colon: .asciz "actor: "
-f_cfg_q_actor:     .asciz "\"actor"
-f_cfg_sq_actor:    .asciz "'actor"
 
 TEXT
 
@@ -4427,278 +4417,20 @@ f_is_yaml_typed:
     ldp x29, x30, [sp], #32
     ret
 
-// f_actor_from_config(const SETUP *setup, STR *out):
-// Reads `actor:` from <SU_DIR>/config.yaml matching write.rt::actor_in. Returns 1 if found, 0 else.
-f_actor_from_config:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80..95]:  path/map STR
-    // [sp, #96..111]: trimmed value STR
-    mov x19, x1                     // out
-    stp xzr, xzr, [x19]
-    add x0, x0, #SU_DIR
-    ADDR x1, f_name_config_yaml
-    add x2, sp, #80
-    bl f_join_c
-    ldr x0, [sp, #80]
-    add x1, sp, #80
-    bl SYM(file_map)
-    cbnz x0, .Lac_no
-    ldp x20, x21, [sp, #80]
-    add x21, x20, x21               // end
-    mov x22, #0                     // found_flag
-.Lac_line:
-    cmp x20, x21
-    b.hs .Lac_done
-    mov x0, x20
-    sub x1, x21, x20
-    bl SYM(k_line)
-    mov x23, x20                    // line start
-    add x24, x20, x0                // line end
-    add x20, x24, #1
-    cmp x20, x21
-    csel x20, x20, x21, lo
-    sub x25, x24, x23               // line_len
-    // Check if line starts with "actor", "\"actor", "'actor"
-    cmp x25, #5
-    b.lo .Lac_line
-    mov x0, x23
-    mov x1, #5
-    ADDR x2, f_cfg_actor_pfx
-    bl f_str_eq_c
-    cbnz x0, 1f
-    cmp x25, #6
-    b.lo .Lac_line
-    mov x0, x23
-    mov x1, #6
-    ADDR x2, f_cfg_q_actor
-    bl f_str_eq_c
-    cbnz x0, .Lac_no
-    mov x0, x23
-    mov x1, #6
-    ADDR x2, f_cfg_sq_actor
-    bl f_str_eq_c
-    cbnz x0, .Lac_no
-    b .Lac_line
-1:  // Must start with "actor: " (7 bytes)
-    cmp x25, #7
-    b.lo .Lac_no
-    mov x0, x23
-    mov x1, #7
-    ADDR x2, f_cfg_actor_colon
-    bl f_str_eq_c
-    cbz x0, .Lac_no
-    add x0, x23, #6
-    sub x1, x25, #6
-    add x2, sp, #96
-    bl f_trim_ws
-    // Strip inline comment: (' ' or '\t') followed by '#'
-    ldp x23, x24, [sp, #96]         // val.p, val.n
-    mov x9, #0
-2:  add x10, x9, #1
-    cmp x10, x24
-    b.hs 3f
-    ldrb w11, [x23, x9]
-    cmp w11, #' '
-    b.eq 21f
-    cmp w11, #9
-    b.ne 22f
-21: ldrb w12, [x23, x10]
-    cmp w12, #'#'
-    b.ne 22f
-    mov x0, x23
-    mov x1, x9
-    add x2, sp, #96
-    bl f_trim_ws
-    ldp x23, x24, [sp, #96]
-    b 3f
-22: add x9, x9, #1
-    b 2b
-3:  cbz x24, .Lac_no
-    ldrb w9, [x23]                  // first
-    sub x10, x24, #1
-    ldrb w11, [x23, x10]            // last
-    cmp x24, #2
-    b.lo 4f
-    cmp w9, #'"'
-    b.eq 31f
-    cmp w9, #'\''
-    b.ne 4f
-31: cmp w9, w11
-    b.ne 4f
-    // Quoted: strip quotes and reject \, ", ' inside
-    add x23, x23, #1
-    sub x24, x24, #2
-    mov x12, #0
-32: cmp x12, x24
-    b.hs 5f
-    ldrb w13, [x23, x12]
-    cmp w13, #'\\'
-    b.eq .Lac_no
-    cmp w13, #'"'
-    b.eq .Lac_no
-    cmp w13, #'\''
-    b.eq .Lac_no
-    add x12, x12, #1
-    b 32b
-4:  // Unquoted: reject typed or YAML indicator first char (|>&*!%@`[{"'#)
-    mov x0, x23
-    mov x1, x24
-    bl f_is_yaml_typed
-    cbnz x0, .Lac_no
-    ldrb w9, [x23]
-    cmp w9, #'|'
-    b.eq .Lac_no
-    cmp w9, #'>'
-    b.eq .Lac_no
-    cmp w9, #'&'
-    b.eq .Lac_no
-    cmp w9, #'*'
-    b.eq .Lac_no
-    cmp w9, #'!'
-    b.eq .Lac_no
-    cmp w9, #'%'
-    b.eq .Lac_no
-    cmp w9, #'@'
-    b.eq .Lac_no
-    cmp w9, #'`'
-    b.eq .Lac_no
-    cmp w9, #'['
-    b.eq .Lac_no
-    cmp w9, #'{'
-    b.eq .Lac_no
-    cmp w9, #'"'
-    b.eq .Lac_no
-    cmp w9, #'\''
-    b.eq .Lac_no
-    cmp w9, #'#'
-    b.eq .Lac_no
-5:  stp x23, x24, [x19]
-    mov x22, #1
-    b .Lac_line
-
-.Lac_done:
-    mov x0, x22
-    b .Lac_ret
-.Lac_no:
-    stp xzr, xzr, [x19]
-    mov x0, #0
-.Lac_ret:
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// f_resolve_process_actor(const SETUP *setup, STR *out):
-// S12.4 actor resolution for last-touched:
-//   1. --actor in g_ctx.argv (first present decides, even if blank -> falls through to USER/unknown)
-//   2. BD_ACTOR= in env (first present decides, even if blank -> falls through to USER/unknown)
-//   3. actor: in .beads/config.yaml
-//   4. USER= in env (trimmed)
-//   5. "unknown"
-// Finally: if chosen contains '\n' (10) or '\r' (13), sets out = {0, 0} (omitted from last-touched).
+// f_resolve_process_actor(SETUP *setup, STR *out): write.S's actor (S12.4), or {0, 0} if it has a line feed or a carriage return: then
+// last-touched has no line for it.
 f_resolve_process_actor:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79]: tmp STR
-    mov x19, x0                     // setup
+    str x20, [sp, #16]
+    // [sp, #32..47]: tmp STR
     mov x20, x1                     // out
     stp xzr, xzr, [x20]
-
-    // 1. Scan g_ctx.argv for --actor / --actor=
-    ADDR x9, SYM(g_ctx)
-    ldp x21, x22, [x9, #CTX_ARGC]
-    mov x23, #0                     // found_argv_actor ptr (0 = not given)
-    cbz x22, .Lrpa_bd
-    mov x24, #1
-1:  cmp x24, x21
-    b.ge 2f
-    ldr x9, [x22, x24, lsl #3]
-    cbz x9, 2f
-    mov x0, x9
-    ADDR x1, f_opt_dashdash
-    bl f_c_eq
-    cbnz x0, 2f
-    ldr x9, [x22, x24, lsl #3]
-    mov x0, x9
-    ADDR x1, f_opt_actor
-    bl f_c_eq
-    cbz x0, 11f
-    add x24, x24, #1
-    cmp x24, x21
-    b.ge 2f
-    ldr x23, [x22, x24, lsl #3]
-    b 12f
-11: ldr x9, [x22, x24, lsl #3]
-    mov x0, x9
-    ADDR x1, f_opt_actor_eq
-    bl f_c_starts
-    cbz x0, 12f
-    ldr x9, [x22, x24, lsl #3]
-    add x23, x9, #8                 // strlen("--actor=")
-12: add x24, x24, #1
-    b 1b
-2:  cbz x23, .Lrpa_bd
-    mov x0, x23
-    bl f_c_len
-    mov x1, x0
-    mov x0, x23
-    add x2, sp, #64
-    bl f_trim_ws
-    ldp x9, x10, [sp, #64]
-    cbnz x10, .Lrpa_got
-    b .Lrpa_user                    // blank --actor -> skip BD_ACTOR & config, fall through to USER
-
-.Lrpa_bd:
-    ADDR x0, f_env_bd_actor
-    bl SYM(env_find)
-    cbz x0, .Lrpa_cfg
-    mov x23, x0
-    bl f_c_len
-    mov x1, x0
-    mov x0, x23
-    add x2, sp, #64
-    bl f_trim_ws
-    ldp x9, x10, [sp, #64]
-    cbnz x10, .Lrpa_got
-    b .Lrpa_user                    // blank BD_ACTOR -> skip config, fall through to USER
-
-.Lrpa_cfg:
-    mov x0, x19
-    add x1, sp, #64
-    bl f_actor_from_config
-    cbz x0, .Lrpa_user
-    ldp x9, x10, [sp, #64]
-    cbnz x10, .Lrpa_got
-
-.Lrpa_user:
-    ADDR x0, f_env_user
-    bl SYM(env_find)
-    cbz x0, .Lrpa_unk
-    mov x23, x0
-    bl f_c_len
-    mov x1, x0
-    mov x0, x23
-    add x2, sp, #64
-    bl f_trim_ws
-    ldp x9, x10, [sp, #64]
-    cbnz x10, .Lrpa_got
-
-.Lrpa_unk:
-    ADDR x9, f_str_unknown
-    mov x10, #7
-
-.Lrpa_got:
-    // Reject if actor contains '\n' (10) or '\r' (13)
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(write_actor)
+    cbnz x0, 5f
+    ldp x9, x10, [sp, #32]
     mov x11, #0
 3:  cmp x11, x10
     b.hs 4f
@@ -4710,10 +4442,8 @@ f_resolve_process_actor:
     add x11, x11, #1
     b 3b
 4:  stp x9, x10, [x20]
-5:  ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+5:  ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // int64_t last_touched(SETUP *setup, const uint8_t *id, uint64_t n)

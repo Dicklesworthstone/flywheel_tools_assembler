@@ -50,6 +50,15 @@ static void ctx_reset(int argc, char **argv, char **envp, uint64_t flags) {
     *(uint64_t *)(g_ctx + CTX_FLAGS) = flags;
 }
 
+/* write.S's, which this test does without */
+static const char *the_actor = "unknown";
+int64_t write_actor(SETUP *setup, const LINE *line, STR *out) {
+    (void)setup, (void)line;
+    out->p = (const uint8_t *)the_actor;
+    out->n = strlen(the_actor);
+    return 0;
+}
+
 void *arena_alloc(uint64_t size) {
     uint64_t aligned = (size + 15ull) & ~15ull;
     if (test_arena_used + aligned > sizeof test_arena) abort();
@@ -843,21 +852,16 @@ static void test_history_keep(const char *root) {
 
 /* ---- 5. last_touched tests */
 static void test_last_touched(const char *root) {
-    char t[1024], b[1024], lt[1200], cfg[1200], target[1200];
+    char t[1024], b[1024], lt[1200], target[1200];
     snprintf(t, sizeof t, "%s/tr_lt", root);
     snprintf(b, sizeof b, "%s/.beads", t);
     snprintf(lt, sizeof lt, "%s/last-touched", b);
-    snprintf(cfg, sizeof cfg, "%s/config.yaml", b);
     snprintf(target, sizeof target, "%s/other", b);
     mkdir(t, 0755);
     mkdir(b, 0755);
 
     uint8_t setup_buf[SU_SIZE];
     char *env_empty[] = {NULL};
-    char *env_user[] = {"USER=  alice  ", NULL};
-    char *env_bd[] = {"BD_ACTOR=bob", "USER=alice", NULL};
-    char *env_bd_blank[] = {"BD_ACTOR=   ", "USER=u1", NULL};
-    char *env_nl[] = {"USER=line1\nline2", NULL};
 
     /* Default -> unknown, mode 0600 */
     ctx_reset(0, NULL, env_empty, 0);
@@ -868,50 +872,19 @@ static void test_last_touched(const char *root) {
     CHECK(got && strcmp(got, "a-1\nunknown\n") == 0, "lt unknown got=%s", got ? got : "(null)");
     free(got);
 
-    /* USER trimmed */
-    ctx_reset(0, NULL, env_user, 0);
+    /* The second line is what write_actor says. Who that is (--actor, the variables, the configuration) is write.S's and setup.S's, and
+     * tested by the cases of `comments add` and `update` with those (br/test/native.py) */
+    the_actor = "alice";
+    ctx_reset(0, NULL, env_empty, 0);
     make_setup(setup_buf, b, 1, 0);
     last_touched((SETUP *)setup_buf, (const uint8_t *)"a-2", 3);
     got = read_str(lt, NULL);
-    CHECK(got && strcmp(got, "a-2\nalice\n") == 0, "lt USER got=%s", got ? got : "(null)");
-    free(got);
-
-    /* config.yaml actor with quotes and inline comment */
-    write_str(cfg, "issue_prefix: zz\nactor: \"carol\" # comment\n", 0644);
-    ctx_reset(0, NULL, env_user, 0);
-    make_setup(setup_buf, b, 1, 0);
-    last_touched((SETUP *)setup_buf, (const uint8_t *)"a-3", 3);
-    got = read_str(lt, NULL);
-    CHECK(got && strcmp(got, "a-3\ncarol\n") == 0, "lt config actor got=%s", got ? got : "(null)");
-    free(got);
-
-    /* BD_ACTOR overrides config.yaml; blank BD_ACTOR skips config.yaml -> USER */
-    ctx_reset(0, NULL, env_bd, 0);
-    make_setup(setup_buf, b, 1, 0);
-    last_touched((SETUP *)setup_buf, (const uint8_t *)"a-4", 3);
-    got = read_str(lt, NULL);
-    CHECK(got && strcmp(got, "a-4\nbob\n") == 0, "lt BD_ACTOR got=%s", got ? got : "(null)");
-    free(got);
-
-    ctx_reset(0, NULL, env_bd_blank, 0);
-    make_setup(setup_buf, b, 1, 0);
-    last_touched((SETUP *)setup_buf, (const uint8_t *)"a-5", 3);
-    got = read_str(lt, NULL);
-    CHECK(got && strcmp(got, "a-5\nu1\n") == 0, "lt blank BD_ACTOR -> USER got=%s", got ? got : "(null)");
-    free(got);
-
-    /* --actor on argv overrides BD_ACTOR */
-    char *argv_act[] = {"br", "--actor", " dave ", "create", "hi", NULL};
-    ctx_reset(5, argv_act, env_bd, 0);
-    make_setup(setup_buf, b, 1, 0);
-    last_touched((SETUP *)setup_buf, (const uint8_t *)"a-6", 3);
-    got = read_str(lt, NULL);
-    CHECK(got && strcmp(got, "a-6\ndave\n") == 0, "lt --actor got=%s", got ? got : "(null)");
+    CHECK(got && strcmp(got, "a-2\nalice\n") == 0, "lt actor got=%s", got ? got : "(null)");
     free(got);
 
     /* Actor with newline omitted */
-    unlink(cfg);
-    ctx_reset(0, NULL, env_nl, 0);
+    the_actor = "line1\nline2";
+    ctx_reset(0, NULL, env_empty, 0);
     make_setup(setup_buf, b, 1, 0);
     last_touched((SETUP *)setup_buf, (const uint8_t *)"a-7", 3);
     got = read_str(lt, NULL);
@@ -922,6 +895,7 @@ static void test_last_touched(const char *root) {
     unlink(lt);
     write_str(target, "before", 0644);
     symlink("other", lt);
+    the_actor = "unknown";
     ctx_reset(0, NULL, env_empty, 0);
     make_setup(setup_buf, b, 1, 0);
     last_touched((SETUP *)setup_buf, (const uint8_t *)"a-8", 3);

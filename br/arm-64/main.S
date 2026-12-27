@@ -92,6 +92,8 @@ FN(br_main)
     cbnz x0, 8f
     bl SYM(toon_finish)             // --format toon, for all commands
     cbnz x0, 8f
+    bl SYM(pending_settle)          // the database that an import before the command made
+    cbnz x0, 8f
 5:  ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
     bl SYM(write_all)

@@ -3129,9 +3129,7 @@ imp_compute_blocked_cache:
     bl imp_ht_find
     tbnz x0, #63, .Lbc_dep_next
     mov x9, #BN_SIZE
-    madd x27, x0, x9, x22           // dep_node
-    ldr w9, [x27, #BN_FLAGS]
-    tbnz w9, #0, .Lbc_dep_next      // terminal issue is never blocked
+    madd x27, x0, x9, x22           // dep_node, also one that is closed
     // Find blocker issue (DPR_TARGET)
     mov x0, x22
     mov x1, #BN_SIZE
@@ -3301,8 +3299,6 @@ imp_compute_blocked_cache:
     ldr w9, [x19, x27, lsl #2]      // c_idx
     mov x10, #BN_SIZE
     madd x11, x9, x10, x22          // c_node
-    ldr w12, [x11, #BN_FLAGS]
-    tbnz w12, #0, 5f                // skip terminal child
     stp x9, x11, [sp, #-16]!
     add x0, x11, #BN_BLOCKERS
     mov x1, #16
@@ -3328,7 +3324,6 @@ imp_compute_blocked_cache:
     mov x9, #BN_SIZE
     madd x25, x24, x9, x22          // p_node
     ldr w9, [x25, #BN_FLAGS]
-    tbnz w9, #0, .Lbc_ep_next       // terminal epic skipped
     tbz w9, #2, .Lbc_ep_next        // not an epic
     ldr w26, [x20, x24, lsl #2]     // edge_lo
     add x9, x24, #1
@@ -3360,7 +3355,7 @@ imp_compute_blocked_cache:
     b .Lbc_ep_loop
 
 .Lbc_emit:
-    // For each node with blockers > 0 (and not terminal): sort+dedup blockers, emit JSON array!
+    // For each node with blockers > 0: sort+dedup blockers, emit JSON array!
     ldr x21, [sp, #168]             // n_issues
     ldr x22, [sp, #160]             // nodes
     ADDR x23, SYM(g_ctx)
@@ -3370,8 +3365,6 @@ imp_compute_blocked_cache:
     b.hs .Lbc_done
     mov x9, #BN_SIZE
     madd x25, x24, x9, x22          // node
-    ldr w9, [x25, #BN_FLAGS]
-    tbnz w9, #0, .Lbc_em_next
     ldp x26, x27, [x25, #(BN_BLOCKERS + V_P)] // arr, cnt
     cbz x27, .Lbc_em_next
     mov x0, x26
@@ -3780,7 +3773,7 @@ imp_issue_build_vals:
     mov x0, x19
     mov x1, #I_ASSIGNEE
     add x2, x21, #(10 * DV_SIZE)
-    mov x3, #1
+    mov x3, #2
     bl imp_bv_str
     cbnz x0, 9f
     mov x0, x19
@@ -3952,7 +3945,7 @@ imp_issue_build_vals:
     mov x0, x19
     mov x1, #I_COMPACTED_AT_COMMIT
     add x2, x21, #(30 * DV_SIZE)
-    mov x3, #1
+    mov x3, #2
     bl imp_bv_str
     cbnz x0, 9f
     // 31..32: original_size, sender
@@ -10309,7 +10302,7 @@ imp_auto_db_is_dirty:
 #define IJD_JSONL    (IJD_NOW + 16)
 #define IJD_SET_PRE  (IJD_JSONL + 16)
 #define IJD_VARS     (IJD_SET_PRE + SET_SIZE)
-// IJD_VARS: +0=own_hold, +8=flags, +16=orphan_mode, +24=res_out, +32=old_ver, +40=active_hold
+// IJD_VARS: +0=own_hold, +8=flags, +16=orphan_mode, +24=res_out, +32=old_ver, +40=active_hold, +48=STR prefix
 #define IJD_FRAME    (((IJD_VARS + 64) + 15) & ~15)
 
 FN(import_jsonl_to_db)
@@ -10525,9 +10518,15 @@ FN(import_jsonl_to_db)
     tbnz x0, #63, .Lijd_drop_nm     // NOT_MINE (corrupt / v20+ / non-v19 13..18)
     cbnz x0, .Lijd_drop_refuse      // 1 = refused (DB-only/dirty/newer rows)!
     // Safe to rebuild into fresh schema-19 DB!
+    add x0, x19, #SU_PREFIX         // `br` stores the prefix in a database that it makes
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
     add x0, sp, #IJD_JSONL
     add x1, sp, #IJD_NOW
-    add x2, x19, #SU_PREFIX
+    add x2, x25, #48
     add x3, x19, #SU_JSONL
     add x4, sp, #IJD_PAGER
     add x5, sp, #IJD_NEW_DB
@@ -10551,9 +10550,15 @@ FN(import_jsonl_to_db)
     // Missing or 0-byte DB -> build fresh schema-19 DB!
     ldr x21, [x25, #8]
     tbnz x21, #2, .Lijd_fresh_rnpfx // IMPF_RENAME_PREFIX -> build empty DB and run merge with force|rename
+    add x0, x19, #SU_PREFIX         // `br` stores the prefix in a database that it makes
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
     add x0, sp, #IJD_JSONL
     add x1, sp, #IJD_NOW
-    add x2, x19, #SU_PREFIX
+    add x2, x25, #48
     add x3, x19, #SU_JSONL
     add x4, sp, #IJD_PAGER
     add x5, sp, #IJD_NEW_DB
@@ -10579,7 +10584,14 @@ FN(import_jsonl_to_db)
     b .Lijd_drop_nm
 
 .Lijd_commit:
-    add x0, sp, #IJD_PAGER
+    ldr x9, [x25, #8]               // before a command it stays in memory until the command has its answer
+    tbz x9, #3, 1f                  // IMPF_IS_AUTO
+    mov x0, x19
+    add x1, sp, #IJD_PAGER
+    bl SYM(pending_set)
+    cbnz x0, .Lijd_drop_nm
+    b .Lijd_drop_ok
+1:  add x0, sp, #IJD_PAGER
     mov x1, x19
     ldr x2, [x25, #40]              // active_hold
     bl SYM(pager_commit)

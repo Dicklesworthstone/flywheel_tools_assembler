@@ -19,6 +19,15 @@
 #define CH_SETUP 16
 #define CH_ACTOR 24
 #define CH_NOW   40
+#define CH_WISH  56      // WISH *
+#define WH_IN      0     // STR *, u64
+#define WH_OUT     16    // STR *, u64
+#define WH_SET     32    // STR *, u64
+#define WH_SETS    48    // u64
+#define WH_TITLE   56    // u64
+#define WH_WRITTEN 64    // u64
+#define WH_COMMENT 72    // STR
+#define WH_SIZE    96
 #define CH_SIZE  64
 
 // ID_RES struct offsets (matching ids.S)
@@ -3651,7 +3660,11 @@ u_read_desc_file:
     // Invalid UTF-8 in file
     mov x0, x19
     bl u_c_len
-    mov x24, x0
+    mov x1, x0
+    mov x0, x19
+    mov x2, x21
+    bl SYM(text_lossy)
+    ldp x19, x24, [x21]
     ADDR x9, u_e_df_file1
     mov x10, #u_e_df_file1_len
     stp x9, x10, [sp, #64]
@@ -3686,7 +3699,11 @@ u_read_desc_file:
     cbnz x0, .urdf_not_mine
     mov x0, x19
     bl u_c_len
-    mov x24, x0
+    mov x1, x0
+    mov x0, x19
+    mov x2, x21
+    bl SYM(text_lossy)
+    ldp x19, x24, [x21]
     ADDR x9, u_e_df_file1
     mov x10, #u_e_df_file1_len
     stp x9, x10, [sp, #64]
@@ -6076,6 +6093,12 @@ u_validate_and_plan:
     mov x2, x25
     bl u_compute_labels
     cbz x0, 67f
+    tbnz x20, #UB_NO_DB, 665f       // with a database br has stored those before it
+    ldr x9, [x19, #UC_NLABELS_IN]
+    cmp x9, #1
+    b.ne .uv_not_mine
+    cbnz x24, .uv_not_mine
+665:
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
     ADDR x0, u_f_labels
@@ -6867,6 +6890,18 @@ u_validate_and_plan:
     mov x3, #9
     bl u_str_eq
     cbz x0, .uv_s12e
+    tbnz x20, #UB_NO_DB, 902f
+    ldr x9, [x19, #UC_TARGETS]
+    ldr x10, [x19, #UC_NTARGETS]
+901: cbz x10, 902f
+    ldr x11, [x9, #UT_HAS_SET]
+    cbnz x11, .uv_not_mine
+    ldr x11, [x9, #UT_IS_RELABEL]
+    cbnz x11, .uv_not_mine
+    add x9, x9, #UT_SIZE
+    sub x10, x10, #1
+    b 901b
+902:
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
     ADDR x9, u_e_par_tomb
@@ -6886,6 +6921,7 @@ u_validate_and_plan:
 .uv_s12e:
     // 12e. Re-read after update: out-of-0000..9999 relative datetime
     tbz x20, #UB_OOR_DT, .uv_ok
+    tbz x20, #UB_NO_DB, .uv_not_mine
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
     ldr x26, [sp, #368]
@@ -7090,6 +7126,9 @@ u_apply_target:
     mov x0, x21
     mov x1, #I_ASSIGNEE
     ldp x2, x3, [x23, #UV_ASSIGNEE]
+    cbnz x3, 105f
+    mov x2, #0                      // none, and not an empty one
+105:
     bl u_set_field_str
     b 12f
 110:
@@ -7185,6 +7224,114 @@ u_apply_target:
 // SECTION 8: write_one callback & multi/no-op/error transaction runner
 // ============================================================================
 
+// u_wish(x0 = U_CTX *) -> x0 = WISH *: what was asked for, as the tables tell it (api.h).
+.p2align 2
+u_wish:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, #WH_SIZE
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x19, #UC_LABELS_IN]
+    stp x9, x10, [x0, #WH_IN]
+    ldp x9, x10, [x19, #UC_LABELS_OUT]
+    stp x9, x10, [x0, #WH_OUT]
+    ldp x9, x10, [x19, #UC_LABELS_SET]
+    stp x9, x10, [x0, #WH_SET]
+    ldr x11, [x19, #UC_HAS]
+    ubfx x9, x11, #UB_SET_LABELS, #1
+    str x9, [x0, #WH_SETS]
+    ubfx x9, x11, #UB_TITLE, #1
+    str x9, [x0, #WH_TITLE]
+    tbz x11, #UB_TRANS_CMT, 1f
+    ldr x9, [x19, #UC_EXT]
+    ldp x9, x10, [x9, #UE_TCMT_TRIM]
+    stp x9, x10, [x0, #WH_COMMENT]
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// u_wish_labels(x0 = CHANGE *, x1 = const ISSUE *after, x2 = 1 if a column of the issue was set): change_labels, if there is something to do.
+.p2align 2
+u_wish_labels:
+    ldr x9, [x0, #CH_WISH]
+    ldr x10, [x9, #WH_WRITTEN]
+    orr x10, x10, x2
+    str x10, [x9, #WH_WRITTEN]
+    ldr x10, [x9, #(WH_IN + 8)]
+    ldr x11, [x9, #(WH_OUT + 8)]
+    orr x10, x10, x11
+    ldr x11, [x9, #WH_SETS]
+    orr x10, x10, x11
+    cbz x10, 1f
+    b SYM(change_labels)
+1:  mov x0, #0
+    ret
+
+// u_wish_rest(x0 = U_CTX *, x1 = CHANGE *): what br does behind the change of all issues. Labels alone go label by label, and not issue by
+// issue (can_use_bulk_label_only_route), and the parents come last. 0 or NOT_MINE.
+.p2align 2
+u_wish_rest:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #UC_IS_BULK_LBL]
+    cbz x9, 6f
+    ldr x21, [x20, #CH_WISH]
+    ldp x23, x24, [x21, #WH_IN]
+    mov x28, #WH_IN
+    cbnz x24, 1f
+    ldp x23, x24, [x21, #WH_OUT]
+    mov x28, #WH_OUT
+1:  cbz x24, 9f                     // the labels
+    add x9, x21, x28
+    mov x10, #1
+    stp x23, x10, [x9]              // the wish is this one alone. A label that was there before finds nothing to do
+    ldr x25, [x19, #UC_TARGETS]
+    ldr x26, [x19, #UC_NTARGETS]
+2:  cbz x26, 4f
+    ldr x9, [x25, #UT_IS_WRITTEN]
+    cbz x9, 3f
+    mov x0, x20
+    ldr x1, [x25, #UT_AFTER]
+    bl SYM(change_labels)
+    cbnz x0, 10f
+3:  add x25, x25, #UT_SIZE
+    sub x26, x26, #1
+    b 2b
+4:  add x23, x23, #16
+    sub x24, x24, #1
+    b 1b
+6:  ldr x9, [x19, #UC_HAS]
+    tbz x9, #UB_PARENT, 9f
+    ldr x25, [x19, #UC_TARGETS]
+    ldr x26, [x19, #UC_NTARGETS]
+7:  cbz x26, 9f
+    ldr x9, [x25, #UT_IS_WRITTEN]
+    cbz x9, 8f
+    mov x0, x20
+    ldr x1, [x25, #UT_AFTER]
+    bl SYM(change_parent)
+    cbnz x0, 10f
+8:  add x25, x25, #UT_SIZE
+    sub x26, x26, #1
+    b 7b
+9:  mov x0, #0
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
 // u_write_one_cb(x0 = ISSUE *iss, x1 = CHANGE *ch, x2 = void *more [U_CTX *]):
 // Called by write.S::write_one under locks for single-ID mutating writes.
 .p2align 2
@@ -7262,11 +7409,26 @@ u_write_one_cb:
     ldr x9, [x20, #CH_PAGER]
     cbz x9, 5f
     ldr x23, [x21, #UC_TARGETS]
+    mov x0, x21
+    bl u_wish
+    str x0, [x20, #CH_WISH]
     mov x0, x20                     // CHANGE *
     ldr x1, [x23, #UT_BEFORE]       // const ISSUE *before
     mov x2, x19                     // const ISSUE *after
     bl SYM(change_issue)
     cbnz x0, .uwoc_ret
+    mov x0, x20
+    mov x1, x19
+    ldr x2, [x23, #UT_HAS_SET]
+    bl u_wish_labels
+    cbnz x0, .uwoc_ret
+    ldr x9, [x21, #UC_HAS]
+    tbz x9, #UB_PARENT, 4f
+    mov x0, x20
+    mov x1, x19
+    bl SYM(change_parent)
+    cbnz x0, .uwoc_ret
+4:
 
     // Transition comment in DB mode
     ldr x9, [x21, #UC_HAS]
@@ -7537,6 +7699,11 @@ u_exec_txn:
     ldr x21, [x19, #UC_VALS]
     add x22, x21, #UV_SETUP         // SETUP *su
 
+    tbnz x20, #UB_NO_DB, 1f
+    mov x0, x22
+    bl SYM(write_makes_db)
+    cbnz x0, .uet_ret
+1:
     // Step 2: acquire HOLD_TWO first (HOLD_TWO for --no-db, HOLD_TWO|HOLD_OPENERS_EX for DB).
     // Step 0 errors (closed, tombstone, desc-file, no-id) fail BEFORE taking HOLD_JSONL!
     mov x0, x22
@@ -7576,6 +7743,9 @@ u_exec_txn:
     ldr x10, [x19, #(UC_NOW + 8)]
     str x9, [sp, #(224 + CH_NOW)]
     str x10, [sp, #(224 + CH_NOW + 8)]
+    mov x0, x19
+    bl u_wish
+    str x0, [sp, #(224 + CH_WISH)]
     add x0, x19, #UC_NOW
     add x1, x19, #UC_NOW_STR
     bl SYM(write_date_str)
@@ -7636,6 +7806,7 @@ u_exec_txn:
     mov x1, x24
     bl SYM(write_ready)
     cbnz x0, .uet_drop_not_mine
+    tbnz x20, #UB_NO_FLUSH, 105f    // what follows is about the export alone
     // Require clean DB (no close_metadata, no pre-existing dirty_issues, needs_flush != "true")
     ldr w1, [x24, #DB_ROOT_CLOSE_META]
     cbz w1, 10f
@@ -7659,6 +7830,7 @@ u_exec_txn:
     tbnz x0, #63, .uet_drop_not_mine
     ldr x9, [sp, #336]
     cbnz x9, .uet_drop_not_mine
+105:
     str x24, [x22, #SU_OPENED]
     str x24, [sp, #(224 + CH_DB)]
 
@@ -7856,6 +8028,16 @@ u_exec_txn:
     ldr x1, [x10, #UT_BEFORE]
     bl SYM(change_issue)
     cbnz x0, .uet_drop_rc
+    mov x9, #UT_SIZE
+    madd x10, x23, x9, x26
+    add x0, sp, #224
+    ldr x1, [x10, #UT_AFTER]
+    ldr x2, [x10, #UT_HAS_SET]
+    ldr x3, [x19, #UC_IS_BULK_LBL]  // labels alone: label by label, below
+    cbnz x3, 415f
+    bl u_wish_labels
+    cbnz x0, .uet_drop_rc
+415:
     // Transition comment in DB mode
     tbz x20, #UB_TRANS_CMT, 42f
     mov x9, #UT_SIZE
@@ -7889,9 +8071,18 @@ u_exec_txn:
 42: add x23, x23, #1
     b 41b
 
-45: str xzr, [sp, #344]             // skip_file_write = 0
-    tbnz x20, #UB_NO_FLUSH, 48f
-    // Flush path: export_file + jsonl_content_hash + change_done
+45: mov x0, x19
+    add x1, sp, #224
+    bl u_wish_rest
+    cbnz x0, .uet_drop_rc
+    str xzr, [sp, #344]             // skip_file_write = 0
+    tbz x20, #UB_NO_FLUSH, 46f
+    add x0, sp, #224                // no export: only the cache of what is blocked
+    mov x1, #0
+    bl SYM(change_done)
+    cbnz x0, .uet_drop_rc
+    b 48f
+46: // Flush path: export_file + jsonl_content_hash + change_done
     add x0, x19, #UC_OLD_JSONL
     mov x1, x27
     mov x2, x28
@@ -9426,8 +9617,6 @@ FN(cmd_update)
 
 33: // Storage mode preconditions (no disk touched before this)
     tbnz x22, #UB_NO_DB, 34f
-    ldr w9, [x23, #SU_HAS_DB]
-    cbz w9, .cu_not_mine            // SU_HAS_DB == 0 waits on import.S / write.S
     ldr w9, [x23, #SU_HAS_JSONL]
     cbz w9, .cu_not_mine
     // In DB mode, refuse non-blank attribution vars (tables.S returns NOT_MINE)

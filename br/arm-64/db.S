@@ -1954,7 +1954,73 @@ L_schema_cb:
 // ============================================================================
 // db_open(const char *path, DB *out) -> 0 or NOT_MINE (-1)
 // ============================================================================
+BSS_SYM(g_pending, PN_SIZE, 4)
+TEXT
+
+// int64_t db_open(const char *path, DB *out): the database at `path`. Where an import made one in memory for this path, that one, but only
+// while the files are what they were under the import's locks: if somebody has committed since, theirs counts, and ours is dropped.
 FN(db_open)
+    stp x29, x30, [sp, #-(48 + LOOK_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, SYM(g_pending)
+    ldr x9, [x21, #PN_IMAGE]
+    cbz x9, 1f
+    ldr x0, [x21, #PN_SETUP]
+    ldr x9, [x0, #SU_DB]
+    cmp x9, x19
+    b.ne 1f
+    add x1, sp, #48
+    bl SYM(store_look)
+    add x0, sp, #48
+    add x1, x21, #PN_LOOK
+    mov x2, #LOOK_SIZE
+    bl SYM(k_equal)
+    mov x2, x21
+    cbnz x0, 2f
+    stp xzr, xzr, [x21, #PN_IMAGE]
+1:  mov x2, #0
+2:  mov x0, x19
+    mov x1, x20
+    bl SYM(db_open_image)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + LOOK_SIZE)
+    ret
+END(db_open)
+
+// int64_t pending_set(SETUP *setup, PAGER *pager): what `pager` holds is this tracker's database from here on, in memory. Under the locks.
+FN(pending_set)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR image
+    mov x19, x0
+    ADDR x20, SYM(g_pending)
+    mov x0, x1
+    add x1, sp, #32
+    bl SYM(newdb_serialize)
+    cbnz x0, 9f
+    mov x0, x19
+    add x1, x20, #PN_LOOK
+    bl SYM(store_look)
+    ldr w9, [x19, #SU_HAS_DB]
+    stp x19, x9, [x20, #PN_SETUP]
+    mov w9, #1
+    str w9, [x19, #SU_HAS_DB]
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [x20, #PN_IMAGE]
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(pending_set)
+
+// int64_t db_open_image(const char *path, DB *out, const STR *image): the database file at `path` with its -wal, or, where image isn't 0, that one.
+FN(db_open_image)
     // Stack frame:
     //   0..95:     saved regs (x29,x30,x19..x28)
     //   96..111:   u16 main_mode, u16 side_mode, pad, i64 tmp_size
@@ -1973,6 +2039,7 @@ FN(db_open)
     stp x27, x28, [sp, #80]
     mov x19, x0                     // path
     mov x20, x1                     // DB *out
+    mov x23, x2                     // STR *image
     // Zero DB struct (256 bytes)
     mov x2, #0
 0:
@@ -2000,7 +2067,11 @@ FN(db_open)
     mov x1, x19
     mov x2, x21
     bl L_memcpy
-    // 3. Open & map main db (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    cbz x23, 3f
+    ldp x24, x25, [x23]
+    stp x24, x25, [x20, #DB_MAIN]
+    b 40f
+3:  // 3. Open & map main db (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x0, x19
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #96                 // &main_mode
@@ -2517,7 +2588,7 @@ FN(db_open)
     add sp, sp, #1328
     add sp, sp, #4096
     ret
-END(db_open)
+END(db_open_image)
 
 // ============================================================================
 // Constants and Tables
