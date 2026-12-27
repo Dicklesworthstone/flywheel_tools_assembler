@@ -1,6 +1,5 @@
-// cmd_capacity.S (arm64): `br capacity exempt`, `br capacity renew`, `br capacity revoke`.
+// cmd_capacity.S (arm64): `br capacity exempt`, `br capacity renew`, `br capacity revoke`. cmd_exempts.S has `br capacity exemptions`.
 // Rules: S30.8, S42.5, S95.5, S99.2, DISC-055, DISC-068; beads_rust v0.7.6 src/cli/commands/capacity.rs & src/storage/sqlite.rs.
-// `capacity exemptions` belongs to the "panels" session and returns NOT_MINE here.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
@@ -2558,7 +2557,7 @@ cap_run:
     ldp x29, x30, [sp], #64
     ret
 
-// int64_t cmd_capacity(void): dispatches exempt, renew, revoke; returns NOT_MINE for exemptions (owned by panels).
+// int64_t cmd_capacity(void): dispatches to the four commands
 FN(cmd_capacity)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -2569,6 +2568,8 @@ FN(cmd_capacity)
     b.eq 2f
     cmp x0, #CMD_CAPACITY_REVOKE
     b.eq 3f
+    cmp x0, #CMD_CAPACITY_EXEMPTIONS
+    b.eq 4f
     mov x0, #NOT_MINE
     ldp x29, x30, [sp], #16
     ret
@@ -2584,6 +2585,8 @@ FN(cmd_capacity)
     mov x1, #CMD_CAPACITY_REVOKE
     ldp x29, x30, [sp], #16
     b cap_run
+4:  ldp x29, x30, [sp], #16
+    b SYM(cmd_capacity_exemptions)
 END(cmd_capacity)
 
 NOTE_STACK

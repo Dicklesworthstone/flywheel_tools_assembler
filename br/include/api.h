@@ -690,6 +690,11 @@ int64_t db_unmerged(const DB *db);                               /* 0, or NOT_MI
 /* cmd_events.S: br audit log and br audit summary, which cmd_audit.S calls. cmd_show.S: how a command finds the issues that it is asked for */
 int64_t cmd_audit_log(void);
 int64_t cmd_audit_summary(void);
+int64_t row_text(const DB_ROW *row, uint64_t column, STR *out);      /* 1 and the text of a column, 0 and an address of 0 if it has none, or NOT_MINE */
+
+/* cmd_exempts.S: br capacity exemptions, which cmd_capacity.S calls */
+int64_t cmd_capacity_exemptions(void);
+
 int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
 int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues);   /* one ISSUE for each word. As issue_asked */
 

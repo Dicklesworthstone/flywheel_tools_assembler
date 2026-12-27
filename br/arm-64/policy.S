@@ -16471,7 +16471,11 @@ FN(policy_setup_compat)
     ldr x9, [x9, #CTX_FLAGS]
     tbnz x9, #1, .psc_routes        // F_NO_DB -> skip policy.yaml, still validate routes.jsonl
 
-10: // 1. Quietly load & validate policy.yaml; on invalid (1) emit via policy_load + fault_keep when can_emit
+10: cmp x21, #CMD_WHERE             // `br` never reads the policy for these two
+    b.eq .psc_routes
+    cmp x21, #CMD_INFO
+    b.eq .psc_routes
+    // 1. Quietly load & validate policy.yaml; on invalid (1) emit via policy_load + fault_keep when can_emit
     mov x0, x19
     add x1, sp, #160
     bl SYM(policy_load_quiet)
@@ -16494,47 +16498,23 @@ FN(policy_setup_compat)
     bl p_policy_is_default_empty
     cbnz x0, .psc_routes
 
-    // CMD_LIST / CMD_SEARCH: safe unless pol.statuses > 0 AND --status flag was given
-    cmp x21, #CMD_LIST
-    b.eq 21f
-    cmp x21, #CMD_SEARCH
-    b.ne 22f
-21: ldr x9, [x20, #POL_NSTATUSES]
-    cbz x9, .psc_routes
-    ADDR x22, SYM(g_ctx)
-    ldr x9, [x22, #CTX_FLAGS]
-    str x9, [sp, #176]
-    mov x0, x21
-    add x1, sp, #96
-    bl SYM(line_command)
-    ldr x9, [sp, #176]
-    str x9, [x22, #CTX_FLAGS]
-    cbnz x0, .psc_nm
-    add x0, sp, #96
-    mov w1, #OPT_STATUS
-    bl SYM(line_flag)
-    cbnz x0, .psc_nm
+    // Those that only read, and ask for the rules themselves where they need them
+    ADDR x9, p_readers
+21: ldrb w10, [x9], #1
+    cmp w10, #0xff
+    b.eq 22f
+    cmp x10, x21
+    b.ne 21b
     b .psc_routes
-
-22: // Other pure read commands unaffected by valid policy rules (only unknown-key warning)
-    cmp x21, #CMD_SHOW
-    b.eq .psc_routes
-    cmp x21, #CMD_BLOCKED
-    b.eq .psc_routes
-    cmp x21, #CMD_READY             // it asks for the group itself, behind the parent
-    b.eq .psc_routes
-    cmp x21, #CMD_COMMENTS
-    b.eq .psc_routes
-    cmp x21, #CMD_COMMENTS_LIST
-    b.eq .psc_routes
-    cmp x21, #CMD_DEP_LIST
-    b.eq .psc_routes
-    cmp x21, #CMD_DEP_TREE
-    b.eq .psc_routes
-    cmp x21, #CMD_DEP_CYCLES
-    b.eq .psc_routes
-    cmp x21, #CMD_GRAPH
-    b.eq .psc_routes
+22: // stats tells of the limits, and of nothing else
+    cmp x21, #CMD_STATS
+    b.eq 23f
+    cmp x21, #CMD_STATUS
+    b.ne 24f
+23: mov x0, x20
+    bl SYM(policy_has_capacity)
+    cbz x0, .psc_routes
+24:
     // Write commands & any other unaware command -> refuse when policy.yaml is non-empty
     b .psc_nm
 
@@ -16682,6 +16662,10 @@ FN(policy_setup_compat)
 END(policy_setup_compat)
 
 RODATA
+p_readers:
+    .byte CMD_LIST, CMD_SEARCH, CMD_SHOW, CMD_BLOCKED, CMD_READY, CMD_COMMENTS, CMD_COMMENTS_LIST, CMD_DEP_LIST, CMD_DEP_TREE, CMD_DEP_CYCLES
+    .byte CMD_GRAPH, CMD_COUNT, CMD_STALE, CMD_LINT, CMD_ORPHANS, CMD_CHANGELOG, CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY, CMD_CAPACITY_EXEMPTIONS
+    .byte CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_QUERY_LIST, CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_QUERY_DELETE, CMD_SYNC, 0xff
 p_cap_hint: .asciz "Drain the named queue before admitting fresh work; inspect it with `br list --status <status>`."
 p_ce_adm_dup1: .asciz "capacity admission rule name '"
 p_ce_adm_empty: .asciz "capacity admission rule name cannot be empty"

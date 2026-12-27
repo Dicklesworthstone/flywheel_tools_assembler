@@ -136,9 +136,8 @@ TEXT
 
 // ---- One row
 
-// ev_text(DB_ROW *, column, STR *out) -> 1 and the text, 0 and an address of 0 if there is none (or no text), or NOT_MINE
-.p2align 2
-ev_text:
+// int64_t row_text(const DB_ROW *, uint64_t column, STR *out) -> 1 and the text, 0 and an address of 0 if there is none (or no text), or NOT_MINE
+FN(row_text)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     str x19, [sp, #16]
@@ -168,6 +167,7 @@ ev_text:
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
+END(row_text)
 
 // ev_date(STR *, DATE *out) -> 0 or NOT_MINE: as br writes it, or as SQLite does: 2026-01-02 03:04:05
 //   x19 STR  x20 DATE
@@ -251,7 +251,7 @@ ev_log_row:
     mov x20, x1
     mov x1, #1
     add x2, sp, #48
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 9f
     cbz x0, 9f                      // it isn't the issue's
     ldr x9, [x20, #LG_ISSUE]
@@ -267,19 +267,19 @@ ev_log_row:
     mov x0, x19
     mov x1, #2
     add x2, x21, #EV_TYPE
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     mov x0, x19
     mov x1, #3
     add x2, x21, #EV_ACTOR
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     mov x0, x19
     mov x1, #7
     add x2, sp, #48
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     add x0, sp, #48
@@ -289,32 +289,32 @@ ev_log_row:
     mov x0, x19
     mov x1, #4
     add x2, x21, #EV_OLD
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 8f
     mov x0, x19
     mov x1, #5
     add x2, x21, #EV_NEW
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 8f
     mov x0, x19
     mov x1, #6
     add x2, x21, #EV_COMMENT
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 8f
     mov x0, x19
     mov x1, #8
     add x2, x21, #EV_AGENT
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 8f
     mov x0, x19
     mov x1, #9
     add x2, x21, #EV_HARNESS
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 8f
     mov x0, x19
     mov x1, #10
     add x2, x21, #EV_MODEL
-    bl ev_text
+    bl SYM(row_text)
     tbnz x0, #63, 8f
     add x0, x21, #EV_TYPE
     bl ev_kind
@@ -988,25 +988,25 @@ sm_row:
     mov x20, x1
     mov x1, #1                      // an event without one of these stops `br`, whenever it was
     add x2, sp, #80
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     mov x0, x19
     mov x1, #2
     add x2, sp, #48
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     mov x0, x19
     mov x1, #3
     add x2, sp, #64
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     mov x0, x19
     mov x1, #7
     add x2, sp, #80
-    bl ev_text
+    bl SYM(row_text)
     cmp x0, #1
     b.ne 8f
     add x0, sp, #80

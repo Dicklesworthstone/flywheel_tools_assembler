@@ -1032,7 +1032,7 @@ ls_validate_states:
     ldp x26, x9, [x19, #(LS_SET + S_ISSUES)]
     str x9, [sp, #80]
 17: ldr x9, [sp, #80]
-    cbz x9, 50f                     // unknown status!
+    cbz x9, 20f
     sub x9, x9, #1
     str x9, [sp, #80]
     ldr w10, [x26, #I_BITS]
@@ -1065,6 +1065,17 @@ ls_validate_states:
     b 18b
 19: add x26, x26, #ISSUE_SIZE
     b 17b
+
+20: // No issue has it. The policy may
+    add x0, x19, #LS_SETUP
+    add x1, sp, #112
+    bl SYM(policy_load_quiet)       // setup_open has read it once and said what was to be said
+    cbnz x0, 95f
+    ldr x0, [sp, #112]
+    mov x1, x25
+    mov x2, x24
+    bl SYM(policy_status_declared)
+    cbz x0, 50f                     // unknown status!
 
 30: // Valid status (x25, x24): check if "deferred", append to LS_STATES
     mov x0, x25
