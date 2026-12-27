@@ -77,9 +77,6 @@ END(sys_statat)
 FN(sys_geteuid)
     CALL_LIBC32 _geteuid
 END(sys_geteuid)
-FN(sys_execve)
-    CALL_LIBC32 _execve
-END(sys_execve)
 // sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
 FN(sys_isatty)                     // 1 if the file is a terminal
     CALL_LIBC32 _isatty
@@ -113,25 +110,6 @@ FN(sys_exit)
     bl __exit
     brk #1
 END(sys_exit)
-// sys_self(buf, cap): the path of this program, its length, or a negative number
-FN(sys_self)
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x0, [sp, #16]
-    str w1, [sp, #24]
-    add x1, sp, #24
-    bl __NSGetExecutablePath
-    cbnz w0, 2f
-    ldr x1, [sp, #16]
-    mov x0, #0
-1:  ldrb w2, [x1, x0]
-    cbz w2, 3f
-    add x0, x0, #1
-    b 1b
-2:  mov x0, #-1
-3:  ldp x29, x30, [sp], #32
-    ret
-END(sys_self)
 
 #else
 FN(_start)
@@ -194,9 +172,6 @@ END(sys_isatty)
 FN(sys_entries)
     CALL_KERNEL NR_getdents64
 END(sys_entries)
-FN(sys_execve)
-    CALL_KERNEL NR_execve
-END(sys_execve)
 FN(sys_mmap)
     mov x5, #0
     mov x4, x3
@@ -216,16 +191,6 @@ FN(sys_exit)
     svc #0
     brk #1
 END(sys_exit)
-FN(sys_self)
-    mov x3, x1
-    mov x2, x0
-    ADDR x1, self_path
-    mov x0, #AT_FDCWD
-    CALL_KERNEL NR_readlinkat
-END(sys_self)
-RODATA
-self_path: .asciz "/proc/self/exe"
-TEXT
 #endif
 
 // rt_init(argc, argv, envp): the context, and address space for the arena and the answer. Pages come as they are touched.

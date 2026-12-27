@@ -60,9 +60,6 @@ END(sys_close)
 FN(sys_fstat)
     CALL_LIBC32 _fstat$INODE64
 END(sys_fstat)
-FN(sys_execve)
-    CALL_LIBC32 _execve
-END(sys_execve)
 // sys_mmap(length, prot, flags, fd): from offset 0, anywhere
 FN(sys_mmap)
     xor r9d, r9d
@@ -84,26 +81,6 @@ FN(sys_exit)
     call __exit
     ud2
 END(sys_exit)
-// sys_self(buf, cap): the path of this program, its length, or a negative number
-FN(sys_self)
-    push rbx
-    sub rsp, 16
-    mov rbx, rdi
-    mov dword ptr [rsp], esi
-    mov rsi, rsp
-    call __NSGetExecutablePath
-    test eax, eax
-    jne 2f
-    xor eax, eax
-1:  cmp byte ptr [rbx + rax], 0
-    je 3f
-    inc rax
-    jmp 1b
-2:  mov rax, -1
-3:  add rsp, 16
-    pop rbx
-    ret
-END(sys_self)
 
 #else
 FN(_start)
@@ -142,9 +119,6 @@ END(sys_close)
 FN(sys_fstat)
     CALL_KERNEL NR_fstat
 END(sys_fstat)
-FN(sys_execve)
-    CALL_KERNEL NR_execve
-END(sys_execve)
 FN(sys_mmap)
     xor r9d, r9d
     mov r8, rcx
@@ -164,16 +138,6 @@ FN(sys_exit)
     syscall
     ud2
 END(sys_exit)
-FN(sys_self)
-    mov r10, rsi
-    mov rdx, rdi
-    lea rsi, [rip + self_path]
-    mov rdi, AT_FDCWD
-    CALL_KERNEL NR_readlinkat
-END(sys_self)
-RODATA
-self_path: .asciz "/proc/self/exe"
-TEXT
 #endif
 
 // rt_init(argc, argv, envp): the context, and address space for the arena and the answer. Pages come as they are touched.

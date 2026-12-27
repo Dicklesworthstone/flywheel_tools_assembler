@@ -1126,7 +1126,7 @@ FN(setup_open)
     stp xzr, xzr, [x19, #96]
     stp xzr, xzr, [x19, #112]
 
-    // 2. Scan envp: UTF-8 check, reject BEADS_*/BD_*/FSQLITE_*/TOON_*/BR_* (except BR_ASM_NO_FALLBACK=/BR_FULL=), capture HOME=
+    // 2. Scan envp: UTF-8 check, reject BEADS_*/BD_*/FSQLITE_*/TOON_*/BR_*, capture HOME=
     ADDR x20, SYM(g_ctx)
     ldr x21, [x20, #CTX_ENVP]
     mov x22, #0                     // home_ptr
@@ -1163,16 +1163,7 @@ FN(setup_open)
     mov x0, x24
     ADDR x1, env_br
     bl s_starts
-    cbz x0, .su_env_home
-    mov x0, x24
-    ADDR x1, env_br_nofb
-    bl s_starts
-    cbnz x0, .su_env_loop
-    mov x0, x24
-    ADDR x1, env_br_full
-    bl s_starts
-    cbnz x0, .su_env_loop
-    b .su_fail
+    cbnz x0, .su_fail
 
 .su_env_home:
     cbnz x22, .su_env_loop
@@ -1609,8 +1600,6 @@ env_bd:           .asciz "BD_"
 env_fsqlite:      .asciz "FSQLITE_"
 env_toon:         .asciz "TOON_"
 env_br:           .asciz "BR_"
-env_br_nofb:      .asciz "BR_ASM_NO_FALLBACK="
-env_br_full:      .asciz "BR_FULL="
 env_home:         .asciz "HOME="
 
 hsuf_beads:       .asciz "/.beads/config.yaml"

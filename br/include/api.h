@@ -1,5 +1,5 @@
 /* api.h: every function that one module offers another, as C prototypes. Tests in C include it; .S files are written to it.
- * The platform's C ABI. A status is 0 for "done", NOT_MINE for "br-full has to answer", and else what the comment says.
+ * The platform's C ABI. A status is 0 for "done", NOT_MINE for "not ported yet", and else what the comment says.
  * The module's owner may add lines to its part. Changing a line needs a word to whoever uses it. */
 #ifndef BR_API_H
 #define BR_API_H

@@ -1,7 +1,7 @@
 // cmd_ready.S (arm64): `br ready` and `br blocked`, JSON and plain text.
 // Rules: specs/Graph.antt (S4.1-S4.2), specs/Answer.antt (S4.3-S4.4, S5.2-S5.3, S6.1-S6.2),
 // specs/Sifting.antt (S23.7-S23.8), specs/SaidList.antt (S22.5-S22.6), specs/Filters.antt (S48.4-S48.5).
-// In any doubt, restore CTX_OUT_LEN and return NOT_MINE so br-full answers identically to br.
+// What isn't ported yet: restore CTX_OUT_LEN and return NOT_MINE.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"

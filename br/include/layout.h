@@ -4,8 +4,9 @@
  *
  * STR      16 bytes: address, length. A missing text has address 0. Texts are not NUL-terminated.
  * Results  a function that can meet input it doesn't handle returns NOT_MINE. The caller passes it up unchanged, and
- *          main.S hands the whole command to br-full. So nothing may be written, created or locked before the
- *          handler is sure of its answer: output goes to the out buffer, which main.S writes at the end.
+ *          main.S ends with 97 and "this port doesn't do that yet". That is missing work, with a bead, and never the
+ *          design. Nothing may be written, created or locked before the handler is sure of its answer: output goes to
+ *          the out buffer, which main.S writes at the end.
  */
 #ifndef BR_LAYOUT_H
 #define BR_LAYOUT_H
@@ -25,7 +26,7 @@
 #define CTX_NOW_NSEC 72
 #define CTX_FLAGS 80       /* F_* below */
 #define CTX_CMD 88         /* index of the command word in argv, 0 if none */
-#define CTX_NO_FALLBACK 96 /* BR_ASM_NO_FALLBACK is set: end with 97 where br-full would run */
+/* 96 is free */
 #define CTX_SNAP 104       /* rows.S: what the database's headers were before the first read, 0 without a database */
 #define CTX_NOTE 112       /* STR: what goes to standard error once the answer is out, or nothing */
 #define CTX_SIZE 256

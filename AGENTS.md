@@ -1,21 +1,25 @@
 # AGENTS.md: flywheel_tools_assembler
 
 Machine-code ports of the agent flywheel tools. The first is `br` 0.7.6 (beads_rust), in `br/`, by hand in assembly for x86-64 and
-arm64, on Linux and macOS. It starts from `~/projects/beads_rattle`, a port whose spec is written in AnTT and tested on 26,130 cases.
+arm64, on Linux and macOS, and then Windows. It starts from `~/projects/beads_rattle`, a port whose spec is written in AnTT and tested on 26,130 cases.
 
 **RULE 0**: what the owner (Jeffrey) says overrides all of this. **Never delete files**, and never run `git reset --hard`, `git clean`,
 `git checkout -- FILE`, `git stash` or `rm -rf`. Kill only processes whose PID you started. One branch: `main`. No worktrees.
 
-## The rule that makes this fast and safe: native, or br-full
+## The owner's rule: ONE binary, a true drop-in
 
-`out/TARGET/br` is the assembly. `out/TARGET/br-full` beside it is beads_rattle compiled as it is, with all 101 commands.
+`out/TARGET/br` is the whole program. It has to do everything that `br` 0.7.6 does: every command, option and format, reads **and writes**
+of the SQLite database, `issues.jsonl`, locks, history, config, errors, on macOS and Linux, and then on Windows.
 
-- A handler answers a command **only when it is sure of every byte**, and else returns `NOT_MINE`. Then `main.S` runs `br-full` on the
-  same line. An odd option, a strange file, an unknown schema, a config key that you don't read: `NOT_MINE`. Never a guess.
-- So before a handler returns a status, **nothing may be written, created, renamed or locked**. The answer goes to the out buffer.
-- **Never answer differently from `br`.** A wrong byte is a bug. A `NOT_MINE` is only work left to do.
-- `BR_ASM_NO_FALLBACK=1` turns the hand-over into a refusal with status 97. What still passes then is **native**. That is the one number
-  that counts: native cases of 26,130, and each is compared byte for byte with what `br` printed.
+- **Never a second program.** No bigger `br` beside it, no hand-over, no call of the installed `br`, no switch in the environment that
+  turns to another way. The owner calls that reward hacking, and it is. The only programs that this one may start are those that `br`
+  itself starts for the same command: `git`, `curl`, `$EDITOR`.
+- **What isn't ported is missing.** Its handler returns `NOT_MINE`, and `main.S` ends with 97 and `br: this port doesn't do that yet`.
+  There are no agreed refusals here: each `NOT_MINE` that a line of `br` can reach belongs to an open bead.
+- **Never answer differently from `br`.** A wrong byte, or a wrong row in the database, is worse than a gap. When you aren't sure, return
+  `NOT_MINE` and say in the bead what is left. Before a handler is sure, **nothing may be written, created, renamed or locked**.
+- The numbers that count: of 26,130 cases, `native`, `missing`, and `WRONG`, which has to be 0 (`br/test/native.py`). Nobody tells a
+  speed or a size without them.
 
 ## What the behavior is
 
@@ -47,7 +51,8 @@ In this order. Don't guess, and don't remember `br`: look.
   write a function. A comment says what the code can't.
 - Real code and its real test in the same bead. No stubs that pretend, no `TODO` that returns a success, no special case for a golden's
   input, no weakened check, no golden touched.
-- Returning `NOT_MINE` for the common case doesn't finish a bead. The bead names the cases that have to be native.
+- A bead that still returns `NOT_MINE` for something in its scope isn't finished. It stays open. The bead names the cases that have to be
+  native.
 - **Only the orchestrator closes beads**, after running the cases. You say "ready", with the files, what you ran, its real output, and what
   doesn't work yet. "Didn't get to X" is welcome. "Done" that isn't is the one thing that is not forgiven.
 - Commits are the orchestrator's. Don't commit, and don't touch files that another agent has reserved.

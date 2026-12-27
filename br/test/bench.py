@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """bench.py ASM BR FOLDER [--runs N] [--cpu] COMMAND..: times both programs in FOLDER, taking turns, and prints one line for each command.
 
-A command is one argument, such as "list --json". Both have to give the same status, stdout and stderr in this very call, and the
-assembly has to answer itself (BR_ASM_NO_FALLBACK=1), or the command isn't timed and the exit status is 1. The output goes to /dev/null
+A command is one argument, such as "list --json". Both have to give the same status, stdout and stderr in this very call,
+or the command isn't timed and the exit status is 1. The output goes to /dev/null
 while the clock runs. The time is that of the whole process as its parent sees it, or with --cpu the processor time it used, which
 says more on a machine that is busy with other work. PEAK is the most memory that a run of either had."""
 import argparse
@@ -21,7 +21,7 @@ options.add_argument('--runs', type=int, default=15)
 options.add_argument('--cpu', action='store_true')
 given = options.parse_args()
 asm, br = os.path.abspath(given.asm), given.br if '/' not in given.br else os.path.abspath(given.br)
-surroundings = dict(os.environ, BR_ASM_NO_FALLBACK='1')
+surroundings = dict(os.environ)
 nothing = os.open(os.devnull, os.O_RDWR)
 os.chdir(given.folder)
 MAXRSS = 1 if sys.platform == 'darwin' else 1024
@@ -41,7 +41,7 @@ for command in given.commands:
     words = command.split()
     a, b = (subprocess.run([program, *words], env=surroundings, capture_output=True) for program in (asm, br))
     if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
-        print(f'{command}: NOT TIMED, ' + ('not native' if a.returncode == 97 else 'the answers differ'))
+        print(f'{command}: NOT TIMED, ' + ('not ported yet' if a.returncode == 97 else 'the answers differ'))
         failed = True
         continue
     times = [[], []]

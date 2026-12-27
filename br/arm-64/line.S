@@ -1,4 +1,4 @@
-// line.S (arm64): the command line. In doubt it says NOT_MINE, and br-full reads the line as clap does.
+// line.S (arm64): the command line. It says NOT_MINE for what it doesn't read as clap does yet.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"

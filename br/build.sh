@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build.sh [TARGET..]: assembles and links br for each target into br/out/TARGET/br. It takes about a second a target.
 # targets: mac-arm64 linux-arm64 linux-x64 mac-x64 (all four without an argument)
-# br/out/TARGET/br-full, the plain build of beads_rattle, is what a command that isn't native falls back to: build-full.sh.
+# That one file is the whole program: it starts no other build of br, and needs none beside it.
 set -euo pipefail
 cd "$(dirname "$0")"
 CLANG=${CLANG:-$(command -v /opt/homebrew/opt/llvm/bin/clang || command -v clang)}

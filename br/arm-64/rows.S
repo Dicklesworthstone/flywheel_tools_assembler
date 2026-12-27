@@ -990,7 +990,7 @@ rw_walk:
     b SYM(tree_walk)
 
 // SET *rows_set(SETUP *): the issues of the database in the order of their rows, with labels (in the order of their index, which sorts
-// them) and links (in the order of theirs), or 0 where br-full has to answer
+// them) and links (in the order of theirs), or 0 for what isn't ported yet
 FN(rows_set)
     stp x29, x30, [sp, #-(96 + W_SIZE)]!
     mov x29, sp

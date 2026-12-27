@@ -1,18 +1,24 @@
 # flywheel_tools_assembler
 
-Agent flywheel tools in machine code, written by hand for x86-64 and arm64, on Linux and macOS. The first is
+Agent flywheel tools in machine code, written by hand for x86-64 and arm64. The first is
 [`br`](https://github.com/Dicklesworthstone/beads_rust) 0.7.6.
 
-`br/out/TARGET/br` is a few kilobytes that start in a fraction of a millisecond. What it can answer to the byte it answers itself. For
-everything else it runs `br-full`, which lies beside it: [beads_rattle](https://github.com/Dicklesworthstone/beads_rattle), whose core is
-proved equal to a spec that was tested on what `br` printed, compiled as plain Rust. So every command works, on each machine, from the
-first day, and the machine code grows from the most used commands down.
+The aim is a drop-in replacement: one file, `br/out/TARGET/br`, that takes every command and option of `br`, reads and writes the same
+SQLite database and `issues.jsonl`, and prints the same bytes, on macOS and Linux, and then on Windows. It starts no other build of `br`
+and needs none beside it.
+
+**It isn't there yet.** What isn't ported ends with status 97 and `br: this port doesn't do that yet`. How much that is, is counted and
+not estimated: `br/test/native.py` runs the port on 26,130 captured cases of `br`, and prints how many it answers the same (`native`),
+how many it doesn't answer (`missing`) and how many it answers otherwise (`WRONG`, which has to be 0). Each gap has a bead: `br ready`.
+
+A number about speed or size says something only together with that count.
 
 ## What is proved, what is tested
 
-- Proved: only what a Rattle verdict covers, on x86-64 Linux: kernels written as `asm fn` with the contract that beads_rattle's own code has.
-- Tested: everything else, arm64 included. `br` against its 26,130 captured cases, each kernel against beads_rattle's function on random
-  input. `br-full` is beads_rattle's source without its proofs, compiled by rustc, so it is tested too, and not proved.
+- Proved: only what a Rattle verdict covers, on x86-64 Linux: kernels written as `asm fn` with the contract that
+  [beads_rattle](https://github.com/Dicklesworthstone/beads_rattle)'s own code has.
+- Tested: everything else, arm64 included. The program against `br`'s captured cases, each kernel against beads_rattle's function on
+  random input.
 
 ## Build
 

@@ -1,15 +1,15 @@
-"""native.py: which of br's captured cases the assembly answers by itself, and whether any answer is wrong.
+"""native.py: which of br's captured cases this port answers, and whether any answer is wrong.
 
     python3 -I native.py --port PORT_FOLDER --skill SKILL_SCRIPTS --br BR [--runner WORDS] [--jobs N] [--command WORD[,WORD..]]
                          [--only TEXT] [--part I/N] [--show N] [--names FILE]
 
 PORT_FOLDER is beads_rattle (cases.tsv, goldens.json, legacy/oracle_port.py), SKILL_SCRIPTS holds porting-to-rattle's cases.py.
-Each case runs with BR_ASM_NO_FALLBACK=1, where a command that isn't native ends with 97. The wrapper that this makes for each
-worker notes that in a file of its own, so a case that `br` refuses with 7 can't pass because the assembly didn't try.
+What isn't ported yet ends with 97. The wrapper that this makes for each worker notes that in a file of its own, so a case that `br`
+refuses with 7 can't pass because the port didn't try.
 
-native  the same status and output as br's, by the assembly alone
-handed  it said NOT_MINE. Work left to do, and no mistake
-WRONG   it answered, and otherwise than br. A bug, always
+native   the same status and output as br's
+missing  not ported yet: a gap, and work left to do
+WRONG    it answered, and otherwise than br. A bug, always
 The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
 """
 import argparse
@@ -42,7 +42,7 @@ def main():
     options.add_argument("--only", default="")
     options.add_argument("--part", default="0/1")
     options.add_argument("--show", type=int, default=12)
-    options.add_argument("--names", type=pathlib.Path, help="a file for one line per case: native, handed or WRONG, and its name")
+    options.add_argument("--names", type=pathlib.Path, help="a file for one line per case: native, missing or WRONG, and its name")
     args = options.parse_args()
     # cases.py is a script: its definitions, without the call at its end.
     text = (args.skill / "cases.py").read_text(encoding="utf-8")
@@ -66,8 +66,8 @@ def main():
         for number in range(args.jobs):
             place = pathlib.Path(folder, f"w{number}")
             place.mkdir()
-            marker, wrapper = place / "handed", place / "br"
-            wrapper.write_text(f"#!/bin/sh\nBR_ASM_NO_FALLBACK=1 {args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
+            marker, wrapper = place / "missing", place / "br"
+            wrapper.write_text(f"#!/bin/sh\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
                                f"[ $s = 97 ] || exit $s\necho x >> {shlex.quote(str(marker))}\nexit 7\n")
             wrapper.chmod(0o755)
             workers.put((marker, wrapper))
@@ -78,7 +78,7 @@ def main():
                 before = marker.stat().st_size if marker.exists() else 0
                 got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper)], case, 60)
                 if marker.exists() and marker.stat().st_size > before:
-                    return "handed", ""
+                    return "missing", ""
             finally:
                 workers.put((marker, wrapper))
             if got is None:
@@ -101,8 +101,8 @@ def main():
             print(f"WRONG {case.name} {json.dumps(case.arguments)[:200]}: {text[:300]}")
     for name, row in sorted(table.items(), key=lambda item: (-item[1]["native"], item[0])):
         if row["native"] or row["WRONG"]:
-            print(f"{name:18} native {row['native']:6} handed {row['handed']:6} WRONG {row['WRONG']:5}")
-    print(json.dumps({"native": counts["native"], "handed": counts["handed"], "wrong": counts["WRONG"], "asked": len(asked),
+            print(f"{name:18} native {row['native']:6} missing {row['missing']:6} WRONG {row['WRONG']:5}")
+    print(json.dumps({"native": counts["native"], "missing": counts["missing"], "wrong": counts["WRONG"], "asked": len(asked),
                       "all_cases": total}))
     return 1 if counts["WRONG"] else 0
 

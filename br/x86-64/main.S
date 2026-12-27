@@ -1,12 +1,12 @@
-// main.S (x86-64): which command this is, its handler, and br-full for all that isn't native yet.
-// A handler returns its status (0..255), or NOT_MINE. Nothing is written before that, so br-full always starts clean.
+// main.S (x86-64): which command this is, and its handler.
+// A handler returns its status (0..255), or NOT_MINE for what this port doesn't do yet: then the line ends with 97 and a plain
+// error, and nothing was printed, written, created or locked before that.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
 
 RODATA
-TEXT_LIT no_full, "br: br-full isn't beside this program, and this command needs it\n"
-TEXT_LIT not_native, "br: not native yet\n"
+TEXT_LIT not_ported, "br: this port doesn't do that yet\n"
 
 TEXT
 
@@ -82,9 +82,6 @@ FN(br_main)
     push r12
     push r13
     lea rbx, [rip + SYM(g_ctx)]
-    lea rdi, [rip + name_no_fallback]
-    call SYM(env_find)
-    mov [rbx + CTX_NO_FALLBACK], rax
     call SYM(line_read)             // the global options and the command, into g_ctx
     cmp rax, NOT_MINE
     je 8f
@@ -113,67 +110,16 @@ FN(br_main)
     call SYM(write_all)
     mov rax, r12
     jmp 9f
-8:  call SYM(run_full)
+8:  mov edi, 2
+    lea rsi, [rip + not_ported]
+    mov edx, offset not_ported_len
+    call SYM(write_all)
+    mov eax, 97
 9:  pop r13
     pop r12
     pop rbx
     ret
 END(br_main)
-
-// run_full(): the same line by br-full, beside this program or where BR_FULL says. It returns only if that can't run.
-FN(run_full)
-    push rbx
-    push r12
-    sub rsp, 8
-    lea rbx, [rip + SYM(g_ctx)]
-    cmp qword ptr [rbx + CTX_NO_FALLBACK], 0
-    jne 7f
-    lea rdi, [rip + name_full]
-    call SYM(env_find)
-    test rax, rax
-    jne 5f
-    mov edi, 4096
-    call SYM(arena_alloc)
-    mov r12, rax
-    mov rdi, rax
-    mov esi, 4000
-    call SYM(sys_self)
-    test rax, rax
-    js 8f
-1:  test rax, rax                   // back to the last slash
-    je 2f
-    cmp byte ptr [r12 + rax - 1], '/'
-    je 2f
-    dec rax
-    jmp 1b
-2:  add rax, r12
-    lea rsi, [rip + full_program]
-3:  mov cl, [rsi]
-    mov [rax], cl
-    inc rsi
-    inc rax
-    test cl, cl
-    jne 3b
-    mov rax, r12
-5:  mov rdi, rax
-    mov rsi, [rbx + CTX_ARGV]
-    mov rdx, [rbx + CTX_ENVP]
-    call SYM(sys_execve)
-8:  lea rsi, [rip + no_full]
-    mov edx, offset no_full_len
-    mov r12d, 7
-    jmp 6f
-7:  lea rsi, [rip + not_native]
-    mov edx, offset not_native_len
-    mov r12d, 97
-6:  mov edi, 2
-    call SYM(write_all)
-    mov rax, r12
-    add rsp, 8
-    pop r12
-    pop rbx
-    ret
-END(run_full)
 
 RODATA
 // The addresses of name and handler; a 0 ends it. include/handlers.h has the list for both machines.
@@ -193,9 +139,5 @@ handlers:
 #define HANDLER(id, text, function) ENTRY h_##id, SYM(function)
 #include "handlers.h"
     .quad 0
-RODATA
-name_no_fallback: .asciz "BR_ASM_NO_FALLBACK="
-name_full: .asciz "BR_FULL="
-full_program: .asciz "br-full"
 
 NOTE_STACK

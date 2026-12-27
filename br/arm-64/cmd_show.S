@@ -1178,7 +1178,7 @@ sh_emit_err_ambiguous:
 
 // sh_resolve_one(SETUP *su, const char *raw, ISSUE *out, SET *all_set, uint64_t *all_loaded,
 //                STR *err_trimmed, STR ***ambig_out, uint64_t *ambig_cnt)
-// Returns: 0 = found into *out, 1 = not found, 2 = ambiguous, NOT_MINE = fall back to br-full.
+// Returns: 0 = found into *out, 1 = not found, 2 = ambiguous, NOT_MINE = not ported yet.
 .p2align 2
 sh_resolve_one:
     stp x29, x30, [sp, #-144]!
@@ -1209,7 +1209,7 @@ sh_resolve_one:
     cmn x0, #1
     b.eq 95f
     ldp x23, x24, [sp, #96]         // norm.p, norm.n
-    cbz x24, 95f                    // empty ID -> NOT_MINE (br-full validates DB first then INVALID_ID)
+    cbz x24, 95f                    // empty ID -> NOT_MINE (br validates the database first, then says INVALID_ID: not ported yet)
 
     // 2. Exact lookup via issue_one (O(log N) index seek)
     mov x0, x19

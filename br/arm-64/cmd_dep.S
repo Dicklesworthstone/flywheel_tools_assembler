@@ -1,4 +1,4 @@
-// cmd_dep.S (arm64): `br dep cycles` where there is no ring (specs/Cycles.antt: S4.10, S5.9, S21.6). With a ring br-full answers.
+// cmd_dep.S (arm64): `br dep cycles` where there is no ring (specs/Cycles.antt: S4.10, S5.9, S21.6). Rings aren't ported yet.
 #include "asm.h"
 #include "layout.h"
 

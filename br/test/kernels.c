@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
                 escapes++;
                 SAME("length", length, made.n);
                 SAME("bytes", 0, length ? memcmp(want, made.p, (size_t)length) : 0);
-            } else {   // it may leave surrogates that stand alone to br-full, and nothing else
+            } else {   // it may refuse surrogates that stand alone, and nothing else
                 int half = 0;
                 for (uint64_t i = 0; i + 3 < n; i++) half |= p[i] == '\\' && p[i + 1] == 'u' && (p[i + 2] | 32) == 'd';
                 if (!half) SAME("status", 0, status);

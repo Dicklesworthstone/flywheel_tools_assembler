@@ -1,12 +1,12 @@
-// main.S (arm64): which command this is, its handler, and br-full for all that isn't native yet.
-// A handler returns its status (0..255), or NOT_MINE. Nothing is written before that, so br-full always starts clean.
+// main.S (arm64): which command this is, and its handler.
+// A handler returns its status (0..255), or NOT_MINE for what this port doesn't do yet: then the line ends with 97 and a plain
+// error, and nothing was printed, written, created or locked before that.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
 
 RODATA
-TEXT_LIT no_full, "br: br-full isn't beside this program, and this command needs it\n"
-TEXT_LIT not_native, "br: not native yet\n"
+TEXT_LIT not_ported, "br: this port doesn't do that yet\n"
 
 TEXT
 
@@ -62,9 +62,6 @@ FN(br_main)
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
     ADDR x19, SYM(g_ctx)
-    ADDR x0, name_no_fallback
-    bl SYM(env_find)
-    str x0, [x19, #CTX_NO_FALLBACK]
     bl SYM(line_read)               // the global options and the command, into g_ctx
     cmn x0, #1
     b.eq 8f
@@ -86,7 +83,7 @@ FN(br_main)
     cmn x0, #1
     b.eq 8f
     mov x20, x0
-    bl SYM(store_unchanged)         // a commit came between two pages: br-full reads it again, with br's locks
+    bl SYM(store_unchanged)         // a commit came between two pages: to be read again, with br's locks
     cbnz x0, 8f
     ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
@@ -97,7 +94,11 @@ FN(br_main)
     bl SYM(write_all)
 3:  mov x0, x20
     b 9f
-8:  bl SYM(run_full)
+8:  mov x0, #2
+    ADDR x1, not_ported
+    mov x2, #not_ported_len
+    bl SYM(write_all)
+    mov x0, #97
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -142,54 +143,6 @@ FN(c_equal)
     ret
 END(c_equal)
 
-// run_full(): the same line by br-full, beside this program or where BR_FULL says. It returns only if that can't run.
-FN(run_full)
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    ADDR x19, SYM(g_ctx)
-    ldr x0, [x19, #CTX_NO_FALLBACK]
-    cbnz x0, 7f
-    ADDR x0, name_full
-    bl SYM(env_find)
-    cbnz x0, 5f
-    mov x0, #4096
-    bl SYM(arena_alloc)
-    mov x20, x0
-    mov x1, #4000
-    bl SYM(sys_self)
-    tbnz x0, #63, 8f
-1:  cbz x0, 2f                      // back to the last slash
-    sub x1, x0, #1
-    ldrb w2, [x20, x1]
-    cmp w2, #'/'
-    b.eq 2f
-    mov x0, x1
-    b 1b
-2:  add x0, x20, x0
-    ADDR x1, full_program
-3:  ldrb w2, [x1], #1
-    strb w2, [x0], #1
-    cbnz w2, 3b
-    mov x0, x20
-5:  ldp x1, x2, [x19, #CTX_ARGV]
-    bl SYM(sys_execve)
-8:  mov x0, #2
-    ADDR x1, no_full
-    mov x2, #no_full_len
-    bl SYM(write_all)
-    mov x0, #7
-    b 9f
-7:  mov x0, #2
-    ADDR x1, not_native
-    mov x2, #not_native_len
-    bl SYM(write_all)
-    mov x0, #97
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-END(run_full)
-
 RODATA
 // The addresses of name and handler; a 0 ends it. include/handlers.h has the list for both machines.
 .macro ENTRY text, function
@@ -208,9 +161,5 @@ handlers:
 #define HANDLER(id, text, function) ENTRY h_##id, SYM(function)
 #include "handlers.h"
     .quad 0
-RODATA
-name_no_fallback: .asciz "BR_ASM_NO_FALLBACK="
-name_full: .asciz "BR_FULL="
-full_program: .asciz "br-full"
 
 NOTE_STACK
