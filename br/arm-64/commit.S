@@ -16,6 +16,7 @@
 #include "db.h"
 #include "page.h"
 #include "hold.h"
+#include "line.h"
 
 #define S_IFMT         0xF000
 #define S_IFREG        0x8000
@@ -376,8 +377,264 @@ c_create_tmp:
     ldp x29, x30, [sp], #96
     ret
 
+// c_first_page(uint8_t *page, uint64_t page_count, const PAGER *pager or 0): what the header of the file says, on a copy of page 1
+c_first_page:
+    // Always ensure db_size_pages (offset 28) matches exact written page_count
+    rev w9, w1
+    str w9, [x0, #28]
+    cbz x2, 9f
+    // Standalone NEW DB without WAL: set rollback journal mode 1/1 (sqlwrite.rt)
+    mov w9, #1
+    strb w9, [x0, #18]
+    strb w9, [x0, #19]
+    // Ensure sqlite_version_number (offset 96) is non-zero
+    ldr w9, [x0, #96]
+    cbnz w9, 1f
+    NUMBER w9, SQLITE_VER_NUM
+    rev w9, w9
+    str w9, [x0, #96]
+1:  // If pager wasn't marked PGF_MODIFIED and isn't PGF_NO_COUNTER, bump file_change_counter & version_valid_for
+    ldr w9, [x2, #PG_FLAGS]
+    tst w9, #(PGF_MODIFIED | PGF_NO_COUNTER)
+    b.ne 9f
+    ldr w10, [x0, #24]
+    rev w10, w10
+    add w10, w10, #1
+    rev w10, w10
+    str w10, [x0, #24]
+    str w10, [x0, #92]
+9:  ret
+
+// ============================================================================
+// issues.jsonl beside its database. The database's metadata says which file it agrees with: jsonl_mtime, jsonl_size and jsonl_fast_witness
+// (its hash, size, times, device and inode). These are known only when the file is in its place, so it goes first, as with `br`. If the
+// machine stops between the two, the file is the newer one, and the next command imports it.
+// ============================================================================
+#define CF_CHANGE    0      // CHANGE *
+#define CF_FILE      8      // const STR *: the new issues.jsonl
+#define CF_HASH      16     // const uint8_t[32]: of it
+
+RODATA
+c_key_mtime:       .ascii "jsonl_mtime"
+c_key_size:        .ascii "jsonl_size"
+c_key_witness:     .ascii "jsonl_fast_witness"
+c_sync_name:       .asciz "/.sync.lock"
+c_sync_cmds:       // the commands with an export behind them (is_mutating_command); `create` has its own, without this lock
+    .byte CMD_Q, CMD_UPDATE, CMD_CLOSE, CMD_REOPEN, CMD_DEFER, CMD_UNDEFER, CMD_DELETE, CMD_COMMENTS_ADD, CMD_DEP_ADD, CMD_DEP_REMOVE
+    .byte CMD_DEP_IMPORT, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_RENAME, CMD_ORPHANS, CMD_EPIC_CLOSE_ELIGIBLE, 0xff
+RELRO
+.p2align 3
+c_rows:            // in br's order: key, its length, where its text is in the frame of c_put_file
+    .quad c_key_mtime, 11, 64
+    .quad c_key_size, 10, 80
+    .quad c_key_witness, 18, 48
+TEXT
+BSS_SYM(g_sync, 24, 3)              // STR: the tracker's folder. u64: 1 if this command had .sync.lock already, or doesn't want it (epic --dry-run)
+
+// c_put_file(const CF_* *file, const char *tmp, PAGER *pager, uint8_t *wbuf): issues.jsonl into its place, its rows into the database, and
+// what that changes into the new database's file `tmp`, which is complete up to this and not yet synced. 0 or -errno.
+c_put_file:
+    stp x29, x30, [sp, #-240]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48], [sp, #64], [sp, #80] = STR witness, mtime, size
+    // [sp, #96] = STR key or hash, [sp, #112..175] = the hash in hex
+    stp x23, x24, [sp, #176]
+    stp x25, x26, [sp, #192]
+    str x27, [sp, #208]
+    mov x19, x0                     // file
+    mov x20, x1                     // tmp
+    mov x21, x2                     // pager
+    mov x22, x3                     // wbuf
+    mov x26, #-1                    // fd
+    ldr x9, [x19, #CF_CHANGE]
+    ldr x9, [x9, #16]               // CH_SETUP
+    ldr x0, [x9, #SU_JSONL]
+    str x0, [sp, #216]
+    ldr x9, [x19, #CF_FILE]
+    ldp x1, x2, [x9]
+    bl SYM(file_put)
+    cbnz x0, 9f
+
+    ldr x0, [x19, #CF_HASH]
+    add x1, sp, #112
+    bl SYM(hex32)
+    add x9, sp, #112
+    mov x10, #64
+    stp x9, x10, [sp, #96]
+    ldr x0, [sp, #216]
+    add x1, sp, #96
+    add x2, sp, #48
+    add x3, sp, #64
+    add x4, sp, #80
+    bl SYM(jsonl_witness)
+    mov x27, #0                     // 1 if the rows are in the database's pages
+    cbnz x0, 3f                     // somebody took it away: the rows stay those of the file before, and the next command looks again
+    ADDR x23, c_rows
+    mov x24, #3
+2:  ldp x9, x10, [x23]
+    stp x9, x10, [sp, #96]
+    ldr x9, [x23, #16]
+    ldr x0, [x19, #CF_CHANGE]
+    add x1, sp, #96
+    add x2, sp, x9
+    bl SYM(change_metadata)
+    cbnz x0, 3f                     // the database is written without them: sound, and the next command looks again
+    add x23, x23, #24
+    sub x24, x24, #1
+    cbnz x24, 2b
+    mov x27, #1
+
+3:  mov x0, x20
+    NUMBER w1, (O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl c_open_retry
+    tbnz x0, #63, 9f
+    mov x26, x0
+    cbz x27, 7f
+    ldr x23, [x21, #PG_PAGE_SIZE]
+    ldr x24, [x21, #PG_DIRTY]
+    ldr w25, [x21, #PG_NDIRTY]
+    mov x27, #1                     // page 1 always: its header has the count of pages
+    b 5f
+4:  cbz x25, 7f
+    sub x25, x25, #1
+    ldr w27, [x24], #4
+    cmp x27, #1
+    b.eq 4b
+5:  mov x0, x21
+    mov x1, x27
+    bl SYM(pager_read)
+    cbz x0, 8f
+    mov x1, x0
+    mov x0, x22
+    mov x2, x23
+    bl c_memcpy
+    cmp x27, #1
+    b.ne 6f
+    mov x0, x22
+    ldr w1, [x21, #PG_PAGE_COUNT]
+    mov x2, x21
+    bl c_first_page
+6:  mov x0, x26
+    mov x1, x22
+    mov x2, x23
+    sub x3, x27, #1
+    mul x3, x3, x23
+    bl SYM(sys_pwrite)
+    tbnz x0, #63, 9f
+    cmp x0, x23
+    b.ne 8f
+    b 4b
+7:  mov x0, x26
+    bl c_fsync_retry
+    b 9f
+8:  mov x0, #-E_IO
+9:  mov x19, x0
+    tbnz x26, #63, 10f
+    mov x0, x26
+    bl SYM(sys_close)
+10: mov x0, x19
+    ldr x27, [sp, #208]
+    ldp x25, x26, [sp, #192]
+    ldp x23, x24, [sp, #176]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #240
+    ret
+
+// int64_t sync_lock(SETUP *setup, HOLD *hold): .beads/.sync.lock for the export behind a command, as `br` takes it (try_sync_lock: made if it
+// isn't there, links followed, no waiting). 0 if it is held now, or if this command has no such export. 1 if somebody else has it, and
+// -errno if it can't be opened: `br` then leaves issues.jsonl as it is, and says so (AUTO_FLUSH_FAILED). hold_drop gives it back.
+FN(sync_lock)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1
+    mov x20, x0
+    ldr x9, [x1, #H_FD_SYNC]
+    tbz x9, #63, 8f                 // held already
+    bl SYM(line_cmd_id)
+    mov x9, x0
+    ADDR x10, c_sync_cmds
+1:  ldrb w11, [x10], #1
+    cmp w11, #0xff
+    b.eq 8f
+    cmp x11, x9
+    b.ne 1b
+    ldp x0, x1, [x20, #SU_DIR]
+    bl c_sync_open
+    tbnz x0, #63, 9f
+    mov x20, x0
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl SYM(sys_flock)
+    cbnz x0, 7f
+    str x20, [x19, #H_FD_SYNC]
+    ldr x9, [x19, #H_HELD]
+    orr x9, x9, #HOLD_SYNC
+    str x9, [x19, #H_HELD]
+    mov x9, #1
+    ADDR x10, SYM(g_sync)
+    str x9, [x10, #16]
+8:  mov x0, #0
+    b 9f
+7:  mov x19, x0
+    mov x0, x20
+    bl SYM(sys_close)
+    cmn x19, #E_WOULDBLOCK
+    cset x0, eq
+    csel x0, x0, x19, eq
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(sync_lock)
+
+// c_sync_open(const uint8_t *dir, uint64_t n): the lock's file, or -errno
+c_sync_open:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    add x0, x1, #16
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x1, x19
+    mov x2, x20
+    bl c_memcpy
+    add x0, x21, x20
+    ADDR x1, c_sync_name
+    bl c_copy_c
+    mov x0, x21
+    NUMBER w1, (O_RDWR | O_CREAT | O_CLOEXEC)
+    mov x2, #0666
+    bl c_open_retry
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// int64_t commit_export(CHANGE *change, HOLD *hold, const STR *file, const uint8_t hash[32]): the end of a write that has an export:
+// issues.jsonl, then the database with the rows about it. `hash` is the file's jsonl_content_hash. 0 or -errno.
+FN(commit_export)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x0, x2, [sp, #(16 + CF_CHANGE)]
+    str x3, [sp, #(16 + CF_HASH)]
+    mov x2, x1
+    ldr x1, [x0, #16]               // CH_SETUP
+    ldr x0, [x0]                    // CH_PAGER
+    add x3, sp, #16
+    bl c_commit
+    ldp x29, x30, [sp], #48
+    ret
+END(commit_export)
+
 // c_write_pages(int64_t fd, void *src_obj, uint64_t is_pager, uint8_t *wbuf, uint64_t count_and_ps)
 // Better: x0 = fd, x1 = src_obj (PAGER* if is_pager=1, DB* if is_pager=0), x2 = is_pager, x3 = wbuf (WBUF_SIZE).
+// is_pager = 2: a PAGER whose changed pages are written once more before the file counts (c_put_file), so no fsync yet.
 // Streams pages 1..page_count, applying standalone rollback-mode header updates on page 1 when is_pager=1
 // (and syncing page_count on page 1 when is_pager=0), then fsyncs and closes fd.
 // Returns 0 or -errno (always closes fd).
@@ -440,30 +697,12 @@ c_write_pages:
 34: // Patch page 1 header cleanly in our write buffer copy
     cmp x25, #1
     b.ne .Lwp_next
-    // Always ensure db_size_pages (offset 28) matches exact written page_count
-    rev w9, w24
-    str w9, [x27, #28]
-    cbz x21, .Lwp_next              // for merged OLD file, preserve its original header version & change_counter
-    // Standalone NEW DB without WAL: set rollback journal mode 1/1 (sqlwrite.rt)
-    mov w9, #1
-    strb w9, [x27, #18]
-    strb w9, [x27, #19]
-    // Ensure sqlite_version_number (offset 96) is non-zero
-    ldr w9, [x27, #96]
-    cbnz w9, 35f
-    NUMBER w9, SQLITE_VER_NUM
-    rev w9, w9
-    str w9, [x27, #96]
-35: // If pager wasn't marked PGF_MODIFIED and isn't PGF_NO_COUNTER, bump file_change_counter & version_valid_for
-    ldr w9, [x20, #PG_FLAGS]
-    tst w9, #(PGF_MODIFIED | PGF_NO_COUNTER)
-    b.ne .Lwp_next
-    ldr w10, [x27, #24]
-    rev w10, w10
-    add w10, w10, #1
-    rev w10, w10
-    str w10, [x27, #24]
-    str w10, [x27, #92]
+    mov x0, x27
+    mov x1, x24
+    mov x2, #0                      // for merged OLD file, preserve its original header version & change_counter
+    cbz x21, 35f
+    mov x2, x20
+35: bl c_first_page
 
 .Lwp_next:
     add x26, x26, x23
@@ -477,10 +716,12 @@ c_write_pages:
     mov x2, x26
     bl SYM(write_all)
     tbnz x0, #63, .Lwp_fail
-4:  mov x0, x19
+4:  cmp x21, #2
+    b.eq 5f
+    mov x0, x19
     bl c_fsync_retry
     tbnz x0, #63, .Lwp_fail
-    mov x0, x19
+5:  mov x0, x19
     bl SYM(sys_close)
     b .Lwp_ret
 
@@ -834,7 +1075,13 @@ c_keep_family:
 // int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold)
 // ============================================================================
 FN(pager_commit)
-    sub sp, sp, #(240 + STAT_STRUCT + H_SIZE + 16)
+    mov x3, #0
+    b c_commit
+END(pager_commit)
+
+// c_commit(pager, setup, hold, const CF_* *file or 0): the same, and with a file it is put into its place in between
+c_commit:
+    sub sp, sp, #(240 + STAT_STRUCT + H_SIZE + 32)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -857,7 +1104,9 @@ FN(pager_commit)
     //   [sp, #240..]:    stat buf (STAT_STRUCT)
     //   [sp, #240+STAT_STRUCT..]: local HOLD (H_SIZE)
     //   [sp, #PC_ENGINE]: the engine's two locks, or -1
+    //   [sp, #PC_FILE]: CF_* or 0
 #define PC_ENGINE (240 + STAT_STRUCT + H_SIZE)
+#define PC_FILE   (PC_ENGINE + 16)
     mov x19, x0                     // pager
     mov x20, x1                     // setup
     mov x21, x2                     // hold (may be NULL)
@@ -868,6 +1117,7 @@ FN(pager_commit)
     mov x9, #-1
     add x10, sp, #PC_ENGINE
     stp x9, x9, [x10]
+    str x3, [x10, #(PC_FILE - PC_ENGINE)]
 
     // 0. Validate inputs
     cbz x19, .Lpc_inval
@@ -887,6 +1137,7 @@ FN(pager_commit)
     ldr w25, [x19, #PG_PAGE_COUNT]
     cbz w25, .Lpc_inval
 
+    cbnz x3, 1f
     ADDR x9, SYM(g_pending)
     ldr x9, [x9, #PN_IMAGE]
     cbnz x9, 1f                     // nothing of this database is on the disk yet
@@ -988,10 +1239,22 @@ FN(pager_commit)
     bl c_create_tmp
     tbnz x0, #63, .Lpc_err
     mov x1, x19                     // pager
-    mov x2, #1                      // is_pager = 1
+    add x9, sp, #PC_ENGINE
+    ldr x26, [x9, #(PC_FILE - PC_ENGINE)]
+    cmp x26, #0
+    mov x2, #1                      // is_pager = 1, or 2 if there is more to come
+    cinc x2, x2, ne
     ldr x3, [sp, #224]              // wbuf
     bl c_write_pages
     tbnz x0, #63, .Lpc_unlink_new
+    cbz x26, 39f
+    mov x0, x26
+    ldr x1, [sp, #176]              // new_tmp_path
+    mov x2, x19
+    ldr x3, [sp, #224]
+    bl c_put_file
+    cbnz x0, .Lpc_unlink_new
+39:
 
     ADDR x9, SYM(g_keep)
     ldr x4, [x9]
@@ -1208,8 +1471,44 @@ FN(pager_commit)
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(240 + STAT_STRUCT + H_SIZE + 16)
+    add sp, sp, #(240 + STAT_STRUCT + H_SIZE + 32)
     ret
-END(pager_commit)
+
+// int64_t sync_settle(uint64_t status): `br` takes .sync.lock behind each such command that ends well, also where nothing changed, and so
+// it makes its file. 0, or NOT_MINE if it can't be had (`br` then prints a warning). From main.S, for the commands that wrote nothing.
+FN(sync_settle)
+    cbnz x0, 8f
+    ADDR x9, SYM(g_sync)
+    ldr x10, [x9, #16]
+    cbnz x10, 8f
+    ldr x10, [x9]
+    cbz x10, 8f                     // no tracker was opened
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    ADDR x10, c_sync_cmds
+1:  ldrb w11, [x10], #1
+    cmp w11, #0xff
+    b.eq 7f
+    cmp x11, x0
+    b.ne 1b
+    bl SYM(setup_no_db)
+    cbnz x0, 7f
+    bl SYM(setup_no_auto_flush)
+    cbnz x0, 7f
+    ADDR x9, SYM(g_sync)
+    ldp x0, x1, [x9]
+    bl c_sync_open
+    tbnz x0, #63, 6f
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl SYM(sys_flock)               // the end of the program gives it back
+    cbz x0, 7f
+6:  ldp x29, x30, [sp], #16
+    mov x0, #NOT_MINE
+    ret
+7:  ldp x29, x30, [sp], #16
+8:  mov x0, #0
+    ret
+END(sync_settle)
 
 NOTE_STACK

@@ -1445,6 +1445,8 @@ FN(cmd_epic_close_eligible)
 10: // All other cases (including DB --dry-run) run under write_run
     add x0, x19, #EC_SETUP
     ldr w1, [x19, #EC_DRY_RUN]      // WRF_NO_EXPORT: br counts a dry run among the commands that change nothing
+    ADDR x9, SYM(g_sync)            // and so it doesn't touch .sync.lock (sync_settle, commit.S)
+    str x1, [x9, #16]
     cmp w1, #0
     cset x1, ne
     ADDR x2, ec_apply

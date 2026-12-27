@@ -4,11 +4,14 @@
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
+#include "line.h"
 
 RODATA
+rust_log:  .asciz "RUST_LOG="
 TEXT_LIT not_ported, "br: this port doesn't do that yet\n"
 
 BSS_SYM(note_first, 8, 3)         // 1 if the note goes out before the answer
+BSS_SYM(g_log, 16, 3)             // the place of RUST_LOG in the environment, and what stood there
 BSS_SYM(g_notice, 16, 3)          // STR: what `br` says on standard error before it begins with the command
 
 TEXT
@@ -58,6 +61,50 @@ FN(env_find)
     ret
 END(env_find)
 
+// quiet_log(): RUST_LOG says how much `br` logs on standard error: its own steps and its database engine's, with times and numbers of regions, so
+// no two runs print the same. This port has neither, and its answers don't depend on it: whatever RUST_LOG says, a command sees it empty, and
+// there is no log (as in the Rattle port, DISC-305 there). A release of `br` logs only errors by default, and RUST_LOG=error or off is the
+// same as none. `br doctor` reports what RUST_LOG says, and so do the programs that a command starts: they get it as it is (log_given).
+quiet_log:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_DOCTOR
+    b.eq 9f
+    cmp x0, #CMD_DOCTOR_CAPABILITIES
+    b.lo 1f
+    cmp x0, #CMD_DOCTOR_EXPLAIN
+    b.ls 9f
+    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_RECOVER
+    b.lo 1f
+    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
+    b.ls 9f
+1:  ADDR x0, rust_log
+    bl SYM(env_find)
+    cbz x0, 9f
+    sub x10, x0, #9                 // where "RUST_LOG=" begins
+    ADDR x9, SYM(g_ctx)
+    ldr x11, [x9, #CTX_ENVP]
+2:  ldr x9, [x11], #8
+    cmp x9, x10
+    b.ne 2b
+    sub x11, x11, #8
+    ADDR x9, SYM(g_log)
+    stp x11, x10, [x9]
+    ADDR x9, rust_log
+    str x9, [x11]
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// log_given(): RUST_LOG as it was given, for a program that this one starts. Changes x9 to x11 only
+FN(log_given)
+    ADDR x9, SYM(g_log)
+    ldp x10, x11, [x9]
+    cbz x10, 1f
+    str x11, [x10]
+1:  ret
+END(log_given)
+
 // br_main(): the exit status
 FN(br_main)
     stp x29, x30, [sp, #-48]!
@@ -86,7 +133,8 @@ FN(br_main)
     cbnz x0, 4f
     add x20, x20, #16
     b 1b
-4:  ldr x1, [x20, #8]
+4:  bl quiet_log
+    ldr x1, [x20, #8]
     blr x1
     cmn x0, #1
     b.eq 8f
@@ -94,6 +142,9 @@ FN(br_main)
     bl SYM(store_unchanged)         // a commit came between two pages: to be read again, with br's locks
     cbnz x0, 8f
 45: bl SYM(toon_finish)             // --format toon, for all commands
+    cbnz x0, 8f
+    mov x0, x20
+    bl SYM(sync_settle)
     cbnz x0, 8f
     bl SYM(pending_settle)          // the database that an import before the command made
     cbnz x0, 8f

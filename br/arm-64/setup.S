@@ -6928,6 +6928,9 @@ FN(setup_open)
     mov x1, #1
     bl s_setup_open_impl
     cbnz x0, 9f
+    ldp x9, x10, [x19, #SU_DIR]
+    ADDR x11, SYM(g_sync)           // commit.S
+    stp x9, x10, [x11]
     mov x0, x19
     bl SYM(policy_setup_compat)
 9:  ldr x19, [sp, #16]
@@ -6942,8 +6945,19 @@ END(setup_open)
 // Never emits faults via fault_keep (stays quiet for where/info/config/doctor/epic/gate).
 // Returns 0 on success, NOT_MINE whenever any error or unported feature applies.
 FN(setup_open_base)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
     mov x1, #0
-    b s_setup_open_impl
+    bl s_setup_open_impl
+    cbnz x0, 9f
+    ldp x9, x10, [x19, #SU_DIR]
+    ADDR x11, SYM(g_sync)           // commit.S
+    stp x9, x10, [x11]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
 END(setup_open_base)
 
 #define SO_FRAME (448 + STAT_STRUCT)

@@ -130,7 +130,7 @@
 --db --env BD_NO_AUTO_FLUSH=1 -- update zz-1 --parent zz-3 --json
 --db -- comments add zz-404 hi --json --no-auto-flush
 --db -- update zz-404 --title x --json --no-auto-flush
---db --put .beads/config.yaml=sync:\n\ \ auto_flush:\ false -- comments add zz-2 hi --json
+--db --put '.beads/config.yaml=sync:\n  auto_flush: false' -- comments add zz-2 hi --json
 --env BD_ACTOR -- comments add zz-2 hi --json --no-auto-flush
 --swap '"title":"Closed","status":"closed"=>"title":"Closed","dependencies":[{"issue_id":"zz-3","depends_on_id":"zz-2","type":"parent-child","created_at":"2025-03-01T11:00:00Z"}],"status":"closed"' -- comments add zz-3 hi --json
 --swap '"status":"open","priority":1,"issue_type":"task"=>"status":"closed","closed_at":"2025-03-02T10:00:00Z","priority":1,"issue_type":"epic"' --swap '"type":"blocks"=>"type":"parent-child"' -- comments add zz-1 hi --json
@@ -919,8 +919,8 @@
 --db -- close zz-1 --transition-comment '' --json
 --db -- close zz-1 --transition-comment '' --actor xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
 --db -- close --json
---db --put .beads/last-touched=zz-1\nann\n -- close --json
---db --put .beads/last-touched=zz-1\nann\n -- close
+--db --put '.beads/last-touched=zz-1\nann\n' -- close --json
+--db --put '.beads/last-touched=zz-1\nann\n' -- close
 --db --put .beads/last-touched=zz-1\nbob\n -- close
 --db --swap '"created_at":"2025-03-01T10:00:00Z"=>"created_at":"2099-01-01T00:00:00Z"' -- close zz-1 --json
 --db --swap '"title":"First thing"=>"title":"First thing","deleted_at":"2025-03-01T10:30:00Z","deleted_by":"bob","delete_reason":"oops"' -- close zz-1 --json
@@ -1075,3 +1075,57 @@
 --db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity revoke zz-1 --status in_progress --json
 --db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --json + capacity revoke zz-1 --status in_progress --json
 --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity revoke zz-1 --status in_progress --no-db --json
+
+# show rollup with custom policy (policy_status_stage)
+--put '.beads/policy.yaml={workflow: {statuses: [open, review, qa, closed]}}' --add '{"id":"zz-c1","title":"C1","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"review","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, review, qa, closed]}}' --add '{"id":"zz-c1","title":"C1","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"review","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, review, qa, closed]}}' --add '{"id":"zz-c1","title":"C1","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"review","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --format toon
+--db --env FORCE_COLOR=1 --put '.beads/policy.yaml={workflow: {statuses: [open, review, qa]}}' --add '{"id":"zz-c1","title":"C1","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"review","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, review]}}' --add '{"id":"zz-c1","title":"C1","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [qa, open, qa]}}' --add '{"id":"zz-c1","title":"C1","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: ["  Open ", " QA\t"]}}' --add '{"id":"zz-c1","title":"C1","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, review]}}' --add '{"id":"zz-c1","title":"C1","status":"alpha","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"zebra","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, qa, closed]}}' --add '{"id":"zz-c1","title":"C1","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","closed_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-c2","title":"C2","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, review, qa]}}' --add '{"id":"zz-c1","title":"C1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-gc","title":"GC","status":"qa","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-gc","depends_on_id":"zz-c1","type":"parent-child","created_at":"2025-03-01T10:00:00Z"}]}' -- show zz-1 zz-c1 --json
+
+# setup, policy and routes fault_keep errors
+--put '.beads/policy.yaml=a: b: c' -- list --json
+--put '.beads/policy.yaml=a: b: c' -- list
+--put '.beads/policy.yaml=a: b: c' -- list --no-db --json
+--put '.beads/policy.yaml=a: b: c' -- list --format toon
+--put '.beads/policy.yaml=workflow: [1, 2]' -- ready --json
+--put '.beads/policy.yaml={workflow: {strict: true, statuses: [open], status_groups: {ready: [triage]}}}' -- ready --json
+--put '.beads/routes.jsonl={}' -- show zz-1 --json
+--put '.beads/routes.jsonl={}' -- show zz-1 --no-db --json
+--put '.beads/routes.jsonl={}' -- comments add zz-1 hi --json
+--put '.beads/routes.jsonl={}' -- comments add zz-1 hi --no-db --json
+--put '.beads/config.yaml=issue_prefix: ""' -- list --json
+--put '.beads/config.yaml=issue_prefix: ""' -- list --no-db --json
+--put '.beads/config.yaml=issue_prefix: "é"' -- list --json
+--put '.beads/config.yaml=issue_prefix: "--"' -- list
+--put '.beads/redirect=../real' --put 'real/x=1' -- list --json
+--put '.beads/redirect=../real' --put 'real/x=1' -- list
+--mode .beads/config.yaml=755 -- list --json
+--mode .beads/metadata.json=755 -- list --json
+--mode .beads/policy.yaml=755 -- list --json
+
+# file.S / setup.S Wave 1 lock, folder, and recovery faults (fta-fyk.2.3)
+--put '.beads/other=x' --link '.beads/.write.lock=other' -- list --json
+--put '.beads/other=x' --link '.beads/.write.lock=other' -- list
+--put '.beads/other=x' --link '.beads/.write.lock=other' -- list --format toon
+--put '.beads/other=x' --link '.beads/.write.lock=other' -- comments add zz-1 hi --json
+--put '.beads/other=x' --link '.beads/.write.lock=other' -- sync --flush-only --json
+--put '.beads/other=x' --link '.beads/.write.lock=other' -- sync --status --json
+--mode '.beads/.write.lock=755' -- list --json
+--mode '.beads/.write.lock=755' -- show zz-1 --json
+--mode '.beads/.write.lock=755' -- comments add zz-1 hi --json
+--put '.beads/.br_recovery=x' -- list --json
+--put '.beads/.br_recovery=x' -- list
+--put '.beads/.br_recovery=x' -- comments add zz-1 hi --json
+--put '.beads/other=x' --link '.beads/.br_recovery=other' -- list --json
+--put '.beads/other=x' --link '.beads/.br_recovery=other' -- comments add zz-1 hi --json
+--mode '.beads=555' -- list --json
+--mode '.beads=555' -- comments add zz-1 hi --json
+--mode '.beads=555' -- sync --flush-only --json
+--db --mode '.beads/.sync.lock=755' --later 'First thing=>Changed' -- list --json
+--db --mode '.beads/.sync.lock=755' --later 'First thing=>Changed' -- comments add zz-1 hi --json

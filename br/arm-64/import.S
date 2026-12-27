@@ -2781,6 +2781,11 @@ imp_trim_ascii_ws:
 // imp_build_fast_witness(x0 = const char *jsonl_path, x1 = const STR *hash_hex, x2 = STR *witness_out,
 //                        x3 = STR *mtime_out, x4 = STR *size_out) -> 0 if stat ok, 1 if absent/err.
 // Builds exact br encode_jsonl_fast_witness: "v1;<hash>;<size>;<mtime_+00:00>;<ctime_sec>.<ctime_nsec>;<dev>;<ino>"
+// int64_t jsonl_witness(const char *path, const STR *hash, STR *witness, STR *mtime, STR *size): the same, for commit.S and cmd_sync.S
+FN(jsonl_witness)
+    b imp_build_fast_witness
+END(jsonl_witness)
+
 #define FW_STAT   96
 #define FW_DATE   (FW_STAT + STAT_STRUCT)
 #define FW_FRAME  (FW_DATE + 16)

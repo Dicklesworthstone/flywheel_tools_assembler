@@ -8115,6 +8115,10 @@ u_exec_txn:
     add x1, sp, #288
     bl SYM(change_done)
     cbnz x0, .uet_drop_rc
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(sync_lock)
+    cbnz x0, .uet_drop_not_mine
 
     // FlushOutcome::NoChange (S12 / dbread.rt): if exported JSONL == disk JSONL, skip history_keep & file_put
     ldp x0, x1, [x19, #UC_NEW_JSONL]
@@ -8130,18 +8134,18 @@ u_exec_txn:
     bl SYM(history_keep)
     cbnz x0, .uet_commit_err
 
+    add x0, sp, #224
+    add x1, sp, #96
+    add x2, x19, #UC_NEW_JSONL
+    add x3, sp, #288
+    bl SYM(commit_export)
+    cbnz x0, .uet_commit_err
+    b .uet_finish_touch
+
 48: ldr x0, [sp, #(224 + CH_PAGER)]
     mov x1, x22
     add x2, sp, #96
     bl SYM(pager_commit)
-    cbnz x0, .uet_commit_err
-
-    tbnz x20, #UB_NO_FLUSH, .uet_finish_touch
-    ldr x9, [sp, #344]
-    cbnz x9, .uet_finish_touch
-    ldr x0, [x22, #SU_JSONL]
-    ldp x1, x2, [x19, #UC_NEW_JSONL]
-    bl SYM(file_put)
     cbnz x0, .uet_commit_err
 
 .uet_finish_touch:

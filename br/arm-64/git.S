@@ -621,6 +621,7 @@ FN(git_clock)
     sub x21, x21, #1
     b 2b
 3:  mov x19, x0
+    bl SYM(log_given)
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_ENVP]
     mov x21, #0

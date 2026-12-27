@@ -253,7 +253,8 @@ FN(run_program)
     bl sp_now
     add x20, x20, x0
     str x20, [sp, #RP_END]
-2:  ldr x0, [x19, #RUN_NAME]
+2:  bl SYM(log_given)
+    ldr x0, [x19, #RUN_NAME]
 #ifndef OS_MAC
     bl sp_places
 #endif

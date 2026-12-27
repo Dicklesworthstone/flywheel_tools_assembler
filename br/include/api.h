@@ -453,6 +453,10 @@ int64_t index_drop(PAGER *pager, uint32_t root, const STR *key);
 
 /* commit.S: lane 2. The new pages take the place of the old database, so that a stop at any point leaves one of the two (fta-fyk.3.2) */
 int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold);       /* 0 or -errno */
+int64_t sync_lock(SETUP *setup, HOLD *hold);                        /* .sync.lock for the export behind a command. 0: held, or this command has none; 1: somebody else has it; -errno: it can't be opened. Before anything is written */
+void log_given(void);                                                /* main.S: RUST_LOG in the environment again as it was given, before a program is started */
+int64_t sync_settle(uint64_t status);                               /* main.S: .sync.lock behind such a command that changed nothing. 0 or NOT_MINE */
+int64_t jsonl_witness(const char *path, const STR *hash, STR *witness, STR *mtime, STR *size);   /* import.S: the three rows' texts, of the file as it lies there. 0, or 1 if it can't be looked at */
 
 /* tables.S: lane 3. A change of an issue as br stores it: the row, every index on it, and what stands beside it */
 /* What `update` was asked for. br's rows of `events` and `labels` tell that, and not only what is different afterwards. */
@@ -466,6 +470,7 @@ typedef struct {
     STR comment;                                     /* --transition-comment: its event stands behind that of the status */
 } WISH;
 typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; WISH *wish; } CHANGE;   /* wish: 0, but for `update` */
+int64_t commit_export(CHANGE *change, HOLD *hold, const STR *file, const uint8_t hash[32]);   /* a write with an export: puts issues.jsonl into its place, and then the database with the rows about that file (jsonl_mtime, jsonl_size, jsonl_fast_witness). hash: jsonl_content_hash. 0 or -errno */
 int64_t change_metadata(CHANGE *change, const STR *key, const STR *value);   /* tables.S: this row of metadata, new or in place of the old one. 0 or NOT_MINE */
 int64_t change_issue(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* before is 0 for a new one. Its fields, labels, links, and a row of events for each */
 int64_t change_labels(CHANGE *change, const ISSUE *issue);       /* behind change_issue with a wish: the labels as it says */

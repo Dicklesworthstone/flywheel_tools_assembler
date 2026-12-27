@@ -235,6 +235,9 @@ TEXT_LIT sy_mk_last_imp,   "last_import_time"
 TEXT_LIT sy_mk_nflush,     "needs_flush"
 TEXT_LIT sy_mk_unimp,      "jsonl_unimported_source"
 TEXT_LIT sy_mk_chash,      "jsonl_content_hash"
+TEXT_LIT sy_mk_file_mtime, "jsonl_mtime"
+TEXT_LIT sy_mk_file_size,  "jsonl_size"
+TEXT_LIT sy_mk_file_fast,  "jsonl_fast_witness"
 TEXT_LIT sy_mk_rhashes,    "jsonl_row_hashes"
 TEXT_LIT sy_mk_rver,       "jsonl_row_receipt_version"
 TEXT_LIT sy_mk_purged,     "purged_ids_pending_export"
@@ -3945,6 +3948,49 @@ sy_issue_is_exportable:
     ldp x29, x30, [sp], #64
     ret
 
+// sy_file_rows(x0 = SY *, x1 = SM *): the rows of metadata about issues.jsonl, which is in its place now (as commit_export has them, commit.S).
+// Where the file can't be looked at any more they stay as they are, and the next command looks again.
+.p2align 2
+sy_file_rows:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR hash, [sp, #48] = STR mtime, [sp, #64] = STR size, [sp, #80] = STR witness
+    mov x19, x0
+    add x9, x1, #SM_EXP_HASH_HEX
+    mov x10, #64
+    stp x9, x10, [sp, #32]
+    ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
+    add x1, sp, #32
+    add x2, sp, #80
+    add x3, sp, #48
+    add x4, sp, #64
+    bl SYM(jsonl_witness)
+    cbnz x0, 9f
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_file_mtime
+    mov x3, #sy_mk_file_mtime_len
+    ldp x4, x5, [sp, #48]
+    bl sy_pager_meta_upsert
+    cbnz x0, 9f
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_file_size
+    mov x3, #sy_mk_file_size_len
+    ldp x4, x5, [sp, #64]
+    bl sy_pager_meta_upsert
+    cbnz x0, 9f
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_file_fast
+    mov x3, #sy_mk_file_fast_len
+    ldp x4, x5, [sp, #80]
+    bl sy_pager_meta_upsert
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
 // sy_build_export(x0=SYNC_CTX *sc, x1=SET *set) -> 0 ok, NOT_MINE err.
 // Sorts exportable issues by ID, emits canonical JSONL into SY_NEW_JSONL, populates SM_EXP_* & SM_EXP_HASH_*.
 sy_build_export:
@@ -6984,7 +7030,10 @@ sy_run_flush_only:
     add x0, x19, #SY_SETUP
     bl sy_report_base_err
     b .Lf_ret
-278: ldr x0, [x19, #SY_PAGER]
+278: mov x0, x19
+    mov x1, x20
+    bl sy_file_rows
+    ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)
@@ -7191,7 +7240,10 @@ sy_run_flush_only:
     add x0, x19, #SY_SETUP
     bl sy_report_base_err
     b .Lf_ret
-288: ldr x0, [x19, #SY_PAGER]
+288: mov x0, x19
+    mov x1, x20
+    bl sy_file_rows
+    ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)
@@ -7913,7 +7965,10 @@ sy_run_flush_only:
     add x0, x19, #SY_SETUP
     bl sy_report_base_err
     b .Lf_ret
-62: ldr x0, [x19, #SY_PAGER]
+62: mov x0, x19
+    mov x1, x20
+    bl sy_file_rows
+    ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)

@@ -8143,22 +8143,7 @@ FN(change_done)
     bl tb_meta_upsert
     cbnz x0, .cd_fail
 
-    // 6. Drop stale post-rename stat keys (cannot be known before file_put; next read refreshes opportunistically)
-    mov x0, x21
-    ADDR x1, tb_mk_fast_witness
-    mov x2, #18
-    bl tb_meta_delete
-    cbnz x0, .cd_fail
-    mov x0, x21
-    ADDR x1, tb_mk_mtime
-    mov x2, #11
-    bl tb_meta_delete
-    cbnz x0, .cd_fail
-    mov x0, x21
-    ADDR x1, tb_mk_size
-    mov x2, #10
-    bl tb_meta_delete
-    cbnz x0, .cd_fail
+    // 6. The file's times and size come with the file itself: commit_export (commit.S)
 
 .cd_ok:
     mov x0, #0
@@ -10052,22 +10037,7 @@ FN(change_done_all)
     bl tb_meta_upsert
     cbnz x0, .cda_fail
 
-    // ---- 6. Drop stale stat keys + purged_ids_pending_export + import_omitted_ids ----
-    mov x0, x20
-    ADDR x1, tb_mk_fast_witness
-    mov x2, #18
-    bl tb_meta_delete
-    cbnz x0, .cda_fail
-    mov x0, x20
-    ADDR x1, tb_mk_mtime
-    mov x2, #11
-    bl tb_meta_delete
-    cbnz x0, .cda_fail
-    mov x0, x20
-    ADDR x1, tb_mk_size
-    mov x2, #10
-    bl tb_meta_delete
-    cbnz x0, .cda_fail
+    // ---- 6. purged_ids_pending_export and import_omitted_ids go (the file's times and size: commit_export, commit.S) ----
     mov x0, x20
     ADDR x1, tb_mk_purged
     mov x2, #tb_mk_purged_len

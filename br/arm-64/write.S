@@ -2586,7 +2586,13 @@ FN(write_one)
 .wo_step4:
     ldr x24, [sp, #96]              // is_no_db
     cbnz x24, 29f
-    ldr x9, [x23, #WW_EX_OUT]
+    ldr x9, [x23, #WW_NO_FLUSH]
+    cbnz x9, 28f
+    mov x0, x19
+    add x1, x23, #WW_HOLD
+    bl SYM(sync_lock)
+    cbnz x0, .wo_drop_not_mine
+28: ldr x9, [x23, #WW_EX_OUT]
     tbz x9, #1, 30f                 // !did_export -> skip history_keep
     ldr x9, [x23, #WW_HAS_JSONL]
     cbz x9, 30f                     // no existing file -> no history copy
@@ -2600,13 +2606,20 @@ FN(write_one)
     cbnz x24, 31f
     ldr x9, [x23, #WW_EX_OUT]
     tbz x9, #0, 32f                 // !did_db_write
+    tbnz x9, #1, 305f               // did_export
     ldr x0, [x23, #(WW_CHANGE + CH_PAGER)]
     mov x1, x19
     add x2, x23, #WW_HOLD
     bl SYM(pager_commit)
     cbnz x0, .wo_commit_err
-    ldr x9, [x23, #WW_EX_OUT]
-    tbz x9, #1, 32f                 // !did_export
+    b 32f
+305: add x0, x23, #WW_CHANGE
+    add x1, x23, #WW_HOLD
+    add x2, x23, #WW_NEW
+    add x3, x25, #WX_HASH
+    bl SYM(commit_export)
+    cbnz x0, .wo_commit_err
+    b 32f
 
 31: ldr x0, [x19, #SU_JSONL]
     ldp x1, x2, [x23, #WW_NEW]
@@ -3104,8 +3117,14 @@ FN(write_run)
     add x2, x23, #WR_HOLD
     bl SYM(hold_take)
     cbnz x0, .wr_drop_rc
+    ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
+    cbnz x9, 29f
+    mov x0, x19
+    add x1, x23, #WR_HOLD
+    bl SYM(sync_lock)
+    cbnz x0, .wr_drop_not_mine
 
-    ldr x11, [x23, #WR_EX_OUT]
+29: ldr x11, [x23, #WR_EX_OUT]
     tbz x11, #1, 305f               // !did_export -> skip history_keep
     ldr x11, [x23, #WR_HAS_JSONL]
     cbz x11, 305f                   // no existing file -> no history copy
@@ -3118,13 +3137,21 @@ FN(write_run)
 305:
     ldr x24, [sp, #96]
     cbnz x24, 31f
+    ldr x11, [x23, #WR_EX_OUT]
+    tbnz x11, #1, 307f              // did_export
     ldr x0, [x23, #(WR_WC + WC_CHANGE + CH_PAGER)]
     mov x1, x19
     add x2, x23, #WR_HOLD
     bl SYM(pager_commit)
     cbnz x0, .wr_commit_err
-    ldr x11, [x23, #WR_EX_OUT]
-    tbz x11, #1, .wr_noop
+    b .wr_noop
+307: add x0, x23, #(WR_WC + WC_CHANGE)
+    add x1, x23, #WR_HOLD
+    add x2, x23, #WR_NEW
+    add x3, x26, #WX_HASH
+    bl SYM(commit_export)
+    cbnz x0, .wr_commit_err
+    b .wr_noop
 
 31: ldr x0, [x19, #SU_JSONL]
     ldp x1, x2, [x23, #WR_NEW]
