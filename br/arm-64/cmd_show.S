@@ -3004,8 +3004,13 @@ sh_text_head:
     SAY lit_m
 52: SAY lit_nl
 6:  ldr w9, [x20, #I_BITS]
-    tst w9, #IB_TERMINAL
-    b.eq 7f
+    tbnz w9, #6, .Lsh_odd           // IB_ODD: such a row says itself whether it has the date
+    tbz w9, #4, 7f                  // !IB_TERMINAL
+    b .Lsh_is_closed
+.Lsh_odd:
+    ldr x9, [x20, #(I_CLOSED_AT + 8)]
+    cbz x9, 7f
+.Lsh_is_closed:
     SAY lit_closed_lbl
     ldp x0, x9, [x20, #I_CLOSED_AT]
     ldr x10, [x20, #I_UPDATED_AT]

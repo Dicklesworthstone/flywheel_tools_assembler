@@ -6611,6 +6611,8 @@ sy_certify_clean_retention:
     mov x10, #ISSUE_SIZE
     madd x25, x0, x10, x9           // actual DB issue *
     // Verify closed_at presence matches (br does not backfill missing closed_at on JSONL during clean retention check!)
+    ldr x9, [x24, #I_BYPASS]
+    cbnz x9, 5f                     // the database has no such row, or we wouldn't be here
     ldr x9, [x25, #(I_CLOSED_AT + 8)]
     ldr x10, [x24, #(I_CLOSED_AT + 8)]
     cmp x9, #0

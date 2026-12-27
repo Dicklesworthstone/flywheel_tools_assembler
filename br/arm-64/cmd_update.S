@@ -7146,6 +7146,10 @@ u_apply_target:
     ldp x2, x3, [x19, #UC_STATUS_NORM]
     bl u_set_field_str
     ldr w9, [x21, #I_BITS]
+    tst w9, #IB_TERMINAL
+    b.eq 121f
+    str xzr, [x21, #I_BYPASS]       // reopened: what is known of its close goes
+121:
     bic w9, w9, #IB_TERMINAL
     str w9, [x21, #I_BITS]
     mov x0, x21

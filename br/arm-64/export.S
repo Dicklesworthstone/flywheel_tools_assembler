@@ -934,9 +934,31 @@ END(export_pager_view)
 // On NOT_MINE, restores CTX_OUT_LEN so nothing partial remains in out_.
 // ============================================================================
 FN(export_line)
-    mov x1, #0
+    cbz x0, 1f
+    ldr x9, [x0, #I_BYPASS]         // an issue of a line has it with itself
+    cbnz x9, 2f
+1:  mov x1, #0
     b SYM(export_line_extra)
+2:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR
+    mov x19, x0
+    mov x0, x9
+    add x1, sp, #32
+    bl ex_format_bypass
+    cbnz x0, 3f
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(export_line_extra)
+3:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 END(export_line)
+
+FN(bypass_text)
+    b ex_format_bypass
+END(bypass_text)
 
 FN(export_line_db)
     cbz x1, 1f
@@ -2819,6 +2841,16 @@ FN(export_file_db)
 
     // Lookup bypass extra if any
     mov x28, #0                     // extra ptr
+    ldr x9, [sp, #232]
+    cbnz x9, 1f
+    ldr x0, [x22, #I_BYPASS]        // without a database it's the line's own
+    cbz x0, .Lef_ch_ser
+    add x1, sp, #192
+    bl ex_format_bypass
+    cbnz x0, .Lef_fail
+    add x28, sp, #192
+    b .Lef_ch_ser
+1:
     ldr x1, [sp, #224]
     cbz x1, .Lef_ch_ser
     ldr x0, [sp, #216]

@@ -1256,6 +1256,10 @@ df_write_cb:
     bic x9, x9, x10
     str x9, [x26, #I_RAW]
     ldr w9, [x26, #I_BITS]
+    tst w9, #IB_TERMINAL
+    b.eq 391f
+    str xzr, [x26, #I_BYPASS]       // reopened: what is known of its close goes
+391:
     bic w9, w9, #IB_TERMINAL
     str w9, [x26, #I_BITS]
     mov x0, x26

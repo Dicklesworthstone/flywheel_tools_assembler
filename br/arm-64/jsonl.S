@@ -4,6 +4,7 @@
 // non-UTC date, duplicate comment id, lone surrogate, NUL) returns NOT_MINE (-1).
 #include "asm.h"
 #include "layout.h"
+#include "db.h"
 
 // Internal parser state on jsonl_read's stack (80 bytes)
 #define PS_ISSUES    0
@@ -2778,6 +2779,154 @@ jl_parse_comments:
     ldp x29, x30, [sp], #128
     ret
 
+// jl_bypass(x0 = ISSUE *) -> its I_BYPASS, made now if there is none: DB_VAL[8], all NULL but bypassed_policy = 0
+.p2align 2
+jl_bypass:
+    ldr x9, [x0, #I_BYPASS]
+    cbz x9, 1f
+    mov x0, x9
+    ret
+1:  stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, #(8 * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x9, #DB_VAL_INT
+    str x9, [x0, #(4 * DV_SIZE + DV_TYPE)]
+    str x0, [x19, #I_BYPASS]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// jl_bypass_reason(x0 = ISSUE *, x1 = p, x2 = n, x3 = 1 if it has escapes) -> 0 or NOT_MINE
+.p2align 2
+jl_bypass_reason:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR
+    mov x19, x1
+    mov x20, x2
+    mov x21, x3
+    bl jl_bypass
+    mov x22, x0
+    cbz x21, 1f
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #48
+    bl SYM(json_unescape)
+    cbnz x0, 2f
+    ldp x19, x20, [sp, #48]
+1:  mov x9, #DB_VAL_TEXT
+    str x9, [x22, #(5 * DV_SIZE + DV_TYPE)]
+    stp x19, x20, [x22, #(5 * DV_SIZE + DV_PTR)]
+    mov x0, #0
+2:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// jl_gates(x0 = p, x1 = end, x2 = ISSUE *) -> behind the array, or 0. policy_gates_fired as br stores it: serde's text of the list
+.p2align 2
+jl_gates:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR
+    mov x19, x0
+    mov x20, x1
+    mov x0, x2
+    bl jl_bypass
+    mov x21, x0
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_OUT_LEN]    // it's written behind the output, copied, and taken back
+    ldrb w9, [x19]
+    cmp w9, #'['
+    b.ne 8f
+    ADDR x0, jl_marks
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, x19, #1
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 8f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.eq 5f
+1:  mov x0, x19
+    mov x1, x20
+    bl jl_scan_string
+    cbz x0, 8f
+    mov x19, x0
+    stp x1, x2, [sp, #64]
+    cbz x3, 2f
+    mov x0, x1
+    mov x1, x2
+    add x2, sp, #64
+    bl SYM(json_unescape)
+    cbnz x0, 8f
+2:  ldp x0, x1, [sp, #64]
+    bl SYM(out_quoted)
+    mov x0, x19
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 8f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.eq 5f
+    cmp w9, #','
+    b.ne 8f
+    ADDR x0, jl_marks
+    add x0, x0, #1
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, x19, #1
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.lo 1b
+    b 8f
+5:  ADDR x0, jl_marks
+    add x0, x0, #2
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x24, [x22, #CTX_OUT_LEN]
+    str x23, [x22, #CTX_OUT_LEN]
+    sub x24, x24, x23
+    mov x0, x24
+    bl SYM(arena_alloc)
+    mov x9, #DB_VAL_TEXT
+    str x9, [x21, #(6 * DV_SIZE + DV_TYPE)]
+    stp x0, x24, [x21, #(6 * DV_SIZE + DV_PTR)]
+    ldr x1, [x22, #CTX_OUT_PTR]
+    add x1, x1, x23
+6:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x24, x24, #1
+    b.ne 6b
+    add x0, x19, #1
+    b 9f
+8:  str x23, [x22, #CTX_OUT_LEN]
+    mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+RODATA
+jl_marks: .ascii "[,]"
+TEXT
+
 // ============================================================================
 // jl_parse_issue(x0=p, x1=end, x2=ISSUE* it, x3=PSTATE* ps) -> x0 (0 ok, -1 err)
 // Parses one JSONL issue object, validates all S2/S3 rules, populates *it.
@@ -3011,9 +3160,9 @@ jl_parse_issue:
     bl jl_scan_string
     cbz x0, .Lpi_fail
     mov x19, x0
-    mov w16, #0xFFFF                // bypass_reason: validated, not stored
+    mov w16, #0xFFFF                // bypass_reason
     cmp w28, w16
-    b.eq .Lpi_kv_next
+    b.eq .Lfk_bypass_reason
     add x9, x21, x28
     stp x1, x2, [x9]
     cbz x3, .Lpi_kv_next
@@ -3346,8 +3495,17 @@ jl_parse_issue:
     mov x1, x20
     bl jl_parse_bool
     cbz x0, .Lpi_fail
-    cbnz x1, .Lpi_fail              // bypassed_policy: true -> NOT_MINE
     mov x19, x0
+    mov x24, x1
+    mov x0, x21
+    bl jl_bypass
+    str x24, [x0, #(4 * DV_SIZE + DV_INT)]
+    b .Lpi_kv_next
+
+.Lfk_bypass_reason:
+    mov x0, x21                     // x1 to x3 are the scanned text's
+    bl jl_bypass_reason
+    cbnz x0, .Lpi_fail
     b .Lpi_kv_next
 
 .Lfk_labels:
@@ -3390,41 +3548,13 @@ jl_parse_issue:
     mov x19, x0
     b .Lpi_kv_next
 .Lfk_ga_arr:
-    cmp w9, #'['
-    b.ne .Lpi_fail
-    add x0, x19, #1
-    mov x1, x20
-    bl jl_skip_ws
-    mov x19, x0
-    cmp x19, x20
-    b.hs .Lpi_fail
-    ldrb w9, [x19]
-    cmp w9, #']'
-    b.eq .Lfk_ga_done
-.Lfk_ga_el:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    mov x2, x21
+    bl jl_gates
     cbz x0, .Lpi_fail
-    mov x1, x20
-    bl jl_skip_ws
     mov x19, x0
-    cmp x19, x20
-    b.hs .Lpi_fail
-    ldrb w9, [x19]
-    cmp w9, #','
-    b.eq .Lfk_ga_next
-    cmp w9, #']'
-    b.ne .Lpi_fail
-.Lfk_ga_done:
-    add x19, x19, #1
     b .Lpi_kv_next
-.Lfk_ga_next:
-    add x0, x19, #1
-    mov x1, x20
-    bl jl_skip_ws
-    mov x19, x0
-    b .Lfk_ga_el
 
 .Lpi_unknown:
     mov x0, x19

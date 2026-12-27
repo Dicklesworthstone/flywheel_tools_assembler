@@ -1416,8 +1416,6 @@ FN(write_makes_db)
     cbnz x9, 9f
     bl SYM(setup_prefix_unusable)
     cbnz x0, 9f
-    bl SYM(setup_db_place)
-    cbnz x0, 9f
     ADDR x20, w_beside              // what a database that is gone left behind: `br` mends or fails, by what it is
 1:  ldr x2, [x20], #8
     cbz x2, 2f
@@ -1430,10 +1428,12 @@ FN(write_makes_db)
     cmn x0, #E_NOENT
     b.eq 1b
     b 9f
-2:  mov x0, x19                     // without a place for the copy `br` leaves issues.jsonl as it is
+2:  bl SYM(setup_only_reads)        // no copy of the file is made then
+    cbnz x0, 21f
+    mov x0, x19                     // without a place for the copy `br` leaves issues.jsonl as it is
     bl SYM(history_ready)
     cbnz x0, 9f
-    mov x0, x19
+21: mov x0, x19
     mov x1, #0
     mov x2, #IMPF_IS_AUTO
     mov x3, #IMPO_DEFAULT

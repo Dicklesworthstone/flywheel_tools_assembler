@@ -1975,6 +1975,8 @@ out_issue_date_updated:
     ldr w10, [x0, #I_UPDATED_NS]
     ldr x11, [x0, #I_CREATED_SEC]
     ldr w12, [x0, #I_CREATED_NS]
+    ldr w13, [x0, #I_BITS]
+    tbnz w13, #6, 1f                    // IB_ODD: a row's date as it is
     cmp x9, x11
     b.gt 1f
     b.lt 2f

@@ -92,11 +92,13 @@
 #define IW_LABELS      32  /* STR *, how many */
 #define IW_LINKS       48  /* IWL_SIZE bytes each: STR[7], the columns of `dependencies`, and 16 of import.S. How many */
 #define IW_CMTS        64  /* IMPORT_COMMENT *, how many */
-#define IW_SIZE        80
+#define IW_AUDIT       80  /* DB_VAL[8] for `close_metadata`, if the issue has no row there, or 0 */
+#define IW_SIZE        96
 #define IWL_SIZE       128
 #define IW_NEW         0
 #define IW_IN_PLACE    1
 #define IW_COMMENTS    2   /* its comments alone */
+#define IW_NOTHING     3   /* IW_AUDIT alone */
 
 /* ---- IMPORT_COMMENT */
 #define IWC_NUMBER      0   /* int64_t: it gets this one if it is above 0 and free */

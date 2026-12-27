@@ -343,7 +343,12 @@ sx_lead:
     ldr x9, [x20, #I_UPDATED_SEC]   // a closed one without that date was closed when it was changed last (sync/mod.rs normalize_issue)
     ldr w10, [x20, #I_UPDATED_NS]
     ldp x0, x1, [x20, #I_CLOSED_AT]
-    cbz x1, 0f
+    cbnz x1, .Lsx_date
+    ldr w11, [x20, #I_BITS]
+    tbz w11, #6, 0f                 // IB_ODD: a row without the date doesn't count
+    mov x0, #0
+    b 9f
+.Lsx_date:
     add x2, sp, #32
     bl SYM(date_read)
     cbnz x0, 7f

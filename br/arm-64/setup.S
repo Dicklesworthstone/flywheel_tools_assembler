@@ -5705,6 +5705,7 @@ s_follow_redirects:
     cbz x1, .fr_done                // empty redirect -> stop
     cmp x25, #(MAX_REDIRECTS + 1)
     b.hs .fr_fail                   // depth >= 10 -> fail
+    stp x0, x1, [sp, #128]          // what the redirect says
     // Join target against cur
     mov x2, x0
     mov x3, x1
@@ -5712,6 +5713,11 @@ s_follow_redirects:
     add x4, sp, #96
     bl s_path_join
     // Normalize symlinks on next
+    ldr x0, [sp, #96]
+    add x1, sp, #368
+    bl SYM(sys_stat)
+    cmn x0, #E_NOENT
+    b.eq .fr_gone
     ldp x0, x1, [sp, #96]
     add x2, sp, #112
     mov x3, #MAX_SYMLINKS
@@ -5726,7 +5732,7 @@ s_follow_redirects:
     LOAD_MODE w3, x9
     and w4, w3, #S_IFMT
     cmp w4, #S_IFDIR
-    b.ne .fr_fail
+    b.ne .fr_file
     LOAD_DEV_INO x4, x5, x9
     // Self-redirect check against current (x23, x24)
     cmp x4, x23
@@ -5779,6 +5785,24 @@ s_follow_redirects:
     ldp x0, x1, [sp, #80]
     stp x0, x1, [x19]
     mov x0, #2
+    b .fr_ret
+.fr_gone:                           // nothing there: what the redirect says, behind the canonical folder that has the redirect
+    ldr x0, [sp, #80]
+    add x1, sp, #112
+    bl SYM(policy_canonical_path)
+    cbnz x0, .fr_fail
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #128]
+    mov x4, x19
+    bl s_path_join
+    mov x0, #3
+    b .fr_ret
+.fr_file:                           // no folder: its canonical path
+    ldr x0, [sp, #112]
+    mov x1, x19
+    bl SYM(policy_canonical_path)
+    cbnz x0, .fr_fail
+    mov x0, #3
     b .fr_ret
 .fr_fail:
     mov x0, #0
@@ -6370,6 +6394,23 @@ FN(setup_cmd_opens_storage)
 END(setup_cmd_opens_storage)
 
 // int64_t setup_cmd_is_write(int64_t cmd_id): 1 if command is a mutating write command, else 0
+// uint64_t setup_only_reads(void): 1 if this command changes no issue, so that `br` doesn't check them again, and keeps no copy of the file.
+// sync is asked for itself where it matters, and counts as a write here
+FN(setup_only_reads)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.eq 1f
+    bl SYM(setup_cmd_is_write)
+    cmp x0, #0
+    cset x0, eq
+    b 2f
+1:  mov x0, #0
+2:  ldp x29, x30, [sp], #16
+    ret
+END(setup_only_reads)
+
 FN(setup_cmd_is_write)
     tbnz x0, #63, 8f
     ADDR x9, s_write_cmds
@@ -6830,7 +6871,14 @@ s_check_dirs_ok:
     stp x21, x22, [sp, #32]
     mov x19, x0                     // su
     ADDR x20, SYM(g_setup_cfg)      // cfg
-    mov x0, x1                      // cmd_id
+    mov x22, #1                     // look at the files beside the database
+    ldr w0, [x19, #SU_HAS_DB]
+    cbnz w0, 11f
+    cmp x1, #CMD_WHERE              // these two never make a database: what an old one has left is only named
+    csel x22, xzr, x22, eq
+    cmp x1, #CMD_INFO
+    csel x22, xzr, x22, eq
+11: mov x0, x1                      // cmd_id
     bl s_cmd_is_pure_read
     cbnz x0, 1f
     mov x21, #15                    // write / sync / unknown: check all locks
@@ -6857,6 +6905,8 @@ s_check_dirs_ok:
     b.ne 4f
     ldr x0, [x19, #SU_DIR]
     ldp x1, x2, [x20, #SC_DB_FILE_P]
+    cmp x22, #0
+    csel x2, xzr, x2, eq
     ldr w3, [x20, #SC_DB_MODE]
     ldr w4, [x20, #SC_DB_GID]
     mov w5, w21
@@ -6873,6 +6923,8 @@ s_check_dirs_ok:
     cbnz x0, 9f
     ldr x0, [x20, #SC_DB_PARENT_P]
     ldp x1, x2, [x20, #SC_DB_FILE_P]
+    cmp x22, #0
+    csel x2, xzr, x2, eq
     ldr w3, [x20, #SC_DB_MODE]
     ldr w4, [x20, #SC_DB_GID]
     mov w5, #0
@@ -7689,6 +7741,8 @@ s_setup_open_impl:
     add x4, x20, #SC_DIR_INO
     add x5, x20, #SC_DIR_MODE
     bl s_follow_redirects
+    cmp x0, #3
+    b.eq .su_fault_redir_gone
     cmp x0, #2
     b.eq .su_fault_redir_name
     cbz x0, .su_fail
@@ -8299,6 +8353,10 @@ s_setup_open_impl:
 .su_check_prefix:
     ldrb w0, [x20, #SC_PREFIX_UNUSABLE]
     cbz w0, .su_check_dirs
+    cmp x21, #CMD_WHERE             // these two pass over an empty one, and never make a database
+    b.eq .su_check_dirs
+    cmp x21, #CMD_INFO
+    b.eq .su_check_dirs
     // makes_db = (F_NO_DB) || (SU_HAS_DB == 0)
     tbnz x22, #1, .su_fault_prefix
     ldr w0, [x19, #SU_HAS_DB]
@@ -8320,7 +8378,11 @@ s_setup_open_impl:
     ldp x10, x11, [sp, #192]        // the command, the flags
     mov x0, #0
     tbnz x11, #1, .su_ret           // F_NO_DB
-    ADDR x9, s_opens_storage
+    cmp x10, #CMD_AUDIT_SUMMARY     // it opens the database, and doesn't take a changed file over
+    b.ne 0f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, .su_ret
+0:  ADDR x9, s_opens_storage
 1:  ldrb w12, [x9], #1
     cmp x12, #0xff
     b.eq .su_ret
@@ -8421,6 +8483,22 @@ s_setup_open_impl:
     ADDR x0, err_redir_not_beads
     mov x1, #err_redir_not_beads_len
     ldp x2, x3, [sp, #112]
+    add x4, sp, #128                // msg STR
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    b .su_keep_fault
+
+.su_fault_redir_gone:               // Redirect target not found: PATH. Only for a tracker that was found on the way up
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_SOURCE_NAMED]
+    cbnz w9, .su_fail
+    ldp x2, x3, [x19, #SU_DIR]
+    ADDR x0, err_redir_gone
+    mov x1, #err_redir_gone_len
     add x4, sp, #128                // msg STR
     bl s_cat2
     ADDR x9, SYM(g_ctx)
@@ -9022,6 +9100,7 @@ name_br_openers:        .asciz ".br-db-openers-"
 name_write_lock:        .asciz ".write.lock"
 name_sync_lock:         .asciz ".sync.lock"
 TEXT_LIT err_redir_not_beads, "Redirect target must be a .beads or _beads directory: "
+TEXT_LIT err_redir_gone, "Redirect target not found: "
 TEXT_LIT su_who_db, "database override '"
 TEXT_LIT su_who_end, "'"
 TEXT_LIT su_who_dir, "BEADS_DIR"

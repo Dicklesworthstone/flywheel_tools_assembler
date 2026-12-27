@@ -97,6 +97,8 @@
 #define I_NCOMMENTS 600    /* u32 */
 #define I_LINE 604         /* u32, from 1; 0 for a row */
 #define I_ROWID 608        /* i64 */
+#define I_BYPASS 616       /* address of DB_VAL[8], a row of `close_metadata`: a line's bypassed_policy (INT 0 or 1), bypass_reason and
+                            * policy_gates_fired (serde's text of the list) in columns 4 to 6. 0 without such a field, and for a row */
 #define ISSUE_SIZE 640
 
 #define IB_PINNED 1
@@ -104,6 +106,7 @@
 #define IB_WISP 4
 #define IB_MINUTES 8
 #define IB_TERMINAL 16     /* closed or tombstone */
+#define IB_ODD 64          /* from a row that `br` reads, but wouldn't take from a file (rows.S); 32 is import.S's */
 
 #define D_ISSUE_ID 0       /* DEP: STRs, then the date */
 #define D_TARGET 16

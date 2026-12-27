@@ -123,13 +123,15 @@ FN(out_fields)
     b.ne 22b
     b 6f
 25: ldr w9, [x19, #I_BITS]
-    tst w9, #IB_TERMINAL
-    b.eq 6f
-    add x9, x19, x22
-    ldr x10, [x9, #8]
+    add x11, x19, x22
+    ldr x10, [x11, #8]
+    tbnz w9, #6, 26f                // IB_ODD: such a row says itself whether it has the date
+    tbz w9, #4, 6f                  // !IB_TERMINAL
     cbnz x10, 4f
     mov x22, #I_UPDATED_AT
     b 4f
+26: cbnz x10, 4f
+    b 6f
 3:  add x9, x19, x22
     ldp x9, x10, [x9]
     cmp w21, #FD_ALWAYS

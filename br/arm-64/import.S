@@ -2332,6 +2332,31 @@ imp_valid_date:
 9:  mov x0, #NOT_MINE
     ret
 
+// imp_row_date(x0 = const DATE *d) -> 0 for a date that a line of the file may have, from the year 0 to 9999, and with a leap second (ns from
+// 1000000000 on), or NOT_MINE. Leaf.
+.p2align 2
+imp_row_date:
+    ldr x1, [x0]
+    ldr w2, [x0, #8]
+    movz x3, #0x417f
+    movk x3, #0xfff4, lsl #16
+    movk x3, #0x003a, lsl #32       // 9999-12-31T23:59:59
+    cmp x1, x3
+    b.gt 9f
+    movz x3, #0x1e00
+    movk x3, #0x7984, lsl #16
+    movk x3, #0x000e, lsl #32       // 62167219200: from the year 0 to 1970
+    add x1, x1, x3
+    tbnz x1, #63, 9f
+    movz x3, #0x9400
+    movk x3, #0x7735, lsl #16       // 2000000000
+    cmp x2, x3
+    b.hs 9f
+    mov x0, #0
+    ret
+9:  mov x0, #NOT_MINE
+    ret
+
 // imp_fmt_rfc_plus(x0 = const DATE *d, x1 = STR *out): formats RFC 3339 "+00:00" into arena.
 .p2align 2
 imp_fmt_rfc_plus:
@@ -2447,7 +2472,7 @@ imp_date_to_rfc_plus:
     bl imp_parse_date_any
     cbnz x0, 9f
     add x0, sp, #32
-    bl imp_valid_date
+    bl imp_row_date
     cbnz x0, 9f
     add x0, sp, #32
     mov x1, x19
@@ -6424,6 +6449,9 @@ FN(import_build_fresh)
     stp x9, x10, [x0, #EH_HASH]
     ldp x9, x10, [x21, #IM_NOW_RFC]
     stp x9, x10, [x0, #EH_AT]
+    mov x0, x21
+    mov x1, x27
+    bl imp_audit_row
     // 3. labels
     ldr x28, [x27, #I_LABELS]
     ldr w9, [x27, #I_NLABELS]
@@ -6691,7 +6719,7 @@ END(import_build_fresh)
 #define HY_ISS_LBLS     512     // VEC * (array of n_db VECs of STR)
 #define HY_ISS_DEPS     520     // VEC * (array of n_db VECs of DPR)
 #define HY_ISS_CMTS     528     // VEC * (array of n_db VECs of CMR)
-#define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the ids (STR) of the closes around a policy
+#define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the rows of `close_metadata` (AU_*)
 #define HY_SIZE         544
 
 // Per-incoming action descriptor (48 bytes)
@@ -6947,6 +6975,8 @@ imp_hyd_issue_cb:
     mov x2, x21
     bl SYM(row_issue)
     cbnz x0, 9f
+    ldr w9, [x21, #I_BITS]
+    tbnz w9, #6, 9f                 // IB_ODD: what the import compares and stores again has to be sound
     // If status == "tombstone" and I_CLOSED_AT.p == 0, set IB_OPEN_TOMB_NULL!
     add x0, x21, #I_STATUS
     ADDR x1, imp_s_tombstone
@@ -7235,44 +7265,81 @@ imp_hyd_owned:                      // x2 = the column with the issue's id
     ldp x29, x30, [sp], #64
     ret
 
-// The id of a close that went around a policy (x0 = DB_ROW * of `close_metadata`, x1 = VEC * of STR).
+#define AU_ID           0       // STR
+#define AU_VALS         16      // DB_VAL[8]
+#define AU_SIZE         32
+
+// A row of `close_metadata` (x0 = DB_ROW *, x1 = VEC * of AU_SIZE bytes each).
 .p2align 2
-imp_hyd_bypass_cb:
-    sub sp, sp, #176
-    stp x29, x30, [sp]
+imp_hyd_audit_cb:
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    str x19, [sp, #16]
-    // [sp, #32..151] = DB_VAL[5]
-    mov x19, x1
-    add x1, sp, #32
-    mov x9, #0
-1:  str xzr, [x1, x9]
-    add x9, x9, #8
-    cmp x9, #(5 * DV_SIZE)
-    b.lo 1b
-    mov x2, #5
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, #(8 * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x0, x19
+    mov x1, x21
+    mov x2, #8
     mov x3, #0
     bl SYM(record_decode)
     cbnz x0, 9f
-    ldr x9, [sp, #(32 + DV_TYPE)]
+    ldr x9, [x21, #DV_TYPE]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
-    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_TYPE)]
+    ldr x9, [x21, #(4 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_INT
     b.ne 9f
-    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_INT)]
-    cbz x9, 8f
-    mov x0, x19
-    mov x1, #16
+    mov x0, x20
+    mov x1, #AU_SIZE
     bl imp_vec_push
-    ldp x9, x10, [sp, #(32 + DV_PTR)]
-    stp x9, x10, [x0]
-8:  mov x0, #0
+    ldp x9, x10, [x21, #DV_PTR]
+    stp x9, x10, [x0, #AU_ID]
+    str x21, [x0, #AU_VALS]
+    mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldr x19, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #176
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_audit_row(x0 = IMP_MAT *, x1 = ISSUE *): a new database gets the line's row of `close_metadata`, if a policy was bypassed.
+.p2align 2
+imp_audit_row:
+    ldr x9, [x1, #I_BYPASS]
+    cbz x9, 1f
+    ldr x10, [x9, #(4 * DV_SIZE + DV_INT)]
+    cbnz x10, 2f
+1:  ret
+2:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR record
+    mov x19, x0
+    mov x10, #DB_VAL_TEXT
+    str x10, [x9, #DV_TYPE]
+    ldp x11, x12, [x1, #I_ID]
+    stp x11, x12, [x9, #DV_PTR]
+    str x10, [x9, #(7 * DV_SIZE + DV_TYPE)]
+    ldp x11, x12, [x0, #IM_NOW_SPACE]
+    stp x11, x12, [x9, #(7 * DV_SIZE + DV_PTR)]
+    mov x0, x9
+    mov x1, #8
+    add x2, sp, #32
+    bl SYM(record_make)
+    add x0, x19, #IM_RAW_CLOSE
+    mov x1, #BR_SIZE
+    bl imp_vec_push
+    ldr x9, [x19, #(IM_RAW_CLOSE + V_N)]
+    str x9, [x0, #BR_ROWID]
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [x0, #BR_PTR]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // imp_hydrate_old_db(x0 = DB *old_db, x1 = HYD **out, x2 = 1 if its rows stay where they are: HY_IN_PLACE) -> 0 or NOT_MINE.
@@ -7365,7 +7432,7 @@ imp_hydrate_old_db:
     ldr w1, [x21, #(HY_ROOTS + 12 * 4)]
     cbz w1, .Lhy_err
     mov x0, x19
-    ADDR x2, imp_hyd_bypass_cb
+    ADDR x2, imp_hyd_audit_cb
     add x3, x21, #HY_CLOSE
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
@@ -8194,6 +8261,9 @@ imp_merge_into_db:
     stp x9, x10, [x0, #EH_HASH]
     ldp x9, x10, [x21, #IM_NOW_RFC]
     stp x9, x10, [x0, #EH_AT]
+    mov x0, x21
+    mov x1, x26
+    bl imp_audit_row
     // labels
     ldr x23, [x26, #I_LABELS]
     ldr w25, [x26, #I_NLABELS]
@@ -9665,23 +9735,29 @@ imp_merge_in_place:
     stp x9, x10, [x0, #IW_LINKS]
     ldp x9, x10, [x28, #MP_UNION]
     stp x9, x10, [x0, #IW_CMTS]
+    mov x3, x0
+    mov x0, x28
+    mov x1, x25
+    mov x2, x24
+    bl imp_audit
+    tbnz x0, #63, .Lmp_no
+    cbz x0, .Lmp_other
+    ldr x10, [x28, #(MP_UNION + 8)]
     ldr w9, [x24, #I_NCOMMENTS]
     cmp x9, x10
     b.ne .Lmp_other                 // the database has comments that the line hasn't
+    b .Lmp_cert
 
-.Lmp_audit:                         // a close that went around the policy: the line says nothing of it
-    ldp x9, x10, [x20, #(HY_CLOSE + V_P)]
-1:  cbz x10, 2f
-    stp x9, x10, [x28, #MP_TMP]
-    mov x0, x9
-    add x1, x25, #IA_TARGET_ID
-    bl imp_str_eq_str
-    cbnz x0, .Lmp_other
-    ldp x9, x10, [x28, #MP_TMP]
-    add x9, x9, #16
-    sub x10, x10, #1
-    b 1b
-2:  add x0, x28, #MP_CERTS
+.Lmp_audit:                         // the line's payload is the database's. What of a close around a policy?
+    mov x0, x28
+    mov x1, x25
+    mov x2, x24
+    mov x3, #0
+    bl imp_audit
+    tbnz x0, #63, .Lmp_no
+    cbz x0, .Lmp_other
+.Lmp_cert:
+    add x0, x28, #MP_CERTS
     mov x1, #KV_SIZE
     bl imp_vec_push
     ldp x9, x10, [x25, #IA_TARGET_ID]
@@ -9920,6 +9996,78 @@ imp_merge_in_place:
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_audit(x0 = MP *, x1 = const IA *, x2 = const ISSUE * of the line, x3 = its IMPORT_ROW * or 0) -> 1 if the line says of a close around a
+// policy what the database has of it then, 0 if not, or NOT_MINE. An issue without a row in `close_metadata` gets the line's.
+.p2align 2
+imp_audit:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79], [sp, #80..95] = STR: what a line says of the row that is there, and what this line says
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    stp xzr, xzr, [sp, #64]
+    stp xzr, xzr, [sp, #80]
+    ldr x22, [x2, #I_BYPASS]
+    cbz x22, 1f
+    ldr x9, [x22, #(4 * DV_SIZE + DV_INT)]
+    cmp x9, #0
+    csel x22, x22, xzr, ne          // `false` is as good as nothing
+1:  ldr x9, [x19, #MP_HY]
+    add x9, x9, #HY_CLOSE
+    ldp x23, x24, [x9, #V_P]
+2:  cbz x24, 4f
+    add x0, x23, #AU_ID
+    add x1, x20, #IA_TARGET_ID
+    bl imp_str_eq_str
+    cbnz x0, 3f
+    add x23, x23, #AU_SIZE
+    sub x24, x24, #1
+    b 2b
+3:  ldr x0, [x23, #AU_VALS]
+    add x1, sp, #64
+    bl SYM(bypass_text)
+    cbnz x0, 9f
+    cbz x22, 35f
+    mov x0, x22
+    add x1, sp, #80
+    bl SYM(bypass_text)
+    cbnz x0, 9f
+35: add x0, sp, #64
+    add x1, sp, #80
+    bl imp_str_eq_str
+    b 10f
+
+4:  cbz x22, 8f
+    ldr x0, [x19, #MP_HY]
+    add x0, x0, #HY_CLOSE
+    mov x1, #AU_SIZE
+    bl imp_vec_push
+    ldp x9, x10, [x20, #IA_TARGET_ID]
+    stp x9, x10, [x0, #AU_ID]
+    str x22, [x0, #AU_VALS]
+    cbnz x21, 5f
+    add x0, x19, #MP_ROWS
+    mov x1, #IW_SIZE
+    bl imp_vec_push
+    mov x21, x0
+    mov w9, #IW_NOTHING
+    str w9, [x21, #IW_KIND]
+    ldp x9, x10, [x20, #IA_TARGET_ID]
+    stp x9, x10, [x21, #IW_ID]
+5:  str x22, [x21, #IW_AUDIT]
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96

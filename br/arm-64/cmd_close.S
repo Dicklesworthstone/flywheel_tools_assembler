@@ -4099,6 +4099,7 @@ cl_reopen_cb:
     ldr w10, [x9, #I_BITS]
     bic w10, w10, #IB_TERMINAL
     str w10, [x9, #I_BITS]
+    str xzr, [x9, #I_BYPASS]
     ldp x10, x11, [x20, #CCX_NOW_STR]
     stp x10, x11, [x9, #I_UPDATED_AT]
     ldr x10, [x20, #CCX_NOW]

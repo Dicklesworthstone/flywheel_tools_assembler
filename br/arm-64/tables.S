@@ -3759,6 +3759,91 @@ cbnz x0, 9f
     add sp, sp, #320
     ret
 
+// tb_audit_put(x0 = TB_CTX *, x1 = const STR *issue_id, x2 = DB_VAL[8] with columns 4 to 6): INSERT OR IGNORE. 0 or NOT_MINE.
+tb_audit_put:
+    sub sp, sp, #112
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79] = VEC, [sp, #80..95] = STR record, [sp, #96] = the row's number
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_CM_AUTO)]
+    mov x2, x20
+    add x3, sp, #48
+    bl tb_find_all_text
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + V_N)]
+    cbnz x9, 8f                     // there is one, and it stays
+    mov x0, #(8 * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #DB_VAL_TEXT
+    str x9, [x22, #DV_TYPE]
+    ldp x9, x10, [x20]
+    stp x9, x10, [x22, #DV_PTR]
+    mov x9, #DB_VAL_TEXT            // recorded_at is CURRENT_TIMESTAMP
+    str x9, [x22, #(7 * DV_SIZE + DV_TYPE)]
+    ldp x9, x10, [x19, #TC_NOW_SPACE]
+    stp x9, x10, [x22, #(7 * DV_SIZE + DV_PTR)]
+    mov x9, #(4 * DV_SIZE)
+1:  ldr x10, [x21, x9]
+    str x10, [x22, x9]
+    add x9, x9, #8
+    cmp x9, #(7 * DV_SIZE)
+    b.lo 1b
+    mov x0, x22
+    mov x1, #8
+    add x2, sp, #80
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CLOSE_META)]
+    add x2, sp, #96
+    bl SYM(table_last)
+    cbnz x0, 9f
+    ldr x9, [sp, #96]
+    add x9, x9, #1
+    str x9, [sp, #96]
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CLOSE_META)]
+    ldr x2, [sp, #96]
+    add x3, sp, #80
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CM_AUTO)]
+    mov x2, x22
+    ldr x3, [sp, #96]
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CM_REC)]
+    add x2, x22, #(7 * DV_SIZE)
+    ldr x3, [sp, #96]
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]        // bypassed_policy is 1, or there would be no row
+    ldr w1, [x19, #(TC_ROOTS + TR_CM_BYP)]
+    add x2, x22, #(4 * DV_SIZE)
+    ldr x3, [sp, #96]
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #112
+    ret
+
 // ---- child_counters (table + 1 index: TR_CC_AUTO) ----
 
 // tb_child_counter_update(x0 = TB_CTX *tc, x1 = const STR *child_id) -> 0 or NOT_MINE.
@@ -8460,6 +8545,8 @@ tb_import_row:
     mov x19, x0
     mov x20, x1
     ldr w9, [x20, #IW_KIND]
+    cmp w9, #IW_NOTHING
+    b.eq 88f
     cmp w9, #IW_COMMENTS
     b.eq 7f
     ldr x21, [x20, #IW_VALS]
@@ -8575,7 +8662,13 @@ tb_import_row:
     add x23, x23, #IWC_SIZE
     sub x24, x24, #1
     b 85b
-88: mov x0, #0
+88: ldr x2, [x20, #IW_AUDIT]
+    cbz x2, 89f
+    mov x0, x19
+    add x1, x20, #IW_ID
+    bl tb_audit_put
+    b 10f
+89: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x23, x24, [sp, #48]

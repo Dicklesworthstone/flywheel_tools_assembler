@@ -38,6 +38,8 @@
 #define IS_FLAG 7        // 0 or 1. The offset is the bit
 #define COLUMNS 39
 
+BSS_SYM(rw_stop, 8, 3)              // 1: an import found settings that end the command, also if it asks again
+
 // What the walks of rows_set share
 #define W_DB 0
 #define W_SET 8
@@ -300,12 +302,20 @@ FN(row_issue)
     ldr w10, [x19, #I_BITS]
     orr w10, w10, #IB_TERMINAL
     str w10, [x19, #I_BITS]
-82: ldp x0, x1, [x19, #I_STATUS]
+82: mov x23, #0                     // 1: `br` reads this row, but it checks more in a file and at a change
+    ldp x0, x1, [x19, #I_STATUS]
+    cbz x1, 821f
     bl rw_is_word
     cbz x0, 9f
-    ldp x0, x1, [x19, #I_TYPE]
+    b 822f
+821: mov x23, #1
+822: ldp x0, x1, [x19, #I_TYPE]
+    cbz x1, 823f
     bl rw_is_word
     cbz x0, 9f
+    b 824f
+823: mov x23, #1
+824:
     ldr x9, [x19, #(I_SOURCE_REPO + 8)]
     cbz x9, 9f
     ldp x9, x10, [x19, #I_EXTERNAL_REF]
@@ -324,9 +334,9 @@ FN(row_issue)
     ldr x11, [x19, #I_UPDATED_SEC]
     ldr w12, [x19, #I_UPDATED_NS]
     cmp x11, x9
-    b.lt 9f
+    b.lt 841f
     ccmp x12, x10, #2, eq
-    b.lo 9f
+    b.lo 841f
     ldr w11, [x19, #I_BITS]         // closed, and since when: both or neither
     ldr x12, [x19, #I_CLOSED_AT]
     tst w11, #IB_TERMINAL
@@ -334,15 +344,22 @@ FN(row_issue)
     cmp x12, #0
     cset w14, ne
     cmp w13, w14
-    b.ne 9f
+    b.ne 841f
     cbz w13, 85f
     ldr x11, [sp, #RI_CLOSED]
     ldr w12, [sp, #(RI_CLOSED + 8)]
     cmp x11, x9
-    b.lt 9f
+    b.lt 841f
     ccmp w12, w10, #2, eq
-    b.lo 9f
-85: mov x0, #0
+    b.hs 85f
+841: mov x23, #1
+85: cbz x23, 86f
+    bl SYM(setup_only_reads)
+    cbz x0, 9f
+    ldr w9, [x19, #I_BITS]
+    orr w9, w9, #IB_ODD
+    str w9, [x19, #I_BITS]
+86: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x25, x26, [sp, #64]
@@ -504,6 +521,21 @@ rw_has_row:
     mov x0, #1
     ret
 
+// rw_settings(x0 = DB *, x1 = SETUP *): 0 if the rows of `config` are sound, with SU_BAD_PREFIX, else NOT_MINE
+rw_settings:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    add x3, sp, #16                 // V_*, 32 bytes, and the SETUP behind them
+    stp xzr, xzr, [x3]
+    stp xzr, xzr, [x3, #16]
+    str x1, [x3, #32]
+    str xzr, [x1, #SU_BAD_PREFIX]
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    ADDR x2, rw_config_row
+    bl SYM(tree_walk)
+    ldp x29, x30, [sp], #64
+    ret
+
 // int64_t store_ready(DB *, SETUP *): 0 if `br` answers a read from the rows as they are (S13.3.1, S13.3.10.1), else NOT_MINE:
 // it would import the file first, or it stops at a merge half done.
 #define SR_META 48
@@ -538,16 +570,9 @@ FN(store_ready)
     mov w2, #1
     bl SYM(root_check)
     cbnz x0, 9f
-    // The settings
-    add x3, sp, #SR_FILE
-    stp xzr, xzr, [x3]
-    stp xzr, xzr, [x3, #16]
-    str x20, [x3, #32]
-    str xzr, [x20, #SU_BAD_PREFIX]
     mov x0, x19
-    ldr w1, [x19, #DB_ROOT_CONFIG]
-    ADDR x2, rw_config_row
-    bl SYM(tree_walk)
+    mov x1, x20
+    bl rw_settings
     cbnz x0, 9f
     // Who waits: the table, unless it is stale
     add x0, x21, #M_WAITS
@@ -706,6 +731,9 @@ rw_db:
     mov x19, x0
     ldr x20, [x19, #SU_OPENED]
     cbnz x20, 8f
+    ADDR x9, SYM(rw_stop)
+    ldr x9, [x9]
+    cbnz x9, 8f
     mov x0, #SN_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
@@ -726,14 +754,18 @@ rw_db:
     mov x1, x19
     bl SYM(store_ready)
     cbz x0, 7f
+    mov x0, x21                     // the import loads the whole configuration, and stops at a prefix that can't be used
+    mov x1, x19
+    bl rw_settings
+    cbnz x0, 8f
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbnz x9, 8f
 1:  // An older schema, or a file that has changed since: br takes it over before it answers
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 8f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tbnz x9, #1, 8f                 // F_NO_DB
-    bl SYM(setup_db_place)
-    cbnz x0, 8f
     bl SYM(setup_no_auto_import)
     cbnz x0, 8f
     mov w0, #OPT_ALLOW_STALE
@@ -751,6 +783,16 @@ rw_db:
     mov x1, x21
     bl SYM(db_open)
     cbnz x0, 8f
+    mov x0, x21                     // the import takes the settings over as they are
+    mov x1, x19
+    bl rw_settings
+    cbnz x0, 6f
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbz x9, 7f
+6:  ADDR x9, SYM(rw_stop)
+    mov x10, #1
+    str x10, [x9]
+    b 8f
 7:  mov x20, x21
     str x20, [x19, #SU_OPENED]
 8:  mov x0, x20
@@ -940,8 +982,13 @@ rw_link:
     ldr w9, [sp, #56]
     str w9, [x19, #D_CREATED_NS]
     ldp x0, x1, [x19, #D_TYPE]
+    cbz x1, 3f
     bl rw_is_word
     cbz x0, 9f
+    b 4f
+3:  bl SYM(setup_only_reads)
+    cbz x0, 9f
+4:
     mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -1676,7 +1723,7 @@ rw_config_row:
     mov x0, x21
     ldp x1, x2, [x19]
     bl rw_is
-    cbnz x0, 9f
+    cbnz x0, 11f
     add x21, x21, #16
     sub x22, x22, #1
     b 1b
@@ -1719,6 +1766,18 @@ rw_config_row:
 5:  subs x10, x10, #1
     b.ne 4b
     b 8f
+11: mov x0, x19                     // the prefix twice: the last one counts, and these three don't ask for it
+    ADDR x1, rw_prefix
+    mov x2, #12
+    bl rw_is
+    cbz x0, 9f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_LIST
+    b.eq 7f
+    cmp x0, #CMD_READY
+    b.eq 7f
+    cmp x0, #CMD_BLOCKED
+    b.ne 9f
 7:  ldr x9, [x20, #32]
     mov x10, #1
     str x10, [x9, #SU_BAD_PREFIX]

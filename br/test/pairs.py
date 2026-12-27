@@ -12,6 +12,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --db                 br makes the database first; else each program finds only issues.jsonl
   --jsonl FILE         another issues.jsonl; --add LINE one more line; --swap 'OLD=>NEW' in its text
   --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
+  --sql TEXT           SQL that another program runs on the database that br has made (--db), for rows that this br wouldn't write itself
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder.
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
@@ -47,7 +48,7 @@ ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recove
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--env", "--put", "--link", "--mode")
+WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode")
 
 
 def wrong(text):
@@ -83,7 +84,7 @@ def compare(port, words, base):
     text = "".join(json.dumps(i, separators=(",", ":")) + "\n" for i in ISSUES)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
-    place_it, later, has_db, at = [], None, False, 0
+    place_it, later, sql, has_db, at = [], None, [], False, 0
     while at < len(head):
         word = head[at]
         value = head[at + 1] if word in WITH_VALUE and at + 1 < len(head) else ""
@@ -106,6 +107,8 @@ def compare(port, words, base):
             if old not in (later or text):
                 wrong(f"--later: {old!r} isn't in the text")
             later = (later or text).replace(old, new)
+        elif word == "--sql":
+            sql.append(value)
         elif word == "--env" and "=" not in value:
             env.pop(value, None)
         elif word == "--env":
@@ -144,6 +147,11 @@ def compare(port, words, base):
         here = {k: v.replace("HERE", str(place)) for k, v in env.items()}
         if has_db:
             subprocess.run([shutil.which("br"), "list", "--json"], cwd=place, env=here, capture_output=True, check=True)
+        if sql:
+            con = sqlite3.connect(f"file:{place}/.beads/beads.db?mode=rw", uri=True)
+            con.executescript(";".join(sql))
+            con.execute("pragma wal_checkpoint(truncate)")
+            con.close()
         if later is not None:
             (place / ".beads/issues.jsonl").write_text(later)
         said[side] = []

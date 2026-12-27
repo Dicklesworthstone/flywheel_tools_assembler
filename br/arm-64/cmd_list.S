@@ -2510,14 +2510,16 @@ ls_json_field_entry:
     b 60f
 116: // closed_at
     ldr w9, [x20, #I_BITS]
-    tst w9, #IB_TERMINAL
-    b.eq 65f
-    ldr x9, [x20, #(I_CLOSED_AT + 8)]
+    ldr x10, [x20, #(I_CLOSED_AT + 8)]
     mov x1, #I_CLOSED_AT
-    mov x10, #I_UPDATED_AT
-    cmp x9, #0
-    csel x1, x1, x10, ne
+    tbnz w9, #6, .Lls_odd_json      // IB_ODD: such a row says itself whether it has the date
+    tbz w9, #4, 65f                 // !IB_TERMINAL
+    cbnz x10, 50f
+    mov x1, #I_UPDATED_AT
     b 50f
+.Lls_odd_json:
+    cbnz x10, 50f
+    b 65f
 120: // estimated_minutes
     ldr w9, [x20, #I_BITS]
     tst w9, #IB_MINUTES
@@ -2783,12 +2785,15 @@ ls_csv_cell:
 81: ldp x0, x1, [x19, #I_UPDATED_AT]
     b 85f
 82: ldr w9, [x19, #I_BITS]
-    tst w9, #IB_TERMINAL
-    b.eq 90f
     ldp x0, x1, [x19, #I_CLOSED_AT]
+    tbnz w9, #6, .Lls_odd_csv       // IB_ODD
+    tbz w9, #4, 90f                 // !IB_TERMINAL
     cbnz x1, 85f
     ldp x0, x1, [x19, #I_UPDATED_AT]
     b 85f
+.Lls_odd_csv:
+    cbnz x1, 85f
+    b 90f
 83: ldp x0, x1, [x19, #I_DUE_AT]
     b 85f
 84: ldp x0, x1, [x19, #I_DEFER_UNTIL]

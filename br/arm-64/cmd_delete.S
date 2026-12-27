@@ -1473,6 +1473,7 @@ dl_write_cb:
     ldr w9, [x24, #I_BITS]
     orr w9, w9, #IB_TERMINAL
     str w9, [x24, #I_BITS]
+    str xzr, [x24, #I_BYPASS]
     mov x0, x24
     add x1, x19, #WC_CH_NOW
     bl dl_set_updated_now

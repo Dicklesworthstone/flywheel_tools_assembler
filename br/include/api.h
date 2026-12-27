@@ -288,6 +288,7 @@ uint64_t k_has(const uint8_t *p, uint64_t n, const uint8_t *part, uint64_t m);  
 void out_quoted(const uint8_t *p, uint64_t n);                   /* a JSON string with its quotes, as serde_json writes it */
 void out_u64(uint64_t value);
 void out_i64(int64_t value);
+int64_t bypass_text(const DB_VAL row[8], STR *out);             /* what a line says of a row of close_metadata: empty if nothing was bypassed */
 int64_t json_unescape(const uint8_t *p, uint64_t n, STR *out);   /* the inside of a JSON string. NOT_MINE if it is malformed */
 int64_t date_read(const uint8_t *p, uint64_t n, DATE *out);
 void out_date(const DATE *date);                                 /* as specs/Dates.antt `shown`, without quotes */
@@ -455,6 +456,7 @@ int64_t index_drop(PAGER *pager, uint32_t root, const STR *key);
 int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold);       /* 0 or -errno */
 int64_t sync_lock(SETUP *setup, HOLD *hold);                        /* .sync.lock for the export behind a command. 0: held, or this command has none; 1: somebody else has it; -errno: it can't be opened. Before anything is written */
 void log_given(void);                                                /* main.S: RUST_LOG in the environment again as it was given, before a program is started */
+uint64_t setup_only_reads(void);                                     /* setup.S: 1 if this command changes no issue and no file of issues. sync isn't one of them */
 int64_t sync_settle(uint64_t status);                               /* main.S: .sync.lock behind such a command that changed nothing. 0 or NOT_MINE */
 int64_t jsonl_witness(const char *path, const STR *hash, STR *witness, STR *mtime, STR *size);   /* import.S: the three rows' texts, of the file as it lies there. 0, or 1 if it can't be looked at */
 
