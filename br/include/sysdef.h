@@ -2,6 +2,10 @@
 #ifndef BR_SYSDEF_H
 #define BR_SYSDEF_H
 
+#if defined(__APPLE__) && !defined(OS_MAC)      /* as in asm.h, for the tests in C */
+#define OS_MAC 1
+#endif
+
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR 2
@@ -12,6 +16,13 @@
 #define PROT_WRITE 2
 #define MAP_PRIVATE 2
 #define AT_ENOENT 2
+#define E_NOENT 2
+#define E_ACCES 13
+#define E_EXIST 17
+#define LOCK_SH 1
+#define LOCK_EX 2
+#define LOCK_NB 4
+#define LOCK_UN 8
 
 #ifdef OS_MAC
 #define O_NONBLOCK 0x4
@@ -32,6 +43,13 @@
 #define STAT_UID_OFF 16    /* u32 */
 #define STAT_GID_OFF 20
 #define AT_SYMLINK_NOFOLLOW 0x20
+#define AT_FDCWD (-2)
+#define E_WOULDBLOCK 35
+#define F_SETLK 8
+#define F_FULLFSYNC 51
+#define F_RDLCK 1
+#define F_UNLCK 2
+#define F_WRLCK 3
 #define DE_TYPE 20         /* an entry of a folder: u16 length at 16, u8 type, name */
 #define DE_NAME 21
 #define STAT_STRUCT 144
@@ -49,6 +67,11 @@
 #define STAT_CTIME_OFF 104
 #define STAT_STRUCT 144
 #define AT_SYMLINK_NOFOLLOW 0x100
+#define E_WOULDBLOCK 11
+#define F_SETLK 6
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
 #define DE_TYPE 18
 #define DE_NAME 19
 #if defined(__aarch64__) && !defined(BR_FOR_X64)
@@ -60,11 +83,14 @@
 #define STAT_GID_OFF 28
 #define NR_newfstatat 79
 #define NR_geteuid 175
+#define NR_fcntl 25
 #define NR_ioctl 29
 #define NR_flock 32
 #define NR_mkdirat 34
 #define NR_unlinkat 35
 #define NR_renameat 38
+#define NR_ftruncate 46
+#define NR_fchmodat 53
 #define NR_openat 56
 #define NR_close 57
 #define NR_getdents64 61
@@ -72,15 +98,18 @@
 #define NR_read 63
 #define NR_write 64
 #define NR_pread64 67
+#define NR_pwrite64 68
 #define NR_readlinkat 78
 #define NR_fstat 80
 #define NR_fsync 82
 #define NR_exit_group 94
+#define NR_nanosleep 101
 #define NR_clock_gettime 113
 #define NR_getpid 172
 #define NR_munmap 215
 #define NR_execve 221
 #define NR_mmap 222
+#define NR_getrandom 278
 #else
 #define O_DIRECTORY 0x10000
 #define O_NOFOLLOW 0x20000
@@ -99,10 +128,19 @@
 #define NR_munmap 11
 #define NR_ioctl 16
 #define NR_pread64 17
+#define NR_pwrite64 18
+#define NR_nanosleep 35
 #define NR_getpid 39
 #define NR_execve 59
+#define NR_fcntl 72
 #define NR_flock 73
 #define NR_fsync 74
+#define NR_ftruncate 77
+#define NR_rename 82
+#define NR_mkdir 83
+#define NR_unlink 87
+#define NR_readlink 89
+#define NR_chmod 90
 #define NR_getdents64 217
 #define NR_clock_gettime 228
 #define NR_exit_group 231
@@ -111,6 +149,7 @@
 #define NR_unlinkat 263
 #define NR_renameat 264
 #define NR_readlinkat 267
+#define NR_getrandom 318
 #endif
 #define AT_FDCWD (-100)
 #endif

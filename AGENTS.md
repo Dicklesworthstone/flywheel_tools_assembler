@@ -34,14 +34,23 @@ In this order. Don't guess, and don't remember `br`: look.
 
 - `br/include/layout.h` (struct offsets) and `br/include/api.h` (each function that a module offers) are the contract between modules.
   layout.h has one owner, the orchestrator: ask. In api.h you may add to your own module's part.
-- `br/arm-64/NAME.S` and `br/x86-64/NAME.S`: the same module, the same functions, on both machines. A bead is done with both.
-- Every global function has the platform's C ABI. Say above it what it takes, returns, and expects. Callee-saved registers are saved.
-  x86-64: `rsp` is 16-aligned at each `call`, and `vzeroupper` comes before `ret` where `ymm` was used.
+- **A module is written once, for arm64: `br/arm-64/NAME.S`.** `br/build.sh` translates it for x86-64 with `br/tools/a2x.py`. By hand for each
+  machine are only `rt`, `kern`, `text` and `shablock`. Never write `br/x86-64/NAME.S` for another module. What the translator needs:
+  - A function's answer is in a register, never in the flags. Flags don't live across a `bl`.
+  - A frame begins with `stp x29, x30, [sp, #-N]!`, or with `sub sp, sp, #N` and right behind it `stp x29, x30, [sp]`. N is a multiple of 16.
+    Only `x15` may hold a return address in a function without a frame.
+  - x18 is never used. More than five arguments (`x5` and up) only between modules that are translated, never to `rt`, `kern`, `text`, `shablock`.
+  - The system's own numbers (`O_*`, ..) are loaded with `NUMBER w1, (O_RDONLY | O_NOFOLLOW)`. Ask `#ifdef OS_MAC`, never `__APPLE__`.
+  - A line that it doesn't know stops the build and is named. Use a plainer instruction. The translator is the orchestrator's: ask for a new form.
+- After each change: `bash br/build.sh` for all four targets. If x86-64 differs from arm64 in anything, tell the orchestrator at once.
+- Every global function has the arm64 C ABI. Say above it what it takes, returns, and expects. Callee-saved registers are saved.
+  In the modules by hand for x86-64: `rsp` is 16-aligned at each `call`, and `vzeroupper` comes before `ret` where `ymm` was used.
 - Only `rt.S` makes system calls. Memory comes from `arena_alloc`. Nothing is freed.
+- This repository is public, and a commit can be out a minute later: no names of hosts or people, no home folders, nothing from a real tracker.
 - Never read past the end of a text, not even inside a page: files are mapped, and the next page may not be there.
 - Vectors for what is long (scans, hashes, compares), plain code for the rest. The processors: x86-64-v3 with SHA, and armv8 with crypto.
-- `bash br/build.sh mac-arm64` assembles and links in a second. Build all four targets before you hand over. Look at `rt.S`, `main.S`
-  and `cmd_version.S` for how things are written here.
+- `bash br/build.sh mac-arm64` assembles and links in a second. Build all four targets before you hand over. Look at `cmd_show.S`, `main.S`
+  and `record.S` for how things are written here.
 - **This Mac is very busy.** Here only: assemble, and run your own small tests. Batches (conformance, fuzzing, timing) are the
   orchestrator's, on a Linux host. Don't use cargo, and don't start anything that runs for more than a minute.
 
@@ -61,7 +70,7 @@ In this order. Don't guess, and don't remember `br`: look.
 
 - `br ready --json`, then `br update ID --status in_progress --assignee NAME`. Beads are in this repository's `.beads/`. Use the
   installed `br`, not the one that we build.
-- Agent Mail, project `/Users/jemanuel/projects/flywheel_tools_assembler`: register, reserve your files, mail short facts that others need
+- Agent Mail, with this folder's absolute path as the project: register, reserve your files, mail short facts that others need
   (a function that is there now, a trap you hit). **If mail is down (it was at the start), use
   `br comments add BEAD --message "..."`** on the bead of whom it concerns, look at your own bead's comments between steps, and go on: the files
   that your bead names are yours, and no others.

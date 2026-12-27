@@ -83,6 +83,32 @@ int64_t issue_all(SETUP *setup, SET *out);                       /* every issue 
 int64_t issue_said(SETUP *setup, const SET *set, const STR *part, uint8_t *marks);   /* marks each issue with the part in a comment */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
 
+/* rt.S, what a write needs of the system. Each gives a result of 0 and up, or -errno. The program handles no signals,
+ * so no call comes back interrupted. The numbers (LOCK_*, F_*LCK, E_*, AT_FDCWD) are in sysdef.h. */
+int64_t sys_open(const char *path, uint64_t flags, uint64_t mode);
+int64_t sys_close(int64_t fd);
+int64_t sys_read(int64_t fd, void *p, uint64_t n);
+int64_t sys_write(int64_t fd, const void *p, uint64_t n);
+int64_t sys_fstat(int64_t fd, void *stat);                       /* STAT_* in sysdef.h */
+int64_t sys_statat(int64_t folder, const char *name, void *stat);   /* no link is followed */
+void sys_clock(uint64_t now[2]);                                 /* seconds and nanoseconds since 1970 */
+int64_t write_all(int64_t fd, const uint8_t *p, uint64_t n);     /* all of it. 0 or -errno */
+int64_t sys_stat(const char *path, void *stat);                  /* follows links. sys_statat(AT_FDCWD, ..) doesn't */
+int64_t sys_rename(const char *from, const char *to);
+int64_t sys_unlink(const char *path);
+int64_t sys_mkdir(const char *path, uint64_t mode);
+int64_t sys_chmod(const char *path, uint64_t mode);
+int64_t sys_fsync(int64_t fd);                                   /* on macOS down to the disk (F_FULLFSYNC), as Rust's sync_all does */
+int64_t sys_ftruncate(int64_t fd, uint64_t size);
+int64_t sys_pread(int64_t fd, void *p, uint64_t n, uint64_t at);
+int64_t sys_pwrite(int64_t fd, const void *p, uint64_t n, uint64_t at);
+int64_t sys_flock(int64_t fd, uint64_t how);                     /* LOCK_*. With LOCK_NB: -EWOULDBLOCK if somebody has it */
+int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   /* fcntl(F_SETLK) on bytes, as SQLite does: F_RDLCK, F_WRLCK, F_UNLCK. Doesn't wait. On macOS it and a flock of the same file see each other */
+int64_t sys_readlink(const char *path, char *p, uint64_t cap);
+int64_t sys_getpid(void);
+int64_t sys_sleep(uint64_t milliseconds);
+int64_t sys_random(void *p, uint64_t n);                         /* n up to 256 */
+
 /* ---- Writing. The order of a write command (write.S):
  *   1. read and check everything, as a read does. Anything odd: NOT_MINE, and nothing is touched.
  *   2. hold_take. Then read again under the locks, since another process may have written. NOT_MINE is still possible.

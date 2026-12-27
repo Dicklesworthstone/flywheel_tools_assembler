@@ -97,6 +97,88 @@ FN(sys_clock)
     xor edi, edi
     CALL_LIBC32 _clock_gettime
 END(sys_clock)
+// ---- What a write needs. api.h says what each is
+FN(sys_rename)
+    CALL_LIBC32 _rename
+END(sys_rename)
+FN(sys_unlink)
+    CALL_LIBC32 _unlink
+END(sys_unlink)
+FN(sys_mkdir)
+    CALL_LIBC32 _mkdir
+END(sys_mkdir)
+FN(sys_chmod)
+    CALL_LIBC32 _chmod
+END(sys_chmod)
+FN(sys_ftruncate)
+    CALL_LIBC32 _ftruncate
+END(sys_ftruncate)
+FN(sys_pread)
+    CALL_LIBC _pread
+END(sys_pread)
+FN(sys_pwrite)
+    CALL_LIBC _pwrite
+END(sys_pwrite)
+FN(sys_flock)
+    CALL_LIBC32 _flock
+END(sys_flock)
+FN(sys_readlink)
+    CALL_LIBC _readlink
+END(sys_readlink)
+FN(sys_getpid)
+    CALL_LIBC32 _getpid
+END(sys_getpid)
+FN(sys_stat)
+    CALL_LIBC32 _stat$INODE64
+END(sys_stat)
+FN(sys_random)
+    CALL_LIBC32 _getentropy
+END(sys_random)
+FN(sys_fsync)
+    mov esi, F_FULLFSYNC
+    xor edx, edx
+    CALL_LIBC32 _fcntl
+END(sys_fsync)
+FN(sys_range_lock)                 // struct flock: start, n, pid (u32), kind (u16), from where (u16)
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov [rsp], rdx
+    mov [rsp + 8], rcx
+    mov dword ptr [rsp + 16], 0
+    mov word ptr [rsp + 20], si
+    mov word ptr [rsp + 22], 0
+    mov esi, F_SETLK
+    mov rdx, rsp
+    xor eax, eax
+    call _fcntl
+    movsxd rax, eax
+    cmp rax, -1
+    jne 1f
+    call ___error
+    movsxd rax, dword ptr [rax]
+    neg rax
+1:  leave
+    ret
+END(sys_range_lock)
+FN(sys_sleep)
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    mov rax, rdi
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    imul rdx, rdx, 1000000
+    mov [rsp], rax
+    mov [rsp + 8], rdx
+    mov rdi, rsp
+    xor esi, esi
+    call _nanosleep
+    movsxd rax, eax
+    leave
+    ret
+END(sys_sleep)
 FN(sys_exit)
     and rsp, -16
     call __exit
@@ -178,6 +260,88 @@ FN(sys_clock)
     xor edi, edi
     CALL_KERNEL NR_clock_gettime
 END(sys_clock)
+// ---- What a write needs. api.h says what each is
+FN(sys_stat)
+    xor r10d, r10d
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, AT_FDCWD
+    CALL_KERNEL NR_newfstatat
+END(sys_stat)
+FN(sys_rename)
+    CALL_KERNEL NR_rename
+END(sys_rename)
+FN(sys_unlink)
+    CALL_KERNEL NR_unlink
+END(sys_unlink)
+FN(sys_mkdir)
+    CALL_KERNEL NR_mkdir
+END(sys_mkdir)
+FN(sys_chmod)
+    CALL_KERNEL NR_chmod
+END(sys_chmod)
+FN(sys_readlink)
+    CALL_KERNEL NR_readlink
+END(sys_readlink)
+FN(sys_pread)
+    mov r10, rcx
+    CALL_KERNEL NR_pread64
+END(sys_pread)
+FN(sys_pwrite)
+    mov r10, rcx
+    CALL_KERNEL NR_pwrite64
+END(sys_pwrite)
+FN(sys_fsync)
+    CALL_KERNEL NR_fsync
+END(sys_fsync)
+FN(sys_ftruncate)
+    CALL_KERNEL NR_ftruncate
+END(sys_ftruncate)
+FN(sys_flock)
+    CALL_KERNEL NR_flock
+END(sys_flock)
+FN(sys_getpid)
+    CALL_KERNEL NR_getpid
+END(sys_getpid)
+FN(sys_random)
+    xor edx, edx
+    mov eax, NR_getrandom
+    syscall
+    xor edx, edx                   // as many as asked for, up to 256: 0 for that
+    test rax, rax
+    cmovns rax, rdx
+    ret
+END(sys_random)
+FN(sys_range_lock)                 // struct flock: kind (u16), from where (u16), start at 8, n at 16, pid at 24
+    sub rsp, 40
+    mov word ptr [rsp], si
+    mov word ptr [rsp + 2], 0
+    mov [rsp + 8], rdx
+    mov [rsp + 16], rcx
+    mov qword ptr [rsp + 24], 0
+    mov esi, F_SETLK
+    mov rdx, rsp
+    mov eax, NR_fcntl
+    syscall
+    add rsp, 40
+    ret
+END(sys_range_lock)
+FN(sys_sleep)
+    sub rsp, 24
+    mov rax, rdi
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    imul rdx, rdx, 1000000
+    mov [rsp], rax
+    mov [rsp + 8], rdx
+    mov rdi, rsp
+    xor esi, esi
+    mov eax, NR_nanosleep
+    syscall
+    add rsp, 24
+    ret
+END(sys_sleep)
 FN(sys_exit)
     mov eax, NR_exit_group
     syscall

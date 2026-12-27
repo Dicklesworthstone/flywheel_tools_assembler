@@ -106,6 +106,90 @@ FN(sys_clock)
     mov w0, #0
     CALL_LIBC32 _clock_gettime
 END(sys_clock)
+// ---- What a write needs. api.h says what each is
+FN(sys_rename)
+    CALL_LIBC32 _rename
+END(sys_rename)
+FN(sys_unlink)
+    CALL_LIBC32 _unlink
+END(sys_unlink)
+FN(sys_mkdir)
+    CALL_LIBC32 _mkdir
+END(sys_mkdir)
+FN(sys_chmod)
+    CALL_LIBC32 _chmod
+END(sys_chmod)
+FN(sys_ftruncate)
+    CALL_LIBC32 _ftruncate
+END(sys_ftruncate)
+FN(sys_pread)
+    CALL_LIBC _pread
+END(sys_pread)
+FN(sys_pwrite)
+    CALL_LIBC _pwrite
+END(sys_pwrite)
+FN(sys_flock)
+    CALL_LIBC32 _flock
+END(sys_flock)
+FN(sys_readlink)
+    CALL_LIBC _readlink
+END(sys_readlink)
+FN(sys_getpid)
+    CALL_LIBC32 _getpid
+END(sys_getpid)
+FN(sys_stat)
+    CALL_LIBC32 _stat
+END(sys_stat)
+FN(sys_random)
+    CALL_LIBC32 _getentropy
+END(sys_random)
+// x0 = fd, x1 = the command, x2 = its argument: variadic, so it goes on the stack here
+rt_fcntl:
+    sub sp, sp, #32
+    stp x29, x30, [sp, #16]
+    add x29, sp, #16
+    str x2, [sp]
+    bl _fcntl
+    sxtw x0, w0
+    cmn x0, #1
+    b.ne 1f
+    bl ___error
+    ldrsw x0, [x0]
+    neg x0, x0
+1:  ldp x29, x30, [sp, #16]
+    add sp, sp, #32
+    ret
+FN(sys_fsync)
+    mov x1, #F_FULLFSYNC
+    mov x2, #0
+    b rt_fcntl
+END(sys_fsync)
+FN(sys_range_lock)                 // struct flock: start, n, pid (u32), kind (u16), from where (u16)
+    ENTER 48
+    stp x2, x3, [sp, #16]
+    str wzr, [sp, #32]
+    strh w1, [sp, #36]
+    strh wzr, [sp, #38]
+    mov x1, #F_SETLK
+    add x2, sp, #16
+    bl rt_fcntl
+    LEAVE 48
+END(sys_range_lock)
+FN(sys_sleep)
+    ENTER 32
+    mov x9, #1000
+    udiv x10, x0, x9
+    msub x11, x10, x9, x0
+    movz x9, #0x4240               // 1,000,000
+    movk x9, #0xf, lsl #16
+    mul x11, x11, x9
+    stp x10, x11, [sp, #16]
+    add x0, sp, #16
+    mov x1, #0
+    bl _nanosleep
+    sxtw x0, w0
+    LEAVE 32
+END(sys_sleep)
 FN(sys_exit)
     bl __exit
     brk #1
@@ -186,6 +270,101 @@ FN(sys_clock)
     mov x0, #0
     CALL_KERNEL NR_clock_gettime
 END(sys_clock)
+// ---- What a write needs. api.h says what each is
+FN(sys_stat)
+    mov x3, #0
+    mov x2, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    CALL_KERNEL NR_newfstatat
+END(sys_stat)
+FN(sys_rename)
+    mov x3, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    mov x2, #AT_FDCWD
+    CALL_KERNEL NR_renameat
+END(sys_rename)
+FN(sys_unlink)
+    mov x2, #0
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    CALL_KERNEL NR_unlinkat
+END(sys_unlink)
+FN(sys_mkdir)
+    mov x2, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    CALL_KERNEL NR_mkdirat
+END(sys_mkdir)
+FN(sys_chmod)
+    mov x2, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    CALL_KERNEL NR_fchmodat
+END(sys_chmod)
+FN(sys_readlink)
+    mov x3, x2
+    mov x2, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    CALL_KERNEL NR_readlinkat
+END(sys_readlink)
+FN(sys_fsync)
+    CALL_KERNEL NR_fsync
+END(sys_fsync)
+FN(sys_ftruncate)
+    CALL_KERNEL NR_ftruncate
+END(sys_ftruncate)
+FN(sys_pread)
+    CALL_KERNEL NR_pread64
+END(sys_pread)
+FN(sys_pwrite)
+    CALL_KERNEL NR_pwrite64
+END(sys_pwrite)
+FN(sys_flock)
+    CALL_KERNEL NR_flock
+END(sys_flock)
+FN(sys_getpid)
+    CALL_KERNEL NR_getpid
+END(sys_getpid)
+FN(sys_random)
+    mov x2, #0
+    mov x8, #NR_getrandom
+    svc #0
+    cmp x0, #0                     // as many as asked for, up to 256: 0 for that
+    csel x0, x0, xzr, lt
+    ret
+END(sys_random)
+FN(sys_range_lock)                 // struct flock: kind (u16), from where (u16), start at 8, n at 16, pid at 24
+    sub sp, sp, #32
+    strh w1, [sp]
+    strh wzr, [sp, #2]
+    stp x2, x3, [sp, #8]
+    str xzr, [sp, #24]
+    mov x1, #F_SETLK
+    mov x2, sp
+    mov x8, #NR_fcntl
+    svc #0
+    add sp, sp, #32
+    ret
+END(sys_range_lock)
+FN(sys_sleep)
+    sub sp, sp, #16
+    mov x9, #1000
+    udiv x10, x0, x9
+    msub x11, x10, x9, x0
+    movz x9, #0x4240               // 1,000,000
+    movk x9, #0xf, lsl #16
+    mul x11, x11, x9
+    stp x10, x11, [sp]
+    mov x0, sp
+    mov x1, #0
+    mov x8, #NR_nanosleep
+    svc #0
+    add sp, sp, #16
+    ret
+END(sys_sleep)
 FN(sys_exit)
     mov x8, #NR_exit_group
     svc #0
