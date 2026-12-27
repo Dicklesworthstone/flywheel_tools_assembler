@@ -641,14 +641,27 @@ lb_push_i64:
     ldp x29, x30, [sp], #64
     ret
 
-// lb_finish_note(x0 = LBUF *b) -> x0 = 2. Publishes b into CTX_NOTE and clears CTX_CMD/CTX_OUT.
+// lb_finish_note(x0 = LBUF *b) -> x0 = 2. Publishes b into CTX_NOTE and clears CTX_CMD/CTX_OUT. The styles stay in it where standard error
+// takes colors. Elsewhere they are taken out as anstream does it, and with them every escape in the words of the user.
 lb_finish_note:
-    ldp x9, x10, [x0, #LB_PTR]
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, #2
+    bl SYM(clap_colored)
+    cbnz x0, 1f
+    ldp x0, x1, [x19, #LB_PTR]
+    bl SYM(ansi_strip)
+    str x0, [x19, #LB_LEN]
+1:  ldp x9, x10, [x19, #LB_PTR]
     ADDR x11, SYM(g_ctx)
     stp x9, x10, [x11, #CTX_NOTE]
     stp xzr, xzr, [x11, #CTX_OUT_PTR]
     str xzr, [x11, #CTX_CMD]
     mov x0, #2
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // ---- Exact Rust String::from_utf8_lossy (RFC 3629 maximal subpart -> U+FFFD) ----
@@ -2303,10 +2316,16 @@ l_push_pv_u16_list:
     mov x0, x19
     ADDR x1, str_comma_sp
     bl lb_push_c
-11: ldrh w9, [x21, x23, lsl #1]
+11: mov x0, x19
+    ADDR x1, str_green
+    bl lb_push_c
+    ldrh w9, [x21, x23, lsl #1]
     ADDR x10, line_ustrpool
     add x1, x10, x9
     mov x0, x19
+    bl lb_push_c
+    mov x0, x19
+    ADDR x1, str_off
     bl lb_push_c
     add w23, w23, #1
     b 1b
@@ -2321,7 +2340,7 @@ l_push_pv_u16_list:
 
 // l_push_usage_tail(x0 = LBUF *b, x1 = usage_p, x2 = usage_n, w3 = with_try_help)
 l_push_usage_tail:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-64]!               // [sp, #48]: STR, the styled line
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -2332,9 +2351,12 @@ l_push_usage_tail:
     mov x0, x19
     ADDR x1, str_nl_usage
     bl lb_push_c
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #48
+    bl SYM(clap_usage)
     mov x0, x19
-    mov x1, x20
-    mov x2, x21
+    ldp x1, x2, [sp, #48]
     bl lb_push_n
     cbz w22, 1f
     mov x0, x19
@@ -2408,8 +2430,8 @@ l_err_unknown_arg:
     ldr x1, [x20, #FS_MATCH]
     bl lb_push_c
     mov x0, x24
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     mov w25, #1
 1:  mov w26, #0                     // has_sub_tip
     cbz x20, 2f
@@ -2436,8 +2458,8 @@ l_err_unknown_arg:
     mov x1, x19
     bl lb_push_c
     mov x0, x24
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
 4:  cbz w26, 5f
     mov x0, x24
     ADDR x1, str_tip_sq
@@ -2527,8 +2549,8 @@ l_err_invalid_subcmd:
     mov x1, x20
     bl lb_push_c
     mov x0, x24
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     cbz x22, 3f
     mov x0, x24
     cmp x22, #1
@@ -2548,11 +2570,14 @@ l_err_invalid_subcmd:
     mov w1, #'\''
     bl lb_push_b
     mov x0, x24
+    ADDR x1, str_green
+    bl lb_push_c
+    mov x0, x24
     ldr x1, [x21, x25, lsl #3]
     bl lb_push_c
     mov x0, x24
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     add x25, x25, #1
     b 2b
 3:  cbz w23, 5f
@@ -2583,8 +2608,8 @@ l_err_invalid_subcmd:
     mov x1, x20
     bl lb_push_c
     mov x0, x24
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
 5:  mov x0, x24
     mov x1, x19
     bl l_push_default_usage_tail
@@ -2615,8 +2640,8 @@ l_err_unrecognized_subcmd:
     mov x1, x20
     bl lb_push_c
     mov x0, x21
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     mov x0, x21
     mov x1, x19
     bl l_push_default_usage_tail
@@ -2645,8 +2670,8 @@ l_err_help_sub_unrecognized:
     mov x1, x20
     bl lb_push_c
     mov x0, x21
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     ADDR x9, line_help_sub_usage
     ldrh w10, [x9, x19, lsl #1]
     ADDR x11, line_ustrpool
@@ -2704,13 +2729,19 @@ l_err_missing_subcmd:
     mov x0, x20
     ADDR x1, str_comma_sp
     bl lb_push_c
-11: add w9, w22, w24
+11: mov x0, x20
+    ADDR x1, str_green
+    bl lb_push_c
+    add w9, w22, w24
     ADDR x10, line_usubs
     add x10, x10, x9, lsl #2
     ldrh w11, [x10, #USR_NAME_OFF]
     ADDR x12, line_ustrpool
     add x1, x12, x11
     mov x0, x20
+    bl lb_push_c
+    mov x0, x20
+    ADDR x1, str_off
     bl lb_push_c
     add w24, w24, #1
     b 1b
@@ -2728,18 +2759,13 @@ l_err_missing_subcmd:
     ldp x29, x30, [sp], #96
     ret
 
-// l_err_display_help(x0 = cmd_id) -> 2. The command's short help page into CTX_NOTE.
+// l_err_display_help(x0 = cmd_id) -> 2, or NOT_MINE. The command's short help page into CTX_NOTE.
 l_err_display_help:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    mov x1, #1
-    ADDR x2, SYM(g_ctx)
-    add x2, x2, #CTX_NOTE
-    bl SYM(help_text)
+    bl SYM(help_note)
     ADDR x9, SYM(g_ctx)
-    stp xzr, xzr, [x9, #CTX_OUT_PTR]
     str xzr, [x9, #CTX_CMD]
-    mov x0, #2
     ldp x29, x30, [sp], #16
     ret
 
@@ -2813,8 +2839,8 @@ l_err_conflict:
     ldrh w2, [x21]
     bl l_push_arg_disp
     mov x0, x25
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     b 3f
 1:  mov x0, x25
     mov w1, #':'
@@ -2823,12 +2849,15 @@ l_err_conflict:
 2:  cmp w26, w22
     b.hs 3f
     mov x0, x25
-    ADDR x1, str_nl_2sp
+    ADDR x1, str_nl_2sp_yellow
     bl lb_push_c
     mov x0, x25
     mov x1, x19
     ldrh w2, [x21, x26, lsl #1]
     bl l_push_arg_disp
+    mov x0, x25
+    ADDR x1, str_off
+    bl lb_push_c
     add w26, w26, #1
     b 2b
 3:  mov x0, x25
@@ -2868,7 +2897,7 @@ l_err_missing_req:
 1:  cmp w25, w21
     b.hs 3f
     mov x0, x24
-    ADDR x1, str_nl_2sp
+    ADDR x1, str_nl_2sp_green
     bl lb_push_c
     ldrh w9, [x20, x25, lsl #1]
     mov w10, #CONF_POS0
@@ -2887,7 +2916,10 @@ l_err_missing_req:
     mov x1, x0
     mov x0, x24
     bl l_push_pos_req
-21: add w25, w25, #1
+21: mov x0, x24
+    ADDR x1, str_off
+    bl lb_push_c
+    add w25, w25, #1
     b 1b
 3:  mov x0, x24
     mov x1, x22
@@ -2974,8 +3006,8 @@ l_err_invalid_value:
     mov x1, x19
     bl lb_push_c
     mov x0, x23
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
     mov x0, x23
     ADDR x1, str_lbl_poss_vals
     mov x2, x21
@@ -3011,8 +3043,8 @@ l_err_invalid_value:
     mov x1, x24
     bl lb_push_c
     mov x0, x23
-    mov w1, #'\''
-    bl lb_push_b
+    ADDR x1, str_off_sq
+    bl lb_push_c
 3:  mov x0, x23
     ADDR x1, str_try_help
     bl lb_push_c
@@ -5830,6 +5862,7 @@ line_conflicts:
 line_requires:
     LINE_REQUIRES
 
+// The messages carry clap's styles (error: bold red, what is wrong yellow, what is right green, a literal bold). lb_finish_note takes them out.
 str_opt_now:        .asciz "--now"
 str_opt_jsonl:      .asciz "--jsonl"
 str_gt_dots:        .asciz ">..."
@@ -5839,42 +5872,46 @@ str_sp_flush_grp:   .asciz " <--flush-only>"
 str_nl_lbrack:      .asciz "\n  ["
 str_colon_sp:       .asciz ": "
 str_comma_sp:       .asciz ", "
-str_nl_usage:       .asciz "\n\nUsage: "
-str_try_help:       .asciz "\n\nFor more information, try '--help'.\n"
-str_err_unexp_arg:  .asciz "error: unexpected argument '"
-str_sq_found:       .asciz "' found"
-str_tip_sim_arg:    .asciz "\n\n  tip: a similar argument exists: '--"
-str_tip_pass_val:   .asciz "\n  tip: to pass '"
-str_as_val_use:     .asciz "' as a value, use '-- "
-str_as_val_use_bin: .asciz "' as a value, use '"
+str_nl_usage:       .asciz "\n\n"
+str_try_help:       .asciz "\n\nFor more information, try '\033[1m--help\033[0m'.\n"
+str_err_unexp_arg:  .asciz "\033[1m\033[31merror:\033[0m unexpected argument '\033[33m"
+str_sq_found:       .asciz "\033[0m' found"
+str_tip_sim_arg:    .asciz "\n\n  \033[32mtip:\033[0m a similar argument exists: '\033[32m--"
+str_tip_pass_val:   .asciz "\n  \033[32mtip:\033[0m to pass '\033[33m"
+str_as_val_use:     .asciz "\033[0m' as a value, use '\033[32m-- "
+str_as_val_use_bin: .asciz "\033[0m' as a value, use '\033[32m"
 str_sp_dd_sp:       .asciz " -- "
-str_tip_sq:         .asciz "\n  tip: '"
+str_tip_sq:         .asciz "\n  \033[32mtip:\033[0m '\033[32m"
 str_sp_dd:          .asciz " --"
-str_sq_exists:      .asciz "' exists"
-str_tip_sub_dd1:    .asciz "' found\n\n  tip: subcommand '"
-str_tip_sub_dd2:    .asciz "' exists; to use it, remove the '--' before it"
-str_err_unrec_sub:  .asciz "error: unrecognized subcommand '"
-str_tip_sim_sub1:   .asciz "\n\n  tip: a similar subcommand exists: "
-str_tip_sim_subn:   .asciz "\n\n  tip: some similar subcommands exist: "
-str_err_sq:         .asciz "error: '"
-str_req_subcmd:     .asciz "' requires a subcommand but one was not provided"
+str_sq_exists:      .asciz "\033[0m' exists"
+str_tip_sub_dd1:    .asciz "\033[0m' found\n\n  \033[32mtip:\033[0m subcommand '\033[32m"
+str_tip_sub_dd2:    .asciz "\033[0m' exists; to use it, remove the '\033[33m--\033[0m' before it"
+str_err_unrec_sub:  .asciz "\033[1m\033[31merror:\033[0m unrecognized subcommand '\033[33m"
+str_tip_sim_sub1:   .asciz "\n\n  \033[32mtip:\033[0m a similar subcommand exists: "
+str_tip_sim_subn:   .asciz "\n\n  \033[32mtip:\033[0m some similar subcommands exist: "
+str_err_sq:         .asciz "\033[1m\033[31merror:\033[0m '\033[33m"
+str_req_subcmd:     .asciz "\033[0m' requires a subcommand but one was not provided"
 str_nl_subcmds:     .asciz "\n  [subcommands: "
-str_err_the_arg:    .asciz "error: the argument '"
-str_dup_tail:       .asciz "' cannot be used multiple times"
-str_cant_with:      .asciz "' cannot be used with"
-str_sp_sq:          .asciz " '"
-str_nl_2sp:         .asciz "\n  "
-str_err_miss_req:   .asciz "error: the following required arguments were not provided:"
-str_err_val_req:    .asciz "error: a value is required for '"
-str_none_supp:      .asciz "' but none was supplied"
+str_err_the_arg:    .asciz "\033[1m\033[31merror:\033[0m the argument '\033[33m"
+str_dup_tail:       .asciz "\033[0m' cannot be used multiple times"
+str_cant_with:      .asciz "\033[0m' cannot be used with"
+str_sp_sq:          .asciz " '\033[33m"
+str_nl_2sp_yellow:  .asciz "\n  \033[33m"
+str_nl_2sp_green:   .asciz "\n  \033[32m"
+str_green:          .asciz "\033[32m"
+str_off:            .asciz "\033[0m"
+str_off_sq:         .asciz "\033[0m'"
+str_err_miss_req:   .asciz "\033[1m\033[31merror:\033[0m the following required arguments were not provided:"
+str_err_val_req:    .asciz "\033[1m\033[31merror:\033[0m a value is required for '\033[33m"
+str_none_supp:      .asciz "\033[0m' but none was supplied"
 str_lbl_poss_vals:  .asciz "possible values"
-str_err_inv_val:    .asciz "error: invalid value '"
-str_sq_for_sq:      .asciz "' for '"
-str_tip_sim_val:    .asciz "\n\n  tip: a similar value exists: '"
-str_sq_colon_sp:    .asciz "': "
-str_err_unexp_val:  .asciz "error: unexpected value '"
-str_no_more_exp:    .asciz "' found; no more were expected"
-str_err_inv_utf8:   .asciz "error: invalid UTF-8 was detected in one or more arguments"
+str_err_inv_val:    .asciz "\033[1m\033[31merror:\033[0m invalid value '\033[33m"
+str_sq_for_sq:      .asciz "\033[0m' for '\033[1m"
+str_tip_sim_val:    .asciz "\n\n  \033[32mtip:\033[0m a similar value exists: '\033[32m"
+str_sq_colon_sp:    .asciz "\033[0m': "
+str_err_unexp_val:  .asciz "\033[1m\033[31merror:\033[0m unexpected value '\033[33m"
+str_no_more_exp:    .asciz "\033[0m' found; no more were expected"
+str_err_inv_utf8:   .asciz "\033[1m\033[31merror:\033[0m invalid UTF-8 was detected in one or more arguments"
 str_rsn_empty:      .asciz "cannot parse integer from empty string"
 str_rsn_digit:      .asciz "invalid digit found in string"
 str_rsn_large:      .asciz "number too large to fit in target type"

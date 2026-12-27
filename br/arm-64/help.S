@@ -65,6 +65,29 @@ FN(help_text)
     ret
 END(help_text)
 
+// int64_t help_note(uint64_t command): the short page as the message of a wrong line, on standard error: 2, or NOT_MINE as below.
+FN(help_note)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #1
+    add x2, sp, #32
+    bl SYM(help_text)
+    ldp x0, x1, [sp, #32]
+    mov x2, x19
+    mov x3, #2
+    bl hp_show
+    cmn x0, #1
+    b.eq 1f
+    mov x0, #0
+    bl SYM(out_as_note)
+    mov x0, #2
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(help_note)
+
 // int64_t help_page(uint64_t command, uint64_t is_short): the page as the answer: 1, or NOT_MINE for a value in it that isn't UTF-8.
 FN(help_page)
     stp x29, x30, [sp, #-48]!
@@ -75,6 +98,7 @@ FN(help_page)
     bl SYM(help_text)
     ldp x0, x1, [sp, #32]
     mov x2, x19
+    mov x3, #1
     bl hp_show
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -100,6 +124,7 @@ FN(help_sub_page)
     ldr x0, [sp, #32]
     sub x1, x19, x0
     mov x2, #0
+    mov x3, #1
     bl hp_show
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -107,7 +132,8 @@ FN(help_sub_page)
 END(help_sub_page)
 
 // ---------------------------------------------------------------- the answer
-// hp_show(x0 page, x1 its length, x2 command): to the answer, in colors if clap would, and with the values of the environment. 1 or NOT_MINE.
+// hp_show(x0 page, x1 its length, x2 command, x3 = 1 or 2, where it goes): to the answer, in colors if clap would, and with the values of the
+// environment. 1 or NOT_MINE. [sp, #72]: is something to be taken out at the end?
 // x19 where the next copy begins, x20 where we are, x21 the end, x22 the indent of a value's further lines, x23 which variable
 hp_show:
     stp x29, x30, [sp, #-80]!
@@ -135,9 +161,14 @@ hp_show:
     cmp x2, #41
     b.ne 5f
 4:  mov x22, #38
-5:  bl hp_colored
+5:  str xzr, [sp, #72]
+    mov x0, x3
+    bl SYM(clap_colored)
+    cbnz x0, 50f
+    bl hp_odd_values
     cbz x0, 6f
-    mov x0, x20
+    str x0, [sp, #72]
+50: mov x0, x20
     mov x1, x21
     add x2, sp, #56
     bl hp_style
@@ -210,7 +241,13 @@ hp_show:
 30: mov x0, x19
     sub x1, x21, x19
     bl SYM(out_bytes)
-    mov x0, #1
+    ldr x9, [sp, #72]
+    cbz x9, 31f
+    ADDR x19, SYM(g_ctx)
+    ldp x0, x1, [x19, #CTX_OUT_PTR]
+    bl SYM(ansi_strip)
+    str x0, [x19, #CTX_OUT_LEN]
+31: mov x0, #1
     b 41f
 40: mov x0, #NOT_MINE
 41: ldr x23, [sp, #48]
@@ -244,12 +281,48 @@ hp_length:
     sub x0, x0, #1
     ret
 
+// hp_odd_values(): 1 if a value of the environment has a control character, which anstream takes out of a page without colors
+hp_odd_values:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x0, hp_env_1
+    add x0, x0, #6                  // the name and "=]"
+    bl hp_value_of
+    bl hp_odd
+    cbnz x0, 9f
+    ADDR x0, hp_env_2
+    add x0, x0, #6                  // the name and "=]"
+    bl hp_value_of
+    bl hp_odd
+    cbnz x0, 9f
+    ADDR x0, hp_env_3
+    add x0, x0, #6                  // the name and "=]"
+    bl hp_value_of
+    bl hp_odd
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// hp_odd(x0 C string or 0)
+hp_odd:
+    cbz x0, 2f
+1:  ldrb w9, [x0], #1
+    cbz w9, 2f
+    cmp w9, #0x7f
+    b.eq 3f
+    cmp w9, #' '
+    b.hs 1b
+3:  mov x0, #1
+    ret
+2:  mov x0, #0
+    ret
+
 // ---------------------------------------------------------------- colors, as anstream decides and clap writes them
-// hp_colored(): 1 if clap would write colors to standard output
-hp_colored:
+// uint64_t clap_colored(uint64_t fd): 1 if clap would write colors to standard output (1) or standard error (2)
+FN(clap_colored)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
+    mov x20, x0
     ADDR x0, hp_no_color
     bl SYM(env_find)
     cbz x0, 1f
@@ -267,7 +340,7 @@ hp_colored:
     ADDR x1, hp_zero
     bl SYM(c_equal)
     cbnz x0, 8f
-3:  mov x0, #1
+3:  mov x0, x20
     bl SYM(sys_isatty)
     cbz x0, 8f
     cbnz x19, 7f
@@ -284,9 +357,177 @@ hp_colored:
 7:  mov x0, #1
     b 9f
 8:  mov x0, #0
-9:  ldr x19, [sp, #16]
+9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+END(clap_colored)
+
+// uint64_t ansi_strip(uint8_t *text, uint64_t n): takes the escape sequences and control characters out of a text in UTF-8, in its place, as
+// anstream 1.0.0 does (adapter/strip.rs, next_bytes): the new length. White space is kept, also inside of a sequence, which then goes on
+// behind the text that follows, up to the next control character.
+// x0 from, x1 the end, x2 to, x3 its begin, w4 the state, w5 the byte
+#define AS_GROUND 0
+#define AS_ESCAPE 1
+#define AS_ESCAPE_MORE 2
+#define AS_CSI 3
+#define AS_DCS 4
+#define AS_DCS_PARAM 5
+#define AS_DCS_MORE 6
+#define AS_DCS_IGNORE 7
+#define AS_STRING 8     // to 0x9c: what a DCS passes through, SOS, PM, APC
+#define AS_OSC 9
+FN(ansi_strip)
+    add x1, x0, x1
+    mov x2, x0
+    mov x3, x0
+    mov w4, #AS_GROUND
+// what isn't printed
+1:  cmp x0, x1
+    b.hs 90f
+    ldrb w5, [x0]
+    cmp w5, #0x1b
+    b.eq 20f
+    cmp w5, #0x18
+    b.eq 21f
+    cmp w5, #0x1a
+    b.eq 21f
+    cmp w4, #AS_ESCAPE_MORE
+    b.hi 4f
+    b.eq 5f
+    cbnz w4, 7f
+    cmp w5, #0x7f                   // on the ground
+    b.eq 22f
+    b.hi 3f
+    cmp w5, #' '
+    b.hs 50f
+2:  cmp w5, #13                     // \t \n \f \r, but not \v
+    b.hi 22f
+    cmp w5, #9
+    b.lo 22f
+    cmp w5, #11
+    b.eq 22f
+    b 50f
+3:  cmp w5, #0xc2
+    b.lo 22f
+    cmp w5, #0xf4
+    b.ls 50f
+    b 22f
+4:  cmp w4, #AS_CSI
+    b.ne 10f
+    cmp w5, #' '
+    b.lo 2b
+    cmp w5, #0x40
+    b.lo 22f
+    b 6f
+5:  cmp w5, #' '                    // ESC and intermediates
+    b.lo 2b
+    cmp w5, #0x30
+    b.lo 22f
+6:  cmp w5, #0x7e
+    b.hi 22f
+    b 21f
+7:  cmp w5, #' '                    // behind ESC
+    b.lo 2b
+    cmp w5, #0x7e
+    b.hi 22f
+    mov w4, #AS_ESCAPE_MORE
+    cmp w5, #0x30
+    b.lo 22f
+    mov w4, #AS_CSI
+    cmp w5, #'['
+    b.eq 22f
+    mov w4, #AS_OSC
+    cmp w5, #']'
+    b.eq 22f
+    mov w4, #AS_DCS
+    cmp w5, #'P'
+    b.eq 22f
+    mov w4, #AS_STRING
+    cmp w5, #'X'
+    b.eq 22f
+    cmp w5, #'^'
+    b.eq 22f
+    cmp w5, #'_'
+    b.eq 22f
+    b 21f
+10: cmp w4, #AS_OSC
+    b.ne 11f
+    cmp w5, #7
+    b.eq 21f
+    b 22f
+11: cmp w4, #AS_DCS_IGNORE
+    b.lo 12f
+    cmp w5, #0x9c
+    b.eq 21f
+    b 22f
+12: cmp w5, #' '                    // the head of a DCS
+    b.lo 22f
+    cmp w5, #0x7e
+    b.hi 22f
+    cmp w5, #0x40
+    b.hs 15f
+    cmp w5, #0x30
+    b.hs 13f
+    mov w4, #AS_DCS_MORE
+    b 22f
+13: cmp w4, #AS_DCS_MORE
+    b.eq 14f
+    cmp w4, #AS_DCS
+    mov w4, #AS_DCS_PARAM
+    b.eq 22f
+    cmp w5, #0x3c
+    b.lo 22f
+14: mov w4, #AS_DCS_IGNORE
+    b 22f
+15: mov w4, #AS_STRING
+    b 22f
+20: mov w4, #AS_ESCAPE
+    b 22f
+21: mov w4, #AS_GROUND
+22: add x0, x0, #1
+    b 1b
+// what is: the state stays as it was, unless a character of more than one byte ends it
+50: cmp x0, x1
+    b.hs 90f
+    ldrb w5, [x0]
+    cmp w5, #0x7f
+    b.eq 1b
+    b.hi 53f
+    cmp w5, #' '
+    b.hs 52f
+    cmp w5, #0x18
+    b.eq 21b
+    cmp w5, #0x1a
+    b.eq 21b
+    cmp w5, #13
+    b.hi 1b
+    cmp w5, #9
+    b.lo 1b
+    cmp w5, #11
+    b.eq 1b
+52: strb w5, [x2], #1
+    add x0, x0, #1
+    b 50b
+53: cmp w5, #0xc2
+    b.lo 1b
+    cmp w5, #0xf4
+    b.hi 1b
+    mov w4, #AS_GROUND
+    mov x6, #2
+    cmp w5, #0xe0
+    cinc x6, x6, hs
+    cmp w5, #0xf0
+    cinc x6, x6, hs
+54: ldrb w5, [x0], #1
+    strb w5, [x2], #1
+    sub x6, x6, #1
+    cmp x0, x1
+    b.hs 90f
+    cbnz x6, 54b
+    b 50b
+90: sub x0, x2, x3
+    ret
+END(ansi_strip)
 
 // The functions from here on write at x19, and move it.
 // hp_put(x0 text, x1 its end): 16 bytes at a time, so there is room behind both
@@ -537,6 +778,46 @@ hp_style:
     ldp x29, x30, [sp], #96
     ret
 
+// void clap_usage(const uint8_t *usage, uint64_t n, STR *out): `br dep add [OPTIONS] <ISSUE> ..` as the styled line behind "Usage: ", with it
+FN(clap_usage)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x20, x0
+    mov x21, x1
+    mov x23, x2
+    add x0, x1, #32
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x22, x0
+    ADDR x0, hp_usage_word
+    bl hp_put_c
+    mov x0, x20
+    add x1, x20, x21
+1:  cmp x0, x1
+    b.hs 2f
+    ldrb w9, [x0], #1
+    strb w9, [x19], #1
+    b 1b
+2:  mov x20, x22
+    mov x22, x19
+    lsl x0, x21, #3
+    add x0, x0, #96
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x24, x0
+    bl hp_usage
+    sub x9, x19, x24
+    stp x24, x9, [x23]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(clap_usage)
+
 // hp_usage(): the line "Usage: br dep add [OPTIONS] <ISSUE> .." from x20 to x22. The program and its command are bold, and so is each --word
 hp_usage:
     stp x29, x30, [sp, #-32]!
@@ -594,7 +875,15 @@ hp_usage:
     ldrb w9, [x25, #1]
     cmp w9, #'-'
     b.ne 8f
+    ldrb w9, [x1, #-1]              // the "..." behind an option isn't bold
+    cmp w9, #'.'
+    b.ne 71f
+    sub x1, x1, #3
+71: mov x25, x1
     bl hp_word
+    mov x0, x25
+    mov x1, x26
+    bl hp_put
     b 4b
 8:  bl hp_put
     b 4b

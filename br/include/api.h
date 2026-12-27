@@ -33,6 +33,10 @@ int64_t line_read(void);                                         /* parses CLI a
 int64_t help_page(uint64_t cmd, uint64_t is_short);               /* the page as the answer: 1, or NOT_MINE */
 int64_t help_sub_page(const char *usage);                        /* `br dep help help`: 1 */
 void help_text(uint64_t cmd, uint64_t is_short, STR *out);       /* the page as it is, without values of the environment */
+int64_t help_note(uint64_t cmd);                                 /* the short page as the message of a wrong line: 2, or NOT_MINE */
+uint64_t clap_colored(uint64_t fd);                              /* does clap write colors to standard output (1) or standard error (2)? */
+void clap_usage(const uint8_t *p, uint64_t n, STR *out);         /* "Usage: " and `br dep add [OPTIONS] ..` in clap's styles */
+uint64_t ansi_strip(uint8_t *p, uint64_t n);                     /* as anstream takes escapes and control characters out, in place: the new length */
 void unpack(const uint8_t *from, uint8_t *to, uint64_t want);    /* an LZ4 block of ours: at least `want` bytes. `to` has room for all and 16 more */
 int64_t line_options(const OPTION *table, uint64_t skip, LINE *out);   /* legacy: words and options against a handler's own table */
 int64_t line_cmd_id(void);                                       /* resolved CMD_* (0..101) from line_read(), or NOT_MINE */
