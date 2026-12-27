@@ -2027,7 +2027,8 @@ FN(db_open)
     ldp x27, x28, [x20, #DB_SHM]    // x27 = shm.p, x28 = shm.n
     cmp x26, #WAL_HDR_SZ
     b.hs 50f
-    // ---- Case A: wal.n < 32 (no WAL or short WAL) ----
+    // ---- Case A: wal.n < 32 (no WAL). br moves a torn one, 1 to 31 bytes, into .br_recovery and warns: that is fta-fyk.2.2 ----
+    cbnz x26, 9f
     cbz x27, 60f                    // no shm -> done with WAL!
     // Check shm is valid-empty (blank header with done==0, OR valid matching header with last==0 and done==0)
     mov x0, #0

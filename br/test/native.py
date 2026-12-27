@@ -7,10 +7,11 @@ PORT_FOLDER is beads_rattle (cases.tsv, goldens.json, legacy/oracle_port.py), SK
 What isn't ported yet ends with 97. The wrapper that this makes for each worker notes that in a file of its own, so a case that `br`
 refuses with 7 can't pass because the port didn't try.
 
-native   the same status and output as br's
+native   the same status and standard output as br's
 missing  not ported yet: a gap, and work left to do
 WRONG    it answered, and otherwise than br. A bug, always
-The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
+These numbers say nothing about standard error: the oracle drops it, so the goldens have none. beads_rattle's legacy/errors_gate.py compares it.
+--command takes the first word, or two (`dep add`). The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
 """
 import argparse
 import collections
@@ -28,6 +29,11 @@ from concurrent.futures import ThreadPoolExecutor
 def command_of(arguments):
     words = [word for word in arguments if not word.startswith(("@", "-"))]
     return words[0] if words else "(none)"
+
+
+def is_asked(arguments, wanted):
+    words = [word for word in arguments if not word.startswith(("@", "-"))]
+    return command_of(arguments) in wanted or " ".join(words[:2]) in wanted
 
 
 def main():
@@ -56,7 +62,7 @@ def main():
     wanted = set(args.command.split(",")) if args.command else None
     part, parts = map(int, args.part.split("/"))
     asked = [case for case in cases
-             if case.name in goldens and args.only in case.name and (wanted is None or command_of(case.arguments) in wanted)]
+             if case.name in goldens and args.only in case.name and (wanted is None or is_asked(case.arguments, wanted))]
     asked = asked[part::parts]
     if not asked:
         sys.exit("error: no case is left")
