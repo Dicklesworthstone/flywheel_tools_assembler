@@ -49,7 +49,7 @@ ISSUES = [
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|\d+(?=s old \()")     # a process and its time in the name of a file, a file's age
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)")     # a process and its time in the name of a file, a file's age
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
 WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode", "--git")
@@ -179,7 +179,7 @@ def compare(port, words, base):
             said[side].append((done.returncode, mask(done.stdout), mask(done.stderr)))
         beads = place / ".beads"
         read = lambda f: mask((beads / f).read_text(errors="replace")) if (beads / f).exists() else None
-        left[side] = {"files": sorted(p.name for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
+        left[side] = {"files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
                       "last-touched": read("last-touched"), "db": tables_of(beads / "beads.db", mask)}
     out = []
     for run, a, b in zip(runs, said["br"], said["port"]):

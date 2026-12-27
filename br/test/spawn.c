@@ -30,6 +30,7 @@ const char *env_find(const char *name) {             /* as in main.S */
     }
     return 0;
 }
+void log_given(void) {}                              /* as in a program that nobody asked for a log */
 
 static uint64_t bad;
 static uint64_t length(const char *p) {
