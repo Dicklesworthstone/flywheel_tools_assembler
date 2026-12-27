@@ -21,7 +21,7 @@ There are no releases or tags yet. The first release waits until the port can st
 
 | Version | Date | Kind | Headline |
 |---|---|---|---|
-| [Unreleased](#unreleased) | 2026-12-26 | None | Reads on arm64: 1,473 of 26,130 captured cases native, 0 wrong. x86-64: 28. No writes, no Windows |
+| [Unreleased](#unreleased) | 2026-12-26 | None | Reads: 1,473 of 26,130 captured cases native on arm64 and on x86-64, 0 wrong in status or standard output. No writes, no Windows |
 
 How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
 
@@ -32,11 +32,13 @@ How the count grew. The first rows cover only the commands that were being porte
 | [b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81) | The same and `list`: 5,451 cases | 1,097 | 0 |
 | [502bf70](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/502bf70) | The same: 5,451 cases | 1,288 | 0 |
 | [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) | Everything: 26,130 cases | 1,473 | 0 |
+| [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) | The same, and x86-64 for the first time: 1,473, from 28 | 1,473 | 0 |
 
 ## Representative commits
 
 The commits to read first:
 
+- [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) -- x86-64 from the same source as arm64, by a translator, and the test of each instruction line.
 - [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) -- one binary: the hand-over to a second program is removed, and what isn't ported ends with 97.
 - [59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73) -- the first answers from `br`'s SQLite database, read in place.
 - [521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1) -- the vector kernels, their tests against beads\_rattle, and the first proved kernel.
@@ -55,7 +57,7 @@ Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattl
 - What isn't ported now prints `br: this port doesn't do that yet` and ends with status 97, before anything is written to standard output.
 - The smoke test runs the program alone, in an empty folder with an empty `PATH`.
 
-### Commands on arm64
+### Commands
 
 Text output means text into a pipe or a file. At a terminal, where `br` draws panels and colors, it ends with 97.
 
@@ -75,17 +77,19 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 ### Kernels
 
 - NEON and AVX2 scans, UTF-8 validation, comparison and hashing, and the text functions for numbers, JSON strings and dates ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1), [ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7)).
-- SHA-256 with the ARMv8 instructions ([ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7)). The x86-64 version isn't written.
+- SHA-256 with the ARMv8 instructions ([ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7)). On x86-64 with SHA-NI, or plain code where the processor has none ([803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e)).
 - Case-insensitive substring search in NEON, equal to beads\_rattle's on 400,000 random texts ([3620bf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3620bf6)).
 
 ### Platforms
 
 - The program starts on four targets: `mac-arm64`, `linux-arm64`, `linux-x64` and `mac-x64`. Linux programs are static and use no libc ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd)).
-- On x86-64 only `--version` and `-V` are connected. The Intel Mac build links, and hasn't been run yet. Windows isn't started.
+- **x86-64 answers the same cases as arm64** ([803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e)). A module is written once, for arm64, and `br/tools/a2x.py` translates it when it is built. Before that commit only `--version` and `-V` worked there.
+- `br/test/a2x_test.py` runs each instruction line of the modules, and each shape of a line again with other registers, on random states on both machines: 18,441 tests with 40 states each, no difference.
+- The Intel Mac build links, and has never been run. Windows isn't started.
 
 ### Proofs, tests and measurement
 
-- `k_line`, the scan for the end of a line, is proved by Rattle as an AVX2 `asm fn` for x86-64 Linux ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1)). The x86-64 program doesn't call it yet. Everything else is tested, not proved.
+- `k_line`, the scan for the end of a line, is proved by Rattle as an AVX2 `asm fn` for x86-64 Linux ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1)). The program has the same function in `kern.S`, and that both have the same bytes isn't shown yet. Everything else is tested, not proved.
 - `br/test/native.py` counts native, missing and wrong answers over `br`'s captured cases ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd)).
 - Kernels run on random texts that end right before an unreadable page, against beads\_rattle's own functions ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1)).
 - The display width was compared for every Unicode code point ([7c8cbc9](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/7c8cbc9)).
@@ -93,6 +97,6 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 
 ### Known gaps
 
-- All writes, most commands, text at a terminal, all commands on x86-64, and Windows. Many calls that `br` answers with an error end with 97 here.
+- All writes, most commands, text at a terminal, and Windows. The counts leave out standard error. Many calls that `br` answers with an error end with 97 here.
 - `br`'s log to standard error (`RUST_LOG=info` or `debug`) isn't printed.
 - The work left is in `.beads/issues.jsonl`: 74 beads that cover all of `br` 0.7.6 ([ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1)).

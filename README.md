@@ -15,9 +15,9 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is an early work in progress, and not a replacement for `br` yet.** On arm64 it answers 1,473 of 26,130 captured cases of `br`
-> (5.6 %), all of them reads, and none wrongly. On x86-64 it answers 28, which is little more than `--version`. No command that writes is
-> ported, and there is no Windows build. What isn't ported says so and ends with status 97.
+> **This is an early work in progress, and not a replacement for `br` yet.** It answers 1,473 of 26,130 captured cases of `br` (5.6 %), on
+> arm64 and on x86-64, all of them reads, and none wrongly in status or standard output. No command that writes is ported, and there is no
+> Windows build. What isn't ported says so and ends with status 97.
 
 ---
 
@@ -62,14 +62,15 @@ Coverage is counted and never estimated. Each of the 26,130 cases is `native` (t
 
 | | arm64 | x86-64 |
 |---|---|---|
-| Cases answered as `br` does | **1,473** of 26,130 | **28** of 26,130 |
+| Cases answered as `br` does | **1,473** of 26,130 | **1,473** of 26,130 |
 | Cases answered otherwise | **0** | **0** |
-| Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `--version` | `--version` |
+| Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `--version` | The same |
 | Text output at a terminal | Not yet: only piped text, and JSON | Not yet |
 | Commands that write | None | None |
 | Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
 
-Counted at commit [`c2b0cdf`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf), arm64 on Linux under qemu.
+Counted at commit [`803773e`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) on Linux, x86-64 on a real processor and arm64 under qemu.
+What `br` writes to standard error isn't compared yet.
 
 ---
 
@@ -133,8 +134,8 @@ of cases that are native.
 
 ### 5. Vectors Where It Is Long, Plain Code for the Rest
 
-NEON on arm64 and AVX2 on x86-64 do the scans, comparisons and UTF-8 checks. On arm64, substring search is vectorized too, and SHA-256
-uses the processor's own instructions. The logic around them is ordinary assembly, with a comment above each global function that says
+NEON on arm64 and AVX2 on x86-64 do the scans, comparisons and UTF-8 checks. Substring search is vectorized too, and SHA-256
+uses the processor's own instructions, with plain code for an x86-64 processor that has none. The logic around them is ordinary assembly, with a comment above each global function that says
 what it takes and returns.
 
 ---
@@ -145,7 +146,7 @@ what it takes and returns.
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
 | Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **No** |
-| Coverage of the 26,130 cases | The reference | Almost all | 1,473 on arm64, 28 on x86-64 |
+| Coverage of the 26,130 cases | The reference | Almost all | 1,473 |
 | Writes | Yes | Yes | Not yet |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
 | Platforms | Linux, macOS, Windows | x86-64 Linux | macOS and Linux |
@@ -206,7 +207,7 @@ bash br/build.sh linux-arm64 linux-x64
 |---|---|
 | `mac-arm64` | Apple silicon, macOS 12 |
 | `linux-arm64` | armv8-a with the crypto and CRC extensions |
-| `linux-x64`, `mac-x64` | x86-64-v3 (AVX2, BMI) with SHA and PCLMULQDQ |
+| `linux-x64`, `mac-x64` | x86-64-v3 (AVX2, BMI) |
 
 ### Verify the Build
 
@@ -237,7 +238,7 @@ python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 
 ## Commands
 
-Cases of each command that the arm64 program answers exactly as `br` 0.7.6 does, at `c2b0cdf`. The rest end with 97.
+Cases of each command that the program answers as `br` 0.7.6 does, in status and standard output, at `803773e`. The rest end with 97.
 
 | Command | Native | Cases | What works |
 |---|---|---|---|
@@ -254,8 +255,7 @@ Cases of each command that the arm64 program answers exactly as `br` 0.7.6 does,
 Each of these prints JSON with `--json`, and text into a pipe or a file. Text at a terminal, where `br` draws panels and colors, isn't
 ported and ends with 97, also with `--no-color`. Only `--version` works there.
 
-On x86-64 only `--version` and `-V` are connected. The vector kernels and text functions are written for it, and the commands that use them
-aren't yet.
+arm64 and x86-64 answer the same cases: both programs come from one source (see [Files](#files)).
 
 ### Global Flags
 
@@ -324,8 +324,9 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Path | What it is |
 |---|---|
-| `br/arm-64/` | The 20 modules for arm64 |
-| `br/x86-64/` | The same modules for x86-64. Six of them are there so far |
+| `br/arm-64/` | The modules. Each is written once, for arm64 |
+| `br/tools/a2x.py` | Translates a module to x86-64 when it is built. A line that it doesn't know stops the build |
+| `br/x86-64/` | What is written by hand for x86-64: `rt`, `kern`, `text` and `shablock` |
 | `br/include/layout.h`, `br/include/api.h` | Struct offsets, and every function that one module offers another |
 | `br/include/handlers.h` | The list of ported commands |
 | `br/build.sh` | Assembles and links all targets |
@@ -352,7 +353,7 @@ Each claim here belongs to one of three classes, and they aren't mixed:
 
 | Class | What it covers |
 |---|---|
-| **Proved** | Only what a Rattle verdict covers, on x86-64 Linux. So far that is one kernel, `k_line`, written in AVX2 as an `asm fn` with the contract of beads_rattle's own function. The x86-64 program doesn't use it yet, because the commands that need it aren't ported |
+| **Proved** | Only what a Rattle verdict covers, on x86-64 Linux. So far that is one kernel, `k_line`, written in AVX2 as an `asm fn` with the contract of beads_rattle's own function. The program has the same function in `kern.S`. That both have the same bytes isn't shown yet |
 | **Compared on every input** | The display width of each Unicode code point, against beads_rattle's function |
 | **Tested** | Everything else, all arm64 code included |
 
@@ -411,7 +412,7 @@ both outputs, and a tracker that shows it, if you can make one without private d
 |---|---|
 | **Every write** | `create`, `update`, `close`, `comments add`, `sync` and the rest |
 | **Most commands** | `br` has 101. See [Commands](#commands) |
-| **Commands on x86-64** | Only `--version`. Each module comes to arm64 first |
+| **Intel Macs** | The program is built, and has never been run |
 | **Windows** | Planned, not started |
 | **Text at a terminal** | Panels, tables and colors. Pipe the output, or use `--json` |
 | **CSV and TOON output** | `--format csv`, `--format toon` |
