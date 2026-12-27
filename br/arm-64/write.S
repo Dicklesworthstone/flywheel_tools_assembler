@@ -26,7 +26,8 @@
 #define WW_HASH      176    // uint8_t[32]: jsonl_content_hash
 #define WW_ONE_PTR   208    // const ISSUE *[1] (8 bytes)
 #define WW_NO_FLUSH  216    // u64: 1 if only the database is written (--no-auto-flush, or the configuration's)
-#define WW_EMPTY     224    // STR {0, 0} (16 bytes)
+#define WW_EMPTY     224    // STR {0, 0} (16 bytes), of --no-db
+#define WW_LIST      224    // ISSUES: what is exported, with a database
 #define WW_HOLD      240    // HOLD (H_SIZE = 128 bytes)
 #define WW_SIZE      (240 + H_SIZE)
 
@@ -741,6 +742,162 @@ w_has_row_cb:
     mov x0, #1
     ret
 
+// w_dirty_cb(x0 = const DB_ROW *row, x1 = {STR *ids, count, room}): one more id of dirty_issues, copied. 0 or NOT_MINE.
+.p2align 2
+w_dirty_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..71] = DB_VAL
+    mov x19, x1
+    mov x1, #0
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x20, x21, [x19, #8]         // count, room
+    cmp x20, x21
+    b.lo 2f
+    lsl x21, x21, #1
+    mov x9, #32
+    cmp x21, x9
+    csel x21, x21, x9, hs
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    ldr x9, [x19]
+    mov x10, x20
+    mov x11, x0
+1:  cbz x10, 15f
+    ldp x12, x13, [x9], #16
+    stp x12, x13, [x11], #16
+    sub x10, x10, #1
+    b 1b
+15: str x0, [x19]
+    str x21, [x19, #16]
+2:  ldr x0, [sp, #(48 + DV_LEN)]
+    bl SYM(arena_alloc)
+    ldp x9, x10, [sp, #(48 + DV_PTR)]
+    ldr x11, [x19]
+    add x11, x11, x20, lsl #4
+    stp x0, x10, [x11]
+    add x20, x20, #1
+    str x20, [x19, #8]
+3:  cbz x10, 4f
+    ldrb w12, [x9], #1
+    strb w12, [x0], #1
+    sub x10, x10, #1
+    b 3b
+4:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// write_dirty(SETUP *, const ISSUE *const *changed, uint64_t count, ISSUES *out) as api.h says. br exports each issue that has a row in
+// dirty_issues, and not only its own. One that has a row there and none in `issues` was deleted for good: that isn't here yet.
+FN(write_dirty)
+    stp x29, x30, [sp, #-256]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..119] = the ids: pointer, count, room; [sp, #128] = STR file; [sp, #144] = its hash; [sp, #176] = that in hex
+    mov x19, x0                     // setup
+    mov x20, x1                     // changed
+    mov x21, x2                     // count
+    mov x22, x3                     // out
+    stp x20, x21, [x22]
+    stp xzr, xzr, [sp, #96]
+    str xzr, [sp, #112]
+    ldr x0, [x19, #SU_OPENED]       // as it was before this change
+    cbz x0, 98f
+    ldr w1, [x0, #DB_ROOT_DIRTY]
+    cbz w1, 98f
+    ADDR x2, w_dirty_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 98f
+    ldp x23, x24, [sp, #96]
+    cbz x24, 97f                    // as it is nearly always
+    ldr w9, [x19, #SU_HAS_JSONL]    // where the file isn't the one that the database knows, br leaves it alone and warns: not here yet
+    cbz w9, 98f
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #128
+    bl SYM(file_map)
+    cbnz x0, 98f
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #144
+    bl SYM(jsonl_content_hash)
+    add x0, sp, #144
+    add x1, sp, #176
+    bl SYM(hex32)
+    ldr x0, [x19, #SU_OPENED]
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    ADDR x2, w_meta_hash_match_cb
+    add x3, sp, #176
+    bl SYM(tree_walk)
+    cmp x0, #1
+    b.ne 98f
+    add x0, x21, x24
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    mov x25, x0                     // the longer list
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    ldr x10, [x20, x9, lsl #3]
+    str x10, [x25, x9, lsl #3]
+    add x9, x9, #1
+    b 1b
+2:  mov x26, x21                    // how many are in it
+3:  cbz x24, 7f
+    mov x27, #0                     // is it one of `changed`?
+4:  cmp x27, x21
+    b.hs 5f
+    ldr x9, [x20, x27, lsl #3]
+    ldp x0, x9, [x9, #I_ID]
+    ldp x1, x2, [x23]
+    add x27, x27, #1
+    cmp x9, x2
+    b.ne 4b
+    bl SYM(k_equal)
+    cbz x0, 4b
+    b 6f
+5:  mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    mov x3, x0
+    mov x0, x19
+    ldp x1, x2, [x23]
+    bl SYM(issue_one)
+    cbnz x0, 98f
+    ldr w9, [x28, #I_BITS]
+    tbnz w9, #2, 98f                // a wisp: it isn't in the file
+    str x28, [x25, x26, lsl #3]
+    add x26, x26, #1
+6:  add x23, x23, #16
+    sub x24, x24, #1
+    b 3b
+7:  stp x25, x26, [x22]
+97: mov x0, #0
+    b 99f
+98: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #256
+    ret
+END(write_dirty)
+
 // w_meta_nflush_cb(x0 = const DB_ROW *row, x1 = uint64_t *is_dirty) -> 0 (or 1 if needs_flush == "true")
 .p2align 2
 w_meta_nflush_cb:
@@ -1438,13 +1595,7 @@ FN(write_one)
     mov x3, #0
     bl SYM(tree_walk)
     cbnz x0, .wo_drop_not_mine
-15: // Require clean DB (no pre-existing dirty_issues and needs_flush != "true") so single-line export_file is exact
-    mov x0, x25
-    ldr w1, [x25, #DB_ROOT_DIRTY]
-    ADDR x2, w_has_row_cb
-    mov x3, #0
-    bl SYM(tree_walk)
-    cbnz x0, .wo_drop_not_mine
+15: // needs_flush asks for all issues anew: not here yet
     str xzr, [sp, #104]
     mov x0, x25
     ldr w1, [x25, #DB_ROOT_METADATA]
@@ -1527,9 +1678,14 @@ FN(write_one)
 36:
     // Database export (S12.7): update changed issue line in place, then finalize DB metadata/caches
     str x20, [x23, #WW_ONE_PTR]
-    add x0, x23, #WW_OLD
+    mov x0, x19
     add x1, x23, #WW_ONE_PTR
     mov x2, #1
+    add x3, x23, #WW_LIST
+    bl SYM(write_dirty)
+    cbnz x0, .wo_drop_rc
+    add x0, x23, #WW_OLD
+    ldp x1, x2, [x23, #WW_LIST]
     add x3, x23, #WW_NEW
     bl SYM(export_file)
     cbnz x0, .wo_drop_rc
@@ -1640,7 +1796,8 @@ END(write_one)
 #define WR_WC           0      // WRITE_CTX (128)
 #define WR_OLD          128    // STR (16)
 #define WR_NEW          144    // STR (16)
-#define WR_EMPTY        160    // STR (16)
+#define WR_EMPTY        160    // STR (16), of --no-db
+#define WR_LIST         160    // ISSUES: what is exported, with a database
 #define WR_SET          176    // SET (64)
 #define WR_HASH         240    // uint8_t[32]
 #define WR_HEX64        272    // uint8_t[64]
@@ -1932,7 +2089,7 @@ FN(write_run)
     cbnz x9, 18f                    // what follows is about the export alone
 
     // Determine DB export/flush readiness flags in [sp, #104]:
-    //   bit 0 (1): pre-existing dirty_issues or needs_flush=="true" (br flushes even on rc==0 no-ops!)
+    //   bit 0 (1): needs_flush=="true"; bit 2 (4): dirty_issues has rows from before (br flushes both even on rc==0 no-ops!)
     //   bit 1 (2): SU_HAS_JSONL==0 or (--no-auto-import && hash mismatch) (only blocks nchanged > 0)
     str xzr, [sp, #104]
     mov x0, x25
@@ -1941,16 +2098,16 @@ FN(write_run)
     mov x3, #0
     bl SYM(tree_walk)
     tbnz x0, #63, .wr_drop_not_mine
-    cbz x0, 14f
-    mov x9, #1
-    str x9, [sp, #104]
-    b 15f
-14: mov x0, x25
+    lsl x26, x0, #2
+    mov x0, x25
     ldr w1, [x25, #DB_ROOT_METADATA]
     ADDR x2, w_meta_nflush_cb
     add x3, sp, #104
     bl SYM(tree_walk)
     tbnz x0, #63, .wr_drop_not_mine
+    ldr x9, [sp, #104]
+    orr x9, x9, x26
+    str x9, [sp, #104]
 15: ldr w9, [x19, #SU_HAS_JSONL]
     cbnz w9, 16f
     ldr x9, [sp, #104]
@@ -2010,6 +2167,7 @@ FN(write_run)
     cbnz x24, .wr_noop
     ldr x9, [sp, #104]
     tbnz x9, #0, .wr_drop_not_mine
+    tbnz x9, #2, 19f                // others waited for an export: br makes it now
     b .wr_noop
 19:
 
@@ -2084,18 +2242,28 @@ FN(write_run)
 36:
     // Verify single-line export is safe and no modified issue has a close_metadata row
     ldr x9, [sp, #104]
-    cbnz x9, .wr_drop_not_mine
+    tst x9, #3
+    b.ne .wr_drop_not_mine
+    mov x0, x19
+    ldr x1, [x23, #(WR_WC + WC_CHANGED)]
+    mov x2, x25
+    add x3, x23, #WR_LIST
+    bl SYM(write_dirty)
+    cbnz x0, .wr_drop_rc
     ldr x26, [x23, #(WR_WC + WC_CHANGE + CH_DB)]
     ldr w1, [x26, #DB_ROOT_CLOSE_META]
     cbz w1, 25f
     mov x0, x26
+    ldr x9, [x23, #(WR_LIST + 8)]
     ADDR x2, w_cm_changed_cb
+    ADDR x10, w_has_row_cb          // with others in the list: any row there
+    cmp x9, x25
+    csel x2, x2, x10, eq
     add x3, x23, #WR_WC
     bl SYM(tree_walk)
     cbnz x0, .wr_drop_not_mine
 25: add x0, x23, #WR_OLD
-    ldr x1, [x23, #(WR_WC + WC_CHANGED)]
-    mov x2, x25
+    ldp x1, x2, [x23, #WR_LIST]
     add x3, x23, #WR_NEW
     bl SYM(export_file)
     cbnz x0, .wr_drop_rc

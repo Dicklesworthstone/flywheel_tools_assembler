@@ -466,6 +466,8 @@ int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count,
 /* write.S: lane 6. What all write commands share */
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
+typedef struct { const ISSUE *const *p; uint64_t n; } ISSUES;
+int64_t write_dirty(SETUP *setup, const ISSUE *const *changed, uint64_t count, ISSUES *out);   /* under the locks, with a database: `changed`, and behind them the issues that waited for an export before. 0 or NOT_MINE */
 int64_t write_makes_db(SETUP *setup);                            /* before the locks: with issues.jsonl and no database, makes one of the file as br does. 0 or NOT_MINE */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
 

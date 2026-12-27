@@ -36,7 +36,13 @@
 #define CA_ALL       112    // SET (64)
 #define CA_SETUP     176    // SETUP (128)
 #define CA_ISSUE     304    // ISSUE (640)
+#define CA_FAULT     944    // u64: what is wrong with the question, or 0. br tells it after it has looked for the issue
 #define CA_SIZE      960
+
+#define CF_NO_TEXT   1
+#define CF_BLANK     2
+#define CF_AUTHOR    3
+#define CF_ISSUE     4      // the issue: it isn't there, several are meant, or it is a tombstone
 
 #define S_IFMT       0170000
 #define S_IFREG      0100000
@@ -61,6 +67,13 @@ TEXT_LIT ca_j_end,      "}\n"
 TEXT_LIT ca_t_added,    "Comment added to "
 TEXT_LIT ca_t_nl,       "\n"
 TEXT_LIT ca_unknown,    "unknown"
+ca_f_text:       .asciz "text"
+ca_f_author:     .asciz "author"
+ca_f_issue:      .asciz "issue_id"
+TEXT_LIT ca_e_no_text,  "comment text required"
+TEXT_LIT ca_e_blank,    "comment text cannot be empty"
+TEXT_LIT ca_e_author,   "exceeds 200 characters"
+TEXT_LIT ca_e_tomb,     "cannot add comment to tombstone issue: "
 
 RELRO
 .p2align 3
@@ -97,7 +110,7 @@ ca_is_tombstone:
 9:  mov x0, #0
     ret
 
-// ca_resolve_id(x0 = SETUP *su, x1 = const char *raw, x2 = ISSUE *out, x3 = SET *all_scratch) -> 0 if unique non-wisp found, else NOT_MINE.
+// ca_resolve_id(x0 = SETUP *su, x1 = const char *raw, x2 = ISSUE *out, x3 = SET *all_scratch) -> 0 if unique non-wisp found, 1 if br has an error for this id, else NOT_MINE.
 // Fast path: exact ASCII lowercase lookup via issue_one; fallback: issue_all + id_resolve (ids.S).
 .p2align 2
 ca_resolve_id:
@@ -117,7 +130,7 @@ ca_resolve_id:
     mov x0, x20
     bl ca_c_len
     mov x24, x0
-    cbz x24, .cr_fail
+    cbz x24, 20f
     mov x9, #0
 1:  cmp x9, x24
     b.hs 2f
@@ -158,7 +171,9 @@ ca_resolve_id:
     mov x3, x24                     // raw_n
     add x4, sp, #80                 // ID_RES *
     bl SYM(id_resolve)
-    cbnz x0, .cr_fail
+    cmp x0, #0
+    b.gt .cr_none
+    b.lt .cr_fail
     mov x0, x19
     ldp x1, x2, [sp, #(80 + IDR_ID)]
     mov x3, x21
@@ -172,6 +187,9 @@ ca_resolve_id:
     mov x0, #0
     b .cr_ret
 
+.cr_none:
+    mov x0, #1
+    b .cr_ret
 .cr_fail:
     mov x0, #NOT_MINE
 .cr_ret:
@@ -354,14 +372,103 @@ ca_resolve_author:
 50: // S12.3: author must be <= 200 bytes
     ldr x9, [x19, #(CA_AUTHOR + 8)]
     cmp x9, #200
-    b.hi 95f
-    mov x0, #0
+    b.ls 60f
+    ldr x9, [x19, #CA_FAULT]        // a fault of the text comes first
+    cbnz x9, 60f
+    mov x9, #CF_AUTHOR
+    str x9, [x19, #CA_FAULT]
+60: mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
 99: ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// ca_refuse(x0 = WRITE_CTX *wc, x1 = CA_CTX *): under the locks, as br: the issue is looked for, and then the first fault is told.
+// The error's status. NOT_MINE if there is no fault any more, since somebody else has written in between.
+.p2align 2
+ca_refuse:
+    stp x29, x30, [sp, #-(48 + IDR_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..95] = ID_RES
+    mov x19, x1                     // ctx
+    ldr x20, [x0]                   // WRITE_CTX.set
+    ldr x9, [x19, #(CA_LINE + L_WORDS)]
+    ldr x21, [x9]                   // raw id
+    mov x0, x21
+    bl ca_c_len
+    mov x3, x0
+    mov x2, x21
+    mov x0, x20
+    add x1, x19, #(CA_SETUP + SU_PREFIX)
+    add x4, sp, #48
+    bl SYM(id_resolve)
+    cbz x0, 1f
+    tbnz x0, #63, 8f
+    add x1, sp, #48
+    bl SYM(id_emit_error)
+    b 9f
+1:  ldr x9, [x19, #CA_FAULT]
+    cmp x9, #CF_NO_TEXT
+    b.eq 2f
+    cmp x9, #CF_BLANK
+    b.eq 3f
+    cmp x9, #CF_AUTHOR
+    b.eq 4f
+    // a tombstone?
+    ldr x9, [sp, #(48 + IDR_INDEX)]
+    ldr x10, [x20, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x0, x9, x11, x10
+    bl ca_is_tombstone
+    cbz x0, 8f
+    ldr x20, [sp, #(48 + IDR_ID + 8)]
+    mov x9, #ca_e_tomb_len
+    add x0, x20, x9
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ADDR x9, ca_e_tomb
+    mov x10, #ca_e_tomb_len
+5:  ldrb w11, [x9], #1
+    strb w11, [x0], #1
+    subs x10, x10, #1
+    b.ne 5b
+    ldr x9, [sp, #(48 + IDR_ID)]
+    mov x10, x20
+6:  cbz x10, 7f
+    ldrb w11, [x9], #1
+    strb w11, [x0], #1
+    sub x10, x10, #1
+    b 6b
+7:  mov x9, #ca_e_tomb_len
+    add x2, x20, x9
+    mov x1, x21
+    ADDR x0, ca_f_issue
+    bl SYM(error_validation)
+    b 9f
+2:  ADDR x0, ca_f_text
+    ADDR x1, ca_e_no_text
+    mov x2, #ca_e_no_text_len
+    bl SYM(error_validation)
+    b 9f
+3:  ADDR x0, ca_f_text
+    ADDR x1, ca_e_blank
+    mov x2, #ca_e_blank_len
+    bl SYM(error_validation)
+    b 9f
+4:  ADDR x0, ca_f_author
+    ADDR x1, ca_e_author
+    mov x2, #ca_e_author_len
+    bl SYM(error_validation)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + IDR_SIZE)
     ret
 
 // ca_apply(x0 = ISSUE *iss, x1 = CHANGE *ch, x2 = void *more [CA_CTX *]):
@@ -611,7 +718,11 @@ FN(cmd_comments_add)
 
 12: // Join positional words[1..nwords) with single ASCII space
     cmp w21, #2
-    b.lo .ca_not_mine               // no comment text supplied
+    b.hs 125f
+    mov x9, #CF_NO_TEXT
+    str x9, [x19, #CA_FAULT]
+    b 25f
+125:
     // Pass 1: total length
     mov x23, #1                     // i = 1
     mov x24, #0                     // total
@@ -649,7 +760,11 @@ FN(cmd_comments_add)
     mov x0, x23
     mov x1, x24
     bl SYM(write_is_blank)
-    cbnz x0, .ca_not_mine
+    cbz x0, 205f
+    mov x9, #CF_BLANK
+    str x9, [x19, #CA_FAULT]
+    b 25f
+205:
     mov x9, #0
 21: cmp x9, x24
     b.hs 25f
@@ -674,12 +789,23 @@ FN(cmd_comments_add)
     add x2, x19, #CA_ISSUE
     add x3, x19, #CA_ALL
     bl ca_resolve_id
-    cbnz x0, .ca_not_mine
+    tbnz x0, #63, .ca_not_mine
     ldr x9, [x19, #(CA_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .ca_not_mine
+    cbnz x0, 26f
+    ldr x9, [x19, #CA_FAULT]
+    cbnz x9, 26f
     add x0, x19, #CA_ISSUE
     bl ca_is_tombstone
-    cbnz x0, .ca_not_mine
+    cbz x0, 27f
+26: add x0, x19, #CA_SETUP
+    mov x1, #0
+    ADDR x2, ca_refuse
+    mov x3, x19
+    bl SYM(write_run)
+    cbnz x0, .ca_ret
+    b .ca_not_mine
+27:
 
     // ---- Steps 1..5 via write_one ----
     add x0, x19, #CA_SETUP

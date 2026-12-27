@@ -11,6 +11,7 @@ status), the names in .beads, issues.jsonl, last-touched, and every row of every
 A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, all optional:
   --db                 br makes the database first; else each program finds only issues.jsonl
   --jsonl FILE         another issues.jsonl; --add LINE one more line; --swap 'OLD=>NEW' in its text
+  --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder
 
@@ -44,7 +45,7 @@ ISSUES = [
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--env", "--put", "--link", "--mode")
+WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--env", "--put", "--link", "--mode")
 
 
 def wrong(text):
@@ -80,7 +81,7 @@ def compare(port, words, base):
     text = "".join(json.dumps(i, separators=(",", ":")) + "\n" for i in ISSUES)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
-    place_it, has_db, at = [], False, 0
+    place_it, later, has_db, at = [], None, False, 0
     while at < len(head):
         word = head[at]
         value = head[at + 1] if word in WITH_VALUE and at + 1 < len(head) else ""
@@ -96,6 +97,13 @@ def compare(port, words, base):
             if old not in text:
                 wrong(f"--swap: {old!r} isn't in the text")
             text = text.replace(old, new)
+        elif word == "--later-add":
+            later = (later or text) + value + "\n"
+        elif word == "--later":
+            old, _, new = value.partition("=>")
+            if old not in (later or text):
+                wrong(f"--later: {old!r} isn't in the text")
+            later = (later or text).replace(old, new)
         elif word == "--env" and "=" not in value:
             env.pop(value, None)
         elif word == "--env":
@@ -134,6 +142,8 @@ def compare(port, words, base):
         here = {k: v.replace("HERE", str(place)) for k, v in env.items()}
         if has_db:
             subprocess.run([shutil.which("br"), "list", "--json"], cwd=place, env=here, capture_output=True, check=True)
+        if later is not None:
+            (place / ".beads/issues.jsonl").write_text(later)
         said[side] = []
         for run in runs:
             done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)
@@ -183,7 +193,7 @@ def main():
         lines = [words]
     else:
         lines = [shlex.split(line) for file in words for line in pathlib.Path(file).read_text().splitlines()
-                 if line.strip() and not line.startswith("#") and only in line]
+                 if line.strip() and not line.startswith("#") and only in line]     # they are counted from 1, without the comments
     if not lines:
         wrong("nothing to run")
 
@@ -198,12 +208,12 @@ def main():
 
     same = refused = 0
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        for line, found in zip(lines, pool.map(one, enumerate(lines))):
+        for number, (line, found) in enumerate(zip(lines, pool.map(one, enumerate(lines))), 1):
             same += not found
             if found:
                 gap = any(text.startswith("  port: (97,") for text in found)
                 refused += gap
-                print("GAP  " if gap else "OTHER", shlex.join(line))
+                print("GAP  " if gap else "OTHER", f"#{number}", shlex.join(line))
                 print("\n".join("      " + text for text in found[:24]))
     print(json.dumps({"lines": len(lines), "same": same, "not ported": refused, "different": len(lines) - same - refused}))
     sys.exit(0 if same == len(lines) else 1)

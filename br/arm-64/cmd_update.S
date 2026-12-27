@@ -7807,7 +7807,7 @@ u_exec_txn:
     bl SYM(write_ready)
     cbnz x0, .uet_drop_not_mine
     tbnz x20, #UB_NO_FLUSH, 105f    // what follows is about the export alone
-    // Require clean DB (no close_metadata, no pre-existing dirty_issues, needs_flush != "true")
+    // No close_metadata, and needs_flush != "true": both aren't here yet
     ldr w1, [x24, #DB_ROOT_CLOSE_META]
     cbz w1, 10f
     mov x0, x24
@@ -7815,13 +7815,7 @@ u_exec_txn:
     mov x3, #0
     bl SYM(tree_walk)
     cbnz x0, .uet_drop_not_mine
-10: mov x0, x24
-    ldr w1, [x24, #DB_ROOT_DIRTY]
-    ADDR x2, u_has_row_cb
-    mov x3, #0
-    bl SYM(tree_walk)
-    cbnz x0, .uet_drop_not_mine
-    str xzr, [sp, #336]
+10: str xzr, [sp, #336]
     mov x0, x24
     ldr w1, [x24, #DB_ROOT_METADATA]
     ADDR x2, u_meta_nflush_cb
@@ -7890,7 +7884,16 @@ u_exec_txn:
 25: // Check if anything actually changed!
     ldr x9, [x19, #UC_NCHANGED]
     cbnz x9, 30f
-
+    tbnz x20, #UB_NO_DB, 27f
+    tbnz x20, #UB_NO_FLUSH, 27f
+    ldr x0, [x22, #SU_OPENED]       // others that waited for an export: br makes it now
+    ldr w1, [x0, #DB_ROOT_DIRTY]
+    ADDR x2, u_has_row_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    tbnz x0, #63, .uet_drop_not_mine
+    cbnz x0, .uet_commit_db
+27:
     // ---- No-op path: nothing written to DB/JSONL/history; only last-touched updated ----
     sub x9, x25, #1
     mov x10, #UT_SIZE
@@ -8071,10 +8074,13 @@ u_exec_txn:
 42: add x23, x23, #1
     b 41b
 
-45: mov x0, x19
+45: ldr x9, [x19, #UC_NCHANGED]
+    cbz x9, 455f
+    mov x0, x19
     add x1, sp, #224
     bl u_wish_rest
     cbnz x0, .uet_drop_rc
+455:
     str xzr, [sp, #344]             // skip_file_write = 0
     tbz x20, #UB_NO_FLUSH, 46f
     add x0, sp, #224                // no export: only the cache of what is blocked
@@ -8083,9 +8089,14 @@ u_exec_txn:
     cbnz x0, .uet_drop_rc
     b 48f
 46: // Flush path: export_file + jsonl_content_hash + change_done
-    add x0, x19, #UC_OLD_JSONL
+    mov x0, x22
     mov x1, x27
     mov x2, x28
+    add x3, sp, #320
+    bl SYM(write_dirty)
+    cbnz x0, .uet_drop_rc
+    add x0, x19, #UC_OLD_JSONL
+    ldp x1, x2, [sp, #320]
     add x3, x19, #UC_NEW_JSONL
     bl SYM(export_file)
     cbnz x0, .uet_drop_rc

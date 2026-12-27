@@ -318,3 +318,230 @@
 --db -- delete zz-2 --force --json + comments add zz-2 --json
 --db -- delete zz-2 --force --json + comments add zz-2 hi --json --no-db
 --db -- comments add zz-404 hi -q
+
+# label: add, remove, rename
+--db -- label add zz-1 newlbl --json
+--db -- label add zz-1 newlbl
+--db -- label add zz-1 newlbl -q
+--db -- label add zz-1 newlbl --json -q
+--db -- label add zz-1 core --json
+--db -- label add zz-1 core
+--db -- label add zz-1 zz-2 b a --json
+--db -- label add zz-1 zz-2 b a
+--db -- label add zz-1 zz-2 -l ' alpha , , beta ' -l gamma --json
+--db -- label add zz-1 zz-1 -l z,z --json
+--db -- label add zz-1 zz-2 --json
+--db -- label add ZZ-1 newlbl --json
+--db -- label add 1 newlbl --json
+--db -- label add zz-3 closedlbl --json
+--db -- label add zz-1 newlbl --no-auto-flush --json
+--db -- label add zz-1 newlbl --no-auto-flush --json + label add zz-2 other --json
+--db -- label add zz-1 007abc --format toon
+-- label add zz-1 newlbl --json
+-- label add zz-1 newlbl --no-db --json
+-- label add zz-1 core --no-db --json
+--db -- label add --json
+--db -- label add zz-1 --json
+--db -- label add -l x --json
+--db -- label add zz-1 -l ' , ' --json
+--db -- label add zz-1 'bad!' --json
+--db -- label add zz-1 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' --json
+--db -- label add zz-404 ok --json
+--db -- label add urgent zz-1 --json
+--db -- label add urgent zz-1
+--db --swap '"status":"in_progress"=>"status":"tombstone"' -- label add zz-2 x --json
+-- label add --json
+-- label add zz-1 'bad!' --json
+--db -- label add zz-1 l01 l02 l03 l04 l05 l06 l07 l08 l09 l10 l11 l12 l13 l14 l15 l16 l17 l18 l19 l20 l21 l22 l23 l24 l25 l26 l27 l28 l29 l30 l31 l32 l33 l34 l35 l36 l37 l38 l39 l40 l41 l42 l43 l44 l45 l46 l47 l48 l49 l50 l51 l52 l53 l54 l55 l56 l57 l58 l59 l60 l61 l62 --json + label add zz-1 core --json + label add zz-1 extra --json
+--db -- label remove zz-1 core --json
+--db -- label remove zz-1 core
+--db -- label remove zz-1 nope --json
+--db -- label remove zz-1 nope
+--db -- label remove zz-1 zz-2 -l core,ui,nope --json
+--db -- label remove zz-1 zz-2 -l core,ui,nope
+--db -- label remove zz-1 core -q
+--db -- label remove zz-1 core --no-auto-flush --json
+--db -- label remove zz-1 core --format toon
+-- label remove zz-1 core --no-db --json
+-- label remove zz-1 nope --no-db --json
+--db -- label remove --json
+--db -- label remove zz-1 --json
+--db -- label remove -l x --json
+--db -- label remove zz-1 'bad!' --json
+--db -- label remove urgent zz-1 --json
+--db --swap '"status":"in_progress"=>"status":"tombstone"' -- label remove zz-2 x --json
+--db -- label rename core backend --json
+--db -- label rename core backend
+--db -- label rename ui edge --json
+--db -- label rename ui edge
+--db -- label rename core ui --json
+--db -- label rename core ui
+--db -- label rename nope other --json
+--db -- label rename nope other
+--db -- label rename core core --json
+--db -- label rename core core
+--db -- label rename core backend -q
+--db -- label rename core backend --json -q
+--db -- label rename core backend --no-auto-flush --json
+--db -- label rename core backend --format toon
+--db -- label add zz-2 core --json + label rename core backend --json
+--db -- label add zz-2 core --json + label rename core ui --json
+--db -- label add zz-1 x --json + label rename core backend --json
+--db --swap '"status":"open"=>"status":"tombstone"' -- label rename core backend --json
+-- label rename core backend --json
+-- label rename core backend --no-db --json
+-- label rename core ui --no-db --json
+-- label rename core core --no-db --json
+--db -- label rename 'bad!' ok --json
+--db -- label rename core 'bad!' --json
+-- label rename 'bad!' ok --json
+
+# ids.S (non-ASCII id_resolve)
+--db -- update ü --priority 0 --json
+--db -- update Ü --priority 0
+--db -- dep add ü zz-1 --json
+
+# gate report
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status fail --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed -q
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --robot
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --note '  build #42  ' --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --note '   ' --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --note 'ok "quoted" é' --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --json
+--put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider p1 --status pass --json + gate report zz-1 --gate ci_green --provider p2 --status pass --json + gate report zz-1 --gate ci_green --provider p1 --status fail --note retry --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}, "open -> in_progress": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate other --provider ci --status pass --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to in_progress --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to '  ' --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate '   ' --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider '  ' --status pass --to closed --json
+--db -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-404 --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report ü --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report '' --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report ZZ-1 --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_if: [{label: core, priority: [0, 1], gate: sec_signoff}]}}}}' -- gate report zz-1 --gate sec_signoff --provider sec --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_if: [{label: core, priority: [0, 1], require: sec_signoff}]}}}}' -- gate report zz-1 --gate sec_signoff --provider sec --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_if: [{label: nope, require: sec_signoff}]}}}}' -- gate report zz-1 --gate sec_signoff --provider sec --status pass --to closed --json
+--db --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [{min_reviewers: 2}]}}}}' -- gate report zz-1 --gate min_reviewers --provider reviewer:alice --status pass --to closed --json
+--db --env BR_OUTPUT_FORMAT=toon --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --note 'ok: 007abc'
+--db --env BR_OUTPUT_FORMAT=toon --put '.beads/policy.yaml={workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed -q
+--db --put '.beads/policy.yaml={extra_key: 1, workflow: {gates: {"open -> closed": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --to closed --json
+--db --put '.beads/policy.yaml={extra_key: 1, workflow: {gates: {"open -> closed": {require_all: [ci_green]}, "open -> in_progress": {require_all: [ci_green]}}}}' -- gate report zz-1 --gate ci_green --provider ci --status pass --json
+
+# epic close-eligible
+--db -- epic close-eligible --json
+--db -- epic close-eligible
+--db -- epic close-eligible -q
+--db -- epic close-eligible --dry-run --json
+--db -- epic close-eligible --dry-run
+--db -- epic close-eligible --dry-run -q
+-- epic close-eligible --dry-run --json --no-db
+-- epic close-eligible --dry-run --no-db
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","labels":["core"],"source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","labels":["core"],"source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","labels":["core"],"source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --dry-run --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","labels":["core"],"source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --dry-run
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --transition-comment '  all done  ' --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --transition-comment '   ' --json
+--db -- epic close-eligible --transition-comment '   ' --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --no-auto-flush --json
+--add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --no-db --json
+--add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --no-db --transition-comment '  done  ' --json
+--db --add '{"id":"zz-e1","title":"First","status":"open","priority":2,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-e2","title":"Second","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-e3","title":"Ineligible","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"C1","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-c2","title":"C2","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c2","depends_on_id":"zz-e2","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-c3","title":"Open child","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c3","depends_on_id":"zz-e3","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --put '.beads/policy.yaml={workflow: {transitions: {open: [in_progress]}}}' --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --env BR_OUTPUT_FORMAT=toon --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","deleted_at":"2025-03-03T10:00:00Z","deleted_by":"ann","delete_reason":"rm","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-ct","title":"Tpl Child","status":"open","priority":2,"issue_type":"task","is_template":true,"created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-ct","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","is_template":true,"created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --json
+--db --add '{"id":"zz-e1","title":"Epic One","status":"open","priority":1,"issue_type":"epic","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-c1","title":"Child One","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-01T11:00:00Z","created_by":"ann","updated_at":"2025-03-03T10:00:00Z","closed_at":"2025-03-03T10:00:00Z","close_reason":"done","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-c1","depends_on_id":"zz-e1","type":"parent-child","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- epic close-eligible --actor aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --transition-comment '   ' --json
+
+# create and q
+--db -- create "Child task" --parent zz-1 --json
+--db -- create "Child task" --parent zz-1
+--db -- create "Child task" --parent zz-1 --silent
+--db -- create "Child task" --parent zz-1 --silent --json
+--db -- create "Child task" --parent zz-1 -q
+--db -- create "Child task" --parent zz-1 --silent -q
+--db -- create "Toon child" --parent zz-1 --format toon
+--db --env BR_OUTPUT_FORMAT=toon -- create "Env toon" --parent zz-1
+--db --env BR_OUTPUT_FORMAT=toon -- create "Env toon silent" --parent zz-1 --silent
+--db -- create --title "Flag title" --parent zz-1 -t bug -p 1 -d "Desc here" -a bob --owner ann@x.com -e 45 --due 2026-06-01 --defer +2d --external-ref gh-42 --acceptance-criteria "- [ ] done" --prerequisites "- [ ] pre" --json
+--db -- create "Multi labels" --parent zz-1 -l z,a -l " b , a " --json
+--db -- create "With deps" --parent zz-1 --deps "blocks:zz-2,related:zz-3" --json
+--db -- create "Dep by title" --parent zz-1 --deps "Second thing" --json
+--db -- create "Dep blocked-by" --parent zz-1 --deps "blocked-by:zz-2" --json
+--db -- create "Dep external" --parent zz-1 --deps "external:proj:123" --json
+--db -- create "Dup deps" --parent zz-1 --deps "zz-2,blocks:zz-2,parent-child:zz-1" --json
+--db -- create "Status closed" --parent zz-1 -s closed --json
+--db -- create "Status tombstone" --parent zz-1 -s tombstone --json
+--db -- create "Status inprogress" --parent zz-1 -s InProgress --json
+--db -- create "No flush" --parent zz-1 --no-auto-flush --json
+--db -- create "Empty assignee" --parent zz-1 --assignee "" --json
+--db -- create "Due keywords" --parent zz-1 --due tomorrow --defer next-week --json
+--db --put 'desc.txt=Hello from file' -- create "Desc file" --parent zz-1 --description-file desc.txt --json
+--db -- create "Agent ctx inline" --parent zz-1 --agent-context '{"k":1,"b":true}' --json
+--db --put 'ctx.json={"z":1,"a":[2,3]}' -- create "Agent ctx file" --parent zz-1 --agent-context @ctx.json --json
+--db --put '.beads/config.yaml=default_priority: 1' -- create "Cfg prio" --parent zz-1 --json
+--db --put '.beads/config.yaml=default_type: feature' -- create "Cfg type" --parent zz-1 --json
+-- create "Create before db" --parent zz-1 --json
+--db -- create "Child 1" --parent zz-1 --json + create "Child 2" --parent zz-1 --json
+--db -- create "Dry run" --parent zz-1 -p 1 -t bug -l x,y --deps zz-2 --dry-run
+--db -- create "Dry run json" --parent zz-1 -p 1 -t bug -l x,y --deps zz-2 --dry-run --json
+--db -- create "Dry run silent" --parent zz-1 --dry-run --silent
+--db -- create "Dry ephemeral" --parent zz-1 --ephemeral --dry-run --json
+--db -- create "Dry cycle" --parent zz-1 --deps blocks:zz-1 --dry-run --json
+--db --add '{"id":"zz-tomb","title":"Dead","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T12:00:00Z","created_by":"ann","updated_at":"2025-03-02T12:00:00Z","deleted_at":"2025-03-02T12:00:00Z","deleted_by":"ann","source_repo":".","compaction_level":0,"original_size":0}' -- create "Dry tomb" --parent zz-tomb --dry-run --json
+-- create "Dry before db" --parent zz-1 --dry-run --json
+--db -- create "" --parent zz-1 --json
+--db -- create --parent zz-1 --json
+--db -- create "Bad prio" --parent zz-1 -p 9 --json
+--db -- create "Bad prio txt" --parent zz-1 -p high --json
+--db -- create "Neg est" --parent zz-1 -e -5 --json
+--db -- create "Huge est" --parent zz-1 -e 999999 --json
+--db -- create "Bad label" --parent zz-1 -l "bad label!" --json
+--db -- create "Missing parent" --parent zz-404 --json
+--db -- create "Missing dep" --parent zz-1 --deps zz-404 --json
+--db -- create "Cycle" --parent zz-1 --deps blocks:zz-1 --json
+--db --add '{"id":"zz-tomb","title":"Dead","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T12:00:00Z","created_by":"ann","updated_at":"2025-03-02T12:00:00Z","deleted_at":"2025-03-02T12:00:00Z","deleted_by":"ann","source_repo":".","compaction_level":0,"original_size":0}' -- create "Tomb parent" --parent zz-tomb --json
+--db --add '{"id":"zz-tomb","title":"Dead","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T12:00:00Z","created_by":"ann","updated_at":"2025-03-02T12:00:00Z","deleted_at":"2025-03-02T12:00:00Z","deleted_by":"ann","source_repo":".","compaction_level":0,"original_size":0}' -- create "Tomb dep" --parent zz-1 --deps zz-tomb --json
+--db -- create "Bad due" --parent zz-1 --due notadate --json
+--db -- create "Bad desc file" --parent zz-1 --description-file nope.txt --json
+--db -- create "Bad actx" --parent zz-1 --agent-context '{bad' --json
+--db -- create "Missing actx" --parent zz-1 --agent-context @missing.json --json
+--db -- create "Bad ext ws" --parent zz-1 --external-ref "a b" --json
+--db -- create "Multi err" --parent zz-1 --external-ref "a b" -e 999999 --json
+--db -- create "Dup ext" --parent zz-1 --external-ref gh-99 --json + create "Dup ext 2" --parent zz-1 --external-ref gh-99 --json
+--db --put 'plan.md=## Imported item' -- create -f plan.md --parent zz-1 --json
+--db --put 'plan.md=## Imported item' -- create -f plan.md --parent zz-1
+--db --put 'plan.md=## Imported item' -- create -f plan.md --parent zz-1 --silent
+--db --put 'plan.md=## Imported item' -- create -f plan.md --parent zz-1 --dry-run --json
+--db --put 'plan.md=## Imported item' -- create -f plan.md --parent zz-1 --dry-run
+--db --put 'empty.md=' -- create -f empty.md --json
+--db --put 'plan.md=## One' -- create "Conflict" -f plan.md --json
+--db --put 'plan.md=## One' -- create -f plan.md --external-ref gh-1 --json
+--db --put 'plan.txt=## One' -- create -f plan.txt --json
+--db -- create -f ../plan.md --json
+--db -- create -f missing.md --json
+--db --put 'real.md=## One' --link 'sym.md=real.md' -- create -f sym.md --json
+--db --mode 'adir.md=755' -- create -f adir.md --json
+--db --put 'nohdr.md=Just plain text' -- create -f nohdr.md --json
+--db --put 'plan.md=## One' -- create -f plan.md -e -5 --json
+--db -- q Quick capture --parent zz-1 --json
+--db -- q Quick capture --parent zz-1
+--db -- q Quick capture --parent zz-1 -q
+--db -- q Quick labels --parent zz-1 -l "z,bad!,a" --json
+--db -- q Quick opts --parent zz-1 -p P0 -t feature -d "details" -e 30 --json
+--db -- q --parent zz-1 --json
+--db -- q Bad est --parent zz-1 -e -1 --json
+# rows that were changed without an export, and the comments' errors
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-2 --remove-label nope --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-3 --set-labels '' --json
+--db -- update zz-1 --title A --no-auto-flush --json + dep remove zz-3 zz-1 --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-1 --add-label core --json
+--db -- update zz-1 --title A --no-auto-flush --json + update zz-1 zz-2 zz-3 --remove-label nope --json
