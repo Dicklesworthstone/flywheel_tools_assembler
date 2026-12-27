@@ -46,18 +46,32 @@ opt_wrap:    .asciz "--wrap"
 opt_no_wrap: .asciz "--no-wrap"
 opt_stats:   .asciz "--stats"
 
-str_json:    .asciz "json"
-str_text:    .asciz "text"
 str_dumb:    .asciz "dumb"
 
 env_inh:     .asciz "BR_INHERITED_CONTEXT="
-env_outfmt:  .asciz "BR_OUTPUT_FORMAT="
-env_toondef: .asciz "TOON_DEFAULT_FORMAT="
 env_nocolor: .asciz "NO_COLOR="
 env_term:    .asciz "TERM="
 env_dispcol: .asciz "BD_DISPLAY_COLOR="
 env_user:    .asciz "USER="
 env_cols:    .asciz "COLUMNS="
+env_rustlog: .asciz "RUST_LOG="
+sh_tmpdir:   .asciz "TMPDIR="
+sh_tmp:      .asciz "/tmp"
+sh_leftovers:
+    .asciz "/beads.db-wal"
+    .asciz "/beads.db-journal"
+    .asciz "/beads.db-shm"
+    .asciz "/beads.db-wal-cert"
+    .asciz "/beads.db-wal-cert-head"
+    .asciz "/beads.db-fsqlite-ns-gate"
+    .asciz "/beads.db-fsqlite-ns-use"
+    .asciz "/.br_recovery"
+    .asciz "/.fsqlite-migration-state"
+    .byte 0
+suf_touched: .asciz "/last-touched"
+fld_ids:     .asciz "ids"
+fld_id:      .asciz "id"
+str_empty_s: .asciz ""
 
 str_open:       .asciz "open"
 str_in_prog:    .asciz "in_progress"
@@ -80,7 +94,9 @@ TEXT_LIT lit_rparen,      ")"
 TEXT_LIT lit_rparen_nl,   ")\n"
 TEXT_LIT lit_comma_sp,    ", "
 TEXT_LIT lit_dot_sep,     " \xc2\xb7 "
+TEXT_LIT lit_hdr_brack,   "   [\xe2\x97\x8f "
 TEXT_LIT lit_hdr_prio,    "   [\xe2\x97\x8f P"
+TEXT_LIT lit_p_char,      "P"
 TEXT_LIT lit_rbrack_n,    "]\n"
 TEXT_LIT lit_owner,       "Owner: "
 TEXT_LIT lit_unknown,     "unknown"
@@ -130,23 +146,50 @@ TEXT_LIT ico_tombstone,   "\xe2\x9c\x97"
 TEXT_LIT ico_pinned,      "\xf0\x9f\x93\x8c"
 TEXT_LIT ico_other,       "?"
 
+TEXT_LIT ct_ico_open,     "\x1b[38;5;10m\xe2\x97\x8b\x1b[39m"
+TEXT_LIT ct_ico_inprog,   "\x1b[38;5;11m\xe2\x97\x90\x1b[39m"
+TEXT_LIT ct_ico_blocked,  "\x1b[38;5;9m\xe2\x97\x8f\x1b[39m"
+TEXT_LIT ct_ico_deferred, "\x1b[38;5;12m\xe2\x9d\x84\x1b[39m"
+TEXT_LIT ct_ico_closed,   "\x1b[38;5;7m\xe2\x9c\x93\x1b[39m"
+TEXT_LIT ct_ico_tomb,     "\x1b[38;5;7m\xe2\x9c\x97\x1b[39m"
+TEXT_LIT ct_ico_pinned,   "\x1b[38;5;13m\x1b[1m\xf0\x9f\x93\x8c\x1b[0m"
+TEXT_LIT ct_p0,           "\x1b[38;5;9m\x1b[1mP0\x1b[0m"
+TEXT_LIT ct_p1,           "\x1b[38;5;9mP1\x1b[39m"
+TEXT_LIT ct_p2,           "\x1b[38;5;11mP2\x1b[39m"
+TEXT_LIT ct_p3,           "\x1b[38;5;7mP3\x1b[39m"
+TEXT_LIT ct_p4,           "\x1b[38;5;7mP4\x1b[39m"
+
+str_epic:                 .asciz "epic"
+str_root:                 .asciz "root"
+str_parent_word:          .asciz "parent"
+str_zero_c:               .asciz "0"
+str_false_c:              .asciz "false"
+str_no_c:                 .asciz "no"
+TEXT_LIT inh_j_open,      ",\"inherited_context\":["
+TEXT_LIT inh_j_src_id,    "{\"source_id\":"
+TEXT_LIT inh_j_role,      ",\"source_role\":"
+TEXT_LIT inh_j_title,     ",\"source_title\":"
+TEXT_LIT inh_j_field,     ",\"field_used\":\"agent_context\",\"content\":"
+TEXT_LIT inh_t_head1,     "--- Inherited context (from "
+TEXT_LIT inh_t_epic,      "epic "
+TEXT_LIT inh_t_root,      "root ancestor "
+TEXT_LIT inh_t_parent,    "parent "
+TEXT_LIT inh_t_colon,     ": "
+TEXT_LIT inh_t_head2,     ") ---\n"
+TEXT_LIT inh_t_end1,      "--- End inherited context ("
+TEXT_LIT inh_t_end2,      ") ---\n"
+TEXT_LIT inh_cyc1,        "br: inheritance: detected cycle in parent chain at "
+TEXT_LIT inh_cyc2,        "; stopping ancestor traversal\n"
+TEXT_LIT inh_two_sp,      "  "
+TEXT_LIT inh_colon_sp,    ": "
+
 TEXT_LIT esc_t,           "\\t"
 TEXT_LIT esc_n,           "\\n"
 TEXT_LIT esc_r,           "\\r"
-
-TEXT_LIT err_nf_1, "{\n  \"error\": {\n    \"code\": \"ISSUE_NOT_FOUND\",\n    \"message\": "
-TEXT_LIT err_nf_pfx, "Issue not found: "
-TEXT_LIT err_nf_2, ",\n    \"hint\": \"Run 'br list' to see available issues.\",\n    \"retryable\": false,\n    \"context\": {\n      \"searched_id\": "
-TEXT_LIT err_nf_3, "\n    }\n  }\n}\n"
-
-TEXT_LIT err_amb_1, "{\n  \"error\": {\n    \"code\": \"AMBIGUOUS_ID\",\n    \"message\": "
-TEXT_LIT err_amb_p1, "Ambiguous ID '"
-TEXT_LIT err_amb_p2, "': matches ["
-TEXT_LIT err_amb_2, ",\n    \"hint\": \"Provide more characters of the ID\",\n    \"retryable\": true,\n    \"context\": {\n      \"partial_id\": "
-TEXT_LIT err_amb_3, ",\n      \"matches\": [\n"
-TEXT_LIT err_amb_ind, "        "
-TEXT_LIT err_amb_sep, ",\n"
-TEXT_LIT err_amb_4, "\n      ]\n    }\n  }\n}\n"
+TEXT_LIT msg_no_ids,      "no issue IDs provided and no last-touched issue"
+TEXT_LIT msg_missing_id,  "missing issue id"
+TEXT_LIT msg_div1,        "Database/JSONL divergence: issue "
+TEXT_LIT msg_div2,        " exists in JSONL but is not addressable in SQLite; refusing a false missing-issue result. Run `br doctor --repair` against a preserved workspace copy before trusting database-backed reads"
 
 hex_digits: .ascii "0123456789abcdef"
 
@@ -969,207 +1012,106 @@ sh_is_terminal:
     ldp x29, x30, [sp], #32
     ret
 
-// ---- JSON error emitters (stdout, exact brerror.rt format)
+// ---- Error & last-touched helpers using errors.S
 
-// sh_emit_err_not_found(const STR *id): writes ISSUE_NOT_FOUND JSON, returns 3
+// sh_has_rust_log(void): 1 if RUST_LOG is set and non-empty
 .p2align 2
-sh_emit_err_not_found:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    ldp x19, x20, [x0]              // id.p, id.n
-    ADDR x0, err_nf_1
-    mov x1, #err_nf_1_len
-    bl SYM(out_bytes)
-    // Build "Issue not found: " + id in arena, then out_quoted
-    mov x16, #err_nf_pfx_len
-    add x21, x20, x16
-    mov x0, x21
-    bl SYM(arena_alloc)
-    mov x22, x0
-    ADDR x1, err_nf_pfx
-    mov x2, #0
-1:
-    mov x16, #err_nf_pfx_len
-    cmp x2, x16
-    b.hs 2f
-    ldrb w3, [x1, x2]
-    strb w3, [x22, x2]
-    add x2, x2, #1
-    b 1b
-2:  mov x2, #0
-3:  cmp x2, x20
-    b.hs 4f
-    ldrb w3, [x19, x2]
-    mov x16, #err_nf_pfx_len
-    add x4, x2, x16
-    strb w3, [x22, x4]
-    add x2, x2, #1
-    b 3b
-4:  mov x0, x22
-    mov x1, x21
-    bl SYM(out_quoted)
-    ADDR x0, err_nf_2
-    mov x1, #err_nf_2_len
-    bl SYM(out_bytes)
-    mov x0, x19
-    mov x1, x20
-    bl SYM(out_quoted)
-    ADDR x0, err_nf_3
-    mov x1, #err_nf_3_len
-    bl SYM(out_bytes)
-    mov x0, #3
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
+sh_has_rust_log:
+    ENTER 16
+    ADDR x0, env_rustlog
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cmp w9, #0
+    cset x0, ne
+    LEAVE 16
+1:  mov x0, #0
+    LEAVE 16
 
-// sh_emit_err_ambiguous(const STR *partial, const STR **matches, uint64_t count):
-// Verifies every match is printable ASCII without '"' or '\', else returns NOT_MINE. Emits AMBIGUOUS_ID JSON, returns 3.
+// sh_read_last_touched(SETUP *su, const char **id_out):
+// Reads <SU_DIR>/last-touched per write.rt::read_last_touched (max 4096 bytes, valid UTF-8, first line trimmed).
+// Returns: 1 = found id into *id_out (NUL-terminated in arena), 0 = absent/blank/invalid, NOT_MINE = non-ASCII edge byte.
 .p2align 2
-sh_emit_err_ambiguous:
+sh_read_last_touched:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    ldp x19, x20, [x0]              // partial.p, partial.n
-    mov x21, x1                     // matches (STR**)
-    mov x22, x2                     // count
-    // Validate matches and compute message buffer length
-    mov x16, #(err_amb_p1_len + err_amb_p2_len + 1)
-    add x23, x20, x16
-    mov x24, #0                     // idx
-1:  cmp x24, x22
-    b.hs 10f
-    ldr x9, [x21, x24, lsl #3]
-    ldp x10, x11, [x9]              // m.p, m.n
-    mov x12, #0
-2:  cmp x12, x11
-    b.hs 3f
-    ldrb w13, [x10, x12]
-    cmp w13, #0x20
-    b.lo 95f
-    cmp w13, #0x7e
-    b.hi 95f
-    cmp w13, #'"'
-    b.eq 95f
-    cmp w13, #'\\'
-    b.eq 95f
-    add x12, x12, #1
-    b 2b
-3:  add x23, x23, x11
-    add x23, x23, #4                // quotes + ", "
-    add x24, x24, #1
-    b 1b
-10: // Build message string in arena
-    mov x0, x23
+    mov x19, x0                     // su
+    mov x20, x1                     // id_out
+    ldp x21, x22, [x19, #SU_DIR]    // dir.p, dir.n
+    add x0, x22, #16
     bl SYM(arena_alloc)
-    mov x25, x0                     // msg_buf
-    mov x26, #0                     // msg_len
-    ADDR x9, err_amb_p1
+    mov x9, x0                      // path buf
     mov x10, #0
-11:
-    mov x16, #err_amb_p1_len
-    cmp x10, x16
-    b.hs 12f
-    ldrb w11, [x9, x10]
-    strb w11, [x25, x26]
-    add x26, x26, #1
+1:  cmp x10, x22
+    b.hs 2f
+    ldrb w11, [x21, x10]
+    strb w11, [x9, x10]
     add x10, x10, #1
-    b 11b
-12: mov x10, #0
-13: cmp x10, x20
-    b.hs 14f
-    ldrb w11, [x19, x10]
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    add x10, x10, #1
-    b 13b
-14: ADDR x9, err_amb_p2
-    mov x10, #0
-15:
-    mov x16, #err_amb_p2_len
-    cmp x10, x16
+    b 1b
+2:  ADDR x11, suf_touched
+    add x12, x9, x22
+3:  ldrb w13, [x11], #1
+    strb w13, [x12], #1
+    cbnz w13, 3b
+    mov x0, x9
+    add x1, sp, #48                 // STR file
+    bl SYM(file_map)
+    cbnz x0, 80f                    // unreadable/missing -> no last-touched
+    ldp x21, x22, [sp, #48]         // file.p, file.n
+    cbz x22, 80f
+    cmp x22, #4096
+    b.hi 80f
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_utf8)
+    cbz x0, 80f
+    // First line up to '\n'
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_line)
+    mov x22, x0
+    // Trim leading ASCII whitespace; bail NOT_MINE on non-ASCII boundary byte
+10: cbz x22, 80f
+    ldrb w9, [x21]
+    tbnz w9, #7, 95f
+    cmp w9, #32
+    b.eq 11f
+    sub w10, w9, #9
+    cmp w10, #4
+    b.hi 12f
+11: add x21, x21, #1
+    sub x22, x22, #1
+    b 10b
+12: cbz x22, 80f
+    sub x9, x22, #1
+    ldrb w10, [x21, x9]
+    tbnz w10, #7, 95f
+    cmp w10, #32
+    b.eq 13f
+    sub w11, w10, #9
+    cmp w11, #4
+    b.hi 14f
+13: sub x22, x22, #1
+    b 12b
+14: add x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x9, #0
+15: cmp x9, x22
     b.hs 16f
-    ldrb w11, [x9, x10]
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    add x10, x10, #1
+    ldrb w10, [x21, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
     b 15b
-16: mov x24, #0
-17: cmp x24, x22
-    b.hs 22f
-    cbz x24, 18f
-    mov w11, #','
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    mov w11, #' '
-    strb w11, [x25, x26]
-    add x26, x26, #1
-18: mov w11, #'"'
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    ldr x9, [x21, x24, lsl #3]
-    ldp x10, x12, [x9]
-    mov x13, #0
-19: cmp x13, x12
-    b.hs 20f
-    ldrb w11, [x10, x13]
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    add x13, x13, #1
-    b 19b
-20: mov w11, #'"'
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    add x24, x24, #1
-    b 17b
-22: mov w11, #']'
-    strb w11, [x25, x26]
-    add x26, x26, #1
-    // Emit JSON
-    ADDR x0, err_amb_1
-    mov x1, #err_amb_1_len
-    bl SYM(out_bytes)
-    mov x0, x25
-    mov x1, x26
-    bl SYM(out_quoted)
-    ADDR x0, err_amb_2
-    mov x1, #err_amb_2_len
-    bl SYM(out_bytes)
-    mov x0, x19
-    mov x1, x20
-    bl SYM(out_quoted)
-    ADDR x0, err_amb_3
-    mov x1, #err_amb_3_len
-    bl SYM(out_bytes)
-    mov x24, #0
-30: cmp x24, x22
-    b.hs 35f
-    cbz x24, 31f
-    ADDR x0, err_amb_sep
-    mov x1, #err_amb_sep_len
-    bl SYM(out_bytes)
-31: ADDR x0, err_amb_ind
-    mov x1, #err_amb_ind_len
-    bl SYM(out_bytes)
-    ldr x9, [x21, x24, lsl #3]
-    ldp x0, x1, [x9]
-    bl SYM(out_quoted)
-    add x24, x24, #1
-    b 30f
-35: ADDR x0, err_amb_4
-    mov x1, #err_amb_4_len
-    bl SYM(out_bytes)
-    mov x0, #3
+16: strb wzr, [x0, x22]
+    str x0, [x20]
+    mov x0, #1
+    b 99f
+80: mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
-99: ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
@@ -1178,7 +1120,7 @@ sh_emit_err_ambiguous:
 
 // sh_resolve_one(SETUP *su, const char *raw, ISSUE *out, SET *all_set, uint64_t *all_loaded,
 //                STR *err_trimmed, STR ***ambig_out, uint64_t *ambig_cnt)
-// Returns: 0 = found into *out, 1 = not found, 2 = ambiguous, NOT_MINE = not ported yet.
+// Returns: 0 = found into *out, 1 = not found, 2 = ambiguous, 3 = empty id (INVALID_ID), NOT_MINE = not ported yet.
 .p2align 2
 sh_resolve_one:
     stp x29, x30, [sp, #-144]!
@@ -1209,7 +1151,21 @@ sh_resolve_one:
     cmn x0, #1
     b.eq 95f
     ldp x23, x24, [sp, #96]         // norm.p, norm.n
-    cbz x24, 95f                    // empty ID -> NOT_MINE (br validates the database first, then says INVALID_ID: not ported yet)
+    cbnz x24, 5f
+    // Empty/blank ID: validate DB/JSONL first (via issue_all), then return 3 (INVALID_ID)
+    ldr x9, [sp, #112]
+    ldr x10, [x9]
+    cbnz x10, 4f
+    mov x0, x19
+    mov x1, x22
+    bl SYM(issue_all)
+    cbnz x0, 95f
+    ldr x9, [sp, #112]
+    mov x10, #1
+    str x10, [x9]
+4:  mov x0, #3
+    b 99f
+5:
 
     // 2. Exact lookup via issue_one (O(log N) index seek)
     mov x0, x19
@@ -1311,7 +1267,7 @@ sh_resolve_one:
     mul x9, x27, x9
     add x28, x25, x9                // &issues[idx]
     ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, 29f                // skip IB_WISP
+    tbnz w9, #2, 95f                // IB_WISP in set -> NOT_MINE (wisp SYNC_CONFLICT / --no-db rules)
     ldp x10, x11, [x28, #I_ID]      // cand.p, cand.n
     mov x12, #0
     cmp x11, x24
@@ -2127,32 +2083,32 @@ sh_trim:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
     mov x20, x1
     bl SYM(skip_white)
     mov x19, x0
 1:  cmp x20, x19
     b.ls 3f
-    sub x13, x20, #1                // where the last character begins
-2:  cmp x13, x19
+    sub x21, x20, #1                // where the last character begins
+2:  cmp x21, x19
     b.ls 21f
-    ldrb w9, [x13]
+    ldrb w9, [x21]
     and w9, w9, #0xc0
     cmp w9, #0x80
     b.ne 21f
-    sub x13, x13, #1
+    sub x21, x21, #1
     b 2b
-21: mov x0, x13
+21: mov x0, x21
     mov x1, x20
-    str x13, [sp, #32]
     bl SYM(white)
-    ldr x13, [sp, #32]
-    add x0, x13, x0
+    add x0, x21, x0
     cmp x0, x20
     b.ne 3f
-    mov x20, x13
+    mov x20, x21
     b 1b
 3:  mov x0, x19
     mov x1, x20
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -2357,19 +2313,389 @@ sh_json_tasks:
 #define SW_SETUP 0           // SETUP (128)
 #define SW_LINE 128          // LINE (32)
 #define SW_ALL 160           // SET (64), only for a part of an id
-#define SW_HAS_ALL 224
-#define SW_IS_JSON 228       // u32
-#define SW_ERR 232           // STR
-#define SW_MATCHES 248       // STR **, and how many
-#define SW_OUT 264           // TIES
-#define SW_IN 296            // TIES
-#define SW_DEPENDENTS 328    // DEP *, and how many
-#define SW_COUNTS 344        // ROLL_ITEM *, and how many
-#define SW_TASKS 360         // TASK *, and how many
-#define SW_TEXT 376          // STR
-#define SW_WIDTH 392         // u64: how wide text is, 0 for any
-#define SW_USER 400          // STR
-#define SW_SIZE 416
+#define SW_HAS_ALL 224       // u64 (8 bytes: 224..231)
+#define SW_IS_JSON 232       // u32
+#define SW_IS_QUIET 236      // u32
+#define SW_ERR 240           // STR
+#define SW_MATCHES 256       // STR **, and how many
+#define SW_OUT 272           // TIES
+#define SW_IN 304            // TIES
+#define SW_DEPENDENTS 336    // DEP *, and how many
+#define SW_COUNTS 352        // ROLL_ITEM *, and how many
+#define SW_TASKS 368         // TASK *, and how many
+#define SW_TEXT 384          // STR
+#define SW_WIDTH 400         // u64: how wide text is, 0 for any
+#define SW_USER 408          // STR
+#define SW_COLORED 424       // u32: 1 for @TERM=DUMB crossterm colored plain text
+#define SW_INHERIT 428       // u32: 1 if BR_INHERITED_CONTEXT enabled
+#define SW_SEEN_INH 432      // STR* (8), u64 count (8)
+#define SW_SIZE 448
+
+// INH_BLK (64 bytes): one inherited context block
+#define IBK_ID      0        // STR (16)
+#define IBK_ROLE    16       // STR (16)
+#define IBK_TITLE   32       // STR (16)
+#define IBK_CONTENT 48       // STR (16)
+#define IBK_SIZE    64
+
+// sh_jsonl_has_id(const uint8_t *file_p, uint64_t file_n, const uint8_t *low_id, uint64_t id_n):
+// Scans issues.jsonl lines for top-level `"id": "..."` matching low_id (ASCII case-insensitive).
+// Returns 1 if found, 0 if not found, NOT_MINE if non-ASCII id encountered.
+.p2align 2
+sh_jsonl_has_id:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // cur
+    add x20, x0, x1                 // end
+    mov x21, x2                     // low_id.p
+    mov x22, x3                     // low_id.n
+1:  cmp x19, x20
+    b.hs 80f
+    // Find line end
+    mov x0, x19
+    sub x1, x20, x19
+    bl SYM(k_line)
+    mov x23, x19                    // line_p
+    add x24, x19, x0                // line_end
+    add x19, x24, #1
+    // Skip whitespace to '{'
+2:  cmp x23, x24
+    b.hs 1b
+    ldrb w9, [x23]
+    cmp w9, #' '
+    b.eq 21f
+    cmp w9, #9
+    b.eq 21f
+    cmp w9, #13
+    b.ne 3f
+21: add x23, x23, #1
+    b 2b
+3:  cmp w9, #'{'
+    b.ne 1b
+    add x23, x23, #1
+    mov x25, #0                     // nesting depth inside top-level object
+4:  // Scan top-level members of JSON object for key "id"
+    cmp x23, x24
+    b.hs 1b
+    ldrb w9, [x23]
+    cmp w9, #'{'
+    b.eq 41f
+    cmp w9, #'['
+    b.eq 41f
+    cmp w9, #'}'
+    b.eq 42f
+    cmp w9, #']'
+    b.eq 42f
+    cmp w9, #'"'
+    b.eq 5f
+    add x23, x23, #1
+    b 4b
+41: add x25, x25, #1
+    add x23, x23, #1
+    b 4b
+42: cbz x25, 1b                     // closed top-level object
+    sub x25, x25, #1
+    add x23, x23, #1
+    b 4b
+5:  // Found '"' at x23: find closing '"' handling backslash escapes
+    add x26, x23, #1                // str_start
+    add x23, x23, #1
+51: cmp x23, x24
+    b.hs 1b
+    ldrb w9, [x23], #1
+    cmp w9, #'\\'
+    b.ne 52f
+    cmp x23, x24
+    b.hs 1b
+    add x23, x23, #1
+    b 51b
+52: cmp w9, #'"'
+    b.ne 51b
+    sub x10, x23, x26
+    sub x10, x10, #1                // str_len
+    // Only check if depth == 0 and key == "id" followed by ':'
+    cbnz x25, 4b
+    cmp x10, #2
+    b.ne 4b
+    ldrb w9, [x26]
+    cmp w9, #'i'
+    b.ne 4b
+    ldrb w9, [x26, #1]
+    cmp w9, #'d'
+    b.ne 4b
+    // Skip whitespace after key
+53: cmp x23, x24
+    b.hs 1b
+    ldrb w9, [x23]
+    cmp w9, #' '
+    b.eq 54f
+    cmp w9, #9
+    b.eq 54f
+    cmp w9, #13
+    b.ne 55f
+54: add x23, x23, #1
+    b 53b
+55: cmp w9, #':'
+    b.ne 4b
+    add x23, x23, #1
+    // Skip whitespace before value
+56: cmp x23, x24
+    b.hs 1b
+    ldrb w9, [x23]
+    cmp w9, #' '
+    b.eq 57f
+    cmp w9, #9
+    b.eq 57f
+    cmp w9, #13
+    b.ne 58f
+57: add x23, x23, #1
+    b 56b
+58: cmp w9, #'"'
+    b.ne 4b
+    // Extract value string [val_start .. val_end)
+    add x26, x23, #1
+    add x23, x23, #1
+    mov x11, #0                     // has_backslash
+59: cmp x23, x24
+    b.hs 1b
+    ldrb w9, [x23], #1
+    cmp w9, #'\\'
+    b.ne 60f
+    mov x11, #1
+    cmp x23, x24
+    b.hs 1b
+    add x23, x23, #1
+    b 59b
+60: cmp w9, #'"'
+    b.ne 59b
+    sub x10, x23, x26
+    sub x10, x10, #1                // val_len
+    cbz x11, 61f
+    mov x0, x26
+    mov x1, x10
+    add x2, sp, #80
+    bl SYM(json_unescape)
+    cbnz x0, 1b
+    ldp x26, x10, [sp, #80]
+61: cmp x10, x22
+    b.ne 1b
+    mov x11, #0
+62: cmp x11, x10
+    b.hs 81f                        // MATCH!
+    ldrb w12, [x26, x11]
+    sub w13, w12, #'A'
+    cmp w13, #25
+    b.hi 63f
+    add w12, w12, #32
+63: ldrb w13, [x21, x11]
+    cmp w12, w13
+    b.ne 1b
+    add x11, x11, #1
+    b 62b
+80: mov x0, #0
+    b 99f
+81: mov x0, #1
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// sh_check_jsonl_divergence(SW *sw, const char **words, uint64_t nwords):
+// Checks conflict.rt::report_show_divergence: if !no_db and SU_HAS_JSONL and any word in words[0..nwords]
+// exists in issues.jsonl but is not in SW_ALL, emits SYNC_CONFLICT and returns 6 (or NOT_MINE). Else returns 0.
+.p2align 2
+sh_check_jsonl_divergence:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // sw
+    mov x20, x1                     // words
+    mov x21, x2                     // nwords
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 80f
+    ldr w9, [x19, #(SW_SETUP + SU_HAS_JSONL)]
+    cbz w9, 80f
+    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 80f
+    // Ensure SW_ALL is loaded
+    ldr x9, [x19, #SW_HAS_ALL]
+    cbnz x9, 1f
+    add x0, x19, #SW_SETUP
+    add x1, x19, #SW_ALL
+    bl SYM(issue_all)
+    cbnz x0, 80f
+    mov x9, #1
+    str x9, [x19, #SW_HAS_ALL]
+1:  ldr x0, [x19, #(SW_SETUP + SU_JSONL)]
+    add x1, sp, #80                 // STR disk_file
+    bl SYM(file_map)
+    cbnz x0, 80f
+    ldr x9, [sp, #88]
+    cbz x9, 80f
+    // Check each requested raw word
+    mov x22, #0
+2:  cmp x22, x21
+    b.hs 80f
+    ldr x23, [x20, x22, lsl #3]     // raw C string
+    mov x0, x23
+    bl sh_c_len
+    mov x24, x0                     // raw_len
+    cbz x24, 9f
+    // ASCII-lowercase raw into arena
+    add x0, x24, #1
+    bl SYM(arena_alloc)
+    mov x25, x0                     // low.p
+    mov x9, #0
+3:  cmp x9, x24
+    b.hs 4f
+    ldrb w10, [x23, x9]
+    sub w11, w10, #'A'
+    cmp w11, #25
+    b.hi 31f
+    add w10, w10, #32
+31: strb w10, [x25, x9]
+    add x9, x9, #1
+    b 3b
+4:  // Is low in disk_file?
+    ldp x0, x1, [sp, #80]
+    mov x2, x25
+    mov x3, x24
+    bl sh_jsonl_has_id
+    cbz x0, 9f
+    // Is low in SW_ALL (non-wisp)?
+    ldp x26, x9, [x19, #(SW_ALL + S_ISSUES)]
+    str x9, [sp, #96]
+5:  ldr x9, [sp, #96]
+    cbz x9, 10f                     // NOT in SW_ALL -> DIVERGENCE!
+    sub x9, x9, #1
+    str x9, [sp, #96]
+    ldp x10, x11, [x26, #I_ID]
+    cmp x11, x24
+    b.ne 7f
+    mov x12, #0
+6:  cmp x12, x11
+    b.hs 9f                         // Present in SW_ALL -> no divergence for this word
+    ldrb w13, [x10, x12]
+    sub w14, w13, #'A'
+    cmp w14, #25
+    b.hi 61f
+    add w13, w13, #32
+61: ldrb w14, [x25, x12]
+    cmp w13, w14
+    b.ne 7f
+    add x12, x12, #1
+    b 6b
+7:  add x26, x26, #ISSUE_SIZE
+    b 5b
+9:  add x22, x22, #1
+    b 2b
+10: // Emit SYNC_CONFLICT: msg_div1 + raw_word + msg_div2
+    mov x16, #msg_div1_len
+    mov x17, #msg_div2_len
+    add x26, x16, x17
+    add x26, x26, x24
+    mov x0, x26
+    bl SYM(arena_alloc)
+    mov x25, x0
+    mov x16, #msg_div1_len
+    mov x17, #msg_div2_len
+    ADDR x9, msg_div1
+    mov x10, #0
+11: cmp x10, x16
+    b.hs 12f
+    ldrb w11, [x9, x10]
+    strb w11, [x25, x10]
+    add x10, x10, #1
+    b 11b
+12: add x12, x25, x16
+    mov x10, #0
+13: cmp x10, x24
+    b.hs 14f
+    ldrb w11, [x23, x10]
+    strb w11, [x12, x10]
+    add x10, x10, #1
+    b 13b
+14: add x12, x12, x24
+    ADDR x9, msg_div2
+    mov x10, #0
+15: cmp x10, x17
+    b.hs 16f
+    ldrb w11, [x9, x10]
+    strb w11, [x12, x10]
+    add x10, x10, #1
+    b 15b
+16: mov x0, x25
+    mov x1, x26
+    bl SYM(error_sync_conflict)
+    b 99f
+80: mov x0, #0
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// sh_emit_resolve_err(int64_t rc, SW *sw): emits ISSUE_NOT_FOUND / AMBIGUOUS_ID / INVALID_ID via errors.S, or NOT_MINE.
+.p2align 2
+sh_emit_resolve_err:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // rc
+    mov x20, x1                     // sw
+    tbnz x19, #63, 9f
+    ldr x9, [x20, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 9f
+    cmp x19, #1
+    b.eq 1f
+    cmp x19, #2
+    b.eq 2f
+    cmp x19, #3
+    b.ne 9f
+    ADDR x0, str_empty_s
+    mov x1, #0
+    bl SYM(error_invalid_id)
+    b 10f
+1:  ldp x0, x1, [x20, #SW_ERR]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(error_not_found)
+    b 10f
+2:  ldp x21, x22, [x20, #SW_MATCHES] // STR **matches, count
+    lsl x0, x22, #4
+    bl SYM(arena_alloc)
+    mov x2, x0                      // contiguous STR[count]
+    mov x9, #0
+3:  cmp x9, x22
+    b.hs 4f
+    ldr x10, [x21, x9, lsl #3]
+    ldp x11, x12, [x10]
+    add x13, x2, x9, lsl #4
+    stp x11, x12, [x13]
+    add x9, x9, #1
+    b 3b
+4:  ldp x0, x1, [x20, #SW_ERR]
+    mov x3, x22
+    bl SYM(error_ambiguous)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
 
 // sh_gather(SW *, const ISSUE *): everything that stands behind the fields of the issue. 0 or NOT_MINE
 .p2align 2
@@ -2586,7 +2912,7 @@ sh_text_later:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    stp x21, x22, [sp, #32]
     mov x19, x0
     ldr x9, [x19, #(I_DUE_AT + 8)]
     cbz x9, 1f
@@ -2597,9 +2923,41 @@ sh_text_later:
     SAY lit_nl
 1:  ldp x9, x10, [x19, #I_DEFER_UNTIL]
     cbz x10, 8f
-    cmp x10, #20                    // a part of a second: not here
+    cmp x10, #20
+    b.lo 9f
+    // Parse optional fractional seconds after index 19 (up to 9 digits) into x22 (defer_ns)
+    mov x22, #0                     // defer_ns
+    ldrb w11, [x9, #19]
+    cmp w11, #'.'
+    b.ne 15f
+    mov x12, #20
+    mov x13, #0                     // digit count
+    mov x14, #10
+11: cmp x12, x10
+    b.hs 9f
+    ldrb w11, [x9, x12]
+    sub w15, w11, #'0'
+    cmp w15, #9
+    b.hi 12f
+    cmp x13, #9
+    b.hs 9f                         // >9 fractional digits -> NOT_MINE
+    madd x22, x22, x14, x15
+    add x13, x13, #1
+    add x12, x12, #1
+    b 11b
+12: cbz x13, 9f
+    cmp w11, #'Z'
+    b.eq 13f
+    cmp w11, #'+'
+    b.eq 13f
+    cmp w11, #'-'
     b.ne 9f
-    SAY lit_defer
+13: cmp x13, #9
+    b.hs 15f
+    mul x22, x22, x14
+    add x13, x13, #1
+    b 13b
+15: SAY lit_defer
     ldr x0, [x19, #I_DEFER_UNTIL]
     mov x1, #10
     bl SYM(out_bytes)
@@ -2610,15 +2968,23 @@ sh_text_later:
     adds xzr, x20, #1
     b.vs 9f                         // a leap second
     subs x20, x20, x10
-    b.le 7f                         // it isn't earlier now
-    cmp x11, #0
-    cset x12, ne
-    sub x20, x20, x12               // whole seconds until then
+    b.lt 7f                         // defer_sec < now_sec
+    b.gt 16f
+    cmp x22, x11                    // defer_sec == now_sec: check defer_ns > now_ns
+    b.ls 7f
+16: // Compute (diff_sec, diff_ns) = (defer_sec, defer_ns) - (now_sec, now_ns)
+    cmp x22, x11
+    b.hs 17f
+    sub x20, x20, #1
+    mov x12, #0xca00                // 1_000_000_000 = 0x3b9aca00
+    movk x12, #0x3b9a, lsl #16
+    add x22, x22, x12
+17: sub x22, x22, x11               // diff_ns (0..999_999_999)
     mov x9, #0x5180
     movk x9, #0x1, lsl #16          // 86400
     udiv x21, x20, x9               // days
     msub x20, x21, x9, x20
-    orr x20, x20, x12               // and more than that?
+    orr x20, x20, x22               // any remainder sec or ns?
     SAY lit_gate_in
     cbz x21, 4f
     cbz x20, 3f
@@ -2637,7 +3003,7 @@ sh_text_later:
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldr x21, [sp, #32]
+10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -2652,7 +3018,8 @@ sh_text_head:
     mov x19, x0
     mov x20, x1
     ldp x0, x1, [x20, #I_STATUS]
-    bl SYM(out_status_icon)
+    ldr w2, [x19, #SW_COLORED]
+    bl sh_out_icon_col
     SAY lit_sp
     ldp x0, x1, [x20, #I_ID]
     bl SYM(out_bytes)
@@ -2665,9 +3032,10 @@ sh_text_head:
     ldp x0, x1, [sp, #48]
     mov x2, #0
     bl SYM(out_clean)
-    SAY lit_hdr_prio
+    SAY lit_hdr_brack
     ldr w0, [x20, #I_PRIORITY]
-    bl SYM(out_u64)
+    ldr w1, [x19, #SW_COLORED]
+    bl sh_out_prio_col
     SAY lit_dot_sep
     ldp x21, x22, [x20, #I_STATUS]  // in capitals
     cbz x22, 9f
@@ -2725,7 +3093,8 @@ sh_text_head:
     ldr x21, [x20, #I_LABELS]
     SAY lit_labels
 3:  ldp x0, x1, [x21], #16
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     subs w22, w22, #1
     b.eq 31f
     SAY lit_comma_sp
@@ -2740,12 +3109,12 @@ sh_text_head:
     mov x0, x20
     bl sh_text_later
     cbnz x0, 9f
-    // Estimate
+    // Estimate (only positive minutes > 0)
     ldr w9, [x20, #I_BITS]
     tst w9, #IB_MINUTES
     b.eq 6f
     ldr x9, [x20, #I_MINUTES]
-    tbnz x9, #63, 9f
+    tbnz x9, #63, 6f
     cbz x9, 6f
     mov x10, #60
     udiv x21, x9, x10
@@ -2855,31 +3224,190 @@ sh_text_one:
     ldp x29, x30, [sp], #32
     ret
 
-// sh_text_setup(SW *): the width, and who stands for an owner that isn't there. 0 or NOT_MINE
+// sh_out_icon_col(x0 = status.p, x1 = status.n, w2 = colored): plain or crossterm-colored status icon
 .p2align 2
-sh_text_setup:
+sh_out_icon_col:
+    cbz w2, SYM(out_status_icon)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
+    mov x20, x1
+    ADDR x2, str_open
+    bl sh_str_eq_c
+    cbz x0, 1f
+    SAY ct_ico_open
+    b 9f
+1:  mov x0, x19
+    mov x1, x20
+    ADDR x2, str_in_prog
+    bl sh_str_eq_c
+    cbz x0, 2f
+    SAY ct_ico_inprog
+    b 9f
+2:  mov x0, x19
+    mov x1, x20
+    ADDR x2, str_blocked
+    bl sh_str_eq_c
+    cbz x0, 3f
+    SAY ct_ico_blocked
+    b 9f
+3:  mov x0, x19
+    mov x1, x20
+    ADDR x2, str_deferred
+    bl sh_str_eq_c
+    cbnz x0, 35f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, str_draft
+    bl sh_str_eq_c
+    cbz x0, 4f
+35: SAY ct_ico_deferred
+    b 9f
+4:  mov x0, x19
+    mov x1, x20
+    ADDR x2, str_closed
+    bl sh_str_eq_c
+    cbz x0, 5f
+    SAY ct_ico_closed
+    b 9f
+5:  mov x0, x19
+    mov x1, x20
+    ADDR x2, str_tombstone
+    bl sh_str_eq_c
+    cbz x0, 6f
+    SAY ct_ico_tomb
+    b 9f
+6:  mov x0, x19
+    mov x1, x20
+    ADDR x2, str_pinned
+    bl sh_str_eq_c
+    cbz x0, 7f
+    SAY ct_ico_pinned
+    b 9f
+7:  SAY ico_other
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_out_prio_col(x0 = prio, w1 = colored): "P<n>" plain or crossterm-colored (panels.rt::priority_ct_bytes)
+.p2align 2
+sh_out_prio_col:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    cbz w1, 5f
+    cmp x19, #0
+    b.ne 1f
+    SAY ct_p0
+    b 9f
+1:  cmp x19, #1
+    b.ne 2f
+    SAY ct_p1
+    b 9f
+2:  cmp x19, #2
+    b.ne 3f
+    SAY ct_p2
+    b 9f
+3:  cmp x19, #3
+    b.ne 4f
+    SAY ct_p3
+    b 9f
+4:  cmp x19, #4
+    b.ne 5f
+    SAY ct_p4
+    b 9f
+5:  SAY lit_p_char
+    mov x0, x19
+    bl SYM(out_u64)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_term_is_dumb_ci(x0 = C string): 1 if case-insensitively "dumb" (and len == 4), else 0
+.p2align 2
+sh_term_is_dumb_ci:
+    ldrb w9, [x0]
+    orr w9, w9, #32
+    cmp w9, #'d'
+    b.ne 9f
+    ldrb w9, [x0, #1]
+    orr w9, w9, #32
+    cmp w9, #'u'
+    b.ne 9f
+    ldrb w9, [x0, #2]
+    orr w9, w9, #32
+    cmp w9, #'m'
+    b.ne 9f
+    ldrb w9, [x0, #3]
+    orr w9, w9, #32
+    cmp w9, #'b'
+    b.ne 9f
+    ldrb w9, [x0, #4]
+    cbnz w9, 9f
     mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// sh_text_color_mode(): 0 = plain text, 1 = colored plain text (@TERM=DUMB on TTY), 2 = rich TTY (NOT_MINE)
+.p2align 2
+sh_text_color_mode:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_COLOR
+    b.ne 80f
+    ADDR x0, env_nocolor
+    bl sh_env_find
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 80f
+1:  ADDR x0, env_term
+    bl sh_env_find
+    mov x19, x0                     // term or 0
+    cbz x19, 2f
+    ADDR x1, str_dumb
+    bl sh_c_eq
+    cbnz x0, 80f                    // exact lowercase "dumb" -> plain text
+2:  mov x0, #1
     bl SYM(sys_isatty)
-    cbnz x0, 9f
+    cbz x0, 80f                     // non-TTY -> plain text
+    // TTY with color enabled: if TERM is case-insensitively "dumb" (e.g. "DUMB") -> mode 1 (colored plain)!
+    cbz x19, 82f
+    mov x0, x19
+    bl sh_term_is_dumb_ci
+    cbnz x0, 81f
+82: mov x0, #2                      // rich panel TTY
+    b 99f
+81: mov x0, #1
+    b 99f
+80: mov x0, #0
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_text_setup(SW *, uint64_t no_wrap): checks plain/colored-plain eligibility, width, and fallback owner. 0 or NOT_MINE
+.p2align 2
+sh_text_setup:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x21, x1                     // no_wrap
+    bl sh_text_color_mode
+    cmp x0, #2
+    b.eq 9f
+    str w0, [x19, #SW_COLORED]
+    cbnz x21, 1f
     bl sh_parse_columns
     str x0, [x19, #SW_WIDTH]
-    ldr w9, [x19, #(SW_LINE + L_NOPTIONS)]
-    ldr x10, [x19, #(SW_LINE + L_OPTIONS)]
-    cmp w9, #1                      // both at once is an error
-    b.hi 9f
-1:  cbz w9, 2f
-    ldr x11, [x10], #16
-    sub w9, w9, #1
-    cmp x11, #OPT_WRAP
-    b.eq 1b
-    cmp x11, #OPT_NO_WRAP
-    b.ne 9f
-    str xzr, [x19, #SW_WIDTH]
-    b 1b
+    b 2f
+1:  str xzr, [x19, #SW_WIDTH]
 2:  ADDR x0, env_user
     bl sh_env_find
     cbz x0, 3f
@@ -2893,14 +3421,82 @@ sh_text_setup:
 4:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_parse_opts(SW *): checks --wrap/--no-wrap/--stats (--format already settled by line_read into F_JSON/F_TOON),
+// and sets SW_IS_JSON, SW_IS_QUIET, and text setup from CTX_FLAGS alone.
+// Returns 0 on success, NOT_MINE on conflicts/colored-TTY.
+.p2align 2
+sh_parse_opts:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    ldr w20, [x19, #(SW_LINE + L_NOPTIONS)]
+    ldr x21, [x19, #(SW_LINE + L_OPTIONS)]
+    mov w22, #0                     // seen bitmask: bit0=fmt, bit1=wrap, bit2=no_wrap, bit3=stats
+1:  cbz w20, 10f
+    ldp x9, x10, [x21], #16
+    sub w20, w20, #1
+    cmp x9, #OPT_FORMAT
+    b.eq 2f
+    cmp x9, #OPT_WRAP
+    b.eq 5f
+    cmp x9, #OPT_NO_WRAP
+    b.eq 6f
+    cmp x9, #OPT_STATS
+    b.eq 7f
+    b 9f
+2:  tbnz w22, #0, 9f                // duplicate --format
+    orr w22, w22, #1
+    b 1b                            // value & mode already settled by line_read/format_flags
+5:  tbnz w22, #1, 9f                // duplicate --wrap
+    orr w22, w22, #2
+    b 1b
+6:  tbnz w22, #2, 9f                // duplicate --no-wrap
+    orr w22, w22, #4
+    b 1b
+7:  tbnz w22, #3, 9f                // duplicate --stats
+    orr w22, w22, #8
+    b 1b
+
+10: // --wrap and --no-wrap together is a clap conflict (exit 2)
+    and w9, w22, #6
+    cmp w9, #6
+    b.eq 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_JSON
+    b.ne 20f
+    // Text or Quiet mode
+    str wzr, [x19, #SW_IS_JSON]
+    tst x9, #F_QUIET
+    cset w10, ne
+    str w10, [x19, #SW_IS_QUIET]
+    cbnz w10, 30f
+    mov x0, x19
+    ubfx x1, x22, #2, #1            // no_wrap bit
+    bl sh_text_setup
+    b 99f
+20: mov w10, #1
+    str w10, [x19, #SW_IS_JSON]
+    str wzr, [x19, #SW_IS_QUIET]
+30: mov x0, #0
+    b 99f
+9:  mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // sh_json_one(SW *, const ISSUE *): 0 or NOT_MINE
 .p2align 2
 sh_json_one:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
@@ -2924,54 +3520,210 @@ sh_json_one:
     bl sh_json_rollup
     ldp x0, x1, [x19, #SW_TASKS]
     bl sh_json_tasks
-    ADDR x0, jn_end
+    ldr w9, [x19, #SW_INHERIT]
+    cbz w9, 2f
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #32                 // INH_BLK[2] (128 bytes)
+    bl sh_collect_inh_db
+    tbnz x0, #63, 9f
+    mov x1, x0
+    add x0, sp, #32
+    bl sh_emit_inh_json
+2:  ADDR x0, jn_end
     bl sh_name
     mov x0, #0
 9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #160
     ret
 
-// int64_t cmd_show(void)
-FN(cmd_show)
+// sh_has_leftovers(x0 = SETUP *): 1 if DB leftovers exist alongside missing beads.db (matches store.S)
+.p2align 2
+sh_has_leftovers:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    ADDR x0, env_inh
+    ldp x20, x21, [x0, #SU_DIR]
+    add x0, x21, #64
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    strb w10, [x19, x9]
+    add x9, x9, #1
+    b 1b
+2:  ADDR x22, sh_leftovers
+3:  ldrb w10, [x22]
+    cbz w10, 7f
+    add x11, x19, x21
+4:  ldrb w10, [x22], #1
+    strb w10, [x11], #1
+    cbnz w10, 4b
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #AT_ENOENT
+    b.eq 3b
+    tbnz x0, #63, 6f
+    bl SYM(sys_close)
+6:  mov x0, #1
+    b 8f
+7:  mov x0, #0
+8:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sh_has_temp(): 1 if writable temp dir exists for --no-db (matches store.S)
+.p2align 2
+sh_has_temp:
+    stp x29, x30, [sp, #-(32 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x0, sh_tmpdir
     bl SYM(env_find)
+#ifndef OS_MAC
+    cbnz x0, 1f
+    ADDR x0, sh_tmp
+#endif
+1:  cbz x0, 8f
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x19, x0
+    add x1, sp, #32
+    bl SYM(sys_fstat)
+    mov x20, x0
+    mov x0, x19
+    bl SYM(sys_close)
+    cbnz x20, 8f
+    ldrh w9, [sp, #(32 + STAT_MODE_OFF)]
+    and w10, w9, #0300
+    cmp w10, #0300
+    b.eq 2f
+    and w10, w9, #3
+    cmp w10, #3
+    b.ne 8f
+2:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(32 + STAT_STRUCT)
+    ret
+
+// sh_try_jsonl_err(x0 = SETUP *su): if storage load failed on JSONL (no DB + no leftovers, or --no-db + TMPDIR),
+// diagnose via error_jsonl. Returns exit status or NOT_MINE.
+.p2align 2
+sh_try_jsonl_err:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #SU_CACHE]
+    cbnz x9, 9f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 1f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 9f
+    mov x0, x19
+    bl sh_has_leftovers
+    cbnz x0, 9f
+    mov x20, #1                     // use_preflight = 1
+    b 2f
+1:  bl sh_has_temp
+    cbz x0, 9f
+    mov x20, #0                     // use_preflight = 0
+2:  ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #32
+    bl SYM(file_map)
+    cbnz x0, 9f
+    add x0, sp, #32
+    add x1, x19, #SU_JSONL
+    mov x2, x20
+    bl SYM(error_jsonl)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t cmd_show(void)
+FN(cmd_show)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    bl sh_has_rust_log
     cbnz x0, 9f
     mov x0, #SW_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
+    mov x0, x19
+    bl sh_check_inherit
+    cbnz x0, 9f
     ADDR x0, show_opts
     mov x1, #0
     add x2, x19, #SW_LINE
     bl SYM(line_options)
     cbnz x0, 9f
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tst x9, #F_NO_DB                // `br` then prints the line of the file, without what others say about it
-    b.ne 9f
-    tst x9, #F_JSON
-    cset w10, ne
-    str w10, [x19, #SW_IS_JSON]
-    b.eq 1f
-    ldr w9, [x19, #(SW_LINE + L_NOPTIONS)]
-    cbnz w9, 9f
-    b 2f
-1:  tst x9, #F_QUIET
-    b.ne 9f
     mov x0, x19
-    bl sh_text_setup
+    bl sh_parse_opts
     cbnz x0, 9f
-2:
-    ldr w20, [x19, #(SW_LINE + L_NWORDS)]
-    cbz w20, 9f
-    ldr x21, [x19, #(SW_LINE + L_WORDS)]
     add x0, x19, #SW_SETUP
     bl SYM(setup_open)
     cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.eq 2f
+    mov x0, x19
+    bl sh_run_no_db
+    b 10f
+2:
+    ldr w20, [x19, #(SW_LINE + L_NWORDS)]
+    ldr x21, [x19, #(SW_LINE + L_WORDS)]
+    cbnz w20, 25f
+    // No IDs given: validate DB/JSONL first, then check .beads/last-touched
+    add x0, x19, #SW_SETUP
+    add x1, x19, #SW_ALL
+    bl SYM(issue_all)
+    cbz x0, 21f
+    add x0, x19, #SW_SETUP
+    bl sh_try_jsonl_err
+    b 10f
+21: mov x9, #1
+    str x9, [x19, #SW_HAS_ALL]
+    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 9f
+    add x0, x19, #SW_SETUP
+    add x1, sp, #64
+    bl sh_read_last_touched
+    tbnz x0, #63, 9f
+    cbnz x0, 22f
+    ADDR x0, fld_ids
+    ADDR x1, msg_no_ids
+    mov x2, #msg_no_ids_len
+    bl SYM(error_validation)
+    b 10f
+22: mov w20, #1
+    mov x0, #16
+    bl SYM(arena_alloc)
+    ldr x9, [sp, #64]
+    str x9, [x0]
+    mov x21, x0
+25: str x21, [sp, #64]
+    mov w9, w20
+    str x9, [sp, #72]
     mov x0, #ISSUE_SIZE
     bl SYM(arena_alloc)
     mov x22, x0
@@ -2988,7 +3740,23 @@ FN(cmd_show)
     add x6, x19, #SW_MATCHES
     add x7, x19, #(SW_MATCHES + 8)
     bl sh_resolve_one
-    cbnz x0, 9f
+    cbz x0, 28f
+    mov x22, x0
+    tbz x22, #63, 27f
+    add x0, x19, #SW_SETUP
+    bl sh_try_jsonl_err
+    b 10f
+27: // Check Database/JSONL divergence across all requested IDs before reporting ISSUE_NOT_FOUND
+    mov x0, x19
+    ldp x1, x2, [sp, #64]
+    bl sh_check_jsonl_divergence
+    cbnz x0, 10f
+    mov x0, x22
+    mov x1, x19
+    bl sh_emit_resolve_err
+    b 10f
+28: ldr w9, [x19, #SW_IS_QUIET]
+    cbnz w9, 5f
     mov x0, x19
     mov x1, x22
     bl sh_gather
@@ -3006,7 +3774,13 @@ FN(cmd_show)
     cbnz x0, 9f
     b 5f
 4:  ADDR x23, lit_nl
+    ldr w9, [x19, #SW_INHERIT]
+    cbz w9, 45f
     mov x0, x19
+    mov x1, x22
+    bl sh_emit_inh_db_text
+    cbnz x0, 9f
+45: mov x0, x19
     mov x1, x22
     bl sh_text_one
     cbnz x0, 9f
@@ -3024,16 +3798,19 @@ FN(cmd_show)
 10: ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 END(cmd_show)
 
 // int64_t cmd_comments(void): `br comments ID`, and `br comments list ID` (S5.10, S21.5). `comments add` is a write.
 FN(cmd_comments)
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    bl sh_has_rust_log
+    cbnz x0, 9f
     mov x0, #SW_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
@@ -3044,8 +3821,26 @@ FN(cmd_comments)
     cbnz x0, 9f
     ldr w20, [x19, #(SW_LINE + L_NWORDS)]
     ldr x21, [x19, #(SW_LINE + L_WORDS)]
-    cbz w20, 9f
-    ldr x0, [x21]
+    cbnz w20, 0f
+    // `br comments` with no ID -> after setup & DB check, VALIDATION_FAILED: id: missing issue id
+    add x0, x19, #SW_SETUP
+    bl SYM(setup_open)
+    cbnz x0, 9f
+    add x0, x19, #SW_SETUP
+    add x1, x19, #SW_ALL
+    bl SYM(issue_all)
+    cbz x0, 05f
+    add x0, x19, #SW_SETUP
+    bl sh_try_jsonl_err
+    b 10f
+05: ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, 9f
+    ADDR x0, fld_id
+    ADDR x1, msg_missing_id
+    mov x2, #msg_missing_id_len
+    bl SYM(error_validation)
+    b 10f
+0:  ldr x0, [x21]
     ADDR x2, lit_list
     bl SYM(c_equal)
     cbz x0, 1f
@@ -3060,10 +3855,13 @@ FN(cmd_comments)
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     and w20, w9, #F_JSON
+    mov w23, #0
     cbnz w20, 2f
     tst x9, #F_QUIET
-    b.ne 9f
+    cset w23, ne
+    cbnz w23, 2f
     mov x0, x19
+    mov x1, #0
     bl sh_text_setup
     cbnz x0, 9f
 2:  add x0, x19, #SW_SETUP
@@ -3081,9 +3879,17 @@ FN(cmd_comments)
     add x6, x19, #SW_MATCHES
     add x7, x19, #(SW_MATCHES + 8)
     bl sh_resolve_one
-    cbnz x0, 9f
-    ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
+    cbz x0, 25f
+    tbz x0, #63, 24f
+    add x0, x19, #SW_SETUP
+    bl sh_try_jsonl_err
+    b 10f
+24: mov x1, x19
+    bl sh_emit_resolve_err
+    b 10f
+25: ldr x9, [x19, #(SW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, 9f
+    cbnz w23, 8f                    // quiet non-JSON prints nothing on success
     cbz w20, 5f
     // JSON
     ldr w9, [x22, #I_NCOMMENTS]
@@ -3140,9 +3946,10 @@ FN(cmd_comments)
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 END(cmd_comments)
 
@@ -3183,5 +3990,4000 @@ jn_unchecked:    .asciz ",\"checked\":false"
 jn_close_tasks:  .asciz "}]"
 jn_end:          .asciz "}"
 TEXT
+
+// ============================================================================
+// `br show --no-db` (dbread.rt::show_no_db_json + format_show_one_parts_as_text)
+// ============================================================================
+
+// ND_DEP (64 bytes)
+#define NDD_TARGET   0    // STR (16)
+#define NDD_TYPE     16   // STR (16), ASCII-lowered
+#define NDD_DATE_STR 32   // STR (16), UTC normalized
+#define NDD_SEC      48   // i64
+#define NDD_NS       56   // u32
+#define NDD_SIZE     64
+
+// ND_CMT (80 bytes)
+#define NDC_ID       0    // i64
+#define NDC_ISSUE_ID 8    // STR (16)
+#define NDC_AUTHOR   24   // STR (16)
+#define NDC_TEXT     40   // STR (16)
+#define NDC_DATE_STR 56   // STR (16), UTC normalized
+#define NDC_SIZE     80
+
+// ND_ROW (672 bytes): STR fields at 0..511 (p!=0 means Some, p==0 means None/null)
+#define NDR_ID           0
+#define NDR_TITLE        16
+#define NDR_DESC         32
+#define NDR_DESIGN       48
+#define NDR_AC           64
+#define NDR_PREREQ       80
+#define NDR_NOTES        96
+#define NDR_STATUS       112
+#define NDR_TYPE         128
+#define NDR_ASSIGNEE     144
+#define NDR_OWNER        160
+#define NDR_CREATED_AT   176
+#define NDR_CREATED_BY   192
+#define NDR_UPDATED_AT   208
+#define NDR_CLOSED_AT    224
+#define NDR_CLOSE_REASON 240
+#define NDR_CLOSED_SESS  256
+#define NDR_BYPASS_RSN   272
+#define NDR_DUE_AT       288
+#define NDR_DEFER_UNTIL  304
+#define NDR_EXT_REF      320
+#define NDR_SRC_SYS      336
+#define NDR_SRC_REPO     352
+#define NDR_SRC_PATH     368
+#define NDR_AGENT_CTX    384
+#define NDR_DELETED_AT   400
+#define NDR_DELETED_BY   416
+#define NDR_DEL_REASON   432
+#define NDR_ORIG_TYPE    448
+#define NDR_COMP_AT      464
+#define NDR_COMP_COMMIT  480
+#define NDR_SENDER       496
+// Auxiliary fields (>= 512: use ldr/str, never ldp/stp directly off row)
+#define NDR_EST_P        512
+#define NDR_EST_N        520
+#define NDR_COMP_P       528
+#define NDR_COMP_N       536
+#define NDR_OSZ_P        544
+#define NDR_OSZ_N        552
+#define NDR_GATES_P      560
+#define NDR_NGATES       568
+#define NDR_LABELS_P     576
+#define NDR_NLABELS      584
+#define NDR_DEPS_P       592
+#define NDR_NDEPS        600
+#define NDR_CMTS_P       608
+#define NDR_NCMTS        616
+#define NDR_CREATED_SEC  624
+#define NDR_CREATED_NS   632
+#define NDR_PRIO         636
+#define NDR_DEFER_SEC    640
+#define NDR_DEFER_NS     648
+#define NDR_FLAGS        652  // bit0=eph, 1=pinned, 2=template, 3=bypassed, 4=has_gates
+#define NDR_SIZE         672
+
+// Field table kinds for nd_parse_row
+#define NDK_STR     0   // STR into row+off
+#define NDK_DATE    1   // STR into row+off (optional DATE)
+#define NDK_CDATE   2   // created_at -> NDR_CREATED_AT + NDR_CREATED_SEC/NS
+#define NDK_DDATE   3   // defer_until -> NDR_DEFER_UNTIL + NDR_DEFER_SEC/NS
+#define NDK_NUM     4   // STR integer token into row+off
+#define NDK_PRIO    5   // u32 into NDR_PRIO
+#define NDK_BOOL    6   // bit (off = 1<<bit) into NDR_FLAGS
+#define NDK_LABELS  7
+#define NDK_GATES   8
+#define NDK_DEPS    9
+#define NDK_CMTS    10
+
+RODATA
+nd_k_id:           .asciz "id"
+nd_k_title:        .asciz "title"
+nd_k_desc:         .asciz "description"
+nd_k_design:       .asciz "design"
+nd_k_ac:           .asciz "acceptance_criteria"
+nd_k_prereq:       .asciz "prerequisites"
+nd_k_notes:        .asciz "notes"
+nd_k_status:       .asciz "status"
+nd_k_type:         .asciz "issue_type"
+nd_k_assignee:     .asciz "assignee"
+nd_k_owner:        .asciz "owner"
+nd_k_est:          .asciz "estimated_minutes"
+nd_k_created_at:   .asciz "created_at"
+nd_k_created_by:   .asciz "created_by"
+nd_k_updated_at:   .asciz "updated_at"
+nd_k_closed_at:    .asciz "closed_at"
+nd_k_close_rsn:    .asciz "close_reason"
+nd_k_closed_sess:  .asciz "closed_by_session"
+nd_k_bypassed:     .asciz "bypassed_policy"
+nd_k_bypass_rsn:   .asciz "bypass_reason"
+nd_k_gates:        .asciz "policy_gates_fired"
+nd_k_due_at:       .asciz "due_at"
+nd_k_defer:        .asciz "defer_until"
+nd_k_ext_ref:      .asciz "external_ref"
+nd_k_src_sys:      .asciz "source_system"
+nd_k_src_repo:     .asciz "source_repo"
+nd_k_src_path:     .asciz "source_repo_path"
+nd_k_agent_ctx:    .asciz "agent_context"
+nd_k_del_at:       .asciz "deleted_at"
+nd_k_del_by:       .asciz "deleted_by"
+nd_k_del_rsn:      .asciz "delete_reason"
+nd_k_orig_type:    .asciz "original_type"
+nd_k_comp_lvl:     .asciz "compaction_level"
+nd_k_comp_at:      .asciz "compacted_at"
+nd_k_comp_com:     .asciz "compacted_at_commit"
+nd_k_orig_sz:      .asciz "original_size"
+nd_k_sender:       .asciz "sender"
+nd_k_eph:          .asciz "ephemeral"
+nd_k_pinned:       .asciz "pinned"
+nd_k_tmpl:         .asciz "is_template"
+nd_k_labels:       .asciz "labels"
+nd_k_deps:         .asciz "dependencies"
+nd_k_cmts:         .asciz "comments"
+nd_k_dep_tgt:      .asciz "depends_on_id"
+nd_k_dep_type:     .asciz "type"
+nd_k_cmt_iid:      .asciz "issue_id"
+nd_k_cmt_auth:     .asciz "author"
+nd_k_cmt_txt:      .asciz "text"
+
+nd_str_inprog:     .asciz "inprogress"
+nd_str_br:         .ascii "br"
+TEXT_LIT nd_lit_miss1,  "[missing issue: "
+TEXT_LIT nd_lit_miss2,  "]"
+TEXT_LIT nd_lit_zero,   "0"
+TEXT_LIT nd_lit_true,   "true"
+TEXT_LIT nd_lit_rbrack, "]"
+
+// JSON field names for nd_json_one (exact push_no_db_fields_relaxed order)
+TEXT_LIT ndj_id,        "{\"id\":"
+TEXT_LIT ndj_title,     ",\"title\":"
+TEXT_LIT ndj_desc,      ",\"description\":"
+TEXT_LIT ndj_design,    ",\"design\":"
+TEXT_LIT ndj_ac,        ",\"acceptance_criteria\":"
+TEXT_LIT ndj_prereq,    ",\"prerequisites\":"
+TEXT_LIT ndj_notes,     ",\"notes\":"
+TEXT_LIT ndj_status,    ",\"status\":"
+TEXT_LIT ndj_prio,      ",\"priority\":"
+TEXT_LIT ndj_type,      ",\"issue_type\":"
+TEXT_LIT ndj_assignee,  ",\"assignee\":"
+TEXT_LIT ndj_owner,     ",\"owner\":"
+TEXT_LIT ndj_est,       ",\"estimated_minutes\":"
+TEXT_LIT ndj_created,   ",\"created_at\":"
+TEXT_LIT ndj_cr_by,     ",\"created_by\":"
+TEXT_LIT ndj_updated,   ",\"updated_at\":"
+TEXT_LIT ndj_closed,    ",\"closed_at\":"
+TEXT_LIT ndj_cl_rsn,    ",\"close_reason\":"
+TEXT_LIT ndj_cl_sess,   ",\"closed_by_session\":"
+TEXT_LIT ndj_bypass,    ",\"bypassed_policy\":true"
+TEXT_LIT ndj_byp_rsn,   ",\"bypass_reason\":"
+TEXT_LIT ndj_gates,     ",\"policy_gates_fired\":["
+TEXT_LIT ndj_due,       ",\"due_at\":"
+TEXT_LIT ndj_defer,     ",\"defer_until\":"
+TEXT_LIT ndj_ext_ref,   ",\"external_ref\":"
+TEXT_LIT ndj_src_sys,   ",\"source_system\":"
+TEXT_LIT ndj_src_repo,  ",\"source_repo\":"
+TEXT_LIT ndj_src_path,  ",\"source_repo_path\":"
+TEXT_LIT ndj_agent_ctx, ",\"agent_context\":"
+TEXT_LIT ndj_del_at,    ",\"deleted_at\":"
+TEXT_LIT ndj_del_by,    ",\"deleted_by\":"
+TEXT_LIT ndj_del_rsn,   ",\"delete_reason\":"
+TEXT_LIT ndj_orig_type, ",\"original_type\":"
+TEXT_LIT ndj_comp_lvl,  ",\"compaction_level\":"
+TEXT_LIT ndj_comp_at,   ",\"compacted_at\":"
+TEXT_LIT ndj_comp_com,  ",\"compacted_at_commit\":"
+TEXT_LIT ndj_orig_sz,   ",\"original_size\":"
+TEXT_LIT ndj_sender,    ",\"sender\":"
+TEXT_LIT ndj_eph,       ",\"ephemeral\":true"
+TEXT_LIT ndj_pinned,    ",\"pinned\":true"
+TEXT_LIT ndj_tmpl,      ",\"is_template\":true"
+TEXT_LIT ndj_labels,    ",\"labels\":["
+
+RELRO
+.p2align 3
+nd_fields:
+    .quad nd_k_id
+    .word NDK_STR, NDR_ID
+    .quad nd_k_title
+    .word NDK_STR, NDR_TITLE
+    .quad nd_k_desc
+    .word NDK_STR, NDR_DESC
+    .quad nd_k_design
+    .word NDK_STR, NDR_DESIGN
+    .quad nd_k_ac
+    .word NDK_STR, NDR_AC
+    .quad nd_k_prereq
+    .word NDK_STR, NDR_PREREQ
+    .quad nd_k_notes
+    .word NDK_STR, NDR_NOTES
+    .quad nd_k_status
+    .word NDK_STR, NDR_STATUS
+    .quad nd_k_type
+    .word NDK_STR, NDR_TYPE
+    .quad nd_k_assignee
+    .word NDK_STR, NDR_ASSIGNEE
+    .quad nd_k_owner
+    .word NDK_STR, NDR_OWNER
+    .quad nd_k_est
+    .word NDK_NUM, NDR_EST_P
+    .quad nd_k_created_at
+    .word NDK_CDATE, NDR_CREATED_AT
+    .quad nd_k_created_by
+    .word NDK_STR, NDR_CREATED_BY
+    .quad nd_k_updated_at
+    .word NDK_DATE, NDR_UPDATED_AT
+    .quad nd_k_closed_at
+    .word NDK_DATE, NDR_CLOSED_AT
+    .quad nd_k_close_rsn
+    .word NDK_STR, NDR_CLOSE_REASON
+    .quad nd_k_closed_sess
+    .word NDK_STR, NDR_CLOSED_SESS
+    .quad nd_k_bypassed
+    .word NDK_BOOL, 8
+    .quad nd_k_bypass_rsn
+    .word NDK_STR, NDR_BYPASS_RSN
+    .quad nd_k_gates
+    .word NDK_GATES, 0
+    .quad nd_k_due_at
+    .word NDK_DATE, NDR_DUE_AT
+    .quad nd_k_defer
+    .word NDK_DDATE, NDR_DEFER_UNTIL
+    .quad nd_k_ext_ref
+    .word NDK_STR, NDR_EXT_REF
+    .quad nd_k_src_sys
+    .word NDK_STR, NDR_SRC_SYS
+    .quad nd_k_src_repo
+    .word NDK_STR, NDR_SRC_REPO
+    .quad nd_k_src_path
+    .word NDK_STR, NDR_SRC_PATH
+    .quad nd_k_agent_ctx
+    .word NDK_STR, NDR_AGENT_CTX
+    .quad nd_k_del_at
+    .word NDK_DATE, NDR_DELETED_AT
+    .quad nd_k_del_by
+    .word NDK_STR, NDR_DELETED_BY
+    .quad nd_k_del_rsn
+    .word NDK_STR, NDR_DEL_REASON
+    .quad nd_k_orig_type
+    .word NDK_STR, NDR_ORIG_TYPE
+    .quad nd_k_comp_lvl
+    .word NDK_NUM, NDR_COMP_P
+    .quad nd_k_comp_at
+    .word NDK_DATE, NDR_COMP_AT
+    .quad nd_k_comp_com
+    .word NDK_STR, NDR_COMP_COMMIT
+    .quad nd_k_orig_sz
+    .word NDK_NUM, NDR_OSZ_P
+    .quad nd_k_sender
+    .word NDK_STR, NDR_SENDER
+    .quad nd_k_eph
+    .word NDK_BOOL, 1
+    .quad nd_k_pinned
+    .word NDK_BOOL, 2
+    .quad nd_k_tmpl
+    .word NDK_BOOL, 4
+    .quad nd_k_labels
+    .word NDK_LABELS, 0
+    .quad nd_k_deps
+    .word NDK_DEPS, 0
+    .quad nd_k_cmts
+    .word NDK_CMTS, 0
+    .quad nd_k_prio
+    .word NDK_PRIO, 0
+    .quad 0
+    .word 0, 0
+
+RODATA
+nd_k_prio: .asciz "priority"
+
+TEXT
+
+// nd_skip_ws(x0 = cur, x1 = end) -> x0 = new cur
+.p2align 2
+nd_skip_ws:
+1:  cmp x0, x1
+    b.hs 2f
+    ldrb w9, [x0]
+    cmp w9, #' '
+    b.eq 15f
+    cmp w9, #'\t'
+    b.eq 15f
+    cmp w9, #'\r'
+    b.eq 15f
+    cmp w9, #'\n'
+    b.ne 2f
+15: add x0, x0, #1
+    b 1b
+2:  ret
+
+// nd_is_null(x0 = cur, x1 = end) -> x0 = cur+4 if starts with "null", else 0
+.p2align 2
+nd_is_null:
+    add x9, x0, #4
+    cmp x9, x1
+    b.hi 9f
+    ldrb w10, [x0]
+    cmp w10, #'n'
+    b.ne 9f
+    ldrb w10, [x0, #1]
+    cmp w10, #'u'
+    b.ne 9f
+    ldrb w10, [x0, #2]
+    cmp w10, #'l'
+    b.ne 9f
+    ldrb w10, [x0, #3]
+    cmp w10, #'l'
+    b.ne 9f
+    mov x0, x9
+    ret
+9:  mov x0, #0
+    ret
+
+// nd_read_str(x0 = cur, x1 = end, x2 = STR *out) -> x0 = new cur past '"', or 0 on error.
+// Guarantees out->p != 0 (points to str_empty_s for empty strings) so p != 0 means Some(...).
+.p2align 2
+nd_read_str:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'"'
+    b.ne 9f
+    add x19, x19, #1
+    mov x22, x19                    // raw start
+    mov x23, #0                     // has_esc
+1:  cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'"'
+    b.eq 2f
+    cmp w9, #0x20
+    b.lo 9f                         // unescaped control char
+    cmp w9, #'\\'
+    b.ne 15f
+    mov x23, #1
+    add x19, x19, #1
+    cmp x19, x20
+    b.hs 9f
+15: add x19, x19, #1
+    b 1b
+2:  sub x24, x19, x22               // raw len
+    add x19, x19, #1                // past closing '"'
+    cbz x23, 3f
+    mov x0, x22
+    mov x1, x24
+    mov x2, x21
+    bl SYM(json_unescape)
+    cbnz x0, 9f
+    ldr x9, [x21]
+    cbnz x9, 4f
+    ADDR x9, str_empty_s
+    str x9, [x21]
+    b 4f
+3:  cbnz x24, 35f
+    ADDR x22, str_empty_s
+35: stp x22, x24, [x21]
+4:  mov x0, x19
+    b 10f
+9:  mov x0, #0
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// nd_skip_val(x0 = cur, x1 = end) -> x0 = new cur, or 0 on syntax error / depth > 64.
+.p2align 2
+nd_skip_val:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..111]: 64-byte stack of expected closers ('}' or ']')
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0                     // depth
+1:  mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'{'
+    b.eq 10f
+    cmp w9, #'['
+    b.eq 15f
+    cmp w9, #'"'
+    b.eq 20f
+    cmp w9, #'t'
+    b.eq 25f
+    cmp w9, #'f'
+    b.eq 26f
+    cmp w9, #'n'
+    b.eq 27f
+    // Number
+    cmp w9, #'-'
+    b.eq 30f
+    sub w10, w9, #'0'
+    cmp w10, #9
+    b.hi 9f
+30: add x19, x19, #1
+31: cmp x19, x20
+    b.hs 50f
+    ldrb w9, [x19]
+    sub w10, w9, #'0'
+    cmp w10, #9
+    b.ls 32f
+    cmp w9, #'.'
+    b.eq 32f
+    cmp w9, #'e'
+    b.eq 32f
+    cmp w9, #'E'
+    b.eq 32f
+    cmp w9, #'+'
+    b.eq 32f
+    cmp w9, #'-'
+    b.ne 50f
+32: add x19, x19, #1
+    b 31b
+10: // '{'
+    cmp x21, #64
+    b.hs 9f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'}'
+    b.ne 11f
+    add x19, x19, #1
+    b 50f
+11: mov w10, #'}'
+    add x11, sp, #48
+    strb w10, [x11, x21]
+    add x21, x21, #1
+    b 40f                           // expect key ":" val
+15: // '['
+    cmp x21, #64
+    b.hs 9f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.ne 16f
+    add x19, x19, #1
+    b 50f
+16: mov w10, #']'
+    add x11, sp, #48
+    strb w10, [x11, x21]
+    add x21, x21, #1
+    b 1b
+20: // String
+    add x19, x19, #1
+21: cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19], #1
+    cmp w9, #'"'
+    b.eq 50f
+    cmp w9, #0x20
+    b.lo 9f
+    cmp w9, #'\\'
+    b.ne 21b
+    cmp x19, x20
+    b.hs 9f
+    add x19, x19, #1
+    b 21b
+25: // true
+    add x9, x19, #4
+    cmp x9, x20
+    b.hi 9f
+    ldrb w10, [x19, #1]
+    cmp w10, #'r'
+    b.ne 9f
+    ldrb w10, [x19, #2]
+    cmp w10, #'u'
+    b.ne 9f
+    ldrb w10, [x19, #3]
+    cmp w10, #'e'
+    b.ne 9f
+    mov x19, x9
+    b 50f
+26: // false
+    add x9, x19, #5
+    cmp x9, x20
+    b.hi 9f
+    ldrb w10, [x19, #1]
+    cmp w10, #'a'
+    b.ne 9f
+    ldrb w10, [x19, #2]
+    cmp w10, #'l'
+    b.ne 9f
+    ldrb w10, [x19, #3]
+    cmp w10, #'s'
+    b.ne 9f
+    ldrb w10, [x19, #4]
+    cmp w10, #'e'
+    b.ne 9f
+    mov x19, x9
+    b 50f
+27: // null
+    mov x0, x19
+    mov x1, x20
+    bl nd_is_null
+    cbz x0, 9f
+    mov x19, x0
+    b 50f
+40: // Object key + ':'
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'"'
+    b.ne 9f
+    add x19, x19, #1
+41: cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19], #1
+    cmp w9, #'"'
+    b.eq 42f
+    cmp w9, #0x20
+    b.lo 9f
+    cmp w9, #'\\'
+    b.ne 41b
+    cmp x19, x20
+    b.hs 9f
+    add x19, x19, #1
+    b 41b
+42: mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #':'
+    b.ne 9f
+    add x19, x19, #1
+    b 1b
+50: // Value finished: unwind open containers
+    cbz x21, 80f
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    sub x10, x21, #1
+    add x11, sp, #48
+    ldrb w12, [x11, x10]            // expected closer ('}' or ']')
+    cmp w9, w12
+    b.ne 55f
+    add x19, x19, #1
+    mov x21, x10
+    b 50b
+55: cmp w9, #','
+    b.ne 9f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp w12, #'}'
+    b.eq 40b
+    b 1b
+80: mov x0, x19
+    b 99f
+9:  mov x0, #0
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// nd_read_num(x0 = cur, x1 = end, x2 = STR *out) -> x0 = new cur, or 0
+.p2align 2
+nd_read_num:
+    mov x9, x0
+    cmp x0, x1
+    b.hs 9f
+    ldrb w10, [x0]
+    cmp w10, #'-'
+    b.ne 1f
+    add x0, x0, #1
+1:  cmp x0, x1
+    b.hs 9f
+    mov x11, x0
+2:  cmp x0, x1
+    b.hs 3f
+    ldrb w10, [x0]
+    sub w12, w10, #'0'
+    cmp w12, #9
+    b.hi 3f
+    add x0, x0, #1
+    b 2b
+3:  cmp x0, x11
+    b.eq 9f
+    cmp x0, x1
+    b.hs 4f
+    ldrb w10, [x0]
+    cmp w10, #'.'
+    b.eq 9f
+    cmp w10, #'e'
+    b.eq 9f
+    cmp w10, #'E'
+    b.eq 9f
+4:  sub x12, x0, x9
+    stp x9, x12, [x2]
+    ret
+9:  mov x0, #0
+    ret
+
+// nd_read_date(x0 = cur, x1 = end, x2 = STR *shown_out, x3 = DATE *date_out_or_0) -> x0 = new cur, or 0
+.p2align 2
+nd_read_date:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x2                     // shown_out
+    mov x20, x3                     // date_out or 0
+    add x2, sp, #64                 // raw STR
+    bl nd_read_str
+    cbz x0, 9f
+    mov x21, x0                     // new cur
+    ldp x0, x1, [sp, #64]
+    add x2, sp, #80                 // DATE local
+    bl SYM(date_read)
+    cbnz x0, 9f
+    cbz x20, 1f
+    ldr x9, [sp, #80]
+    ldr w10, [sp, #88]
+    str x9, [x20]
+    str w10, [x20, #8]
+1:  // Format UTC via out_date into out buffer and capture to arena
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_OUT_LEN]
+    add x0, sp, #80
+    bl SYM(out_date)
+    ldp x9, x10, [x22, #CTX_OUT_PTR]
+    str x23, [x22, #CTX_OUT_LEN]
+    sub x24, x10, x23               // len
+    add x22, x9, x23                // src (note: arena_alloc won't touch out buf)
+    mov x0, x24
+    bl SYM(arena_alloc)
+    stp x0, x24, [x19]
+    mov x9, #0
+2:  cmp x9, x24
+    b.hs 3f
+    ldrb w10, [x22, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    b 2b
+3:  mov x0, x21
+    b 10f
+9:  mov x0, #0
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// nd_read_str_arr(x0 = cur, x1 = end, x2 = STR **arr_out, x3 = u64 *cnt_out) -> x0 = new cur or 0
+.p2align 2
+nd_read_str_arr:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'['
+    b.ne 9f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.ne 1f
+    add x19, x19, #1
+    ADDR x9, str_empty_s
+    str x9, [x21]
+    str xzr, [x22]
+    mov x0, x19
+    b 10f
+1:  mov x24, #8                     // cap
+    mov x25, #0                     // cnt
+    mov x0, #(8 * 16)
+    bl SYM(arena_alloc)
+    mov x23, x0                     // arr
+2:  cmp x25, x24
+    b.lo 3f
+    lsl x26, x24, #1
+    lsl x0, x26, #4
+    bl SYM(arena_alloc)
+    mov x9, #0
+25: cmp x9, x25
+    b.hs 26f
+    add x10, x23, x9, lsl #4
+    add x11, x0, x9, lsl #4
+    ldp x12, x13, [x10]
+    stp x12, x13, [x11]
+    add x9, x9, #1
+    b 25b
+26: mov x23, x0
+    mov x24, x26
+3:  mov x0, x19
+    mov x1, x20
+    add x2, x23, x25, lsl #4
+    bl nd_read_str
+    cbz x0, 9f
+    mov x19, x0
+    add x25, x25, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #','
+    b.ne 4f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    b 2b
+4:  cmp w9, #']'
+    b.ne 9f
+    add x19, x19, #1
+    str x23, [x21]
+    str x25, [x22]
+    mov x0, x19
+    b 10f
+9:  mov x0, #0
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// nd_ascii_lower_str(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, NOT_MINE if non-ASCII
+.p2align 2
+nd_ascii_lower_str:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x9, #0
+1:  cmp x9, x20
+    b.hs 2f
+    ldrb w10, [x19, x9]
+    tbnz w10, #7, 9f
+    add x9, x9, #1
+    b 1b
+2:  add x0, x20, #1
+    bl SYM(arena_alloc)
+    stp x0, x20, [x21]
+    mov x9, #0
+3:  cmp x9, x20
+    b.hs 4f
+    ldrb w10, [x19, x9]
+    sub w11, w10, #'A'
+    cmp w11, #25
+    b.hi 35f
+    add w10, w10, #32
+35: strb w10, [x0, x9]
+    add x9, x9, #1
+    b 3b
+4:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// nd_read_deps(x0 = cur, x1 = end, x2 = ND_DEP **arr_out, x3 = u64 *cnt_out) -> x0 = new cur, 0=err, -1=NOT_MINE
+.p2align 2
+nd_read_deps:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // cur
+    mov x20, x1                     // end
+    stp x2, x3, [sp, #96]           // arr_out, cnt_out
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'['
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.ne 1f
+    add x19, x19, #1
+    ldp x9, x10, [sp, #96]
+    str xzr, [x9]
+    str xzr, [x10]
+    mov x0, x19
+    b 99f
+1:  mov x24, #8                     // cap
+    mov x25, #0                     // cnt
+    mov x0, #(8 * NDD_SIZE)
+    bl SYM(arena_alloc)
+    mov x23, x0                     // arr
+2:  cmp x25, x24
+    b.lo 3f
+    lsl x26, x24, #1
+    lsl x0, x26, #6                 // NDD_SIZE == 64
+    bl SYM(arena_alloc)
+    mov x9, #0
+    lsl x10, x25, #6
+25: cmp x9, x10
+    b.hs 26f
+    ldr x11, [x23, x9]
+    str x11, [x0, x9]
+    add x9, x9, #8
+    b 25b
+26: mov x23, x0
+    mov x24, x26
+3:  add x27, x23, x25, lsl #6       // cur dep*
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'{'
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'}'
+    b.eq 39f
+31: mov x0, x19
+    mov x1, x20
+    add x2, sp, #112                // key STR
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #':'
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    // Match key: depends_on_id, type, created_at
+    ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_dep_tgt
+    bl sh_str_eq_c
+    cbz x0, 32f
+    mov x0, x19
+    mov x1, x20
+    add x2, x27, #NDD_TARGET
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    b 36f
+32: ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_dep_type
+    bl sh_str_eq_c
+    cbz x0, 33f
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #112
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    ldp x0, x1, [sp, #112]
+    add x2, x27, #NDD_TYPE
+    bl nd_ascii_lower_str
+    cbnz x0, 95f
+    b 36f
+33: ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_created_at
+    bl sh_str_eq_c
+    cbz x0, 34f
+    mov x0, x19
+    mov x1, x20
+    add x2, x27, #NDD_DATE_STR
+    add x3, x27, #NDD_SEC
+    bl nd_read_date
+    cbz x0, 90f
+    mov x19, x0
+    b 36f
+34: mov x0, x19
+    mov x1, x20
+    bl nd_skip_val
+    cbz x0, 90f
+    mov x19, x0
+36: mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #','
+    b.ne 38f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    b 31b
+38: cmp w9, #'}'
+    b.ne 90f
+39: add x19, x19, #1
+    add x25, x25, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #','
+    b.ne 40f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    b 2b
+40: cmp w9, #']'
+    b.ne 90f
+    add x19, x19, #1
+    ldp x9, x10, [sp, #96]
+    str x23, [x9]
+    str x25, [x10]
+    mov x0, x19
+    b 99f
+90: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// nd_read_cmts(x0 = cur, x1 = end, x2 = ND_CMT **arr_out, x3 = u64 *cnt_out) -> x0 = new cur or 0
+.p2align 2
+nd_read_cmts:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0
+    mov x20, x1
+    stp x2, x3, [sp, #96]
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'['
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.ne 1f
+    add x19, x19, #1
+    ldp x9, x10, [sp, #96]
+    str xzr, [x9]
+    str xzr, [x10]
+    mov x0, x19
+    b 99f
+1:  mov x24, #8
+    mov x25, #0
+    mov x0, #(8 * NDC_SIZE)
+    bl SYM(arena_alloc)
+    mov x23, x0
+2:  cmp x25, x24
+    b.lo 3f
+    lsl x26, x24, #1
+    mov x9, #NDC_SIZE
+    mul x0, x26, x9
+    bl SYM(arena_alloc)
+    mov x9, #0
+    mov x10, #NDC_SIZE
+    mul x10, x25, x10
+25: cmp x9, x10
+    b.hs 26f
+    ldr x11, [x23, x9]
+    str x11, [x0, x9]
+    add x9, x9, #8
+    b 25b
+26: mov x23, x0
+    mov x24, x26
+3:  mov x9, #NDC_SIZE
+    madd x27, x25, x9, x23          // cur cmt*
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'{'
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'}'
+    b.eq 39f
+31: mov x0, x19
+    mov x1, x20
+    add x2, sp, #112
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #':'
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    // id, issue_id, author, text, created_at
+    ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_id
+    bl sh_str_eq_c
+    cbz x0, 32f
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #112
+    bl nd_read_num
+    cbz x0, 90f
+    mov x19, x0
+    // Parse signed decimal from [sp, #112..127] into NDC_ID
+    ldp x9, x10, [sp, #112]
+    mov x11, #0                     // neg
+    ldrb w12, [x9]
+    cmp w12, #'-'
+    b.ne 311f
+    mov x11, #1
+    add x9, x9, #1
+    sub x10, x10, #1
+311:
+    mov x12, #0
+    mov x13, #10
+312:
+    cbz x10, 313f
+    ldrb w14, [x9], #1
+    sub x10, x10, #1
+    sub w14, w14, #'0'
+    madd x12, x12, x13, x14
+    b 312b
+313:
+    cbz x11, 314f
+    neg x12, x12
+314:
+    str x12, [x27, #NDC_ID]
+    b 36f
+32: ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_cmt_iid
+    bl sh_str_eq_c
+    cbz x0, 33f
+    mov x0, x19
+    mov x1, x20
+    add x2, x27, #NDC_ISSUE_ID
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    b 36f
+33: ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_cmt_auth
+    bl sh_str_eq_c
+    cbz x0, 34f
+    mov x0, x19
+    mov x1, x20
+    add x2, x27, #NDC_AUTHOR
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    b 36f
+34: ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_cmt_txt
+    bl sh_str_eq_c
+    cbz x0, 35f
+    mov x0, x19
+    mov x1, x20
+    add x2, x27, #NDC_TEXT
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    b 36f
+35: ldp x0, x1, [sp, #112]
+    ADDR x2, nd_k_created_at
+    bl sh_str_eq_c
+    cbz x0, 355f
+    mov x0, x19
+    mov x1, x20
+    add x2, x27, #NDC_DATE_STR
+    mov x3, #0
+    bl nd_read_date
+    cbz x0, 90f
+    mov x19, x0
+    b 36f
+355:
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_val
+    cbz x0, 90f
+    mov x19, x0
+36: mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #','
+    b.ne 38f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    b 31b
+38: cmp w9, #'}'
+    b.ne 90f
+39: add x19, x19, #1
+    add x25, x25, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #','
+    b.ne 40f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    b 2b
+40: cmp w9, #']'
+    b.ne 90f
+    add x19, x19, #1
+    ldp x9, x10, [sp, #96]
+    str x23, [x9]
+    str x25, [x10]
+    mov x0, x19
+    b 99f
+90: mov x0, #0
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// nd_parse_row(x0 = line_p, x1 = line_n, x2 = ND_ROW *row) -> 0 ok, 1 parse err, NOT_MINE unhandled
+.p2align 2
+nd_parse_row:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // cur
+    add x20, x0, x1                 // end
+    mov x21, x2                     // row (already zeroed by arena_alloc)
+    mov w9, #2
+    str w9, [x21, #NDR_PRIO]        // default priority = 2
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'{'
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #'}'
+    b.eq 50f
+1:  mov x0, x19
+    mov x1, x20
+    add x2, sp, #80                 // key STR
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #':'
+    b.ne 90f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    // Lookup key in nd_fields
+    ADDR x22, nd_fields
+2:  ldr x2, [x22]
+    cbz x2, 30f                     // unknown key -> skip
+    ldp x0, x1, [sp, #80]
+    bl sh_str_eq_c
+    cbnz x0, 3f
+    add x22, x22, #16
+    b 2b
+3:  ldr w23, [x22, #8]              // kind
+    ldr w24, [x22, #12]             // off/bit
+    // Handle `null` value for any optional field (except required id/title/created_at/updated_at -> err)
+    mov x0, x19
+    mov x1, x20
+    bl nd_is_null
+    cbz x0, 4f
+    mov x19, x0
+    // Reject null on required fields
+    cmp w23, #NDK_CDATE
+    b.eq 90f
+    cmp w23, #NDK_STR
+    b.ne 40f
+    cbz w24, 90f                    // NDR_ID
+    cmp w24, #NDR_TITLE
+    b.eq 90f
+    b 40f
+4:  cmp w23, #NDK_STR
+    b.ne 10f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, x24
+    bl nd_read_str
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+10: cmp w23, #NDK_DATE
+    b.ne 11f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, x24
+    mov x3, #0
+    bl nd_read_date
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+11: cmp w23, #NDK_CDATE
+    b.ne 12f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, #NDR_CREATED_AT
+    add x3, x21, #NDR_CREATED_SEC
+    bl nd_read_date
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+12: cmp w23, #NDK_DDATE
+    b.ne 13f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, #NDR_DEFER_UNTIL
+    add x3, x21, #NDR_DEFER_SEC
+    bl nd_read_date
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+13: cmp w23, #NDK_NUM
+    b.ne 14f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, x24
+    bl nd_read_num
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+14: cmp w23, #NDK_PRIO
+    b.ne 15f
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #96
+    bl nd_read_num
+    cbz x0, 90f
+    mov x19, x0
+    ldp x9, x10, [sp, #96]
+    ldrb w11, [x9]
+    cmp w11, #'-'
+    b.eq 90f
+    mov x12, #0
+    mov x13, #10
+141:
+    cbz x10, 142f
+    ldrb w11, [x9], #1
+    sub x10, x10, #1
+    sub w11, w11, #'0'
+    madd x12, x12, x13, x11
+    cmp x12, #4
+    b.hi 90f
+    b 141b
+142:
+    str w12, [x21, #NDR_PRIO]
+    b 40f
+15: cmp w23, #NDK_BOOL
+    b.ne 16f
+    // true or false
+    add x9, x19, #4
+    cmp x9, x20
+    b.hi 152f
+    ldrb w10, [x19]
+    cmp w10, #'t'
+    b.ne 152f
+    ldrb w10, [x19, #1]
+    cmp w10, #'r'
+    b.ne 90f
+    ldrb w10, [x19, #2]
+    cmp w10, #'u'
+    b.ne 90f
+    ldrb w10, [x19, #3]
+    cmp w10, #'e'
+    b.ne 90f
+    mov x19, x9
+    ldr w11, [x21, #NDR_FLAGS]
+    orr w11, w11, w24
+    str w11, [x21, #NDR_FLAGS]
+    b 40f
+152:
+    add x9, x19, #5
+    cmp x9, x20
+    b.hi 90f
+    ldrb w10, [x19]
+    cmp w10, #'f'
+    b.ne 90f
+    ldrb w10, [x19, #1]
+    cmp w10, #'a'
+    b.ne 90f
+    ldrb w10, [x19, #2]
+    cmp w10, #'l'
+    b.ne 90f
+    ldrb w10, [x19, #3]
+    cmp w10, #'s'
+    b.ne 90f
+    ldrb w10, [x19, #4]
+    cmp w10, #'e'
+    b.ne 90f
+    mov x19, x9
+    b 40f
+16: cmp w23, #NDK_LABELS
+    b.ne 17f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, #NDR_LABELS_P
+    add x3, x21, #NDR_NLABELS
+    bl nd_read_str_arr
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+17: cmp w23, #NDK_GATES
+    b.ne 18f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, #NDR_GATES_P
+    add x3, x21, #NDR_NGATES
+    bl nd_read_str_arr
+    cbz x0, 90f
+    mov x19, x0
+    ldr w9, [x21, #NDR_FLAGS]
+    orr w9, w9, #16                 // has_gates
+    str w9, [x21, #NDR_FLAGS]
+    b 40f
+18: cmp w23, #NDK_DEPS
+    b.ne 19f
+    mov x0, x19
+    mov x1, x20
+    add x2, x21, #NDR_DEPS_P
+    add x3, x21, #NDR_NDEPS
+    bl nd_read_deps
+    tbnz x0, #63, 95f
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+19: mov x0, x19
+    mov x1, x20
+    add x2, x21, #NDR_CMTS_P
+    add x3, x21, #NDR_NCMTS
+    bl nd_read_cmts
+    cbz x0, 90f
+    mov x19, x0
+    b 40f
+30: mov x0, x19
+    mov x1, x20
+    bl nd_skip_val
+    cbz x0, 90f
+    mov x19, x0
+40: mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19]
+    cmp w9, #','
+    b.ne 45f
+    add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    mov x19, x0
+    b 1b
+45: cmp w9, #'}'
+    b.ne 90f
+50: add x19, x19, #1
+    mov x0, x19
+    mov x1, x20
+    bl nd_skip_ws
+    cmp x0, x20
+    b.ne 90f                        // trailing chars
+    // Verify required fields: id, title, created_at, updated_at
+    ldr x9, [x21, #NDR_ID]
+    cbz x9, 90f
+    ldr x9, [x21, #NDR_TITLE]
+    cbz x9, 90f
+    ldr x9, [x21, #NDR_CREATED_AT]
+    cbz x9, 90f
+    ldr x9, [x21, #NDR_UPDATED_AT]
+    cbz x9, 90f
+    // Normalize status: default "open", ASCII lower, "inprogress" -> "in_progress"
+    ldp x0, x1, [x21, #NDR_STATUS]
+    cbz x0, 52f
+    cbnz x1, 53f
+52: ADDR x9, str_open
+    mov x10, #4
+    stp x9, x10, [x21, #NDR_STATUS]
+    b 55f
+53: add x2, x21, #NDR_STATUS
+    bl nd_ascii_lower_str
+    cbnz x0, 95f
+    ldp x0, x1, [x21, #NDR_STATUS]
+    ADDR x2, nd_str_inprog
+    bl sh_str_eq_c
+    cbz x0, 55f
+    ADDR x9, str_in_prog
+    mov x10, #11
+    stp x9, x10, [x21, #NDR_STATUS]
+55: // Normalize issue_type: default "task", ASCII lower
+    ldp x0, x1, [x21, #NDR_TYPE]
+    cbz x0, 56f
+    cbnz x1, 57f
+56: ADDR x9, lit_task
+    mov x10, #4
+    stp x9, x10, [x21, #NDR_TYPE]
+    b 60f
+57: add x2, x21, #NDR_TYPE
+    bl nd_ascii_lower_str
+    cbnz x0, 95f
+60: mov x0, #0
+    b 99f
+90: mov x0, #1
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// nd_parse_file(x0 = file_p, x1 = file_n, x2 = ND_ROW **rows_out, x3 = u64 *nrows_out) -> 0 ok, 1 err, NOT_MINE
+.p2align 2
+nd_parse_file:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // cur
+    add x20, x0, x1                 // end
+    stp x2, x3, [sp, #96]           // rows_out, nrows_out
+    // Validate UTF-8
+    bl SYM(k_utf8)
+    cbz x0, 90f
+    // Count newlines for upper bound on rows
+    mov x21, #1                     // max_rows = 1 + newlines
+    mov x9, x19
+1:  cmp x9, x20
+    b.hs 2f
+    ldrb w10, [x9], #1
+    cmp w10, #10
+    cinc x21, x21, eq
+    b 1b
+2:  mov x9, #NDR_SIZE
+    mul x0, x21, x9
+    bl SYM(arena_alloc)
+    mov x22, x0                     // rows array
+    mov x23, #0                     // nrows
+3:  cmp x19, x20
+    b.hs 80f
+    mov x0, x19
+    sub x1, x20, x19
+    bl SYM(k_line)
+    mov x24, x19                    // line_p
+    mov x25, x0                     // line_n
+    add x19, x19, x0
+    cmp x19, x20
+    b.hs 35f
+    add x19, x19, #1                // skip '\n'
+35: // Skip blank lines (ASCII ws only; non-ASCII ws -> NOT_MINE)
+    mov x0, x24
+    add x1, x24, x25
+    bl nd_skip_ws
+    add x9, x24, x25
+    cmp x0, x9
+    b.hs 3b
+    mov x9, #NDR_SIZE
+    madd x26, x23, x9, x22          // &rows[nrows]
+    mov x0, x24
+    mov x1, x25
+    mov x2, x26
+    bl nd_parse_row
+    tbnz x0, #63, 95f
+    cbnz x0, 90f
+    // Check duplicate exact id among 0..nrows-1
+    mov x27, #0
+4:  cmp x27, x23
+    b.hs 5f
+    mov x9, #NDR_SIZE
+    madd x28, x27, x9, x22
+    ldp x0, x9, [x28, #NDR_ID]
+    ldp x1, x10, [x26, #NDR_ID]
+    cmp x9, x10
+    b.ne 45f
+    mov x2, x9
+    bl SYM(k_equal)
+    cbnz x0, 90f                    // duplicate id -> err
+45: add x27, x27, #1
+    b 4b
+5:  add x23, x23, #1
+    b 3b
+80: ldp x9, x10, [sp, #96]
+    str x22, [x9]
+    str x23, [x10]
+    mov x0, #0
+    b 99f
+90: mov x0, #1
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// nd_find_exact(x0 = rows, x1 = nrows, x2 = id_p, x3 = id_n) -> index (0..nrows-1) or -1
+.p2align 2
+nd_find_exact:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, #0
+1:  cmp x23, x20
+    b.hs 9f
+    mov x9, #NDR_SIZE
+    madd x10, x23, x9, x19
+    ldp x0, x11, [x10, #NDR_ID]
+    cmp x11, x22
+    b.ne 2f
+    mov x1, x21
+    mov x2, x22
+    bl SYM(k_equal)
+    cbnz x0, 8f
+2:  add x23, x23, #1
+    b 1b
+8:  mov x0, x23
+    b 10f
+9:  mov x0, #-1
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// nd_resolve_one(x0 = rows, x1 = nrows, x2 = pfx STR*, x3 = raw C str, x4 = idx_out*,
+//                x5 = err_trimmed STR*, x6 = ambig_out STR***, x7 = ambig_cnt*)
+// Returns 0=found, 1=not_found, 2=ambiguous, 3=empty, NOT_MINE
+.p2align 2
+nd_resolve_one:
+    stp x29, x30, [sp, #-192]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = norm STR
+    // [sp, #112]      = pfx STR*
+    // [sp, #120]      = idx_out*
+    // [sp, #128]      = ambig_out*
+    // [sp, #136]      = ambig_cnt*
+    // [sp, #144..183] = partial match temps (pfx_with_dash_len, search_base STR, search_child STR, has_child)
+    mov x19, x0                     // rows
+    mov x20, x1                     // nrows
+    stp x2, x4, [sp, #112]
+    stp x6, x7, [sp, #128]
+    mov x0, x3                      // raw
+    mov x1, x5                      // err_trimmed
+    add x2, sp, #96                 // norm
+    bl sh_trim_ascii_lower
+    cmn x0, #1
+    b.eq 95f
+    ldp x21, x22, [sp, #96]         // norm.p, norm.n
+    cbnz x22, 1f
+    mov x0, #3                      // empty -> INVALID_ID
+    b 99f
+1:  // 1. Exact match with lowered norm
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl nd_find_exact
+    tbz x0, #63, 70f
+    // 2. Case-insensitive exact match (also verify all IDs are ASCII)
+    mov x23, #0
+2:  cmp x23, x20
+    b.hs 10f
+    mov x9, #NDR_SIZE
+    madd x24, x23, x9, x19
+    ldp x10, x11, [x24, #NDR_ID]
+    cmp x11, x22
+    cset x12, eq
+    mov x13, #0
+21: cmp x13, x11
+    b.hs 22f
+    ldrb w14, [x10, x13]
+    tbnz w14, #7, 95f               // non-ASCII ID -> NOT_MINE
+    cbz x12, 215f
+    sub w15, w14, #'A'
+    cmp w15, #25
+    b.hi 212f
+    add w14, w14, #32
+212:
+    ldrb w15, [x21, x13]
+    cmp w14, w15
+    cset x16, eq
+    and x12, x12, x16
+215:
+    add x13, x13, #1
+    b 21b
+22: cbnz x12, 71f
+    add x23, x23, #1
+    b 2b
+71: mov x0, x23
+    b 70f
+
+10: // 3. If no '-' in norm and default_prefix non-empty: try prefix + '-' + norm
+    mov x9, #0
+11: cmp x9, x22
+    b.hs 12f
+    ldrb w10, [x21, x9]
+    cmp w10, #'-'
+    b.eq 20f
+    add x9, x9, #1
+    b 11b
+12: ldr x9, [sp, #112]
+    ldp x25, x26, [x9]              // pfx.p, pfx.n
+    cbz x26, 20f
+    add x27, x26, #1
+    add x27, x27, x22
+    mov x0, x27
+    bl SYM(arena_alloc)
+    mov x28, x0                     // with_pfx
+    mov x9, #0
+13: cmp x9, x26
+    b.hs 14f
+    ldrb w10, [x25, x9]
+    strb w10, [x28, x9]
+    add x9, x9, #1
+    b 13b
+14: mov w10, #'-'
+    strb w10, [x28, x26]
+    add x11, x26, #1
+    mov x9, #0
+15: cmp x9, x22
+    b.hs 16f
+    ldrb w10, [x21, x9]
+    strb w10, [x28, x11]
+    add x11, x11, #1
+    add x9, x9, #1
+    b 15b
+16: // Case-insensitive compare with_pfx (x28, x27) against all rows
+    mov x23, #0
+17: cmp x23, x20
+    b.hs 20f
+    mov x9, #NDR_SIZE
+    madd x24, x23, x9, x19
+    ldp x10, x11, [x24, #NDR_ID]
+    cmp x11, x27
+    b.ne 19f
+    mov x12, #0
+18: cmp x12, x11
+    b.hs 71b
+    ldrb w13, [x10, x12]
+    sub w14, w13, #'A'
+    cmp w14, #25
+    b.hi 185f
+    add w13, w13, #32
+185:
+    ldrb w14, [x28, x12]
+    cmp w13, w14
+    b.ne 19f
+    add x12, x12, #1
+    b 18b
+19: add x23, x23, #1
+    b 17b
+
+20: // 4. Partial / child ID match (exact resolve_one_id logic)
+    // Find last '-' in norm
+    mov x9, x22
+21: cbz x9, 22f
+    sub x9, x9, #1
+    ldrb w10, [x21, x9]
+    cmp w10, #'-'
+    b.ne 21b
+    cbz x9, 22f
+    add x10, x9, #1                 // pfx_with_dash_len
+    str x10, [sp, #144]
+    add x25, x21, x10               // hash_pat.p
+    sub x26, x22, x10               // hash_pat.n
+    b 23f
+22: str xzr, [sp, #144]
+    mov x25, x21
+    mov x26, x22
+23: cbz x26, 80f                    // empty hash_pat -> not found
+    // Split hash_pat on first '.'
+    mov x9, #0
+24: cmp x9, x26
+    b.hs 25f
+    ldrb w10, [x25, x9]
+    cmp w10, #'.'
+    b.eq 26f
+    add x9, x9, #1
+    b 24b
+25: stp x25, x26, [sp, #152]        // search_base
+    stp xzr, xzr, [sp, #168]        // search_child
+    str xzr, [sp, #184]             // has_child = 0
+    b 27f
+26: stp x25, x9, [sp, #152]
+    add x10, x25, x9
+    add x10, x10, #1
+    sub x11, x26, x9
+    sub x11, x11, #1
+    stp x10, x11, [sp, #168]
+    mov x12, #1
+    str x12, [sp, #184]
+27: // Allocate matches array (STR*[nrows] + idx[nrows])
+    lsl x0, x20, #3
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    mov x25, x0                     // matches STR**
+    mov x26, #0                     // match_cnt
+    mov x27, #-1                    // last matched row idx
+    mov x23, #0
+30: cmp x23, x20
+    b.hs 50f
+    mov x9, #NDR_SIZE
+    madd x24, x23, x9, x19          // row*
+    ldp x0, x1, [x24, #NDR_ID]
+    add x2, sp, #96                 // reuse? NO! x21/x22 hold norm.p/n! Allocate lower cand in arena?
+    // Find last '-' directly on case-folded bytes!
+    mov x10, x0
+    mov x11, x1
+    mov x12, x11
+31: cbz x12, 39f
+    sub x12, x12, #1
+    ldrb w13, [x10, x12]
+    cmp w13, #'-'
+    b.ne 31b
+    cbz x12, 39f
+    add x13, x12, #1
+    cmp x13, x11
+    b.hs 39f
+    // Check prefix if pfx_with_dash_len > 0 (case-insensitive)
+    ldr x14, [sp, #144]
+    cbz x14, 33f
+    cmp x11, x14
+    b.lo 39f
+    mov x15, #0
+32: cmp x15, x14
+    b.hs 33f
+    ldrb w0, [x10, x15]
+    sub w1, w0, #'A'
+    cmp w1, #25
+    b.hi 325f
+    add w0, w0, #32
+325:
+    ldrb w1, [x21, x15]
+    cmp w0, w1
+    b.ne 39f
+    add x15, x15, #1
+    b 32b
+33: // rem = cand[d+1..cand_len]
+    add x14, x10, x13
+    sub x15, x11, x13
+    // Lowercase rem into arena for sh_contains & child compare
+    mov x0, x14
+    mov x1, x15
+    add x2, sp, #96                 // safe: norm still in x21/x22
+    bl nd_ascii_lower_str
+    cbnz x0, 95f
+    ldp x14, x15, [sp, #96]
+    // Find first '.' in low_rem
+    mov x9, #0
+34: cmp x9, x15
+    b.hs 35f
+    ldrb w0, [x14, x9]
+    cmp w0, #'.'
+    b.eq 35f
+    add x9, x9, #1
+    b 34b
+35: mov x28, x9                     // dot offset (preserved across nothing, local!)
+    ldr x0, [sp, #184]              // has_child
+    cbz x0, 37f
+    cmp x28, x15
+    b.hs 39f
+    add x0, x14, x28
+    add x0, x0, #1
+    sub x1, x15, x28
+    sub x1, x1, #1
+    ldp x2, x3, [sp, #168]
+    cmp x1, x3
+    b.ne 39f
+    mov x4, #0
+36: cmp x4, x1
+    b.hs 37f
+    ldrb w5, [x0, x4]
+    ldrb w6, [x2, x4]
+    cmp w5, w6
+    b.ne 39f
+    add x4, x4, #1
+    b 36b
+37: ldp x0, x1, [sp, #152]          // search_base
+    mov x2, x14
+    mov x3, x28
+    bl sh_contains
+    cbz x0, 39f
+    // Matched!
+    str x24, [x25, x26, lsl #3]     // &row->id (offset 0 == NDR_ID)
+    add x26, x26, #1
+    mov x27, x23
+39: add x23, x23, #1
+    b 30b
+
+50: cbz x26, 80f
+    cmp x26, #1
+    b.ne 55f
+    mov x0, x27
+    b 70f
+55: // Ambiguous: sort matches by k_compare
+    mov x0, x25
+    mov x1, x26
+    ADDR x2, sh_cmp_str
+    bl sh_mergesort
+    ldp x9, x10, [sp, #128]
+    str x25, [x9]
+    str x26, [x10]
+    mov x0, #2
+    b 99f
+70: ldr x9, [sp, #120]
+    str x0, [x9]
+    mov x0, #0
+    b 99f
+80: mov x0, #1
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #192
+    ret
+
+// nd_format_ext_title(x0 = dep_id_p, x1 = dep_id_n, x2 = STR *out): "⏳ proj:cap" or "⏳ dep_id"
+.p2align 2
+nd_format_ext_title:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    // Check if rest (after "external:", 9 bytes) has non-empty proj ':' non-empty cap
+    mov x22, x19                    // chosen src
+    mov x9, x20                     // chosen len
+    cmp x20, #11
+    b.lo 3f
+    add x10, x19, #9
+    sub x11, x20, #9
+    mov x12, #0
+1:  cmp x12, x11
+    b.hs 3f
+    ldrb w13, [x10, x12]
+    cmp w13, #':'
+    b.eq 2f
+    add x12, x12, #1
+    b 1b
+2:  cbz x12, 3f
+    add x13, x12, #1
+    cmp x13, x11
+    b.hs 3f
+    mov x22, x10                    // proj:cap!
+    mov x9, x11
+3:  mov x20, x9                     // save chosen len in x20
+    mov x16, #lit_hourglass_len
+    add x0, x20, x16
+    bl SYM(arena_alloc)
+    mov x16, #lit_hourglass_len
+    add x10, x20, x16
+    stp x0, x10, [x21]
+    ADDR x11, lit_hourglass
+    mov x12, #0
+4:  cmp x12, x16
+    b.hs 5f
+    ldrb w13, [x11, x12]
+    strb w13, [x0, x12]
+    add x12, x12, #1
+    b 4b
+5:  add x11, x0, x16
+    mov x12, #0
+6:  cmp x12, x20
+    b.hs 7f
+    ldrb w13, [x22, x12]
+    strb w13, [x11, x12]
+    add x12, x12, #1
+    b 6b
+7:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// nd_format_missing_title(x0 = id_p, x1 = id_n, x2 = STR *out): "[missing issue: <id>]"
+.p2align 2
+nd_format_missing_title:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x16, #nd_lit_miss1_len
+    add x0, x20, x16
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x16, #nd_lit_miss1_len
+    add x10, x20, x16
+    add x10, x10, #1
+    stp x0, x10, [x21]
+    ADDR x11, nd_lit_miss1
+    mov x12, #0
+1:  cmp x12, x16
+    b.hs 2f
+    ldrb w13, [x11, x12]
+    strb w13, [x0, x12]
+    add x12, x12, #1
+    b 1b
+2:  add x11, x0, x16
+    mov x12, #0
+3:  cmp x12, x20
+    b.hs 4f
+    ldrb w13, [x19, x12]
+    strb w13, [x11, x12]
+    add x12, x12, #1
+    b 3b
+4:  mov w13, #']'
+    strb w13, [x11, x20]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// nd_build_ties(x0 = rows, x1 = nrows, x2 = target_idx, x3 = is_out, x4 = TIES *out)
+// Populates TIES (with TI_EXT=0 for sort_dep_metas order) and TS_PARENT (last parent-child dep).
+.p2align 2
+nd_build_ties:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // rows
+    mov x20, x1                     // nrows
+    mov x21, x2                     // target_idx
+    mov x22, x4                     // TIES *out
+    stp xzr, xzr, [x22, #TS_ITEMS]
+    stp xzr, xzr, [x22, #TS_PARENT]
+    mov x9, #NDR_SIZE
+    madd x23, x21, x9, x19          // target row*
+    cbz x3, 40f
+
+    // ---- Outgoing dependencies ----
+    ldr x24, [x23, #NDR_DEPS_P]
+    ldr x25, [x23, #NDR_NDEPS]
+    cbz x25, 99f
+    mov x9, #TI_SIZE
+    mul x0, x25, x9
+    bl SYM(arena_alloc)
+    mov x26, x0                     // TIE_ITEM[]
+    lsl x0, x25, #3
+    bl SYM(arena_alloc)
+    mov x27, x0                     // TIE_ITEM*[]
+    mov x28, #0                     // idx
+1:  cmp x28, x25
+    b.hs 80f
+    add x21, x24, x28, lsl #6       // dep* (NDD_SIZE == 64)
+    mov x9, #TI_SIZE
+    madd x10, x28, x9, x26
+    str x10, [x27, x28, lsl #3]
+    str x10, [sp, #96]              // cur TIE_ITEM*
+    // Check parent-child -> update TS_PARENT (keeps LAST one!)
+    ldp x0, x1, [x21, #NDD_TYPE]
+    ADDR x2, str_parent_ch
+    bl sh_str_eq_c
+    cbz x0, 2f
+    ldp x9, x10, [x21, #NDD_TARGET]
+    stp x9, x10, [x22, #TS_PARENT]
+2:  // Fill TI_TYPE, TI_EXT=0, TI_ORIG=idx
+    ldr x10, [sp, #96]
+    ldp x9, x11, [x21, #NDD_TYPE]
+    stp x9, x11, [x10, #TI_TYPE]
+    str wzr, [x10, #TI_EXT]
+    str w28, [x10, #TI_ORIG]
+    // Look up dep.target in rows
+    mov x0, x19
+    mov x1, x20
+    ldp x2, x3, [x21, #NDD_TARGET]
+    bl nd_find_exact
+    tbnz x0, #63, 3f
+    mov x9, #NDR_SIZE
+    madd x11, x0, x9, x19           // target row*
+    ldr x10, [sp, #96]
+    ldp x12, x13, [x11, #NDR_ID]
+    stp x12, x13, [x10, #TI_ID]
+    ldp x12, x13, [x11, #NDR_TITLE]
+    stp x12, x13, [x10, #TI_TITLE]
+    ldp x12, x13, [x11, #NDR_STATUS]
+    stp x12, x13, [x10, #TI_STATUS]
+    ldr w12, [x11, #NDR_PRIO]
+    str w12, [x10, #TI_PRIO]
+    ldr x12, [x11, #NDR_CREATED_SEC]
+    str x12, [x10, #TI_SEC]
+    ldr w12, [x11, #NDR_CREATED_NS]
+    str w12, [x10, #TI_NS]
+    b 9f
+3:  // Not found in rows: external: or [missing issue: ...]
+    ldr x10, [sp, #96]
+    ldp x12, x13, [x21, #NDD_TARGET]
+    stp x12, x13, [x10, #TI_ID]
+    mov w14, #2
+    str w14, [x10, #TI_PRIO]
+    ldr x14, [x21, #NDD_SEC]
+    str x14, [x10, #TI_SEC]
+    ldr w14, [x21, #NDD_NS]
+    str w14, [x10, #TI_NS]
+    // Check starts_with("external:")
+    cmp x13, #9
+    b.lo 4f
+    mov x0, x12
+    ADDR x1, str_external
+    mov x2, #9
+    bl SYM(k_equal)
+    cbz x0, 4f
+    ldr x10, [sp, #96]
+    ADDR x12, str_blocked
+    mov x13, #7
+    stp x12, x13, [x10, #TI_STATUS]
+    ldp x0, x1, [x21, #NDD_TARGET]
+    add x2, x10, #TI_TITLE
+    bl nd_format_ext_title
+    b 9f
+4:  ldr x10, [sp, #96]
+    ADDR x12, str_tombstone
+    mov x13, #9
+    stp x12, x13, [x10, #TI_STATUS]
+    ldp x0, x1, [x21, #NDD_TARGET]
+    add x2, x10, #TI_TITLE
+    bl nd_format_missing_title
+9:  add x28, x28, #1
+    b 1b
+
+40: // ---- Incoming dependents (scan all rows' deps for target == row.id) ----
+    // First count matches
+    mov x25, #0                     // count
+    mov x24, #0                     // r_idx
+41: cmp x24, x20
+    b.hs 45f
+    mov x9, #NDR_SIZE
+    madd x26, x24, x9, x19          // cand row*
+    ldr x27, [x26, #NDR_DEPS_P]
+    ldr x28, [x26, #NDR_NDEPS]
+    mov x21, #0
+42: cmp x21, x28
+    b.hs 44f
+    add x9, x27, x21, lsl #6
+    ldp x0, x10, [x9, #NDD_TARGET]
+    ldp x1, x11, [x23, #NDR_ID]
+    cmp x10, x11
+    b.ne 43f
+    mov x2, x10
+    bl SYM(k_equal)
+    cbz x0, 43f
+    add x25, x25, #1
+43: add x21, x21, #1
+    b 42b
+44: add x24, x24, #1
+    b 41b
+45: cbz x25, 99f
+    mov x9, #TI_SIZE
+    mul x0, x25, x9
+    bl SYM(arena_alloc)
+    mov x26, x0                     // TIE_ITEM[]
+    lsl x0, x25, #3
+    bl SYM(arena_alloc)
+    mov x27, x0                     // TIE_ITEM*[]
+    str xzr, [sp, #96]              // out_idx = 0
+    mov x24, #0                     // r_idx
+46: cmp x24, x20
+    b.hs 80f
+    mov x9, #NDR_SIZE
+    madd x28, x24, x9, x19          // cand row*
+    ldr x21, [x28, #NDR_NDEPS]
+    str x21, [sp, #104]             // cand ndeps
+    mov x21, #0                     // d_idx
+47: ldr x9, [sp, #104]
+    cmp x21, x9
+    b.hs 49f
+    ldr x10, [x28, #NDR_DEPS_P]
+    add x10, x10, x21, lsl #6
+    ldp x0, x11, [x10, #NDD_TARGET]
+    ldp x1, x12, [x23, #NDR_ID]
+    cmp x11, x12
+    b.ne 48f
+    mov x2, x11
+    bl SYM(k_equal)
+    cbz x0, 48f
+    ldr x9, [sp, #96]
+    mov x10, #TI_SIZE
+    madd x11, x9, x10, x26          // cur TIE_ITEM*
+    str x11, [x27, x9, lsl #3]
+    str w9, [x11, #TI_ORIG]
+    add x9, x9, #1
+    str x9, [sp, #96]
+    str wzr, [x11, #TI_EXT]
+    ldp x12, x13, [x28, #NDR_ID]
+    stp x12, x13, [x11, #TI_ID]
+    ldp x12, x13, [x28, #NDR_TITLE]
+    stp x12, x13, [x11, #TI_TITLE]
+    ldp x12, x13, [x28, #NDR_STATUS]
+    stp x12, x13, [x11, #TI_STATUS]
+    ldr w12, [x28, #NDR_PRIO]
+    str w12, [x11, #TI_PRIO]
+    ldr x12, [x28, #NDR_CREATED_SEC]
+    str x12, [x11, #TI_SEC]
+    ldr w12, [x28, #NDR_CREATED_NS]
+    str w12, [x11, #TI_NS]
+    ldr x10, [x28, #NDR_DEPS_P]
+    add x10, x10, x21, lsl #6
+    ldp x12, x13, [x10, #NDD_TYPE]
+    stp x12, x13, [x11, #TI_TYPE]
+48: add x21, x21, #1
+    b 47b
+49: add x24, x24, #1
+    b 46b
+
+80: // Sort x27[0..x25] with sh_cmp_tie and store into TIES
+    mov x0, x27
+    mov x1, x25
+    ADDR x2, sh_cmp_tie
+    bl sh_mergesort
+    stp x27, x25, [x22, #TS_ITEMS]
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// Helper macro for nd_json_one: emit optional STR field if p != 0
+.macro NDJ_OPT label, off
+    ldp x0, x1, [x20, #\off]
+    cbz x0, 899\@f
+    SAY \label
+    ldp x0, x1, [x20, #\off]
+    bl SYM(out_quoted)
+899\@:
+.endm
+
+// nd_json_one(x0 = SW *, x1 = rows, x2 = nrows, x3 = target_idx) -> 0
+.p2align 2
+nd_json_one:
+    stp x29, x30, [sp, #-224]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x1, x2, [sp, #64]           // save rows, nrows for nd_collect_inh
+    str x3, [sp, #80]               // save target_idx
+    mov x19, x0                     // sw
+    mov x21, x1                     // rows
+    mov x22, x2                     // nrows
+    mov x23, x3                     // target_idx
+    mov x9, #NDR_SIZE
+    madd x20, x23, x9, x21          // row*
+
+    // Gather ties & tasks
+    mov x0, x21
+    mov x1, x22
+    mov x2, x23
+    mov x3, #1
+    add x4, x19, #SW_OUT
+    bl nd_build_ties
+    mov x0, x21
+    mov x1, x22
+    mov x2, x23
+    mov x3, #0
+    add x4, x19, #SW_IN
+    bl nd_build_ties
+    stp xzr, xzr, [x19, #SW_TASKS]
+    ldp x0, x1, [x20, #NDR_AC]
+    cbz x1, 1f
+    add x2, x19, #SW_TASKS
+    add x3, x19, #(SW_TASKS + 8)
+    bl sh_tasks
+1:  // Emit fields in exact push_no_db_fields_relaxed order
+    SAY ndj_id
+    ldp x0, x1, [x20, #NDR_ID]
+    bl SYM(out_quoted)
+    SAY ndj_title
+    ldp x0, x1, [x20, #NDR_TITLE]
+    bl SYM(out_quoted)
+    NDJ_OPT ndj_desc, NDR_DESC
+    NDJ_OPT ndj_design, NDR_DESIGN
+    NDJ_OPT ndj_ac, NDR_AC
+    NDJ_OPT ndj_prereq, NDR_PREREQ
+    NDJ_OPT ndj_notes, NDR_NOTES
+    SAY ndj_status
+    ldp x0, x1, [x20, #NDR_STATUS]
+    bl SYM(out_quoted)
+    SAY ndj_prio
+    ldr w0, [x20, #NDR_PRIO]
+    bl SYM(out_u64)
+    SAY ndj_type
+    ldp x0, x1, [x20, #NDR_TYPE]
+    bl SYM(out_quoted)
+    NDJ_OPT ndj_assignee, NDR_ASSIGNEE
+    NDJ_OPT ndj_owner, NDR_OWNER
+    ldr x9, [x20, #NDR_EST_P]
+    cbz x9, 2f
+    SAY ndj_est
+    ldr x0, [x20, #NDR_EST_P]
+    ldr x1, [x20, #NDR_EST_N]
+    bl SYM(out_bytes)
+2:  SAY ndj_created
+    ldp x0, x1, [x20, #NDR_CREATED_AT]
+    bl SYM(out_quoted)
+    NDJ_OPT ndj_cr_by, NDR_CREATED_BY
+    SAY ndj_updated
+    ldp x0, x1, [x20, #NDR_UPDATED_AT]
+    bl SYM(out_quoted)
+    NDJ_OPT ndj_closed, NDR_CLOSED_AT
+    NDJ_OPT ndj_cl_rsn, NDR_CLOSE_REASON
+    NDJ_OPT ndj_cl_sess, NDR_CLOSED_SESS
+    // Bypass fields (only if bypassed_policy == true)
+    ldr w9, [x20, #NDR_FLAGS]
+    tbz w9, #3, 4f
+    SAY ndj_bypass
+    NDJ_OPT ndj_byp_rsn, NDR_BYPASS_RSN
+    ldr w9, [x20, #NDR_FLAGS]
+    tbz w9, #4, 4f
+    SAY ndj_gates
+    ldr x21, [x20, #NDR_GATES_P]
+    ldr x22, [x20, #NDR_NGATES]
+    mov x23, #0
+3:  cmp x23, x22
+    b.hs 35f
+    cbz x23, 31f
+    SAY lit_comma
+31: add x9, x21, x23, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x23, x23, #1
+    b 3b
+35: SAY nd_lit_rbrack
+4:  NDJ_OPT ndj_due, NDR_DUE_AT
+    NDJ_OPT ndj_defer, NDR_DEFER_UNTIL
+    NDJ_OPT ndj_ext_ref, NDR_EXT_REF
+    NDJ_OPT ndj_src_sys, NDR_SRC_SYS
+    NDJ_OPT ndj_src_repo, NDR_SRC_REPO
+    NDJ_OPT ndj_src_path, NDR_SRC_PATH
+    NDJ_OPT ndj_agent_ctx, NDR_AGENT_CTX
+    NDJ_OPT ndj_del_at, NDR_DELETED_AT
+    NDJ_OPT ndj_del_by, NDR_DELETED_BY
+    NDJ_OPT ndj_del_rsn, NDR_DEL_REASON
+    NDJ_OPT ndj_orig_type, NDR_ORIG_TYPE
+    SAY ndj_comp_lvl
+    ldr x0, [x20, #NDR_COMP_P]
+    cbz x0, 5f
+    ldr x1, [x20, #NDR_COMP_N]
+    bl SYM(out_bytes)
+    b 55f
+5:  SAY nd_lit_zero
+55: NDJ_OPT ndj_comp_at, NDR_COMP_AT
+    NDJ_OPT ndj_comp_com, NDR_COMP_COMMIT
+    ldr x9, [x20, #NDR_OSZ_P]
+    cbz x9, 6f
+    SAY ndj_orig_sz
+    ldr x0, [x20, #NDR_OSZ_P]
+    ldr x1, [x20, #NDR_OSZ_N]
+    bl SYM(out_bytes)
+6:  NDJ_OPT ndj_sender, NDR_SENDER
+    ldr w9, [x20, #NDR_FLAGS]
+    tbz w9, #0, 61f
+    SAY ndj_eph
+61: ldr w9, [x20, #NDR_FLAGS]
+    tbz w9, #1, 62f
+    SAY ndj_pinned
+62: ldr w9, [x20, #NDR_FLAGS]
+    tbz w9, #2, 63f
+    SAY ndj_tmpl
+63: // Labels (raw order)
+    ldr x22, [x20, #NDR_NLABELS]
+    cbz x22, 7f
+    ldr x21, [x20, #NDR_LABELS_P]
+    SAY ndj_labels
+    mov x23, #0
+64: cmp x23, x22
+    b.hs 65f
+    cbz x23, 645f
+    SAY lit_comma
+645:
+    add x9, x21, x23, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x23, x23, #1
+    b 64b
+65: SAY nd_lit_rbrack
+7:  // Dependencies & Dependents
+    ADDR x0, jn_dependencies
+    add x1, x19, #SW_OUT
+    bl sh_json_ties
+    ADDR x0, jn_dependents
+    add x1, x19, #SW_IN
+    bl sh_json_ties
+    // Comments (raw JSONL order, defaulting issue_id when empty)
+    ldr x22, [x20, #NDR_NCMTS]
+    cbz x22, 8f
+    ldr x21, [x20, #NDR_CMTS_P]
+    ADDR x0, jn_comments
+    mov x23, #0
+71: bl sh_name
+    mov x9, #NDC_SIZE
+    madd x24, x23, x9, x21          // cmt*
+    ldr x0, [x24, #NDC_ID]
+    bl SYM(out_i64)
+    ADDR x0, jn_issue
+    bl sh_name
+    ldp x0, x1, [x24, #NDC_ISSUE_ID]
+    cbnz x1, 72f
+    ldp x0, x1, [x20, #NDR_ID]
+72: bl SYM(out_quoted)
+    ADDR x0, jn_author
+    bl sh_name
+    ldp x0, x1, [x24, #NDC_AUTHOR]
+    cbnz x0, 73f
+    ADDR x0, str_empty_s
+    mov x1, #0
+73: bl SYM(out_quoted)
+    ADDR x0, jn_text
+    bl sh_name
+    ldp x0, x1, [x24, #NDC_TEXT]
+    cbnz x0, 74f
+    ADDR x0, str_empty_s
+    mov x1, #0
+74: bl SYM(out_quoted)
+    ADDR x0, jn_created
+    bl sh_name
+    ldp x0, x1, [x24, #NDC_DATE_STR]
+    bl SYM(out_quoted)
+    add x23, x23, #1
+    ADDR x0, jn_next_id
+    cmp x23, x22
+    b.lo 71b
+    ADDR x0, jn_close_list
+    bl sh_name
+8:  // Parent (last parent-child) & acceptance_items (NO rollup in --no-db!)
+    ldr x9, [x19, #(SW_OUT + TS_PARENT + 8)]
+    cbz x9, 85f
+    SHOWN jn_parent, x19, (SW_OUT + TS_PARENT)
+85: ldp x0, x1, [x19, #SW_TASKS]
+    bl sh_json_tasks
+    ldr w9, [x19, #SW_INHERIT]
+    cbz w9, 86f
+    mov x0, x19
+    ldp x1, x2, [sp, #64]           // saved rows, nrows
+    ldr x3, [sp, #80]               // saved target_idx
+    add x4, sp, #96                 // INH_BLK[2] (128 bytes)
+    bl nd_collect_inh
+    tbnz x0, #63, 89f
+    mov x1, x0
+    add x0, sp, #96
+    bl sh_emit_inh_json
+86: ADDR x0, jn_end
+    bl sh_name
+    mov x0, #0
+    b 90f
+89: mov x0, #NOT_MINE
+90: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #224
+    ret
+
+// nd_text_sec(x0 = SW *, x1 = p, x2 = n, x3 = heading_p, x4 = heading_n): 0 or NOT_MINE
+.p2align 2
+nd_text_sec:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    cbz x2, 8f
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x0, x3
+    mov x1, x4
+    bl SYM(out_bytes)
+    mov x0, x20
+    mov x1, x21
+    mov x2, x19
+    bl sh_body
+    cbnz x0, 9f
+    SAY lit_nl
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// nd_text_one(x0 = SW *, x1 = rows, x2 = nrows, x3 = target_idx) -> 0 or NOT_MINE
+.p2align 2
+nd_text_one:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // sw
+    mov x21, x1                     // rows
+    mov x22, x2                     // nrows
+    mov x23, x3                     // target_idx
+    mov x9, #NDR_SIZE
+    madd x20, x23, x9, x21          // row*
+
+    // Build ties first
+    mov x0, x21
+    mov x1, x22
+    mov x2, x23
+    mov x3, #1
+    add x4, x19, #SW_OUT
+    bl nd_build_ties
+    mov x0, x21
+    mov x1, x22
+    mov x2, x23
+    mov x3, #0
+    add x4, x19, #SW_IN
+    bl nd_build_ties
+
+    // Header: {icon} {id} · {title}   [● P{prio} · {STATUS}]\n
+    ldp x0, x1, [x20, #NDR_STATUS]
+    ldr w2, [x19, #SW_COLORED]
+    bl sh_out_icon_col
+    SAY lit_sp
+    ldp x0, x1, [x20, #NDR_ID]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_dot_sep
+    ldp x0, x1, [x20, #NDR_TITLE]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_hdr_brack
+    ldr w0, [x20, #NDR_PRIO]
+    ldr w1, [x19, #SW_COLORED]
+    bl sh_out_prio_col
+    SAY lit_dot_sep
+    ldp x21, x22, [x20, #NDR_STATUS]
+    cbz x22, 95f
+1:  ldrb w9, [x21], #1
+    cmp w9, #' '
+    b.lo 95f
+    cmp w9, #126
+    b.hi 95f
+    sub w10, w9, #'a'
+    sub w11, w9, #32
+    cmp w10, #26
+    csel w9, w11, w9, lo
+    strb w9, [sp, #64]
+    add x0, sp, #64
+    mov x1, #1
+    bl SYM(out_bytes)
+    subs x22, x22, #1
+    b.ne 1b
+    SAY lit_rbrack_n
+
+    // Owner (honoring Some("")!) & Type
+    SAY lit_owner
+    ldp x0, x1, [x20, #NDR_OWNER]
+    cbnz x0, 2f
+    ldp x0, x1, [x19, #SW_USER]
+2:  mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_type_sep
+    ldp x0, x1, [x20, #NDR_TYPE]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_nl
+
+    // Created & Updated
+    SAY lit_created
+    ldr x0, [x20, #NDR_CREATED_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_updated_sep
+    ldr x0, [x20, #NDR_UPDATED_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_nl
+
+    // Assignee (honoring Some("")!)
+    ldp x0, x1, [x20, #NDR_ASSIGNEE]
+    cbz x0, 3f
+    SAY lit_assignee
+    ldp x0, x1, [x20, #NDR_ASSIGNEE]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_nl
+
+3:  // Labels (sanitized!)
+    ldr x22, [x20, #NDR_NLABELS]
+    cbz x22, 4f
+    ldr x21, [x20, #NDR_LABELS_P]
+    SAY lit_labels
+    mov x23, #0
+31: cmp x23, x22
+    b.hs 32f
+    cbz x23, 315f
+    SAY lit_comma_sp
+315:
+    add x9, x21, x23, lsl #4
+    ldp x0, x1, [x9]
+    mov x2, #0
+    bl SYM(out_clean)
+    add x23, x23, #1
+    b 31b
+32: SAY lit_nl
+
+4:  // Ref (only when non-empty)
+    ldp x0, x1, [x20, #NDR_EXT_REF]
+    cbz x1, 5f
+    SAY lit_ref
+    ldp x0, x1, [x20, #NDR_EXT_REF]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_nl
+
+5:  // Due
+    ldp x0, x1, [x20, #NDR_DUE_AT]
+    cbz x0, 6f
+    SAY lit_due
+    ldr x0, [x20, #NDR_DUE_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_nl
+
+6:  // Deferred until (with fractional countdown!)
+    ldp x0, x1, [x20, #NDR_DEFER_UNTIL]
+    cbz x0, 7f
+    SAY lit_defer
+    ldr x0, [x20, #NDR_DEFER_UNTIL]
+    mov x1, #10
+    bl SYM(out_bytes)
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    tbnz x10, #63, 95f
+    ldr x21, [x20, #NDR_DEFER_SEC]
+    ldr w22, [x20, #NDR_DEFER_NS]
+    mov w9, #0xca00                 // 1_000_000_000 (leap second -> NOT_MINE)
+    movk w9, #0x3b9a, lsl #16
+    cmp w22, w9
+    b.hs 95f
+    subs x21, x21, x10
+    b.lt 67f
+    b.gt 61f
+    cmp x22, x11
+    b.ls 67f
+61: cmp x22, x11
+    b.hs 62f
+    sub x21, x21, #1
+    add x22, x22, x9
+62: sub x22, x22, x11
+    mov x9, #0x5180
+    movk x9, #0x1, lsl #16          // 86400
+    udiv x23, x21, x9               // days
+    msub x21, x23, x9, x21
+    orr x21, x21, x22
+    SAY lit_gate_in
+    cbz x23, 64f
+    cbz x21, 63f
+    SAY lit_over
+63: cmp x23, #1
+    b.eq 65f
+    mov x0, x23
+    bl SYM(out_u64)
+    SAY lit_days
+    b 66f
+64: SAY lit_under_day
+    b 66f
+65: SAY lit_one_day
+66: SAY lit_rparen
+67: SAY lit_nl
+
+7:  // Estimate (positive integer > 0)
+    ldr x9, [x20, #NDR_EST_P]
+    cbz x9, 8f
+    ldr x10, [x20, #NDR_EST_N]
+    ldrb w11, [x9]
+    cmp w11, #'-'
+    b.eq 8f
+    mov x21, #0
+    mov x12, #10
+71: cbz x10, 72f
+    ldrb w11, [x9], #1
+    sub x10, x10, #1
+    sub w11, w11, #'0'
+    madd x21, x21, x12, x11
+    b 71b
+72: cbz x21, 8f
+    mov x10, #60
+    udiv x22, x21, x10              // hrs
+    msub x23, x22, x10, x21         // rem
+    SAY lit_estimate
+    cbz x22, 74f
+    mov x0, x22
+    bl SYM(out_u64)
+    SAY lit_h
+    cbz x23, 75f
+    SAY lit_sp
+74: mov x0, x23
+    bl SYM(out_u64)
+    SAY lit_m
+75: SAY lit_nl
+
+8:  // Closed (iff closed_at is present; close_reason honors Some("")!)
+    ldp x0, x1, [x20, #NDR_CLOSED_AT]
+    cbz x0, 9f
+    SAY lit_closed_lbl
+    ldr x0, [x20, #NDR_CLOSED_AT]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_sp_lparen
+    ldp x0, x1, [x20, #NDR_CLOSE_REASON]
+    cbnz x0, 81f
+    ADDR x0, lit_closed_word
+    mov x1, #lit_closed_word_len
+81: mov x2, #0
+    bl SYM(out_clean)
+    SAY lit_rparen_nl
+
+9:  // Description (honoring Some("")!)
+    ldp x0, x1, [x20, #NDR_DESC]
+    cbz x0, 10f
+    SAY lit_nl
+    ldp x0, x1, [x20, #NDR_DESC]
+    mov x2, x19
+    bl sh_body
+    cbnz x0, 95f
+    SAY lit_nl
+
+10: // Design, Prerequisites, Acceptance Criteria, Notes (when non-empty)
+    mov x0, x19
+    ldp x1, x2, [x20, #NDR_DESIGN]
+    ADDR x3, lit_sec_design
+    mov x4, #lit_sec_design_len
+    bl nd_text_sec
+    cbnz x0, 95f
+    mov x0, x19
+    ldp x1, x2, [x20, #NDR_PREREQ]
+    ADDR x3, lit_sec_prereq
+    mov x4, #lit_sec_prereq_len
+    bl nd_text_sec
+    cbnz x0, 95f
+    mov x0, x19
+    ldp x1, x2, [x20, #NDR_AC]
+    ADDR x3, lit_sec_ac
+    mov x4, #lit_sec_ac_len
+    bl nd_text_sec
+    cbnz x0, 95f
+    mov x0, x19
+    ldp x1, x2, [x20, #NDR_NOTES]
+    ADDR x3, lit_sec_notes
+    mov x4, #lit_sec_notes_len
+    bl nd_text_sec
+    cbnz x0, 95f
+
+    // Dependencies & Dependents
+    add x0, x19, #SW_OUT
+    ADDR x1, lit_sec_deps
+    mov x2, #lit_sec_deps_len
+    ADDR x3, lit_arr_out
+    bl sh_text_ties
+    add x0, x19, #SW_IN
+    ADDR x1, lit_sec_depts
+    mov x2, #lit_sec_depts_len
+    ADDR x3, lit_arr_in
+    bl sh_text_ties
+
+    // Comments (raw order)
+    ldr x22, [x20, #NDR_NCMTS]
+    cbz x22, 80f
+    ldr x21, [x20, #NDR_CMTS_P]
+    SAY lit_sec_cmts
+    mov x23, #0
+11: cmp x23, x22
+    b.hs 80f
+    mov x9, #NDC_SIZE
+    madd x24, x23, x9, x21
+    SAY lit_cmt_open
+    ldr x0, [x24, #NDC_DATE_STR]
+    mov x1, #10
+    bl SYM(out_bytes)
+    SAY lit_sp
+    ldr x0, [x24, #NDC_DATE_STR]
+    add x0, x0, #11
+    mov x1, #5
+    bl SYM(out_bytes)
+    SAY lit_utc
+    SAY lit_cmt_mid
+    ldp x0, x1, [x24, #NDC_AUTHOR]
+    cbz x0, 12f
+    mov x2, #0
+    bl SYM(out_clean)
+12: SAY lit_cmt_sep
+    ldp x0, x1, [x24, #NDC_TEXT]
+    cbz x0, 13f
+    mov x2, x19
+    bl sh_body
+    cbnz x0, 95f
+13: SAY lit_nl
+    add x23, x23, #1
+    b 11b
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// sh_run_no_db(x0 = SW *): complete `br show --no-db` handler. Returns exit status or NOT_MINE.
+.p2align 2
+sh_run_no_db:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = file STR
+    // [sp, #112..127] = default_prefix STR
+    // [sp, #128..143] = rows ptr / nrows
+    mov x19, x0                     // sw
+    ldr w9, [x19, #(SW_SETUP + SU_HAS_JSONL)]
+    cbz w9, 95f
+    ldr x0, [x19, #(SW_SETUP + SU_JSONL)]
+    add x1, sp, #96
+    bl SYM(file_map)
+    cbnz x0, 95f
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #128
+    add x3, sp, #136
+    bl nd_parse_file
+    tbnz x0, #63, 95f
+    cbz x0, 1f
+    // JSONL parse error -> diagnose with error_jsonl (direct mode, use_preflight=0)
+    add x0, sp, #96
+    add x1, x19, #(SW_SETUP + SU_JSONL)
+    mov x2, #0
+    bl SYM(error_jsonl)
+    b 99f
+
+1:  ldp x20, x21, [sp, #128]        // rows, nrows
+    // Determine default_prefix: SU_PREFIX if set, else first row ID's prefix before last '-', else "br"
+    ldp x0, x1, [x19, #(SW_SETUP + SU_PREFIX)]
+    cbz x0, 2f
+    cbz x1, 2f
+    // Trim trailing '-' and lowercase
+11: cbz x1, 2f
+    sub x9, x1, #1
+    ldrb w10, [x0, x9]
+    cmp w10, #'-'
+    b.ne 12f
+    sub x1, x1, #1
+    b 11b
+12: add x2, sp, #112
+    bl nd_ascii_lower_str
+    cbnz x0, 95f
+    b 5f
+2:  // Infer from first row ID containing '-'
+    mov x22, #0
+21: cmp x22, x21
+    b.hs 4f
+    mov x9, #NDR_SIZE
+    madd x23, x22, x9, x20
+    ldp x0, x1, [x23, #NDR_ID]
+    mov x9, x1
+22: cbz x9, 24f
+    sub x9, x9, #1
+    ldrb w10, [x0, x9]
+    cmp w10, #'-'
+    b.ne 22b
+    cbz x9, 24f
+    // Trim trailing '-' from prefix [0..x9)
+23: cbz x9, 24f
+    sub x10, x9, #1
+    ldrb w11, [x0, x10]
+    cmp w11, #'-'
+    b.ne 235f
+    sub x9, x9, #1
+    b 23b
+235:
+    mov x1, x9
+    add x2, sp, #112
+    bl nd_ascii_lower_str
+    cbnz x0, 95f
+    b 5f
+24: add x22, x22, #1
+    b 21b
+4:  ADDR x9, nd_str_br
+    mov x10, #2
+    stp x9, x10, [sp, #112]
+
+5:  // Get requested words (or last-touched if 0 words)
+    ldr w22, [x19, #(SW_LINE + L_NWORDS)]
+    ldr x23, [x19, #(SW_LINE + L_WORDS)]
+    cbnz w22, 10f
+    add x0, x19, #SW_SETUP
+    add x1, sp, #96                 // reuse [sp, #96] for const char *lt_id
+    bl sh_read_last_touched
+    tbnz x0, #63, 95f
+    cbnz x0, 6f
+    ADDR x0, fld_ids
+    ADDR x1, msg_no_ids
+    mov x2, #msg_no_ids_len
+    bl SYM(error_validation)
+    b 99f
+6:  mov w22, #1
+    mov x0, #16
+    bl SYM(arena_alloc)
+    ldr x9, [sp, #96]
+    str x9, [x0]
+    mov x23, x0
+
+10: // Resolve ALL requested IDs upfront into targets[0..w22-1]
+    mov w24, w22                    // ntargets
+    lsl x0, x24, #3
+    bl SYM(arena_alloc)
+    mov x25, x0                     // u64 targets[]
+    mov x26, #0                     // i
+11: cmp x26, x24
+    b.hs 20f
+    mov x0, x20                     // rows
+    mov x1, x21                     // nrows
+    add x2, sp, #112                // default_prefix STR*
+    ldr x3, [x23, x26, lsl #3]      // raw word
+    add x4, x25, x26, lsl #3        // &targets[i]
+    add x5, x19, #SW_ERR
+    add x6, x19, #SW_MATCHES
+    add x7, x19, #(SW_MATCHES + 8)
+    bl nd_resolve_one
+    cbz x0, 12f
+    tbnz x0, #63, 95f
+    mov x1, x19
+    bl sh_emit_resolve_err
+    b 99f
+12: add x26, x26, #1
+    b 11b
+
+20: // All IDs resolved! Emit output according to mode.
+    ldr w9, [x19, #SW_IS_QUIET]
+    cbnz w9, 80f
+    ldr w9, [x19, #SW_IS_JSON]
+    cbz w9, 30f
+    // JSON array
+    SAY lit_lbrack
+    mov x26, #0
+21: cmp x26, x24
+    b.hs 22f
+    cbz x26, 215f
+    SAY lit_comma
+215:
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    ldr x3, [x25, x26, lsl #3]
+    bl nd_json_one
+    cbnz x0, 95f
+    add x26, x26, #1
+    b 21b
+22: SAY lit_rbrack_nl
+    b 80f
+
+30: // Plain text
+    mov x26, #0
+31: cmp x26, x24
+    b.hs 80f
+    cbz x26, 315f
+    SAY lit_nl
+315:
+    ldr w9, [x19, #SW_INHERIT]
+    cbz w9, 316f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    ldr x3, [x25, x26, lsl #3]
+    bl nd_emit_inh_text
+    cbnz x0, 95f
+316:
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    ldr x3, [x25, x26, lsl #3]
+    bl nd_text_one
+    cbnz x0, 95f
+    add x26, x26, #1
+    b 31b
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// ============================================================================
+// Inherited Context (S41.8: BR_INHERITED_CONTEXT, JSON + Text + cycle note)
+// ============================================================================
+
+// sh_check_inherit(x0 = SW *): parses BR_INHERITED_CONTEXT env var into SW_INHERIT (0 or 1). Returns 0 or NOT_MINE.
+.p2align 2
+sh_check_inherit:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x0, env_inh
+    bl sh_env_find
+    cbz x0, 80f
+    add x1, sp, #32                 // trimmed STR
+    add x2, sp, #48                 // lowered STR
+    bl sh_trim_ascii_lower
+    cmn x0, #1
+    b.eq 95f
+    ldp x20, x9, [sp, #48]
+    cbz x9, 80f
+    mov x0, x20
+    mov x1, x9
+    ADDR x2, str_zero_c
+    bl sh_str_eq_c
+    cbnz x0, 80f
+    ldp x0, x1, [sp, #48]
+    ADDR x2, str_false_c
+    bl sh_str_eq_c
+    cbnz x0, 80f
+    ldp x0, x1, [sp, #48]
+    ADDR x2, str_no_c
+    bl sh_str_eq_c
+    cbnz x0, 80f
+    mov w9, #1
+    str w9, [x19, #SW_INHERIT]
+    b 81f
+80: str wzr, [x19, #SW_INHERIT]
+81: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sh_note_inh_cycle(x0 = id_p, x1 = id_n): appends "br: inheritance: detected cycle in parent chain at <id>; stopping ancestor traversal\n" to CTX_NOTE
+.p2align 2
+sh_note_inh_cycle:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, SYM(g_ctx)
+    ldp x22, x23, [x21, #CTX_NOTE]  // old_note.p, old_note.n
+    mov x16, #inh_cyc1_len
+    mov x17, #inh_cyc2_len
+    add x24, x23, x16
+    add x24, x24, x20
+    add x24, x24, x17
+    mov x0, x24
+    bl SYM(arena_alloc)
+    stp x0, x24, [x21, #CTX_NOTE]
+    mov x9, #0
+1:  cmp x9, x23
+    b.hs 2f
+    ldrb w10, [x22, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    b 1b
+2:  add x11, x0, x23
+    mov x16, #inh_cyc1_len
+    ADDR x12, inh_cyc1
+    mov x9, #0
+3:  cmp x9, x16
+    b.hs 4f
+    ldrb w10, [x12, x9]
+    strb w10, [x11, x9]
+    add x9, x9, #1
+    b 3b
+4:  add x11, x11, x16
+    mov x9, #0
+5:  cmp x9, x20
+    b.hs 6f
+    ldrb w10, [x19, x9]
+    strb w10, [x11, x9]
+    add x9, x9, #1
+    b 5b
+6:  add x11, x11, x20
+    mov x17, #inh_cyc2_len
+    ADDR x12, inh_cyc2
+    mov x9, #0
+7:  cmp x9, x17
+    b.hs 8f
+    ldrb w10, [x12, x9]
+    strb w10, [x11, x9]
+    add x9, x9, #1
+    b 7b
+8:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// sh_inh_trim(x0 = p, x1 = n, x2 = STR *out): trims ASCII whitespace at both ends
+.p2align 2
+sh_inh_trim:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    add x1, x0, x1
+    bl sh_trim
+    sub x1, x1, x0
+    stp x0, x1, [x19]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_inh_visited(x0 = STR *vis, x1 = vis_cnt, x2 = id_p, x3 = id_n) -> 1 if in vis, else 0
+.p2align 2
+sh_inh_visited:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, #0
+1:  cmp x23, x20
+    b.hs 8f
+    add x9, x19, x23, lsl #4
+    ldp x0, x10, [x9]
+    cmp x10, x22
+    b.ne 2f
+    mov x1, x21
+    mov x2, x22
+    bl SYM(k_equal)
+    cbnz x0, 9f
+2:  add x23, x23, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #1
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sh_first_parent_dep(x0 = const DEP *deps, x1 = ndeps, x2 = STR *out) -> 1 if found (lex min parent-child), else 0
+.p2align 2
+sh_first_parent_dep:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    stp xzr, xzr, [x21]
+    mov x22, #0                     // has_best
+    mov x23, #0                     // i
+1:  cmp x23, x20
+    b.hs 8f
+    mov x9, #DEP_SIZE
+    madd x24, x23, x9, x19
+    ldp x0, x1, [x24, #D_TYPE]
+    ADDR x2, str_parent_ch
+    bl sh_str_eq_c
+    cbz x0, 5f
+    cbz x22, 3f
+    add x0, x24, #D_TARGET
+    mov x1, x21
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.ge 5f
+3:  ldp x9, x10, [x24, #D_TARGET]
+    stp x9, x10, [x21]
+    mov x22, #1
+5:  add x23, x23, #1
+    b 1b
+8:  mov x0, x22
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// sh_first_parent_nd(x0 = const ND_DEP *deps, x1 = ndeps, x2 = STR *out) -> 1 if found, else 0
+.p2align 2
+sh_first_parent_nd:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    stp xzr, xzr, [x21]
+    mov x22, #0
+    mov x23, #0
+1:  cmp x23, x20
+    b.hs 8f
+    add x24, x19, x23, lsl #6       // NDD_SIZE == 64
+    ldp x0, x1, [x24, #NDD_TYPE]
+    ADDR x2, str_parent_ch
+    bl sh_str_eq_c
+    cbz x0, 5f
+    cbz x22, 3f
+    add x0, x24, #NDD_TARGET
+    mov x1, x21
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.ge 5f
+3:  ldp x9, x10, [x24, #NDD_TARGET]
+    stp x9, x10, [x21]
+    mov x22, #1
+5:  add x23, x23, #1
+    b 1b
+8:  mov x0, x22
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// sh_db_load_active(x0 = SETUP*, x1 = id_p, x2 = id_n, x3 = ISSUE *out) -> 1 if active, 0 if missing/tomb/deleted/wisp, NOT_MINE
+.p2align 2
+sh_db_load_active:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x3
+    bl SYM(issue_one)
+    tbnz x0, #63, 95f
+    cbnz x0, 80f
+    ldr w9, [x19, #I_BITS]
+    tbnz w9, #2, 80f                // wisp
+    ldr x9, [x19, #(I_DELETED_AT + 8)]
+    cbnz x9, 80f                    // deleted
+    ldp x0, x1, [x19, #I_STATUS]
+    ADDR x2, str_tombstone
+    bl sh_str_eq_c
+    cbnz x0, 80f
+    mov x0, #1
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_push_inh_blk_db(x0 = ISSUE*, x1 = role_cstr, x2 = role_len, x3 = INH_BLK *dst) -> 1 if pushed (non-empty content), 0 else, NOT_MINE
+.p2align 2
+sh_push_inh_blk_db:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // iss
+    mov x20, x1                     // role_p
+    mov x21, x2                     // role_n
+    mov x22, x3                     // dst
+    mov x0, x19
+    mov x1, #I_AGENT_CONTEXT
+    add x2, sp, #48                 // raw agent_context
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldp x0, x1, [sp, #48]
+    cbz x1, 80f
+    add x2, sp, #64                 // trimmed content
+    bl sh_inh_trim
+    ldr x9, [sp, #72]
+    cbz x9, 80f
+    ldp x9, x10, [x19, #I_ID]
+    stp x9, x10, [x22, #IBK_ID]
+    stp x20, x21, [x22, #IBK_ROLE]
+    mov x0, x19
+    mov x1, #I_TITLE
+    add x2, x22, #IBK_TITLE
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldp x9, x10, [sp, #64]
+    stp x9, x10, [x22, #IBK_CONTENT]
+    mov x0, #1
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// sh_collect_inh_db(x0 = SW *, x1 = const ISSUE *child, x2 = INH_BLK out[2]) -> count (0..2) or NOT_MINE
+.p2align 2
+sh_collect_inh_db:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // sw
+    mov x20, x1                     // child
+    str x2, [sp, #112]
+    str xzr, [sp, #120]
+    ldr x0, [x20, #I_DEPS]
+    ldr w1, [x20, #I_NDEPS]
+    add x2, sp, #96
+    bl sh_first_parent_dep
+    cbz x0, 80f
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // parent ISSUE*
+    add x0, x19, #SW_SETUP
+    ldp x1, x2, [sp, #96]
+    mov x3, x21
+    bl sh_db_load_active
+    tbnz x0, #63, 95f
+    cbz x0, 80f
+    ldp x0, x1, [x21, #I_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 1f
+    str x21, [sp, #120]
+1:  mov x0, #(64 * 16)
+    bl SYM(arena_alloc)
+    str x0, [sp, #128]
+    ldp x9, x10, [x20, #I_ID]
+    stp x9, x10, [x0]
+    ldp x9, x10, [x21, #I_ID]
+    stp x9, x10, [x0, #16]
+    mov x9, #2
+    str x9, [sp, #136]
+    mov x22, x21                    // cur ISSUE*
+2:  ldr x0, [x22, #I_DEPS]
+    ldr w1, [x22, #I_NDEPS]
+    add x2, sp, #96
+    bl sh_first_parent_dep
+    cbz x0, 10f
+    ldr x0, [sp, #128]
+    ldr x1, [sp, #136]
+    ldp x2, x3, [sp, #96]
+    bl sh_inh_visited
+    cbz x0, 3f
+    ldp x0, x1, [sp, #96]
+    bl sh_note_inh_cycle
+    b 10f
+3:  mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0                     // next ISSUE*
+    add x0, x19, #SW_SETUP
+    ldp x1, x2, [sp, #96]
+    mov x3, x23
+    bl sh_db_load_active
+    tbnz x0, #63, 95f
+    cbz x0, 10f
+    ldr x24, [sp, #136]
+    cmp x24, #64
+    b.hs 95f
+    ldr x25, [sp, #128]
+    ldp x9, x10, [x23, #I_ID]
+    add x11, x25, x24, lsl #4
+    stp x9, x10, [x11]
+    add x24, x24, #1
+    str x24, [sp, #136]
+    ldp x0, x1, [x23, #I_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 4f
+    str x23, [sp, #120]
+4:  mov x22, x23
+    b 2b
+10: ldr x23, [sp, #120]
+    cbnz x23, 11f
+    mov x23, x22
+11: ldp x0, x9, [x23, #I_ID]
+    ldp x1, x10, [x21, #I_ID]
+    cmp x9, x10
+    b.ne 20f
+    mov x2, x9
+    bl SYM(k_equal)
+    cbz x0, 20f
+    ldp x0, x1, [x21, #I_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 12f
+    ADDR x1, str_epic
+    mov x2, #4
+    b 13f
+12: ADDR x1, str_parent_word
+    mov x2, #6
+13: mov x0, x21
+    ldr x3, [sp, #112]
+    bl sh_push_inh_blk_db
+    b 99f
+20: mov x24, #0
+    ldp x0, x1, [x23, #I_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 21f
+    ADDR x1, str_epic
+    mov x2, #4
+    b 22f
+21: ADDR x1, str_root
+    mov x2, #4
+22: mov x0, x23
+    ldr x3, [sp, #112]
+    bl sh_push_inh_blk_db
+    tbnz x0, #63, 95f
+    add x24, x24, x0
+    mov x0, x21
+    ADDR x1, str_parent_word
+    mov x2, #6
+    ldr x3, [sp, #112]
+    add x3, x3, x24, lsl #6
+    bl sh_push_inh_blk_db
+    tbnz x0, #63, 95f
+    add x0, x24, x0
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// nd_row_is_active(x0 = const ND_ROW *) -> 1 if not tombstone & deleted_at empty, else 0
+.p2align 2
+nd_row_is_active:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #(NDR_DELETED_AT + 8)]
+    cbnz x9, 8f
+    ldp x0, x1, [x19, #NDR_STATUS]
+    ADDR x2, str_tombstone
+    bl sh_str_eq_c
+    cbnz x0, 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// nd_push_inh_blk(x0 = ND_ROW *, x1 = role_p, x2 = role_n, x3 = INH_BLK *dst) -> 1 if pushed, 0 else
+.p2align 2
+nd_push_inh_blk:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldp x0, x1, [x19, #NDR_AGENT_CTX]
+    cbz x1, 8f
+    add x2, sp, #48
+    bl sh_inh_trim
+    ldr x9, [sp, #56]
+    cbz x9, 8f
+    ldp x9, x10, [x19, #NDR_ID]
+    stp x9, x10, [x22, #IBK_ID]
+    stp x20, x21, [x22, #IBK_ROLE]
+    ldp x9, x10, [x19, #NDR_TITLE]
+    stp x9, x10, [x22, #IBK_TITLE]
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [x22, #IBK_CONTENT]
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// nd_collect_inh(x0 = SW *, x1 = rows, x2 = nrows, x3 = child_idx, x4 = INH_BLK out[2]) -> count (0..2) or NOT_MINE
+.p2align 2
+nd_collect_inh:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x1                     // rows
+    mov x20, x2                     // nrows
+    str x4, [sp, #112]
+    str xzr, [sp, #120]
+    mov x9, #NDR_SIZE
+    madd x25, x3, x9, x19           // child row*
+    ldr x0, [x25, #NDR_DEPS_P]
+    ldr x1, [x25, #NDR_NDEPS]
+    add x2, sp, #96
+    bl sh_first_parent_nd
+    cbz x0, 80f
+    mov x0, x19
+    mov x1, x20
+    ldp x2, x3, [sp, #96]
+    bl nd_find_exact
+    tbnz x0, #63, 80f
+    mov x9, #NDR_SIZE
+    madd x21, x0, x9, x19           // parent row*
+    mov x0, x21
+    bl nd_row_is_active
+    cbz x0, 80f
+    ldp x0, x1, [x21, #NDR_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 1f
+    str x21, [sp, #120]
+1:  mov x0, #(64 * 16)
+    bl SYM(arena_alloc)
+    str x0, [sp, #128]
+    ldp x9, x10, [x25, #NDR_ID]
+    stp x9, x10, [x0]
+    ldp x9, x10, [x21, #NDR_ID]
+    stp x9, x10, [x0, #16]
+    mov x9, #2
+    str x9, [sp, #136]
+    mov x22, x21                    // cur row*
+2:  ldr x0, [x22, #NDR_DEPS_P]
+    ldr x1, [x22, #NDR_NDEPS]
+    add x2, sp, #96
+    bl sh_first_parent_nd
+    cbz x0, 10f
+    ldr x0, [sp, #128]
+    ldr x1, [sp, #136]
+    ldp x2, x3, [sp, #96]
+    bl sh_inh_visited
+    cbz x0, 3f
+    ldp x0, x1, [sp, #96]
+    bl sh_note_inh_cycle
+    b 10f
+3:  mov x0, x19
+    mov x1, x20
+    ldp x2, x3, [sp, #96]
+    bl nd_find_exact
+    tbnz x0, #63, 10f
+    mov x9, #NDR_SIZE
+    madd x23, x0, x9, x19           // next row*
+    mov x0, x23
+    bl nd_row_is_active
+    cbz x0, 10f
+    ldr x24, [sp, #136]
+    cmp x24, #64
+    b.hs 95f
+    ldr x26, [sp, #128]
+    ldp x9, x10, [x23, #NDR_ID]
+    add x11, x26, x24, lsl #4
+    stp x9, x10, [x11]
+    add x24, x24, #1
+    str x24, [sp, #136]
+    ldp x0, x1, [x23, #NDR_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 4f
+    str x23, [sp, #120]
+4:  mov x22, x23
+    b 2b
+10: ldr x23, [sp, #120]
+    cbnz x23, 11f
+    mov x23, x22
+11: ldp x0, x9, [x23, #NDR_ID]
+    ldp x1, x10, [x21, #NDR_ID]
+    cmp x9, x10
+    b.ne 20f
+    mov x2, x9
+    bl SYM(k_equal)
+    cbz x0, 20f
+    ldp x0, x1, [x21, #NDR_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 12f
+    ADDR x1, str_epic
+    mov x2, #4
+    b 13f
+12: ADDR x1, str_parent_word
+    mov x2, #6
+13: mov x0, x21
+    ldr x3, [sp, #112]
+    bl nd_push_inh_blk
+    b 99f
+20: mov x24, #0
+    ldp x0, x1, [x23, #NDR_TYPE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 21f
+    ADDR x1, str_epic
+    mov x2, #4
+    b 22f
+21: ADDR x1, str_root
+    mov x2, #4
+22: mov x0, x23
+    ldr x3, [sp, #112]
+    bl nd_push_inh_blk
+    add x24, x24, x0
+    mov x0, x21
+    ADDR x1, str_parent_word
+    mov x2, #6
+    ldr x3, [sp, #112]
+    add x3, x3, x24, lsl #6
+    bl nd_push_inh_blk
+    add x0, x24, x0
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// sh_emit_inh_json(x0 = INH_BLK *blks, x1 = cnt)
+.p2align 2
+sh_emit_inh_json:
+    cbz x1, 99f
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    SAY inh_j_open
+    mov x21, #0
+1:  cmp x21, x20
+    b.hs 2f
+    cbz x21, 15f
+    SAY lit_comma
+15: SAY inh_j_src_id
+    add x9, x19, x21, lsl #6
+    ldp x0, x1, [x9, #IBK_ID]
+    bl SYM(out_quoted)
+    SAY inh_j_role
+    add x9, x19, x21, lsl #6
+    ldp x0, x1, [x9, #IBK_ROLE]
+    bl SYM(out_quoted)
+    SAY inh_j_title
+    add x9, x19, x21, lsl #6
+    ldp x0, x1, [x9, #IBK_TITLE]
+    bl SYM(out_quoted)
+    SAY inh_j_field
+    add x9, x19, x21, lsl #6
+    ldp x0, x1, [x9, #IBK_CONTENT]
+    bl SYM(out_quoted)
+    ADDR x0, jn_end
+    bl sh_name
+    add x21, x21, #1
+    b 1b
+2:  SAY nd_lit_rbrack
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+99: ret
+
+// sh_inh_out_indent(x0 = depth)
+.p2align 2
+sh_inh_out_indent:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+1:  cbz x19, 2f
+    SAY inh_two_sp
+    sub x19, x19, #1
+    b 1b
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// sh_inh_pretty_or_raw(x0 = content.p, x1 = content.n): pretty-prints if valid JSON, else raw; ensures trailing '\n'
+.p2align 2
+sh_inh_pretty_or_raw:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // raw.p
+    mov x20, x1                     // raw.n
+    add x21, x19, x20               // end
+    mov x0, x19
+    mov x1, x21
+    bl nd_skip_val
+    cbz x0, 50f
+    mov x1, x21
+    bl nd_skip_ws
+    cmp x0, x21
+    b.ne 50f
+    mov x22, x19                    // cur
+    mov x23, #0                     // depth
+1:  mov x0, x22
+    mov x1, x21
+    bl nd_skip_ws
+    mov x22, x0
+    cmp x22, x21
+    b.hs 40f
+    ldrb w24, [x22]
+    cmp w24, #'"'
+    b.ne 10f
+    mov x9, x22
+    add x22, x22, #1
+2:  cmp x22, x21
+    b.hs 40f
+    ldrb w10, [x22], #1
+    cmp w10, #'\\'
+    b.ne 3f
+    add x22, x22, #1
+    b 2b
+3:  cmp w10, #'"'
+    b.ne 2b
+    mov x0, x9
+    sub x1, x22, x9
+    bl SYM(out_bytes)
+    b 1b
+10: cmp w24, #'{'
+    b.eq 11f
+    cmp w24, #'['
+    b.ne 20f
+11: mov w9, #'}'
+    mov w10, #']'
+    cmp w24, #'{'
+    csel w9, w9, w10, eq
+    strb w9, [sp, #64]
+    add x0, x22, #1
+    mov x1, x21
+    bl nd_skip_ws
+    cmp x0, x21
+    b.hs 12f
+    ldrb w10, [x0]
+    ldrb w9, [sp, #64]
+    cmp w10, w9
+    b.ne 12f
+    mov x22, x0
+    add x22, x22, #1
+    strb w24, [sp, #65]
+    strb w9, [sp, #66]
+    add x0, sp, #65
+    mov x1, #2
+    bl SYM(out_bytes)
+    b 1b
+12: add x23, x23, #1
+    mov x0, x22
+    mov x1, #1
+    bl SYM(out_bytes)
+    SAY lit_nl
+    mov x0, x23
+    bl sh_inh_out_indent
+    add x22, x22, #1
+    b 1b
+20: cmp w24, #'}'
+    b.eq 21f
+    cmp w24, #']'
+    b.ne 25f
+21: cbz x23, 22f
+    sub x23, x23, #1
+22: SAY lit_nl
+    mov x0, x23
+    bl sh_inh_out_indent
+    mov x0, x22
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x22, x22, #1
+    b 1b
+25: cmp w24, #','
+    b.ne 30f
+    mov x0, x22
+    mov x1, #1
+    bl SYM(out_bytes)
+    SAY lit_nl
+    mov x0, x23
+    bl sh_inh_out_indent
+    add x22, x22, #1
+    b 1b
+30: cmp w24, #':'
+    b.ne 35f
+    SAY inh_colon_sp
+    add x22, x22, #1
+    b 1b
+35: mov x0, x22
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x22, x22, #1
+    b 1b
+40: SAY lit_nl
+    b 99f
+50: mov x0, x19
+    mov x1, x20
+    bl SYM(out_bytes)
+    cbz x20, 51f
+    sub x9, x20, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #10
+    b.eq 99f
+51: SAY lit_nl
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// sh_emit_inh_text_blks(x0 = SW *, x1 = INH_BLK *blks, x2 = cnt): emits unseen blocks & records seen source_ids
+.p2align 2
+sh_emit_inh_text_blks:
+    cbz x2, 99f
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // sw
+    mov x20, x1                     // blks
+    mov x21, x2                     // cnt
+    ldr x9, [x19, #SW_SEEN_INH]
+    cbnz x9, 1f
+    mov x0, #(128 * 16)
+    bl SYM(arena_alloc)
+    str x0, [x19, #SW_SEEN_INH]
+1:  mov x22, #0
+2:  cmp x22, x21
+    b.hs 90f
+    add x23, x20, x22, lsl #6       // blk*
+    ldp x0, x1, [x19, #SW_SEEN_INH]
+    ldp x2, x3, [x23, #IBK_ID]
+    bl sh_inh_visited
+    cbnz x0, 8f
+    ldp x9, x10, [x19, #SW_SEEN_INH]
+    cmp x10, #128
+    b.hs 3f
+    ldp x11, x12, [x23, #IBK_ID]
+    add x13, x9, x10, lsl #4
+    stp x11, x12, [x13]
+    add x10, x10, #1
+    str x10, [x19, #(SW_SEEN_INH + 8)]
+3:  SAY inh_t_head1
+    ldp x0, x1, [x23, #IBK_ROLE]
+    ADDR x2, str_epic
+    bl sh_str_eq_c
+    cbz x0, 4f
+    SAY inh_t_epic
+    b 6f
+4:  ldp x0, x1, [x23, #IBK_ROLE]
+    ADDR x2, str_root
+    bl sh_str_eq_c
+    cbz x0, 5f
+    SAY inh_t_root
+    b 6f
+5:  SAY inh_t_parent
+6:  ldp x0, x1, [x23, #IBK_ID]
+    bl SYM(out_bytes)
+    SAY inh_t_colon
+    ldp x0, x1, [x23, #IBK_TITLE]
+    bl SYM(out_quoted)
+    SAY inh_t_head2
+    ldp x0, x1, [x23, #IBK_CONTENT]
+    bl sh_inh_pretty_or_raw
+    SAY inh_t_end1
+    ldp x0, x1, [x23, #IBK_ID]
+    bl SYM(out_bytes)
+    SAY inh_t_end2
+8:  add x22, x22, #1
+    b 2b
+90: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+99: ret
+
+// sh_emit_inh_db_text(x0 = SW *, x1 = const ISSUE *): 0 or NOT_MINE
+.p2align 2
+sh_emit_inh_db_text:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    add x2, sp, #32
+    bl sh_collect_inh_db
+    tbnz x0, #63, 9f
+    mov x2, x0
+    mov x0, x19
+    add x1, sp, #32
+    bl sh_emit_inh_text_blks
+    mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+// nd_emit_inh_text(x0 = SW *, x1 = rows, x2 = nrows, x3 = target_idx): 0 or NOT_MINE
+.p2align 2
+nd_emit_inh_text:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    add x4, sp, #32
+    bl nd_collect_inh
+    tbnz x0, #63, 9f
+    mov x2, x0
+    mov x0, x19
+    add x1, sp, #32
+    bl sh_emit_inh_text_blks
+    mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
 
 NOTE_STACK
