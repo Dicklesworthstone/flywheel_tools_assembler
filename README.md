@@ -52,7 +52,7 @@ easy part can look finished long before it is.
 
 ```bash
 br/out/mac-arm64/br ready --json     # ported: the same bytes as br 0.7.6
-br/out/mac-arm64/br stats            # not ported: "br: this port doesn't do that yet", status 97
+br/out/mac-arm64/br stats            # not ported: says so, status 97
 ```
 
 Coverage is counted and never estimated. Each of the 26,130 cases is `native` (the same status and standard output as `br`), `missing`
@@ -86,7 +86,8 @@ ASM=$PWD/br/out/mac-arm64/br
 
 # In any repository that br tracks
 cd ~/my-project
-$ASM ready | cat                    # as text only into a pipe: at a terminal it ends with 97
+# Text works only into a pipe. At a terminal it ends with 97
+$ASM ready | cat
 # 📋 Ready work (1 issue with no blockers):
 #
 # 1. [● P1] [task] my-project-lqo: Set up database schema
@@ -229,7 +230,7 @@ it.
 4. **Time both**, where the answers are equal:
 
 ```bash
-python3 br/test/bench.py br/out/mac-arm64/br br ~/my-project "ready --json" "list --json" --cpu
+python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 ```
 
 ---
