@@ -3351,4 +3351,68 @@ rs_note:
     ldp x29, x30, [sp], #48
     ret
 
+// int64_t blocked_marks(const SETUP *setup, const SET *set, uint8_t **out): who can't be worked on, a byte for each issue of the set. Bit 0:
+// `br` has it among its blocked ones, of a closed issue it says nothing. Bit 1: ready leaves it out, since it, or what it is a part of,
+// waits for another project. 0 or NOT_MINE. Behind issue_all
+FN(blocked_marks)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+    mov x22, x2
+    mov x0, #RSTATE_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    add x9, x19, #RS_SETUP
+    mov x10, #0
+1:  ldr x11, [x20, x10]
+    str x11, [x9, x10]
+    add x10, x10, #8
+    cmp x10, #SU_SIZE
+    b.lo 1b
+    add x9, x19, #RS_SET
+    mov x10, #0
+2:  ldr x11, [x21, x10]
+    str x11, [x9, x10]
+    add x10, x10, #8
+    cmp x10, #SET_SIZE
+    b.lo 2b
+    mov x0, x19
+    bl build_graph
+    cbnz x0, 9f
+    mov x0, x19
+    bl check_waits
+    cbnz x0, 9f
+    ldr x20, [x19, #(RS_SET + S_COUNT)]
+    add x0, x20, #1
+    bl SYM(arena_alloc)
+    str x0, [x22]
+    ldr x9, [x19, #RS_MARKS]
+    ldr x10, [x19, #RS_LOCAL]
+    cmp x10, #0
+    csel x10, x9, x10, eq
+    ldr x11, [x19, #RS_IS_EPIC]
+    ldr x12, [x19, #RS_HAS_OPEN_CHILD]
+    mov x13, #0
+3:  cmp x13, x20
+    b.hs 8f
+    ldrb w14, [x11, x13]
+    ldrb w15, [x12, x13]
+    and w14, w14, w15
+    ldrb w15, [x10, x13]
+    orr w14, w14, w15
+    ldrb w15, [x9, x13]
+    orr w14, w14, w15, lsl #1
+    strb w14, [x0, x13]
+    add x13, x13, #1
+    b 3b
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(blocked_marks)
+
 NOTE_STACK

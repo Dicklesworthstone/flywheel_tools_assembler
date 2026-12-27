@@ -6272,6 +6272,8 @@ s_cmd_checks_prefix:
     cmp x0, #CMD_SEARCH
     b.eq 2f
     cmp x0, #CMD_STATS
+    b.eq 2f
+    cmp x0, #CMD_STATUS
     b.ne 7f
 2:  tst x1, #F_JSON
     cset x0, eq
@@ -7902,11 +7904,7 @@ FN(setup_open)
     ldrsb w0, [x20, #SC_DISPLAY_COLOR]
     cmp w0, #1
     b.ne .su_probe_jsonl
-    cmp x21, #CMD_STATS             // list, search, ready, blocked, show and dep print colors themselves. All others don't ask for this setting
-    b.eq 1f
-    cmp x21, #CMD_STATUS
-    b.eq 1f
-    cmp x21, #CMD_EPIC_STATUS
+    cmp x21, #CMD_EPIC_STATUS       // list, search, ready, blocked, show, dep and stats print colors themselves. All others don't ask for it
     b.eq 1f
     cmp x21, #CMD_EPIC_CLOSE_ELIGIBLE
     b.ne .su_probe_jsonl

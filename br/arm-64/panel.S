@@ -1277,7 +1277,9 @@ pn_title_line:
     ldp x0, x1, [x19, #TX_P]
     bl SYM(text_fits)
     mov x3, x0
-    mov x0, x23
+    cbnz x0, 1f
+    str xzr, [x23, #TX_BASE]        // none of it is left, and then its style is gone too (text.rs slice). ST_NONE
+1:  mov x0, x23
     mov x1, x19
     mov x2, #0
     bl SYM(txt_append)

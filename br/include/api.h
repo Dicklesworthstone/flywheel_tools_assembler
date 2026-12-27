@@ -610,4 +610,23 @@ uint64_t asked_list(const LINE *line, uint32_t slot, uint64_t how, STR **out);  
 uint64_t strs_has(const STR *list, uint64_t count, const uint8_t *p, uint64_t n);   /* 1 if this text is one of them */
 void strs_sort(STR *list, uint64_t count);                       /* by their bytes, there */
 uint64_t strs_tally(STR *list, uint64_t count, TALLY **out);     /* sorts them: each once, and how often it is there. Returns how many */
+int64_t blocked_marks(const SETUP *setup, const SET *set, uint8_t **out);   /* cmd_ready.S: a byte for each issue. Bit 0: br has it among its blocked ones (of closed ones this says nothing). Bit 1: ready leaves it out. 0 or NOT_MINE */
+
+/* real.S: what br works out in f64, with whole numbers. An f64 is its 64 bits */
+uint64_t f64_ratio(int64_t a, uint64_t b);                       /* a / b, both below 2^53, and b not 0 */
+uint64_t f64_times(uint64_t x, uint64_t n);                      /* x * n, x not below 0, n from 1 to 1024 */
+uint64_t f64_part(uint64_t x, uint64_t n);                       /* x / n, x above 0 */
+uint64_t f64_round(uint64_t x, uint64_t up);                     /* the nearest whole number. From the middle: up, or with 0 to the even one */
+void out_tenths(uint64_t x);                                     /* as {:.1} */
+
+/* git.S, activity.S: ACTIVITY and GIT_* are in git.h */
+typedef struct ACTIVITY ACTIVITY;
+uint64_t path_join(const uint8_t *p, uint64_t n, const uint8_t *q, uint64_t m, STR *out);   /* p/q, with a NUL behind it. 0 if there is one inside */
+int64_t file_canon_dir(const char *path, STR *out);              /* file.S: a folder without links, with a NUL behind it. 0 or -errno */
+int64_t git_root(const char *folder, STR *root, STR *head);      /* the repository around a folder, and what HEAD is. 1, 0 if there is none, or NOT_MINE */
+void git_clock(const LINE *line);                                /* before the first git_run: with --now git has that clock too */
+int64_t git_run(const char *folder, const char *const *words, uint64_t how, STR *said);   /* git and these words, up to a 0. 1 it ended with 0, 0 it didn't, or NOT_MINE */
+int64_t issue_parses(const uint8_t *p, uint64_t n);               /* errors.S: 1 if serde takes this line for an issue, 0, or NOT_MINE */
+int64_t activity_read(SETUP *setup, uint64_t hours, ACTIVITY *out);   /* behind issue_all: what git says of issues.jsonl. 1, 0 if br says nothing of it, or NOT_MINE */
+void activity_json(const ACTIVITY *activity);
 #endif

@@ -8114,4 +8114,25 @@ FN(change_done)
     ret
 END(change_done)
 
+// int64_t change_metadata(CHANGE *change, const STR *key, const STR *value): this row of `metadata`, new or in place of the old one, and nothing
+// else. 0 or NOT_MINE
+FN(change_metadata)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = TB_CTX *
+    mov x19, x1
+    mov x20, x2
+    add x1, sp, #32
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr x0, [sp, #32]
+    ldp x1, x2, [x19]
+    ldp x3, x4, [x20]
+    bl tb_meta_upsert
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(change_metadata)
+
 NOTE_STACK

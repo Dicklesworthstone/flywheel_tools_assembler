@@ -9988,4 +9988,33 @@ je_emit_cmt_verrs:
     ldp x29, x30, [sp], #144
     ret
 
+// int64_t issue_parses(const uint8_t *p, uint64_t n): does serde take this line for an issue (serde_json::from_str::<Issue>)? 1, 0, or
+// NOT_MINE. What br's import says of it afterwards is another matter
+FN(issue_parses)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    // [sp, #16..79] = JR, [sp, #80..95] = STR, [sp, #96] = PISS *
+    add x2, sp, #80
+    bl jr_trim_ascii
+    cbnz x0, 8f
+    mov x0, #PI_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #96]
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [sp, #16]
+    stp xzr, xzr, [sp, #32]
+    stp xzr, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    add x0, sp, #16
+    ldr x1, [sp, #96]
+    bl jr_parse_issue_line
+    tbnz x0, #63, 9f
+    cmp x0, #0
+    cset x0, eq
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x29, x30, [sp], #112
+    ret
+END(issue_parses)
+
 NOTE_STACK
