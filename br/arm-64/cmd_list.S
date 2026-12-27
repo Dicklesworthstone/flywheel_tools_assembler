@@ -3502,7 +3502,7 @@ FN(cmd_list)
     bl SYM(issue_all)
     cbz x0, 15f
     add x0, x19, #LS_SETUP
-    bl ls_try_jsonl_err
+    bl SYM(read_failed)
     b 100f
 15: orr x9, x23, x26                // prefix is only checked for Text (neither JSON/TOON nor CSV)
     cbnz x9, 2f
@@ -3844,7 +3844,7 @@ FN(cmd_search)
     bl SYM(issue_all)
     cbz x0, 15f
     add x0, x19, #LS_SETUP
-    bl ls_try_jsonl_err
+    bl SYM(read_failed)
     b 100f
 15: orr x9, x23, x27                // prefix only checked for Text
     cbnz x9, 2f
@@ -4117,8 +4117,9 @@ ls_has_temp:
     ldp x29, x30, [sp], #(32 + STAT_STRUCT)
     ret
 
-// ls_try_jsonl_err(x0 = SETUP *su): diagnose JSONL failure via error_jsonl, or NOT_MINE.
-ls_try_jsonl_err:
+// int64_t read_failed(SETUP *): behind an issue_all that failed: `br`'s message about the line of issues.jsonl that it can't read. Its status, or
+// NOT_MINE
+FN(read_failed)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -4154,5 +4155,6 @@ ls_try_jsonl_err:
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
+END(read_failed)
 
 NOTE_STACK

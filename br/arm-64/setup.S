@@ -7902,26 +7902,15 @@ FN(setup_open)
     ldrsb w0, [x20, #SC_DISPLAY_COLOR]
     cmp w0, #1
     b.ne .su_probe_jsonl
-    cmp x21, #CMD_LIST              // for these, views.S prints them
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_READY
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_SEARCH
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_BLOCKED
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_SHOW              // cards.S
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_COMMENTS
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_COMMENTS_LIST
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_DEP_LIST
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_DEP_TREE
-    b.eq .su_probe_jsonl
-    cmp x21, #CMD_DEP_CYCLES
-    b.eq .su_probe_jsonl
+    cmp x21, #CMD_STATS             // list, search, ready, blocked, show and dep print colors themselves. All others don't ask for this setting
+    b.eq 1f
+    cmp x21, #CMD_STATUS
+    b.eq 1f
+    cmp x21, #CMD_EPIC_STATUS
+    b.eq 1f
+    cmp x21, #CMD_EPIC_CLOSE_ELIGIBLE
+    b.ne .su_probe_jsonl
+1:
     mov w0, #(F_JSON | F_QUIET | F_NO_COLOR)
     tst x22, x0
     b.ne .su_probe_jsonl

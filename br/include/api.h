@@ -600,4 +600,14 @@ int64_t dep_list_view(const STR *id, uint64_t direction, const STR *down, uint64
                                                                  /* br dep list ID. direction: 0 what it depends on, 1 what depends on it, 2 both. Four STRs for each link: the other's id, the kind, the status, the title */
 int64_t dep_tree_view(const void *rows, uint64_t count);         /* br dep tree ID. A row, 64 bytes: STR id, status, title; u64 depth; u64 flags, 1 truncated, 2 shown above. A row stands behind the one that it hangs on */
 int64_t dep_cycles_view(const STR *const *rings, const uint32_t *lengths, uint64_t count, uint64_t blocking);   /* br dep cycles: the ids of each, one or more */
+
+/* asked.S: how the commands begin that only read. ASKED_* and TALLY are in asked.h */
+typedef struct TALLY TALLY;
+int64_t asked_line(uint64_t cmd, LINE *line);                    /* the words and options. 0 or NOT_MINE */
+int64_t asked_set(SETUP *setup, SET *set);                       /* the tracker, and every issue. 0, a status after br's message, or NOT_MINE */
+int64_t read_failed(SETUP *setup);                               /* cmd_list.S: behind an issue_all that failed: a status after br's message, or NOT_MINE */
+uint64_t asked_list(const LINE *line, uint32_t slot, uint64_t how, STR **out);   /* the values of an option, ASKED_*. Returns how many */
+uint64_t strs_has(const STR *list, uint64_t count, const uint8_t *p, uint64_t n);   /* 1 if this text is one of them */
+void strs_sort(STR *list, uint64_t count);                       /* by their bytes, there */
+uint64_t strs_tally(STR *list, uint64_t count, TALLY **out);     /* sorts them: each once, and how often it is there. Returns how many */
 #endif
