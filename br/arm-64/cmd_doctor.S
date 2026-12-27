@@ -6,13 +6,35 @@
 #include "layout.h"
 #include "line.h"
 #include "sysdef.h"
+#include "engine.h"
 
-// ---- Shared struct layouts (MUST match doctordb.S byte-for-byte) ----
+// ---- Shared struct layouts (MUST match doctordb.S & doc_sub.S byte-for-byte) ----
 // DVEC / SBUF (24 bytes)
 #define DV_PTR 0
 #define DV_LEN 8
 #define DV_CAP 16
 #define DV_SIZE 24
+
+// DOC_WS (64 bytes; matches doc_sub.S)
+#define DWS_BD_P     0
+#define DWS_BD_N     8
+#define DWS_DB_P     16
+#define DWS_DB_N     24
+#define DWS_JL_P     32
+#define DWS_JL_N     40
+#define DWS_FOUND    48
+#define DWS_IS_STD   56
+#define DWS_SIZE     64
+
+// Flat doctor flag bits passed to doc_run_flat
+#define DFB_JSON     1
+#define DFB_QUIET    2
+#define DFB_QUICK    4
+#define DFB_NO_DB    8
+#define DFB_GIT_RF   16
+#define DFB_TRIAGE   32
+#define DFB_RICH     64
+#define DFB_COLLECT  128
 
 // CHECK_ITEM (64 bytes)
 #define CHK_NAME_P 0
@@ -48,29 +70,7 @@
 #define DIA_SIZE         96
 
 // ---- Local struct layouts ----
-// ENGINE_FILE (32 bytes)
-#define EF_FILE_P 0
-#define EF_FILE_N 8
-#define EF_BYTES  16
-#define EF_AGE_S  24            // -1 if None
-#define EF_SIZE   32
-
-// OPENER_LEASE (32 bytes)
-#define OL_FILE_P 0
-#define OL_FILE_N 8
-#define OL_AGE_S  16            // -1 if None
-#define OL_HELD   24            // 0=null, 1=false, 2=true
-#define OL_SIZE   32
-
-// ENGINE_INFO (112 bytes)
-#define ENG_DB_P       0
-#define ENG_DB_N       8
-#define ENG_SIDECARS   16       // DVEC (24B) of ENGINE_FILE
-#define ENG_HAS_LEASE  40
-#define ENG_LEASE      48       // OPENER_LEASE (32B)
-#define ENG_RECOVERY   80       // DVEC (24B) of ENGINE_FILE
-#define ENG_TRUNCATED  104
-#define ENG_SIZE       112
+// (EF_*, OL_*, ENG_* come from engine.h)
 
 // META_INFO (64 bytes)
 #define MI_PRESENT     0
@@ -147,6 +147,7 @@
 #define PR_IS_QUICK    176
 #define PR_LIVE        184
 #define PR_DB_EXISTS   192
+#define PR_WLOCK_HELD  200      // 1 if this doctor run holds .write.lock (!no_db && !collect_only)
 #define PR_SIZE        208
 
 // Startup lock error codes
@@ -1928,7 +1929,7 @@ doc_discover_beads_dir:
 
 // doc_run_health(x0=is_json, x1=cli_db_or_0) -> exit status (0, 1, 66) or NOT_MINE
 doc_run_health:
-    sub sp, sp, #240
+    sub sp, sp, #304
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1943,12 +1944,20 @@ doc_run_health:
     // [sp, #160..183] SBUF line
     // [sp, #184..207] SBUF out
     // [sp, #208..223] STR line_str
+    // [sp, #224..231] exit_code
+    // [sp, #240..303] DOC_WS (64B)
     mov x19, x0                     // is_json
-    cbnz x1, 97f                    // --db on doctor health -> NOT_MINE for Part 1 (done in Part 2)
-
-    add x0, sp, #96
-    bl doc_discover_beads_dir
-    mov x20, x0                     // beads_dir_present
+    mov x0, x1                      // cli_db_or_0
+    mov x1, #1                      // report_err
+    add x2, sp, #240
+    bl SYM(doc_discover_beads_with_db)
+    cmn x0, #1
+    b.eq 97f
+    cmn x0, #2
+    b.ne 99f
+    ldp x9, x10, [sp, #(240 + DWS_BD_P)]
+    stp x9, x10, [sp, #96]
+    ldr x20, [sp, #(240 + DWS_FOUND)]   // beads_dir_present
     mov x21, #0                     // db_present
     mov x22, #0                     // jsonl_present
     mov x23, #0                     // merge_present
@@ -2243,7 +2252,7 @@ doc_run_health:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #240
+    add sp, sp, #304
     ret
 
 // doc_sb_put_bool(x0=SBUF*, x1=0 or nonzero)
@@ -2455,7 +2464,7 @@ doc_check_workspace_waiters:
 // doc_precheck_startup_locks(x0=const STR* beads_dir, x1=uint64_t* existed_out, x2=STR* detail_out)
 // Read-only pre-validation of .write.lock and .write-waiters.lock (NEVER creates files!).
 // Returns SL_OK, SL_UNWRITABLE, SL_UNSAFE_PATH, SL_WAITER_ERR, SL_CONTENDED, SL_OTHER, or NOT_MINE.
-doc_precheck_startup_locks:
+FN(doc_precheck_startup_locks)
     sub sp, sp, #(176 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -2663,11 +2672,12 @@ doc_precheck_startup_locks:
     ldp x29, x30, [sp]
     add sp, sp, #(176 + STAT_STRUCT)
     ret
+END(doc_precheck_startup_locks)
 
 // doc_acquire_final_locks(x0=const STR* beads_dir, x1=const STR* db_name):
 // Called ONLY AFTER all checks succeed (never on NOT_MINE).
 // Creates/locks/closes .write.lock and .br-db-write-<24hex>.lock to match br's exact workspace side effects.
-doc_acquire_final_locks:
+FN(doc_acquire_final_locks)
     sub sp, sp, #(240 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -2767,19 +2777,22 @@ doc_acquire_final_locks:
     ldp x29, x30, [sp]
     add sp, sp, #(240 + STAT_STRUCT)
     ret
+END(doc_acquire_final_locks)
 
-// doc_emit_ro_write_lock_startup(x0=const STR* beads_dir, x1=const STR* detail, x2=is_json) -> exit 1
+// doc_emit_ro_write_lock_startup(x0=const STR* beads_dir, x1=const STR* detail, x2=is_json, x3=robot_triage) -> exit 1
 doc_emit_ro_write_lock_startup:
     sub sp, sp, #(256 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str x23, [sp, #168]
     // [sp, #48..63] lock_path STR, [sp, #64..87] SBUF msg, [sp, #88..111] SBUF rem
     // [sp, #112..135] SBUF out, [sp, #136..151] msg STR, [sp, #152..167] rem STR
     mov x19, x0                     // beads_dir
     mov x20, x1                     // detail
     mov x21, x2                     // is_json
+    mov x23, x3                     // robot_triage
     ADDR x1, doc_s_write_lock
     add x2, sp, #48
     bl doc_join_c
@@ -2849,7 +2862,41 @@ doc_emit_ro_write_lock_startup:
     mov x0, #1
     b 99f
 
-10: // JSON -> stdout
+10: // JSON -> stdout (robot_triage vs flat doctor startup error)
+    cbz x23, 100f
+    add x0, sp, #112
+    ADDR x1, doc_s_ro_wl_t1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #136]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #112
+    ADDR x1, doc_s_ro_wl_t2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #48]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #112
+    ADDR x1, doc_s_ro_wl_t3
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [x20]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #112
+    ADDR x1, doc_s_ro_wl_t4
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #152]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #112
+    ADDR x1, doc_s_ro_wl_t5
+    bl SYM(doc_sb_put_c)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    mov x0, #1
+    b 99f
+
+100:
     add x0, sp, #112
     ADDR x1, doc_s_ro_wl_j1
     bl SYM(doc_sb_put_c)
@@ -2907,7 +2954,8 @@ doc_emit_ro_write_lock_startup:
     ldp x0, x1, [sp, #112]
     bl SYM(out_bytes)
     mov x0, #1
-99: ldp x21, x22, [sp, #32]
+99: ldr x23, [sp, #168]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(256 + STAT_STRUCT)
@@ -3005,230 +3053,7 @@ doc_file_has_conflict_markers:
     ldp x29, x30, [sp], #64
     ret
 
-// doc_collect_engine_info(x0=const PREP* prep, x1=ENGINE_INFO* out)
-doc_collect_engine_info:
-    sub sp, sp, #(240 + STAT_STRUCT)
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80..95] tmp STR, [sp, #96..111] parent STR
-    // [sp, #112..135] dir DVEC, [sp, #136..159] leases/rec_paths DVEC
-    // [sp, #160..183] child dir DVEC, [sp, #184..199] lower STR, [sp, #200..215] sub_path STR
-    mov x19, x0                     // prep
-    mov x20, x1                     // out ENGINE_INFO*
-    // Zero out
-    mov x9, #0
-0:  cmp x9, #ENG_SIZE
-    b.hs 01f
-    str xzr, [x20, x9]
-    add x9, x9, #8
-    b 0b
-01: ldp x9, x10, [x19, #PR_DBPATH_P]
-    stp x9, x10, [x20, #ENG_DB_P]
-
-    // 1. Sidecars (8 suffixes in exact order)
-    ADDR x21, doc_eng_sidecar_sfxs
-1:  ldr x22, [x21], #8
-    cbz x22, 10f
-    add x0, x19, #PR_DBPATH_P
-    mov x1, x22
-    add x2, sp, #80
-    bl SYM(doc_sidecar_path)
-    ldr x0, [sp, #80]
-    add x1, sp, #240
-    bl SYM(sys_stat)
-    tbnz x0, #63, 1b
-    add x0, x20, #ENG_SIDECARS
-    mov x1, #EF_SIZE
-    bl doc_vec_grow
-    mov x23, x0
-    ldp x9, x10, [sp, #80]
-    stp x9, x10, [x23, #EF_FILE_P]
-    add x9, sp, #240
-    ldr x10, [x9, #STAT_SIZE_OFF]
-    str x10, [x23, #EF_BYTES]
-    mov x0, x9
-    ldr x1, [x19, #PR_NOW_SEC]
-    ldr x2, [x19, #PR_NOW_NS]
-    bl doc_age_secs_from_stat
-    str x0, [x23, #EF_AGE_S]
-    b 1b
-
-10: // 2. sole_opener_lease: scan db_path.parent() for ".br-db-openers-*" ending with ".lock" (case-insensitive)
-    stp xzr, xzr, [sp, #112]
-    str xzr, [sp, #128]
-    stp xzr, xzr, [sp, #136]
-    str xzr, [sp, #152]
-    add x0, x19, #PR_DBPATH_P
-    add x1, sp, #96
-    bl doc_parent_dir
-    cbz x0, 20f
-    ldr x0, [sp, #96]
-    add x1, sp, #112
-    bl doc_list_dir
-    tbnz x0, #63, 20f
-    ldr x21, [sp, #112]
-    ldr x22, [sp, #120]
-11: cbz x22, 14f
-    ldp x0, x1, [x21]
-    ADDR x2, doc_s_openers_pfx
-    bl doc_starts_with_c
-    cbz x0, 12f
-    ldp x0, x1, [x21]
-    add x2, sp, #184
-    bl doc_lower_copy
-    ldp x0, x1, [sp, #184]
-    ADDR x2, doc_s_dot_lock
-    bl doc_ends_with_c
-    cbz x0, 12f
-    ldp x0, x1, [sp, #96]
-    ldp x2, x3, [x21]
-    add x4, sp, #80
-    bl doc_join_path
-    add x0, sp, #136
-    mov x1, #16
-    bl doc_vec_grow
-    ldp x9, x10, [sp, #80]
-    stp x9, x10, [x0]
-12: add x21, x21, #16
-    sub x22, x22, #1
-    b 11b
-14: ldr x1, [sp, #144]
-    cbz x1, 20f
-    ldr x0, [sp, #136]
-    bl SYM(strs_sort)
-    ldr x21, [sp, #136]             // first lease path STR*
-    mov x9, #1
-    str x9, [x20, #ENG_HAS_LEASE]
-    ldp x9, x10, [x21]
-    stp x9, x10, [x20, #(ENG_LEASE + OL_FILE_P)]
-    ldr x0, [x21]
-    add x1, sp, #240
-    bl SYM(sys_stat)
-    mov x9, #-1
-    tbnz x0, #63, 15f
-    add x0, sp, #240
-    ldr x1, [x19, #PR_NOW_SEC]
-    ldr x2, [x19, #PR_NOW_NS]
-    bl doc_age_secs_from_stat
-    mov x9, x0
-15: str x9, [x20, #(ENG_LEASE + OL_AGE_S)]
-    // Probe flock on read-only open (File::open -> try_lock)
-    ldr x0, [x21]
-    NUMBER w1, O_RDONLY
-    mov x2, #0
-    bl SYM(sys_open)
-    mov x9, #0                      // null if open failed
-    tbnz x0, #63, 16f
-    mov x22, x0
-    NUMBER w1, (LOCK_EX | LOCK_NB)
-    bl SYM(sys_flock)
-    mov x23, x0
-    mov x0, x22
-    bl SYM(sys_close)
-    mov x9, #1                      // false (free)
-    tbz x23, #63, 16f
-    mov x9, #2                      // true (held)
-16: str x9, [x20, #(ENG_LEASE + OL_HELD)]
-
-20: // 3. recovery_artifacts: beads_dir/.br_recovery (2-level scan, sorted, capped at 50)
-    stp xzr, xzr, [sp, #112]
-    str xzr, [sp, #128]
-    stp xzr, xzr, [sp, #136]
-    str xzr, [sp, #152]
-    add x0, x19, #PR_BD_P
-    ADDR x1, doc_s_br_recovery
-    add x2, sp, #96
-    bl doc_join_c
-    ldr x0, [sp, #96]
-    add x1, sp, #112
-    bl doc_list_dir
-    tbnz x0, #63, 30f
-    ldr x21, [sp, #112]
-    ldr x22, [sp, #120]
-21: cbz x22, 25f
-    ldp x0, x1, [sp, #96]
-    ldp x2, x3, [x21]
-    add x4, sp, #80
-    bl doc_join_path
-    ldr x0, [sp, #80]
-    bl doc_stat_is_dir
-    cbz x0, 23f
-    // Subdir: try doc_list_dir
-    stp xzr, xzr, [sp, #160]
-    str xzr, [sp, #176]
-    ldr x0, [sp, #80]
-    add x1, sp, #160
-    bl doc_list_dir
-    tbnz x0, #63, 23f               // unreadable dir -> push dir itself
-    ldr x23, [sp, #160]
-    ldr x24, [sp, #168]
-22: cbz x24, 24f
-    ldp x0, x1, [sp, #80]
-    ldp x2, x3, [x23]
-    add x4, sp, #200
-    bl doc_join_path
-    add x0, sp, #136
-    mov x1, #16
-    bl doc_vec_grow
-    ldp x9, x10, [sp, #200]
-    stp x9, x10, [x0]
-    add x23, x23, #16
-    sub x24, x24, #1
-    b 22b
-23: add x0, sp, #136
-    mov x1, #16
-    bl doc_vec_grow
-    ldp x9, x10, [sp, #80]
-    stp x9, x10, [x0]
-24: add x21, x21, #16
-    sub x22, x22, #1
-    b 21b
-
-25: ldr x22, [sp, #144]             // rec_paths.len
-    cbz x22, 30f
-    ldr x0, [sp, #136]
-    mov x1, x22
-    bl SYM(strs_sort)
-    cmp x22, #RECOVERY_ARTIFACT_LIMIT
-    b.ls 26f
-    mov x9, #1
-    str x9, [x20, #ENG_TRUNCATED]
-    mov x22, #RECOVERY_ARTIFACT_LIMIT
-26: ldr x21, [sp, #136]
-27: cbz x22, 30f
-    ldr x0, [x21]
-    add x1, sp, #240
-    bl SYM(sys_stat)
-    tbnz x0, #63, 28f
-    add x0, x20, #ENG_RECOVERY
-    mov x1, #EF_SIZE
-    bl doc_vec_grow
-    mov x23, x0
-    ldp x9, x10, [x21]
-    stp x9, x10, [x23, #EF_FILE_P]
-    add x9, sp, #240
-    ldr x10, [x9, #STAT_SIZE_OFF]
-    str x10, [x23, #EF_BYTES]
-    mov x0, x9
-    ldr x1, [x19, #PR_NOW_SEC]
-    ldr x2, [x19, #PR_NOW_NS]
-    bl doc_age_secs_from_stat
-    str x0, [x23, #EF_AGE_S]
-28: add x21, x21, #16
-    sub x22, x22, #1
-    b 27b
-
-30: ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #(240 + STAT_STRUCT)
-    ret
+// (Engine inventory uses committed engine.S: engine_look, engine_is_own, engine_own, lease_path)
 
 // doc_classify_file_state(x0=const PREP* prep, x1=DVEC* anomalies)
 doc_classify_file_state:
@@ -3399,7 +3224,7 @@ doc_classify_file_state:
 // ---- Metadata & Config YAML readers ----
 
 // doc_read_metadata_json(x0=const STR* beads_dir, x1=META_INFO* out) -> 0 ok or NOT_MINE
-doc_read_metadata_json:
+FN(doc_read_metadata_json)
     sub sp, sp, #176
     stp x29, x30, [sp]
     mov x29, sp
@@ -3501,6 +3326,7 @@ doc_read_metadata_json:
     ldp x29, x30, [sp]
     add sp, sp, #176
     ret
+END(doc_read_metadata_json)
 
 // YAML_KV entry (32 bytes): STR key (0..15), STR val (16..31)
 #define DKV_KEY_P 0
@@ -3599,7 +3425,7 @@ doc_yaml_collect_kvs_rec:
     ret
 
 // doc_config_says_no_db(x0=const STR* beads_dir, x1=no_db_flag, x2=has_cli_db, x3=uint64_t* out_no_db) -> 0 or NOT_MINE
-doc_config_says_no_db:
+FN(doc_config_says_no_db)
     sub sp, sp, #176
     stp x29, x30, [sp]
     mov x29, sp
@@ -3705,6 +3531,7 @@ doc_config_says_no_db:
     ldp x29, x30, [sp]
     add sp, sp, #176
     ret
+END(doc_config_says_no_db)
 
 // ---- Early Group Checks ----
 
@@ -8409,9 +8236,9 @@ doc_check_orphaned_write_lock:
     tbz x0, #63, 10f
 
     // .write.lock doesn't exist yet on disk
-    ldr x9, [x19, #PR_NO_DB]
-    cbz x9, 5f
-    // --no-db and absent
+    ldr x9, [x19, #PR_WLOCK_HELD]
+    cbnz x9, 5f
+    // --no-db (or collect_only) and absent
     mov x0, x20
     ADDR x1, doc_chk_write_lock
     mov x2, #0
@@ -8522,10 +8349,10 @@ doc_check_orphaned_write_lock:
     mov x22, x0                     // age_secs
     cmp x22, x21
     b.lo 30f
-    // age_secs >= threshold: if !no_db, br holds lock -> would_block_live_holder!
-    ldr x9, [x19, #PR_NO_DB]
-    cbz x9, 40f
-    // --no-db: actually probe O_RDWR + flock(LOCK_EX|LOCK_NB)
+    // age_secs >= threshold: if this doctor holds lock -> would_block_live_holder!
+    ldr x9, [x19, #PR_WLOCK_HELD]
+    cbnz x9, 40f
+    // --no-db (or collect_only): actually probe O_RDWR + flock(LOCK_EX|LOCK_NB)
     ldr x0, [sp, #64]
     NUMBER w1, O_RDWR
     mov x2, #0
@@ -12122,7 +11949,7 @@ doc_check_wal_oversized:
     ret
 
 // doc_recovery_artifacts_for_db(x0=const STR* beads_dir, x1=const STR* db_path, x2=DVEC* out_paths)
-doc_recovery_artifacts_for_db:
+FN(doc_recovery_artifacts_for_db)
     sub sp, sp, #272
     stp x29, x30, [sp]
     mov x29, sp
@@ -12237,6 +12064,7 @@ doc_recovery_artifacts_for_db:
     ldp x29, x30, [sp]
     add sp, sp, #272
     ret
+END(doc_recovery_artifacts_for_db)
 
 // doc_check_recovery_preservation(x0=const DVEC* artifacts, x1=const STR* db_path, x2=DVEC* checks) -> 0 or NOT_MINE
 // Checks for any `{prefix}.*.verification-failed.json` preservation marker; returns NOT_MINE if any marker exists
@@ -12323,7 +12151,7 @@ doc_check_recovery_and_debris:
     add x0, x19, #PR_BD_P
     add x1, x19, #PR_DBPATH_P
     add x2, sp, #96
-    bl doc_recovery_artifacts_for_db
+    bl SYM(doc_recovery_artifacts_for_db)
 
     // 1. db.recovery_preservation (if any marker exists -> NOT_MINE)
     add x0, sp, #96
@@ -13165,7 +12993,7 @@ doc_sb_put_engine_files:
     ret
 
 // doc_render_no_workspace(x0=is_json, x1=is_quiet) -> exit 66
-doc_render_no_workspace:
+FN(doc_render_no_workspace)
     stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -13190,8 +13018,9 @@ doc_render_no_workspace:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #112
     ret
+END(doc_render_no_workspace)
 
-// doc_render_report(x0=is_json, x1=is_quiet, x2=is_quick, x3=const ENGINE_INFO* eng_or_0, x4=const DVEC* anomalies, x5=const DVEC* checks) -> exit status (0 or 1)
+// doc_render_report(x0=mode (0 plain, 1 json, 2 rich), x1=is_quiet, x2=is_quick, x3=const ENGINE* eng_or_0, x4=const DVEC* anomalies, x5=const DVEC* checks) -> exit status (0 or 1) or NOT_MINE
 doc_render_report:
     sub sp, sp, #176
     stp x29, x30, [sp]
@@ -13202,7 +13031,7 @@ doc_render_report:
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
     // [sp, #96..119] shown DVEC (of CHK_ITEM*), [sp, #120..143] SBUF
-    // [sp, #144] is_json, [sp, #152] is_quiet, [sp, #160] eng_or_0, [sp, #168] anomalies
+    // [sp, #144] mode (0 plain, 1 json, 2 rich), [sp, #152] is_quiet, [sp, #160] eng_or_0, [sp, #168] anomalies
     str x0, [sp, #144]
     str x1, [sp, #152]
     str x3, [sp, #160]
@@ -13246,9 +13075,18 @@ doc_render_report:
     bl doc_severity_word
     mov x24, x0                     // health_word cstr
 
-    ldr x9, [sp, #144]              // is_json
-    cbnz x9, 20f
-    ldr x9, [sp, #152]              // is_quiet
+    ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich
+    cmp x9, #1
+    b.eq 20f
+    cmp x9, #2
+    b.ne 8f
+    // ---- Rich TTY Report ----
+    mov x0, #0                      // no_workspace = 0
+    mov x1, x24                     // health_word cstr
+    add x2, sp, #96                 // shown DVEC* of CHECK_ITEM*
+    bl SYM(doc_render_rich)
+    b 89f
+8:  ldr x9, [sp, #152]              // is_quiet
     cbnz x9, 80f                    // quiet plain -> empty stdout
 
     // ---- Plain Text Report ----
@@ -13586,7 +13424,7 @@ doc_render_report:
     bl SYM(out_bytes)
 80: cmp x21, #0
     cset x0, eq                     // 0 if ok, 1 if findings
-    ldp x27, x28, [sp, #80]
+89: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -13656,9 +13494,9 @@ doc_emit_policy_unknown_stderr:
     add sp, sp, #96
     ret
 
-// doc_run_flat(x0=is_json, x1=is_quiet, x2=is_quick, x3=no_db_flag) -> status or NOT_MINE
+// doc_run_flat(x0=flags_bits DFB_*, x1=const char* cli_db_or_0, x2=DVEC* checks_out_or_0) -> status or NOT_MINE
 doc_run_flat:
-    sub sp, sp, #864
+    sub sp, sp, #960
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -13668,7 +13506,7 @@ doc_run_flat:
     stp x27, x28, [sp, #80]
     // [sp, #96..303]   PREP (208B)
     // [sp, #304..367]  META_INFO (64B)
-    // [sp, #368..479]  ENGINE_INFO (112B)
+    // [sp, #368..479]  ENGINE (112B)
     // [sp, #480..503]  checks DVEC (24B)
     // [sp, #504..527]  anomalies DVEC (24B)
     // [sp, #528..551]  local_routes DVEC (24B)
@@ -13684,12 +13522,22 @@ doc_run_flat:
     // [sp, #688..783]  DDB_INSPECT_ARGS (96B)
     // [sp, #784..799]  strict_arr / strict_cnt
     // [sp, #800..815]  alt_jsonl STR
-    mov x19, x0                     // is_json
-    mov x20, x1                     // is_quiet
-    mov x21, x2                     // is_quick
-    mov x22, x3                     // no_db_flag
+    // [sp, #816..879]  DOC_WS (64B)
+    // [sp, #880]       flags_bits (DFB_*)
+    // [sp, #888]       cli_db_or_0
+    // [sp, #896]       checks_out_or_0
+    str x0, [sp, #880]
+    str x1, [sp, #888]
+    str x2, [sp, #896]
+    and x19, x0, #DFB_JSON          // is_json (0/1)
+    ubfx x20, x0, #1, #1            // is_quiet
+    ubfx x21, x0, #2, #1            // is_quick
+    ubfx x22, x0, #3, #1            // no_db_flag
+    // eff_quick = is_quick && !robot_triage
+    tst x0, #DFB_TRIAGE
+    csel x21, xzr, x21, ne
 
-    // Zero PREP, META_INFO, ENGINE_INFO, DVECs
+    // Zero PREP, META_INFO, ENGINE, DVECs
     add x0, sp, #96
     mov x1, #(208 + 64 + 112 + 24 + 24 + 24)
 1:  str xzr, [x0], #8
@@ -13703,16 +13551,43 @@ doc_run_flat:
     add x9, sp, #304
     str x9, [x23, #PR_META]
 
-    // 1. Discover .beads
-    add x0, x23, #PR_BD_P
-    bl doc_discover_beads_dir
-    cbnz x0, 2f
-    mov x0, x19
+    // 1. Discover .beads (supporting --db)
+    ldr x0, [sp, #888]              // cli_db_or_0
+    ldr x9, [sp, #880]
+    tst x9, #DFB_COLLECT
+    cset x1, eq                     // report_err = !collect_only
+    add x2, sp, #816                // DOC_WS*
+    bl SYM(doc_discover_beads_with_db)
+    cmn x0, #1
+    b.eq 97f
+    cmn x0, #2
+    b.ne 99f                        // emitted db error status
+    ldr x9, [sp, #(816 + DWS_FOUND)]
+    cbnz x9, 2f
+
+    // No workspace found
+    ldr x9, [sp, #880]
+    tst x9, #DFB_COLLECT
+    b.ne 97f
+    tst x9, #DFB_RICH
+    b.eq 15f
+    mov x0, #1                      // no_workspace = 1
+    mov x1, #0
+    mov x2, #0
+    bl SYM(doc_render_rich)
+    b 99f
+15: mov x0, x19
     mov x1, x20
-    bl doc_render_no_workspace
+    tst x9, #DFB_TRIAGE
+    csel x1, xzr, x1, ne            // triage never suppresses no-workspace JSON under -q
+    bl SYM(doc_render_no_workspace)
     b 99f
 
-2:  // 2. prepare_flat: refuse if .beads/redirect exists
+2:  add x11, sp, #816
+    ldp x9, x10, [x11, #DWS_BD_P]
+    stp x9, x10, [x23, #PR_BD_P]
+
+    // 2. prepare_flat: refuse if .beads/redirect exists
     add x0, x23, #PR_BD_P
     ADDR x1, doc_s_redirect
     add x2, sp, #560
@@ -13729,21 +13604,61 @@ doc_run_flat:
     ldp x9, x10, [x23, #PR_BD_P]
     stp x9, x10, [x23, #PR_ROOT_P]
 
-3:  // config_says_no_db
+3:  // config_says_no_db(bd, no_db_flag, has_db_override)
     add x0, x23, #PR_BD_P
     mov x1, x22
-    mov x2, #0
+    ldr x9, [sp, #(816 + DWS_DB_P)]
+    cmp x9, #0
+    cset x2, ne
     add x3, x23, #PR_NO_DB
-    bl doc_config_says_no_db
+    bl SYM(doc_config_says_no_db)
     cbnz x0, 97f
 
     // read_metadata_json
     add x0, x23, #PR_BD_P
     add x1, sp, #304
-    bl doc_read_metadata_json
+    bl SYM(doc_read_metadata_json)
     cbnz x0, 97f
 
-    // db_name = meta.db or "beads.db"
+    // Check if explicit db_override from --db
+    ldr x9, [sp, #(816 + DWS_DB_P)]
+    cbz x9, 35f
+    // If !is_standard && !no_db -> NOT_MINE (matches examining.rt:5155)
+    ldr x10, [sp, #(816 + DWS_IS_STD)]
+    cbnz x10, 31f
+    ldr x10, [x23, #PR_NO_DB]
+    cbz x10, 97f
+31: add x11, sp, #816
+    ldp x9, x10, [x11, #DWS_DB_P]
+    stp x9, x10, [x23, #PR_DBOV_P]
+    stp x9, x10, [x23, #PR_DBPATH_P]
+    // db_name = basename(db_path)
+    mov x11, x10
+32: cbz x11, 33f
+    sub x12, x11, #1
+    ldrb w13, [x9, x12]
+    cmp w13, #'/'
+    b.eq 33f
+    mov x11, x12
+    b 32b
+33: add x12, x9, x11
+    sub x13, x10, x11
+    stp x12, x13, [x23, #PR_DBNAME_P]
+    // configured_jsonl = meta.jl (joined with bd if relative) else dws.jl
+    ldp x9, x10, [sp, #(304 + MI_JL_P)]
+    cbnz x9, 34f
+    add x11, sp, #816
+    ldp x9, x10, [x11, #DWS_JL_P]
+    stp x9, x10, [x23, #PR_CFGJL_P]
+    b 6f
+34: ldp x0, x1, [x23, #PR_BD_P]
+    mov x2, x9
+    mov x3, x10
+    add x4, x23, #PR_CFGJL_P
+    bl doc_join_path
+    b 6f
+
+35: // No --db override: db_name = meta.db or "beads.db"
     ldp x9, x10, [sp, #(304 + MI_DB_P)]
     cbnz x9, 4f
     ADDR x9, doc_s_beads_db
@@ -13770,13 +13685,26 @@ doc_run_flat:
     add x4, x23, #PR_CFGJL_P
     bl doc_join_path
 
-    // Read-only startup lock precheck if !no_db
+6:  // PR_WLOCK_HELD = (!PR_NO_DB && !(flags & DFB_COLLECT))
+    ldr x9, [x23, #PR_NO_DB]
+    ldr x10, [sp, #880]
+    tst x10, #DFB_COLLECT
+    cset x10, ne
+    orr x9, x9, x10
+    cmp x9, #0
+    cset x9, eq
+    str x9, [x23, #PR_WLOCK_HELD]
+
+    // Read-only startup lock precheck if !no_db && !collect_only
+    ldr x9, [sp, #880]
+    tst x9, #DFB_COLLECT
+    b.ne 10f
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 10f
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_WLOCK_EXIST
     add x2, sp, #576
-    bl doc_precheck_startup_locks
+    bl SYM(doc_precheck_startup_locks)
     cmn x0, #1
     b.eq 97f
     cbz x0, 10f
@@ -13785,6 +13713,8 @@ doc_run_flat:
     add x0, x23, #PR_BD_P
     add x1, sp, #576
     mov x2, x19
+    ldr x9, [sp, #880]
+    ubfx x3, x9, #5, #1             // robot_triage
     bl doc_emit_ro_write_lock_startup
     b 99f
 8:  add x0, sp, #576
@@ -13797,8 +13727,11 @@ doc_run_flat:
     bl doc_stat_exists
     str x0, [x23, #PR_DB_EXISTS]
     cbz x0, 11f
-    // If !no_db and DB exists, br opens DB O_RDWR|O_NOFOLLOW to bind database write authority.
+    // If !no_db && !collect_only and DB exists, br opens DB O_RDWR|O_NOFOLLOW to bind database write authority.
     // Probe read-only (open + immediate close without writing): if denied/symlink/dir -> NOT_MINE.
+    ldr x9, [sp, #880]
+    tst x9, #DFB_COLLECT
+    b.ne 101f
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 101f
     ldr x0, [x23, #PR_DBPATH_P]
@@ -13818,11 +13751,18 @@ doc_run_flat:
     str x10, [x23, #PR_NOW_SEC]
     str x11, [x23, #PR_NOW_NS]
 
-    // 3. collect_engine_info
-    mov x0, x23
-    add x1, sp, #368
-    bl doc_collect_engine_info
+    // 3. engine_look (via committed engine.S; skipped in collect_only)
+    ldr x9, [sp, #880]
+    tst x9, #DFB_COLLECT
+    b.ne 115f
+    add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    mov x2, #0
+    add x3, sp, #368
+    mov x4, #1
+    bl SYM(engine_look)
 
+115:
     add x24, sp, #480               // DVEC *checks
 
     // 4. Early group checks
@@ -14118,7 +14058,7 @@ doc_run_flat:
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_DBPATH_P
     add x2, sp, #664
-    bl doc_recovery_artifacts_for_db
+    bl SYM(doc_recovery_artifacts_for_db)
     add x0, sp, #664
     add x1, x23, #PR_DBPATH_P
     mov x2, x24
@@ -14215,19 +14155,51 @@ doc_run_flat:
     bl SYM(ddb_inspect_existing)
     cbnz x0, 97f
 
-50: // ALL CHECKS SUCCEEDED! No more NOT_MINE possible!
+50: // Optional --git-runtime-files check
+    ldr x9, [sp, #880]
+    tst x9, #DFB_GIT_RF
+    b.eq 505f
+    add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    mov x2, x24
+    bl SYM(doc_check_git_tracked_runtime_files)
+    cbnz x0, 97f
+
+505:
+    // If collect_only (for `doctor explain`), return checks DVEC without locks or rendering
+    ldr x9, [sp, #880]
+    tst x9, #DFB_COLLECT
+    b.eq 508f
+    ldr x10, [sp, #896]
+    ldp x11, x12, [x24, #0]
+    ldr x13, [x24, #16]
+    stp x11, x12, [x10, #0]
+    str x13, [x10, #16]
+    mov x0, #0
+    b 99f
+
+508:
+    // ALL CHECKS SUCCEEDED! No more NOT_MINE possible!
     // Acquire final lock files (if !no_db) so workspace files match br exactly
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 51f
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_DBNAME_P
-    bl doc_acquire_final_locks
+    bl SYM(doc_acquire_final_locks)
 
 51: // Emit policy.yaml unknown-keys stderr warning if DB workflow audit ran
     mov x0, x24
     bl doc_emit_policy_unknown_stderr
 
-    // Collect all anomalies: file_state + doctordb + core check anomalies
+    // If --robot-triage, emit br.doctor.triage.v1 and return 0!
+    ldr x9, [sp, #880]
+    tst x9, #DFB_TRIAGE
+    b.eq 52f
+    mov x0, x24
+    bl SYM(doc_render_robot_triage)
+    b 99f
+
+52: // Collect all anomalies: file_state + doctordb + core check anomalies
     add x25, sp, #504               // anomalies DVEC*
     mov x0, x23
     mov x1, x25
@@ -14239,8 +14211,12 @@ doc_run_flat:
     mov x1, x24
     bl doc_add_check_anomalies
 
-    // Render report!
-    mov x0, x19                     // is_json
+    // Render report (mode: 0 plain, 1 json, 2 rich)
+    mov x0, x19                     // 0 or 1
+    ldr x9, [sp, #880]
+    tst x9, #DFB_RICH
+    mov x10, #2
+    csel x0, x10, x0, ne
     mov x1, x20                     // is_quiet
     mov x2, x21                     // is_quick
     add x3, sp, #368                // engine
@@ -14256,13 +14232,49 @@ doc_run_flat:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #864
+    add sp, sp, #960
     ret
+
+// FN(doc_collect_flat_checks)(x0=no_db_flag, x1=const char* cli_db_or_0, x2=DVEC* checks_out) -> 0 or NOT_MINE
+FN(doc_collect_flat_checks)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // no_db
+    mov x20, x1                     // cli_db_or_0
+    mov x21, x2                     // checks_out
+    bl doc_is_startup_cache_enabled
+    cbnz x0, 97f
+    cbnz x20, 1f
+    ADDR x0, doc_env_bd_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_bd_database
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_beads_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+1:  mov x0, #DFB_COLLECT
+    cbz x19, 2f
+    orr x0, x0, #DFB_NO_DB
+2:  mov x1, x20
+    mov x2, x21
+    bl doc_run_flat
+    b 99f
+97: mov x0, #NOT_MINE
+99: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(doc_collect_flat_checks)
 
 // ============================================================================
 // FN(cmd_doctor)(void) -> exit status or NOT_MINE
-// Dispatches `br doctor` (flat) and `br doctor health`.
-// Any unported subcommand or option returns NOT_MINE before anything is touched.
+// Dispatches `br doctor` (flat) and all read-only subcommands:
+//   health, capabilities, robot-docs (robot_docs), explain, ls.
+// Any unported subcommand or mutating option returns NOT_MINE before anything is touched.
 // ============================================================================
 FN(cmd_doctor)
     sub sp, sp, #240
@@ -14271,186 +14283,226 @@ FN(cmd_doctor)
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..95] LINE (32B), [sp, #96..111] trimmed STR, [sp, #112..135] SBUF, [sp, #136..151] msg STR
+    stp x25, x26, [sp, #64]
+    // [sp, #80..111] LINE (32B), [sp, #112..175] DOC_WS (64B)
 
     bl SYM(line_cmd_id)
     mov x19, x0                     // cmd_id
     cmp x19, #CMD_DOCTOR
     b.eq 1f
     cmp x19, #CMD_DOCTOR_HEALTH
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_CAPABILITIES
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_ROBOT_DOCS
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_EXPLAIN
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_LS
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_APPLY
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_RECOVER
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_UNDO
     b.ne 97f
 
 1:  mov x0, x19
-    add x1, sp, #64
+    add x1, sp, #80
     bl SYM(line_command)
     cbnz x0, 97f
 
-    // Doctor & doctor health never convert output to TOON (BR_OUTPUT_FORMAT=toon falls back to text)
+    // Doctor never converts output to TOON (BR_OUTPUT_FORMAT=toon / --format toon stay text/JSON)
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]
     bic x10, x10, #F_TOON
     str x10, [x9, #CTX_FLAGS]
 
-    // Refuse if positional words exist on flat doctor / health
-    ldr w9, [sp, #(64 + L_NWORDS)]
-    cbnz w9, 97f
+    // Shared prefix checks (BEADS_DIR, --git-runtime-files conflicts, --selftest, --bundle)
+    add x0, sp, #80
+    cmp x19, #CMD_DOCTOR
+    cset x1, ne                     // has_subcommand
+    bl SYM(doc_check_prefix_flags)
+    cmn x0, #1
+    b.eq 97f
+    cmn x0, #2
+    b.ne 99f
 
-    // Refuse unported options (prefix flags, repair, selftest, bundle, --only, --skip, --robot-triage, --git-runtime-files, --db)
-    add x0, sp, #64
+    // Read optional --db
+    add x0, sp, #80
     mov w1, #OPT_DB
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_REPAIR
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_FIX
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_REPAIR_INDEXES
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_SELFTEST
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_BUNDLE
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_ROBOT_TRIAGE
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_GIT_RUNTIME_FILES
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_ONLY
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #64
-    mov w1, #OPT_SKIP
-    bl SYM(line_flag)
-    cbnz x0, 97f
+    bl SYM(line_value)
+    mov x24, x0                     // cli_db_or_0
 
-    // Shared prefix check: BEADS_DIR if set & trimmed non-empty must be an existing directory
-    ADDR x0, doc_env_beads_dir
-    bl SYM(env_find)
-    cbz x0, 10f
-    mov x20, x0
-    bl doc_c_len
-    mov x1, x0
-    mov x0, x20
-    add x2, sp, #96
-    bl doc_trim_ascii
-    ldp x0, x1, [sp, #96]
-    cbz x1, 10f
-    // Make NUL-terminated copy in SBUF and stat_is_dir
-    add x0, sp, #112
-    mov x1, #128
-    bl SYM(doc_sb_init)
-    add x0, sp, #112
-    ldp x1, x2, [sp, #96]
-    bl SYM(doc_sb_put)
-    add x0, sp, #112
-    add x1, sp, #96
-    bl doc_sb_to_str
-    ldr x0, [sp, #96]
-    bl doc_stat_is_dir
-    cbz x0, 13f
-    ldr x0, [sp, #96]               // there: its own name has to be .beads or _beads. If not, `br` has an error for it that isn't here yet
-    add x1, sp, #136
-    bl SYM(file_canon_dir)
+    // ---- Dispatch doctor capabilities / robot-docs ----
+    cmp x19, #CMD_DOCTOR_CAPABILITIES
+    b.eq 30f
+    cmp x19, #CMD_DOCTOR_ROBOT_DOCS
+    b.ne 35f
+30: ldr w9, [sp, #(80 + L_NWORDS)]
+    cbnz w9, 97f
+    cbz x24, 31f
+    mov x0, x24
+    mov x1, #1
+    add x2, sp, #112
+    bl SYM(doc_discover_beads_with_db)
+    cmn x0, #1
+    b.eq 97f
+    cmn x0, #2
+    b.ne 99f
+    b 32f
+31: ADDR x0, doc_env_bd_db
+    bl doc_env_nonempty
     cbnz x0, 97f
-    ldp x9, x10, [sp, #136]
-    cmp x10, #7
-    b.lo 97f
-    add x9, x9, x10
-    ldurb w11, [x9, #-7]
-    cmp w11, #'/'
-    b.ne 97f
-    ldurb w11, [x9, #-6]
-    cmp w11, #'.'
-    b.eq 12f
-    cmp w11, #'_'
-    b.ne 97f
-12: sub x0, x9, #5
-    ADDR x1, doc_s_dot_beads
-    add x1, x1, #1
-    mov x2, #5
-    bl SYM(k_equal)
-    cbz x0, 97f
-    b 10f
-13: // Emit config error: "BEADS_DIR not found or not a .beads directory: {trimmed}"
-    add x0, sp, #112
-    mov x1, #192
-    bl SYM(doc_sb_init)
-    add x0, sp, #112
-    ADDR x1, doc_s_beads_dir_err
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [sp, #96]
-    bl SYM(doc_sb_put)
-    add x0, sp, #112
-    add x1, sp, #136
-    bl doc_sb_to_str
-    ldp x0, x1, [sp, #136]
-    bl SYM(error_config)
+    ADDR x0, doc_env_bd_database
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_beads_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+32: add x0, sp, #80
+    cmp x19, #CMD_DOCTOR_CAPABILITIES
+    b.ne 33f
+    bl SYM(doc_run_capabilities)
+    b 99f
+33: bl SYM(doc_run_robot_docs)
     b 99f
 
-10: // Collect common flags: explicit JSON (--json/--robot), quiet, quick, no_db
-    add x0, sp, #64
+35: // ---- Dispatch doctor explain ----
+    cmp x19, #CMD_DOCTOR_EXPLAIN
+    b.ne 38f
+    cbnz x24, 36f
+    ADDR x0, doc_env_bd_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_bd_database
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_beads_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+36: add x0, sp, #80
+    mov x1, x24
+    bl SYM(doc_run_explain)
+    b 99f
+
+38: // ---- Dispatch doctor migrate-schema undo (takes 1 positional word: RUN_ID) ----
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_UNDO
+    b.ne 40f
+    add x0, sp, #80
+    mov x1, x24
+    bl SYM(doc_run_migrate_undo)
+    b 99f
+
+40: // ---- Remaining commands take NO positional words ----
+    ldr w9, [sp, #(80 + L_NWORDS)]
+    cbnz w9, 97f
+
+    // Collect explicit CLI flags: cli_json, is_quiet, is_quick, no_db
+    add x0, sp, #80
     mov w1, #OPT_JSON
     bl SYM(line_flag)
     mov x20, x0                     // cli_json
-    add x0, sp, #64
+    add x0, sp, #80
     mov w1, #OPT_ROBOT
     bl SYM(line_flag)
     orr x20, x20, x0
     cmp x20, #0
     cset x20, ne
 
-    add x0, sp, #64
-    mov w1, #OPT_QUIET
+    // ---- Dispatch doctor migrate-schema plan / heal / apply / recover ----
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
+    b.ne 41f
+    cbnz x20, 405f
+    bl doc_env_is_json
+    mov x20, x0
+405: mov x0, x20
+    mov x1, x24
+    bl SYM(doc_run_migrate_plan)
+    b 99f
+
+41: cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
+    b.ne 42f
+    cbnz x20, 415f
+    bl doc_env_is_json
+    mov x20, x0
+415: add x0, sp, #80
+    mov w1, #OPT_DRY_RUN
     bl SYM(line_flag)
     cmp x0, #0
-    cset x21, ne                    // is_quiet
-
-    add x0, sp, #64
-    mov w1, #OPT_QUICK
+    cset x21, ne
+    add x0, sp, #80
+    mov w1, #OPT_DISCARD_DB_ONLY
     bl SYM(line_flag)
     cmp x0, #0
-    cset x22, ne                    // is_quick
+    cset x22, ne
+    mov x0, x20
+    mov x1, x21
+    mov x2, x22
+    mov x3, x24
+    bl SYM(doc_run_migrate_heal)
+    b 99f
 
-    add x0, sp, #64
-    mov w1, #OPT_NO_DB
-    bl SYM(line_flag)
-    cmp x0, #0
-    cset x23, ne                    // no_db
+42: cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_APPLY
+    b.ne 43f
+    add x0, sp, #80
+    mov x1, x24
+    bl SYM(doc_run_migrate_apply)
+    b 99f
 
-    // Dispatch doctor health (refuse --dry-run / --allow-repeated-repair on health)
+43: cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_RECOVER
+    b.ne 44f
+    mov x0, x24
+    bl SYM(doc_run_migrate_recover)
+    b 99f
+
+44: // ---- Dispatch doctor ls ----
+    cmp x19, #CMD_DOCTOR_LS
+    b.ne 45f
+    mov x0, x20
+    mov x1, x24
+    bl SYM(doc_run_ls)
+    b 99f
+
+45: // ---- Dispatch doctor health ----
     cmp x19, #CMD_DOCTOR_HEALTH
-    b.ne 20f
-    add x0, sp, #64
+    b.ne 50f
+    add x0, sp, #80
     mov w1, #OPT_ALLOW_REPEATED_REPAIR
     bl SYM(line_flag)
     cbnz x0, 97f
-    add x0, sp, #64
+    add x0, sp, #80
     mov w1, #OPT_DRY_RUN
     bl SYM(line_flag)
     cbnz x0, 97f
     mov x0, x20
-    mov x1, #0
+    mov x1, x24
     bl doc_run_health
     b 99f
 
-20: // Flat doctor: check startup cache or DB env overrides -> NOT_MINE
+50: // ---- Flat `br doctor` ----
+    // Refuse mutating flags (--repair, --fix, --repair-indexes -> Part 3)
+    add x0, sp, #80
+    mov w1, #OPT_REPAIR
+    bl SYM(line_flag)
+    cbnz x0, 97f
+    add x0, sp, #80
+    mov w1, #OPT_FIX
+    bl SYM(line_flag)
+    cbnz x0, 97f
+    add x0, sp, #80
+    mov w1, #OPT_REPAIR_INDEXES
+    bl SYM(line_flag)
+    cbnz x0, 97f
+
+    // Startup cache or DB env overrides (when --db absent) -> NOT_MINE
     bl doc_is_startup_cache_enabled
     cbnz x0, 97f
+    cbnz x24, 52f
     ADDR x0, doc_env_bd_db
     bl doc_env_nonempty
     cbnz x0, 97f
@@ -14461,28 +14513,71 @@ FN(cmd_doctor)
     bl doc_env_nonempty
     cbnz x0, 97f
 
-    // Effective is_json = cli_json || (!is_quiet && env_is_json())
-    cbnz x20, 21f
-    cbnz x21, 21f
+52: // Build DFB_* flags in x25
+    add x0, sp, #80
+    mov w1, #OPT_QUIET
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x21, ne                    // is_quiet
+
+    add x0, sp, #80
+    mov w1, #OPT_QUICK
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x22, ne                    // is_quick
+
+    add x0, sp, #80
+    mov w1, #OPT_NO_DB
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x23, ne                    // no_db
+
+    add x0, sp, #80
+    mov w1, #OPT_GIT_RUNTIME_FILES
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x25, ne                    // git_rf
+
+    add x0, sp, #80
+    mov w1, #OPT_ROBOT_TRIAGE
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x26, ne                    // robot_triage
+
+    // Effective is_json = cli_json || robot_triage || (!is_quiet && env_is_json())
+    orr x20, x20, x26
+    cbnz x20, 54f
+    cbnz x21, 54f
     bl doc_env_is_json
     mov x20, x0
-21: // If rich TTY mode applies (!is_json && !is_quiet && !env_is_toon() && rich_mode() != 0) -> NOT_MINE
-    cbnz x20, 25f
-    cbnz x21, 25f
-    bl doc_env_is_toon
-    cbnz x0, 25f
-    bl SYM(rich_mode)
-    cbnz x0, 97f
 
-25: mov x0, x20                     // is_json
-    mov x1, x21                     // is_quiet
-    mov x2, x22                     // is_quick
-    mov x3, x23                     // no_db_flag
+54: // Pack DFB_* into x25
+    lsl x25, x25, #4                // DFB_GIT_RF
+    orr x25, x25, x20               // DFB_JSON
+    orr x25, x25, x21, lsl #1       // DFB_QUIET
+    orr x25, x25, x22, lsl #2       // DFB_QUICK
+    orr x25, x25, x23, lsl #3       // DFB_NO_DB
+    orr x25, x25, x26, lsl #5       // DFB_TRIAGE
+
+    // Check Rich TTY (!is_json && !is_quiet && !env_is_toon() && rich_mode() > 0)
+    cbnz x20, 56f
+    cbnz x21, 56f
+    bl doc_env_is_toon
+    cbnz x0, 56f
+    bl SYM(rich_mode)
+    tbnz x0, #63, 97f               // NOT_MINE (non-ASCII TERM)
+    cbz x0, 56f
+    orr x25, x25, #DFB_RICH
+
+56: mov x0, x25
+    mov x1, x24
+    mov x2, #0
     bl doc_run_flat
     b 99f
 
 97: mov x0, #NOT_MINE
-99: ldp x23, x24, [sp, #48]
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
@@ -14770,6 +14865,11 @@ doc_s_ro_wl_j5:             .asciz ",\n        \"startup_error\": "
 doc_s_ro_wl_j6:             .asciz ",\n        \"finding_id\": \"fm-state_files-orphaned-write-lock\""
 doc_s_ro_wl_jmode:          .asciz ",\n        \"mode_octal\": \""
 doc_s_ro_wl_jend:           .asciz "\n      }\n    }\n  ]\n}\n"
+doc_s_ro_wl_t1:             .asciz "{\n  \"schema_version\": \"br.doctor.triage.v1\",\n  \"summary\": \"0 error(s) and 1 warning(s) detected\",\n  \"findings\": [\n    {\n      \"id\": \"fm-state_files-orphaned-write-lock\",\n      \"severity\": \"P2\",\n      \"message\": "
+doc_s_ro_wl_t2:             .asciz "\n    }\n  ],\n  \"actions_planned\": [],\n  \"recommended_command\": \"br doctor\",\n  \"capabilities_url\": \"br doctor capabilities --format json\",\n  \"robot_docs_command\": \"br doctor robot-docs\",\n  \"quick_ref\": {\n    \"healthy\": 0,\n    \"warn\": 1,\n    \"error\": 0\n  },\n  \"ok\": false,\n  \"exit_code\": 1,\n  \"code\": \"findings_present\",\n  \"inspection_state\": \"not_started\",\n  \"lock_path\": "
+doc_s_ro_wl_t3:             .asciz ",\n  \"reason\": \"owner_not_writable\",\n  \"startup_error\": "
+doc_s_ro_wl_t4:             .asciz ",\n  \"remediation\": "
+doc_s_ro_wl_t5:             .asciz "\n}\n"
 
 // File state anomaly strings
 doc_s_ano_db_missing:       .asciz "database_missing"

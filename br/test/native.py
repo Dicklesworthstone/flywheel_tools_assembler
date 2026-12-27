@@ -73,6 +73,8 @@ def main():
     lib = types.ModuleType("cases")
     lib.__file__ = str(args.skill / "cases.py")
     exec(compile(text[:text.index("\ndef main():")], lib.__file__, "exec"), lib.__dict__)
+    if args.names and len(args.names.parts) == 1:
+        options.error("--names writes a file: give its path with the folder, not a case's name (--only TEXT chooses cases)")
     program, names = args.br.resolve(), args.names and args.names.resolve()
     named = set(args.cases.read_text(encoding="utf-8", errors="surrogateescape").split()) if args.cases else None
     os.chdir(args.port)

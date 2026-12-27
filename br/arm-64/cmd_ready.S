@@ -51,7 +51,14 @@
 #define RS_EXT            472   // u8[N]: who waits for another project itself, 0 if nobody
 #define RS_ONLY_LOCAL     480   // u64: build_reasons_for leaves other projects out
 #define RS_NWAITS         488   // u64: how many rows blocked_issues_cache has
-#define RSTATE_SIZE       496
+#define RS_PARENT         496   // char*: --parent or --epic
+#define RS_MEMBERS        504   // u8[N]: who is below it, 0 without a parent
+#define RS_STATUSES       512   // STR*, and how many: the policy's workflow.status_groups.ready, or `open`
+#define RS_NSTATUSES      520   // u64
+#define RS_RECURSIVE      528   // u32
+#define RS_ACTOR          532   // u32: --assignee without a value: whoever asks
+#define RS_DONE_WAITS     536   // u8[N]: which done issues blocked_issues_cache has, too
+#define RSTATE_SIZE       544
 
 // Option slots
 #define OPT_LIMIT            1
@@ -69,6 +76,10 @@
 #define OPT_STATS            13
 #define OPT_DETAILED         14
 #define OPT_FORMAT           15    // format_flags (toon.S) has read it
+#define OPT_ROBOT            16    // line_options sets F_JSON for it
+#define OPT_PARENT           17
+#define OPT_EPIC             18
+#define OPT_RECURSIVE        19
 
 RODATA
 rd_s_wisp:      .ascii "-wisp-"
@@ -95,6 +106,11 @@ s_opt_wrap:             .asciz "--wrap"
 s_opt_stats:            .asciz "--stats"
 s_opt_detailed:         .asciz "--detailed"
 s_opt_format:           .asciz "--format"
+s_opt_robot:            .asciz "--robot"
+s_opt_parent:           .asciz "--parent"
+s_opt_epic:             .asciz "--epic"
+s_opt_recursive:        .asciz "--recursive"
+s_opt_r:                .asciz "-r"
 
 // Empty NUL-terminated dummy for out_quoted(p, 0)
 s_empty:                .byte 0
@@ -177,7 +193,17 @@ ready_opts:
     .quad s_opt_inc_def
     .long 0, OPT_INCLUDE_DEFERRED
     .quad s_opt_assignee
-    .long 1, OPT_ASSIGNEE
+    .long 2, OPT_ASSIGNEE               // its value may be missing
+    .quad s_opt_robot
+    .long 0, OPT_ROBOT
+    .quad s_opt_parent
+    .long 1, OPT_PARENT
+    .quad s_opt_epic
+    .long 1, OPT_EPIC
+    .quad s_opt_recursive
+    .long 0, OPT_RECURSIVE
+    .quad s_opt_r
+    .long 0, OPT_RECURSIVE
     .quad s_opt_unassigned
     .long 0, OPT_UNASSIGNED
     .quad s_opt_label
@@ -209,6 +235,8 @@ ready_opts:
 
 .p2align 3
 blocked_opts:
+    .quad s_opt_robot
+    .long 0, OPT_ROBOT
     .quad s_opt_limit
     .long 1, OPT_LIMIT
     .quad s_opt_detailed
@@ -327,7 +355,7 @@ cmd_common:
     bl check_waits
     cbnz x0, .Lcc_not_mine
     ldr w9, [x19, #RS_IS_BLOCKED]       // `blocked` loads the whole configuration first, unless it answers with JSON
-    cbz w9, 1f
+    cbz w9, 12f
     ldr w9, [x19, #RS_IS_JSON]
     cbnz w9, 11f
     add x0, x19, #RS_SETUP
@@ -337,6 +365,11 @@ cmd_common:
     b 1f
 11: bl rs_others_refused
     cbnz x0, .Lcc_not_mine
+    b 1f
+12: mov x0, x19
+    bl ready_asks
+    tbnz x0, #63, .Lcc_not_mine
+    cbnz x0, .Lcc_done
 1:  mov x0, x19
     bl check_priorities
     tbnz x0, #63, .Lcc_not_mine
@@ -357,6 +390,220 @@ cmd_common:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// ready_asks(RSTATE *): what `br ready` finds out between the tracker and the issues, in its order: who --assignee without a value is, the
+// parent, and which statuses the policy calls ready. 0, a status after the message, or NOT_MINE
+#define IDR_INDEX 16                // ids.S: ID_RES
+#define IDR_SIZE  48
+#define RA_FRAME (48 + IDR_SIZE)
+ready_asks:
+    stp x29, x30, [sp, #-RA_FRAME]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] the policy  [sp, #40] is it the default  [sp, #48] ID_RES
+    mov x19, x0
+    ldr x9, [x19, #RS_PARENT]       // the first two ask for the whole configuration
+    ldr w10, [x19, #RS_ACTOR]
+    orr x9, x9, x10
+    cbz x9, 4f
+    add x0, x19, #RS_SETUP
+    bl SYM(config_refused)
+    cbnz x0, 9f
+
+    ldr w9, [x19, #RS_ACTOR]
+    cbz w9, 2f
+    add x0, x19, #RS_SETUP
+    mov x1, #0
+    add x2, x19, #RS_ASSIGNEE_P
+    bl SYM(write_actor)
+    cbnz x0, 8f
+
+2:  ldr x20, [x19, #RS_PARENT]
+    cbz x20, 4f
+    mov x0, x20
+    bl local_strlen
+    mov x3, x0
+    add x0, x19, #RS_SET
+    add x1, x19, #(RS_SETUP + SU_PREFIX)
+    mov x2, x20
+    add x4, sp, #48
+    bl SYM(id_resolve)
+    cbz x0, 3f
+    tbnz x0, #63, 8f
+    add x1, sp, #48
+    bl SYM(id_emit_error)
+    b 9f
+3:  mov x0, x19
+    ldr x1, [sp, #(48 + IDR_INDEX)]
+    bl ready_members
+
+4:  add x0, x19, #RS_SETUP
+    add x1, sp, #32
+    bl SYM(policy_load_quiet)       // setup_open has read it once and said what was to be said
+    cbnz x0, 8f
+    ldr x0, [sp, #32]
+    add x1, x19, #RS_STATUSES
+    add x2, x19, #RS_NSTATUSES
+    add x3, sp, #40
+    bl SYM(policy_ready_statuses)
+    cbnz x0, 9f
+    ldr x9, [sp, #40]
+    cbnz x9, 7f
+    mov w9, #1
+    str w9, [x19, #RS_RESTRICTIVE]
+    mov x20, #0
+5:  ldr x9, [x19, #RS_NSTATUSES]
+    cmp x20, x9
+    b.hs 7f
+    ldr x9, [x19, #RS_STATUSES]
+    add x9, x9, x20, lsl #4
+    ldp x0, x1, [x9]
+    cmp x1, #9                      // tombstone
+    b.eq 8f
+    bl is_terminal_str
+    cbnz x0, 6f
+51: add x20, x20, #1
+    b 5b
+6:  // Done issues, too. Whether `br` holds one of them for waiting isn't known here, so none may wait, in the graph or in the database
+    ldr x10, [x19, #(RS_SET + S_COUNT)]
+    ldr x11, [x19, #RS_TERM]
+    ldr x12, [x19, #RS_MARKS]
+    ldr x13, [x19, #RS_IS_EPIC]
+    ldr x14, [x19, #RS_HAS_OPEN_CHILD]
+    mov x9, #0
+61: cmp x9, x10
+    b.hs 63f
+    ldrb w0, [x11, x9]
+    cbz w0, 62f
+    ldrb w0, [x12, x9]
+    ldrb w1, [x13, x9]
+    ldrb w2, [x14, x9]
+    and w1, w1, w2
+    orr w0, w0, w1
+    cbnz w0, 8f
+62: add x9, x9, #1
+    b 61b
+63: ldr x20, [x19, #RS_WAITS]
+    ldr x9, [x19, #RS_NWAITS]
+    str x9, [sp, #40]
+64: ldr x9, [sp, #40]
+    cbz x9, 7f
+    sub x9, x9, #1
+    str x9, [sp, #40]
+    add x0, x19, #RS_SET
+    ldp x1, x2, [x20], #32
+    bl SYM(set_find)
+    tbnz x0, #63, 8f
+    ldr x9, [x19, #RS_TERM]
+    ldrb w9, [x9, x0]
+    cbz w9, 64b
+    b 8f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #RA_FRAME
+    ret
+
+// ready_members(RSTATE *, u64 parent): RS_MEMBERS says who is a child of it or, with --recursive, anywhere below. Unlike in build_graph,
+// wisps count between the two, and the parent isn't its own child.
+ready_members:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0
+    mov x28, x1                     // the parent
+    ldr x20, [x19, #(RS_SET + S_COUNT)]
+    ldr x21, [x19, #(RS_SET + S_ISSUES)]
+    mov x9, x21
+    mov x10, x20
+    mov x22, #0                     // how many links
+1:  cbz x10, 2f
+    ldr w11, [x9, #I_NDEPS]
+    add x22, x22, x11
+    add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 1b
+2:  add x0, x20, x20, lsl #3        // a byte for each, and two numbers
+    add x0, x0, x22, lsl #3         // and two for each link
+    add x0, x0, #8
+    bl SYM(arena_alloc)
+    mov x23, x0                     // u32 head[N]: a link + 1
+    add x24, x23, x20, lsl #2       // u32 queue[N]
+    add x25, x24, x20, lsl #2       // u32 child[E], and next[E] behind it
+    add x26, x25, x22, lsl #3       // u8 members[N]
+    str x26, [x19, #RS_MEMBERS]
+
+    mov x27, #0                     // the links so far
+    mov x9, #0
+3:  cmp x9, x20                     // each issue's links to a parent
+    b.hs 6f
+    mov x10, #ISSUE_SIZE
+    madd x10, x9, x10, x21
+    ldr w11, [x10, #I_NDEPS]
+    ldr x10, [x10, #I_DEPS]
+4:  cbz w11, 5f
+    stp x9, x10, [sp, #-32]!
+    str x11, [sp, #16]
+    ldp x0, x1, [x10, #D_TYPE]
+    bl classify_dep_type
+    cmp x0, #2
+    b.ne 41f
+    ldr x10, [sp, #8]
+    add x0, x19, #RS_SET
+    ldp x1, x2, [x10, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 41f
+    ldr x9, [sp]
+    ldr w10, [x23, x0, lsl #2]
+    str w9, [x25, x27, lsl #2]
+    add x11, x25, x22, lsl #2
+    str w10, [x11, x27, lsl #2]
+    add x27, x27, #1
+    str w27, [x23, x0, lsl #2]
+41: ldr x11, [sp, #16]
+    ldp x9, x10, [sp], #32
+    add x10, x10, #DEP_SIZE
+    sub w11, w11, #1
+    b 4b
+5:  add x9, x9, #1
+    b 3b
+
+6:  add x11, x25, x22, lsl #2       // next
+    str w28, [x24]
+    mov x9, #0                      // the queue's first, and its end
+    mov x10, #1
+    mov w15, #1
+    ldr w16, [x19, #RS_RECURSIVE]
+7:  cmp x9, x10
+    b.hs 9f
+    ldr w12, [x24, x9, lsl #2]
+    add x9, x9, #1
+    ldr w13, [x23, x12, lsl #2]
+8:  cbz w13, 85f
+    sub w13, w13, #1
+    ldr w14, [x25, x13, lsl #2]
+    ldr w13, [x11, x13, lsl #2]
+    cmp x14, x28
+    b.eq 8b
+    ldrb w12, [x26, x14]
+    cbnz w12, 8b
+    strb w15, [x26, x14]
+    str w14, [x24, x10, lsl #2]
+    add x10, x10, #1
+    b 8b
+85: cbnz w16, 7b
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
     ret
 
 // rs_others_refused(x19 = RSTATE *): NOT_MINE if `br` loads the configuration for the other projects, and wouldn't take it. Else 0
@@ -449,8 +696,11 @@ local_strlen:
     ret
 
 // natural_read(const char *s, uint64_t *out): 0 on success, NOT_MINE on error.
-// Exact 0..18446744073709551615 (UINT64_MAX), digits only, non-empty.
+// Exact 0..18446744073709551615 (UINT64_MAX), digits only, non-empty, and perhaps a + before them, as Rust reads a number.
 FN(natural_read)
+    ldrb w6, [x0]
+    cmp w6, #'+'
+    cinc x0, x0, eq
     mov x2, #0                          // acc
     mov x3, #0                          // count
     // limit_div10 = 1844674407370955161 = 0x1999999999999999
@@ -550,7 +800,37 @@ parse_opts:
     b.eq .Lpo_detailed
     cmp x25, #OPT_FORMAT
     b.eq .Lpo_next
+    cmp x25, #OPT_ROBOT
+    b.eq .Lpo_next
+    cmp x25, #OPT_RECURSIVE
+    b.eq .Lpo_recursive
+    cmp x25, #OPT_PARENT
+    b.eq .Lpo_parent
+    cmp x25, #OPT_EPIC
+    b.eq .Lpo_epic
     b .Lpo_bad
+
+.Lpo_epic:                              // --parent with --recursive
+    mov w9, #1
+    str w9, [x19, #RS_RECURSIVE]
+.Lpo_parent:
+    ldr x9, [x19, #RS_PARENT]           // once, and one of the two
+    cbnz x9, .Lpo_bad
+    str x26, [x19, #RS_PARENT]
+    mov x0, x26
+    bl local_strlen
+    mov x1, x0
+    mov x0, x26
+    bl SYM(k_utf8)
+    cbz x0, .Lpo_bad
+    mov w9, #1
+    str w9, [x19, #RS_RESTRICTIVE]
+    b .Lpo_next
+
+.Lpo_recursive:
+    mov w9, #1
+    str w9, [x19, #RS_RECURSIVE]
+    b .Lpo_next
 
 .Lpo_limit:
     tbnz w24, #OPT_LIMIT, .Lpo_bad
@@ -612,12 +892,14 @@ parse_opts:
 .Lpo_assignee:
     tbnz w24, #OPT_ASSIGNEE, .Lpo_bad
     orr w24, w24, #(1 << OPT_ASSIGNEE)
-    // Reject empty (bare --assignee uses actor) or leading '-' (clap Maybe / dash rules)
+    mov w9, #1
+    str w9, [x19, #RS_RESTRICTIVE]
     ldrb w9, [x26]
-    cbz w9, .Lpo_bad
-    cmp w9, #'-'
-    b.eq .Lpo_bad
-    mov x0, x26
+    cbnz w9, 1f
+    mov w9, #1                          // without a value: ready_asks finds out who it is
+    str w9, [x19, #RS_ACTOR]
+    b .Lpo_next
+1:  mov x0, x26
     bl local_strlen
     mov x21, x0
     mov x0, x26
@@ -747,6 +1029,8 @@ parse_opts:
 .Lpo_after:
     // Conflict: --assignee and --unassigned cannot be combined
     ldr x9, [x19, #RS_ASSIGNEE_P]
+    ldr w10, [x19, #RS_ACTOR]
+    orr x9, x9, x10
     cbz x9, .Lpo_ok
     ldr w10, [x19, #RS_UNASSIGNED]
     cbnz w10, .Lpo_bad
@@ -2026,12 +2310,13 @@ out_issue_date_updated:
 
 // run_ready(RSTATE *st) -> 0 or NOT_MINE.
 run_ready:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #96]
     // [sp, #80..95] = scratch STR
 
     mov x19, x0                         // RSTATE*
@@ -2064,10 +2349,21 @@ run_ready:
     mov x3, #6
     bl SYM(k_has)
     cbnz x0, .Lrr_next
-11:
+11: ldr x9, [x19, #RS_MEMBERS]      // below --parent
+    cbz x9, 12f
+    ldrb w10, [x9, x24]
+    cbz w10, .Lrr_next
+12:
 
-    // 2. Not blocked (marks[i] == 0 && !(is_epic[i] && has_open_child[i]))
-    ldr x9, [x19, #RS_MARKS]
+    // 2. Not blocked: trust blocked_issues_cache directly when fresh and no external deps
+    ldr x9, [x19, #RS_WAIT_OF]
+    cbz x9, 12f
+    ldr x10, [x19, #RS_LOCAL]
+    cbnz x10, 12f
+    ldr w10, [x9, x24, lsl #2]
+    cbnz w10, .Lrr_next
+    b 1f
+12: ldr x9, [x19, #RS_MARKS]
     ldrb w10, [x9, x24]
     cbnz w10, .Lrr_next
     ldr x9, [x19, #RS_IS_EPIC]
@@ -2077,22 +2373,25 @@ run_ready:
     ldrb w10, [x9, x24]
     cbnz w10, .Lrr_next
 
-1:  // 3. Status == "open" || (deferred_too && status == "deferred")
+1:  // 3. One of the policy's ready statuses, or (deferred_too && status == "deferred")
     mov x0, x23
     mov x1, #I_STATUS
     add x2, sp, #80
     bl get_issue_str
     tbnz x0, #63, .Lrr_bad
-    ldp x9, x10, [sp, #80]
-    cmp x10, #4
-    b.ne 2f
-    ldr w11, [x9]
-    // "open" = 0x6e65706f
-    movz w12, #0x706f
-    movk w12, #0x6e65, lsl #16
-    cmp w11, w12
-    b.eq 3f
-2:  cbz w26, .Lrr_next
+    ldr x27, [x19, #RS_STATUSES]
+    ldr x28, [x19, #RS_NSTATUSES]
+13: cbz x28, 2f
+    ldp x1, x2, [x27], #16
+    sub x28, x28, #1
+    ldp x0, x9, [sp, #80]
+    cmp x9, x2
+    b.ne 13b
+    bl SYM(k_equal)
+    cbz x0, 13b
+    b 3f
+2:  ldp x9, x10, [sp, #80]
+    cbz w26, .Lrr_next
     cmp x10, #8
     b.ne .Lrr_next
     ldr x11, [x9]
@@ -2126,6 +2425,9 @@ run_ready:
     b .Lrr_scan
 
 .Lrr_sort:
+    cbz x22, .Lrr_emit
+    bl SYM(rows_check_labels_corrupt)
+    cbnz x0, .Lrr_bad
     mov x0, x19
     mov x1, x21
     mov x2, x22
@@ -2175,11 +2477,12 @@ run_ready:
 .Lrr_bad:
     mov x0, #NOT_MINE
 .Lrr_ret:
+    ldp x27, x28, [sp, #96]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #112
     ret
 
 // emit_ready_json(RSTATE *st, uint32_t *items, uint64_t shown) -> 0 or NOT_MINE.
@@ -2820,7 +3123,7 @@ build_reasons_for:
     ldp x29, x30, [sp], #112
     ret
 
-// strip_last_colon(const uint8_t *p, uint64_t n) -> length before last ':' (or 0).
+// strip_last_colon(const uint8_t *p, uint64_t n) -> length before last ':' (or n if none).
 strip_last_colon:
     mov x2, x1
 1:  cbz x2, 2f
@@ -2830,12 +3133,12 @@ strip_last_colon:
     b.ne 1b
     mov x0, x2
     ret
-2:  mov x0, #0
+2:  mov x0, x1
     ret
 
-// check_waits(RSTATE *st) -> 0 or NOT_MINE: `br` reads who waits from blocked_issues_cache (S13.3.5). Its rows have to name the same
-// issues as the graph, without those that are done, and then either gives the same answer. RS_WAITS and RS_WAIT_OF stay 0 where
-// `br` works it out by itself.
+// check_waits(RSTATE *st) -> 0 or NOT_MINE: `br` reads who waits from blocked_issues_cache (S13.3.5).
+// When fresh and no external deps (RS_LOCAL == 0), RS_WAIT_OF maps each non-terminal issue to its cache row + 1
+// and ready/blocked/stats read it directly. When RS_LOCAL != 0, require agreement with the local graph.
 check_waits:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -2854,27 +3157,37 @@ check_waits:
     str x20, [x19, #RS_WAITS]
     str x21, [x19, #RS_NWAITS]
     ldr x22, [x19, #(RS_SET + S_COUNT)]
-    lsl x0, x22, #2
+    add x0, x22, #1
+    lsl x0, x0, #2
     bl SYM(arena_alloc)
     mov x23, x0                         // u32[N]: the row of the issue + 1
     str x23, [x19, #RS_WAIT_OF]
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    str x0, [x19, #RS_DONE_WAITS]
     mov x24, #0
 1:  cmp x24, x21
     b.hs 3f
     add x0, x19, #RS_SET
     ldp x1, x2, [x20], #32
     bl SYM(set_find)
-    tbnz x0, #63, 9f
     add x24, x24, #1
+    tbnz x0, #63, 1b                    // orphan cache id not in issues -> ignore (SQL JOIN / NOT IN)
+    cbz x22, 1b
     ldr x9, [x19, #RS_TERM]
-    cbz x22, 9f
     ldrb w9, [x9, x0]
-    cbnz w9, 1b
+    cbnz w9, 2f
     ldr w9, [x23, x0, lsl #2]
     cbnz w9, 9f                         // twice
     str w24, [x23, x0, lsl #2]
     b 1b
-3:  mov x24, #0
+2:  ldr x9, [x19, #RS_DONE_WAITS]       // done, and among those who wait all the same
+    mov w10, #1
+    strb w10, [x9, x0]
+    b 1b
+3:  ldr x9, [x19, #RS_LOCAL]
+    cbz x9, 7f                          // no external deps: trust blocked_issues_cache directly
+    mov x24, #0
 4:  cmp x24, x22
     b.hs 7f
     ldr x9, [x19, #RS_TERM]
@@ -2963,6 +3276,64 @@ check_reasons:
     ldp x29, x30, [sp], #80
     ret
 
+// parse_cached_reasons(RSTATE *st, uint64_t idx) -> 0 or NOT_MINE.
+// Parses blocked_issues_cache.blocked_by JSON array of strings into RS_REASONS_PTR[idx] / RS_REASONS_CNT[idx].
+parse_cached_reasons:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..87] = JSONV root (24 bytes)
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #RS_WAIT_OF]
+    cbz x9, 9f
+    ldr w10, [x9, x20, lsl #2]
+    cbz w10, 9f
+    sub w10, w10, #1
+    ldr x11, [x19, #RS_WAITS]
+    add x11, x11, x10, lsl #5           // WAIT*
+    ldp x0, x1, [x11, #16]              // reasons JSON string
+    add x2, sp, #64
+    mov x3, #0
+    bl SYM(jsonv_parse)
+    cbnz x0, 9f
+    ldr x9, [sp, #64]
+    cmp x9, #6                          // JV_ARRAY
+    b.ne 9f
+    ldp x21, x22, [sp, #72]             // elems (JSONV*), nelems
+    mov x23, #0
+    cbz x22, 2f
+    lsl x0, x22, #4
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x24, #0
+1:  cmp x24, x22
+    b.hs 2f
+    mov x9, #24
+    madd x10, x24, x9, x21
+    ldr x11, [x10]
+    cmp x11, #5                         // JV_STR
+    b.ne 9f
+    ldp x11, x12, [x10, #8]
+    add x13, x23, x24, lsl #4
+    stp x11, x12, [x13]
+    add x24, x24, #1
+    b 1b
+2:  ldr x9, [x19, #RS_REASONS_PTR]
+    str x23, [x9, x20, lsl #3]
+    ldr x9, [x19, #RS_REASONS_CNT]
+    str w22, [x9, x20, lsl #2]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // run_blocked(RSTATE *st) -> 0 or NOT_MINE.
 run_blocked:
     stp x29, x30, [sp, #-80]!
@@ -2999,8 +3370,15 @@ run_blocked:
     ldrb w10, [x9, x24]
     cbnz w10, .Lrb_next
 
-    // Must have at least one blocker reason
-    ldr x9, [x19, #RS_MARKS]
+    // Must have at least one blocker reason (or be in blocked_issues_cache when fresh without external deps)
+    ldr x9, [x19, #RS_WAIT_OF]
+    cbz x9, 10f
+    ldr x10, [x19, #RS_LOCAL]
+    cbnz x10, 10f
+    ldr w10, [x9, x24, lsl #2]
+    cbz w10, .Lrb_next
+    b 1f
+10: ldr x9, [x19, #RS_MARKS]
     ldrb w10, [x9, x24]
     cbnz w10, 1f
     ldr x9, [x19, #RS_IS_EPIC]
@@ -3017,7 +3395,18 @@ run_blocked:
     tbnz x0, #63, .Lrb_bad
     cbz x0, .Lrb_next
 
-    // Build sorted deduplicated reasons for issue i. Those that `br` has stored don't know about other projects
+    // When blocked_issues_cache is fresh and no external deps, parse cached blocked_by directly
+    ldr x9, [x19, #RS_WAIT_OF]
+    cbz x9, 11f
+    ldr x10, [x19, #RS_LOCAL]
+    cbnz x10, 11f
+    mov x0, x19
+    mov x1, x24
+    bl parse_cached_reasons
+    cbnz x0, .Lrb_bad
+    b 5f
+
+11: // Build sorted deduplicated reasons for issue i. Those that `br` has stored don't know about other projects
     ldr x9, [x19, #RS_LOCAL]
     cbz x9, 2f
     ldrb w10, [x9, x24]
@@ -3050,7 +3439,7 @@ run_blocked:
     ldr w10, [x9, x24, lsl #2]
     cbz w10, .Lrb_next
 
-    str w24, [x21, x22, lsl #2]
+5:  str w24, [x21, x22, lsl #2]
     add x22, x22, #1
 
 .Lrb_next:
@@ -3378,7 +3767,7 @@ rs_note:
     ret
 
 // int64_t blocked_marks(const SETUP *setup, const SET *set, uint8_t **out): who can't be worked on, a byte for each issue of the set. Bit 0:
-// `br` has it among its blocked ones, of a closed issue it says nothing. Bit 1: ready leaves it out, since it, or what it is a part of,
+// `br` has it among its blocked ones, done ones as well. Bit 1: ready leaves it out, since it, or what it is a part of,
 // waits for another project. 0 or NOT_MINE. Behind issue_all
 FN(blocked_marks)
     stp x29, x30, [sp, #-48]!
@@ -3415,7 +3804,24 @@ FN(blocked_marks)
     add x0, x20, #1
     bl SYM(arena_alloc)
     str x0, [x22]
-    ldr x9, [x19, #RS_MARKS]
+    ldr x11, [x19, #RS_WAIT_OF]
+    cbz x11, 30f
+    ldr x10, [x19, #RS_LOCAL]
+    cbnz x10, 30f
+    mov x13, #0
+31: cmp x13, x20
+    b.hs 8f
+    ldr w14, [x11, x13, lsl #2]
+    ldr x10, [x19, #RS_DONE_WAITS]
+    ldrb w15, [x10, x13]
+    orr w14, w14, w15
+    cmp w14, #0
+    mov w15, #3
+    csel w14, w15, wzr, ne
+    strb w14, [x0, x13]
+    add x13, x13, #1
+    b 31b
+30: ldr x9, [x19, #RS_MARKS]
     ldr x10, [x19, #RS_LOCAL]
     cmp x10, #0
     csel x10, x9, x10, eq

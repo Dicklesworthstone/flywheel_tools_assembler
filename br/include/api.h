@@ -288,7 +288,7 @@ uint64_t k_has(const uint8_t *p, uint64_t n, const uint8_t *part, uint64_t m);  
 void out_quoted(const uint8_t *p, uint64_t n);                   /* a JSON string with its quotes, as serde_json writes it */
 void out_u64(uint64_t value);
 void out_i64(int64_t value);
-int64_t bypass_text(const DB_VAL row[8], STR *out);             /* what a line says of a row of close_metadata: empty if nothing was bypassed */
+int64_t bypass_text(const DB_VAL *row, STR *out);               /* what a line says of a row of close_metadata: empty if nothing was bypassed */
 int64_t json_unescape(const uint8_t *p, uint64_t n, STR *out);   /* the inside of a JSON string. NOT_MINE if it is malformed */
 int64_t date_read(const uint8_t *p, uint64_t n, DATE *out);
 void out_date(const DATE *date);                                 /* as specs/Dates.antt `shown`, without quotes */
@@ -695,5 +695,63 @@ int64_t read_settle(int64_t status);                             /* once a read 
 void read_watch(SETUP *setup);                                   /* a command that reads the database without rows_open says so before its first read */
 void read_release(SETUP *setup);                                 /* hold_take calls it: its locks are for this tracker */
 SETUP *open_tracker(void);                                       /* whose database is open, for a read or under a write's locks, or 0 */
+
+/* damage.S, refuse.S: br's words for a database that can't be opened, or that is found damaged later. Those that end with _err put them out and
+   return NOT_MINE, with the status kept for main.S (fault_keep) */
+int64_t damage_open_failed(SETUP *setup, uint64_t flags);        /* behind a db_open or store_ready that failed: finds out why */
+int64_t damage_btree_page_err(const DB *db, uint32_t page, uint64_t is_index);
+int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   /* walks the whole tree for the first fault */
+int64_t damage_is_phantom_empty(const DB *db, uint32_t root);    /* 1 if the engine takes this page's kind for an empty table */
+int64_t damage_is_zero_page(const DB *db, uint32_t root);
+int64_t damage_openread_err(const DB *db, uint32_t root);
+int64_t damage_seq_full_err(void);
+int64_t open_refused(SETUP *setup, uint64_t how, const STR *inner);   /* the engine's words `inner`, in br's error or its warning for a read */
+int64_t open_refused_disposition(void);                          /* 0 this command doesn't look, 1 it must refuse, 2 it reads on and warns */
+int64_t open_refused_warned(void);                               /* 1 if that warning is out: nothing is synchronized by itself then */
+int64_t rows_check_labels_corrupt(void);                         /* rows.S: 0, or the error of a labels table that was found damaged */
+
+/* heal.S: databases of older schemas */
+int64_t heal_startup(SETUP *setup, int64_t emit_fault);          /* 0 go on, 1 go on as with --no-db, NOT_MINE */
+int64_t heal_on_dir_fail(SETUP *setup, int64_t emit_fault);
+int64_t heal_open_any_schema(const char *path, DB *out);         /* reads only, and changes nothing. 0 or NOT_MINE */
+int64_t heal_doctor_audit(SETUP *setup, void *info);
+int64_t heal_doctor_rebuild(void *heal, const STR *jsonl, const STR *dirty_ids, uint64_t n_dirty, const DATE *now);   /* 0, 1 try again: the tracker changed before the locks, NOT_MINE */
+int64_t projection_counts(const char *db_path, uint64_t out[8]);   /* doctordb.S: for info --projections. 0 or NOT_MINE */
+
+/* wal.S */
+int64_t wal_load(DB *db, uint8_t *page, uint64_t n, uint32_t main_mode);
+int64_t wal_check_no_header(const SETUP *setup);                 /* a file that is no database, beside a -wal */
+int64_t wal_take(int64_t fd, uint64_t n);                        /* the file's first n bytes in new memory, and closes it. Their address, or NOT_MINE. Never mapped: somebody else may shorten it */
+
+/* tables.S, jsonl.S */
+int64_t change_clear_dirty(CHANGE *change);                      /* an export that had only wisps to write */
+void    change_set_bypass(const STR *reason);                    /* the next change of a status gets the event of a bypassed policy, too. 0: no more */
+int64_t change_close_metadata(CHANGE *change, const STR *issue_id, const STR *reason, const STR *gates, uint64_t n);
+int64_t jsonl_seq_full(void);                                    /* 1 if the last jsonl_read met a comment's id at the end of the numbers */
+
+/* cmd_config.S: a tracker that isn't there, and one whose database can't be read, before a command that needs neither */
+uint64_t tracker_missing(void);
+int64_t  db_precheck(SETUP *setup);
+
+/* the commands that handlers.h names, and those that they call */
+int64_t cmd_agents(void);
+int64_t cmd_capabilities(void);
+int64_t cmd_changelog(void);
+int64_t cmd_completions(void);
+int64_t cmd_config_get(void);
+int64_t cmd_config_list(void);
+int64_t cmd_config_path(void);
+int64_t cmd_config_schema(void);
+int64_t cmd_coordination(void);
+int64_t cmd_epic_status(void);
+int64_t cmd_gate_list(void);
+int64_t cmd_label_list(void);
+int64_t cmd_label_list_all(void);
+int64_t cmd_query(void);
+int64_t cmd_query_list(void);
+int64_t cmd_query_run(void);
+int64_t cmd_robot_docs(void);
+int64_t cmd_scheduler(void);
+int64_t cmd_schema(void);
 
 #endif

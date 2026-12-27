@@ -366,6 +366,10 @@ tb_ev_lbl_add:          .ascii "label_added"
 tb_ev_lbl_rem:          .ascii "label_removed"
 tb_ev_dep_add:          .ascii "dependency_added"
 tb_ev_dep_rem:          .ascii "dependency_removed"
+tb_ev_bypass:           .ascii "workflow_policy_bypassed"
+tb_s_lbrack:            .ascii "["
+tb_s_rbrack:            .ascii "]"
+tb_s_jcomma:            .ascii ","
 // Event comment fragments
 tb_c_created:           .ascii "Created issue: "
 tb_c_title:             .ascii "Title changed"
@@ -2299,11 +2303,11 @@ tb_issue_build_vals:
     add x2, x21, #(20 * DV_SIZE)
     bl tb_bv_opt_date
     cbnz x0, 9f
-    // 21..23: external_ref (NULL if empty), source_system (""), source_repo ("." if empty)
+    // 21..23: external_ref (NULL if ptr==0, preserving explicit ""), source_system (""), source_repo ("." if empty)
     mov x0, x20
     mov x1, #I_EXTERNAL_REF
     add x2, x21, #(21 * DV_SIZE)
-    mov x3, #1
+    mov x3, #2
     bl tb_bv_str
     cbnz x0, 9f
     mov x0, x20
@@ -5029,7 +5033,7 @@ tb_fill_issue_from_vals:
     bl tb_load_col_str
     add x0, x24, #(21 * DV_SIZE)
     add x1, x21, #I_EXTERNAL_REF
-    mov x2, #1
+    mov x2, #0
     bl tb_load_col_str
     add x0, x24, #(22 * DV_SIZE)
     add x1, x21, #I_SOURCE_SYSTEM
@@ -7012,6 +7016,25 @@ mov x5, #0
     mov x1, x22
     bl tb_tell_comment
     cbnz x0, .ci_fail
+    // Optional workflow_policy_bypassed event (set via change_set_bypass before change_issue)
+    ADDR x9, SYM(tb_pending_bypass)
+    ldp x10, x11, [x9]
+    cbz x10, 220f
+    stp xzr, xzr, [x9]
+    stp xzr, xzr, [x22, #CI_EV_EXT]
+    stp xzr, xzr, [x22, #(CI_EV_EXT + 16)]
+    stp x10, x11, [x22, #(CI_EV_EXT + 32)]
+    ADDR x9, tb_ev_bypass
+    mov x10, #24
+    stp x9, x10, [x22, #CI_EV_TYPE]
+    mov x0, x23
+    add x1, x22, #CI_ISS_ID
+    add x2, x22, #CI_EV_TYPE
+    add x3, x22, #CI_ACTOR
+    add x4, x22, #CI_EV_EXT
+    bl tb_event_put
+    cbnz x0, .ci_fail
+220:
     // Check if now closed
     add x0, x24, #(7 * DV_SIZE + DV_PTR)
     ADDR x1, tb_s_closed
@@ -7416,9 +7439,13 @@ mov x5, #0
     cbnz x0, .ci_fail
 
 .ci_ok:
+    ADDR x9, SYM(tb_pending_bypass)
+    stp xzr, xzr, [x9]
     mov x0, #0
     b .ci_ret
 .ci_fail:
+    ADDR x9, SYM(tb_pending_bypass)
+    stp xzr, xzr, [x9]
     mov x0, #NOT_MINE
 .ci_ret:
     ldp x27, x28, [sp, #80]
@@ -8244,6 +8271,96 @@ FN(change_done)
     add sp, sp, #288
     ret
 END(change_done)
+
+// int64_t change_clear_dirty(CHANGE *change)
+// Rebuilds blocked_issues_cache if stale and clears all dirty_issues rows without touching export_hashes
+// or sync metadata (used when incremental auto-flush finds only wisp/ephemeral dirty issues: FlushOutcome::NoChange).
+// Returns 0 or NOT_MINE (-1).
+FN(change_clear_dirty)
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..87]   = TB_CTX *tc
+    // [sp, #88..103]  = STR bc_state
+    // [sp, #104..135] = VEC dirty_rows (DI_SIZE 48B)
+    mov x19, x0
+    cbz x19, .ccd_fail
+
+    mov x0, x19
+    add x1, sp, #80
+    bl tb_init_ctx
+    cbnz x0, .ccd_fail
+    ldr x21, [sp, #80]              // tc
+
+    // 1. Rebuild blocked_issues_cache if blocked_cache_state == "stale"
+    mov x0, x21
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    add x3, sp, #88
+    bl tb_meta_get
+    tbnz x0, #63, .ccd_fail
+    cbnz x0, 1f
+    add x0, sp, #88
+    ADDR x1, tb_s_stale
+    mov x2, #5
+    bl tb_str_eq
+    cbz x0, 2f
+    mov x0, x21
+    bl tb_blocked_cache_rebuild
+    cbnz x0, .ccd_fail
+1:  mov x0, x21
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_upsert
+    cbnz x0, .ccd_fail
+
+2:  // 2. Collect and drop all dirty_issues rows
+    stp xzr, xzr, [sp, #104]
+    str xzr, [sp, #120]
+    mov x0, x21
+    bl tb_sync_view
+    add x0, x21, #TC_VIEW
+    ldr w1, [x21, #(TC_ROOTS + TR_DIRTY)]
+    ADDR x2, tb_dirty_walk_cb
+    add x3, sp, #104
+    bl SYM(tree_walk)
+    cbnz x0, .ccd_fail
+
+    ldp x22, x23, [sp, #104]        // dirty_rows ptr, count
+    mov x25, #0
+3:  cmp x25, x23
+    b.hs .ccd_ok
+    mov x9, #DI_SIZE
+    madd x26, x25, x9, x22
+    mov x0, x21
+    ldr x1, [x26, #DI_ROWID]
+    add x2, x26, #DI_ID
+    add x3, x26, #DI_MARKED
+    bl tb_dirty_drop_row
+    cbnz x0, .ccd_fail
+    add x25, x25, #1
+    b 3b
+
+.ccd_ok:
+    mov x0, #0
+    b .ccd_ret
+.ccd_fail:
+    mov x0, #NOT_MINE
+.ccd_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+END(change_clear_dirty)
 
 // ============================================================================
 // Section 7: What an import writes into a database that is there (import.S decides, page.h has the plan)
@@ -10176,5 +10293,200 @@ FN(change_done_all)
     add sp, sp, #352
     ret
 END(change_done_all)
+
+// ============================================================================
+// Policy bypass & close_metadata hooks (lane 5, additive)
+// ============================================================================
+
+BSS_SYM(tb_pending_bypass, 16, 3)
+
+// void change_set_bypass(const STR *trimmed_reason)
+// Arm (non-null) or clear (null) the pending workflow_policy_bypassed event for the next status-changing change_issue.
+FN(change_set_bypass)
+    ADDR x9, SYM(tb_pending_bypass)
+    cbz x0, 1f
+    ldp x10, x11, [x0]
+    stp x10, x11, [x9]
+    ret
+1:  stp xzr, xzr, [x9]
+    ret
+END(change_set_bypass)
+
+// int64_t change_close_metadata(CHANGE *ch, const STR *issue_id, const STR *bypass_reason,
+//                               const STR *gates, uint64_t ngates)
+// Upserts a schema-19 `close_metadata` row (and its 3 indexes: AUTO, REC, and partial BYP when bypassed_policy==1).
+// bypass_reason: raw --bypass-reason STR when --bypass-policy was set, or NULL (0) when not bypassing.
+// bypassed_policy = (bypass_reason != 0 && ngates > 0) ? 1 : 0.
+// Returns 0 on success, NOT_MINE on error.
+FN(change_close_metadata)
+    sub sp, sp, #384
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // Stack locals:
+    //   [sp, #96..103]  = TB_CTX *tc
+    //   [sp, #104..295] = DB_VAL vals[8] (192B)
+    //   [sp, #296..311] = STR gates_json (16B)
+    //   [sp, #312..327] = STR rec (16B)
+    //   [sp, #328..335] = int64_t rowid
+    //   [sp, #336..343] = uint64_t bypassed (0 or 1)
+    //   [sp, #344..351] = uint64_t saved_out_len
+    mov x19, x0                     // ch
+    mov x20, x1                     // issue_id
+    mov x21, x2                     // bypass_reason (or 0)
+    mov x22, x3                     // gates (or 0)
+    mov x23, x4                     // ngates
+
+    mov x0, x19
+    add x1, sp, #96
+    bl tb_init_ctx
+    cbnz x0, .ccm_fail
+    ldr x24, [sp, #96]              // TB_CTX *tc
+
+    // Delete any existing close_metadata row for this issue_id
+    mov x0, x24
+    mov x1, x20
+    bl tb_close_meta_delete
+    cbnz x0, .ccm_fail
+
+    // Format policy_gates_fired JSON array into arena via g_ctx output buffer
+    ADDR x25, SYM(g_ctx)
+    ldr x26, [x25, #CTX_OUT_LEN]
+    str x26, [sp, #344]
+    ADDR x0, tb_s_lbrack
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x27, #0
+1:  cmp x27, x23
+    b.hs 2f
+    cbz x27, 11f
+    ADDR x0, tb_s_jcomma
+    mov x1, #1
+    bl SYM(out_bytes)
+11: add x9, x22, x27, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x27, x27, #1
+    b 1b
+2:  ADDR x0, tb_s_rbrack
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x9, [x25, #CTX_OUT_LEN]
+    sub x28, x9, x26                // json_len
+    str x26, [x25, #CTX_OUT_LEN]
+    mov x0, x28
+    bl SYM(arena_alloc)
+    stp x0, x28, [sp, #296]
+    ldr x1, [x25, #CTX_OUT_PTR]
+    add x1, x1, x26
+    mov x2, x28
+    bl tb_memcpy
+
+    // bypassed_policy = (bypass_reason != 0 && ngates > 0) ? 1 : 0
+    mov x9, #0
+    cbz x21, 3f
+    cbz x23, 3f
+    mov x9, #1
+3:  str x9, [sp, #336]
+
+    // Build vals[8]
+    // col 0: issue_id (TEXT)
+    add x0, sp, #104
+    ldp x1, x2, [x20]
+    bl tb_set_text
+    // col 1..3: closed_by_agent_name, closed_by_harness, closed_by_model (NULL)
+    add x0, sp, #(104 + 1 * DV_SIZE)
+    bl tb_set_null
+    add x0, sp, #(104 + 2 * DV_SIZE)
+    bl tb_set_null
+    add x0, sp, #(104 + 3 * DV_SIZE)
+    bl tb_set_null
+    // col 4: bypassed_policy (INT 0/1)
+    add x0, sp, #(104 + 4 * DV_SIZE)
+    ldr x1, [sp, #336]
+    bl tb_set_int
+    // col 5: bypass_reason (TEXT if bypass_reason != 0, else NULL)
+    add x0, sp, #(104 + 5 * DV_SIZE)
+    cbz x21, 4f
+    ldp x1, x2, [x21]
+    bl tb_set_text
+    b 5f
+4:  bl tb_set_null
+5:  // col 6: policy_gates_fired (TEXT JSON array)
+    add x0, sp, #(104 + 6 * DV_SIZE)
+    ldp x1, x2, [sp, #296]
+    bl tb_set_text
+    // col 7: recorded_at (TEXT "YYYY-MM-DD HH:MM:SS")
+    add x0, sp, #(104 + 7 * DV_SIZE)
+    ldp x1, x2, [x24, #TC_NOW_SPACE]
+    bl tb_set_text
+
+    add x0, sp, #104
+    mov x1, #8
+    add x2, sp, #312
+    bl SYM(record_make)
+
+    ldr x0, [x24, #TC_PAGER]
+    ldr w1, [x24, #(TC_ROOTS + TR_CLOSE_META)]
+    add x2, sp, #328
+    bl SYM(table_last)
+    cbnz x0, .ccm_fail
+    ldr x26, [sp, #328]
+    add x26, x26, #1                // new rowid
+
+    ldr x0, [x24, #TC_PAGER]
+    ldr w1, [x24, #(TC_ROOTS + TR_CLOSE_META)]
+    mov x2, x26
+    add x3, sp, #312
+    bl SYM(table_put)
+    cbnz x0, .ccm_fail
+
+    // Index 1: TR_CM_AUTO (issue_id)
+    ldr x0, [x24, #TC_PAGER]
+    ldr w1, [x24, #(TC_ROOTS + TR_CM_AUTO)]
+    add x2, sp, #104
+    mov x3, x26
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .ccm_fail
+
+    // Index 2: TR_CM_REC (recorded_at)
+    ldr x0, [x24, #TC_PAGER]
+    ldr w1, [x24, #(TC_ROOTS + TR_CM_REC)]
+    add x2, sp, #(104 + 7 * DV_SIZE)
+    mov x3, x26
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .ccm_fail
+
+    // Index 3: TR_CM_BYP (partial WHERE bypassed_policy = 1)
+    ldr x9, [sp, #336]
+    cbz x9, 8f
+    ldr x0, [x24, #TC_PAGER]
+    ldr w1, [x24, #(TC_ROOTS + TR_CM_BYP)]
+    add x2, sp, #(104 + 4 * DV_SIZE)
+    mov x3, x26
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .ccm_fail
+
+8:  mov x0, #0
+    b .ccm_ret
+.ccm_fail:
+    mov x0, #NOT_MINE
+.ccm_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #384
+    ret
+END(change_close_metadata)
 
 NOTE_STACK

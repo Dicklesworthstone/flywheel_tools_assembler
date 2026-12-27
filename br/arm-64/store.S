@@ -32,7 +32,18 @@ st_set:
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tbz x9, #1, 1f                  // F_NO_DB
-    ldr w9, [x19, #SU_HAS_JSONL]
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 05f
+    bl SYM(open_refused_disposition)
+    cmp x0, #1                      // RF_DISP_REFUSE (mutating command)
+    b.ne 05f
+    mov x0, x19
+    mov x1, #2                      // DMG_NO_DB
+    bl SYM(damage_open_failed)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+05: ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 8f
     bl st_has_temp
     cbnz x0, 2f
@@ -60,7 +71,16 @@ st_set:
     add x0, sp, #32
     bl SYM(jsonl_read)
     cbz x0, 7f
-    mov x20, #0
+    bl SYM(jsonl_seq_full)
+    cbz x0, 65f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 65f                // F_NO_DB -> leave to NOT_MINE
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.ne 65f
+    bl SYM(damage_seq_full_err)
+65: mov x20, #0
     b 8f
 7:  str x20, [x19, #SU_CACHE]
 8:  mov x0, x20

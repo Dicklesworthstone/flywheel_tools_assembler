@@ -11685,7 +11685,14 @@ FN(import_jsonl_to_db)
     bl SYM(hold_drop)
     b .Lijd_nm
 .Lijd_bad_file:
-    mov x0, x19
+    bl SYM(jsonl_seq_full)
+    cbz x0, 91f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.ne 91f
+    bl SYM(damage_seq_full_err)
+    b .Lijd_nm
+91: mov x0, x19
     add x1, sp, #IJD_JSONL
     mov x2, x21
     bl imp_bad_file

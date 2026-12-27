@@ -2772,8 +2772,16 @@ FN(cmd_label)
     bl lbl_cmd_change
     b 10f
 3:  cmp x0, #CMD_LABEL_RENAME
-    b.ne 9f
+    b.ne 4f
     bl lbl_cmd_rename
+    b 10f
+4:  cmp x0, #CMD_LABEL_LIST
+    b.ne 5f
+    bl SYM(cmd_label_list)
+    b 10f
+5:  cmp x0, #CMD_LABEL_LIST_ALL
+    b.ne 9f
+    bl SYM(cmd_label_list_all)
     b 10f
 
 9:  mov x0, #NOT_MINE

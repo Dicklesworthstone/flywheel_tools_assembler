@@ -8557,7 +8557,7 @@ p_find_gate_ri_pos:
     b.hs 9f
     ldr x13, [sp, #160]
     mov x14, #24
-    madd x13, x11, x14, x13         // {offset from `[`, p, n}
+    madd x13, x11, x14, x13         // {where in the list, STR}
     ldp x0, x1, [x13, #8]
     sub x15, x0, x22                // byte offset of item in raw_p
     ldr x14, [x10, #24]             // subkind
@@ -16516,54 +16516,12 @@ FN(policy_setup_compat)
     cbnz x0, .psc_nm
     b .psc_routes
 
-22: // CMD_READY: safe iff effective ready_statuses is valid AND equals default ["open"]
-    cmp x21, #CMD_READY
-    b.ne 25f
-    ldp x22, x23, [x20, #POL_READY_GRP]
-    cbz x23, .psc_routes
-    mov x24, #0                     // i
-23: cmp x24, x23
-    b.hs .psc_routes
-    add x9, x22, x24, lsl #4
-    ldp x0, x1, [x9]
-    add x2, sp, #128
-    bl p_trim_uni
-    ldp x0, x1, [sp, #128]
-    cbz x1, 24f
-    add x2, sp, #144
-    bl SYM(policy_uni_lower)
-    // If strict && statuses > 0: must be declared (else emit VALIDATION_FAILED via fault_keep)
-    ldr x9, [x20, #POL_STRICT]
-    cbz x9, 231f
-    ldr x9, [x20, #POL_NSTATUSES]
-    cbz x9, 231f
-    mov x0, x20
-    ldp x1, x2, [sp, #144]
-    bl SYM(policy_status_declared)
-    cbnz x0, 231f
-    ldr x9, [sp, #224]
-    cbz x9, .psc_nm
-    ADDR x9, SYM(g_ctx)
-    ldr x10, [x9, #CTX_OUT_LEN]
-    str x10, [sp, #232]
-    mov x0, x20
-    add x1, sp, #128
-    add x2, sp, #144
-    add x3, sp, #152
-    bl SYM(policy_ready_statuses)
-    b .psc_keep_fault
-231: // Must equal "open" (cmd_ready.S only handles default ["open"])
-    ldp x0, x1, [sp, #144]
-    ADDR x2, p_lit_open
-    bl p_memeq_c
-    cbz x0, .psc_nm
-24: add x24, x24, #1
-    b 23b
-
-25: // Other pure read commands unaffected by valid policy rules (only unknown-key warning)
+22: // Other pure read commands unaffected by valid policy rules (only unknown-key warning)
     cmp x21, #CMD_SHOW
     b.eq .psc_routes
     cmp x21, #CMD_BLOCKED
+    b.eq .psc_routes
+    cmp x21, #CMD_READY             // it asks for the group itself, behind the parent
     b.eq .psc_routes
     cmp x21, #CMD_COMMENTS
     b.eq .psc_routes
@@ -16705,24 +16663,6 @@ FN(policy_setup_compat)
     cbz x20, .psc_done
     ldr x9, [x20, #POL_NUNKNOWN]
     cbz x9, .psc_done
-    // main.S::out_as_note overwrites CTX_NOTE instead of appending; refuse commands that
-    // may call out_as_note (plain list/search/ready/blocked/dep cycles, or TOON --stats)
-    // so an unknown-key warning is never dropped.
-    ADDR x9, SYM(g_ctx)
-    ldr x10, [x9, #CTX_FLAGS]
-    tbnz x10, #4, .psc_nm           // F_TOON (16)
-    tbnz x10, #0, .psc_warn         // F_JSON (1)
-    tbnz x10, #5, .psc_warn         // F_CSV (32)
-    cmp x21, #CMD_LIST
-    b.eq .psc_nm
-    cmp x21, #CMD_SEARCH
-    b.eq .psc_nm
-    cmp x21, #CMD_READY
-    b.eq .psc_nm
-    cmp x21, #CMD_BLOCKED
-    b.eq .psc_nm
-    cmp x21, #CMD_DEP_CYCLES
-    b.eq .psc_nm
 .psc_warn:
     mov x0, x20
     bl SYM(policy_warn_unknown)

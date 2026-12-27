@@ -1722,8 +1722,6 @@ FN(toon_answer)
     b 2f
 1:  bl tn_root
 2:  cbz x22, 7f
-    ldr x9, [x19, #CTX_NOTE + 8]
-    cbnz x9, 8f                     // something is there for standard error already
     ldr x20, [x19, #CTX_OUT_LEN]
     mov x0, #0
     add x1, sp, #64
@@ -1780,7 +1778,7 @@ tn_words: .ascii "\001text\000\000\000"
 #define SAYS_TOON 4
 // The commands with --stats. TOON_STATS counts for them alone
 tn_with_stats: .byte CMD_BLOCKED, CMD_CAPABILITIES, CMD_LIST, CMD_READY, CMD_SCHEDULER, CMD_SCHEMA, CMD_SEARCH, CMD_SHOW, CMD_STATS, CMD_STATUS
-    .byte CMD_COORDINATION_STATUS, CMD_DEP_LIST, CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_ROBOT_DOCS_GUIDE, 0
+    .byte CMD_COORDINATION_STATUS, CMD_DEP_LIST, CMD_QUERY_RUN, CMD_ROBOT_DOCS_GUIDE, 0
 TEXT
 
 // tn_env(x0 = "NAME="): the value as STR in x0, x1 if it is there and UTF-8, else 0

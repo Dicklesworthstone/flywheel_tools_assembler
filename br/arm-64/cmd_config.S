@@ -3023,9 +3023,9 @@ cf_stat_mode:
 #endif
     ret
 
-// cf_detect_no_tracker() -> x0 = 1 if definitely NO .beads/_beads/.git worktree or env override, else 0.
+// uint64_t tracker_missing(void): 1 if there is no tracker for sure: no .beads, _beads or .git file here or above, and none named by the environment. Else 0
 .p2align 2
-cf_detect_no_tracker:
+FN(tracker_missing)
     sub sp, sp, #(80 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -3141,6 +3141,7 @@ cf_detect_no_tracker:
     ldp x29, x30, [sp]
     add sp, sp, #(80 + STAT_STRUCT)
     ret
+END(tracker_missing)
 
 // cf_user_config_path(x0 = STR *out) -> x0 = 1 ok, 0 if HOME missing/empty.
 .p2align 2
@@ -3360,9 +3361,9 @@ cf_clear_toon:
     str x10, [x9, #CTX_FLAGS]
     ret
 
-// cf_db_precheck(x0 = SETUP *setup) -> 0 if DB readable & clean (no pending merge, valid schema), else NOT_MINE.
+// int64_t db_precheck(SETUP *setup): 0 if its database can be read and no merge is pending, else NOT_MINE. For commands that lock it and change something else
 .p2align 2
-cf_db_precheck:
+FN(db_precheck)
     sub sp, sp, #(32 + DB_SIZE)
     stp x29, x30, [sp]
     mov x29, sp
@@ -3387,6 +3388,7 @@ cf_db_precheck:
     ldp x29, x30, [sp]
     add sp, sp, #(32 + DB_SIZE)
     ret
+END(db_precheck)
 
 // ============================================================================
 // DB `config` table deletion helpers (for `config delete`)
@@ -3683,10 +3685,10 @@ FN(cmd_config_set)
     ldr w9, [sp, #(CS_SETUP + SU_HAS_DB)]
     cbz w9, 25f
     add x0, sp, #CS_SETUP
-    bl cf_db_precheck
+    bl SYM(db_precheck)
     cbnz x0, .ccs_not_mine
     b 25f
-21: bl cf_detect_no_tracker
+21: bl SYM(tracker_missing)
     cbz x0, .ccs_not_mine
 
 25: // 3. Parse arguments: 1 word ("key=val") or 2 words ("key" "val")
@@ -4228,7 +4230,7 @@ FN(cmd_config_delete)
     add x4, x19, #CD_P_PATH
     bl cf_path_join
     b 25f
-21: bl cf_detect_no_tracker
+21: bl SYM(tracker_missing)
     cbz x0, .ccd_not_mine
 
 25: // Resolve user and legacy config paths (optional if HOME missing)
@@ -4283,7 +4285,7 @@ FN(cmd_config_delete)
     cbz w10, 32f
     // Existing DB: verify readable & clean (for both --no-db pending-merge check and normal delete)
     add x0, x19, #CD_SETUP
-    bl cf_db_precheck
+    bl SYM(db_precheck)
     cbnz x0, .ccd_not_mine
     b 40f
 
@@ -4675,6 +4677,14 @@ FN(cmd_config)
     b.eq 1f
     cmp x0, #CMD_CONFIG_DELETE
     b.eq 2f
+    cmp x0, #CMD_CONFIG_LIST
+    b.eq 3f
+    cmp x0, #CMD_CONFIG_GET
+    b.eq 4f
+    cmp x0, #CMD_CONFIG_PATH
+    b.eq 5f
+    cmp x0, #CMD_CONFIG_SCHEMA
+    b.eq 6f
     mov x0, #NOT_MINE
     ldp x29, x30, [sp], #16
     ret
@@ -4682,6 +4692,14 @@ FN(cmd_config)
     b SYM(cmd_config_set)
 2:  ldp x29, x30, [sp], #16
     b SYM(cmd_config_delete)
+3:  ldp x29, x30, [sp], #16
+    b SYM(cmd_config_list)
+4:  ldp x29, x30, [sp], #16
+    b SYM(cmd_config_get)
+5:  ldp x29, x30, [sp], #16
+    b SYM(cmd_config_path)
+6:  ldp x29, x30, [sp], #16
+    b SYM(cmd_config_schema)
 END(cmd_config)
 
 NOTE_STACK

@@ -16,6 +16,8 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder.
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
+  --git 'DATE WORDS'   runs git with these words in the tracker's folder, as somebody at this date
+  @NAME                the settings that a line `@NAME SETTING ..` further up in the file gives this name
 
 Not compared, since it is known and stands in the beads: row numbers of metadata, config and export_hashes, the three rows jsonl_mtime,
 jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database, and the order of rows that varies in br itself
@@ -46,9 +48,11 @@ ISSUES = [
      "created_by": "ann", "updated_at": "2025-03-05T10:00:00Z", "closed_at": "2025-03-05T10:00:00Z", "close_reason": "done", **COMMON}]
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
+LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+")          # a process and its time in the name of a file, and a file's age
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode")
+WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode", "--git")
 
 
 def wrong(text):
@@ -73,6 +77,14 @@ def tables_of(file, mask):
     out["metadata"] = [r if r[0] not in ("jsonl_content_hash", "jsonl_row_hashes") else (r[0], "HASH") for r in out["metadata"]]
     con.close()
     return out
+
+
+def apart(a, b):
+    """the two as they print, and of long ones the part where they differ"""
+    a, b = repr(a), repr(b)
+    at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    at = 0 if at < 500 or b.startswith("(97,") else at - 100
+    return [f"  br:   {a[at:at + 600]}", f"  port: {b[at:at + 600]}"]
 
 
 def compare(port, words, base):
@@ -113,6 +125,8 @@ def compare(port, words, base):
             env.pop(value, None)
         elif word == "--env":
             env[value.partition("=")[0]] = value.partition("=")[2]
+        elif word == "--git":
+            place_it.append((word, *value.partition(" ")[::2]))
         elif word in WITH_VALUE:
             place_it.append((word, *value.partition("=")[::2]))
         else:
@@ -126,7 +140,7 @@ def compare(port, words, base):
     said, left = {}, {}
 
     def mask(value):
-        out = HASH.sub(r"\1HASH", NOW.sub("NOW", str(value)))
+        out = LOCK.sub(r"\1HASH", HASH.sub(r"\1HASH", STAMP.sub("STAMP", NOW.sub("NOW", str(value)))))
         return out.replace(str(base / "br"), "PLACE").replace(str(base / "port"), "PLACE")
 
     for side, program in (("br", shutil.which("br")), ("port", port)):
@@ -135,6 +149,11 @@ def compare(port, words, base):
         (base / side / "home").mkdir()
         (place / ".beads/issues.jsonl").write_text(text)
         for kind, path, what in place_it:
+            if kind == "--git":
+                me = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+                me |= {f"GIT_{who}_{key}": v for who in ("AUTHOR", "COMMITTER") for key, v in (("DATE", path), ("NAME", "ann"), ("EMAIL", "ann@a.example"))}
+                subprocess.run(["git", *shlex.split(what)], cwd=place, env=os.environ | me, capture_output=True, check=True)
+                continue
             to = place / path
             to.parent.mkdir(parents=True, exist_ok=True)
             if kind == "--put":
@@ -165,11 +184,11 @@ def compare(port, words, base):
     out = []
     for run, a, b in zip(runs, said["br"], said["port"]):
         if a != b:
-            out += [f"answer of {shlex.join(run)}", f"  br:   {a!r:.600}", f"  port: {b!r:.600}"]
+            out += [f"answer of {shlex.join(run)}", *apart(a, b)]
     for what in ("files", "issues.jsonl", "last-touched"):
         a, b = left["br"][what], left["port"][what]
         if a != b:
-            out += [what, f"  br:   {a!r:.600}", f"  port: {b!r:.600}"]
+            out += [what, *apart(a, b)]
     a, b = left["br"]["db"], left["port"]["db"]
     if (a is None) != (b is None):
         out.append(f"only {'the port' if a is None else 'br'} has a database")
@@ -181,6 +200,17 @@ def compare(port, words, base):
                 out += [f"  br:   {str(r):.500}" for r in one or [] if r not in (two or [])][:4]
                 out += [f"  port: {str(r):.500}" for r in two or [] if r not in (one or [])][:4]
     return out
+
+
+def lines_of(file, only):
+    names = {}
+    for line in pathlib.Path(file).read_text().splitlines():
+        if line.startswith("@") and "--" not in (words := shlex.split(line)):
+            names[words[0]] = words[1:]
+        elif line.strip() and not line.startswith("#") and only in line:
+            words = shlex.split(line)
+            cut = words.index("--") if "--" in words else 0
+            yield [w for word in words[:cut] for w in (names.get(word, [word]) if word.startswith("@") else [word])] + words[cut:]
 
 
 def main():
@@ -202,8 +232,7 @@ def main():
     if "--" in words:
         lines = [words]
     else:
-        lines = [shlex.split(line) for file in words for line in pathlib.Path(file).read_text().splitlines()
-                 if line.strip() and not line.startswith("#") and only in line]     # they are counted from 1, without the comments
+        lines = [line for file in words for line in lines_of(file, only)]           # they are counted from 1, without comments and names
     if not lines:
         wrong("nothing to run")
 

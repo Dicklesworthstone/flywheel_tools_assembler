@@ -46,6 +46,8 @@
 #define FK_COMMENTS    18
 #define FK_GATES       19
 
+BSS_SYM(jl_seq_full, 8, 3)
+
 // byte_class[0..127] bit masks
 #define BC_JSON_WS   0x01
 #define BC_ASCII_WS  0x02
@@ -132,6 +134,8 @@ FN(jsonl_read)
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
     // [sp, #96 .. #207] = PSTATE (112 bytes), in it [sp, #176] = is there a wisp
+    ADDR x9, SYM(jl_seq_full)
+    str xzr, [x9]
     str xzr, [sp, #176]
     str xzr, [sp, #(96 + PS_DUP_CMTS)]
 
@@ -330,6 +334,13 @@ FN(jsonl_read)
     ldp x29, x30, [sp], #208
     ret
 END(jsonl_read)
+
+// int64_t jsonl_seq_full(void): 1 if the last jsonl_read overflowed i64::MAX comment AUTOINCREMENT, else 0.
+FN(jsonl_seq_full)
+    ADDR x9, SYM(jl_seq_full)
+    ldr x0, [x9]
+    ret
+END(jsonl_seq_full)
 
 // jl_drop_wisps(x0 = PSTATE *): the issues without the wisps, closed up, and their table made again
 jl_drop_wisps:
@@ -1488,6 +1499,25 @@ jl_bytes_eq:
 3:  mov x0, #0
     ret
 
+// jl_decoded(p, n, has escapes) -> the text that a JSON string stands for, or 0 for NOT_MINE; x1 its length. No NUL: br's own validator refuses that
+jl_decoded:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    cbz x2, 9f
+    add x2, sp, #16
+    bl SYM(json_unescape)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #16]
+    mov x9, #0
+1:  cmp x9, x1
+    b.hs 9f
+    ldrb w10, [x0, x9]
+    add x9, x9, #1
+    cbnz w10, 1b
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+
 // ============================================================================
 // jl_norm_status(x0=p, x1=n) -> x0=out_p (0 on err), x1=out_n
 // Normalizes ASCII status (len <= 50) per Issues.antt `status_of`.
@@ -1786,7 +1816,8 @@ jl_number_comments:
     cmp x23, #0
     b.gt 9f
 4:  ldr x23, [x19, #PS_CID_LAST]
-    add x23, x23, #1
+    adds x23, x23, #1
+    b.vs 95f
     str x23, [x24, #C_NUMBER]
     mov x0, x19
     mov x1, x23
@@ -1809,6 +1840,9 @@ jl_number_comments:
     b 1b
 8:  mov x0, #0
     b 10f
+95: ADDR x9, SYM(jl_seq_full)
+    mov x10, #1
+    str x10, [x9]
 9:  mov x0, #NOT_MINE
 10: ldr x25, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -3238,10 +3272,12 @@ jl_parse_issue:
     mov x1, x20
     bl jl_scan_string
     cbz x0, .Lpi_fail
-    cbnz x3, .Lpi_fail              // escape in status -> NOT_MINE
     mov x19, x0
     mov x0, x1
     mov x1, x2
+    mov x2, x3
+    bl jl_decoded
+    cbz x0, .Lpi_fail
     bl jl_norm_status
     cbz x0, .Lpi_fail
     stp x0, x1, [x21, #I_STATUS]
@@ -3252,12 +3288,14 @@ jl_parse_issue:
     mov x1, x20
     bl jl_scan_string
     cbz x0, .Lpi_fail
-    cbnz x3, .Lpi_fail              // escape in issue_type -> NOT_MINE
     mov x19, x0
-    cmp x2, #50
-    b.hi .Lpi_fail
     mov x0, x1
     mov x1, x2
+    mov x2, x3
+    bl jl_decoded
+    cbz x0, .Lpi_fail
+    cmp x1, #50
+    b.hi .Lpi_fail
     bl jl_lower_ascii
     cbz x0, .Lpi_fail
     stp x0, x1, [x21, #I_TYPE]
@@ -3278,8 +3316,14 @@ jl_parse_issue:
     mov x1, x20
     bl jl_scan_string
     cbz x0, .Lpi_fail
-    cbnz x3, .Lpi_fail              // escape in external_ref -> NOT_MINE
     mov x19, x0
+    mov x0, x1
+    mov x1, x2
+    mov x2, x3
+    bl jl_decoded
+    cbz x0, .Lpi_fail
+    mov x2, x1
+    mov x1, x0
     // White space at its ends doesn't count, and inside there is none
     ADDR x9, byte_class
     mov x10, #0

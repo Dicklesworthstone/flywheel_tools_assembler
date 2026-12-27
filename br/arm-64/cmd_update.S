@@ -207,7 +207,60 @@
 #define UE_WHOLE_NOW_STR    400     // STR (16)
 #define UE_MAX_CMT_ID       416     // u64
 #define UE_NEXT_CMT_ID      424     // u64
-#define UE_SIZE             448
+#define UE_POLICY           448     // POLICY *
+#define UE_DB               456     // DB * (in u_exec_txn DB mode)
+#define UE_CAP_WARNS        464     // POLICY_CAP_WARN *
+#define UE_NCAP_WARNS       472     // u64
+#define UE_SIZE             480
+
+// Policy struct offsets (matching policy.S & api.h)
+#define PMC_ID              0
+#define PMC_FROM            16
+#define PMC_TO              32
+#define PMC_TYPE            48
+#define PMC_ACCEPT          64
+#define PMC_PREREQ          80
+#define PMC_DESC            96
+#define PMC_DESIGN          112
+#define PMC_NOTES           128
+#define PMC_LABELS          144
+#define PMC_NLABELS         152
+#define PMC_PRIORITY        160
+#define PMC_COMMENT         168
+#define PMC_HAS_CMT         184
+#define PMC_SIZE            192
+
+#define PCI_HAS_ACTING      56
+#define PCI_SIZE            88
+
+#define PCM_ID              0
+#define PCM_FROM            16
+#define PCM_TO              32
+#define PCM_TYPE            48
+#define PCM_CUR_ASGN        64
+#define PCM_PRO_ASGN        80
+#define PCM_SIZE            96
+
+#define PCC_SET             0
+#define PCC_MOVES           8
+#define PCC_NMOVES          16
+#define PCC_OCC             24
+#define PCC_NOCC            32
+#define PCC_EXEMPTS         40
+#define PCC_NEXEMPTS        48
+#define PCC_ACTOR           56
+#define PCC_HARNESS         72
+#define PCC_SESSION         88
+#define PCC_NOW_SEC         104
+#define PCC_SIZE            112
+
+#define PCW_WARN_TEXT       192
+#define PCW_WARN_JSON       208
+#define PCW_SIZE            224
+
+#define PMF_CHECK_GRAPH         1
+#define PMF_HAS_DB_GATE_HISTORY 2
+#define PMF_CHECK_SAME_COMMENT  4
 
 // U_VALS struct (allocated in arena, 576 bytes; LINE at 368, SETUP at 400)
 #define UV_TITLE            0       // STR
@@ -473,6 +526,14 @@ TEXT_LIT u_j_nt_open,       ",\"notes\":{\"appended\":"
 TEXT_LIT u_j_nt_appt,       ",\"applied\":true,\"chars_before\":"
 TEXT_LIT u_j_nt_appf,       ",\"applied\":false,\"chars_before\":"
 TEXT_LIT u_j_nt_after,      ",\"chars_after\":"
+TEXT_LIT u_j_wrap_open,     "{\"updated\":"
+TEXT_LIT u_j_wrap_mid,      ",\"warnings\":["
+TEXT_LIT u_j_wrap_end,      "]}\n"
+TEXT_LIT u_t_warn_pfx,      "Warning: "
+u_s_table:                  .ascii "table"
+u_s_ghist:                  .ascii "gate_result_history"
+u_s_cap_ex:                 .ascii "capacity_exemptions"
+u_s_task:                   .ascii "task"
 TEXT_LIT u_j_nt_text,       ",\"text\":"
 TEXT_LIT u_t_ac_hdr1,       " acceptance criteria ("
 TEXT_LIT u_t_ac_hdr_s,      " item)\n"
@@ -2452,28 +2513,10 @@ u_resolve_acc_sel:
     b .uras_ret
 
 .uras_text:
-    // Require ASCII for needle & all task texts (Unicode case-folding safety -> NOT_MINE)
+    // Exact Rust Unicode 17.0 str::to_lowercase() via policy_uni_lower (S45.1)
     ldp x0, x1, [x19, #UAS_VAL]
-    mov x24, x1
-    bl SYM(k_ascii)
-    cmp x0, x24
-    b.ne .uras_not_mine
-    mov x25, #0
-10: cmp x25, x21
-    b.hs 11f
-    mov x9, #UTK_SIZE
-    madd x10, x25, x9, x20
-    ldp x0, x1, [x10, #UTK_TEXT]
-    mov x24, x1
-    bl SYM(k_ascii)
-    cmp x0, x24
-    b.ne .uras_not_mine
-    add x25, x25, #1
-    b 10b
-
-11: ldp x0, x1, [x19, #UAS_VAL]
     add x2, sp, #96
-    bl u_ascii_lower
+    bl SYM(policy_uni_lower)
 
     // Allocate matches array u64[ntasks]
     lsl x0, x21, #3
@@ -2489,7 +2532,7 @@ u_resolve_acc_sel:
     madd x10, x25, x9, x20
     ldp x0, x1, [x10, #UTK_TEXT]
     add x2, sp, #112
-    bl u_ascii_lower
+    bl SYM(policy_uni_lower)
     ldp x0, x1, [sp, #112]
     ldp x2, x3, [sp, #96]
     bl u_str_eq
@@ -2515,7 +2558,7 @@ u_resolve_acc_sel:
     madd x10, x25, x9, x20
     ldp x0, x1, [x10, #UTK_TEXT]
     add x2, sp, #112
-    bl u_ascii_lower
+    bl SYM(policy_uni_lower)
     ldp x0, x1, [sp, #96]
     ldp x2, x3, [sp, #112]
     bl u_contains_bytes
@@ -3812,6 +3855,593 @@ u_has_policy_file:
 9:  ldp x29, x30, [sp], #(32 + STAT_STRUCT)
     ret
 
+// u_open_setup(x0 = U_CTX *ctx) -> 0 or NOT_MINE.
+// Calls setup_open first to preserve all CTX_FAULT diagnostics; if policy_setup_compat refused a valid policy.yaml,
+// falls back to setup_open_base and verifies routes.jsonl has no external targets (or id-less with routes).
+.p2align 2
+u_open_setup:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64]      = ROUTES *rt
+    // [sp, #72..87]  = STR word
+    // [sp, #88..103] = STR target_dir
+    // [sp, #104]     = u64 is_local
+    mov x19, x0                     // ctx
+    ldr x20, [x19, #UC_VALS]
+    add x0, x20, #UV_SETUP
+    bl SYM(setup_open)
+    cbz x0, 80f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 95f
+    add x0, x20, #UV_SETUP
+    bl SYM(setup_open_base)
+    cbnz x0, 95f
+    str xzr, [sp, #64]
+    add x0, x20, #UV_SETUP
+    add x1, sp, #64
+    bl SYM(routes_load)
+    cbnz x0, 95f
+    ldr x21, [sp, #64]              // rt
+    cbz x21, 80f
+    ldr w22, [x20, #(UV_LINE + L_NWORDS)]
+    cbz w22, 95f                    // id-less with routes -> NOT_MINE
+    ldr x23, [x20, #(UV_LINE + L_WORDS)]
+    mov x24, #0
+1:  cmp x24, x22
+    b.hs 80f
+    ldr x0, [x23, x24, lsl #3]
+    str x0, [sp, #72]
+    bl u_c_len
+    str x0, [sp, #80]
+    mov x0, x21
+    add x1, sp, #72
+    add x2, sp, #88
+    add x3, sp, #104
+    bl SYM(routes_resolve_one)
+    cbnz x0, 95f
+    ldr x9, [sp, #104]
+    cbz x9, 95f
+    add x24, x24, #1
+    b 1b
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// u_master_tbl_cb(x0 = const DB_ROW *row, x1 = { STR name; uint32_t root; } *st) -> 1 when table found.
+.p2align 2
+u_master_tbl_cb:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+0:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #120
+    b.lo 0b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, u_s_table
+    mov x3, #5
+    bl u_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x19, #0]
+    bl u_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x19, #16]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+
+// u_table_nonempty(x0 = const DB *db, x1 = tbl_p, x2 = tbl_n) -> 0 (absent/empty), 1 (non-empty), NOT_MINE (err).
+.p2align 2
+u_table_nonempty:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR name
+    // [sp, #48..51] = u32 root
+    mov x19, x0
+    cbz x19, 80f
+    stp x1, x2, [sp, #32]
+    str wzr, [sp, #48]
+    mov w1, #1
+    ADDR x2, u_master_tbl_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldr w1, [sp, #48]
+    cbz w1, 80f
+    mov x0, x19
+    ADDR x2, u_has_row_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// u_check_policy_early(x0 = U_CTX *ctx) -> 0 ok, >0 emitted validation error, or NOT_MINE.
+// Runs right after Step 3 (before Steps 4-11), matching update.rs: policy_validate_status + policy_check_transition.
+.p2align 2
+u_check_policy_early:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR from_st
+    // [sp, #80..95] = STR prosp_type
+    mov x19, x0                     // ctx
+    ldr x20, [x19, #UC_HAS]
+    mov x9, #(UH_CLAIM | UH_STATUS)
+    tst x20, x9
+    b.eq 80f
+    ldr x9, [x19, #UC_EXT]
+    ldr x21, [x9, #UE_POLICY]
+    cbz x21, 80f
+
+    // 1. Validate target status against workflow.strict + statuses
+    mov x0, x21
+    ldp x1, x2, [x19, #UC_STATUS_NORM]
+    bl SYM(policy_validate_status)
+    cbnz x0, 99f
+
+    // 2. Check transition graph + class_transitions for each target whose status changes
+    ldr x22, [x19, #UC_NTARGETS]
+    ldr x23, [x19, #UC_TARGETS]
+    mov x24, #0
+1:  cmp x24, x22
+    b.hs 80f
+    mov x9, #UT_SIZE
+    madd x10, x24, x9, x23
+    ldr x11, [x10, #UT_SET_IDX]
+    ldr x12, [x19, #UC_SET]
+    ldr x12, [x12, #S_ISSUES]
+    mov x13, #ISSUE_SIZE
+    madd x14, x11, x13, x12         // iss
+    str x14, [sp, #96]
+    mov x0, x14
+    mov x1, #I_STATUS
+    add x2, sp, #64
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldp x0, x1, [sp, #64]
+    ldp x2, x3, [x19, #UC_STATUS_NORM]
+    bl u_str_eq
+    cbnz x0, 5f                     // same status -> skip graph check
+
+    // Prospective type: UC_TYPE_NORM if UB_TYPE, else iss->I_TYPE (default "task")
+    tbz x20, #UB_TYPE, 2f
+    ldp x9, x10, [x19, #UC_TYPE_NORM]
+    stp x9, x10, [sp, #80]
+    b 3f
+2:  ldr x0, [sp, #96]
+    mov x1, #I_TYPE
+    add x2, sp, #80
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldr x10, [sp, #88]
+    cbnz x10, 3f
+    ADDR x9, u_s_task
+    mov x10, #4
+    stp x9, x10, [sp, #80]
+3:  mov x0, x21
+    add x1, sp, #64                 // from
+    add x2, x19, #UC_STATUS_NORM    // to
+    add x3, sp, #80                 // type
+    bl SYM(policy_check_transition)
+    cbnz x0, 99f
+5:  add x24, x24, #1
+    b 1b
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// u_check_policy_late(x0 = U_CTX *ctx) -> 0 ok, >0 emitted policy/capacity error, or NOT_MINE.
+// Runs right after Step 12b (same-status transition-comment check), before Step 12c comment/IssueValidator:
+// checks policy_check_move (required_fields + gates) on prospective post-update issue state, then policy_check_capacity
+// (storing soft-limit warnings into ext->UE_CAP_WARNS / UE_NCAP_WARNS).
+.p2align 2
+u_check_policy_late:
+    sub sp, sp, #496
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
+    // [sp, #288..375] = POLICY_CAP_INFO (88B)
+    // [sp, #376..487] = POLICY_CAP_CTX (112B)
+    // [sp, #488..495] = pm_flags (u64)
+    mov x19, x0                     // ctx
+    ldr x20, [x19, #UC_HAS]
+    mov x9, #(UH_CLAIM | UH_STATUS)
+    tst x20, x9
+    b.eq 80f
+    ldr x21, [x19, #UC_EXT]
+    ldr x22, [x21, #UE_POLICY]
+    cbz x22, 80f
+
+    // Detect DB gate_result_history rows if workflow.gates non-empty; always check same-status --transition-comment per target!
+    mov x23, #PMF_CHECK_SAME_COMMENT
+    mov x0, x22
+    bl SYM(policy_has_gates)
+    cbz x0, 1f
+    ldr x0, [x21, #UE_DB]
+    cbz x0, 1f
+    ADDR x1, u_s_ghist
+    mov x2, #19
+    bl u_table_nonempty
+    tbnz x0, #63, 95f
+    cbz x0, 1f
+    orr x23, x23, #PMF_HAS_DB_GATE_HISTORY
+1:  str x23, [sp, #488]
+
+    // ---- Pass 1: policy_check_move on every atomic moving target ----
+    ldr x24, [x19, #UC_NTARGETS]
+    ldr x25, [x19, #UC_TARGETS]
+    mov x26, #0                     // ti
+10: cmp x26, x24
+    b.hs 40f
+    mov x9, #UT_SIZE
+    madd x27, x26, x9, x25          // tgt
+    ldr x9, [x27, #UT_IS_ATOMIC]
+    cbz x9, 39f
+    ldr x10, [x27, #UT_SET_IDX]
+    ldr x11, [x19, #UC_SET]
+    ldr x11, [x11, #S_ISSUES]
+    mov x12, #ISSUE_SIZE
+    madd x28, x10, x12, x11         // iss
+
+    // Zero POLICY_MOVE_CTX at [sp, #96..287]
+    add x9, sp, #96
+    mov x10, #0
+11: add x11, x9, x10
+    stp xzr, xzr, [x11]
+    add x10, x10, #16
+    cmp x10, #PMC_SIZE
+    b.lo 11b
+
+    ldp x9, x10, [x27, #UT_ID]
+    stp x9, x10, [sp, #(96 + PMC_ID)]
+    mov x0, x28
+    mov x1, #I_STATUS
+    add x2, sp, #(96 + PMC_FROM)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+    ldp x9, x10, [x19, #UC_STATUS_NORM]
+    stp x9, x10, [sp, #(96 + PMC_TO)]
+
+    // Prospective type
+    tbz x20, #UB_TYPE, 12f
+    ldp x9, x10, [x19, #UC_TYPE_NORM]
+    stp x9, x10, [sp, #(96 + PMC_TYPE)]
+    b 13f
+12: mov x0, x28
+    mov x1, #I_TYPE
+    add x2, sp, #(96 + PMC_TYPE)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+13: // Prospective acceptance_criteria: UT_ACC_CHANGED -> UT_NEW_AC; else UB_AC -> UV_AC; else iss->I_ACCEPTANCE
+    ldr x9, [x27, #UT_ACC_CHANGED]
+    cbz x9, 14f
+    ldp x9, x10, [x27, #UT_NEW_AC]
+    stp x9, x10, [sp, #(96 + PMC_ACCEPT)]
+    b 16f
+14: tbz x20, #UB_AC, 15f
+    ldr x9, [x19, #UC_VALS]
+    ldp x9, x10, [x9, #UV_AC]
+    stp x9, x10, [sp, #(96 + PMC_ACCEPT)]
+    b 16f
+15: mov x0, x28
+    mov x1, #I_ACCEPTANCE
+    add x2, sp, #(96 + PMC_ACCEPT)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+16: // Prospective prerequisites
+    tbz x20, #UB_PREREQ, 17f
+    ldr x9, [x19, #UC_VALS]
+    ldp x9, x10, [x9, #UV_PREREQ]
+    stp x9, x10, [sp, #(96 + PMC_PREREQ)]
+    b 18f
+17: mov x0, x28
+    mov x1, #I_PREREQUISITES
+    add x2, sp, #(96 + PMC_PREREQ)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+18: // Prospective description
+    tbz x20, #UB_DESC, 19f
+    ldr x9, [x19, #UC_VALS]
+    ldp x9, x10, [x9, #UV_DESC]
+    stp x9, x10, [sp, #(96 + PMC_DESC)]
+    b 20f
+19: mov x0, x28
+    mov x1, #I_DESCRIPTION
+    add x2, sp, #(96 + PMC_DESC)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+20: // Prospective design
+    tbz x20, #UB_DESIGN, 21f
+    ldr x9, [x19, #UC_VALS]
+    ldp x9, x10, [x9, #UV_DESIGN]
+    stp x9, x10, [sp, #(96 + PMC_DESIGN)]
+    b 22f
+21: mov x0, x28
+    mov x1, #I_DESIGN
+    add x2, sp, #(96 + PMC_DESIGN)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+22: // Prospective notes: UT_NOTES_APPLIED -> UT_NEW_NOTES; else UB_NOTES -> UV_NOTES; else iss->I_NOTES
+    ldr x9, [x27, #UT_NOTES_APPLIED]
+    cbz x9, 23f
+    ldp x9, x10, [x27, #UT_NEW_NOTES]
+    stp x9, x10, [sp, #(96 + PMC_NOTES)]
+    b 25f
+23: tbz x20, #UB_NOTES, 24f
+    ldr x9, [x19, #UC_VALS]
+    ldp x9, x10, [x9, #UV_NOTES]
+    stp x9, x10, [sp, #(96 + PMC_NOTES)]
+    b 25f
+24: mov x0, x28
+    mov x1, #I_NOTES
+    add x2, sp, #(96 + PMC_NOTES)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+25: // Prospective labels: compute via u_compute_labels if UH_HAS_LABELS, else iss->I_LABELS
+    tst x20, #UH_HAS_LABELS
+    b.eq 26f
+    mov x0, x19
+    mov x1, x28
+    mov x2, x27
+    bl u_compute_labels
+    cbnz x0, 26f                    // if >64 labels, fall through to normal IssueValidator / label cap error
+    ldp x9, x10, [x27, #UT_LBL_AFTER]
+    stp x9, x10, [sp, #(96 + PMC_LABELS)]
+    b 27f
+26: ldr x9, [x28, #I_LABELS]
+    ldr w10, [x28, #I_NLABELS]
+    stp x9, x10, [sp, #(96 + PMC_LABELS)]
+
+27: // Prospective priority
+    tbz x20, #UB_PRIORITY, 28f
+    ldr x9, [x19, #UC_PRIO_VAL]
+    b 29f
+28: ldr w9, [x28, #I_PRIORITY]
+29: str x9, [sp, #(96 + PMC_PRIORITY)]
+
+    // Optional --transition-comment
+    tbz x20, #UB_TRANS_CMT, 30f
+    ldp x9, x10, [x21, #UE_TCMT_RAW]
+    stp x9, x10, [sp, #(96 + PMC_COMMENT)]
+    mov x9, #1
+    str x9, [sp, #(96 + PMC_HAS_CMT)]
+
+30: mov x0, x22
+    add x1, sp, #96
+    ldr x2, [sp, #488]
+    mov x3, #0
+    mov x4, #0
+    bl SYM(policy_check_move)
+    cbnz x0, 99f
+
+39: add x26, x26, #1
+    b 10b
+
+40: // ---- Pass 2: workflow.capacity check (after policy_check_move, matching sqlite.rs:7716) ----
+    mov x0, x22
+    bl SYM(policy_has_capacity)
+    cbz x0, 80f
+
+    mov x0, x22
+    add x1, sp, #288
+    bl SYM(policy_capacity_info)
+    ldr x9, [sp, #(288 + PCI_HAS_ACTING)]
+    cbnz x9, 95f
+
+    ldr x0, [x21, #UE_DB]
+    cbz x0, 41f
+    ADDR x1, u_s_cap_ex
+    mov x2, #19
+    bl u_table_nonempty
+    cbnz x0, 95f
+
+41: // Build POLICY_CAP_MOVE[] for moving atomic targets
+    mov x9, #PCM_SIZE
+    mul x0, x24, x9
+    bl SYM(arena_alloc)
+    mov x23, x0                     // moves
+    mov x26, #0                     // nmoves -> store in [sp, #488] temporarily? No, use x26=ti and [sp, #488]=nmoves!
+    str xzr, [sp, #488]
+42: cmp x26, x24
+    b.hs 50f
+    mov x9, #UT_SIZE
+    madd x27, x26, x9, x25
+    ldr x9, [x27, #UT_IS_ATOMIC]
+    cbz x9, 49f
+    ldr x10, [x27, #UT_SET_IDX]
+    ldr x11, [x19, #UC_SET]
+    ldr x11, [x11, #S_ISSUES]
+    mov x12, #ISSUE_SIZE
+    madd x28, x10, x12, x11         // iss
+
+    mov x0, x28
+    mov x1, #I_STATUS
+    add x2, sp, #96                 // scratch STR
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldp x0, x1, [sp, #96]
+    ldp x2, x3, [x19, #UC_STATUS_NORM]
+    bl u_str_eq
+    cbnz x0, 49f                    // same status -> skip
+
+    ldr x10, [sp, #488]             // nmoves
+    mov x9, #PCM_SIZE
+    madd x9, x10, x9, x23           // &moves[nmoves]
+    stp xzr, xzr, [x9, #0]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    stp xzr, xzr, [x9, #48]
+    stp xzr, xzr, [x9, #64]
+    stp xzr, xzr, [x9, #80]
+    ldp x11, x12, [x27, #UT_ID]
+    stp x11, x12, [x9, #PCM_ID]
+    ldp x11, x12, [sp, #96]
+    stp x11, x12, [x9, #PCM_FROM]
+    ldp x11, x12, [x19, #UC_STATUS_NORM]
+    stp x11, x12, [x9, #PCM_TO]
+
+    // Prospective type
+    tbz x20, #UB_TYPE, 43f
+    ldp x11, x12, [x19, #UC_TYPE_NORM]
+    stp x11, x12, [x9, #PCM_TYPE]
+    b 44f
+43: mov x0, x28
+    mov x1, #I_TYPE
+    add x2, x9, #PCM_TYPE
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldr x10, [sp, #488]
+    mov x9, #PCM_SIZE
+    madd x9, x10, x9, x23
+    ldr x11, [x9, #(PCM_TYPE + 8)]
+    cbnz x11, 44f
+    ADDR x11, u_s_task
+    mov x12, #4
+    stp x11, x12, [x9, #PCM_TYPE]
+
+44: // current_assignee (trimmed; empty -> {0,0})
+    mov x0, x28
+    mov x1, #I_ASSIGNEE
+    add x2, sp, #96
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #112
+    bl u_trim_utf8
+    ldr x10, [sp, #488]
+    mov x9, #PCM_SIZE
+    madd x9, x10, x9, x23
+    ldp x11, x12, [sp, #112]
+    cbz x12, 45f
+    stp x11, x12, [x9, #PCM_CUR_ASGN]
+
+45: // prospective_assignee: UB_ASSIGNEE -> trimmed UV_ASSIGNEE; else UB_CLAIM -> trimmed UC_ACTOR; else current_assignee
+    tbz x20, #UB_ASSIGNEE, 46f
+    ldr x11, [x19, #UC_VALS]
+    ldp x0, x1, [x11, #UV_ASSIGNEE]
+    add x2, sp, #112
+    bl u_trim_utf8
+    b 47f
+46: tbz x20, #UB_CLAIM, 48f
+    ldp x0, x1, [x19, #UC_ACTOR]
+    add x2, sp, #112
+    bl u_trim_utf8
+47: ldr x10, [sp, #488]
+    mov x9, #PCM_SIZE
+    madd x9, x10, x9, x23
+    ldp x11, x12, [sp, #112]
+    cbz x12, 485f
+    stp x11, x12, [x9, #PCM_PRO_ASGN]
+    b 485f
+48: ldp x11, x12, [x9, #PCM_CUR_ASGN]
+    stp x11, x12, [x9, #PCM_PRO_ASGN]
+485:
+    ldr x10, [sp, #488]
+    add x10, x10, #1
+    str x10, [sp, #488]
+49: add x26, x26, #1
+    b 42b
+
+50: ldr x26, [sp, #488]             // nmoves
+    cbz x26, 80f
+    add x9, sp, #376
+    stp xzr, xzr, [x9, #0]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    stp xzr, xzr, [x9, #48]
+    stp xzr, xzr, [x9, #64]
+    stp xzr, xzr, [x9, #80]
+    stp xzr, xzr, [x9, #96]
+    ldr x10, [x19, #UC_SET]
+    str x10, [x9, #PCC_SET]
+    str x23, [x9, #PCC_MOVES]
+    str x26, [x9, #PCC_NMOVES]
+    ldp x10, x11, [x19, #UC_ACTOR]
+    stp x10, x11, [x9, #PCC_ACTOR]
+    ldr x10, [x19, #UC_NOW]
+    str x10, [x9, #PCC_NOW_SEC]
+
+    stp xzr, xzr, [x21, #UE_CAP_WARNS]
+    mov x0, x22
+    add x1, sp, #376
+    add x2, x21, #UE_CAP_WARNS
+    add x3, x21, #UE_NCAP_WARNS
+    bl SYM(policy_check_capacity)
+    cbnz x0, 99f
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #496
+    ret
+
 // u_has_nonblank_attr(x0 = LINE *line) -> x0 = 1 if any CLI or env attribution var is non-blank.
 .p2align 2
 u_has_nonblank_attr:
@@ -4684,8 +5314,16 @@ u_validate_and_plan:
     bl SYM(error_validation_hint)
     b .uv_ret
 
-    // ---- Step 1: resolve_target_ids via ids.S ----
+    // ---- Step 1: load policy (when emit_errors=1), then resolve_target_ids via ids.S ----
 .uv_step1:
+    ldr x9, [sp, #384]
+    cbz x9, .uv_step1_ids
+    add x0, x21, #UV_SETUP
+    ldr x1, [sp, #368]
+    add x1, x1, #UE_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .uv_ret
+.uv_step1_ids:
     ldr x22, [x19, #UC_NRAW_IDS]
     cbz x22, .uv_not_mine
     mov x9, #UT_SIZE
@@ -4943,8 +5581,14 @@ u_validate_and_plan:
     add x1, x22, #UE_IF_UNC_STR
     bl SYM(write_date_str)
 
-    // ---- Step 4: validate_mutable_target_issues (tombstone check if any updates asked) ----
+    // ---- Step 4: policy_validate_status + policy_check_transition, then validate_mutable_target_issues ----
 .uv_step4:
+    ldr x9, [sp, #384]
+    cbz x9, .uv_step4_mut
+    mov x0, x19
+    bl u_check_policy_early
+    cbnz x0, .uv_ret
+.uv_step4_mut:
     mov x0, x20
     bl u_has_field_texts
     mov x24, x0                     // has_field_texts
@@ -6240,7 +6884,10 @@ u_validate_and_plan:
     ldp x1, x2, [sp, #144]
     bl SYM(error_validation)
     b .uv_ret
-718:
+718: // When policy.yaml is active, u_check_policy_late checks same-status --transition-comment interleaved per target (PMF_CHECK_SAME_COMMENT)
+    ldr x9, [sp, #368]
+    ldr x9, [x9, #UE_POLICY]
+    cbnz x9, 719f
     ldr x12, [x25, #UT_SET_IDX]
     ldr x9, [x19, #UC_SET]
     ldr x9, [x9, #S_ISSUES]
@@ -6276,7 +6923,14 @@ u_validate_and_plan:
     add x24, x24, #1
     b 717b
 
-72: // Allocate IssueValidator arrays once (max 24 entries)
+72: // 12b2. Policy required_fields + gates + capacity checks (after same-status --transition-comment, before comment/IssueValidator)
+    ldr x9, [sp, #384]
+    cbz x9, 720f
+    mov x0, x19
+    bl u_check_policy_late
+    cbnz x0, .uv_ret
+
+720: // Allocate IssueValidator arrays once (max 24 entries)
     mov x0, #(24 * 8)
     bl SYM(arena_alloc)
     str x0, [sp, #448]              // vfields_ptr
@@ -7831,6 +8485,8 @@ u_exec_txn:
 105:
     str x24, [x22, #SU_OPENED]
     str x24, [sp, #(224 + CH_DB)]
+    ldr x9, [x19, #UC_EXT]
+    str x24, [x9, #UE_DB]
 
     mov x0, #SET_SIZE
     bl SYM(arena_alloc)
@@ -8725,8 +9381,14 @@ u_emit_output:
 
     tbz x20, #UB_IS_JSON, .ueo_human
 
-    // ---- JSON array (S14.12) ----
-    ADDR x0, u_j_lbr
+    // ---- JSON array (S14.12; wrapped in {"updated":[...],"warnings":[...]} if capacity soft warnings fired) ----
+    ldr x9, [x19, #UC_EXT]
+    ldr x9, [x9, #UE_NCAP_WARNS]
+    cbz x9, 0f
+    ADDR x0, u_j_wrap_open
+    mov x1, #u_j_wrap_open_len
+    bl SYM(out_bytes)
+0:  ADDR x0, u_j_lbr
     mov x1, #1
     bl SYM(out_bytes)
     mov x23, #0
@@ -8832,8 +9494,37 @@ u_emit_output:
     add x23, x23, #1
     b 1b
 
-9:  ADDR x0, u_j_rbr_nl
+9:  ldr x24, [x19, #UC_EXT]
+    ldr x25, [x24, #UE_NCAP_WARNS]
+    cbnz x25, 91f
+    ADDR x0, u_j_rbr_nl
     mov x1, #u_j_rbr_nl_len
+    bl SYM(out_bytes)
+    mov x0, #0
+    b .ueo_ret
+91: ADDR x0, u_j_rbr_nl             // just ']' (len 1)
+    mov x1, #1
+    bl SYM(out_bytes)
+    ADDR x0, u_j_wrap_mid
+    mov x1, #u_j_wrap_mid_len
+    bl SYM(out_bytes)
+    ldr x26, [x24, #UE_CAP_WARNS]
+    mov x27, #0
+92: cmp x27, x25
+    b.hs 93f
+    cbz x27, 921f
+    ADDR x0, u_j_comma
+    mov x1, #1
+    bl SYM(out_bytes)
+921:
+    mov x9, #PCW_SIZE
+    madd x10, x27, x9, x26
+    ldp x0, x1, [x10, #PCW_WARN_JSON]
+    bl SYM(out_bytes)
+    add x27, x27, #1
+    b 92b
+93: ADDR x0, u_j_wrap_end
+    mov x1, #u_j_wrap_end_len
     bl SYM(out_bytes)
     mov x0, #0
     b .ueo_ret
@@ -8841,7 +9532,32 @@ u_emit_output:
     // ---- Plain text (S14.13) ----
 .ueo_human:
     tbnz x20, #UB_IS_QUIET, .ueo_ok
-    ldr x26, [x19, #UC_IS_ASKED]
+    // Emit capacity soft-limit warnings to stderr (CTX_NOTE)
+    ldr x24, [x19, #UC_EXT]
+    ldr x25, [x24, #UE_NCAP_WARNS]
+    cbz x25, 19f
+    ADDR x9, SYM(g_ctx)
+    ldr x28, [x9, #CTX_OUT_LEN]
+    ldr x26, [x24, #UE_CAP_WARNS]
+    mov x27, #0
+18: cmp x27, x25
+    b.hs 185f
+    ADDR x0, u_t_warn_pfx
+    mov x1, #u_t_warn_pfx_len
+    bl SYM(out_bytes)
+    mov x9, #PCW_SIZE
+    madd x10, x27, x9, x26
+    ldp x0, x1, [x10, #PCW_WARN_TEXT]
+    bl SYM(out_bytes)
+    ADDR x0, u_t_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x27, x27, #1
+    b 18b
+185:
+    mov x0, x28
+    bl SYM(out_as_note)
+19: ldr x26, [x19, #UC_IS_ASKED]
     mov x23, #0
 20: cmp x23, x21
     b.hs .ueo_ok
@@ -9208,28 +9924,14 @@ FN(cmd_update)
     bl u_c_len
     stp x23, x0, [x20, #UV_STATUS]
     orr x22, x22, #UH_STATUS
-    // Refuse non-ASCII status (Unicode to_lowercase) cleanly
     mov x24, x0
     mov x0, x23
     mov x1, x24
-    bl SYM(k_ascii)
-    cmp x0, x24
-    b.ne .cu_not_mine
-    mov x0, x23
-    mov x1, x24
     add x2, x19, #UC_STATUS_NORM
-    bl u_ascii_lower
-    // Check "inprogress" -> "in_progress" (note: does NOT set UH_IS_START!)
-    ldp x0, x1, [x19, #UC_STATUS_NORM]
-    ADDR x2, u_lit_inprogress
-    mov x3, #10
-    bl u_str_eq
-    cbz x0, 161f
-    ADDR x9, u_lit_in_progress
-    mov x10, #11
-    stp x9, x10, [x19, #UC_STATUS_NORM]
-    b 17f
-161:
+    bl SYM(policy_norm_status)
+    // Set UH_IS_START only for "in_progress" (11B), NOT "inprogress" (10B)
+    cmp x24, #11
+    b.ne 17f
     ldp x0, x1, [x19, #UC_STATUS_NORM]
     ADDR x2, u_lit_in_progress
     mov x3, #11
@@ -9254,16 +9956,10 @@ FN(cmd_update)
     bl u_c_len
     stp x23, x0, [x20, #UV_TYPE]
     orr x22, x22, #UH_TYPE
-    mov x24, x0
+    mov x1, x0
     mov x0, x23
-    mov x1, x24
-    bl SYM(k_ascii)
-    cmp x0, x24
-    b.ne .cu_not_mine
-    mov x0, x23
-    mov x1, x24
     add x2, x19, #UC_TYPE_NORM
-    bl u_ascii_lower
+    bl SYM(policy_uni_lower)
 
 19: mov x0, x21
     mov w1, #OPT_ASSIGNEE
@@ -9604,10 +10300,10 @@ FN(cmd_update)
 
 29: str x22, [x19, #UC_HAS]
 
-    // ---- Open tracker setup ----
+    // ---- Open tracker setup (supports policy.yaml via u_open_setup while preserving CTX_FAULT) ----
     add x23, x20, #UV_SETUP         // SETUP *su
-    mov x0, x23
-    bl SYM(setup_open)
+    mov x0, x19
+    bl u_open_setup
     cbnz x0, .cu_not_mine
 
     // Sync config/env no_db & no_auto_flush
@@ -9628,13 +10324,10 @@ FN(cmd_update)
     orr x22, x22, #UH_NO_FLUSH
 32: str x22, [x19, #UC_HAS]
 
-    // Guard: unusable prefix, policy.yaml, inherited context
+    // Guard: unusable prefix, inherited context (policy.yaml now enforced in u_exec_txn)
     ldr x9, [x23, #SU_BAD_PREFIX]
     cbnz x9, .cu_not_mine
     bl SYM(setup_prefix_unusable)
-    cbnz x0, .cu_not_mine
-    mov x0, x23
-    bl u_has_policy_file
     cbnz x0, .cu_not_mine
     tbz x22, #UB_IS_START, 33f
     tbnz x22, #UB_IS_JSON, 33f
@@ -9664,11 +10357,11 @@ FN(cmd_update)
     cbnz x0, .cu_not_mine
 
     // ---- Step 0 pre-lock error collection (emitted under locks so lock files match br!) ----
-    // 0a. --status closed / tombstone (check raw lowered status even alongside --claim!)
+    // 0a. --status closed / tombstone (check raw normalized status even alongside --claim!)
     tbz x22, #UB_STATUS, 40f
     ldp x0, x1, [x20, #UV_STATUS]
     add x2, sp, #96
-    bl u_ascii_lower
+    bl SYM(policy_norm_status)
     ldp x0, x1, [sp, #96]
     ADDR x2, u_lit_closed
     mov x3, #6
@@ -9852,7 +10545,10 @@ FN(cmd_update)
     cbnz x0, .cu_not_mine
     ldr x22, [x19, #UC_HAS]
 
-451: // If --no-auto-flush, or >1 ID -> go to u_exec_txn
+451: // If policy.yaml exists, --no-auto-flush, or >1 ID -> go directly to u_exec_txn (policy runs once under locks!)
+    mov x0, x23
+    bl u_has_policy_file
+    cbnz x0, .cu_via_txn
     tbnz x22, #UB_NO_FLUSH, .cu_via_txn
     ldr x9, [x19, #UC_NRAW_IDS]
     cmp x9, #1

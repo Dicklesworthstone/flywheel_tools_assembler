@@ -94,9 +94,6 @@ L_varint:
     ret
 
 // ============================================================================
-// Internal leaf helper: L_wal_checksum(x0=data, x1=len_mult8, w2=big, w3=s0, w4=s1)
-// Returns (w0=s0, w1=s1). Clobbers: x0-x6
-// ============================================================================
 L_wal_checksum:
     cbz x1, 3f
     cbnz w2, 2f
@@ -1658,40 +1655,6 @@ FN(index_seek)
 END(index_seek)
 
 // ============================================================================
-// Internal helper: L_take(x0=fd, x1=n): the first n bytes of the file, in new memory, and closes it. Their address, or NOT_MINE if it is shorter
-//   x19 fd  x20 n  x21 the memory  x22 how many are there
-// ============================================================================
-L_take:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x0, x1
-    bl SYM(arena_alloc)
-    mov x21, x0
-    mov x22, #0
-1:  mov x0, x19
-    add x1, x21, x22
-    sub x2, x20, x22
-    bl SYM(sys_read)
-    cmp x0, #0
-    b.le 2f
-    add x22, x22, x0
-    cmp x22, x20
-    b.lo 1b
-2:  mov x0, x19
-    bl SYM(sys_close)
-    cmp x22, x20
-    mov x9, #NOT_MINE
-    csel x0, x21, x9, eq
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// ============================================================================
 // Internal helper: L_open_reg(x0=path, w1=oflags, x2=uint16_t *out_mode, x3=int64_t *out_size)
 // Opens path with oflags; stats it; verifies S_IFREG; returns fd >= 0, -AT_ENOENT (-2), or NOT_MINE (-1)
 // ============================================================================
@@ -2036,6 +1999,7 @@ L_schema_cb:
 // db_open(const char *path, DB *out) -> 0 or NOT_MINE (-1)
 // ============================================================================
 BSS_SYM(g_pending, PN_SIZE, 4)
+BSS_SYM(g_in_db_open, 8, 3)         // 1 inside db_open() (0 for direct db_open_image() probes such as import_locks)
 TEXT
 
 // int64_t db_open(const char *path, DB *out): the database at `path`. Where an import made one in memory for this path, that one, but only
@@ -2064,9 +2028,14 @@ FN(db_open)
     cbnz x0, 2f
     stp xzr, xzr, [x21, #PN_IMAGE]
 1:  mov x2, #0
-2:  mov x0, x19
+2:  ADDR x9, SYM(g_in_db_open)
+    mov x10, #1
+    str x10, [x9]
+    mov x0, x19
     mov x1, x20
     bl SYM(db_open_image)
+    ADDR x9, SYM(g_in_db_open)
+    str xzr, [x9]
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(48 + LOOK_SIZE)
@@ -2149,10 +2118,13 @@ FN(db_open_image)
     mov x2, x21
     bl L_memcpy
     cbz x23, 3f
+    mov w9, #1
+    str w9, [sp, #100]              // is_image = 1
     ldp x24, x25, [x23]
     stp x24, x25, [x20, #DB_MAIN]
     b 40f
 3:  // 3. Open & map main db (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    str wzr, [sp, #100]             // is_image = 0
     mov x0, x19
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     add x2, sp, #96                 // &main_mode
@@ -2161,8 +2133,7 @@ FN(db_open_image)
     tbnz x0, #63, 9f
     mov x23, x0                     // fd
     ldr x24, [sp, #104]             // main_size
-    cmp x24, #100
-    b.lo 31f
+    cbz x24, 31f
     mov x0, x24
     mov x1, #PROT_READ
     mov x2, #MAP_PRIVATE
@@ -2173,161 +2144,19 @@ FN(db_open_image)
     bl SYM(sys_close)
     tbnz x25, #63, 9f
     stp x25, x24, [x20, #DB_MAIN]
-    b 32f
-31: mov x0, x23
-    bl SYM(sys_close)
-    b 9f
-
-32: // 4. Check -journal: must be absent (-ENOENT) or 0-byte regular file (follow link? no O_NOFOLLOW so dangling link -> ENOENT)
-    add x0, x22, x21
-    ADDR x1, L_suf_journal
-    mov x2, #L_suf_journal_len
-    bl L_memcpy
-    mov x0, x22
-    NUMBER w1, (O_RDONLY | O_NONBLOCK)
-    add x2, sp, #98                 // &side_mode
-    add x3, sp, #104                // &tmp_size
-    bl L_open_reg
-    cmn x0, #AT_ENOENT
-    b.eq 33f
-    tbnz x0, #63, 9f
-    bl SYM(sys_close)
-    ldr x0, [sp, #104]
-    cbnz x0, 9f                     // non-empty journal -> NOT_MINE
-
-33: // 5. Check -fsqlite-ns-gate and -fsqlite-ns-use
-    // -fsqlite-ns-gate
-    add x0, x22, x21
-    ADDR x1, L_suf_gate
-    mov x2, #L_suf_gate_len
-    bl L_memcpy
-    mov x0, x22
-    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #98
-    add x3, sp, #104
-    bl L_open_reg
-    cmn x0, #AT_ENOENT
-    b.eq 34f
-    tbnz x0, #63, 9f
-    bl SYM(sys_close)
-    // Loose permission check against main_mode
-    ldrh w1, [sp, #98]              // side_mode
-    and w1, w1, #077
-    cbz w1, 34f
-    ldrh w2, [sp, #96]              // main_mode
-    and w3, w2, #7                  // other
-    ubfx w4, w2, #3, #3             // group
-    and w3, w3, w4                  // group & other
-    add w3, w3, w3, lsl #3          // * 9
-    bic w1, w1, w3
-    cbnz w1, 9f
-
-34: // -fsqlite-ns-use (must be <= 40 bytes and not loose)
-    add x0, x22, x21
-    ADDR x1, L_suf_use
-    mov x2, #L_suf_use_len
-    bl L_memcpy
-    mov x0, x22
-    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #98
-    add x3, sp, #104
-    bl L_open_reg
-    cmn x0, #AT_ENOENT
-    b.eq 35f
-    tbnz x0, #63, 9f
-    bl SYM(sys_close)
-    ldr x0, [sp, #104]
-    cmp x0, #40
-    b.hi 9f
-    ldrh w1, [sp, #98]
-    and w1, w1, #077
-    cbz w1, 35f
-    ldrh w2, [sp, #96]
-    and w3, w2, #7
-    ubfx w4, w2, #3, #3
-    and w3, w3, w4
-    add w3, w3, w3, lsl #3
-    bic w1, w1, w3
-    cbnz w1, 9f
-
-35: // 6. Open & read -shm (optional; if present, must be O_RDWR and >= 32768 bytes). This one and the -wal aren't mapped: a checkpoint by
-    // somebody else makes them shorter, and then the bytes behind the new end of a map are a SIGBUS
-    add x0, x22, x21
-    ADDR x1, L_suf_shm
-    mov x2, #L_suf_shm_len
-    bl L_memcpy
-    mov x0, x22
-    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #98
-    add x3, sp, #104
-    bl L_open_reg
-    cmn x0, #AT_ENOENT
-    b.eq 36f
-    tbnz x0, #63, 9f
-    mov x23, x0
-    ldr x24, [sp, #104]
-    cmp x24, #SHM_MIN_SZ
-    b.lo 361f
-    mov x0, x23
-    mov x1, x24
-    bl L_take
-    tbnz x0, #63, 9f
-    mov x25, x0
-    stp x25, x24, [x20, #DB_SHM]
-    b 36f
-361:
-    mov x0, x23
-    bl SYM(sys_close)
-    b 9f
-
-36: // 7. Open & read -wal (optional): as many frames as the index says, since the file often is much longer
-    add x0, x22, x21
-    ADDR x1, L_suf_wal
-    mov x2, #L_suf_wal_len
-    bl L_memcpy
-    mov x0, x22
-    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #98
-    add x3, sp, #104
-    bl L_open_reg
-    cmn x0, #AT_ENOENT
-    b.eq 40f
-    tbnz x0, #63, 9f
-    mov x23, x0
-    ldr x24, [sp, #104]
-    cbz x24, 351f
-    mov x1, #64                     // and never so few that it looks like a header alone
-    ldr x9, [x20, #DB_SHM]
-    cbz x9, 352f
-    ldr w10, [x9, #16]              // how many frames
-    ldrh w11, [x9, #14]             // the size of a page, 1 for 65536
-    mov x12, #65536
-    cmp w11, #1
-    csel x11, x12, x11, eq
-    add x11, x11, #24
-    mul x10, x10, x11
-    add x10, x10, #WAL_HDR_SZ
-    cmp x10, x1
-    csel x1, x10, x1, hi
-352:
-    cmp x24, x1
-    csel x24, x1, x24, hi
-    mov x0, x23
-    mov x1, x24
-    bl L_take
-    tbnz x0, #63, 9f
-    mov x25, x0
-    stp x25, x24, [x20, #DB_WAL]
     b 40f
-351:
-    mov x0, x23
+31: mov x0, x23
     bl SYM(sys_close)
 
 40: // 8. Validate main SQLite 100-byte header
     ldp x0, x1, [x20, #DB_MAIN]
     bl L_check_header
-    tbnz x0, #63, 9f
-    str x0, [x20, #DB_PAGE_SIZE]
+    tbz x0, #63, 41f
+    // Main header invalid or < 100 bytes: leave DB_PAGE_SIZE == 0; still let wal_load diagnose WAL refusals on disk.
+    ldr w9, [sp, #100]
+    cbnz w9, 9f
+    b 42f
+41: str x0, [x20, #DB_PAGE_SIZE]
     str x1, [x20, #DB_USABLE]
     mov x23, x0                     // x23 = page_size
     ldr x1, [x20, #(DB_MAIN + 8)]
@@ -2335,277 +2164,18 @@ FN(db_open_image)
     str x24, [x20, #DB_MAIN_PAGES]
     str x24, [x20, #DB_PAGE_COUNT]
 
-    // 9. WAL and SHM validation + committed frame table construction
-    ldp x25, x26, [x20, #DB_WAL]    // x25 = wal.p, x26 = wal.n
-    ldp x27, x28, [x20, #DB_SHM]    // x27 = shm.p, x28 = shm.n
-    cmp x26, #WAL_HDR_SZ
-    b.hs 50f
-    // ---- Case A: wal.n < 32 (no WAL). br moves a torn one, 1 to 31 bytes, into .br_recovery and warns: that is fta-fyk.2.2 ----
-    cbnz x26, 9f
-    cbz x27, 60f                    // no shm -> done with WAL!
-    // Check shm is valid-empty (blank header with done==0, OR valid matching header with last==0 and done==0)
-    mov x0, #0
-    mov x1, #0
-41: ldr x2, [x27, x1]
-    orr x0, x0, x2
-    add x1, x1, #8
-    cmp x1, #48
-    b.lo 41b
-    cbnz x0, 42f
-    // Blank header: check done (offset 96) == 0
-    ldr w2, [x27, #96]
-    cbnz w2, 9f
-    b 60f
-42: // Non-blank shm header beside empty WAL: one == two, ver==3007000, isInit<=1, cksum ok, last==0, done==0
-    mov x0, x27
-    add x1, x27, #48
-    mov x2, #48
-    bl L_mem_eq
-    cbz x0, 9f
-    ldr w0, [x27, #0]
-    mov w1, #0xe218
-    movk w1, #0x2d, lsl #16         // 3007000
-    cmp w0, w1
-    b.ne 9f
-    ldrb w0, [x27, #12]
-    cmp w0, #1
-    b.hi 9f
-    ldr w0, [x27, #16]              // last
-    cbnz w0, 9f
-    ldr w0, [x27, #96]              // done
-    cbnz w0, 9f
-    mov x0, x27
-    mov x1, #40
-    mov w2, #0
-    mov w3, #0
-    mov w4, #0
-    bl L_wal_checksum
-    ldr w2, [x27, #40]
-    ldr w3, [x27, #44]
-    cmp w0, w2
-    ccmp w1, w3, #0, eq
-    b.ne 9f
-    b 60f
-
-50: // ---- Case B: wal.n >= 32 ----
-    // Require valid shm
-    cbz x27, 9f
-    // Check WAL header magic (0x377f0682 LE, 0x377f0683 BE)
-    ldr w0, [x25, #0]
-    rev w0, w0
-    mov w1, #0x0682
-    movk w1, #0x377f, lsl #16
-    mov w21, #0                     // w21 = big (0 or 1)
-    cmp w0, w1
-    b.eq 51f
-    add w1, w1, #1                  // 0x377f0683
-    cmp w0, w1
-    b.ne 9f
-    mov w21, #1
-51: // WAL version == 3007000
-    ldr w0, [x25, #4]
-    rev w0, w0
-    mov w1, #0xe218
-    movk w1, #0x2d, lsl #16
-    cmp w0, w1
-    b.ne 9f
-    // WAL page size == db->page_size
-    ldr w0, [x25, #8]
-    rev w0, w0
-    cmp x0, x23
-    b.ne 9f
-    // WAL header checksum
-    mov x0, x25
-    mov x1, #24
-    mov w2, w21
-    mov w3, #0
-    mov w4, #0
-    bl L_wal_checksum
-    ldr w2, [x25, #24]
-    rev w2, w2
-    ldr w3, [x25, #28]
-    rev w3, w3
-    cmp w0, w2
-    ccmp w1, w3, #0, eq
-    b.ne 9f
-    // Save running sum (s0=w2, s1=w3) in x22 (packed: lo32=s0, hi32=s1)
-    bfi x22, x2, #0, #32
-    bfi x22, x3, #32, #32
-    // Verify SHM header copy 1 == copy 2, ver==3007000, isInit==1, checksum ok, last >= done
-    mov x0, x27
-    add x1, x27, #48
-    mov x2, #48
-    bl L_mem_eq
-    cbz x0, 9f
-    ldr w0, [x27, #0]
-    mov w1, #0xe218
-    movk w1, #0x2d, lsl #16
-    cmp w0, w1
-    b.ne 9f
-    ldrb w0, [x27, #12]
-    cmp w0, #1
-    b.ne 9f                         // isInit != 1 -> br remakes index -> NOT_MINE
-    mov x0, x27
-    mov x1, #40
-    mov w2, #0
-    mov w3, #0
-    mov w4, #0
-    bl L_wal_checksum
-    ldr w2, [x27, #40]
-    ldr w3, [x27, #44]
-    cmp w0, w2
-    ccmp w1, w3, #0, eq
-    b.ne 9f
-    ldr w28, [x27, #16]             // w28 = last (mxFrame)
-    ldr w0, [x27, #96]              // done (nBackfill)
-    cmp w28, w0
-    b.lo 9f
-    // Check is_header_of: in_index == page_size, big_byte == big, salts match
-    ldrh w0, [x27, #14]
-    cmp w0, #1
-    b.ne 52f
-    mov w0, #65536
-52: cmp x0, x23
-    b.ne 53f
-    ldrb w0, [x27, #13]
-    cmp w0, w21
-    b.ne 53f
-    ldr x0, [x27, #32]
-    ldr x1, [x25, #16]
-    cmp x0, x1
-    b.eq 54f
-53: // Not is_header_of: ONLY allowed if wal.n == 32 && last == 0 && names_none (one[14..24]==0 && one[32..40]==0)
-    cmp x26, #WAL_HDR_SZ
-    b.ne 9f
-    cbnz w28, 9f
-    // Check bytes 14..24 (10 bytes) and 32..40 (8 bytes) are all 0
-    ldrh w0, [x27, #14]
-    ldr x1, [x27, #16]
-    ldr x2, [x27, #32]
-    orr x0, x0, x1
-    orr x0, x0, x2
+42: // 9. Hook into wal.S for sidecars (-journal, -fsqlite-ns-*, -wal, -shm), WAL frames, and WAL refusals
+    ldr w9, [sp, #100]
+    cbnz w9, 60f                    // in-memory image: skip disk sidecars
+    mov x0, x20                     // DB *out
+    mov x1, x22                     // pbuf (path[0..plen] + >= 32 spare bytes)
+    mov x2, x21                     // plen
+    ldrh w3, [sp, #96]              // main_mode
+    bl SYM(wal_load)
     cbnz x0, 9f
+    ldr x9, [x20, #DB_PAGE_SIZE]
+    cbz x9, 9f
     b 60f
-54: // is_header_of == true
-    cmp x26, #WAL_HDR_SZ
-    b.ne 55f
-    cbnz w28, 9f                    // wal.n == 32 but last > 0 -> stale index -> NOT_MINE
-    b 60f
-55: // wal.n > 32
-    cbz w28, 60f                    // last == 0 -> no committed frames
-    // Check 5 reader marks at offsets 100..116
-    mov x0, #100
-551:
-    ldr w1, [x27, x0]
-    cmn w1, #1                      // != 0xFFFFFFFF
-    b.eq 552f
-    cmp w28, w1
-    b.lo 9f
-552:
-    add x0, x0, #4
-    cmp x0, #120
-    b.lo 551b
-    // Check WAL length holds `last` frames: 32 + last * (24 + page_size) <= wal.n
-    add x0, x23, #24                // frame_bytes
-    mul x1, x28, x0                 // safe: last is u32, frame_bytes <= 65560 -> product <= 2.8e14
-    add x1, x1, #WAL_HDR_SZ
-    cmp x1, x26
-    b.hi 9f
-    // Expected page count after commit: nPage = le32(shm, 20)
-    ldr w0, [x27, #20]              // nPage
-    cbz w0, 9f
-    add x1, x24, x28                // in_file + last
-    cmp x0, x1
-    b.hi 9f
-    str x0, [x20, #DB_PAGE_COUNT]
-    // Allocate wal_table of (nPage + 1) * 8 bytes in arena
-    add x0, x0, #1
-    lsl x0, x0, #3
-    bl SYM(arena_alloc)
-    str x0, [x20, #DB_WAL_TABLE]
-    mov w1, #DBF_HAS_WAL
-    str w1, [x20, #DB_FLAGS]
-    // Walk `last` committed frames
-    // Registers:
-    //   x20 = db, x23 = page_size, x24 = highest (starts at in_file), x25 = wal.p
-    //   x27 = shm.p, x28 = last (remaining frames), w21 = big
-    //   x22 = packed running sum (s0 lo32, s1 hi32)
-    //   Use stack scratch for frame_ptr, after, table_ptr:
-    //   Actually x19 is free now (path no longer needed)!
-    mov x19, x0                     // x19 = wal_table
-    add x26, x25, #WAL_HDR_SZ       // x26 = cur_frame_ptr (wal.n no longer needed)
-    ldr x15, [x25, #16]             // x15 = wal header salts (8 bytes)
-    // Save salts and page_count on stack (at sp+96, sp+104 — no longer needed!)
-    str x15, [sp, #96]
-    mov w14, #0                     // after = 0
-56: // Frame loop (x28 frames remaining)
-    ldr w0, [x26, #0]
-    rev w0, w0                      // pgno
-    cbz w0, 9f
-    ldr w14, [x26, #4]
-    rev w14, w14                    // after
-    // Check salts match WAL header
-    ldr x1, [x26, #8]
-    ldr x2, [sp, #96]
-    cmp x1, x2
-    b.ne 9f
-    // Update checksum with frame header[0..8]
-    stp x0, x14, [sp, #-16]!
-    mov x0, x26
-    mov x1, #8
-    mov w2, w21
-    ubfx x3, x22, #0, #32
-    ubfx x4, x22, #32, #32
-    bl L_wal_checksum
-    // Update checksum with frame data[24..24+page_size]
-    mov w3, w0
-    mov w4, w1
-    add x0, x26, #24
-    mov x1, x23
-    mov w2, w21
-    bl L_wal_checksum
-    // Verify frame checksum at frame+16, frame+20
-    ldr w2, [x26, #16]
-    rev w2, w2
-    ldr w3, [x26, #20]
-    rev w3, w3
-    cmp w0, w2
-    ccmp w1, w3, #0, eq
-    b.ne 569f
-    bfi x22, x0, #0, #32
-    bfi x22, x1, #32, #32
-    ldp x0, x14, [sp], #16          // x0 = pgno, w14 = after
-    // Update highest = max(highest, pgno)
-    cmp x0, x24
-    csel x24, x0, x24, hi
-    // If pgno <= page_count, wal_table[pgno] = frame + 24
-    ldr x1, [x20, #DB_PAGE_COUNT]
-    cmp x0, x1
-    b.hi 561f
-    add x2, x26, #24
-    str x2, [x19, x0, lsl #3]
-561:
-    add x26, x26, #24
-    add x26, x26, x23
-    subs w28, w28, #1
-    b.ne 56b
-    // End of frames: verify after == page_count, page_count <= highest, final sum == shm[24..32]
-    ldr x1, [x20, #DB_PAGE_COUNT]
-    cmp x14, x1
-    b.ne 9f
-    cmp x1, x24
-    b.hi 9f
-    ldr w2, [x27, #24]
-    ldr w3, [x27, #28]
-    ubfx x0, x22, #0, #32
-    ubfx x1, x22, #32, #32
-    cmp w0, w2
-    ccmp w1, w3, #0, eq
-    b.ne 9f
-    b 60f
-569:
-    add sp, sp, #16
-    b 9f
 
 60: // 10. Validate effective page 1 header (may have been updated by WAL)
     ldr x0, [x20, #DB_PAGE_COUNT]
@@ -3105,11 +2675,6 @@ L_w_integer: .ascii "INTEGER "
 L_env_db:  .asciz "FSQLITE_TRUSTED_UNIX_DATABASE="
 L_env_gid: .asciz "FSQLITE_TRUSTED_UNIX_GID="
 
-TEXT_LIT L_suf_journal, "-journal\0"
-TEXT_LIT L_suf_gate,    "-fsqlite-ns-gate\0"
-TEXT_LIT L_suf_use,     "-fsqlite-ns-use\0"
-TEXT_LIT L_suf_wal,     "-wal\0"
-TEXT_LIT L_suf_shm,     "-shm\0"
 
 // 164 more, of schemas older than 13 (store.rt OLD_ROWS)
 .p2align 3

@@ -31,6 +31,7 @@
 #define HE_ACTIVITY 2      // so with --no-activity, or with both --no-auto-import and --no-auto-flush
 #define HE_LOCKED 3        // never so
 #define HE_WORDS 4         // so without words, or with both --no-auto-import and --no-auto-flush
+#define HE_LABEL_LIST 5    // so without words, and never with one
 
 RODATA
 he_env: .asciz "BR_DISABLE_READ_ONLY_FAST_OPEN="
@@ -42,7 +43,12 @@ he_table:
     .byte CMD_LIST, HE_FAST, CMD_SEARCH, HE_FAST, CMD_SHOW, HE_FAST, CMD_READY, HE_FAST, CMD_BLOCKED, HE_FAST, CMD_COUNT, HE_FAST
     .byte CMD_STALE, HE_FAST, CMD_COMMENTS, HE_FAST, CMD_COMMENTS_LIST, HE_FAST, CMD_DEP_LIST, HE_FAST, CMD_DEP_TREE, HE_FAST
     .byte CMD_DEP_CYCLES, HE_FAST, CMD_STATS, HE_ACTIVITY, CMD_STATUS, HE_ACTIVITY, CMD_WHERE, HE_LOCKED, CMD_INFO, HE_LOCKED
-    .byte CMD_AUDIT_LOG, HE_LOCKED, CMD_AUDIT_SUMMARY, HE_LOCKED, CMD_LINT, HE_WORDS, 0xff
+    .byte CMD_CHANGELOG, HE_FAST
+    .byte CMD_AUDIT_LOG, HE_LOCKED, CMD_AUDIT_SUMMARY, HE_LOCKED, CMD_LINT, HE_WORDS
+    .byte CMD_COORDINATION, HE_FAST, CMD_COORDINATION_STATUS, HE_FAST, CMD_SCHEDULER, HE_FAST
+    .byte CMD_EPIC_STATUS, HE_FAST, CMD_LABEL_LIST_ALL, HE_FAST, CMD_LABEL_LIST, HE_LABEL_LIST
+    .byte CMD_QUERY_LIST, HE_FAST, CMD_QUERY_RUN, HE_FAST
+    .byte CMD_CONFIG_LIST, HE_LOCKED, CMD_CONFIG_GET, HE_LOCKED, CMD_GATE_LIST, HE_LOCKED, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
 
@@ -72,7 +78,7 @@ he_how:
 he_is_fast:
     stp x29, x30, [sp, #-(48 + L_SIZE)]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     // [sp, #32] = STR
     // [sp, #48] = LINE
     bl he_how
@@ -110,7 +116,20 @@ he_is_fast:
     cbnz x0, 7f
 2:  cmp x19, #HE_FAST
     b.eq 8f
-    mov w0, #OPT_NO_AUTO_IMPORT
+    cmp x19, #HE_LABEL_LIST
+    b.ne 25f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    mov x0, #CMD_LABEL_LIST
+    add x1, sp, #48
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 7f
+    ldr w9, [sp, #(48 + L_NWORDS)]
+    cbz w9, 8f
+    b 7f
+25: mov w0, #OPT_NO_AUTO_IMPORT
     bl SYM(line_global)
     cbz x0, 3f
     mov w0, #OPT_NO_AUTO_FLUSH
@@ -132,7 +151,7 @@ he_is_fast:
 7:  mov x0, #0
     b 9f
 8:  mov x0, #1
-9:  ldr x19, [sp, #16]
+9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(48 + L_SIZE)
     ret
 

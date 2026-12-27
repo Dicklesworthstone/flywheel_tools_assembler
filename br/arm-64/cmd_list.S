@@ -3516,7 +3516,10 @@ FN(cmd_list)
     bl ls_choose
     cbnz x0, 99f
     ldp x20, x22, [x19, #LS_KEYS]
-    ldr x9, [x19, #LS_OFFSET]
+    cbz x22, 305f
+    bl SYM(rows_check_labels_corrupt)
+    cbnz x0, 99f
+305: ldr x9, [x19, #LS_OFFSET]
     cmp x9, x22
     csel x9, x9, x22, lo
     add x20, x20, x9, lsl #4
@@ -3883,7 +3886,10 @@ FN(cmd_search)
     cbnz x0, 99f
     // Offset + limit slicing (full u64)
     ldp x20, x25, [x19, #LS_KEYS]   // keys, total
-    ldr x9, [x19, #LS_OFFSET]
+    cbz x25, 225f
+    bl SYM(rows_check_labels_corrupt)
+    cbnz x0, 99f
+225: ldr x9, [x19, #LS_OFFSET]
     cmp x9, x25
     csel x9, x9, x25, lo
     add x20, x20, x9, lsl #4
@@ -4142,6 +4148,9 @@ FN(read_failed)
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 9f
     ldr x9, [x19, #SU_CACHE]
     cbnz x9, 9f
     ldr w9, [x19, #SU_HAS_JSONL]

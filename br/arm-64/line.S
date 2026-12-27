@@ -5512,6 +5512,8 @@ FN(line_options)
 .lo_lmatch:
     ldr w13, [x11, #8]
     ldr w14, [x11, #12]
+    cmp w13, #2
+    b.eq .lo_lmaybe
     cbnz w13, .lo_lval
     cbnz x10, .lo_fail
     ldr x0, [x21, #L_OPTIONS]
@@ -5533,6 +5535,22 @@ FN(line_options)
     orr x25, x25, #F_JSON
 5:  add x22, x22, #1
     b .lo_loop
+
+.lo_lmaybe:                         // the value may be missing, and is empty then: at the end, or before another option
+    cbnz x10, 64f
+    ADDR x10, str_empty
+    add x9, x22, #1
+    cmp x9, x23
+    b.ge 64f
+    ldr x9, [x24, x9, lsl #3]
+    ldrb w0, [x9]
+    cmp w0, #'-'
+    b.ne 60f
+    ldrb w1, [x9, #1]
+    cbnz w1, 64f
+60: mov x10, x9
+    add x22, x22, #1
+    b 64f
 
 .lo_lval:
     cbnz x10, 6f

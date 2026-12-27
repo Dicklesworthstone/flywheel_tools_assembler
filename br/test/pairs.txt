@@ -2537,3 +2537,960 @@
 --db --sql 'delete from config where key in ('"'"'issue_prefix'"'"','"'"'issue-prefix'"'"','"'"'prefix'"'"'); insert into config(key, value) values('"'"'issue_prefix'"'"','"'"'--'"'"')' -- stale
 --db --sql 'delete from config where key in ('"'"'issue_prefix'"'"','"'"'issue-prefix'"'"','"'"'prefix'"'"'); insert into config(key, value) values('"'"'issue_prefix'"'"','"'"'--'"'"')' -- audit log zz-1
 --db --sql 'delete from config where key in ('"'"'issue_prefix'"'"','"'"'issue-prefix'"'"','"'"'prefix'"'"'); insert into config(key, value) values('"'"'issue_prefix'"'"','"'"'--'"'"')' -- audit summary
+
+# br ready with --parent, --epic and the filters, beside live br
+@re1 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}'
+@re1 -- ready --json --parent zz-e
+@re1 -- ready --json --epic zz-e
+@re1 -- ready --json --parent zz-e -r
+@re1 -- ready --json --parent zz-e --recursive --limit 1
+@re1 -- ready --json --epic zz-e --include-deferred
+@re1 -- ready --json --epic e -l core
+@re1 -- ready --json --parent zz-3
+@re1 -- ready --json --parent nope
+@re1 --env BD_ACTOR=bob -- ready --json --assignee
+@re1 --env USER=ann -- ready --json --assignee
+@re1 --env USER= -- ready --json --assignee
+@re1 -- ready --json --assignee= --actor bob
+@re1 -- blocked --json
+@re1 -- ready --parent zz-e
+@re1 -- ready --epic zz-e
+@re1 -- ready --parent zz-e -r
+@re1 -- ready --parent zz-e --recursive --limit 1
+@re1 -- ready --epic zz-e --include-deferred
+@re1 -- ready --epic e -l core
+@re1 -- ready --parent zz-3
+@re1 -- ready --parent nope
+@re1 --env BD_ACTOR=bob -- ready --assignee
+@re1 --env USER=ann -- ready --assignee
+@re1 --env USER= -- ready --assignee
+@re1 -- ready --assignee= --actor bob
+@re1 -- blocked
+@re1 -- ready --robot --parent zz-e
+@re1 -- ready --robot --epic zz-e
+@re1 -- ready --robot --parent zz-e -r
+@re1 -- ready --robot --parent zz-e --recursive --limit 1
+@re1 -- ready --robot --epic zz-e --include-deferred
+@re1 -- ready --robot --epic e -l core
+@re1 -- ready --robot --parent zz-3
+@re1 -- ready --robot --parent nope
+@re1 --env BD_ACTOR=bob -- ready --robot --assignee
+@re1 --env USER=ann -- ready --robot --assignee
+@re1 --env USER= -- ready --robot --assignee
+@re1 -- ready --robot --assignee= --actor bob
+@re1 -- blocked --robot
+@re1 -- ready --format toon --parent zz-e
+@re1 -- ready --format toon --epic zz-e
+@re1 -- ready --format toon --parent zz-e -r
+@re1 -- ready --format toon --parent zz-e --recursive --limit 1
+@re1 -- ready --format toon --epic zz-e --include-deferred
+@re1 -- ready --format toon --epic e -l core
+@re1 -- ready --format toon --parent zz-3
+@re1 -- ready --format toon --parent nope
+@re1 --env BD_ACTOR=bob -- ready --format toon --assignee
+@re1 --env USER=ann -- ready --format toon --assignee
+@re1 --env USER= -- ready --format toon --assignee
+@re1 -- ready --format toon --assignee= --actor bob
+@re1 -- blocked --format toon
+@re2 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-wisp-m","title":"T zz-wisp-m","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T09:00:00Z","created_by":"ann","updated_at":"2025-04-02T09:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"ephemeral":true,"dependencies":[{"issue_id":"zz-wisp-m","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-n","title":"T zz-n","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T10:00:00Z","created_by":"ann","updated_at":"2025-04-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-n","depends_on_id":"zz-wisp-m","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}'
+@re2 -- ready --json --parent zz-e -r
+@re2 -- ready --json --epic zz-n
+@re2 -- ready --json --parent zz-wisp-m
+@re3 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":2,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-e","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}'
+@re3 -- ready --json --epic zz-e
+@re3 -- ready --json --parent zz-g
+@re3 -- ready --json --epic zz-f
+@re4 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={workflow: {status_groups: {ready: [open, review]}}}'
+@re4 -- ready
+@re4 -- ready --json
+@re4 -- ready --limit 1
+@re4 -- ready --format toon --stats
+@re4 -- ready --epic zz-e --json
+@re4 -- ready --parent nope --json
+@re4 -- ready -p 9
+@re5 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={workflow: {status_groups: {ready: [IN_PROGRESS, in_progress]}}}'
+@re5 -- ready
+@re5 -- ready --json
+@re5 -- ready --limit 1
+@re5 -- ready --format toon --stats
+@re5 -- ready --epic zz-e --json
+@re5 -- ready --parent nope --json
+@re5 -- ready -p 9
+@re6 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={workflow: {strict: true, statuses: [open, closed], status_groups: {ready: [review]}}}'
+@re6 -- ready
+@re6 -- ready --json
+@re6 -- ready --limit 1
+@re6 -- ready --format toon --stats
+@re6 -- ready --epic zz-e --json
+@re6 -- ready --parent nope --json
+@re6 -- ready -p 9
+@re7 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={workflow: {status_groups: {ready: []}}}'
+@re7 -- ready
+@re7 -- ready --json
+@re7 -- ready --limit 1
+@re7 -- ready --format toon --stats
+@re7 -- ready --epic zz-e --json
+@re7 -- ready --parent nope --json
+@re7 -- ready -p 9
+@re8 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={workflow: {status_groups: {ready: [open]}}, zeta: 1}'
+@re8 -- ready
+@re8 -- ready --json
+@re8 -- ready --limit 1
+@re8 -- ready --format toon --stats
+@re8 -- ready --epic zz-e --json
+@re8 -- ready --parent nope --json
+@re8 -- ready -p 9
+@re9 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={zeta: 1}'
+@re9 -- ready
+@re9 -- ready --json
+@re9 -- ready --limit 1
+@re9 -- ready --format toon --stats
+@re9 -- ready --epic zz-e --json
+@re9 -- ready --parent nope --json
+@re9 -- ready -p 9
+@re10 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={bad'
+@re10 -- ready
+@re10 -- ready --json
+@re10 -- ready --limit 1
+@re10 -- ready --format toon --stats
+@re10 -- ready --epic zz-e --json
+@re10 -- ready --parent nope --json
+@re10 -- ready -p 9
+@re11 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/policy.yaml={workflow: {status_groups: {ready: [open, closed]}}}'
+@re11 -- ready
+@re11 -- ready --json
+@re11 -- ready --limit 1
+@re11 -- ready --format toon --stats
+@re11 -- ready --epic zz-e --json
+@re11 -- ready --parent nope --json
+@re11 -- ready -p 9
+@re12 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/config.yaml=issue_prefix: qq'
+@re12 -- ready
+@re12 -- ready --json
+@re12 -- ready --parent e --json
+@re12 -- blocked
+@re12 -- blocked --json
+@re13 --add '{"id":"zz-e","title":"T zz-e","status":"open","priority":1,"issue_type":"epic","created_at":"2025-04-01T02:00:00Z","created_by":"ann","updated_at":"2025-04-02T02:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-f","title":"T zz-f","status":"open","priority":2,"issue_type":"task","created_at":"2025-04-01T03:00:00Z","created_by":"ann","updated_at":"2025-04-02T03:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","labels":["core"],"dependencies":[{"issue_id":"zz-f","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-g","title":"T zz-g","status":"open","priority":0,"issue_type":"task","created_at":"2025-04-01T04:00:00Z","created_by":"ann","updated_at":"2025-04-02T04:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-g","depends_on_id":"zz-f","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-h","title":"T zz-h","status":"open","priority":2,"issue_type":"bug","created_at":"2025-04-01T05:00:00Z","created_by":"ann","updated_at":"2025-04-02T05:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"ann","dependencies":[{"issue_id":"zz-h","depends_on_id":"zz-g","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-i","title":"T zz-i","status":"in_progress","priority":2,"issue_type":"task","created_at":"2025-04-01T06:00:00Z","created_by":"ann","updated_at":"2025-04-02T06:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-i","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-j","title":"T zz-j","status":"deferred","priority":2,"issue_type":"task","created_at":"2025-04-01T07:00:00Z","created_by":"ann","updated_at":"2025-04-02T07:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-j","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-k","title":"T zz-k","status":"review","priority":2,"issue_type":"task","created_at":"2025-04-01T08:00:00Z","created_by":"ann","updated_at":"2025-04-02T08:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"assignee":"bob","dependencies":[{"issue_id":"zz-k","depends_on_id":"zz-e","type":"parent-child","created_at":"2025-04-01T00:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --put '.beads/config.yaml=issue_prefix: "!!"'
+@re13 -- ready
+@re13 -- ready --json
+@re13 -- ready --parent e --json
+@re13 -- blocked
+@re13 -- blocked --json
+--db @re1 -- ready --json --parent zz-e
+--db @re1 -- ready --json --epic zz-e
+--db @re1 -- ready --json --parent zz-e -r
+--db @re1 -- ready --json --parent zz-e --recursive --limit 1
+--db @re1 -- ready --json --epic zz-e --include-deferred
+--db @re1 -- ready --json --epic e -l core
+--db @re1 -- ready --json --parent zz-3
+--db @re1 -- ready --json --parent nope
+--db @re1 --env BD_ACTOR=bob -- ready --json --assignee
+--db @re1 --env USER=ann -- ready --json --assignee
+--db @re1 --env USER= -- ready --json --assignee
+--db @re1 -- ready --json --assignee= --actor bob
+--db @re1 -- blocked --json
+--db @re1 -- ready --parent zz-e
+--db @re1 -- ready --epic zz-e
+--db @re1 -- ready --parent zz-e -r
+--db @re1 -- ready --parent zz-e --recursive --limit 1
+--db @re1 -- ready --epic zz-e --include-deferred
+--db @re1 -- ready --epic e -l core
+--db @re1 -- ready --parent zz-3
+--db @re1 -- ready --parent nope
+--db @re1 --env BD_ACTOR=bob -- ready --assignee
+--db @re1 --env USER=ann -- ready --assignee
+--db @re1 --env USER= -- ready --assignee
+--db @re1 -- ready --assignee= --actor bob
+--db @re1 -- blocked
+--db @re1 -- ready --robot --parent zz-e
+--db @re1 -- ready --robot --epic zz-e
+--db @re1 -- ready --robot --parent zz-e -r
+--db @re1 -- ready --robot --parent zz-e --recursive --limit 1
+--db @re1 -- ready --robot --epic zz-e --include-deferred
+--db @re1 -- ready --robot --epic e -l core
+--db @re1 -- ready --robot --parent zz-3
+--db @re1 -- ready --robot --parent nope
+--db @re1 --env BD_ACTOR=bob -- ready --robot --assignee
+--db @re1 --env USER=ann -- ready --robot --assignee
+--db @re1 --env USER= -- ready --robot --assignee
+--db @re1 -- ready --robot --assignee= --actor bob
+--db @re1 -- blocked --robot
+--db @re1 -- ready --format toon --parent zz-e
+--db @re1 -- ready --format toon --epic zz-e
+--db @re1 -- ready --format toon --parent zz-e -r
+--db @re1 -- ready --format toon --parent zz-e --recursive --limit 1
+--db @re1 -- ready --format toon --epic zz-e --include-deferred
+--db @re1 -- ready --format toon --epic e -l core
+--db @re1 -- ready --format toon --parent zz-3
+--db @re1 -- ready --format toon --parent nope
+--db @re1 --env BD_ACTOR=bob -- ready --format toon --assignee
+--db @re1 --env USER=ann -- ready --format toon --assignee
+--db @re1 --env USER= -- ready --format toon --assignee
+--db @re1 -- ready --format toon --assignee= --actor bob
+--db @re1 -- blocked --format toon
+--db @re2 -- ready --json --parent zz-e -r
+--db @re2 -- ready --json --epic zz-n
+--db @re2 -- ready --json --parent zz-wisp-m
+--db @re3 -- ready --json --epic zz-e
+--db @re3 -- ready --json --parent zz-g
+--db @re3 -- ready --json --epic zz-f
+--db @re4 -- ready
+--db @re4 -- ready --json
+--db @re4 -- ready --limit 1
+--db @re4 -- ready --format toon --stats
+--db @re4 -- ready --epic zz-e --json
+--db @re4 -- ready --parent nope --json
+--db @re4 -- ready -p 9
+--db @re5 -- ready
+--db @re5 -- ready --json
+--db @re5 -- ready --limit 1
+--db @re5 -- ready --format toon --stats
+--db @re5 -- ready --epic zz-e --json
+--db @re5 -- ready --parent nope --json
+--db @re5 -- ready -p 9
+--db @re7 -- ready
+--db @re7 -- ready --json
+--db @re7 -- ready --limit 1
+--db @re7 -- ready --format toon --stats
+--db @re7 -- ready --epic zz-e --json
+--db @re7 -- ready --parent nope --json
+--db @re7 -- ready -p 9
+--db @re8 -- ready
+--db @re8 -- ready --json
+--db @re8 -- ready --limit 1
+--db @re8 -- ready --format toon --stats
+--db @re8 -- ready --epic zz-e --json
+--db @re8 -- ready --parent nope --json
+--db @re8 -- ready -p 9
+--db @re9 -- ready
+--db @re9 -- ready --json
+--db @re9 -- ready --limit 1
+--db @re9 -- ready --format toon --stats
+--db @re9 -- ready --epic zz-e --json
+--db @re9 -- ready --parent nope --json
+--db @re9 -- ready -p 9
+--db @re11 -- ready
+--db @re11 -- ready --json
+--db @re11 -- ready --limit 1
+--db @re11 -- ready --format toon --stats
+--db @re11 -- ready --epic zz-e --json
+--db @re11 -- ready --parent nope --json
+--db @re11 -- ready -p 9
+--db @re12 -- ready
+--db @re12 -- ready --json
+--db @re12 -- ready --parent e --json
+--db @re12 -- blocked
+--db @re12 -- blocked --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- ready
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- ready --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- ready --assignee --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- ready --epic zz-e --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- blocked
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- blocked --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'!!'"'"')' -- ready -q
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- ready
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- ready --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- ready --assignee --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- ready --epic zz-e --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- blocked
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- blocked --json
+--db @re1 --sql 'insert or replace into config (key, value) values ('"'"'issue_prefix'"'"', '"'"'qq'"'"')' -- ready -q
+--db @re1 -- ready --limit +1 --json
+--db @re1 -- ready --limit + --json
+--db @re1 -- ready --limit ++1 --json
+--db @re1 -- ready --assignee - --json
+--db @re1 -- ready --assignee=-x --json
+--db @re1 -- ready --assignee -x --json
+--db @re1 -- ready --parent zz-e --epic zz-e
+--db @re1 -- ready --assignee --unassigned
+--db @re1 -- ready --robot --robot
+--db @re1 -- ready -r --json
+--db @re1 -- ready -r -r
+--db @re1 -- ready --parent '' --json
+--db @re1 -- ready --parent ' ZZ-E ' --json
+--db @re1 -- ready -rl core --parent zz-e --json
+--db @re1 -- blocked --robot --format text
+--db @re1 -- ready --robot -q
+--db @re1 -- ready --assignee bob --assignee
+--db @re1 -- ready --no-db --assignee --actor bob --json
+
+# br agents, beside live br. Each write is followed by a check, which shows what the file has become
+-- agents
+--db -- agents
+--db -- agents --json
+--db -- agents --check
+--db -- agents --check --json
+--db -- agents --check --robot
+--db -- agents --add --force + agents --check --json + agents
+--db -- agents --add --force --json + agents --check --json
+--db -- agents --add --dry-run
+--db -- agents --add --dry-run --json
+--db -- agents --add
+--db -- agents --add --json
+--db -- agents --remove
+--db -- agents --remove --force
+--db -- agents --remove --json
+--db -- agents --update
+--db -- agents --update --force
+--db -- agents --update --json
+--db -- agents --remove --dry-run
+--db -- agents --update --dry-run --json
+--db --put 'AGENTS.md=# Ours\n\nText.\n' -- agents
+--db --put 'AGENTS.md=# Ours\n\nText.\n' -- agents --json
+--db --put 'AGENTS.md=# Ours\n\nText.\n' -- agents --add --force + agents --check --json + agents --add --force + agents --remove --force + agents --check --json
+--db --put 'AGENTS.md=# Ours\n\nText.\n' -- agents --add --force --json + agents --remove --force --json + agents --json
+--db --put 'AGENTS.md=# Ours\n\nText.' -- agents --add --force + agents --remove --force + agents --add --dry-run
+--db --put AGENTS.md= -- agents --add --force + agents --check + agents --remove --force
+--db --put 'AGENTS.md=\n\n\n' -- agents --add --force + agents --add --dry-run + agents --remove --force
+--db --put 'CLAUDE.md=# Ours\n' -- agents --add --force + agents --check --json
+--db --put 'CLAUDE.md=# Ours\n' --put 'AGENTS.md=# Other\n' -- agents --check --json + agents --add --force
+--db --put 'AGENTS.md=a <!-- br-agent-instructions-v0 -->\nold\n<!-- end-br-agent-instructions -->\nz\n' -- agents --check --json + agents --update --dry-run + agents --update --force + agents --check --json
+--db --put 'AGENTS.md=a <!-- br-agent-instructions-v1 -->\nold\n<!-- end-br-agent-instructions -->\nz\n' -- agents --check --json + agents --update + agents --add --force
+--db --put 'AGENTS.md=a <!-- br-agent-instructions-v9 -->\nold\n<!-- end-br-agent-instructions -->\nz\n' -- agents --check + agents --update --force + agents --remove --force
+--db --put 'AGENTS.md=<!-- br-agent-instructions-v1 -->\nno end\n' -- agents --check --json + agents --remove --force + agents --update --force
+--db --put 'AGENTS.md=<!-- end-br-agent-instructions -->\n<!-- br-agent-instructions-v1 -->\n' -- agents --check --json + agents --remove --force
+--db --put 'AGENTS.md=<!-- bv-agent-instructions-v1 -->\nold\n<!-- end-bv-agent-instructions -->\n' -- agents --check --json + agents --update --force + agents --remove --force
+--db --put 'AGENTS.md=<!-- bv-agent-instructions-v2 -->\nold\n<!-- end-bv-agent-instructions -->\ntext\n' -- agents + agents --add --force + agents --check --json
+--db --put 'AGENTS.md=### Using bv as an AI sidecar\n\ntext bv --robot-insights\n\n## Next\n' -- agents --check --json + agents --update --force
+--db --put 'AGENTS.md=\r\n# Ours\r\nText\r\n' -- agents --add --force + agents --check --json + agents --remove --force
+--db --put 'AGENTS.md=tab\there\\ back' -- agents --add --dry-run --json
+--db --put AGENTS.md=x -- agents --add --remove --force
+--db --put AGENTS.md=x -- agents --add --update --force
+--db --put AGENTS.md=x -- agents --remove --update --force
+--db --put AGENTS.md=x -- agents --check --add --force
+--db --put AGENTS.md=x -- agents --check --remove --json
+--db --put AGENTS.md=x -- agents --dry-run
+--db --put AGENTS.md=x -- agents --force
+--db --put AGENTS.md=x -- agents -q
+--db --put AGENTS.md=x -- agents --check -q
+--db --put AGENTS.md=x -- agents --add --force -q + agents --check --json
+--db --put AGENTS.md=x -- agents --format json
+--db --put AGENTS.md=x --env BR_OUTPUT_FORMAT=json -- agents --check
+--db --put AGENTS.md=x --env BR_OUTPUT_FORMAT=toon -- agents --check
+--db --put AGENTS.md=x --env TOON_DEFAULT_FORMAT=toon -- agents --add --dry-run
+--db --put AGENTS.md=x --env NO_COLOR=1 -- agents
+--db --put AGENTS.md=x -- agents --no-color
+--db --mode AGENTS.md=755 -- agents --check --json
+--db --mode AGENTS.md=755 -- agents --add --force
+--db --link AGENTS.md=gone.md -- agents --check --json
+--db --link AGENTS.md=gone.md -- agents --add --force + agents --check --json
+--db --put 'real.md=# Real\n' --link AGENTS.md=real.md -- agents --add --force + agents --check --json + agents --remove --force
+--db --put AGENTS.md=x --mode AGENTS.md.bak=755 -- agents --add --force
+--db --put AGENTS.md=x --mode AGENTS.md.bak=755 -- agents --add --force --json
+--db --put AGENTS.md=x --put AGENTS.md.bak=old -- agents --add --force + agents --remove --force
+--db --put AGENTS.md=x -- agents --add --force --no-db
+--db --put AGENTS.md=x -- agents --check --no-db --json
+--put AGENTS.md=x -- agents --add --force
+--put AGENTS.md=x -- agents --add --force --no-db + agents --check
+--put '.beads/config.yaml=issue_prefix: [\n' --put AGENTS.md=x -- agents --check
+--put '.beads/config.yaml=issue_prefix: [\n' --put AGENTS.md=x -- agents --add --force
+--put '.beads/policy.yaml=workflow: [\n' --put AGENTS.md=x -- agents --add --force
+--put '.beads/metadata.json={' --put AGENTS.md=x -- agents --add --force
+--db --put AGENTS.md=x -- agents --add --force --lock-timeout 50
+--db --put AGENTS.md=x -- agents --lock-timeout abc
+--db --put AGENTS.md=x -- agents --actor me --add --force
+--db --put AGENTS.md=x -- agents --bogus
+--db --put AGENTS.md=x -- agents word
+--db --put AGENTS.md=x -- agents --add=1
+--db --put AGENTS.md=x -- agents --help
+--db --put AGENTS.md=x -- agents --db HERE/.beads/beads.db --add --force
+--db --put AGENTS.md=x --env HOME=HERE -- agents --add --force
+
+# br changelog, beside live br
+-- changelog
+-- changelog --json
+-- changelog --robot
+-- changelog -q
+-- changelog -q --json
+-- changelog --format toon
+-- changelog --no-color
+-- changelog --no-db
+-- changelog --no-db --json
+-- changelog --since 2025-04-02 --json
+-- changelog --since 2025-04-02T10:00:00Z
+-- changelog --since 2025-04-02T10:00:00.4999Z --json
+-- changelog --since=+1h
+-- changelog --since=-9999d --json
+--db -- changelog
+--db -- changelog --json
+--db -- changelog --robot
+--db -- changelog -q
+--db -- changelog -q --json
+--db -- changelog --format toon
+--db -- changelog --no-color
+--db -- changelog --no-db
+--db -- changelog --no-db --json
+--db -- changelog --since 2025-04-02 --json
+--db -- changelog --since 2025-04-02T10:00:00Z
+--db -- changelog --since 2025-04-02T10:00:00.4999Z --json
+--db -- changelog --since=+1h
+--db -- changelog --since=-9999d --json
+@ch1 --add '{"id":"zz-10","title":"Fix the \"thing\"","status":"closed","priority":0,"issue_type":"bug","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-01T10:00:00Z","closed_at":"2025-04-01T10:00:00Z"}' --add '{"id":"zz-11","title":"A feature","status":"closed","priority":2,"issue_type":"feature","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-02T10:00:00.5Z","closed_at":"2025-04-02T10:00:00.5Z"}' --add '{"id":"zz-12","title":"Same day","status":"closed","priority":2,"issue_type":"feature","created_at":"2025-02-01T00:00:00Z","updated_at":"2025-04-02T10:00:00Z","closed_at":"2025-04-02T10:00:00Z"}' --add '{"id":"zz-13","title":"Epic one","status":"closed","priority":1,"issue_type":"epic","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-01T00:00:00Z","closed_at":"2025-05-01T00:00:00Z"}' --add '{"id":"zz-14","title":"Chore","status":"closed","priority":4,"issue_type":"chore","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-02T00:00:00Z","closed_at":"2025-05-02T00:00:00Z"}' --add '{"id":"zz-15","title":"Doc","status":"closed","priority":3,"issue_type":"docs","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-03T00:00:00Z","closed_at":"2025-05-03T00:00:00Z"}' --add '{"id":"zz-16","title":"Why?","status":"closed","priority":2,"issue_type":"question","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-04T00:00:00Z","closed_at":"2025-05-04T00:00:00Z"}' --add '{"id":"zz-17","title":"Spike \u00e9t\u00e9","status":"closed","priority":2,"issue_type":"spike","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-05T00:00:00Z","closed_at":"2025-05-05T00:00:00Z"}' --add '{"id":"zz-18","title":"Sharp","status":"closed","priority":2,"issue_type":"\u00dfpecial","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-06T00:00:00Z","closed_at":"2025-05-06T00:00:00Z"}' --add '{"id":"zz-19","title":"Gone","status":"tombstone","priority":1,"issue_type":"bug","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-01T00:00:00Z","deleted_at":"2025-05-01T00:00:00Z","deleted_by":"ann"}'
+@ch1 -- changelog
+@ch1 -- changelog --json
+@ch1 -- changelog --robot
+@ch1 -- changelog -q
+@ch1 -- changelog -q --json
+@ch1 -- changelog --format toon
+@ch1 -- changelog --no-color
+@ch1 -- changelog --no-db
+@ch1 -- changelog --no-db --json
+@ch1 -- changelog --since 2025-04-02 --json
+@ch1 -- changelog --since 2025-04-02T10:00:00Z
+@ch1 -- changelog --since 2025-04-02T10:00:00.4999Z --json
+@ch1 -- changelog --since=+1h
+@ch1 -- changelog --since=-9999d --json
+--db @ch1 -- changelog
+--db @ch1 -- changelog --json
+--db @ch1 -- changelog --robot
+--db @ch1 -- changelog -q
+--db @ch1 -- changelog -q --json
+--db @ch1 -- changelog --format toon
+--db @ch1 -- changelog --no-color
+--db @ch1 -- changelog --no-db
+--db @ch1 -- changelog --no-db --json
+--db @ch1 -- changelog --since 2025-04-02 --json
+--db @ch1 -- changelog --since 2025-04-02T10:00:00Z
+--db @ch1 -- changelog --since 2025-04-02T10:00:00.4999Z --json
+--db @ch1 -- changelog --since=+1h
+--db @ch1 -- changelog --since=-9999d --json
+@ch2 --add '{"id":"zz-20","title":"Ctl \u001b[31mred\u001b[0m\ttab\nline","status":"closed","priority":2,"issue_type":"\u001bodd","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-01T10:00:00Z","closed_at":"2025-04-01T10:00:00Z"}' --add '{"id":"zz-21","title":"Wide \u65e5\u672c\u8a9e title that is long enough to be wrapped somewhere in a panel of eighty columns, I think","status":"closed","priority":1,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-01T10:00:00Z","closed_at":"2025-04-01T10:00:00Z"}' --add '{"id":"zz-22","title":"Pinned","status":"closed","priority":1,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-03T10:00:00Z","closed_at":"2025-04-03T10:00:00Z","pinned":true}' --add '{"id":"zz-23","title":"A template","status":"closed","priority":1,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-03T10:00:00Z","closed_at":"2025-04-03T10:00:00Z","is_template":true}' --add '{"id":"zz-24","title":"A wisp","status":"closed","priority":1,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-03T10:00:00Z","closed_at":"2025-04-03T10:00:00Z","ephemeral":true}'
+@ch2 -- changelog
+@ch2 -- changelog --json
+@ch2 -- changelog --robot
+@ch2 -- changelog -q
+@ch2 -- changelog -q --json
+@ch2 -- changelog --format toon
+@ch2 -- changelog --no-color
+@ch2 -- changelog --no-db
+@ch2 -- changelog --no-db --json
+@ch2 -- changelog --since 2025-04-02 --json
+@ch2 -- changelog --since 2025-04-02T10:00:00Z
+@ch2 -- changelog --since 2025-04-02T10:00:00.4999Z --json
+@ch2 -- changelog --since=+1h
+@ch2 -- changelog --since=-9999d --json
+--db @ch2 -- changelog
+--db @ch2 -- changelog --json
+--db @ch2 -- changelog --robot
+--db @ch2 -- changelog -q
+--db @ch2 -- changelog -q --json
+--db @ch2 -- changelog --format toon
+--db @ch2 -- changelog --no-color
+--db @ch2 -- changelog --no-db
+--db @ch2 -- changelog --no-db --json
+--db @ch2 -- changelog --since 2025-04-02 --json
+--db @ch2 -- changelog --since 2025-04-02T10:00:00Z
+--db @ch2 -- changelog --since 2025-04-02T10:00:00.4999Z --json
+--db @ch2 -- changelog --since=+1h
+--db @ch2 -- changelog --since=-9999d --json
+@ch3 --add '{"id":"zz-10","title":"Fix the \"thing\"","status":"closed","priority":0,"issue_type":"bug","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-01T10:00:00Z","closed_at":"2025-04-01T10:00:00Z"}' --add '{"id":"zz-11","title":"A feature","status":"closed","priority":2,"issue_type":"feature","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-04-02T10:00:00.5Z","closed_at":"2025-04-02T10:00:00.5Z"}' --add '{"id":"zz-12","title":"Same day","status":"closed","priority":2,"issue_type":"feature","created_at":"2025-02-01T00:00:00Z","updated_at":"2025-04-02T10:00:00Z","closed_at":"2025-04-02T10:00:00Z"}' --add '{"id":"zz-13","title":"Epic one","status":"closed","priority":1,"issue_type":"epic","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-01T00:00:00Z","closed_at":"2025-05-01T00:00:00Z"}' --add '{"id":"zz-14","title":"Chore","status":"closed","priority":4,"issue_type":"chore","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-02T00:00:00Z","closed_at":"2025-05-02T00:00:00Z"}' --add '{"id":"zz-15","title":"Doc","status":"closed","priority":3,"issue_type":"docs","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-03T00:00:00Z","closed_at":"2025-05-03T00:00:00Z"}' --add '{"id":"zz-16","title":"Why?","status":"closed","priority":2,"issue_type":"question","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-04T00:00:00Z","closed_at":"2025-05-04T00:00:00Z"}' --add '{"id":"zz-17","title":"Spike \u00e9t\u00e9","status":"closed","priority":2,"issue_type":"spike","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-05T00:00:00Z","closed_at":"2025-05-05T00:00:00Z"}' --add '{"id":"zz-18","title":"Sharp","status":"closed","priority":2,"issue_type":"\u00dfpecial","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-06T00:00:00Z","closed_at":"2025-05-06T00:00:00Z"}' --add '{"id":"zz-19","title":"Gone","status":"tombstone","priority":1,"issue_type":"bug","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-05-01T00:00:00Z","deleted_at":"2025-05-01T00:00:00Z","deleted_by":"ann"}' --git '2025-04-01T12:00:00+02:00 init -b main' --git '2025-04-01T12:00:00+02:00 commit --allow-empty -m one' --git '2025-04-01T13:00:00+02:00 tag light' --git '2025-04-02T10:00:00+0000 commit --allow-empty -m two' --git '2025-05-02T00:00:00-0330 tag -a annot -m said' --git '2025-05-03T00:00:00Z tag -a chain -m more annot' --git '2025-05-03T00:00:00Z branch side' --git '2025-05-04T00:00:00Z commit --allow-empty -m three'
+--db @ch3 -- changelog --since-tag=light --json
+@ch4 --git '2025-04-01T12:00:00+02:00 init -b main' --git '2025-04-01T12:00:00+02:00 commit --allow-empty -m one' --git '2025-04-01T13:00:00+02:00 tag light' --git '2025-04-02T10:00:00+0000 commit --allow-empty -m two' --git '2025-05-02T00:00:00-0330 tag -a annot -m said' --git '2025-05-03T00:00:00Z tag -a chain -m more annot' --git '2025-05-03T00:00:00Z branch side' --git '2025-05-04T00:00:00Z commit --allow-empty -m three'
+@ch4 -- changelog --since-tag=light
+--db @ch3 -- changelog --since-tag=annot --json
+@ch4 -- changelog --since-tag=annot
+--db @ch3 -- changelog --since-tag=chain --json
+@ch4 -- changelog --since-tag=chain
+--db @ch3 -- changelog --since-tag=nothing --json
+@ch4 -- changelog --since-tag=nothing
+--db @ch3 -- changelog --since-tag=side --json
+@ch4 -- changelog --since-tag=side
+--db @ch3 -- changelog '--since-tag=annot^{commit}' --json
+@ch4 -- changelog '--since-tag=annot^{commit}'
+--db @ch3 -- changelog '--since-tag=v 1' --json
+@ch4 -- changelog '--since-tag=v 1'
+--db @ch3 -- changelog --since-tag= --json
+@ch4 -- changelog --since-tag=
+--db @ch3 -- changelog --since-tag=--json --json
+@ch4 -- changelog --since-tag=--json
+--db @ch3 -- changelog --since-tag=-x --json
+@ch4 -- changelog --since-tag=-x
+--db @ch3 -- changelog --since-commit=HEAD --json
+@ch4 -- changelog --since-commit=HEAD
+--db @ch3 -- changelog '--since-commit=HEAD~1' --json
+@ch4 -- changelog '--since-commit=HEAD~1'
+--db @ch3 -- changelog '--since-commit=HEAD~9' --json
+@ch4 -- changelog '--since-commit=HEAD~9'
+--db @ch3 -- changelog --since-commit=main --json
+@ch4 -- changelog --since-commit=main
+--db @ch3 -- changelog --since-commit=side --json
+@ch4 -- changelog --since-commit=side
+--db @ch3 -- changelog --since-commit=light --json
+@ch4 -- changelog --since-commit=light
+--db @ch3 -- changelog --since-commit=annot --json
+@ch4 -- changelog --since-commit=annot
+--db @ch3 -- changelog --since-commit=chain --json
+@ch4 -- changelog --since-commit=chain
+--db @ch3 -- changelog --since-commit=refs/tags/annot --json
+@ch4 -- changelog --since-commit=refs/tags/annot
+--db @ch3 -- changelog '--since-commit=HEAD^{tree}' --json
+@ch4 -- changelog '--since-commit=HEAD^{tree}'
+--db @ch3 -- changelog --since-commit=nothing --json
+@ch4 -- changelog --since-commit=nothing
+--db @ch3 -- changelog --since-commit= --json
+@ch4 -- changelog --since-commit=
+--db @ch3 -- changelog --since-commit=-x --json
+@ch4 -- changelog --since-commit=-x
+--db @ch3 -- changelog '--since-commit=日本語日本語日本' --json
+@ch4 -- changelog '--since-commit=日本語日本語日本'
+--db @ch3 -- changelog --since-commit=HEAD:.beads/issues.jsonl --json
+@ch4 -- changelog --since-commit=HEAD:.beads/issues.jsonl
+--db @ch3 -- changelog --since-commit=:/two --json
+@ch4 -- changelog --since-commit=:/two
+--db @ch3 -- changelog --since-commit=main..HEAD --json
+@ch4 -- changelog --since-commit=main..HEAD
+--db @ch3 -- changelog '--since-commit=HEAD~1 HEAD' --json
+@ch4 -- changelog '--since-commit=HEAD~1 HEAD'
+--db -- changelog --since-tag v1
+-- changelog --since-tag v1 --json
+--db -- changelog --since-commit HEAD
+-- changelog --since-commit HEAD --json
+--db -- changelog --since-tag=-v
+-- changelog --since-tag=-v --json
+--db -- changelog --since-commit=-v
+-- changelog --since-commit=-v --json
+--db -- changelog --since-tag ''
+-- changelog --since-tag '' --json
+--db -- changelog --since-commit '' --json
+-- changelog --since-commit '' --json --json
+--db @ch1 -- changelog --since=zz --json
+-- changelog --since=zz
+--db @ch1 -- changelog --since= --json
+-- changelog --since=
+--db @ch1 -- changelog --since=today --json
+-- changelog --since=today
+--db @ch1 -- changelog --since=yesterday --json
+-- changelog --since=yesterday
+--db @ch1 -- changelog --since=tomorrow --json
+-- changelog --since=tomorrow
+--db @ch1 -- changelog --since=next-week --json
+-- changelog --since=next-week
+--db @ch1 -- changelog --since=2025-13-01 --json
+-- changelog --since=2025-13-01
+--db @ch1 -- changelog --since=2025-02-30 --json
+-- changelog --since=2025-02-30
+--db @ch1 -- changelog --since=2025-04-02T25:00:00Z --json
+-- changelog --since=2025-04-02T25:00:00Z
+--db @ch1 -- changelog '--since=2025-04-02 10:00' --json
+-- changelog '--since=2025-04-02 10:00'
+--db @ch1 -- changelog --since=2025-04-02T10:00:00+05:30 --json
+-- changelog --since=2025-04-02T10:00:00+05:30
+--db @ch1 -- changelog --since=99999-01-01 --json
+-- changelog --since=99999-01-01
+--db @ch1 -- changelog --since=+1y --json
+-- changelog --since=+1y
+--db @ch1 -- changelog --since=+1w --json
+-- changelog --since=+1w
+--db @ch1 -- changelog '--since=  2025-04-02  ' --json
+-- changelog '--since=  2025-04-02  '
+--db --env TZ=America/New_York @ch3 -- changelog --since 2025-04-02 --json
+--db --env TZ=America/New_York @ch4 -- changelog --since-tag light
+--db --env TZ=Asia/Tokyo @ch3 -- changelog --since 2025-04-02 --json
+--db --env TZ=Asia/Tokyo @ch4 -- changelog --since-tag light
+--db --env BR_OUTPUT_FORMAT=json @ch3 -- changelog --since 2025-04-02 --json
+--db --env BR_OUTPUT_FORMAT=json @ch4 -- changelog --since-tag light
+--db --env BR_OUTPUT_FORMAT=toon @ch3 -- changelog --since 2025-04-02 --json
+--db --env BR_OUTPUT_FORMAT=toon @ch4 -- changelog --since-tag light
+--db --env NO_COLOR=1 @ch3 -- changelog --since 2025-04-02 --json
+--db --env NO_COLOR=1 @ch4 -- changelog --since-tag light
+--env PATH= @ch4 -- changelog --since-tag light --json
+--db --env GIT_DIR=HERE/nowhere @ch3 -- changelog --since 2025-04-02 --json
+--db --env GIT_DIR=HERE/nowhere @ch4 -- changelog --since-tag light
+--db --env GIT_CEILING_DIRECTORIES=HERE @ch3 -- changelog --since 2025-04-02 --json
+--db --env GIT_CEILING_DIRECTORIES=HERE @ch4 -- changelog --since-tag light
+--db -- changelog --since x --since-tag y
+--db -- changelog --since-tag y --since-commit x
+--db -- changelog --bogus
+--db -- changelog extra
+--db -- changelog --since
+-- changelog --help
+-- changelog -h
+--put '.beads/config.yaml=issue_prefix: [' -- changelog
+--put '.beads/policy.yaml=x: [' -- changelog --json
+--db --sql 'pragma ignore_check_constraints=on;update issues set status='"'"'Closed'"'"' where id='"'"'zz-1'"'"'' -- changelog --json
+--db --sql 'pragma ignore_check_constraints=on;update issues set issue_type='"'"''"'"',closed_at=null where id='"'"'zz-3'"'"'' -- changelog --json + changelog
+--db --sql 'pragma ignore_check_constraints=on;update issues set closed_at='"'"'yesterday'"'"' where id='"'"'zz-3'"'"'' -- changelog --json
+--db --sql 'pragma ignore_check_constraints=on;update issues set closed_at='"'"'2025-03-05 10:00:00'"'"' where id='"'"'zz-3'"'"'' -- changelog --json
+--db --sql 'pragma ignore_check_constraints=on;update issues set title='"'"''"'"' , priority=9 where id='"'"'zz-3'"'"'' -- changelog --json + changelog
+--db --later-add '{"id":"zz-9","title":"New","status":"closed","priority":2,"issue_type":"task","created_at":"2025-06-01T00:00:00Z","updated_at":"2025-06-02T00:00:00Z","closed_at":"2025-06-02T00:00:00Z"}' -- changelog --json + changelog --no-auto-import --json
+
+# br schema, beside live br
+-- schema all
+-- schema all --json
+-- schema all --format toon
+-- schema issue
+-- schema issue --json
+-- schema issue --format toon
+-- schema issue-with-counts
+-- schema issue-with-counts --json
+-- schema issue-with-counts --format toon
+-- schema issue-details
+-- schema issue-details --json
+-- schema issue-details --format toon
+-- schema ready-issue
+-- schema ready-issue --json
+-- schema ready-issue --format toon
+-- schema stale-issue
+-- schema stale-issue --json
+-- schema stale-issue --format toon
+-- schema blocked-issue
+-- schema blocked-issue --json
+-- schema blocked-issue --format toon
+-- schema tree-node
+-- schema tree-node --json
+-- schema tree-node --format toon
+-- schema statistics
+-- schema statistics --json
+-- schema statistics --format toon
+-- schema coordination-status
+-- schema coordination-status --json
+-- schema coordination-status --format toon
+-- schema additive-reconciliation
+-- schema additive-reconciliation --json
+-- schema additive-reconciliation --format toon
+-- schema vcs-status
+-- schema vcs-status --json
+-- schema vcs-status --format toon
+-- schema error
+-- schema error --json
+-- schema error --format toon
+-- schema commands
+-- schema commands --json
+-- schema commands --format toon
+-- schema
+-- schema --robot
+-- schema -q
+-- schema error -q --json
+-- schema error --stats
+-- schema error --stats --format toon
+-- schema error --format text --json
+-- schema error --format json -q
+-- schema bogus
+-- schema Error
+-- schema error extra
+-- schema ''
+-- schema --help
+-- schema error --format csv
+-- schema error --no-db
+-- schema error --no-color
+--env BR_OUTPUT_FORMAT=toon -- schema error
+--env BR_OUTPUT_FORMAT=json -- schema error --format text
+--env TOON_DEFAULT_FORMAT=toon --env TOON_STATS=1 -- schema tree-node
+--env BR_OUTPUT_FORMAT=csv -- schema error
+--env TZ=Asia/Tokyo -- schema error
+--put '.beads/config.yaml=issue_prefix: [' -- schema error
+--put '.beads/policy.yaml=x: [' -- schema error
+--db -- --db nowhere/.beads/beads.db schema error
+--env BEADS_DIR=HERE/none -- schema error
+--db --env BR_OUTPUT_FORMAT=toon -- query save q1 --stats
+--db --env BR_OUTPUT_FORMAT=toon --env TOON_STATS=1 -- query save q1 + query run q1 + query list + query delete q1
+--db -- query save q1 --stats --format toon + query run q1 --stats --format toon
+--db --put '.beads/policy.yaml=workflow:\n  gates:\n    open -> closed:\n      require_if:\n        - max_priority: 1\n          gate: x\n' -- gate list zz-1 + gate list zz-1 --json + gate report zz-1 --gate x --pass + gate list zz-1
+
+# lines of issues.jsonl with escapes in status, issue_type and external_ref, beside live br
+@es1 --add '{"id":"zz-20","title":"Odd zz-20","status":"open","priority":2,"issue_type":"\u001bodd","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-21","title":"Odd zz-21","status":"open","priority":2,"issue_type":"B\u00dcG","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-22","title":"Odd zz-22","status":"open","priority":2,"issue_type":"t\"q\\b","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}'
+@es1 -- list
+--db @es1 -- list
+@es1 -- list --no-db
+@es1 -- list --json
+--db @es1 -- list --json
+@es1 -- list --json --no-db
+@es1 -- list --long
+--db @es1 -- list --long
+@es1 -- list --long --no-db
+@es1 -- show zz-20
+--db @es1 -- show zz-20
+@es1 -- show zz-20 --no-db
+@es1 -- show zz-21 --json
+--db @es1 -- show zz-21 --json
+@es1 -- show zz-21 --json --no-db
+@es1 -- count --by type
+--db @es1 -- count --by type
+@es1 -- count --by type --no-db
+@es1 -- count --by status --json
+--db @es1 -- count --by status --json
+@es1 -- count --by status --json --no-db
+@es1 -- search Odd
+--db @es1 -- search Odd
+@es1 -- search Odd --no-db
+@es1 -- search Odd --json
+--db @es1 -- search Odd --json
+@es1 -- search Odd --json --no-db
+@es1 -- stats --json --no-activity
+--db @es1 -- stats --json --no-activity
+@es1 -- stats --json --no-activity --no-db
+@es1 -- stale --days 1 --json
+--db @es1 -- stale --days 1 --json
+@es1 -- stale --days 1 --json --no-db
+@es1 -- ready --json
+--db @es1 -- ready --json
+@es1 -- ready --json --no-db
+@es1 -- blocked
+--db @es1 -- blocked
+@es1 -- blocked --no-db
+@es1 -- lint --json
+--db @es1 -- lint --json
+@es1 -- lint --json --no-db
+@es1 -- update zz-22 --title New --json + show zz-22 --json
+--db @es1 -- update zz-22 --title New --json + show zz-22 --json
+@es1 -- update zz-22 --title New --json --no-db + show zz-22 --json --no-db
+@es1 -- close zz-20 --json + reopen zz-20 --json
+--db @es1 -- close zz-20 --json + reopen zz-20 --json
+@es1 -- close zz-20 --json --no-db + reopen zz-20 --json --no-db
+@es1 -- label add zz-21 x + list --json
+--db @es1 -- label add zz-21 x + list --json
+@es1 -- label add zz-21 x --no-db + list --json --no-db
+@es1 -- sync --flush-only --force + list --json
+--db @es1 -- sync --flush-only --force + list --json
+@es1 -- sync --flush-only --force --no-db + list --json --no-db
+@es1 -- comments add zz-20 hi
+--db @es1 -- comments add zz-20 hi
+@es1 -- comments add zz-20 hi --no-db
+@es1 -- delete zz-21 --force
+--db @es1 -- delete zz-21 --force
+@es1 -- delete zz-21 --force --no-db
+@es1 -- dep add zz-22 zz-1 + dep tree zz-22
+--db @es1 -- dep add zz-22 zz-1 + dep tree zz-22
+@es1 -- dep add zz-22 zz-1 --no-db + dep tree zz-22 --no-db
+@es1 -- list --type task --json
+--db @es1 -- list --type task --json
+@es1 -- list --type task --json --no-db
+@es1 -- list --format csv
+--db @es1 -- list --format csv
+@es1 -- list --format csv --no-db
+@es1 -- list --format toon
+--db @es1 -- list --format toon
+@es1 -- list --format toon --no-db
+@es1 -- graph --all
+--db @es1 -- graph --all
+@es1 -- graph --all --no-db
+@es1 -- epic status
+--db @es1 -- epic status
+@es1 -- epic status --no-db
+@es1 -- orphans
+--db @es1 -- orphans
+@es1 -- orphans --no-db
+@es1 -- changelog --json
+--db @es1 -- changelog --json
+@es1 -- changelog --json --no-db
+@es1 -- info --json
+--db @es1 -- info --json
+@es1 -- info --json --no-db
+@es1 -- sync --status --json
+--db @es1 -- sync --status --json
+@es1 -- sync --status --json --no-db
+@es2 --add '{"id":"zz-23","title":"Odd zz-23","status":"\u0064one","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","closed_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-24","title":"Odd zz-24","status":"In\u005fProgress","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-25","title":"Odd zz-25","status":"od\td\"s","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}'
+@es2 -- list
+--db @es2 -- list
+@es2 -- list --no-db
+@es2 -- list --json
+--db @es2 -- list --json
+@es2 -- list --json --no-db
+@es2 -- list --long
+--db @es2 -- list --long
+@es2 -- list --long --no-db
+@es2 -- show zz-23
+--db @es2 -- show zz-23
+@es2 -- show zz-23 --no-db
+@es2 -- show zz-24 --json
+--db @es2 -- show zz-24 --json
+@es2 -- show zz-24 --json --no-db
+@es2 -- count --by type
+--db @es2 -- count --by type
+@es2 -- count --by type --no-db
+@es2 -- count --by status --json
+--db @es2 -- count --by status --json
+@es2 -- count --by status --json --no-db
+@es2 -- search Odd
+--db @es2 -- search Odd
+@es2 -- search Odd --no-db
+@es2 -- search Odd --json
+--db @es2 -- search Odd --json
+@es2 -- search Odd --json --no-db
+@es2 -- stats --json --no-activity
+--db @es2 -- stats --json --no-activity
+@es2 -- stats --json --no-activity --no-db
+@es2 -- stale --days 1 --json
+--db @es2 -- stale --days 1 --json
+@es2 -- stale --days 1 --json --no-db
+@es2 -- ready --json
+--db @es2 -- ready --json
+@es2 -- ready --json --no-db
+@es2 -- blocked
+--db @es2 -- blocked
+@es2 -- blocked --no-db
+@es2 -- lint --json
+--db @es2 -- lint --json
+@es2 -- lint --json --no-db
+@es2 -- update zz-25 --title New --json + show zz-25 --json
+--db @es2 -- update zz-25 --title New --json + show zz-25 --json
+@es2 -- update zz-25 --title New --json --no-db + show zz-25 --json --no-db
+@es2 -- close zz-23 --json + reopen zz-23 --json
+--db @es2 -- close zz-23 --json + reopen zz-23 --json
+@es2 -- close zz-23 --json --no-db + reopen zz-23 --json --no-db
+@es2 -- label add zz-24 x + list --json
+--db @es2 -- label add zz-24 x + list --json
+@es2 -- label add zz-24 x --no-db + list --json --no-db
+@es2 -- sync --flush-only --force + list --json
+--db @es2 -- sync --flush-only --force + list --json
+@es2 -- sync --flush-only --force --no-db + list --json --no-db
+@es2 -- comments add zz-23 hi
+--db @es2 -- comments add zz-23 hi
+@es2 -- comments add zz-23 hi --no-db
+@es2 -- delete zz-24 --force
+--db @es2 -- delete zz-24 --force
+@es2 -- delete zz-24 --force --no-db
+@es2 -- dep add zz-25 zz-1 + dep tree zz-25
+--db @es2 -- dep add zz-25 zz-1 + dep tree zz-25
+@es2 -- dep add zz-25 zz-1 --no-db + dep tree zz-25 --no-db
+@es2 -- list --type task --json
+--db @es2 -- list --type task --json
+@es2 -- list --type task --json --no-db
+@es2 -- list --format csv
+--db @es2 -- list --format csv
+@es2 -- list --format csv --no-db
+@es2 -- list --format toon
+--db @es2 -- list --format toon
+@es2 -- list --format toon --no-db
+@es2 -- graph --all
+--db @es2 -- graph --all
+@es2 -- graph --all --no-db
+@es2 -- epic status
+--db @es2 -- epic status
+@es2 -- epic status --no-db
+@es2 -- orphans
+--db @es2 -- orphans
+@es2 -- orphans --no-db
+@es2 -- changelog --json
+--db @es2 -- changelog --json
+@es2 -- changelog --json --no-db
+@es2 -- info --json
+--db @es2 -- info --json
+@es2 -- info --json --no-db
+@es2 -- sync --status --json
+--db @es2 -- sync --status --json
+@es2 -- sync --status --json --no-db
+@es3 --add '{"id":"zz-26","title":"Odd zz-26","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"gh\u002d9","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-27","title":"Odd zz-27","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"a\"b\\c","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-28","title":"Odd zz-28","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"\u00a0x\u00a0","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-29","title":"Odd zz-29","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"\u0009","source_repo":".","compaction_level":0,"original_size":0}'
+@es3 -- list
+--db @es3 -- list
+@es3 -- list --no-db
+@es3 -- list --json
+--db @es3 -- list --json
+@es3 -- list --json --no-db
+@es3 -- list --long
+--db @es3 -- list --long
+@es3 -- list --long --no-db
+@es3 -- show zz-29
+--db @es3 -- show zz-29
+@es3 -- show zz-29 --no-db
+@es3 -- show zz-26 --json
+--db @es3 -- show zz-26 --json
+@es3 -- show zz-26 --json --no-db
+@es3 -- count --by type
+--db @es3 -- count --by type
+@es3 -- count --by type --no-db
+@es3 -- count --by status --json
+--db @es3 -- count --by status --json
+@es3 -- count --by status --json --no-db
+@es3 -- search Odd
+--db @es3 -- search Odd
+@es3 -- search Odd --no-db
+@es3 -- search Odd --json
+--db @es3 -- search Odd --json
+@es3 -- search Odd --json --no-db
+@es3 -- stats --json --no-activity
+--db @es3 -- stats --json --no-activity
+@es3 -- stats --json --no-activity --no-db
+@es3 -- stale --days 1 --json
+--db @es3 -- stale --days 1 --json
+@es3 -- stale --days 1 --json --no-db
+@es3 -- ready --json
+--db @es3 -- ready --json
+@es3 -- ready --json --no-db
+@es3 -- blocked
+--db @es3 -- blocked
+@es3 -- blocked --no-db
+@es3 -- lint --json
+--db @es3 -- lint --json
+@es3 -- lint --json --no-db
+@es3 -- update zz-28 --title New --json + show zz-28 --json
+--db @es3 -- update zz-28 --title New --json + show zz-28 --json
+@es3 -- update zz-28 --title New --json --no-db + show zz-28 --json --no-db
+@es3 -- close zz-29 --json + reopen zz-29 --json
+--db @es3 -- close zz-29 --json + reopen zz-29 --json
+@es3 -- close zz-29 --json --no-db + reopen zz-29 --json --no-db
+@es3 -- label add zz-26 x + list --json
+--db @es3 -- label add zz-26 x + list --json
+@es3 -- label add zz-26 x --no-db + list --json --no-db
+@es3 -- sync --flush-only --force + list --json
+--db @es3 -- sync --flush-only --force + list --json
+@es3 -- sync --flush-only --force --no-db + list --json --no-db
+@es3 -- comments add zz-28 hi
+--db @es3 -- comments add zz-28 hi
+@es3 -- comments add zz-28 hi --no-db
+@es3 -- delete zz-29 --force
+--db @es3 -- delete zz-29 --force
+@es3 -- delete zz-29 --force --no-db
+@es3 -- dep add zz-26 zz-1 + dep tree zz-26
+--db @es3 -- dep add zz-26 zz-1 + dep tree zz-26
+@es3 -- dep add zz-26 zz-1 --no-db + dep tree zz-26 --no-db
+@es3 -- list --type task --json
+--db @es3 -- list --type task --json
+@es3 -- list --type task --json --no-db
+@es3 -- list --format csv
+--db @es3 -- list --format csv
+@es3 -- list --format csv --no-db
+@es3 -- list --format toon
+--db @es3 -- list --format toon
+@es3 -- list --format toon --no-db
+@es3 -- graph --all
+--db @es3 -- graph --all
+@es3 -- graph --all --no-db
+@es3 -- epic status
+--db @es3 -- epic status
+@es3 -- epic status --no-db
+@es3 -- orphans
+--db @es3 -- orphans
+@es3 -- orphans --no-db
+@es3 -- changelog --json
+--db @es3 -- changelog --json
+@es3 -- changelog --json --no-db
+@es3 -- info --json
+--db @es3 -- info --json
+@es3 -- info --json --no-db
+@es3 -- sync --status --json
+--db @es3 -- sync --status --json
+@es3 -- sync --status --json --no-db
+@es4 --add '{"id":"zz-30","title":"Odd zz-30","status":"open","priority":2,"issue_type":"a\u0000b","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","source_repo":".","compaction_level":0,"original_size":0}'
+@es4 -- list
+@es4 -- list --json --no-db
+@es4 -- show zz-1
+@es4 -- update zz-1 --title N
+@es4 -- sync --import-only
+@es5 --add '{"id":"zz-31","title":"Odd zz-31","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"a\u0000b","source_repo":".","compaction_level":0,"original_size":0}'
+@es5 -- list
+@es5 -- list --json --no-db
+@es5 -- show zz-1
+@es5 -- update zz-1 --title N
+@es5 -- sync --import-only
+@es6 --add '{"id":"zz-32","title":"Odd zz-32","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"a\u0020b","source_repo":".","compaction_level":0,"original_size":0}'
+@es6 -- list
+@es6 -- list --json --no-db
+@es6 -- show zz-1
+@es6 -- update zz-1 --title N
+@es6 -- sync --import-only
+@es7 --add '{"id":"zz-33","title":"Odd zz-33","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"dup","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-34","title":"Odd zz-34","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","created_by":"ann","updated_at":"2025-01-02T00:00:00Z","external_ref":"d\u0075p","source_repo":".","compaction_level":0,"original_size":0}'
+@es7 -- list
+@es7 -- list --json --no-db
+@es7 -- show zz-1
+@es7 -- update zz-1 --title N
+@es7 -- sync --import-only
+
+# br info, beside live br
+--db -- info
+--db -- info --json
+-- info --json
+--db -- info --schema
+--db -- info --schema --json
+--db --add '{"id":"zz-20","title":"Odd","status":"open","priority":2,"issue_type":"\u001bodd","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-02T00:00:00Z"}' -- info --json
+--db --add '{"id":"zz-23","title":"Odd","status":"\u0064one","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-02T00:00:00Z"}' -- info --json

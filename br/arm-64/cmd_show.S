@@ -3059,7 +3059,8 @@ sh_text_head:
     bl SYM(out_u64)
     SAY lit_sp
     ldp x0, x1, [x21, #RI_STATUS]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     add x21, x21, #RI_SIZE
     subs x22, x22, #1
     b.eq 72f

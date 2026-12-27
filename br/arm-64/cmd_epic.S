@@ -1323,11 +1323,15 @@ FN(cmd_epic)
     bl SYM(line_cmd_id)
     cmp x0, #CMD_EPIC_CLOSE_ELIGIBLE
     b.eq 1f
+    cmp x0, #CMD_EPIC_STATUS
+    b.eq 2f
     mov x0, #NOT_MINE
     ldp x29, x30, [sp], #16
     ret
 1:  ldp x29, x30, [sp], #16
     b SYM(cmd_epic_close_eligible)
+2:  ldp x29, x30, [sp], #16
+    b SYM(cmd_epic_status)
 END(cmd_epic)
 
 // int64_t cmd_epic_close_eligible(void): `br epic close-eligible [--dry-run] [--transition-comment TEXT]`

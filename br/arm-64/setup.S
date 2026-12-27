@@ -135,6 +135,9 @@
 #define SC_SOURCE_N             360
 #define SC_SOURCE_NAMED         368     // u8: 1 if --db or a variable names it, 0 if it was found on the way up
 #define SC_WHO                  376     // STR: who names it, as br's errors say it: BEADS_DIR, or database override '..'
+#define SC_FSQLITE_SHARED       392     // u8: 1 if FSQLITE_TRUSTED_UNIX_DATABASE or FSQLITE_TRUSTED_UNIX_GID set
+#define SC_DB_BAD               393     // u8: 1 if SU_DB exists and is non-reg/symlink/unreadable/nlink!=1/ro-fast-open
+#define SC_DB_EXISTS            394     // u8: 1 if lstat(SU_DB) succeeded
 #define SC_SIZE                 512
 
 BSS_SYM(g_setup_cfg, SC_SIZE, 4)
@@ -6470,6 +6473,20 @@ s_cmd_checks_prefix:
 8:  mov x0, #0
     ret
 
+// s_is_fixed_ro(): 1 iff CLI flags --no-auto-import AND --no-auto-flush are both given (not --allow-stale)
+s_is_fixed_ro:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w0, #OPT_NO_AUTO_IMPORT
+    bl SYM(line_global)
+    cbz x0, 1f
+    mov w0, #OPT_NO_AUTO_FLUSH
+    bl SYM(line_global)
+    cmp x0, #0
+    cset x0, ne
+1:  ldp x29, x30, [sp], #16
+    ret
+
 // s_cmd_is_pure_read(x0 = cmd_id or -1): 1 for pure read commands that never touch .sync.lock and use fast-open beside an existing DB
 s_cmd_is_pure_read:
     tbnz x0, #63, 8f
@@ -7090,11 +7107,23 @@ s_setup_open_impl:
     tbnz x0, #63, .su_fail          // non-UTF-8 env var -> NOT_MINE (br exits 7)
     mov x23, x0                     // entry_len
 
-    // Reject FSQLITE_* (fsqlite trusted unix guards)
+    // Check FSQLITE_* (capture FSQLITE_TRUSTED_UNIX_DATABASE / _GID for file_setup_fault; reject any other)
     mov x0, x22
     ADDR x1, env_fsqlite
     bl s_starts
-    cbnz x0, .su_fail
+    cbz x0, 100f
+    mov x0, x22
+    ADDR x1, env_fsqlite_db
+    bl s_starts
+    cbnz x0, 99f
+    mov x0, x22
+    ADDR x1, env_fsqlite_gid
+    bl s_starts
+    cbz x0, .su_fail
+99: mov w1, #1
+    strb w1, [x20, #SC_FSQLITE_SHARED]
+    b .su_env_loop
+100:
 
     // HOME=
     mov x0, x22
@@ -7419,7 +7448,7 @@ s_setup_open_impl:
     LOAD_MODE w3, x9
     and w3, w3, #S_IFMT
     cmp w3, #S_IFDIR
-    b.eq .su_fail
+    b.eq .su_fault_cli_db_dir
 1:  mov x0, x21
     mov x1, x22
     bl s_trim_slashes
@@ -7434,7 +7463,7 @@ s_setup_open_impl:
     LOAD_MODE w3, x9
     and w3, w3, #S_IFMT
     cmp w3, #S_IFDIR
-    b.eq .su_fail
+    b.eq .su_fault_cli_db_dir
 2:  ldp x0, x1, [sp, #112]
     add x2, sp, #128                // db_parent STR
     add x3, sp, #144                // db_file STR
@@ -8276,14 +8305,28 @@ s_setup_open_impl:
     bl SYM(c_equal)
     cbz x0, .su_fail                // not exact "dumb" -> br emits ANSI colors -> NOT_MINE
 
-    // 7d. Probe SU_DB first (O_NOFOLLOW, must be S_IFREG if present) so SU_HAS_DB is known for jsonl/prefix faults
+    // 7d. Probe SU_DB first (lstat + O_NOFOLLOW) so SU_HAS_DB / SC_DB_EXISTS / SC_DB_BAD are known
 .su_probe_db:
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #448
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .su_probe_jsonl
+    tbnz x0, #63, .su_fail
+    mov w0, #1
+    strb w0, [x20, #SC_DB_EXISTS]
+    add x9, sp, #448
+    LOAD_MODE w2, x9
+    and w3, w2, #S_IFMT
+    cmp w3, #S_IFREG
+    b.ne .su_probe_db_bad
     ldr x0, [x19, #SU_DB]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
-    cmn x0, #AT_ENOENT
-    b.eq .su_probe_jsonl
+    cmn x0, #E_ACCES
+    b.eq .su_probe_db_bad
     tbnz x0, #63, .su_fail
     mov x23, x0
     add x1, sp, #448
@@ -8296,19 +8339,29 @@ s_setup_open_impl:
     LOAD_MODE w2, x9
     and w3, w2, #S_IFMT
     cmp w3, #S_IFREG
-    b.ne .su_fail
+    b.ne .su_probe_db_bad
     mov w0, #1
     str w0, [x19, #SU_HAS_DB]
     str w2, [x20, #SC_DB_MODE]
     ldr w3, [x9, #STAT_GID_OFF]
     str w3, [x20, #SC_DB_GID]
+#ifdef OS_MAC
+    ldrh w3, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w3, [x9, #STAT_LINKS_OFF]
+#endif
+    cmp w3, #1
+    b.ne .su_probe_db_bad
     // If BR_DISABLE_READ_ONLY_FAST_OPEN=1 and !F_NO_DB, DB must be writable (0600)
     ldrb w0, [x20, #SC_FAST_OPEN_DISABLED]
     cbz w0, .su_probe_jsonl
     tbnz x22, #1, .su_probe_jsonl
     and w3, w2, #0600
     cmp w3, #0600
-    b.ne .su_fail
+    b.eq .su_probe_jsonl
+.su_probe_db_bad:
+    mov w0, #1
+    strb w0, [x20, #SC_DB_BAD]
 
     // 7e. Probe SU_JSONL (refuse live symlink / dir / FIFO; dead symlink rejected on ready/blocked/writes)
 .su_probe_jsonl:
@@ -8333,7 +8386,14 @@ s_setup_open_impl:
     tbnz x0, #63, .su_fail
     b .su_fault_jsonl_symlink
 11: // Dangling symlink: reject on ready/blocked/writes; treat as absent on list/show
-    mov x0, x21
+    // On sync --flush-only (with SC_EMIT_FAULT), route to file_setup_fault(FSF_DEAD_JSONL=64)
+    cmp x21, #CMD_SYNC
+    b.ne 115f
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    mov x3, #64
+    b .su_call_file_fault
+115: mov x0, x21
     bl s_cmd_rejects_dead_jsonl
     cbnz x0, .su_fail
     b .su_check_prefix
@@ -8344,6 +8404,8 @@ s_setup_open_impl:
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
+    cmn x0, #E_ACCES
+    b.eq .su_fault_jsonl_eacces
     tbnz x0, #63, .su_fail
     bl SYM(sys_close)
     mov w0, #1
@@ -8368,16 +8430,152 @@ s_setup_open_impl:
 
     // 7g. Without F_NO_DB: verify directory writability & s_beside_dir (matching write.rt::is_shut_to_a_read_at & S72.2)
 .su_check_dirs:
-    tbnz x22, #1, .su_ok
+    ldrb w9, [x20, #SC_FSQLITE_SHARED]
+    cbnz w9, .su_fault_dirs
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbnz w9, .su_fault_dirs
+    tbnz x22, #1, .su_check_nodb_locks
     mov x0, x19
     mov x1, x21
     bl s_check_dirs_ok
-    cbnz x0, .su_fail
+    cbz x0, .su_ok
+    ldrb w1, [x20, #SC_EMIT_FAULT]
+    cbz w1, .su_fail
+    mov x0, x19
+    bl SYM(heal_on_dir_fail)        // an older schema where nothing can be written: its own refusals, or without the database
+    cmp x0, #1
+    b.eq .su_heal_nodb
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .su_fail
+    b .su_fault_dirs
 
-.su_ok:                             // `br` makes the database of the file at its start, or takes over a file that has changed
+.su_check_nodb_locks:
+    // With F_NO_DB, check unwritable/missing TMPDIR and broken write/opener locks/db auth up front
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_ok
+    mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    mov x3, #0
+    bl SYM(file_setup_fault)
+    cbnz x0, .su_fail
+    b .su_ok
+
+.su_fault_jsonl_eacces:
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    mov x3, #2                      // FSF_JSONL_EACCES
+    b .su_call_file_fault
+
+.su_fault_dirs:
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    mov x3, #0
+.su_call_file_fault:
+    mov x24, x3
+    bl s_is_fixed_ro
+    cbz x0, 155f
+    orr x24, x24, #128              // FSF_FIXED_RO (--no-auto-import && --no-auto-flush)
+155: mov x3, x24
+    ldrb w9, [x20, #SC_FAST_OPEN_DISABLED]
+    cbz w9, 1f
+    orr x3, x3, #1                  // FSF_FAST_OPEN_DIS
+1:  ldrb w9, [x20, #SC_DB_BAD]
+    cbz w9, 15f
+    orr x3, x3, #4                  // FSF_DB_BAD
+15: ldrb w9, [x20, #SC_FSQLITE_SHARED]
+    cbz w9, 16f
+    orr x3, x3, #32                 // FSF_SHARED
+16: ldr w9, [x20, #SC_DIR_MODE]
+    tst w9, #S_IWUSR
+    b.eq 2f
+    ldr w9, [x20, #SC_DB_PAR_MODE]
+    tst w9, #S_IWUSR
+    b.ne 3f
+2:  orr x3, x3, #8                  // FSF_DIR_UNWRITABLE
+3:  mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(file_setup_fault)
+    cmp x0, #2
+    b.eq .su_heal_nodb
+    b .su_fail
+
+.su_ok:                             // `br` rebuilds a database of an older schema, then makes the database of the file, or takes a changed file over
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    mov x0, x19
+    ldrb w1, [x20, #SC_EMIT_FAULT]
+    bl SYM(heal_startup)
+    tbnz x0, #63, .su_heal_failed
+    cmp x0, #1
+    b.ne .su_ok_storage
+.su_heal_nodb:
+    mov w9, #1
+    strb w9, [x20, #SC_NO_DB]
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    orr x10, x10, #F_NO_DB
+    str x10, [x9, #CTX_FLAGS]
+    mov x0, #0
+    b .su_ret
+.su_heal_failed:
+    // If heal_startup kept a fault, return NOT_MINE; else discard unkept output and let file_setup_fault check aged-DB faults
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, .su_fail
+    str x26, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .su_fail
+    mov x24, #16                    // FSF_AFTER_MAKES_DB
+    bl s_is_fixed_ro
+    cbz x0, 145f
+    orr x24, x24, #128
+145: mov x3, x24
+    ldrb w10, [x20, #SC_FAST_OPEN_DISABLED]
+    cbz w10, 146f
+    orr x3, x3, #1
+146: mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(file_setup_fault)
+    cmp x0, #2
+    b.eq .su_heal_nodb
+    b .su_fail
+.su_ok_storage:
     ldp x10, x11, [sp, #192]        // the command, the flags
     mov x0, #0
     tbnz x11, #1, .su_ret           // F_NO_DB
+    // If explicitly read-only (--no-auto-import && --no-auto-flush, NOT --allow-stale) on a pure read beside an existing DB,
+    // let file_setup_fault check unindexed v19 DB before write_makes_db/wal.S (br emits unable_open, not busy_recovery).
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, 00f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 00f
+    bl s_is_fixed_ro
+    cbz x0, 00f
+    ldr x0, [sp, #192]
+    bl s_cmd_is_pure_read
+    cbz x0, 00f
+    mov x3, #144                    // FSF_AFTER_MAKES_DB (16) | FSF_FIXED_RO (128)
+    ldrb w9, [x20, #SC_FAST_OPEN_DISABLED]
+    cbz w9, 001f
+    orr x3, x3, #1
+001: mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(file_setup_fault)
+    cmp x0, #2
+    b.eq .su_heal_nodb
+    cbnz x0, .su_fail
+00: ldp x10, x11, [sp, #192]
+    mov x0, #0
     cmp x10, #CMD_AUDIT_SUMMARY     // it opens the database, and doesn't take a changed file over
     b.ne 0f
     ldr w9, [x19, #SU_HAS_DB]
@@ -8385,12 +8583,89 @@ s_setup_open_impl:
 0:  ADDR x9, s_opens_storage
 1:  ldrb w12, [x9], #1
     cmp x12, #0xff
-    b.eq .su_ret
+    b.eq .su_ok_non_storage
     cmp x12, x10
     b.ne 1b
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
     bl SYM(write_makes_db)
+    // If rows_open / write_makes_db failed with no fault kept yet, ask file_setup_fault!
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, .su_ret
+    ldr w10, [x19, #SU_HAS_DB]
+    cbz w10, 18f
+    ldr x10, [x19, #SU_OPENED]
+    cbnz x10, .su_ret
+    b 19f
+18: cbz x0, .su_ret
+19: mov x25, x0
+    str x26, [x9, #CTX_OUT_LEN]     // discard any unkept hold_take output from failed import
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    mov x24, #16                    // FSF_AFTER_MAKES_DB
+    bl s_is_fixed_ro
+    cbz x0, 195f
+    orr x24, x24, #128              // FSF_FIXED_RO
+195: mov x3, x24
+    ldrb w10, [x20, #SC_FAST_OPEN_DISABLED]
+    cbz w10, 2f
+    orr x3, x3, #1                  // FSF_FAST_OPEN_DIS
+2:  mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(file_setup_fault)
+    cmp x0, #2
+    b.eq .su_heal_nodb
+    cbnz x0, .su_fail
+    mov x0, x25
     b .su_ret
+
+.su_ok_non_storage:
+    // For CMD_SYNC beside an existing DB (!F_NO_DB), let file_setup_fault check unindexed / busy_recovery
+    cmp x10, #CMD_SYNC
+    b.ne .su_ret
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_ret
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .su_ret
+    mov x24, #16
+    bl s_is_fixed_ro
+    cbz x0, 25f
+    orr x24, x24, #128
+25: mov x3, x24
+    mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(file_setup_fault)
+    cbnz x0, .su_fail
+    mov x0, #0
+    b .su_ret
+
+.su_fault_cli_db_dir:
+    // --db <dir> on storage-opening command without --no-db: INTERNAL_ERROR (dbpath_db_is_beads_dir)
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldp x0, x1, [sp, #192]          // x0 = cmd_id, x1 = ctx_flags
+    tbnz x1, #1, .su_fail           // F_NO_DB -> leave to config error
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_fail
+    mov x0, x21                     // raw_cli_db
+    add x1, sp, #112                // canon_dir STR
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .su_fail
+    ADDR x0, su_hid_nonreg
+    mov x1, #su_hid_nonreg_len
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_internal)
+    b .su_keep_fault
 
 // ---- Exact br error emissions via fault_keep (only when SC_EMIT_FAULT == 1)
 
@@ -9031,6 +9306,8 @@ ck_disp_col:            .asciz "display_color"
 
 env_bd:                 .asciz "BD_"
 env_fsqlite:            .asciz "FSQLITE_"
+env_fsqlite_db:         .asciz "FSQLITE_TRUSTED_UNIX_DATABASE="
+env_fsqlite_gid:        .asciz "FSQLITE_TRUSTED_UNIX_GID="
 env_home:               .asciz "HOME="
 env_beads_dir:          .asciz "BEADS_DIR="
 env_bd_db:              .asciz "BD_DB="
@@ -9107,6 +9384,7 @@ TEXT_LIT su_who_dir, "BEADS_DIR"
 TEXT_LIT su_not_there, " not found or not a .beads directory: "
 TEXT_LIT su_is_invalid, " is invalid"
 TEXT_LIT su_config_error, ": Configuration error: "
+TEXT_LIT su_hid_nonreg, "schema migration family member is not a regular file: "
 su_wrapper: .asciz "wrapper_context"
 su_code_config: .asciz "CONFIG_ERROR"
 TEXT_LIT err_pfx_pre,         "issue_prefix "

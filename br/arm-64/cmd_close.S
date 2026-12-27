@@ -122,7 +122,64 @@
 #define CCX_WAITS        272     // WAIT *
 #define CCX_NWAITS       280     // u64
 #define CCX_NEXT_CMT_ID  288     // u64 (for --no-db)
-#define CCX_SIZE         304
+#define CCX_POLICY       304     // POLICY *
+#define CCX_BYPASS_RAW   312     // STR (raw --bypass-reason)
+#define CCX_BYPASS_TRIM  328     // STR (trimmed --bypass-reason)
+#define CCX_CAND_GATES   344     // { STR *ptr; u64 cnt; } * (16B per cand)
+#define CCX_SIZE         368
+
+// POLICY_MOVE_CTX (192B), POLICY_CLOSE_CTX (72B), POLICY_CAP_* (matching api.h)
+#define PMC_ID           0
+#define PMC_FROM         16
+#define PMC_TO           32
+#define PMC_TYPE         48
+#define PMC_ACCEPT       64
+#define PMC_PREREQ       80
+#define PMC_DESC         96
+#define PMC_DESIGN       112
+#define PMC_NOTES        128
+#define PMC_LABELS       144
+#define PMC_NLABELS      152
+#define PMC_PRIORITY     160
+#define PMC_COMMENT      168
+#define PMC_HAS_CMT      184
+#define PMC_SIZE         192
+
+#define PLC_MOVE         0
+#define PLC_REASON       8
+#define PLC_ACTOR        24
+#define PLC_IP_ACTOR     40
+#define PLC_DEF_DEPS     56
+#define PLC_NDEF_DEPS    64
+#define PLC_SIZE         72
+
+#define PCI_HAS_ACTING   56
+#define PCI_SIZE         88
+
+#define PCM_ID           0
+#define PCM_FROM         16
+#define PCM_TO           32
+#define PCM_TYPE         48
+#define PCM_CUR_ASGN     64
+#define PCM_PRO_ASGN     80
+#define PCM_SIZE         96
+
+#define PCC_SET          0
+#define PCC_MOVES        8
+#define PCC_NMOVES       16
+#define PCC_OCC          24
+#define PCC_NOCC         32
+#define PCC_EXEMPTS      40
+#define PCC_NEXEMPTS     48
+#define PCC_ACTOR        56
+#define PCC_HARNESS      72
+#define PCC_SESSION      88
+#define PCC_NOW_SEC      104
+#define PCC_SIZE         112
+
+#define PMF_CHECK_GRAPH         1
+#define PMF_HAS_DB_GATE_HISTORY 2
+#define PMF_CHECK_SAME_COMMENT  4
 
 RODATA
 cl_env_rust_log:    .asciz "RUST_LOG="
@@ -157,9 +214,17 @@ cl_s_external:      .ascii "external:"
 cl_s_cmd_close:     .ascii "close"
 cl_s_cmd_reopen:    .ascii "reopen"
 cl_s_reopened_pfx:  .ascii "Reopened: "
+cl_s_table:         .ascii "table"
+cl_s_ghist:         .ascii "gate_result_history"
+cl_s_cap_ex:        .ascii "capacity_exemptions"
+cl_s_status_chg:    .ascii "status_changed"
+cl_s_deferred:      .ascii "deferred"
+cl_s_blocks:        .ascii "blocks"
+cl_s_task:          .ascii "task"
 
 TEXT_LIT cl_e_byp_need_r,   "--bypass-policy requires --bypass-reason \"<text>\""
 TEXT_LIT cl_e_byp_need_p,   "--bypass-reason was set without --bypass-policy"
+TEXT_LIT cl_e_byp_dis,      ".beads/policy.yaml has allow_bypass: false; --bypass-policy is disabled"
 TEXT_LIT cl_e_next_one,     "--suggest-next only works with a single issue ID"
 TEXT_LIT cl_e_no_ids,       "no issue IDs provided and no last-touched issue"
 TEXT_LIT cl_e_noid_j1,      "refusing id-less `br "
@@ -214,6 +279,7 @@ TEXT_LIT cl_sk_commasp,     ", "
 TEXT_LIT cl_warn_skip,      "Warning: Skipped "
 
 TEXT_LIT cl_j_lbr,          "["
+TEXT_LIT cl_j_rbr,          "]"
 TEXT_LIT cl_j_rbr_nl,       "]\n"
 TEXT_LIT cl_j_comma,        ","
 TEXT_LIT cl_j_id,           "{\"id\":"
@@ -2366,6 +2432,1004 @@ cl_emit_skip_warnings:
     ret
 
 // ============================================================================
+// Policy & routing helpers (policy.S)
+// ============================================================================
+
+// cl_str_eq_ci(x0 = a.p, x1 = a.n, x2 = b.p, x3 = b.n) -> x0 (1 if ASCII case-insensitive equal, else 0). Leaf.
+.p2align 2
+cl_str_eq_ci:
+    cmp x1, x3
+    b.ne 9f
+    cbz x1, 8f
+1:  ldrb w4, [x0], #1
+    ldrb w5, [x2], #1
+    sub w6, w4, #'A'
+    cmp w6, #25
+    b.hi 2f
+    add w4, w4, #32
+2:  sub w6, w5, #'A'
+    cmp w6, #25
+    b.hi 3f
+    add w5, w5, #32
+3:  cmp w4, w5
+    b.ne 9f
+    subs x1, x1, #1
+    b.ne 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// cl_open_setup(x0 = CL_CTX *ctx) -> 0 or NOT_MINE.
+// Calls setup_open first to preserve all standard faults; if policy_setup_compat refused a valid policy.yaml,
+// falls back to setup_open_base and checks routes.jsonl has no external targets (or id-less with routes).
+.p2align 2
+cl_open_setup:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64]      = ROUTES *rt
+    // [sp, #72..87]  = STR word
+    // [sp, #88..103] = STR target_dir
+    // [sp, #104]     = u64 is_local
+    mov x19, x0
+    ldr x0, [x19, #CCX_SETUP]
+    bl SYM(setup_open)
+    cbz x0, 80f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 95f
+    ldr x0, [x19, #CCX_SETUP]
+    bl SYM(setup_open_base)
+    cbnz x0, 95f
+    str xzr, [sp, #64]
+    ldr x0, [x19, #CCX_SETUP]
+    add x1, sp, #64
+    bl SYM(routes_load)
+    cbnz x0, 95f
+    ldr x20, [sp, #64]
+    cbz x20, 80f
+    ldr x9, [x19, #CCX_LINE]
+    ldr w21, [x9, #L_NWORDS]
+    cbz w21, 95f                    // id-less with routes configured -> NOT_MINE
+    ldr x22, [x9, #L_WORDS]
+    mov x23, #0
+1:  cmp x23, x21
+    b.hs 80f
+    ldr x24, [x22, x23, lsl #3]
+    mov x0, x24
+    bl cl_c_len
+    stp x24, x0, [sp, #72]
+    mov x0, x20
+    add x1, sp, #72
+    add x2, sp, #88
+    add x3, sp, #104
+    bl SYM(routes_resolve_one)
+    cbnz x0, 95f
+    ldr x9, [sp, #104]
+    cbz x9, 95f
+    add x23, x23, #1
+    b 1b
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// cl_master_tbl_cb(x0 = const DB_ROW *row, x1 = { STR name; uint32_t root; } *st) -> 1 when table found.
+.p2align 2
+cl_master_tbl_cb:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+0:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #120
+    b.lo 0b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, cl_s_table
+    mov x3, #5
+    bl cl_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x19, #0]
+    bl cl_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x19, #16]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+
+// cl_table_nonempty(x0 = WRITE_CTX *wc, x1 = tbl_p, x2 = tbl_n) -> 0 (absent/empty), 1 (non-empty), NOT_MINE (err).
+.p2align 2
+cl_table_nonempty:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR name
+    // [sp, #48..51] = u32 root
+    // [sp, #56..63] = u64 last_rowid
+    mov x19, x0
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 80f
+    ldr x0, [x19, #WC_CH_DB]
+    cbz x0, 80f
+    stp x1, x2, [sp, #32]
+    str wzr, [sp, #48]
+    mov w1, #1
+    ADDR x2, cl_master_tbl_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldr w1, [sp, #48]
+    cbz w1, 80f
+    ldr x0, [x19, #WC_CH_PAGER]
+    add x2, sp, #56
+    bl SYM(table_last)
+    cbnz x0, 95f
+    ldr x9, [sp, #56]
+    cmp x9, #0
+    cset x0, ne
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// cl_fill_move_ctx(x0 = const ISSUE *iss, x1 = to_p, x2 = to_n, x3 = POLICY_MOVE_CTX *out, x4 = const STR *cmt_or_0)
+// Populates POLICY_MOVE_CTX from `iss`. Returns 0 or NOT_MINE.
+.p2align 2
+cl_fill_move_ctx:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // iss
+    mov x20, x1                     // to_p
+    mov x21, x2                     // to_n
+    mov x22, x3                     // out
+    mov x23, x4                     // cmt_or_0
+
+    // Zero POLICY_MOVE_CTX (192B)
+    mov x9, #0
+0:  add x10, x22, x9
+    stp xzr, xzr, [x10]
+    add x9, x9, #16
+    cmp x9, #PMC_SIZE
+    b.lo 0b
+
+    ldp x9, x10, [x19, #I_ID]
+    stp x9, x10, [x22, #PMC_ID]
+    ldp x9, x10, [x19, #I_STATUS]
+    stp x9, x10, [x22, #PMC_FROM]
+    stp x20, x21, [x22, #PMC_TO]
+
+    mov x0, x19
+    mov x1, #I_TYPE
+    add x2, x22, #PMC_TYPE
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x19
+    mov x1, #I_ACCEPTANCE
+    add x2, x22, #PMC_ACCEPT
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x19
+    mov x1, #I_PREREQUISITES
+    add x2, x22, #PMC_PREREQ
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x19
+    mov x1, #I_DESCRIPTION
+    add x2, x22, #PMC_DESC
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x19
+    mov x1, #I_DESIGN
+    add x2, x22, #PMC_DESIGN
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x19
+    mov x1, #I_NOTES
+    add x2, x22, #PMC_NOTES
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+    ldr x9, [x19, #I_LABELS]
+    ldr w10, [x19, #I_NLABELS]
+    stp x9, x10, [x22, #PMC_LABELS]
+    ldr w9, [x19, #I_PRIORITY]
+    str x9, [x22, #PMC_PRIORITY]
+
+    cbz x23, 80f
+    ldp x9, x10, [x23]
+    stp x9, x10, [x22, #PMC_COMMENT]
+    mov x9, #1
+    str x9, [x22, #PMC_HAS_CMT]
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// Events scan state for cl_find_in_progress_actor (64B):
+//   0..15:  STR target_id
+//   16..23: int64_t best_sec
+//   24..31: uint64_t best_ns
+//   32..39: int64_t best_id
+//   40..47: uint64_t has_best (0/1)
+//   48..63: STR best_actor (trimmed)
+.p2align 2
+cl_ev_ip_cb:
+    sub sp, sp, #384
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..295]  = DB_VAL vals[11] (264B)
+    // [sp, #296..311] = STR trimmed
+    // [sp, #312..327] = DATE d
+    // [sp, #328..351] = char ts_z[24] (for 19-byte SQLite "YYYY-MM-DD HH:MM:SS" + 'Z')
+    mov x19, x0                     // DB_ROW *row
+    mov x20, x1                     // state *
+
+    add x1, sp, #32
+    mov x9, #0
+0:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #264
+    b.lo 0b
+    mov x0, x19
+    mov x2, #11
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 95f
+
+    // col 1: issue_id (TEXT), ASCII-ci match target_id
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 80f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x20, #0]
+    bl cl_str_eq_ci
+    cbz x0, 80f
+
+    // col 2: event_type == "status_changed"
+    ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 80f
+    ldp x0, x1, [sp, #(32 + 2 * DV_SIZE + DV_PTR)]
+    ADDR x2, cl_s_status_chg
+    mov x3, #14
+    bl cl_str_eq
+    cbz x0, 80f
+
+    // col 5: new_value (TEXT), trimmed ASCII-ci == "in_progress"
+    ldr x9, [sp, #(32 + 5 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 80f
+    ldp x0, x1, [sp, #(32 + 5 * DV_SIZE + DV_PTR)]
+    add x2, sp, #296
+    bl cl_trim_utf8
+    ldp x0, x1, [sp, #296]
+    ADDR x2, cl_s_in_progress
+    mov x3, #11
+    bl cl_str_eq_ci
+    cbz x0, 80f
+
+    // col 7: created_at (TEXT) -> date_read (also accept SQLite 19-byte "YYYY-MM-DD HH:MM:SS" by appending 'Z')
+    ldr x9, [sp, #(32 + 7 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 95f
+    ldp x0, x1, [sp, #(32 + 7 * DV_SIZE + DV_PTR)]
+    add x2, sp, #312
+    bl SYM(date_read)
+    cbz x0, 45f
+    ldp x1, x2, [sp, #(32 + 7 * DV_SIZE + DV_PTR)]
+    cmp x2, #19
+    b.ne 95f
+    ldrb w9, [x1, #10]
+    cmp w9, #' '
+    b.ne 95f
+    add x0, sp, #328
+    bl cl_memcpy
+    mov w9, #'Z'
+    strb w9, [sp, #347]
+    add x0, sp, #328
+    mov x1, #20
+    add x2, sp, #312
+    bl SYM(date_read)
+    cbnz x0, 95f
+
+45: // Compare (d.sec, d.ns, rowid) > best
+    ldr x9, [sp, #312]              // d.sec
+    ldr w10, [sp, #320]             // d.ns
+    ldr x11, [x19, #DR_ROWID]       // ev.id
+    ldr x12, [x20, #40]             // has_best
+    cbz x12, 50f
+    ldr x13, [x20, #16]             // best_sec
+    cmp x9, x13
+    b.gt 50f
+    b.lt 80f
+    ldr x14, [x20, #24]             // best_ns
+    cmp x10, x14
+    b.hi 50f
+    b.lo 80f
+    ldr x15, [x20, #32]             // best_id
+    cmp x11, x15
+    b.le 80f
+
+50: str x9, [x20, #16]
+    str x10, [x20, #24]
+    str x11, [x20, #32]
+    mov x12, #1
+    str x12, [x20, #40]
+    // col 3: actor (TEXT) -> trim & copy into arena (since DB_ROW may point to page)
+    stp xzr, xzr, [x20, #48]
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 80f
+    ldp x0, x1, [sp, #(32 + 3 * DV_SIZE + DV_PTR)]
+    add x2, sp, #296
+    bl cl_trim_utf8
+    ldp x9, x10, [sp, #296]
+    cbz x10, 80f
+    mov x0, x10
+    bl SYM(arena_alloc)
+    ldp x1, x2, [sp, #296]
+    stp x0, x2, [x20, #48]
+    bl cl_memcpy
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #384
+    ret
+
+// cl_find_in_progress_actor(x0 = const DB *db, x1 = const STR *issue_id, x2 = STR *actor_out) -> 0 or NOT_MINE.
+.p2align 2
+cl_find_in_progress_actor:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..95] = 64B state
+    mov x19, x2
+    stp xzr, xzr, [x19]
+    cbz x0, 80f
+    ldr w9, [x0, #DB_ROOT_EVENTS]
+    cbz w9, 80f
+    ldp x10, x11, [x1]
+    stp x10, x11, [sp, #32]
+    stp xzr, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    stp xzr, xzr, [sp, #80]
+    mov w1, w9
+    ADDR x2, cl_ev_ip_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [x19]
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// cl_collect_deferred_deps(x0 = const SET *set, x1 = const STR *target_id, x2 = STR **ptr_out, x3 = uint64_t *cnt_out)
+// Collects IDs of non-wisp "deferred" issues having a "blocks" dependency on target_id.
+.p2align 2
+cl_collect_deferred_deps:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // set
+    mov x20, x1                     // target_id
+    mov x21, x2                     // ptr_out
+    mov x22, x3                     // cnt_out
+    str xzr, [x21]
+    str xzr, [x22]
+
+    ldp x23, x24, [x19, #S_ISSUES]  // all, N
+    cbz x24, 99f
+    mov x25, #0                     // arr (allocated lazily)
+    mov x26, #0                     // cnt
+    mov x27, #0                     // i
+1:  cmp x27, x24
+    b.hs 90f
+    mov x9, #ISSUE_SIZE
+    madd x28, x27, x9, x23          // other
+    ldr w9, [x28, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne 8f
+    ldp x0, x1, [x28, #I_STATUS]
+    ADDR x2, cl_s_deferred
+    mov x3, #8
+    bl cl_str_eq_ci
+    cbz x0, 8f
+    ldr w9, [x28, #I_NDEPS]
+    cbz w9, 8f
+    ldr x10, [x28, #I_DEPS]
+    mov x11, #0
+2:  cmp x11, x9
+    b.hs 8f
+    stp x9, x10, [sp, #-32]!
+    str x11, [sp, #16]
+    add x12, x10, x11, lsl #7       // DEP_SIZE = 128
+    ldp x0, x1, [x12, #D_TYPE]
+    ADDR x2, cl_s_blocks
+    mov x3, #6
+    bl cl_str_eq_ci
+    cbz x0, 3f
+    ldr x10, [sp, #8]
+    ldr x11, [sp, #16]
+    add x12, x10, x11, lsl #7
+    ldp x0, x1, [x12, #D_TARGET]
+    ldp x2, x3, [x20]
+    bl cl_str_eq_ci
+3:  ldr x11, [sp, #16]
+    ldp x9, x10, [sp], #32
+    cbnz x0, 4f
+    add x11, x11, #1
+    b 2b
+4:  cbnz x25, 5f
+    lsl x0, x24, #4
+    bl SYM(arena_alloc)
+    mov x25, x0
+5:  ldp x9, x10, [x28, #I_ID]
+    add x11, x25, x26, lsl #4
+    stp x9, x10, [x11]
+    add x26, x26, #1
+8:  add x27, x27, #1
+    b 1b
+90: str x25, [x21]
+    str x26, [x22]
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// cl_check_capacity(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = const uint64_t *idxs, x3 = uint64_t nidxs, x4 = const STR *to_st)
+// Evaluates workflow.capacity for non-acting scopes when capacity_exemptions is empty.
+// Returns 0 (silent OK), >0 (emitted WORKFLOW_CAPACITY_EXCEEDED), or NOT_MINE.
+.p2align 2
+cl_check_capacity:
+    sub sp, sp, #320
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..183]  = POLICY_CAP_INFO (88B)
+    // [sp, #192..303] = POLICY_CAP_CTX (112B)
+    // [sp, #304..311] = POLICY_CAP_WARN *warns
+    // [sp, #312..319] = uint64_t nwarns
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    mov x21, x2                     // idxs
+    mov x22, x3                     // nidxs
+    mov x23, x4                     // to_st
+    ldr x24, [x20, #CCX_POLICY]
+    cbz x24, 80f
+
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(policy_capacity_info)
+    ldr x9, [sp, #(96 + PCI_HAS_ACTING)]
+    cbnz x9, 95f
+
+    mov x0, x19
+    ADDR x1, cl_s_cap_ex
+    mov x2, #19
+    bl cl_table_nonempty
+    cbnz x0, 95f
+
+    // Build POLICY_CAP_MOVE[nidxs] for issues whose current status != to_st (ASCII-ci)
+    cbz x22, 80f
+    mov x9, #PCM_SIZE
+    mul x0, x22, x9
+    bl SYM(arena_alloc)
+    mov x25, x0                     // moves
+    mov x26, #0                     // nmoves
+    mov x27, #0                     // i
+1:  cmp x27, x22
+    b.hs 2f
+    ldr x9, [x21, x27, lsl #3]      // set_idx
+    ldr x10, [x19, #WC_SET]
+    ldr x10, [x10, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x28, x9, x11, x10          // iss
+    ldp x0, x1, [x28, #I_STATUS]
+    ldp x2, x3, [x23]
+    bl cl_str_eq_ci
+    cbnz x0, 19f                    // already in target status -> skip
+    mov x9, #PCM_SIZE
+    madd x9, x26, x9, x25
+    // Zero 96B
+    stp xzr, xzr, [x9, #0]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    stp xzr, xzr, [x9, #48]
+    stp xzr, xzr, [x9, #64]
+    stp xzr, xzr, [x9, #80]
+    ldp x10, x11, [x28, #I_ID]
+    stp x10, x11, [x9, #PCM_ID]
+    ldp x10, x11, [x28, #I_STATUS]
+    stp x10, x11, [x9, #PCM_FROM]
+    ldp x10, x11, [x23]
+    stp x10, x11, [x9, #PCM_TO]
+    // issue_type (default "task")
+    mov x0, x28
+    mov x1, #I_TYPE
+    add x2, x9, #PCM_TYPE
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x9, #PCM_SIZE
+    madd x9, x26, x9, x25
+    ldr x10, [x9, #(PCM_TYPE + 8)]
+    cbnz x10, 12f
+    ADDR x10, cl_s_task
+    mov x11, #4
+    stp x10, x11, [x9, #PCM_TYPE]
+12: // current & prospective assignee
+    mov x0, x28
+    mov x1, #I_ASSIGNEE
+    add x2, x9, #PCM_CUR_ASGN
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x9, #PCM_SIZE
+    madd x9, x26, x9, x25
+    ldp x10, x11, [x9, #PCM_CUR_ASGN]
+    stp x10, x11, [x9, #PCM_PRO_ASGN]
+    add x26, x26, #1
+19: add x27, x27, #1
+    b 1b
+
+2:  cbz x26, 80f
+    // Fill POLICY_CAP_CTX at [sp, #192..303]
+    add x9, sp, #192
+    stp xzr, xzr, [x9, #0]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    stp xzr, xzr, [x9, #48]
+    stp xzr, xzr, [x9, #64]
+    stp xzr, xzr, [x9, #80]
+    stp xzr, xzr, [x9, #96]
+    ldr x10, [x19, #WC_SET]
+    str x10, [x9, #PCC_SET]
+    str x25, [x9, #PCC_MOVES]
+    str x26, [x9, #PCC_NMOVES]
+    ldp x10, x11, [x20, #CCX_ACTOR]
+    stp x10, x11, [x9, #PCC_ACTOR]
+    ldr x10, [x20, #CCX_NOW]
+    str x10, [x9, #PCC_NOW_SEC]
+
+    str xzr, [sp, #304]
+    str xzr, [sp, #312]
+    mov x0, x24
+    add x1, sp, #192
+    add x2, sp, #304
+    add x3, sp, #312
+    bl SYM(policy_check_capacity)
+    cbnz x0, 99f                    // emitted hard-limit error (4) or NOT_MINE
+    ldr x9, [sp, #312]
+    cbnz x9, 95f                    // soft-limit warning -> NOT_MINE
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #320
+    ret
+
+// cl_check_close_phase_a(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = CL_CAND *cands, x3 = uint64_t ncands)
+// Runs close_policy checks on all closable candidates (collecting bypassed gates in ctx->CCX_CAND_GATES).
+// Returns 0 ok, >0 emitted POLICY_VIOLATION, or NOT_MINE.
+.p2align 2
+cl_check_close_phase_a:
+    sub sp, sp, #400
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
+    // [sp, #288..359] = POLICY_CLOSE_CTX (72B)
+    // [sp, #360..375] = { STR *byp_ptr; u64 byp_cnt }
+    // [sp, #376..383] = is_recorded (0/1)
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    mov x21, x2                     // cands
+    mov x22, x3                     // ncands
+
+    ldr x23, [x20, #CCX_POLICY]
+    cbz x23, 80f
+
+    // Allocate CCX_CAND_GATES[ncands] (16B each: ptr, cnt)
+    lsl x0, x22, #4
+    bl SYM(arena_alloc)
+    str x0, [x20, #CCX_CAND_GATES]
+    mov x24, x0                     // cand_gates
+
+    mov x0, x23
+    bl SYM(policy_is_close_recorded)
+    str x0, [sp, #376]
+    cbz x0, 80f                     // no close_policy/required_fields/gates active
+
+    mov x25, #0                     // ci
+10: cmp x25, x22
+    b.hs 80f
+    add x26, x21, x25, lsl #6       // &cands[ci]
+    ldr x9, [x26, #CC_CLOSABLE]
+    cbz x9, 19f
+
+    ldr x9, [x26, #CC_SET_IDX]
+    ldr x10, [x19, #WC_SET]
+    ldr x10, [x10, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x27, x9, x11, x10          // ISSUE *iss
+
+    mov x0, x27
+    ADDR x1, cl_s_closed
+    mov x2, #6
+    add x3, sp, #96
+    mov x4, #0
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_HAS_TCMT, 11f
+    add x4, x20, #CCX_TCMT_RAW
+11: bl cl_fill_move_ctx
+    cbnz x0, 95f
+
+    // Fill POLICY_CLOSE_CTX at [sp, #288..359]
+    add x9, sp, #96
+    str x9, [sp, #(288 + PLC_MOVE)]
+    stp xzr, xzr, [sp, #(288 + PLC_REASON)]
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_HAS_REASON, 12f
+    ldp x9, x10, [x20, #CCX_REASON]
+    stp x9, x10, [sp, #(288 + PLC_REASON)]
+12: ldp x9, x10, [x20, #CCX_ACTOR]
+    stp x9, x10, [sp, #(288 + PLC_ACTOR)]
+    stp xzr, xzr, [sp, #(288 + PLC_IP_ACTOR)]
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 13f
+    ldr x0, [x19, #WC_CH_DB]
+    add x1, x27, #I_ID
+    add x2, sp, #(288 + PLC_IP_ACTOR)
+    bl cl_find_in_progress_actor
+    cbnz x0, 95f
+13: ldr x0, [x19, #WC_SET]
+    add x1, x27, #I_ID
+    add x2, sp, #(288 + PLC_DEF_DEPS)
+    add x3, sp, #(288 + PLC_NDEF_DEPS)
+    bl cl_collect_deferred_deps
+
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_BYPASS, 15f
+    stp xzr, xzr, [sp, #360]
+    mov x0, x23
+    add x1, sp, #288
+    add x2, sp, #360
+    add x3, sp, #368
+    bl SYM(policy_check_close)
+    cbnz x0, 99f
+    ldp x9, x10, [sp, #360]
+    add x11, x24, x25, lsl #4
+    stp x9, x10, [x11]
+    b 19f
+15: mov x0, x23
+    add x1, sp, #288
+    mov x2, #0
+    mov x3, #0
+    bl SYM(policy_check_close)
+    cbnz x0, 99f
+19: add x25, x25, #1
+    b 10b
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #400
+    ret
+
+// cl_check_close_phase_b(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = CL_CAND *cands, x3 = uint64_t ncands)
+// Runs workflow transition/required_fields/gates checks on closable cands; merges bypassed gates into CCX_CAND_GATES.
+// Returns 0 ok, >0 emitted error, or NOT_MINE.
+.p2align 2
+cl_check_close_phase_b:
+    sub sp, sp, #336
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
+    // [sp, #288..303] = { STR *byp_mv; u64 nbyp_mv }
+    // [sp, #304..311] = pm_flags
+    // [sp, #312..319] = any_gates (0/1)
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    mov x21, x2                     // cands
+    mov x22, x3                     // ncands
+
+    ldr x23, [x20, #CCX_POLICY]
+    cbz x23, 80f
+
+    // Detect DB gate_result_history rows if workflow.gates non-empty
+    mov x24, #0
+    ldr x9, [x20, #CCX_FLAGS]
+    tbnz x9, #CLB_BYPASS, 1f
+    orr x24, x24, #PMF_CHECK_GRAPH
+1:  mov x0, x23
+    bl SYM(policy_has_gates)
+    cbz x0, 2f
+    mov x0, x19
+    ADDR x1, cl_s_ghist
+    mov x2, #19
+    bl cl_table_nonempty
+    tbnz x0, #63, 95f
+    cbz x0, 2f
+    orr x24, x24, #PMF_HAS_DB_GATE_HISTORY
+2:  str x24, [sp, #304]
+    str xzr, [sp, #312]             // any_gates = 0
+
+    mov x25, #0                     // ci
+10: cmp x25, x22
+    b.hs 40f
+    add x26, x21, x25, lsl #6       // &cands[ci]
+    ldr x9, [x26, #CC_CLOSABLE]
+    cbz x9, 39f
+
+    ldr x9, [x26, #CC_SET_IDX]
+    ldr x10, [x19, #WC_SET]
+    ldr x10, [x10, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x27, x9, x11, x10          // iss
+
+    mov x0, x27
+    ADDR x1, cl_s_closed
+    mov x2, #6
+    add x3, sp, #96
+    mov x4, #0
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_HAS_TCMT, 11f
+    add x4, x20, #CCX_TCMT_RAW
+11: bl cl_fill_move_ctx
+    cbnz x0, 95f
+
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_BYPASS, 30f
+
+    // Bypass mode: collect required_fields + gates without PMF_CHECK_GRAPH, append to CCX_CAND_GATES[ci]
+    stp xzr, xzr, [sp, #288]
+    mov x0, x23
+    add x1, sp, #96
+    ldr x2, [sp, #304]
+    add x3, sp, #288
+    add x4, sp, #296
+    bl SYM(policy_check_move)
+    cbnz x0, 99f
+
+    ldr x28, [x20, #CCX_CAND_GATES]
+    add x28, x28, x25, lsl #4       // &cand_gates[ci]
+    ldp x9, x10, [x28]              // old_ptr, old_cnt
+    ldp x11, x12, [sp, #288]        // mv_ptr, mv_cnt
+    cbz x12, 25f
+    cbnz x10, 22f
+    stp x11, x12, [x28]
+    mov x10, x12
+    b 25f
+22: // Concatenate old_cnt + mv_cnt into fresh arena array
+    add x0, x10, x12
+    lsl x0, x0, #4
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x28]
+    ldp x11, x12, [sp, #288]
+    str x0, [x28, #0]
+    add x13, x10, x12
+    str x13, [x28, #8]
+    mov x1, x9
+    lsl x2, x10, #4
+    bl cl_memcpy
+    ldr x0, [x28, #0]
+    ldp x11, x12, [sp, #288]
+    ldr x13, [x28, #8]
+    sub x10, x13, x12
+    add x0, x0, x10, lsl #4
+    mov x1, x11
+    lsl x2, x12, #4
+    bl cl_memcpy
+    ldr x10, [x28, #8]
+25: cbz x10, 39f
+    mov x9, #1
+    str x9, [sp, #312]
+    b 39f
+
+30: mov x0, x23
+    add x1, sp, #96
+    ldr x2, [sp, #304]
+    mov x3, #0
+    mov x4, #0
+    bl SYM(policy_check_move)
+    cbnz x0, 99f
+
+39: add x25, x25, #1
+    b 10b
+
+40: // If any gate was bypassed: refuse human mode (warning formatting); --no-db handled via I_BYPASS!
+    ldr x9, [sp, #312]
+    cbz x9, 80f
+    ldr x10, [x20, #CCX_FLAGS]
+    tst x10, #(CLF_IS_JSON | CLF_IS_TOON | CLF_IS_QUIET)
+    b.eq 95f
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #336
+    ret
+
+// cl_check_reopen_policy(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = const uint64_t *shut_idx, x3 = uint64_t nshut)
+// Enforces workflow policy + capacity for `br reopen` on shut_idx[0..nshut-1].
+// Returns 0 ok, >0 emitted error, or NOT_MINE.
+.p2align 2
+cl_check_reopen_policy:
+    sub sp, sp, #320
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
+    // [sp, #288..303] = STR "open"
+    // [sp, #304..311] = pm_flags
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldr x23, [x20, #CCX_POLICY]
+    cbz x23, 80f
+
+    mov x0, x23
+    bl SYM(policy_has_capacity)
+    cbz x0, 1f
+    ADDR x9, cl_s_open
+    mov x10, #4
+    stp x9, x10, [sp, #288]
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    add x4, sp, #288
+    bl cl_check_capacity
+    cbnz x0, 99f
+
+1:  mov x24, #PMF_CHECK_GRAPH
+    mov x0, x23
+    bl SYM(policy_has_gates)
+    cbz x0, 2f
+    mov x0, x19
+    ADDR x1, cl_s_ghist
+    mov x2, #19
+    bl cl_table_nonempty
+    tbnz x0, #63, 95f
+    cbz x0, 2f
+    orr x24, x24, #PMF_HAS_DB_GATE_HISTORY
+2:  str x24, [sp, #304]
+
+    mov x25, #0
+10: cmp x25, x22
+    b.hs 80f
+    ldr x9, [x21, x25, lsl #3]
+    ldr x10, [x19, #WC_SET]
+    ldr x10, [x10, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x26, x9, x11, x10
+
+    mov x0, x26
+    ADDR x1, cl_s_open
+    mov x2, #4
+    add x3, sp, #96
+    mov x4, #0
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_HAS_REASON, 11f
+    add x4, x20, #CCX_TCMT_RAW
+11: bl cl_fill_move_ctx
+    cbnz x0, 95f
+
+    mov x0, x23
+    add x1, sp, #96
+    ldr x2, [sp, #304]
+    mov x3, #0
+    mov x4, #0
+    bl SYM(policy_check_move)
+    cbnz x0, 99f
+
+    add x25, x25, #1
+    b 10b
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #320
+    ret
+
+// ============================================================================
 // `br close` write_run callback & command entry
 // ============================================================================
 
@@ -2407,7 +3471,13 @@ cl_close_cb:
     bl SYM(error_validation)
     b .ccb_ret
 
-1:  // Sync clock and actor from wc->change into ctx
+1:  // Load policy.yaml (emits GH #515 unknown-key warning once; rejects invalid policy)
+    ldr x0, [x20, #CCX_SETUP]
+    add x1, x20, #CCX_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .ccb_ret
+
+    // Sync clock and actor from wc->change into ctx
     ldr x9, [x19, #WC_CH_NOW]
     ldr w10, [x19, #(WC_CH_NOW + 8)]
     str x9, [x20, #CCX_NOW]
@@ -2469,7 +3539,39 @@ cl_close_cb:
     add x23, x23, #1
     b 10b
 
-15: // ---- Step 2: load blocked_issues_cache if DB mode uses it ----
+15: // Policy allow_bypass / close regex / capacity checks right after ID resolution
+    ldr x9, [x20, #CCX_POLICY]
+    cbz x9, 155f
+    ldr x10, [x20, #CCX_FLAGS]
+    tbz x10, #CLB_BYPASS, 151f
+    mov x0, x9
+    bl SYM(policy_allow_bypass)
+    cbnz x0, 151f
+    ADDR x0, cl_f_bypass_pol
+    ADDR x1, cl_e_byp_dis
+    mov x2, #cl_e_byp_dis_len
+    bl SYM(error_validation)
+    b .ccb_ret
+151:
+    ldr x0, [x20, #CCX_POLICY]
+    bl SYM(policy_has_close_regex)
+    cbnz x0, .ccb_not_mine
+    ldr x0, [x20, #CCX_POLICY]
+    bl SYM(policy_has_capacity)
+    cbz x0, 155f
+    ADDR x9, cl_s_closed
+    mov x10, #6
+    stp x9, x10, [sp, #208]
+    mov x0, x19
+    mov x1, x20
+    ldr x2, [sp, #144]
+    mov x3, x22
+    add x4, sp, #208
+    bl cl_check_capacity
+    cbnz x0, .ccb_ret
+
+155:
+    // ---- Step 2: load blocked_issues_cache if DB mode uses it ----
     mov x0, x20
     bl cl_load_waits
     cbnz x0, .ccb_ret
@@ -3144,7 +4246,15 @@ cl_close_cb:
     b .ccb_ret
 
     // ---- Step 6: Phase 3 atomic pre-write checks on planned[] ----
-55: // 6a. Duplicate ID check among closable cands
+55: // 6a0. close_policy checks on closable cands (before duplicate check, matching close.rs)
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    mov x3, x24
+    bl cl_check_close_phase_a
+    cbnz x0, .ccb_ret
+
+    // 6a. Duplicate ID check among closable cands
     mov x25, #0                     // ci
 551:
     cmp x25, x24
@@ -3184,7 +4294,15 @@ cl_close_cb:
     add x25, x25, #1
     b 551b
 
-56: // 6b. Per-planned comment validation, comment room (--no-db), and clock >= created_at
+56: // 6a2. Workflow transitions / required_fields / gates checks on closable cands
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    mov x3, x24
+    bl cl_check_close_phase_b
+    cbnz x0, .ccb_ret
+
+    // 6b. Per-planned comment validation, comment room (--no-db), and clock >= created_at
     ldr x9, [x19, #WC_IS_NO_DB]
     cbz x9, 561f
     mov x0, x21
@@ -3231,11 +4349,7 @@ cl_close_cb:
     add x25, x25, #1
     b 562b
 
-58: // 6c. In --no-db mode with a wisp present, refuse cleanly before writing (S12.11)
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbz x9, 59f
-    ldr x9, [x19, #WC_HAS_WISP]
-    cbnz x9, .ccb_not_mine
+58: // 6c. --no-db wisp refusal handled by write.S::w_nodb_wisp_fail after callback
 
 59: // ---- Step 7: Compute --suggest-next BEFORE mutating SET (only when single ID & 0 skips) ----
     ldr x9, [x20, #CCX_FLAGS]
@@ -3347,9 +4461,15 @@ cl_close_cb:
     ldp x10, x11, [x9, #I_ID]
     stp x10, x11, [x19, #WC_TOUCHED]
 
-    // If DB mode: call change_issue(ch, before, after)
+    // If DB mode: call change_issue(ch, before, after) (with optional workflow_policy_bypassed event)
     ldr x10, [x19, #WC_IS_NO_DB]
     cbnz x10, 66f
+    mov x0, #0
+    ldr x10, [x20, #CCX_FLAGS]
+    tbz x10, #CLB_BYPASS, 641f
+    add x0, x20, #CCX_BYPASS_TRIM
+641:
+    bl SYM(change_set_bypass)
     add x0, x19, #WC_CHANGE
     mov x1, x28                     // before
     add x2, x28, #ISSUE_SIZE        // after
@@ -3358,7 +4478,7 @@ cl_close_cb:
 
     // If --transition-comment: call change_comment and append to after->I_COMMENTS
     ldr x10, [x20, #CCX_FLAGS]
-    tbz x10, #CLB_HAS_TCMT, 68f
+    tbz x10, #CLB_HAS_TCMT, 655f
     add x11, sp, #256               // COMMENT
     str xzr, [x11, #C_NUMBER]
     add x9, x28, #ISSUE_SIZE
@@ -3384,9 +4504,111 @@ cl_close_cb:
     add x0, x28, #ISSUE_SIZE
     add x1, sp, #256
     bl cl_append_comment
+
+655: // If policy records close_metadata: upsert row with bypassed_policy / bypass_reason / policy_gates_fired
+    ldr x0, [x20, #CCX_POLICY]
+    cbz x0, 68f
+    bl SYM(policy_is_close_recorded)
+    cbz x0, 68f
+    add x0, x19, #WC_CHANGE
+    add x1, x28, #(ISSUE_SIZE + I_ID)
+    mov x2, #0
+    ldr x10, [x20, #CCX_FLAGS]
+    tbz x10, #CLB_BYPASS, 656f
+    add x2, x20, #CCX_BYPASS_RAW
+656:
+    mov x3, #0
+    mov x4, #0
+    ldr x10, [x20, #CCX_CAND_GATES]
+    cbz x10, 657f
+    add x10, x10, x25, lsl #4
+    ldp x3, x4, [x10]
+657:
+    bl SYM(change_close_metadata)
+    cbnz x0, .ccb_ret
     b 68f
 
-66: // --no-db mode: if --transition-comment, assign next comment id and append
+66: // --no-db mode: if policy bypass fired gates on this candidate, build DB_VAL[8] in I_BYPASS for export_line
+    ldr x10, [x20, #CCX_FLAGS]
+    tbz x10, #CLB_BYPASS, 665f
+    ldr x10, [x20, #CCX_CAND_GATES]
+    cbz x10, 665f
+    add x10, x10, x25, lsl #4
+    ldp x11, x12, [x10]             // gates_ptr, gates_cnt
+    cbz x12, 665f
+    // Build JSON array string '["g1",...]' into arena using g_ctx out buffer
+    stp x11, x12, [sp, #208]
+    ADDR x13, SYM(g_ctx)
+    ldr x14, [x13, #CTX_OUT_LEN]
+    str x14, [sp, #224]             // saved_out_len
+    ADDR x0, cl_j_lbr
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x9, #0
+    str x9, [sp, #232]              // gi
+661:
+    ldr x9, [sp, #232]
+    ldr x12, [sp, #216]
+    cmp x9, x12
+    b.hs 663f
+    cbz x9, 662f
+    ADDR x0, cl_j_comma
+    mov x1, #1
+    bl SYM(out_bytes)
+662:
+    ldr x11, [sp, #208]
+    ldr x9, [sp, #232]
+    add x10, x11, x9, lsl #4
+    ldp x0, x1, [x10]
+    bl SYM(out_quoted)
+    ldr x9, [sp, #232]
+    add x9, x9, #1
+    str x9, [sp, #232]
+    b 661b
+663:
+    ADDR x0, cl_j_rbr
+    mov x1, #1
+    bl SYM(out_bytes)
+    ADDR x13, SYM(g_ctx)
+    ldr x14, [sp, #224]
+    ldr x15, [x13, #CTX_OUT_LEN]
+    sub x15, x15, x14               // json_len
+    str x14, [x13, #CTX_OUT_LEN]
+    str x15, [sp, #232]
+    mov x0, x15
+    bl SYM(arena_alloc)
+    str x0, [sp, #240]              // json_ptr
+    ADDR x13, SYM(g_ctx)
+    ldr x1, [x13, #CTX_OUT_PTR]
+    ldr x14, [sp, #224]
+    add x1, x1, x14
+    ldr x2, [sp, #232]
+    bl cl_memcpy
+    // Allocate DB_VAL[8] (192B) and fill cols 4, 5, 6
+    mov x0, #(8 * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x9, #0
+664:
+    str xzr, [x0, x9]
+    add x9, x9, #8
+    cmp x9, #(8 * DV_SIZE)
+    b.lo 664b
+    mov x9, #DB_VAL_INT
+    mov x10, #1
+    str x9, [x0, #(4 * DV_SIZE + DV_TYPE)]
+    str x10, [x0, #(4 * DV_SIZE + DV_INT)]
+    mov x9, #DB_VAL_TEXT
+    str x9, [x0, #(5 * DV_SIZE + DV_TYPE)]
+    ldp x10, x11, [x20, #CCX_BYPASS_RAW]
+    stp x10, x11, [x0, #(5 * DV_SIZE + DV_PTR)]
+    str x9, [x0, #(6 * DV_SIZE + DV_TYPE)]
+    ldr x10, [sp, #240]
+    ldr x11, [sp, #232]
+    stp x10, x11, [x0, #(6 * DV_SIZE + DV_PTR)]
+    add x9, x28, #ISSUE_SIZE
+    str x0, [x9, #I_BYPASS]
+
+665: // --no-db mode: if --transition-comment, assign next comment id and append
     ldr x10, [x20, #CCX_FLAGS]
     tbz x10, #CLB_HAS_TCMT, 68f
     ldr x12, [x20, #CCX_NEXT_CMT_ID]
@@ -3555,10 +4777,13 @@ FN(cmd_close)
     cbz x0, 12f
     mov x23, x0
     bl cl_c_len
+    stp x23, x0, [x19, #CCX_BYPASS_RAW]
     mov x1, x0
     mov x0, x23
-    bl SYM(write_is_blank)
-    cbnz x0, 12f
+    add x2, x19, #CCX_BYPASS_TRIM
+    bl cl_trim_utf8
+    ldr x9, [x19, #(CCX_BYPASS_TRIM + 8)]
+    cbz x9, 12f
     orr x22, x22, #CLF_BYPASS_RSN
 
 12: str x22, [x19, #CCX_FLAGS]
@@ -3569,9 +4794,9 @@ FN(cmd_close)
     bl cl_is_rich
     cbnz x0, .cc_not_mine
 
-13: // Open setup (refuses policy.yaml / routes.jsonl automatically via policy_setup_compat)
-    mov x0, x21
-    bl SYM(setup_open)
+13: // Open setup (allows policy.yaml via cl_open_setup while preserving all CTX_FAULT diagnostics)
+    mov x0, x19
+    bl cl_open_setup
     cbnz x0, .cc_not_mine
     bl SYM(setup_no_db)
     cbz x0, 14f
@@ -3652,19 +4877,13 @@ FN(cmd_close)
     b 191b
 
 25: // Step-0 error in --no-db mode runs under HOLD_TWO (before HOLD_JSONL).
-    // Valid --bypass-policy in DB mode logs workflow_policy_bypassed event (waits on WISH.bypass / policy.S);
-    // refuse BEFORE write_run so no lock file is created (0 touched)!
     ldr x9, [x19, #CCX_PRE_ERR_F]
-    cbz x9, 252f
+    cbz x9, 255f
     ldr x10, [x19, #CCX_FLAGS]
     tbz x10, #CLB_IS_NO_DB, 255f
     mov x0, x19
     bl cl_emit_nodb_pre_err
     b .cc_ret
-252:
-    ldr x9, [x19, #CCX_FLAGS]
-    tbnz x9, #CLB_IS_NO_DB, 255f
-    tbnz x9, #CLB_BYPASS, .cc_not_mine
 255:
     // ---- Execute write transaction via write_run ----
     mov x0, x21
@@ -3858,7 +5077,13 @@ cl_reopen_cb:
     bl SYM(error_validation)
     b .crb_ret
 
-1:  // Sync clock and actor
+1:  // Load policy.yaml (emits GH #515 unknown-key warning once; rejects invalid policy)
+    ldr x0, [x20, #CCX_SETUP]
+    add x1, x20, #CCX_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .crb_ret
+
+    // Sync clock and actor
     ldr x9, [x19, #WC_CH_NOW]
     ldr w10, [x19, #(WC_CH_NOW + 8)]
     str x9, [x20, #CCX_NOW]
@@ -3994,7 +5219,15 @@ cl_reopen_cb:
 24: add x25, x25, #1
     b 21b
 
-25: // Step 3: Per-shut comment validation (--reason), comment room (--no-db), clock >= created_at
+25: // Step 2b: Policy checks (workflow.strict, transitions, required_fields, gates, capacity) on shut_idx[]
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    mov x3, x24
+    bl cl_check_reopen_policy
+    cbnz x0, .crb_ret
+
+    // Step 3: Per-shut comment validation (--reason), comment room (--no-db), clock >= created_at
     ldr x9, [x19, #WC_IS_NO_DB]
     cbz x9, 251f
     mov x0, x21
@@ -4038,11 +5271,7 @@ cl_reopen_cb:
 28: add x25, x25, #1
     b 26b
 
-30: // --no-db wisp check (only when nshut > 0, S19.2)
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbz x9, 31f
-    ldr x9, [x19, #WC_HAS_WISP]
-    cbnz x9, .crb_not_mine
+30: // --no-db wisp refusal handled by write.S::w_nodb_wisp_fail after callback
 
 31: // Step 4: Mutate all shut issues
     lsl x0, x24, #3
@@ -4295,8 +5524,8 @@ FN(cmd_reopen)
     bl cl_is_rich
     cbnz x0, .cr_not_mine
 
-7:  mov x0, x21
-    bl SYM(setup_open)
+7:  mov x0, x19
+    bl cl_open_setup
     cbnz x0, .cr_not_mine
     bl SYM(setup_no_db)
     cbz x0, 8f

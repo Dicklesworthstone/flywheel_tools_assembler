@@ -3093,7 +3093,8 @@ dep_cmd_list:
     b 50f
 49: ADDR x0, dp_lit_blocked
     mov x1, #7
-50: bl SYM(out_bytes)
+50: mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_rbrack_ln
     add x21, x21, #1
     b 41b
@@ -3992,7 +3993,8 @@ dep_cmd_tree:
     bl SYM(out_u64)
     DPUT dp_p_mid
     ldp x0, x1, [x26, #TI_STATUS]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_rbrack_ln
     add x24, x24, #1
     b 40b
@@ -5271,7 +5273,8 @@ dep_cmd_graph:
     bl SYM(out_u64)
     DPUT dp_p_mid
     ldp x0, x1, [x22, #I_STATUS]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT gr_t_root_nl
     // Rest nodes (index 1..walk_nnodes-1)
     mov x28, #1
@@ -5300,7 +5303,8 @@ dep_cmd_graph:
     bl SYM(out_u64)
     DPUT dp_p_mid
     ldp x0, x1, [x22, #I_STATUS]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_rbrack
     mov x0, x20
     mov w1, w23
@@ -5929,7 +5933,8 @@ dep_cmd_graph:
     bl SYM(out_u64)
     DPUT dp_p_mid
     ldp x0, x1, [x19, #I_STATUS]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_rbrack
     mov w0, w22
     ldr x1, [x28, #GC_ROOTS]

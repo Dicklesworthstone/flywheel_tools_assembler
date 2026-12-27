@@ -672,17 +672,7 @@ FN(cmd_comments_add)
     and w11, w20, #F_QUIET
     str w11, [x19, #CA_IS_QUIET]
 
-    // If not --no-db and --no-auto-import / --allow-stale set -> NOT_MINE
-    tbnz x20, #1, 2f                // F_NO_DB
-    add x0, x19, #CA_LINE
-    mov w1, #OPT_NO_AUTO_IMPORT
-    bl SYM(line_value)
-    cbnz x0, .ca_not_mine
-    add x0, x19, #CA_LINE
-    mov w1, #OPT_ALLOW_STALE
-    bl SYM(line_value)
-    cbnz x0, .ca_not_mine
-
+    // --no-auto-import and --allow-stale are handled cleanly by rows.S + write.S::w_db_export.
 2:  // If plain text output (neither --json nor -q) and stdout is a TTY -> rich panel (NOT_MINE)
     ldr w10, [x19, #CA_IS_JSON]
     cbnz w10, 3f

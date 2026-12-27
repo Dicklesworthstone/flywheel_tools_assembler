@@ -6004,9 +6004,9 @@ sy_check_db_write_health:
     SY_LOAD_MODE w10, x9
     and w10, w10, #SY_S_IFMT
     cmp w10, #SY_S_IFREG
-    b.ne 9f
+    b.ne 95f
     ldr x10, [sp, #(240 + STAT_SIZE_OFF)]
-    cbnz x10, 9f                    // non-empty -journal -> NOT_MINE!
+    cbnz x10, 95f                   // non-empty -journal -> check damage_open_failed!
     tbnz x20, #SO_B_NO_DB, 3f
     mov x0, x24
     NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
@@ -6020,10 +6020,10 @@ sy_check_db_write_health:
     ldrb w9, [sp, #(64 + 18)]
     ldrb w10, [sp, #(64 + 19)]
     cmp w9, w10
-    b.ne 9f
+    b.ne 95f
     sub w11, w9, #1
     cmp w11, #1
-    b.hi 9f
+    b.hi 95f
 
     // 4. Check .fsqlite-migration-state not a FIFO
     ldp x0, x1, [x19, #(SY_SETUP + SU_DB)]
@@ -6047,7 +6047,7 @@ sy_check_db_write_health:
     bl SYM(sys_open)
     cmn x0, #AT_ENOENT
     b.eq 32f
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 95f
     bl SYM(sys_close)
 
 32: // 6. Check -wal-cert: absent/dangling symlink ok; dir/FIFO/unreadable/broken -> NOT_MINE
@@ -6102,7 +6102,7 @@ sy_check_db_write_health:
     mov x0, x24
     mov x1, #1                      // is_flush = 1
     bl sy_check_db_trees
-    cbnz x0, 9f
+    cbnz x0, 95f
     str x24, [x19, #SY_DB]
     str x24, [x19, #(SY_SETUP + SU_OPENED)]
     mov x0, x24
@@ -6111,12 +6111,12 @@ sy_check_db_write_health:
     cbnz x0, 9f
     ldr x9, [x19, #SY_META]
     ldr x9, [x9, #SM_FLAGS]
-    tbnz x9, #SF_B_MERGE_PEND, 9f
+    tbnz x9, #SF_B_MERGE_PEND, 95f
     b 8f
 
 44: // db_open failed: under --no-db with torn -wal (1..31B), open main DB image alone to check merge_pending!
-    // (!no_db aged/corrupt/bad-WAL DB -> NOT_MINE safely; import_old_schema_safe has known permissive bugs in import.S)
-    tbz x20, #SO_B_NO_DB, 9f
+    // (!no_db aged/corrupt/bad-WAL DB -> check damage_open_failed!)
+    tbz x20, #SO_B_NO_DB, 95f
 45: // --no-db and db_open failed: if -wal is torn (<32 bytes), open main DB image alone to check merge_pending!
     ldp x0, x1, [x19, #(SY_SETUP + SU_DB)]
     ADDR x2, sy_suf_wal
@@ -6125,20 +6125,20 @@ sy_check_db_write_health:
     add x1, sp, #200
     mov x2, #0
     bl sy_stat_is_reg_follow
-    cbz x0, 9f
+    cbz x0, 95f
     ldr x9, [sp, #200]
-    cbz x9, 9f
+    cbz x9, 95f
     cmp x9, #32
-    b.hs 9f
+    b.hs 95f
     ldr x0, [x19, #(SY_SETUP + SU_DB)]
     add x1, sp, #176
     bl SYM(file_map)
-    cbnz x0, 9f
+    cbnz x0, 95f
     ldr x0, [x19, #(SY_SETUP + SU_DB)]
     mov x1, x24
     add x2, sp, #176
     bl SYM(db_open_image)
-    cbnz x0, 9f
+    cbnz x0, 95f
 
 42: // Under --no-db with valid DB: check no merge_pending in metadata
     mov x0, #SM_SIZE
@@ -6147,13 +6147,20 @@ sy_check_db_write_health:
     mov x0, x24
     mov x1, x23
     bl sy_read_db_meta
-    cbnz x0, 9f
+    cbnz x0, 95f
     ldr x9, [x23, #SM_FLAGS]
-    tbnz x9, #SF_B_MERGE_PEND, 9f
+    tbnz x9, #SF_B_MERGE_PEND, 95f
 8:  mov x0, #0
     b 99f
 91: mov x0, x21
     bl SYM(sys_close)
+    b 9f
+95: add x0, x19, #SY_SETUP
+    mov x1, #0
+    mov x9, #2                      // DMG_NO_DB
+    tst x20, #(1 << SO_B_NO_DB)
+    csel x1, x9, x1, ne
+    bl SYM(damage_open_failed)
 9:  mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -8561,16 +8568,31 @@ sy_run_status:
     add x0, x19, #SY_SETUP
     bl sy_is_empty_db_file
     cbnz x0, .Ls_empty_db
+    add x0, x19, #SY_SETUP
+    mov x1, #0
+    bl SYM(damage_open_failed)
     b .Ls_notmine
 305: ldr x0, [x19, #SY_DB]
     mov x1, #0                      // is_flush = 0 (Use::Status)
     bl sy_check_db_trees
-    cbnz x0, .Ls_notmine
-    ldr x0, [x19, #SY_DB]
+    cbz x0, 306f
+    add x0, x19, #SY_SETUP
+    mov x1, #0
+    bl SYM(damage_open_failed)
+    b .Ls_notmine
+306: ldr x0, [x19, #SY_DB]
     mov x1, x20
     bl sy_read_db_meta
-    cbnz x0, .Ls_notmine
-    // Pending sync merge: emit exact stderr warning (or NOT_MINE for non-trivial v2 JSON)!
+    cbz x0, 307f
+    add x0, x19, #SY_SETUP
+    mov x1, #0
+    bl SYM(damage_open_failed)
+    ldr x0, [x19, #SY_DB]
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b .Ls_notmine
+307: // Pending sync merge: emit exact stderr warning (or NOT_MINE for non-trivial v2 JSON)!
     ldr x9, [x20, #SM_FLAGS]
     tbz x9, #SF_B_MERGE_PEND, 308f
     mov x0, x19

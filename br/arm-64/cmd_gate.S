@@ -1393,11 +1393,15 @@ FN(cmd_gate)
     bl SYM(line_cmd_id)
     cmp x0, #CMD_GATE_REPORT
     b.eq 1f
+    cmp x0, #CMD_GATE_LIST
+    b.eq 2f
     mov x0, #NOT_MINE
     ldp x29, x30, [sp], #16
     ret
 1:  ldp x29, x30, [sp], #16
     b SYM(cmd_gate_report)
+2:  ldp x29, x30, [sp], #16
+    b SYM(cmd_gate_list)
 END(cmd_gate)
 
 // int64_t cmd_gate_report(void): `br gate report ID --gate G --provider P --status pass|fail [--to S] [--note N]`

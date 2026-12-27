@@ -28,20 +28,22 @@
 #define WW_NO_FLUSH  216    // u64: 1 if only the database is written (--no-auto-flush, or the configuration's)
 #define WW_EMPTY     224    // STR {0, 0} (16 bytes), of --no-db
 #define WW_HAS_JSONL 240    // u64: 1 if issues.jsonl exists under locks
-#define WW_EX_OUT    248    // u64: WEX out bits (bit0=did_db_write, bit1=did_export)
-#define WW_HOLD      256    // HOLD (H_SIZE = 128 bytes)
-#define WW_SIZE      (256 + H_SIZE)
+#define WW_EX_OUT    248    // u64: WEX out bits (0=db_write, 1=export, 2=af_failed, 3=af_need_hist)
+#define WW_WARN      256    // STR: pre-formatted AUTO_FLUSH_FAILED stderr line
+#define WW_HOLD      272    // HOLD (H_SIZE = 128 bytes)
+#define WW_SIZE      (272 + H_SIZE)
 
-// Shared DB export call block for w_db_export (112 bytes)
+// Shared DB export call block for w_db_export (128 bytes)
 #define WX_CHANGE    0      // CHANGE *
 #define WX_CHANGED   8      // const ISSUE *const *
 #define WX_NCHANGED  16     // uint64_t
 #define WX_OLD       24     // STR (mapped old issues.jsonl; {0,0} if !has_jsonl)
-#define WX_NEW       40     // STR (out: new issues.jsonl bytes if WX_OUT_EXPORT)
+#define WX_NEW       40     // STR (out: new issues.jsonl bytes if WX_OUT & 2)
 #define WX_HASH      56     // uint8_t[32]: jsonl_content_hash of new
 #define WX_FLAGS     88     // u64 in: bit0=no_flush, bit1=has_jsonl
-#define WX_OUT       96     // u64 out: bit0=did_db_write, bit1=did_export
-#define WX_SIZE      112
+#define WX_OUT       96     // u64 out: bit0=did_db_write, bit1=did_export, bit2=af_failed, bit3=af_need_hist, bit4=af_need_jsonl_lock, bit5=af_sync_failed
+#define WX_WARN      104    // STR (out: pre-formatted AUTO_FLUSH_FAILED stderr bytes if WX_OUT & 4)
+#define WX_SIZE      128
 
 // Metadata scan results for w_meta_scan (80 bytes)
 #define WM_NFLUSH    0      // u64: 1 if needs_flush == "true"
@@ -76,6 +78,8 @@ TEXT_LIT w_mk_unimp,    "jsonl_unimported_source"
 TEXT_LIT w_mk_rver,     "jsonl_row_receipt_version"
 TEXT_LIT w_mk_omitted,  "import_omitted_ids"
 TEXT_LIT w_mk_purged,   "purged_ids_pending_export"
+TEXT_LIT w_mk_witness,  "runtime_schema_witness_v1"
+TEXT_LIT w_mv_witness61,"schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-61"
 TEXT_LIT w_lit_one,     "1"
 TEXT_LIT w_lit_wisp,    "-wisp-"
 TEXT_LIT w_lit_index,   "index"
@@ -95,6 +99,42 @@ w_suf_mig:      .asciz ".fsqlite-migration-state"
 TEXT_LIT w_hist_pre,  "History directory '"
 TEXT_LIT w_hist_link, "/.br_history' must not be a symlink"
 TEXT_LIT w_hist_dir,  "/.br_history' must be a directory"
+
+// AUTO_FLUSH_FAILED warning & error templates (exact v0.7.6 src/cli/commands/mod.rs & src/sync/mod.rs)
+TEXT_LIT w_af_j1,     "{\"warning\":{\"code\":\"AUTO_FLUSH_FAILED\",\"message\":\"Mutation succeeded, but automatic JSONL export failed. Fix the export problem, run `br sync --flush-only`, then commit the updated .beads/issues.jsonl.\",\"beads_dir\":"
+TEXT_LIT w_af_j2,     ",\"jsonl_path\":"
+TEXT_LIT w_af_j3,     ",\"error\":"
+TEXT_LIT w_af_j4,     ",\"recovery\":\"Run br sync --flush-only after fixing the export problem before committing .beads/issues.jsonl\"}}\n"
+TEXT_LIT w_af_h1,     "Warning: Mutation succeeded, but automatic JSONL export failed. Fix the export problem, run `br sync --flush-only`, then commit the updated .beads/issues.jsonl. JSONL path: "
+TEXT_LIT w_af_h2,     ". Error: "
+TEXT_LIT w_af_nl,     "\n"
+TEXT_LIT w_afe_cfg,   "Configuration error: "
+TEXT_LIT w_afe_io,    "I/O error: "
+TEXT_LIT w_afe_eperm, "I/O error: Permission denied (os error 13)"
+TEXT_LIT w_afe_omitted, "Sync conflict: Full export would republish rows omitted by the imported JSONL. Run `br sync --merge` to reconcile branch-local issues and peer purges"
+TEXT_LIT w_afe_unimp, "Sync conflict: JSONL contains unimported peer changes; refusing full automatic export. Run `br sync --merge` first"
+TEXT_LIT w_afe_receipt, "Sync conflict: JSONL has no complete source receipt; import or merge before automatic export"
+TEXT_LIT w_afe_stale_file, "Sync conflict: JSONL changed on disk since the exporting session loaded it; refusing a stale atomic replacement"
+TEXT_LIT w_afe_row1,  "Sync conflict: JSONL changed for issue '"
+TEXT_LIT w_afe_row2,  "'; refusing automatic export. Run `br sync --merge` to preserve local and peer changes"
+TEXT_LIT w_afe_emp1,  "Configuration error: Refusing to export empty database over non-empty JSONL file.\nDatabase has 0 issues, JSONL has "
+TEXT_LIT w_afe_emp2,  " lines.\nThis would result in data loss!\nHint: Use --force to override this safety check."
+TEXT_LIT w_afe_stl1,  "Configuration error: Refusing to export stale database that would lose issues.\nDatabase has "
+TEXT_LIT w_afe_stl2,  " issues, JSONL has "
+TEXT_LIT w_afe_stl3,  " unique issues.\nExport would lose "
+TEXT_LIT w_afe_stl4,  " issue(s): "
+TEXT_LIT w_afe_stl_c, ", "
+TEXT_LIT w_afe_stl_m1, " ... and "
+TEXT_LIT w_afe_stl_m2, " more"
+TEXT_LIT w_afe_stl5,  "\nHint: Run import first, or use --force to override."
+TEXT_LIT w_afe_sl_held1, "Configuration error: Automatic JSONL export skipped because sync lock at "
+TEXT_LIT w_afe_sl_held2, " is held by another process"
+TEXT_LIT w_afe_sl_open1, "Configuration error: Failed to open sync lock at "
+TEXT_LIT w_afe_sl_sep,   ": "
+w_sync_name:  .asciz "/.sync.lock"
+w_sync_cmds:
+    .byte CMD_Q, CMD_UPDATE, CMD_CLOSE, CMD_REOPEN, CMD_DEFER, CMD_UNDEFER, CMD_DELETE, CMD_COMMENTS_ADD, CMD_DEP_ADD, CMD_DEP_REMOVE
+    .byte CMD_DEP_IMPORT, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_RENAME, CMD_ORPHANS, CMD_EPIC_CLOSE_ELIGIBLE, 0xff
 
 RELRO
 .p2align 3
@@ -563,6 +603,13 @@ w_check_sidecar_rw:
 // (S13.7, S21), its trees and its free pages are sound, and a copy can go into .br_history (where none can, `br` commits, says so, and
 // leaves issues.jsonl as it is). Else NOT_MINE. Under the locks, behind store_ready.
 FN(write_ready)
+    mov x2, #1
+    b w_db_ready
+END(write_ready)
+
+// w_db_ready(x0 = SETUP *setup, x1 = const DB *db, x2 = uint64_t check_hist) -> 0 or NOT_MINE.
+.p2align 2
+w_db_ready:
     stp x29, x30, [sp, #-(96 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -570,8 +617,10 @@ FN(write_ready)
     stp x23, x24, [sp, #48]
     // [sp, #64..79] = STR mapped cert / head
     // [sp, #80..87] = db_mode
+    // [sp, #88..95] = check_hist
     mov x19, x0                     // setup
     mov x20, x1                     // db
+    str x2, [sp, #88]               // check_hist
 
     ADDR x9, SYM(g_pending)         // one that is only in memory, where none was: there is no file to look at
     ldr x10, [x9, #PN_IMAGE]
@@ -761,10 +810,12 @@ FN(write_ready)
     cmp x0, x24
     b.ne 95f
 
-80: mov x0, x19
+80: ldr x9, [sp, #88]
+    cbz x9, 81f
+    mov x0, x19
     bl SYM(history_ready)
     cbnz x0, 95f
-    mov x0, x20
+81: mov x0, x20
     mov x1, #1
     bl SYM(trees_check)
     b 99f
@@ -774,12 +825,29 @@ FN(write_ready)
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(96 + STAT_STRUCT)
     ret
-END(write_ready)
 
 // w_has_row_cb(x0 = const DB_ROW *row, x1 = void *ctx) -> 1 (stops tree_walk on first row)
 .p2align 2
 w_has_row_cb:
     mov x0, #1
+    ret
+
+// w_has_null_chash_cb(x0 = const DB_ROW *row, x1 = void *ctx) -> 1 if issues.content_hash (col 1) is NULL, else 0.
+.p2align 2
+w_has_null_chash_cb:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    // [sp, #16..39] = DB_VAL
+    mov x1, #1
+    add x2, sp, #16
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #(16 + DV_TYPE)]
+    cmp x9, #DB_VAL_NULL
+    cset x0, eq
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x29, x30, [sp], #48
     ret
 
 // w_dirty_cb(x0 = const DB_ROW *row, x1 = {STR *ids, count, room}): one more id of dirty_issues, copied. 0 or NOT_MINE.
@@ -1152,25 +1220,28 @@ w_check_nodb_db:
     ldr x0, [x19, #SU_DB]
     mov x1, x20
     bl SYM(db_open)
-    cbnz x0, 95f
+    cbnz x0, 945f
     mov x0, x20                     // `br` opens this one, too
     ldr w1, [x20, #DB_ROOT_SEQUENCE]
     mov w2, #0
     bl SYM(root_check)
-    cbnz x0, 95f
+    cbnz x0, 945f
     str xzr, [sp, #80]
     mov x0, x20
     ldr w1, [x20, #DB_ROOT_METADATA]
     ADDR x2, w_meta_merge_cb
     add x3, sp, #80
     bl SYM(tree_walk)
-    tbnz x0, #63, 95f
+    tbnz x0, #63, 945f
     ldr x9, [sp, #80]
-    cbnz x9, 95f
+    cbnz x9, 945f
 80: mov x0, #0
     b 99f
 94: mov x0, x20
     bl SYM(sys_close)
+945: mov x0, x19
+    mov x1, #2                      // DMG_NO_DB
+    bl SYM(damage_open_failed)
 95: mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -1410,9 +1481,7 @@ FN(write_makes_db)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 9f
     b 8f
-0:  ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 9f
-    ldr x9, [x19, #SU_BAD_PREFIX]
+0:  ldr x9, [x19, #SU_BAD_PREFIX]
     cbnz x9, 9f
     bl SYM(setup_prefix_unusable)
     cbnz x0, 9f
@@ -1428,12 +1497,53 @@ FN(write_makes_db)
     cmn x0, #E_NOENT
     b.eq 1b
     b 9f
-2:  bl SYM(setup_only_reads)        // no copy of the file is made then
-    cbnz x0, 21f
-    mov x0, x19                     // without a place for the copy `br` leaves issues.jsonl as it is
-    bl SYM(history_ready)
+2:  // If issues.jsonl is absent, create an empty pending schema-19 DB (matching br open_storage_with_cli)
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbnz w9, 3f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_QUERY_SAVE
+    b.eq 25f
+    cmp x0, #CMD_QUERY_DELETE
+    b.eq 25f
+    cmp x0, #CMD_CREATE
+    b.eq 25f
+    cmp x0, #CMD_Q
+    b.ne 9f
+25: mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // PAGER *
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0                      // DB *
+    mov x0, x20                     // PAGER *
+    str x1, [sp, #32]               // save DB *
+    bl SYM(newdb_fresh)
     cbnz x0, 9f
-21: mov x0, x19
+    mov x0, x20
+    ldr x1, [sp, #32]
+    ADDR x2, w_mk_witness
+    mov x3, #w_mk_witness_len
+    ADDR x4, w_mv_witness61
+    mov x5, #w_mv_witness61_len
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x20
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 9f
+    mov w9, #61
+    rev w9, w9
+    str w9, [x0, #40]               // schema_cookie = 61
+    ldr w9, [x20, #PG_PAGE_COUNT]
+    rev w9, w9
+    str w9, [x0, #28]               // db_size_pages
+    mov x0, x19
+    mov x1, x20
+    bl SYM(pending_set)
+    cbnz x0, 9f
+    b 4f
+3:  // History directory checks happen during auto-flush (write_one/write_run emit AUTO_FLUSH_FAILED; reads ignore .br_history).
+    mov x0, x19
     mov x1, #0
     mov x2, #IMPF_IS_AUTO
     mov x3, #IMPO_DEFAULT
@@ -1441,7 +1551,7 @@ FN(write_makes_db)
     mov x5, #0
     bl SYM(import_jsonl_to_db)
     cbnz x0, 9f
-    str xzr, [x19, #SU_CACHE]       // what was read of the file
+4:  str xzr, [x19, #SU_CACHE]       // what was read of the file
     str xzr, [x19, #SU_OPENED]
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
@@ -1944,9 +2054,11 @@ w_check_omitted:
     mov x5, #0
     bl SYM(index_seek)
     tbnz x0, #63, 9f
-    cbz x0, 9f                      // omitted & !dirty & !exported -> REFUSE!
+    cbz x0, 7f                      // omitted & !dirty & !exported -> 1 (AUTO_FLUSH_FAILED)
 2:  add x23, x23, #1
     b 1b
+7:  mov x0, #1
+    b 10f
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -2020,13 +2132,721 @@ w_str_in_list:
     ldp x29, x30, [sp], #64
     ret
 
+// w_count_nonwisp_cb(x0 = const DB_ROW *row, x1 = uint64_t *count) -> 0 or NOT_MINE.
+.p2align 2
+w_count_nonwisp_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL (24B)
+    mov x19, x0                     // row
+    mov x20, x1                     // count ptr
+    mov x1, #0                      // id
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, w_lit_wisp
+    mov x3, #6
+    bl SYM(k_has)
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #33                     // ephemeral
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cbz x9, 1f
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + DV_INT)]
+    cbnz x9, 8f
+1:  ldr x9, [x20]
+    add x9, x9, #1
+    str x9, [x20]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// w_is_ephemeral_db(x0 = const DB *db, x1 = const STR *id) -> 1 if id exists in db with ephemeral != 0, 0 if not, NOT_MINE err.
+.p2align 2
+w_is_ephemeral_db:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = { rowid, cnt }
+    // [sp, #48..71] = DB_ROW (24B)
+    // [sp, #72..95] = DB_VAL (24B)
+    mov x19, x0
+    mov x20, x1
+    stp xzr, xzr, [sp, #32]
+    ldr w1, [x19, #DB_ROOT_IDX_ISSUES_ID]
+    ldp x2, x3, [x20]
+    ADDR x4, w_first_rowid_cb
+    add x5, sp, #32
+    bl SYM(index_seek)
+    cbnz x0, 9f
+    ldr x9, [sp, #40]
+    cbz x9, 7f                      // not in DB
+    cmp x9, #1
+    b.ne 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    ldr x2, [sp, #32]
+    add x3, sp, #48
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, sp, #48
+    mov x1, #33                     // ephemeral
+    add x2, sp, #72
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(72 + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 7f
+    ldr x9, [sp, #(72 + DV_INT)]
+    cbz x9, 7f
+    mov x0, #1
+    b 10f
+7:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// w_collect_dirty(x0 = SETUP *setup, x1 = const ISSUE *const *changed, x2 = uint64_t count, x3 = ISSUES *out)
+// Like write_dirty, but does NOT reject whole-file hash mismatch so export_certify_incremental can emit AUTO_FLUSH_FAILED,
+// and skips ephemeral/-wisp- issues (so all-wisp dirty sets yield out->count == 0 -> FlushOutcome::NoChange).
+.p2align 2
+w_collect_dirty:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..119] = { STR *ids, count, room }
+    mov x19, x0                     // setup
+    mov x20, x1                     // changed
+    mov x21, x2                     // count
+    mov x22, x3                     // out
+    stp xzr, xzr, [x22]
+    stp xzr, xzr, [sp, #96]
+    str xzr, [sp, #112]
+    ldr x0, [x19, #SU_OPENED]
+    cbz x0, 98f
+    ldr w1, [x0, #DB_ROOT_DIRTY]
+    cbz w1, 98f
+    ADDR x2, w_dirty_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 98f
+    ldp x23, x24, [sp, #96]
+    add x0, x21, x24
+    cbz x0, 97f
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    mov x25, x0                     // merged ptrs
+    mov x26, #0                     // merged count
+    mov x27, #0                     // i over changed[0..count-1]
+1:  cmp x27, x21
+    b.hs 3f
+    ldr x28, [x20, x27, lsl #3]
+    ldr w9, [x28, #I_BITS]
+    tbnz w9, #2, 15f                // IB_WISP -> skip
+    ldp x0, x1, [x28, #I_ID]
+    bl SYM(id_is_wisp)
+    cbnz x0, 15f                    // -wisp- -> skip
+    str x28, [x25, x26, lsl #3]
+    add x26, x26, #1
+15: add x27, x27, #1
+    b 1b
+3:  cbz x24, 7f
+    mov x27, #0
+4:  cmp x27, x21
+    b.hs 5f
+    ldr x9, [x20, x27, lsl #3]
+    ldp x0, x9, [x9, #I_ID]
+    ldp x1, x2, [x23]
+    add x27, x27, #1
+    cmp x9, x2
+    b.ne 4b
+    bl SYM(k_equal)
+    cbz x0, 4b
+    b 6f                            // already handled via changed[]
+5:  ldp x0, x1, [x23]
+    bl SYM(id_is_wisp)
+    cbnz x0, 6f                     // prior dirty -wisp- -> skip
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    mov x3, x0
+    mov x0, x19
+    ldp x1, x2, [x23]
+    bl SYM(issue_one)
+    cbz x0, 55f
+    // issue_one rejects ephemeral=1 rows: check if it is an existing ephemeral row in SU_OPENED!
+    ldr x0, [x19, #SU_OPENED]
+    mov x1, x23
+    bl w_is_ephemeral_db
+    cmp x0, #1
+    b.eq 6f                         // prior dirty ephemeral -> skip
+    b 98f                           // hard-deleted or unexpected -> NOT_MINE
+55: ldr w9, [x28, #I_BITS]
+    tbnz w9, #2, 6f                 // IB_WISP -> skip
+    str x28, [x25, x26, lsl #3]
+    add x26, x26, #1
+6:  add x23, x23, #16
+    sub x24, x24, #1
+    b 3b
+7:  stp x25, x26, [x22]
+97: mov x0, #0
+    b 99f
+98: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// w_append_note(x0 = const STR *extra): appends extra bytes to g_ctx.CTX_NOTE (preserving any prior note).
+.p2align 2
+w_append_note:
+    ldp x9, x10, [x0]
+    cbz x10, 9f
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x9                     // extra.p
+    mov x20, x10                    // extra.n
+    ADDR x21, SYM(g_ctx)
+    ldp x22, x23, [x21, #CTX_NOTE]  // old.p, old.n
+    cbnz x23, 1f
+    stp x19, x20, [x21, #CTX_NOTE]
+    b 8f
+1:  add x24, x23, x20
+    mov x0, x24
+    bl SYM(arena_alloc)
+    mov x9, x0
+    mov x1, x22
+    mov x2, x23
+    bl w_put
+    mov x1, x19
+    mov x2, x20
+    bl w_put
+    sub x0, x0, x24
+    stp x0, x24, [x21, #CTX_NOTE]
+8:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+9:  ret
+
+// w_format_af_warning(x0 = SETUP *setup, x1 = const STR *err, x2 = STR *warn_out) -> 0 or NOT_MINE.
+// Exact match of v0.7.6 commands::report_auto_flush_failure (commands/mod.rs:87-134).
+// Writes formatted warning bytes into *warn_out ({0,0} when quiet && !json && !toon).
+.p2align 2
+w_format_af_warning:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]  = STR canon_beads
+    // [sp, #80..95]  = STR canon_jsonl
+    // [sp, #96..111] = STR raw_human
+    mov x19, x0                     // setup
+    mov x20, x1                     // err STR*
+    mov x21, x2                     // warn_out
+    stp xzr, xzr, [x21]
+
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_FLAGS]
+    mov x9, #(F_JSON | F_TOON)
+    tst x23, x9
+    b.ne 1f
+    tbnz x23, #2, 8f                // F_QUIET && !json && !toon -> emit nothing
+
+1:  mov x0, x19
+    add x1, sp, #80
+    bl SYM(jsonl_full_path)
+    cbnz x0, 9f
+
+    mov x9, #(F_JSON | F_TOON)
+    tst x23, x9
+    b.eq 2f
+
+    // JSON / TOON mode: one JSON line
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbnz x0, 9f
+    ldr x24, [x22, #CTX_OUT_LEN]
+    ADDR x0, w_af_j1
+    mov x1, #w_af_j1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_quoted)
+    ADDR x0, w_af_j2
+    mov x1, #w_af_j2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_quoted)
+    ADDR x0, w_af_j3
+    mov x1, #w_af_j3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x20]
+    bl SYM(out_quoted)
+    ADDR x0, w_af_j4
+    mov x1, #w_af_j4_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x21
+    bl SYM(out_taken)
+    b 8f
+
+2:  // Human / plain mode: sanitize_terminal_text("Warning: ... JSONL path: <p>. Error: <e>") + "\n"
+    ldr x24, [x22, #CTX_OUT_LEN]
+    ADDR x0, w_af_h1
+    mov x1, #w_af_h1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_bytes)
+    ADDR x0, w_af_h2
+    mov x1, #w_af_h2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x20]
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(out_taken)
+
+    ldr x24, [x22, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #96]
+    mov x2, #1                      // has_lines = 1 (sanitize_terminal_text)
+    bl SYM(out_clean)
+    ADDR x0, w_af_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x21
+    bl SYM(out_taken)
+
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// w_fmt_hist_err(x0 = SETUP *setup, x1 = int64_t hrc, x2 = int64_t errno_rc, x3 = STR *out) -> 0 or NOT_MINE.
+.p2align 2
+w_fmt_hist_err:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR canon_beads / os_str
+    mov x19, x0                     // setup
+    mov x20, x1                     // hrc (1=link, 2=non-dir, 3=unwritable, 0=use errno_rc)
+    mov x21, x2                     // errno_rc
+    mov x22, x3                     // out
+    cmp x20, #3
+    b.ne 1f
+    ADDR x9, w_afe_eperm
+    mov x10, #w_afe_eperm_len
+    stp x9, x10, [x22]
+    b 8f
+1:  cmp x20, #1
+    b.eq 2f
+    cmp x20, #2
+    b.eq 2f
+    // Use error_os(errno_rc) -> "I/O error: <os_str>"
+    mov x0, x21
+    add x1, sp, #64
+    bl SYM(error_os)
+    cbnz x0, 9f
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    ADDR x0, w_afe_io
+    mov x1, #w_afe_io_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x22
+    bl SYM(out_taken)
+    b 8f
+2:  ldr x0, [x19, #SU_DIR]
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbnz x0, 9f
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    ADDR x0, w_afe_cfg
+    mov x1, #w_afe_cfg_len
+    bl SYM(out_bytes)
+    ADDR x0, w_hist_pre
+    mov x1, #w_hist_pre_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    cmp x20, #1
+    b.ne 3f
+    ADDR x0, w_hist_link
+    mov x1, #w_hist_link_len
+    b 4f
+3:  ADDR x0, w_hist_dir
+    mov x1, #w_hist_dir_len
+4:  bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x22
+    bl SYM(out_taken)
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// w_fmt_row_conflict_err(x0 = const STR *id, x1 = STR *out)
+.p2align 2
+w_fmt_row_conflict_err:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_afe_row1
+    mov x1, #w_afe_row1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19]
+    bl SYM(out_bytes)
+    ADDR x0, w_afe_row2
+    mov x1, #w_afe_row2_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    mov x1, x20
+    bl SYM(out_taken)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// w_fmt_empty_db_err(x0 = uint64_t jsonl_count, x1 = STR *out)
+.p2align 2
+w_fmt_empty_db_err:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_afe_emp1
+    mov x1, #w_afe_emp1_len
+    bl SYM(out_bytes)
+    mov x0, x19
+    bl SYM(out_u64)
+    ADDR x0, w_afe_emp2
+    mov x1, #w_afe_emp2_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    mov x1, x20
+    bl SYM(out_taken)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// w_fmt_stale_db_err(x0 = db_cnt, x1 = jsonl_cnt, x2 = STR *missing, x3 = miss_cnt, x4 = STR *out)
+// Sorts missing[] in place by k_compare, formats exact v0.7.6 Check 2 message into *out.
+.p2align 2
+w_fmt_stale_db_err:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // db_cnt
+    mov x20, x1                     // jsonl_cnt
+    mov x21, x2                     // missing
+    mov x22, x3                     // miss_cnt
+    mov x23, x4                     // out
+    mov x0, x21
+    mov x1, x22
+    bl SYM(strs_sort)
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_afe_stl1
+    mov x1, #w_afe_stl1_len
+    bl SYM(out_bytes)
+    mov x0, x19
+    bl SYM(out_u64)
+    ADDR x0, w_afe_stl2
+    mov x1, #w_afe_stl2_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, w_afe_stl3
+    mov x1, #w_afe_stl3_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    bl SYM(out_u64)
+    ADDR x0, w_afe_stl4
+    mov x1, #w_afe_stl4_len
+    bl SYM(out_bytes)
+    mov x25, #10
+    cmp x22, x25
+    csel x25, x22, x25, lo          // display_count = min(miss_cnt, 10)
+    mov x26, #0
+1:  cmp x26, x25
+    b.hs 2f
+    cbz x26, 11f
+    ADDR x0, w_afe_stl_c
+    mov x1, #2
+    bl SYM(out_bytes)
+11: add x9, x21, x26, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    add x26, x26, #1
+    b 1b
+2:  cmp x22, #10
+    b.ls 3f
+    ADDR x0, w_afe_stl_m1
+    mov x1, #w_afe_stl_m1_len
+    bl SYM(out_bytes)
+    sub x0, x22, #10
+    bl SYM(out_u64)
+    ADDR x0, w_afe_stl_m2
+    mov x1, #w_afe_stl_m2_len
+    bl SYM(out_bytes)
+3:  ADDR x0, w_afe_stl5
+    mov x1, #w_afe_stl5_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x23
+    bl SYM(out_taken)
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// w_probe_sync_lock(x0 = SETUP *setup, x1 = int64_t *err_out) -> 0 ok (absent/unlocked/not a sync cmd),
+// 1 held by another process (E_WOULDBLOCK), 2 open failed (*err_out = -errno), or NOT_MINE (-1) unexpected flock error.
+// Never uses O_CREAT, so nothing is created on disk if Step 3 later returns NOT_MINE.
+.p2align 2
+w_probe_sync_lock:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // setup
+    mov x20, x1                     // err_out
+    str xzr, [x20]
+    bl SYM(line_cmd_id)
+    mov x9, x0
+    ADDR x10, w_sync_cmds
+1:  ldrb w11, [x10], #1
+    cmp w11, #0xff
+    b.eq 80f                        // command doesn't take .sync.lock
+    cmp x11, x9
+    b.ne 1b
+    // Build "<beads_dir>/.sync.lock\0" in arena
+    ldp x21, x22, [x19, #SU_DIR]
+    add x0, x22, #16
+    bl SYM(arena_alloc)
+    mov x19, x0                     // path buf
+    mov x9, #0
+2:  cmp x9, x22
+    b.hs 25f
+    ldrb w10, [x21, x9]
+    strb w10, [x19, x9]
+    add x9, x9, #1
+    b 2b
+25: add x11, x19, x22
+    ADDR x12, w_sync_name
+    // Avoid double slash if SU_DIR ends with '/'
+    cbz x22, 3f
+    sub x9, x22, #1
+    ldrb w10, [x21, x9]
+    cmp w10, #'/'
+    b.ne 3f
+    add x12, x12, #1                // ".sync.lock"
+3:  ldrb w10, [x12], #1
+    strb w10, [x11], #1
+    cbnz w10, 3b
+4:  mov x0, x19
+    NUMBER w1, (O_RDWR | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #E_INTR
+    b.eq 4b
+    tbz x0, #63, 5f                 // opened existing file
+    cmn x0, #E_NOENT
+    b.eq 80f                        // absent (or dangling symlink): Step 4 sync_lock handles O_CREAT
+    str x0, [x20]                   // -errno
+    mov x0, #2
+    b 99f
+5:  mov x21, x0                     // fd
+6:  mov x0, x21
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl SYM(sys_flock)
+    cmn x0, #E_INTR
+    b.eq 6b
+    mov x22, x0
+    mov x0, x21
+    bl SYM(sys_close)
+    cbz x22, 80f                    // lockable
+    cmn x22, #E_WOULDBLOCK
+    b.ne 95f                        // unexpected flock error -> NOT_MINE
+    mov x0, #1                      // held by another process
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// w_fmt_sync_err(x0 = SETUP *setup, x1 = uint64_t kind [1=held, 2=open_err], x2 = int64_t neg_errno, x3 = STR *out) -> 0 or NOT_MINE.
+.p2align 2
+w_fmt_sync_err:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR os_str
+    // [sp, #64..79] = STR canon_beads
+    mov x19, x0                     // setup
+    mov x20, x1                     // kind
+    mov x21, x3                     // out
+    mov x22, x2                     // neg_errno
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbnz x0, 95f
+    cmp x20, #2
+    b.ne 1f
+    mov x0, x22
+    add x1, sp, #48
+    bl SYM(error_os)
+    cbnz x0, 95f
+1:  ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    cmp x20, #1
+    b.ne 2f
+    ADDR x0, w_afe_sl_held1
+    mov x1, #w_afe_sl_held1_len
+    bl SYM(out_bytes)
+    b 3f
+2:  ADDR x0, w_afe_sl_open1
+    mov x1, #w_afe_sl_open1_len
+    bl SYM(out_bytes)
+3:  ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    ldp x9, x10, [sp, #64]
+    ADDR x0, w_sync_name
+    mov x1, #11                     // "/.sync.lock"
+    cbz x10, 4f
+    sub x10, x10, #1
+    ldrb w11, [x9, x10]
+    cmp w11, #'/'
+    b.ne 4f
+    add x0, x0, #1
+    mov x1, #10                     // ".sync.lock"
+4:  bl SYM(out_bytes)
+    cmp x20, #1
+    b.ne 5f
+    ADDR x0, w_afe_sl_held2
+    mov x1, #w_afe_sl_held2_len
+    bl SYM(out_bytes)
+    b 6f
+5:  ADDR x0, w_afe_sl_sep
+    mov x1, #w_afe_sl_sep_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+6:  mov x0, x22
+    mov x1, x21
+    bl SYM(out_taken)
+    mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// w_af_fail(x0 = WEX *wx, x1 = const STR *err, x2 = uint64_t af_flags) -> 0 or NOT_MINE.
+// af_flags: bit 3 (8) = af_need_hist, bit 4 (16) = af_need_jsonl_lock.
+// Prepares AUTO_FLUSH_FAILED: formats warning bytes, runs change_done(ch, 0) if nchanged > 0
+// (rebuilding blocked_issues_cache while keeping dirty_issues & sync metadata untouched), sets WX_OUT.
+.p2align 2
+w_af_fail:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // wx
+    mov x20, x2                     // af_flags (0, 8, 16, or 24)
+    ldr x21, [x19, #WX_CHANGE]      // ch
+    ldr x0, [x21, #CH_SETUP]
+    add x2, x19, #WX_WARN
+    bl w_format_af_warning
+    cbnz x0, 9f
+    orr x9, x20, #4                 // af_failed | af_flags
+    ldr x10, [x19, #WX_NCHANGED]
+    cbz x10, 2f
+    str x9, [x19, #WX_OUT]
+    mov x0, x21
+    mov x1, #0
+    bl SYM(change_done)
+    cbnz x0, 9f
+    ldr x9, [x19, #WX_OUT]
+    orr x9, x9, #1                  // did_db_write
+2:  str x9, [x19, #WX_OUT]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // w_db_export(x0 = WEX *wx) -> 0 or NOT_MINE.
 // Shared DB auto-flush driver for write_one and write_run:
-// handles --no-auto-flush, no-op check (pending_export_state), incremental export (export_file_db + change_done),
-// and full export (automatic_full_export_previous_hash checks + safety checks + change_all + export_all + change_done_all).
+// handles --no-auto-flush, no-op check (pending_export_state), incremental export (export_certify_incremental +
+// export_file_db + change_done), full export (automatic_full_export_previous_hash + safety checks + change_all +
+// export_all + change_done_all), and AUTO_FLUSH_FAILED warning/commit on br's automatic export refusals.
 .p2align 2
 w_db_export:
-    sub sp, sp, #384
+    sub sp, sp, #432
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -2042,9 +2862,14 @@ w_db_export:
     // [sp, #304..319] = { STR *purged_ids, u64 purged_cnt }
     // [sp, #320]      = uint64_t days
     // [sp, #328]      = DB *view
+    // [sp, #336..351] = STR conflict_id / err_str
+    // [sp, #352..367] = STR err_str2
+    // [sp, #368..383] = { STR *missing, u64 miss_cnt }
+    // [sp, #384]      = uint64_t db_nonwisp_cnt
     mov x19, x0                     // wx
     str xzr, [x19, #WX_OUT]
     stp xzr, xzr, [x19, #WX_NEW]
+    stp xzr, xzr, [x19, #WX_WARN]
     ldr x20, [x19, #WX_CHANGE]      // CHANGE *ch
     ldr x21, [x20, #CH_SETUP]       // SETUP *setup
     ldr x22, [x19, #WX_FLAGS]       // bit0=no_flush, bit1=has_jsonl
@@ -2061,7 +2886,25 @@ w_db_export:
     str x9, [x19, #WX_OUT]          // did_db_write = 1
     b .wde_ok
 
-10: // ---- 2. Build live pager view & scan metadata ----
+10: // ---- 1b. Probe .sync.lock (before pending_export_state, matching br main.rs Phase 5) ----
+    mov x0, x21                     // setup
+    add x1, sp, #384                // err_out
+    bl w_probe_sync_lock
+    tbnz x0, #63, .wde_fail
+    cbz x0, 11f
+    mov x1, x0                      // kind (1=held, 2=open_err)
+    mov x0, x21                     // setup
+    ldr x2, [sp, #384]              // -errno
+    add x3, sp, #352                // err_str2
+    bl w_fmt_sync_err
+    cbnz x0, .wde_fail
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #32                     // af_sync_failed (no history_keep, no HOLD_JSONL, sets g_sync+16=1)
+    bl w_af_fail
+    b .wde_ret
+
+11: // ---- 2. Build live pager view & scan metadata ----
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x23, x0                     // DB *view
@@ -2119,32 +2962,61 @@ w_db_export:
     cbnz x25, .wde_full
     tbz x22, #1, .wde_full
 
+    // Guard against import.S::imp_same_columns skipping col 1 (content_hash IS NULL):
+    // if auto-import ran (g_pending.PN_IMAGE != 0) and any issue row still has NULL content_hash,
+    // br would have marked needs_flush="true" (uncertified local win) and done a full export.
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbz x9, 201f
+    mov x0, x23
+    ldr w1, [x23, #DB_ROOT_ISSUES]
+    ADDR x2, w_has_null_chash_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, .wde_fail
+201:
     // ---- Path A: INCREMENTAL AUTO-FLUSH ----
-    ldr x9, [sp, #(96 + WM_UNIMP)]
-    cbnz x9, .wde_fail
-    bl SYM(setup_no_auto_import)
-    cbz x0, 22f
-    // Under --no-auto-import, verify old JSONL matches stored jsonl_content_hash
-    ldp x0, x1, [x19, #WX_OLD]
-    add x2, sp, #192
-    bl SYM(jsonl_content_hash)
-    add x0, sp, #192
-    add x1, sp, #224
-    bl SYM(hex32)
-    ldp x0, x9, [sp, #(96 + WM_HASH)]
-    cmp x9, #64
-    b.ne .wde_fail
-    add x1, sp, #224
-    mov x2, #64
-    bl SYM(k_equal)
-    cbz x0, .wde_fail
-
-22: mov x0, x21                     // setup
+    mov x0, x21                     // setup
     ldr x1, [x19, #WX_CHANGED]
     ldr x2, [x19, #WX_NCHANGED]
     add x3, sp, #176                // ISSUES list
-    bl SYM(write_dirty)
+    bl w_collect_dirty
     cbnz x0, .wde_fail
+
+    // All dirty issues are wisps/ephemeral -> FlushOutcome::NoChange (clear dirty_issues, take JSONL lock, keep JSONL & metadata)
+    ldr x9, [sp, #184]
+    cbnz x9, 21f
+    ldr x9, [sp, #(96 + WM_UNIMP)]
+    cbnz x9, .wde_fail
+    mov x0, x20                     // ch
+    bl SYM(change_clear_dirty)
+    cbnz x0, .wde_fail
+    mov x9, #17                     // bit 0 (did_db_write) | bit 4 (af_need_jsonl_lock); no history, no file_put
+    str x9, [x19, #WX_OUT]
+    b .wde_ok
+
+21: // Certify changed issues against metadata['jsonl_row_hashes'] (exact v0.7.6 order)
+    add x0, x19, #WX_OLD
+    ldp x1, x2, [sp, #176]
+    mov x3, x23                     // view
+    add x4, sp, #336                // conflict_id_out
+    bl SYM(export_certify_incremental)
+    tbnz x0, #63, .wde_fail
+    cbz x0, 22f
+    // Conflict on changed issue -> AUTO_FLUSH_FAILED (inside try_incremental_auto_flush: takes JSONL lock, no history_keep)
+    add x0, sp, #336
+    add x1, sp, #352
+    bl w_fmt_row_conflict_err
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock
+    bl w_af_fail
+    b .wde_ret
+
+22: // If DB already marked jsonl_unimported_source == "true", leave incremental write to br
+    ldr x9, [sp, #(96 + WM_UNIMP)]
+    cbnz x9, .wde_fail
+
     add x0, x19, #WX_OLD
     ldp x1, x2, [sp, #176]
     mov x3, x23                     // view
@@ -2158,7 +3030,25 @@ w_db_export:
     b.ne 23f
     cmp x10, x12
     b.eq .wde_fail
-23: ldp x0, x1, [x19, #WX_NEW]
+23: // Check history_ready BEFORE change_done (if setup_history_enabled != 0) so dirty_issues stays intact on bad .br_history!
+    bl SYM(setup_history_enabled)
+    cbz x0, 24f
+    mov x0, x21
+    bl SYM(history_ready)
+    cbz x0, 24f
+    mov x1, x0
+    mov x0, x21
+    mov x2, #0
+    add x3, sp, #352
+    bl w_fmt_hist_err
+    cbnz x0, .wde_fail
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock
+    bl w_af_fail
+    b .wde_ret
+
+24: ldp x0, x1, [x19, #WX_NEW]
     add x2, x19, #WX_HASH
     bl SYM(jsonl_content_hash)
     mov x0, x20                     // ch
@@ -2171,23 +3061,40 @@ w_db_export:
 
     // ---- Path B: FULL AUTO-FLUSH ----
 .wde_full:
-    // Refusal Check 3: if needs_flush, ensure_full_export_preserves_imported_omissions
+    // Check F1: if needs_flush, ensure_full_export_preserves_imported_omissions
     cbz x25, 30f
     mov x0, x23
     add x1, sp, #(96 + WM_OMITTED)
     bl w_check_omitted
-    cbnz x0, .wde_fail
+    tbnz x0, #63, .wde_fail
+    cbz x0, 30f
+    ADDR x9, w_afe_omitted
+    mov x10, #w_afe_omitted_len
+    stp x9, x10, [sp, #352]
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #0
+    bl w_af_fail
+    b .wde_ret
 
-30: // Refusal Check 4: jsonl_unimported_source == "true"
+30: // Check F2: jsonl_unimported_source == "true"
     ldr x9, [sp, #(96 + WM_UNIMP)]
-    cbnz x9, .wde_fail
+    cbz x9, 31f
+    ADDR x9, w_afe_unimp
+    mov x10, #w_afe_unimp_len
+    stp x9, x10, [sp, #352]
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #0
+    bl w_af_fail
+    b .wde_ret
 
-    // Refusal Checks 2, 5, 6 (only when has_jsonl == 1)
+31: // Checks F3..F5 (only when has_jsonl == 1)
     stp xzr, xzr, [sp, #288]        // old_ids, old_cnt
     stp xzr, xzr, [sp, #304]        // purged_ids, purged_cnt
     tbz x22, #1, 40f
 
-    // Check 5a: receipt_version != "1" && non-blank stored jsonl_content_hash -> refuse
+    // Check F3: receipt_version != "1" && non-blank stored jsonl_content_hash
     ldp x26, x27, [sp, #(96 + WM_HASH)]
     mov x28, #0                     // hash_nonblank = 0
     cbz x26, 32f
@@ -2197,9 +3104,17 @@ w_db_export:
     cbnz x0, 32f
     mov x28, #1
     ldr x9, [sp, #(96 + WM_RVER_ONE)]
-    cbz x9, .wde_fail               // incomplete source receipt -> AUTO_FLUSH_FAILED -> NOT_MINE
+    cbnz x9, 32f
+    ADDR x9, w_afe_receipt
+    mov x10, #w_afe_receipt_len
+    stp x9, x10, [sp, #352]
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #0
+    bl w_af_fail
+    b .wde_ret
 
-32: // Check 5b: observed content_sha256(old) == expected_previous_hash (stored or SHA256(""))
+32: // Check F4: observed content_sha256(old) == expected_previous_hash (stored or SHA256(""))
     ldp x0, x1, [x19, #WX_OLD]
     add x2, sp, #192
     bl SYM(jsonl_content_hash)
@@ -2210,21 +3125,46 @@ w_db_export:
     ADDR x26, w_empty_sha
     mov x27, #64
 33: cmp x27, #64
-    b.ne .wde_fail
+    b.ne 34f
     mov x0, x26
     add x1, sp, #224
     mov x2, #64
     bl SYM(k_equal)
-    cbz x0, .wde_fail               // JSONL changed on disk -> AUTO_FLUSH_FAILED -> NOT_MINE
+    cbnz x0, 35f
+34: ADDR x9, w_afe_stale_file
+    mov x10, #w_afe_stale_file_len
+    stp x9, x10, [sp, #352]
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock (checked inside export_to_jsonl after JSONL authority lock)
+    bl w_af_fail
+    b .wde_ret
 
-    // Check 2 + Check 6 parse: validate UTF-8, no conflict markers, valid JSON, unique IDs
+35: // Check F5: history_ready BEFORE Check 1/2 (if setup_history_enabled != 0)
+    bl SYM(setup_history_enabled)
+    cbz x0, 36f
+    mov x0, x21
+    bl SYM(history_ready)
+    cbz x0, 36f
+    mov x1, x0
+    mov x0, x21
+    mov x2, #0
+    add x3, sp, #352
+    bl w_fmt_hist_err
+    cbnz x0, .wde_fail
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock
+    bl w_af_fail
+    b .wde_ret
+
+36: // Parse old_ids (UTF-8, no conflict markers, valid JSON, unique IDs) and purged_ids
     add x0, x19, #WX_OLD
     add x1, sp, #288
     add x2, sp, #296
     bl SYM(export_old_ids)
     cbnz x0, .wde_fail
 
-    // Parse purged_ids_pending_export if present
     ldr x9, [sp, #(96 + WM_PURGED)]
     cbz x9, 40f
     add x0, sp, #(96 + WM_PURGED)
@@ -2246,11 +3186,16 @@ w_db_export:
     bl SYM(change_all)
     cbnz x0, .wde_fail
 
-    // Check 6a & 6b (when has_jsonl == 1): every old JSONL ID must be in db_ids (non-wisp) or purged_ids
+    // Check F6 & F7 (when has_jsonl == 1): collect every old_ids[i] missing from DB non-wisp & purged_ids
     ldp x26, x27, [sp, #288]        // old_ids, old_cnt
-    mov x28, #0
+    stp xzr, xzr, [sp, #368]        // missing ptr, miss_cnt
+    cbz x27, 45f
+    lsl x0, x27, #4
+    bl SYM(arena_alloc)
+    str x0, [sp, #368]              // missing[]
+    mov x28, #0                     // i
 41: cmp x28, x27
-    b.hs 45f
+    b.hs 43f
     add x0, sp, #176                // all
     add x1, x26, x28, lsl #4        // &old_ids[i]
     bl w_issues_has_id
@@ -2262,10 +3207,48 @@ w_db_export:
     mov x0, x23                     // view
     add x1, x26, x28, lsl #4
     bl w_find_nonwisp_db
+    tbnz x0, #63, .wde_fail
     cmp x0, #1
-    b.ne .wde_fail                  // missing from DB (or wisp in JSONL) -> AUTO_FLUSH_FAILED -> NOT_MINE
+    b.eq 42f                        // non-wisp DB issue (e.g. expired tombstone) -> ok
+    // Append old_ids[i] to missing[]
+    ldp x9, x10, [sp, #368]
+    add x11, x9, x10, lsl #4
+    add x12, x26, x28, lsl #4
+    ldp x13, x14, [x12]
+    stp x13, x14, [x11]
+    add x10, x10, #1
+    str x10, [sp, #376]
 42: add x28, x28, #1
     b 41b
+
+43: ldr x9, [sp, #376]              // miss_cnt
+    cbz x9, 45f
+    // Count all non-wisp DB issues (export_issue_ids.len())
+    str xzr, [sp, #384]
+    mov x0, x23
+    ldr w1, [x23, #DB_ROOT_ISSUES]
+    ADDR x2, w_count_nonwisp_cb
+    add x3, sp, #384
+    bl SYM(tree_walk)
+    cbnz x0, .wde_fail
+    ldr x0, [sp, #384]              // db_cnt
+    cbnz x0, 44f
+    // Check 1: empty DB over non-empty JSONL
+    mov x0, x27                     // old_cnt (jsonl_count)
+    add x1, sp, #352
+    bl w_fmt_empty_db_err
+    b 445f
+44: // Check 2: stale DB losing issues
+    mov x1, x27                     // old_cnt (jsonl unique)
+    ldp x2, x3, [sp, #368]          // missing, miss_cnt
+    add x4, sp, #352
+    bl w_fmt_stale_db_err
+445:
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #24                     // af_need_hist (8) | af_need_jsonl_lock (16)
+    bl w_af_fail
+    b .wde_ret
 
 45: // Serialize all exportable issues from live view
     mov x0, x23                     // view
@@ -2299,7 +3282,7 @@ w_db_export:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #384
+    add sp, sp, #432
     ret
 
 // int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more)
@@ -2412,11 +3395,7 @@ FN(write_one)
 55:
     // ---- Step 2: hold_take, then re-read under locks ----
     mov x0, x19
-    mov x9, #HOLD_ALL_WRITE
-    mov x10, #(HOLD_TWO | HOLD_OPENERS_EX)
-    ldr x11, [x23, #WW_NO_FLUSH]    // the file's lock is for an export
-    cmp x11, #0
-    csel x9, x10, x9, ne
+    mov x9, #(HOLD_TWO | HOLD_OPENERS_SH)
     mov x10, #HOLD_NO_DB
     cmp x24, #0
     csel x1, x10, x9, ne
@@ -2493,7 +3472,8 @@ FN(write_one)
     // Validate DB & sidecars for write (-wal-cert, -wal-cert-head, -journal, -fsqlite-ns-*, O_RDWR, format)
     mov x0, x19
     mov x1, x25
-    bl SYM(write_ready)
+    mov x2, #0                      // history handled via AUTO_FLUSH_FAILED in w_db_export
+    bl w_db_ready
     cbnz x0, .wo_drop_not_mine
 16: str x25, [x19, #SU_OPENED]
 
@@ -2581,21 +3561,48 @@ FN(write_one)
     stp x9, x10, [x23, #WW_NEW]
     ldr x9, [x25, #WX_OUT]
     str x9, [x23, #WW_EX_OUT]
+    ldp x9, x10, [x25, #WX_WARN]
+    stp x9, x10, [x23, #WW_WARN]
 
-    // ---- Step 4: commit to disk (NO NOT_MINE from here on) ----
+    // ---- Step 4: commit to disk (NO NOT_MINE once disk is touched) ----
 .wo_step4:
     ldr x24, [sp, #96]              // is_no_db
     cbnz x24, 29f
-    ldr x9, [x23, #WW_NO_FLUSH]
+    ldr x9, [x23, #WW_EX_OUT]
+    mov x1, #0
+    tbz x9, #0, 26f                 // !did_db_write
+    orr x1, x1, #HOLD_OPENERS_EX
+26: mov x10, #26                    // bit 1 (did_export) | bit 3 (af_need_hist) | bit 4 (af_need_jsonl_lock)
+    tst x9, x10
+    b.eq 265f
+    orr x1, x1, #HOLD_JSONL
+265:
+    cbz x1, 27f
+    orr x1, x1, #HOLD_ADD
+    mov x0, x19
+    add x2, x23, #WW_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .wo_drop_rc
+27: ldr x9, [x23, #WW_NO_FLUSH]
     cbnz x9, 28f
+    ldr x9, [x23, #WW_EX_OUT]
+    tbz x9, #5, 275f                // !af_sync_failed
+    mov x10, #1
+    ADDR x11, SYM(g_sync)           // tell main.S::sync_settle we handled .sync.lock
+    str x10, [x11, #16]
+    b 28f
+275:
     mov x0, x19
     add x1, x23, #WW_HOLD
     bl SYM(sync_lock)
     cbnz x0, .wo_drop_not_mine
 28: ldr x9, [x23, #WW_EX_OUT]
+    tbnz x9, #2, 30f                // af_failed -> commit DB first, then optional history_keep + warning
     tbz x9, #1, 30f                 // !did_export -> skip history_keep
     ldr x9, [x23, #WW_HAS_JSONL]
     cbz x9, 30f                     // no existing file -> no history copy
+    bl SYM(setup_history_enabled)
+    cbz x0, 30f                     // config disabled history (e.g. no-history: true)
 29: mov x0, x19
     add x1, x23, #WW_OLD
     add x2, x23, #(WW_CHANGE + CH_NOW)
@@ -2605,20 +3612,37 @@ FN(write_one)
 30: ldr x24, [sp, #96]              // is_no_db
     cbnz x24, 31f
     ldr x9, [x23, #WW_EX_OUT]
-    tbz x9, #0, 32f                 // !did_db_write
-    tbnz x9, #1, 305f               // did_export
+    tbz x9, #0, 305f                // !did_db_write
+    tbnz x9, #1, 302f               // did_export -> commit_export (issues.jsonl first, then DB with witness rows)
     ldr x0, [x23, #(WW_CHANGE + CH_PAGER)]
     mov x1, x19
     add x2, x23, #WW_HOLD
     bl SYM(pager_commit)
     cbnz x0, .wo_commit_err
-    b 32f
-305: add x0, x23, #WW_CHANGE
+    b 305f
+302:
+    add x0, x23, #WW_CHANGE
     add x1, x23, #WW_HOLD
     add x2, x23, #WW_NEW
     add x3, x25, #WX_HASH
     bl SYM(commit_export)
     cbnz x0, .wo_commit_err
+    b 32f
+305:
+    ldr x9, [x23, #WW_EX_OUT]
+    tbz x9, #2, 32f                 // !af_failed
+    tbz x9, #3, 307f                // !af_need_hist
+    ldr x10, [x23, #WW_HAS_JSONL]
+    cbz x10, 307f
+    bl SYM(setup_history_enabled)
+    cbz x0, 307f
+    mov x0, x19
+    add x1, x23, #WW_OLD
+    add x2, x23, #(WW_CHANGE + CH_NOW)
+    bl SYM(history_keep)
+307:
+    add x0, x23, #WW_WARN
+    bl w_append_note
     b 32f
 
 31: ldr x0, [x19, #SU_JSONL]
@@ -2703,9 +3727,10 @@ END(write_one)
 #define WR_SET          176    // SET (64)
 #define WR_HASH         240    // uint8_t[32]
 #define WR_HAS_JSONL    272    // u64: 1 if issues.jsonl exists under locks
-#define WR_EX_OUT       280    // u64: WEX out bits (bit0=did_db_write, bit1=did_export)
-#define WR_HOLD         288    // HOLD (H_SIZE = 128)
-#define WR_SIZE         (288 + H_SIZE)
+#define WR_EX_OUT       280    // u64: WEX out bits (0=db_write, 1=export, 2=af_failed, 3=af_need_hist)
+#define WR_WARN         288    // STR: pre-formatted AUTO_FLUSH_FAILED stderr line
+#define WR_HOLD         304    // HOLD (H_SIZE = 128)
+#define WR_SIZE         (304 + H_SIZE)
 
 // w_cm_changed_cb(x0 = const DB_ROW *row, x1 = const WRITE_CTX *wc) -> 1 if row[0] (issue_id) is in wc->changed, else 0.
 .p2align 2
@@ -2831,6 +3856,373 @@ w_has_temp:
     ldp x29, x30, [sp], #(32 + STAT_STRUCT)
     ret
 
+// w_filter_deps_ptrs(x0 = const ISSUE *const *ptrs, x1 = uint64_t count, x2 = ISSUE *iss):
+// Like w_filter_deps, keeping deps whose D_TARGET matches any ptrs[j]->I_ID or starts with "external:".
+.p2align 2
+w_filter_deps_ptrs:
+    ldr w9, [x2, #I_NDEPS]
+    cbz w9, 99f
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // ptrs
+    mov x20, x1                     // count
+    mov x21, x2                     // iss
+    ldr x22, [x21, #I_DEPS]
+    ldr w23, [x21, #I_NDEPS]
+    mov x24, #0                     // i
+    mov x25, #0                     // kept
+    mov x26, #0                     // dst (lazy alloc)
+1:  cmp x24, x23
+    b.hs 8f
+    add x9, x22, x24, lsl #7        // &deps[i]
+    ldp x27, x28, [x9, #D_TARGET]
+    // Scan ptrs[0..count-1] for matching I_ID
+    mov x9, #0
+11: cmp x9, x20
+    b.hs 15f
+    ldr x10, [x19, x9, lsl #3]
+    ldp x0, x11, [x10, #I_ID]
+    cmp x11, x28
+    b.ne 12f
+    stp x9, xzr, [sp, #-16]!
+    mov x1, x27
+    mov x2, x28
+    bl SYM(k_equal)
+    ldp x9, xzr, [sp], #16
+    cbnz x0, 3f                     // found -> keep
+12: add x9, x9, #1
+    b 11b
+15: // Check "external:" exact prefix
+    mov x0, x27
+    mov x1, x28
+    ADDR x2, w_lit_ext
+    mov x3, #9
+    bl w_starts_bytes
+    cbnz x0, 3f
+    // Dropping dep[i]
+    cbnz x26, 5f
+    lsl x0, x23, #7
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x9, #0
+2:  cmp x9, x25
+    b.hs 5f
+    add x10, x22, x9, lsl #7
+    add x11, x26, x9, lsl #7
+    ldp q0, q1, [x10]
+    stp q0, q1, [x11]
+    ldp q0, q1, [x10, #32]
+    stp q0, q1, [x11, #32]
+    ldp q0, q1, [x10, #64]
+    stp q0, q1, [x11, #64]
+    ldp q0, q1, [x10, #96]
+    stp q0, q1, [x11, #96]
+    add x9, x9, #1
+    b 2b
+3:  cbz x26, 4f
+    add x10, x22, x24, lsl #7
+    add x11, x26, x25, lsl #7
+    ldp q0, q1, [x10]
+    stp q0, q1, [x11]
+    ldp q0, q1, [x10, #32]
+    stp q0, q1, [x11, #32]
+    ldp q0, q1, [x10, #64]
+    stp q0, q1, [x11, #64]
+    ldp q0, q1, [x10, #96]
+    stp q0, q1, [x11, #96]
+4:  add x25, x25, #1
+5:  add x24, x24, #1
+    b 1b
+8:  cbz x26, 9f
+    str x26, [x21, #I_DEPS]
+    str w25, [x21, #I_NDEPS]
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+99: ret
+
+// w_nodb_collect(x0 = WR *wr, x1 = const ISSUE ***ptrs_out, x2 = uint64_t *cnt_out):
+// Merges WR_SET with WC_CHANGED (replacing existing IDs and appending newly created ones),
+// omitting ephemeral/-wisp- issues.
+.p2align 2
+w_nodb_collect:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]  = uint8_t *matched
+    // [sp, #104] = const ISSUE **all_ptrs
+    // [sp, #112] = ptrs_out
+    // [sp, #120] = cnt_out
+    mov x19, x0                     // wr
+    stp x1, x2, [sp, #112]
+    ldr x20, [x19, #(WR_WC + WC_CHANGED)]
+    ldr x21, [x19, #(WR_WC + WC_NCHANGED)]
+    ldr x22, [x19, #(WR_SET + S_ISSUES)]
+    ldr x23, [x19, #(WR_SET + S_COUNT)]
+
+    mov x0, x21
+    bl SYM(arena_alloc)
+    str x0, [sp, #96]               // matched[nchanged]
+    add x0, x23, x21
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #104]              // all_ptrs
+    mov x24, #0                     // all_cnt
+
+    // 1. Walk existing set.issues[0..set_cnt-1], replacing any matching changed[k]
+    mov x25, #0                     // i
+1:  cmp x25, x23
+    b.hs 4f
+    mov x9, #ISSUE_SIZE
+    madd x26, x25, x9, x22          // candidate = &set.issues[i]
+    mov x27, #0                     // k
+2:  cmp x27, x21
+    b.hs 3f
+    ldr x28, [x20, x27, lsl #3]     // changed[k]
+    ldp x0, x9, [x26, #I_ID]
+    ldp x1, x2, [x28, #I_ID]
+    cmp x9, x2
+    b.ne 25f
+    bl SYM(k_equal)
+    cbz x0, 25f
+    ldr x9, [sp, #96]
+    mov w10, #1
+    strb w10, [x9, x27]             // matched[k] = 1
+    mov x26, x28
+    b 3f
+25: add x27, x27, #1
+    b 2b
+3:  // Skip wisps/ephemeral issues from JSONL export
+    ldr w9, [x26, #I_BITS]
+    tbnz w9, #2, 35f                // IB_WISP
+    ldp x0, x1, [x26, #I_ID]
+    bl SYM(id_is_wisp)
+    cbnz x0, 35f
+    ldr x9, [sp, #104]
+    str x26, [x9, x24, lsl #3]
+    add x24, x24, #1
+35: add x25, x25, #1
+    b 1b
+
+4:  // 2. Append any unmatched (newly created) changed[k] that isn't a wisp/ephemeral
+    mov x27, #0                     // k
+5:  cmp x27, x21
+    b.hs 6f
+    ldr x9, [sp, #96]
+    ldrb w10, [x9, x27]
+    cbnz w10, 55f
+    ldr x26, [x20, x27, lsl #3]
+    ldr w9, [x26, #I_BITS]
+    tbnz w9, #2, 55f                // IB_WISP
+    ldp x0, x1, [x26, #I_ID]
+    bl SYM(id_is_wisp)
+    cbnz x0, 55f
+    ldr x9, [sp, #104]
+    str x26, [x9, x24, lsl #3]
+    add x24, x24, #1
+55: add x27, x27, #1
+    b 5b
+
+6:  ldp x9, x10, [sp, #112]
+    ldr x11, [sp, #104]
+    str x11, [x9]
+    str x24, [x10]
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// w_nodb_export(x0 = WR *wr) -> 0 or NOT_MINE.
+.p2align 2
+w_nodb_export:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = all_ptrs, [sp, #56] = all_cnt
+    mov x19, x0
+    add x1, sp, #48
+    add x2, sp, #56
+    bl w_nodb_collect
+    ldp x20, x21, [sp, #48]         // all_ptrs, all_cnt
+
+    // Guard: no existing JSONL and 0 exportable issues -> let br handle
+    cbnz x21, 65f
+    ldr x9, [x19, #WR_HAS_JSONL]
+    cbz x9, 95f
+
+65: // Filter dangling deps against combined all_ptrs[0..all_cnt-1]
+    mov x22, #0
+7:  cmp x22, x21
+    b.hs 8f
+    mov x0, x20
+    mov x1, x21
+    ldr x2, [x20, x22, lsl #3]
+    bl w_filter_deps_ptrs
+    add x22, x22, #1
+    b 7b
+
+8:  // Serialize sorted JSONL via export_file
+    add x0, x19, #WR_EMPTY
+    mov x1, x20
+    mov x2, x21
+    add x3, x19, #WR_NEW
+    bl SYM(export_file)
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// w_nodb_wisp_fail(x0 = WR *wr) -> br CONFIG_ERROR exit status (7), history_failed status, or NOT_MINE.
+// Matches br --no-db export safety check when disk issues.jsonl contains wisp/ephemeral issues dropped on import:
+// creates .br_history backup (if enabled), leaves issues.jsonl & last-touched untouched, emits CONFIG_ERROR (exit 7).
+.p2align 2
+w_nodb_wisp_fail:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = { STR *old_ids, u64 old_cnt }
+    // [sp, #112..127] = { const ISSUE **all_ptrs, u64 all_cnt }
+    // [sp, #128..143] = { STR *missing, u64 miss_cnt }
+    // [sp, #144..159] = STR err_str
+    mov x19, x0                     // wr
+    ldr x9, [x19, #WR_HAS_JSONL]
+    cbz x9, 95f
+
+    // 1. Collect all unique IDs from raw disk issues.jsonl (including wisps)
+    add x0, x19, #WR_OLD
+    add x1, sp, #96
+    add x2, sp, #104
+    bl SYM(export_old_ids)
+    cbnz x0, 95f
+    ldp x20, x21, [sp, #96]         // old_ids, old_cnt
+    cbz x21, 95f
+
+    // 2. Collect post-command non-wisp DB issues
+    mov x0, x19
+    add x1, sp, #112
+    add x2, sp, #120
+    bl w_nodb_collect
+    ldp x22, x23, [sp, #112]        // all_ptrs, all_cnt
+
+    // 3. missing = old_ids \ all_ptrs
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    mov x24, x0                     // missing[]
+    mov x25, #0                     // miss_cnt
+    mov x26, #0                     // i over old_ids
+1:  cmp x26, x21
+    b.hs 4f
+    add x27, x20, x26, lsl #4       // &old_ids[i]
+    mov x28, #0                     // j over all_ptrs
+2:  cmp x28, x23
+    b.hs 3f
+    ldr x9, [x22, x28, lsl #3]
+    ldp x0, x10, [x9, #I_ID]
+    ldp x1, x11, [x27]
+    cmp x10, x11
+    b.ne 25f
+    mov x2, x10
+    bl SYM(k_equal)
+    cbnz x0, 35f                    // present in db_ids -> not missing
+25: add x28, x28, #1
+    b 2b
+3:  // Not in db_ids -> append to missing[]
+    ldp x9, x10, [x27]
+    add x11, x24, x25, lsl #4
+    stp x9, x10, [x11]
+    add x25, x25, #1
+35: add x26, x26, #1
+    b 1b
+
+4:  cbz x25, 95f                    // no missing IDs -> conservative NOT_MINE
+
+    // 4. Format exact br Check 1 (db_cnt==0) or Check 2 (db_cnt>0) message BEFORE touching disk
+    cbnz x23, 5f
+    mov x0, x21                     // old_cnt (lines)
+    add x1, sp, #144
+    bl w_fmt_empty_db_err
+    b 6f
+5:  mov x0, x23                     // db_cnt
+    mov x1, x21                     // jsonl_cnt
+    mov x2, x24                     // missing
+    mov x3, x25                     // miss_cnt
+    add x4, sp, #144
+    bl w_fmt_stale_db_err
+
+6:  // Strip leading "Configuration error: " (21 bytes) because error_config prepends it
+    ldp x26, x27, [sp, #144]
+    cmp x27, #21
+    b.lo 95f
+    add x26, x26, #21
+    sub x27, x27, #21
+
+    // 5. Point of no return: create .br_history backup (if enabled), then emit CONFIG_ERROR (exit 7)
+    bl SYM(setup_history_enabled)
+    cbz x0, 7f
+    ldr x0, [x19, #(WR_WC + WC_CHANGE + CH_SETUP)]
+    add x1, x19, #WR_OLD
+    add x2, x19, #(WR_WC + WC_CHANGE + CH_NOW)
+    bl SYM(history_keep)
+    cbz x0, 7f
+    // history_keep failed
+    mov x28, x0
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_OUT_LEN]
+    str xzr, [x9, #CTX_SNAP]
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    add x0, x19, #WR_HOLD
+    bl SYM(hold_drop)
+    ldr x0, [x19, #(WR_WC + WC_CHANGE + CH_SETUP)]
+    mov x1, x28
+    bl SYM(history_failed)
+    b 99f
+
+7:  ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_OUT_LEN]
+    str xzr, [x9, #CTX_SNAP]
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    add x0, x19, #WR_HOLD
+    bl SYM(hold_drop)
+    mov x0, x26
+    mov x1, x27
+    bl SYM(error_config)
+    b 99f
+
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
 // int64_t write_run(SETUP *setup, uint64_t flags, int64_t (*cb)(WRITE_CTX *wc, void *more), void *more)
 // flags: WRF_NO_EXPORT: a command that `br` exports nothing behind, not even what waited. WRF_EARLY: the command will fail before `br` gets to
 // issues.jsonl, so that with --no-db its lock isn't taken.
@@ -2873,10 +4265,7 @@ FN(write_run)
     str x24, [sp, #96]
 
     cbnz x24, 2f
-    // DB mode: require existing DB; refuse --allow-stale (OPT_NO_AUTO_IMPORT & SU_HAS_JSONL==0 handled cleanly)
-    mov w0, #OPT_ALLOW_STALE
-    bl SYM(line_global)
-    cbnz x0, .wr_not_mine
+    // DB mode: --allow-stale, --no-auto-import & SU_HAS_JSONL==0 handled cleanly
     b 3f
 2:  // --no-db mode: require writable TMPDIR, and safe beads.db if present (SU_HAS_JSONL==0 -> empty issue set)
     bl w_has_temp
@@ -2990,7 +4379,8 @@ FN(write_run)
     cbnz x9, .wr_drop_not_mine
     mov x0, x19
     mov x1, x25
-    bl SYM(write_ready)
+    mov x2, #0                      // history handled via AUTO_FLUSH_FAILED in w_db_export
+    bl w_db_ready
     cbnz x0, .wr_drop_not_mine
 18: str x25, [x19, #SU_OPENED]
 
@@ -3022,61 +4412,18 @@ FN(write_run)
     ldr x24, [sp, #96]              // is_no_db
     cbz x24, .wr_export_db
 
-    // --no-db write: 0 changes -> pure no-op; >0 changes requires JSONL and no wisps (S12.11)
+    // --no-db write: 0 changes -> pure no-op; >0 changes merges/appends into issues.jsonl (S12.11)
     cbz x25, .wr_noop
-    ldr x9, [x23, #WR_HAS_JSONL]
-    cbz x9, .wr_drop_not_mine
     ldr x9, [x23, #(WR_WC + WC_HAS_WISP)]
-    cbnz x9, .wr_drop_not_mine
+    cbz x9, 25f
+    mov x0, x23
+    bl w_nodb_wisp_fail
+    cmn x0, #1
+    b.eq .wr_drop_not_mine
+    b .wr_ret                       // w_nodb_wisp_fail already dropped hold & emitted error
 
-    // Build full pointer list replacing each changed issue by ID and filtering dangling deps
-    ldr x26, [x23, #(WR_SET + S_COUNT)]
-    lsl x0, x26, #3
-    bl SYM(arena_alloc)
-    mov x27, x0                     // const ISSUE **all_ptrs
-    ldr x28, [x23, #(WR_SET + S_ISSUES)]
-    mov x24, #0                     // i = 0..count-1
-20: cmp x24, x26
-    b.hs 24f
-    mov x9, #ISSUE_SIZE
-    madd x1, x24, x9, x28           // default &set.issues[i]
-    str x1, [x27, x24, lsl #3]
-    // Check if any changed[k] has same I_ID
-    ldr x10, [x23, #(WR_WC + WC_CHANGED)]
-    mov x11, #0
-21: cmp x11, x25
-    b.hs 23f
-    ldr x12, [x10, x11, lsl #3]     // changed[k]
-    ldp x13, x14, [x1, #I_ID]
-    ldp x15, x16, [x12, #I_ID]
-    cmp x14, x16
-    b.ne 22f
-    mov x17, #0
-215:
-    cmp x17, x14
-    b.hs 218f
-    ldrb w0, [x13, x17]
-    ldrb w2, [x15, x17]
-    cmp w0, w2
-    b.ne 22f
-    add x17, x17, #1
-    b 215b
-218:
-    mov x1, x12
-    str x1, [x27, x24, lsl #3]
-    b 23f
-22: add x11, x11, #1
-    b 21b
-23: add x0, x23, #WR_SET
-    bl w_filter_deps
-    add x24, x24, #1
-    b 20b
-
-24: add x0, x23, #WR_EMPTY
-    mov x1, x27
-    mov x2, x26
-    add x3, x23, #WR_NEW
-    bl SYM(export_file)
+25: mov x0, x23
+    bl w_nodb_export
     cbnz x0, .wr_drop_rc
     b .wr_step4
 
@@ -3100,34 +4447,55 @@ FN(write_run)
     cbnz x0, .wr_drop_rc
     ldp x9, x10, [x26, #WX_NEW]
     stp x9, x10, [x23, #WR_NEW]
-    ldr x9, [x26, #WX_OUT]
-    str x9, [x23, #WR_EX_OUT]
-    cbz x9, .wr_noop                // nothing written to DB and nothing exported
+    ldr x11, [x26, #WX_OUT]
+    str x11, [x23, #WR_EX_OUT]
+    ldp x9, x10, [x26, #WX_WARN]
+    stp x9, x10, [x23, #WR_WARN]
+    cbz x11, .wr_noop               // nothing written to DB, nothing exported, no warning
 
     // ---- Step 4: upgrade DB locks for actual disk commit, then history -> DB -> JSONL -> last-touched ----
 .wr_step4:
     ldr x24, [sp, #96]              // is_no_db
-    cbnz x24, 30f
-    mov x0, x19
-    mov x9, #(HOLD_ADD | HOLD_JSONL | HOLD_OPENERS_EX)
-    mov x10, #(HOLD_ADD | HOLD_OPENERS_EX)
+    cbnz x24, 295f
     ldr x11, [x23, #WR_EX_OUT]
-    tst x11, #2                     // did_export?
-    csel x1, x9, x10, ne
+    mov x1, #0
+    tbz x11, #0, 28f
+    orr x1, x1, #HOLD_OPENERS_EX
+28: mov x9, #26                     // bit 1 (did_export) | bit 3 (af_need_hist) | bit 4 (af_need_jsonl_lock)
+    tst x11, x9
+    b.eq 285f
+    orr x1, x1, #HOLD_JSONL
+285:
+    cbz x1, 286f
+    orr x1, x1, #HOLD_ADD
+    mov x0, x19
     add x2, x23, #WR_HOLD
     bl SYM(hold_take)
     cbnz x0, .wr_drop_rc
+
+286:
     ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
     cbnz x9, 29f
+    ldr x11, [x23, #WR_EX_OUT]
+    tbz x11, #5, 287f               // !af_sync_failed
+    mov x10, #1
+    ADDR x9, SYM(g_sync)            // tell main.S::sync_settle we handled .sync.lock
+    str x10, [x9, #16]
+    b 29f
+287:
     mov x0, x19
     add x1, x23, #WR_HOLD
     bl SYM(sync_lock)
     cbnz x0, .wr_drop_not_mine
 
 29: ldr x11, [x23, #WR_EX_OUT]
+    tbnz x11, #2, 305f              // af_failed -> commit DB first, then optional history_keep + warning
     tbz x11, #1, 305f               // !did_export -> skip history_keep
+295:
     ldr x11, [x23, #WR_HAS_JSONL]
     cbz x11, 305f                   // no existing file -> no history copy
+    bl SYM(setup_history_enabled)
+    cbz x0, 305f                    // config disabled history (e.g. no-history: true)
 30: mov x0, x19
     add x1, x23, #WR_OLD
     add x2, x23, #(WR_WC + WC_CHANGE + CH_NOW)
@@ -3138,19 +4506,37 @@ FN(write_run)
     ldr x24, [sp, #96]
     cbnz x24, 31f
     ldr x11, [x23, #WR_EX_OUT]
-    tbnz x11, #1, 307f              // did_export
+    tbz x11, #0, 306f               // !did_db_write
+    tbnz x11, #1, 3055f             // did_export -> commit_export (issues.jsonl first, then DB with witness rows)
     ldr x0, [x23, #(WR_WC + WC_CHANGE + CH_PAGER)]
     mov x1, x19
     add x2, x23, #WR_HOLD
     bl SYM(pager_commit)
     cbnz x0, .wr_commit_err
-    b .wr_noop
-307: add x0, x23, #(WR_WC + WC_CHANGE)
+    b 306f
+3055:
+    add x0, x23, #(WR_WC + WC_CHANGE)
     add x1, x23, #WR_HOLD
     add x2, x23, #WR_NEW
     add x3, x26, #WX_HASH
     bl SYM(commit_export)
     cbnz x0, .wr_commit_err
+    b .wr_noop
+306:
+    ldr x11, [x23, #WR_EX_OUT]
+    tbz x11, #2, .wr_noop           // !af_failed
+    tbz x11, #3, 307f               // !af_need_hist
+    ldr x10, [x23, #WR_HAS_JSONL]
+    cbz x10, 307f
+    bl SYM(setup_history_enabled)
+    cbz x0, 307f
+    mov x0, x19
+    add x1, x23, #WR_OLD
+    add x2, x23, #(WR_WC + WC_CHANGE + CH_NOW)
+    bl SYM(history_keep)
+307:
+    add x0, x23, #WR_WARN
+    bl w_append_note
     b .wr_noop
 
 31: ldr x0, [x19, #SU_JSONL]

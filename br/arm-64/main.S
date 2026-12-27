@@ -203,26 +203,34 @@ FN(br_main)
     ret
 END(br_main)
 
-// out_as_note(x0 = a length of the answer): what stands behind it goes to standard error
+// out_as_note(x0 = a length of the answer): what stands behind it goes to standard error, behind what is there already
 FN(out_as_note)
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    stp x21, x22, [sp, #32]
     ADDR x19, SYM(g_ctx)
     ldp x20, x21, [x19, #CTX_OUT_PTR]
     str x0, [x19, #CTX_OUT_LEN]
     add x20, x20, x0
     sub x21, x21, x0
-    mov x0, x21
+    ldr x22, [x19, #(CTX_NOTE + 8)]
+    add x0, x21, x22
     bl SYM(arena_alloc)
-    stp x0, x21, [x19, #CTX_NOTE]
+    ldr x10, [x19, #CTX_NOTE]
+    add x11, x21, x22
+    stp x0, x11, [x19, #CTX_NOTE]
+0:  cbz x22, 1f
+    ldrb w9, [x10], #1
+    strb w9, [x0], #1
+    sub x22, x22, #1
+    b 0b
 1:  cbz x21, 2f
     ldrb w9, [x20], #1
     strb w9, [x0], #1
     sub x21, x21, #1
     b 1b
-2:  ldr x21, [sp, #32]
+2:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret

@@ -1,0 +1,5126 @@
+// damage.S (arm64): br's engine diagnostics for damaged SQLite databases (header, rollback journal,
+// B-tree pages & cell pointers, sqlite_master schema reload, sqlite_sequence, metadata/pending-merge).
+// Rules: S40, S56, S65 (44-err-conflict); beads_rattle shell/src/conflict.rt, conflict/sqlite.rt, store.rt.
+#include "asm.h"
+#include "layout.h"
+#include "sysdef.h"
+#include "db.h"
+#include "hold.h"
+#include "line.h"
+
+// refuse.S flags (matching br/next/refuse.S)
+#define REFUSE_KIND_DB       0
+#define REFUSE_KIND_CONFLICT 1
+#define REFUSE_KIND_CONFIG   2
+#define REFUSE_BUSY          4
+#define REFUSE_WARN_ONLY     8
+#define REFUSE_LOCKED        16
+#define REFUSE_FAULT         32
+#define REFUSE_NO_LOCK       64
+#define RF_DISP_SKIP         0
+#define RF_DISP_REFUSE       1
+#define RF_DISP_READONLY     2
+
+// damage_open_failed flags:
+#define DMG_LOCKED           1      // caller already holds HOLD_TWO
+#define DMG_NO_DB            2      // called from --no-db DB precheck
+
+#define S_IFMT               0170000
+#define S_IFREG              0100000
+#define S_IFDIR              0040000
+#define S_IFLNK              0120000
+
+// DMG_DB struct (112 bytes, arena-allocated)
+#define DD_MAIN              0      // STR (16)
+#define DD_WAL               16     // STR (16)
+#define DD_WAL_TAB           32     // const uint8_t ** (or 0)
+#define DD_WAL_CAP           40     // uint64_t (entries in wal_tab)
+#define DD_PAGE_SIZE         48     // uint64_t
+#define DD_USABLE            56     // uint64_t
+#define DD_VIS_PAGES         64     // uint64_t
+#define DD_ENCODING          72     // uint32_t
+#define DD_LARGEST_ROOT      76     // uint32_t
+#define DD_FREELIST          80     // uint32_t
+#define DD_HDR_UVER          84     // uint32_t
+#define DD_EFF_UVER          88     // uint32_t
+#define DD_COOKIE            92     // uint32_t
+#define DD_SIZE              112
+
+// DMG_ITEM struct (112 bytes, one decoded sqlite_master row)
+#define DI_TYPE              0      // STR (16)
+#define DI_NAME              16     // STR (16)
+#define DI_TBL               32     // STR (16)
+#define DI_SQL               48     // STR (16, p==0 if NULL)
+#define DI_ROOT              64     // uint64_t
+#define DI_PAGE              72     // uint64_t
+#define DI_ROWID             80     // uint64_t
+#define DI_AUTO_SLOTS        88     // uint64_t (for tables)
+#define DI_FOUND_MASK        96     // uint64_t (bitmask of found autoindex slots 1..63)
+#define DI_SIZE              112
+
+// Dynamic vector header (24 bytes)
+#define DVEC_PTR             0
+#define DVEC_LEN             8
+#define DVEC_CAP             16
+#define DVEC_SIZE            24
+
+// Schema walk context (48 bytes)
+#define DSW_DDB              0
+#define DSW_VEC              8      // DVEC (24 bytes)
+#define DSW_SIZE             32
+
+RODATA
+dmg_env_rust_log:    .asciz "RUST_LOG="
+dmg_env_trusted:     .asciz "FSQLITE_TRUSTED_UNIX_"
+dmg_sqlite_magic:    .ascii "SQLite format 3\0"
+dmg_hex_digits:      .ascii "0123456789abcdef"
+
+dmg_suf_journal:     .asciz "-journal"
+dmg_suf_wal:         .asciz "-wal"
+dmg_suf_shm:         .asciz "-shm"
+dmg_suf_ns_gate:     .asciz "-fsqlite-ns-gate"
+dmg_suf_ns_use:      .asciz "-fsqlite-ns-use"
+
+TEXT_LIT dmg_s_db_pfx,       "Database error: "
+TEXT_LIT dmg_s_mal_pfx,      "Database error: database disk image is malformed: "
+TEXT_LIT dmg_s_isdir,        "Database error: I/O error: Is a directory (os error 21)"
+TEXT_LIT dmg_s_jtrunc1,      "Database error: database disk image is malformed: rollback journal has a nonzero truncated magic: "
+TEXT_LIT dmg_s_bytes,        " bytes"
+TEXT_LIT dmg_s_hdr_ps,       "Database error: database disk image is malformed: invalid database header: invalid page size encoding: "
+TEXT_LIT dmg_s_hdr_rv1,      "Database error: database disk image is malformed: invalid database header: unsupported read format version: read_version="
+TEXT_LIT dmg_s_hdr_rv2,      " max_supported=2"
+TEXT_LIT dmg_s_hdr_fr1,      "Database error: database disk image is malformed: invalid database header: invalid payload fractions: max="
+TEXT_LIT dmg_s_hdr_fr2,      " min="
+TEXT_LIT dmg_s_hdr_fr3,      " leaf="
+TEXT_LIT dmg_s_hdr_sf,       "Database error: database disk image is malformed: invalid database header: invalid schema format: "
+TEXT_LIT dmg_s_hdr_enc,      "Database error: database disk image is malformed: invalid database header: invalid text encoding: "
+TEXT_LIT dmg_s_newer1,       "Database error: this database was written by a newer fsqlite (1 vs "
+TEXT_LIT dmg_s_newer2,       "); refusing to open to prevent corruption. Either upgrade fsqlite or restore from a pre-upgrade backup"
+TEXT_LIT dmg_s_pend_miss,    "Pending sync-merge state is unknown because the database schema is missing or unreadable"
+TEXT_LIT dmg_s_pend_sc1,     "Sync conflict: Pending sync-merge state is unknown because database '"
+TEXT_LIT dmg_s_pend_sc2,     "' does not have the current supported schema"
+
+TEXT_LIT dmg_s_pg0,          "Database error: database disk image is malformed: invalid page number 0"
+TEXT_LIT dmg_s_short1,       "Database error: database disk image is malformed: short read fetching committed page 1: got "
+TEXT_LIT dmg_s_shortn,       "Database error: database disk image is malformed: short read fetching page "
+TEXT_LIT dmg_s_short_got,    ": got "
+TEXT_LIT dmg_s_of,           " of "
+TEXT_LIT dmg_s_bt_parse1,    "Database error: database disk image is malformed: failed to parse B-tree page "
+TEXT_LIT dmg_s_bt_parse2,    " at header offset "
+TEXT_LIT dmg_s_bt_short,     ": database disk image is malformed: page too short"
+TEXT_LIT dmg_s_bt_type,      ": database disk image is malformed: invalid B-tree page type flag: 0x"
+TEXT_LIT dmg_s_ptr_past1,    "Database error: database disk image is malformed: cell pointer array extends past page: "
+TEXT_LIT dmg_s_ptr_past2,    " pointers at offset "
+TEXT_LIT dmg_s_cc_out1,      "Database error: database disk image is malformed: non-empty page cell content offset "
+TEXT_LIT dmg_s_cc_out2,      " starts outside page of "
+TEXT_LIT dmg_s_overlap1,     "Database error: database disk image is malformed: cell pointer array overlaps with cell content area: ptr_end="
+TEXT_LIT dmg_s_overlap2,     " > content="
+TEXT_LIT dmg_s_ptr_out1,     "Database error: database disk image is malformed: cell pointer outside the cell content area: pointers span ["
+TEXT_LIT dmg_s_comma_sp,     ", "
+TEXT_LIT dmg_s_ptr_out2,     "], valid range is ["
+TEXT_LIT dmg_s_rparen,       ")"
+TEXT_LIT dmg_s_cell_past,    "Database error: database disk image is malformed: cell extends past usable page size (payload bytes)"
+TEXT_LIT dmg_s_ovf_bad,      "Database error: database disk image is malformed: invalid overflow chain"
+TEXT_LIT dmg_s_cycle,        "Database error: database disk image is malformed: B-tree cycle on page "
+TEXT_LIT dmg_s_trunc_var,    "Database error: database disk image is malformed: truncated cell varint"
+TEXT_LIT dmg_s_trunc_rid,    "Database error: database disk image is malformed: truncated rowid varint"
+TEXT_LIT dmg_s_sm_rec1,      "Database error: database disk image is malformed: sqlite_master row "
+TEXT_LIT dmg_s_sm_rec2,      " payload is not a valid SQLite record"
+TEXT_LIT dmg_s_bad_rec,      "Database error: database disk image is malformed: invalid SQLite record"
+
+TEXT_LIT dmg_s_sm_type1,     "Database error: database disk image is malformed: sqlite_master entry `"
+TEXT_LIT dmg_s_sm_type2,     "` has unsupported type `"
+TEXT_LIT dmg_s_btick,        "`"
+TEXT_LIT dmg_s_sm_tbl1,      "Database error: database disk image is malformed: sqlite_master table `"
+TEXT_LIT dmg_s_sm_tbl2,      "` has mismatched tbl_name `"
+TEXT_LIT dmg_s_sm_dup1,      "Database error: database disk image is malformed: sqlite_master contains duplicate index entries for `"
+TEXT_LIT dmg_s_sm_and,       "` and `"
+TEXT_LIT dmg_s_sm_root0,     "` has invalid rootpage 0"
+TEXT_LIT dmg_s_sm_root1a,    "Database error: database disk image is malformed: sqlite_master rootpage 1 is shared by sqlite_master and "
+TEXT_LIT dmg_s_sp_btick,     " `"
+TEXT_LIT dmg_s_sm_gt1,       "Database error: database disk image is malformed: sqlite_master "
+TEXT_LIT dmg_s_sm_gt2,       "` has rootpage "
+TEXT_LIT dmg_s_sm_gt3,       ", which exceeds the visible database page count "
+TEXT_LIT dmg_s_sm_av2,       "` uses auto-vacuum pointer-map rootpage 2"
+TEXT_LIT dmg_s_sm_shr1,      "Database error: database disk image is malformed: sqlite_master rootpage "
+TEXT_LIT dmg_s_sm_shr2,      " is shared by "
+TEXT_LIT dmg_s_sm_shr3,      "` and "
+TEXT_LIT dmg_s_idx_miss1,    "Database error: database disk image is malformed: index `"
+TEXT_LIT dmg_s_idx_miss2,    "` refers to missing ordinary table `"
+TEXT_LIT dmg_s_imp_slot1,    "Database error: database disk image is malformed: implicit index `"
+TEXT_LIT dmg_s_imp_slot2,    "` selects nonexistent declaration slot "
+TEXT_LIT dmg_s_on_tbl,       " on table `"
+TEXT_LIT dmg_s_exp_col1,     "Database error: database disk image is malformed: explicit index `"
+TEXT_LIT dmg_s_exp_col2,     "` collides with logical implicit index `"
+TEXT_LIT dmg_s_ci_parse,     "Database error: database disk image is malformed: could not parse CREATE INDEX SQL for `"
+TEXT_LIT dmg_s_ci_decl1,     "Database error: database disk image is malformed: CREATE INDEX SQL for `"
+TEXT_LIT dmg_s_ci_decl2,     "` declares index `"
+TEXT_LIT dmg_s_ci_decl3,     "` instead of `"
+TEXT_LIT dmg_s_ci_col1,      "Database error: database disk image is malformed: invalid explicit index `"
+TEXT_LIT dmg_s_ci_col2,      "` during schema reload: column "
+TEXT_LIT dmg_s_ci_col3,      " not found in table "
+TEXT_LIT dmg_s_miss_slot1,   "Database error: database disk image is malformed: sqlite_master is missing implicit autoindex slot "
+TEXT_LIT dmg_s_for_tbl,      " for table `"
+
+TEXT_LIT dmg_s_no_meta,      "Database error: no such table: metadata"
+TEXT_LIT dmg_s_openread,     "Database error: internal error: OpenRead failed: could not open storage cursor on root page "
+TEXT_LIT dmg_s_trig1,        "schema application refused: persistent trigger \""
+TEXT_LIT dmg_s_trig2,        "\" is outside the canonical schema contract"
+TEXT_LIT dmg_s_dbfull,       "database is full"
+
+// Pending sync-merge refusal messages (matching conflict.rt::diagnose_pending_rows / pending_rows_state)
+TEXT_LIT dmg_s_pm_nodb1,     "Refusing no-DB JSONL mutation while pending sync-merge state is "
+TEXT_LIT dmg_s_pm_nodb2,     ": "
+TEXT_LIT dmg_s_pm_nodb3,     ". The database saga owns this JSONL generation; rerun `br sync --merge` without `--no-db` to reconcile it first"
+TEXT_LIT dmg_s_pm_db1,       "Refusing non-merge mutation while pending sync-merge state is "
+TEXT_LIT dmg_s_pm_db2,       " (phase=unknown, receipt=unvalidated): "
+TEXT_LIT dmg_s_pm_db3,       ". Run `br sync --merge` to resume and verify artifact reconciliation first"
+TEXT_LIT dmg_s_pm_mal,       "malformed"
+TEXT_LIT dmg_s_pm_leg,       "legacy"
+TEXT_LIT dmg_s_pm_both1,     "Found both legacy ("
+TEXT_LIT dmg_s_pm_both2,     ") and current ("
+TEXT_LIT dmg_s_pm_both3,     ") pending sync-merge metadata row(s); competing receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT dmg_s_pm_ldup1,     "Found "
+TEXT_LIT dmg_s_pm_ldup2,     " legacy pending sync-merge metadata rows; duplicate receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT dmg_s_pm_cdup2,     " current pending sync-merge metadata rows; duplicate receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT dmg_s_pm_lemp,      "Legacy pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
+TEXT_LIT dmg_s_pm_leg1,      "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation (1 metadata row(s))"
+TEXT_LIT dmg_s_pm_cemp,      "Current pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
+TEXT_LIT dmg_s_pm_cobj,      "Current pending sync-merge receipt is not valid JSON for schema v2: missing field `schema_version` at line 1 column 2"
+
+// Schema keywords & identifiers
+TEXT_LIT dmg_k_table,        "table"
+TEXT_LIT dmg_k_index,        "index"
+TEXT_LIT dmg_k_view,         "view"
+TEXT_LIT dmg_k_trigger,      "trigger"
+TEXT_LIT dmg_k_seq,          "sqlite_sequence"
+TEXT_LIT dmg_k_meta,         "metadata"
+TEXT_LIT dmg_k_idx_meta,     "idx_metadata_key"
+TEXT_LIT dmg_k_pend1,        "sync_merge_pending_v1"
+TEXT_LIT dmg_k_pend2,        "sync_merge_pending_v2"
+TEXT_LIT dmg_k_auto_pfx,     "sqlite_autoindex_"
+TEXT_LIT dmg_k_create,       "create"
+TEXT_LIT dmg_k_unique,       "unique"
+TEXT_LIT dmg_k_if,           "if"
+TEXT_LIT dmg_k_not,          "not"
+TEXT_LIT dmg_k_exists,       "exists"
+TEXT_LIT dmg_k_on,           "on"
+TEXT_LIT dmg_k_collate,      "collate"
+TEXT_LIT dmg_k_asc,          "asc"
+TEXT_LIT dmg_k_desc,         "desc"
+TEXT_LIT dmg_k_where,        "where"
+TEXT_LIT dmg_k_UNIQUE,       "UNIQUE"
+TEXT_LIT dmg_k_PK,           "PRIMARY KEY"
+TEXT_LIT dmg_k_INTEGER_SP,   "INTEGER "
+
+// 58 SQL keywords (NUL-separated, double-NUL terminated) from conflict/sqlite.rt::SQL_KEYWORDS
+dmg_sql_keywords:
+    .asciz "add","all","alter","and","as","autoincrement","between","case","check","collate","commit"
+    .asciz "constraint","create","default","deferrable","delete","distinct","drop","else","escape"
+    .asciz "except","exists","foreign","from","group","having","in","index","insert","intersect"
+    .asciz "into","is","isnull","join","limit","not","nothing","notnull","null","on","or","order"
+    .asciz "primary","references","returning","select","set","table","then","to","transaction"
+    .asciz "union","unique","update","using","values","when","where",""
+
+TEXT
+
+// ---- Basic utilities ----
+
+// dmg_copy(x0 = dst, x1 = src, x2 = n) -> x0 = dst + n
+.p2align 2
+dmg_copy:
+    cbz x2, 2f
+1:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x2, x2, #1
+    b.ne 1b
+2:  ret
+
+// dmg_c_len(x0 = C string) -> x0 = len
+.p2align 2
+dmg_c_len:
+    mov x1, x0
+1:  ldrb w2, [x0], #1
+    cbnz w2, 1b
+    sub x0, x0, x1
+    sub x0, x0, #1
+    ret
+
+// dmg_join_suffix(x0 = p, x1 = n, x2 = suf C str) -> x0 = NUL-terminated path in arena
+.p2align 2
+dmg_join_suffix:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x0, x21
+    bl dmg_c_len
+    mov x22, x0
+    add x0, x20, x22
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x1, x19
+    mov x2, x20
+    bl dmg_copy
+    mov x1, x21
+    mov x2, x22
+    bl dmg_copy
+    strb wzr, [x0]
+    mov x0, x23
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dmg_eq_ci(x0 = p1, x1 = n1, x2 = p2, x3 = n2) -> 1 if ASCII case-insensitive equal, else 0
+.p2align 2
+dmg_eq_ci:
+    cmp x1, x3
+    b.ne 9f
+    mov x4, #0
+1:  cmp x4, x1
+    b.hs 8f
+    ldrb w5, [x0, x4]
+    ldrb w6, [x2, x4]
+    sub w7, w5, #'A'
+    cmp w7, #25
+    b.hi 2f
+    add w5, w5, #32
+2:  sub w7, w6, #'A'
+    cmp w7, #25
+    b.hi 3f
+    add w6, w6, #32
+3:  cmp w5, w6
+    b.ne 9f
+    add x4, x4, #1
+    b 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// dmg_u16_be(x0 = buf, x1 = off) -> w0
+.p2align 2
+dmg_u16_be:
+    ldrb w2, [x0, x1]
+    add x1, x1, #1
+    ldrb w3, [x0, x1]
+    orr w0, w3, w2, lsl #8
+    ret
+
+// dmg_u32_be(x0 = buf, x1 = off) -> w0
+.p2align 2
+dmg_u32_be:
+    ldrb w2, [x0, x1]
+    add x1, x1, #1
+    ldrb w3, [x0, x1]
+    add x1, x1, #1
+    ldrb w4, [x0, x1]
+    add x1, x1, #1
+    ldrb w5, [x0, x1]
+    orr w0, w5, w4, lsl #8
+    orr w0, w0, w3, lsl #16
+    orr w0, w0, w2, lsl #24
+    ret
+
+// dmg_u32_le(x0 = buf, x1 = off) -> w0
+.p2align 2
+dmg_u32_le:
+    ldrb w2, [x0, x1]
+    add x1, x1, #1
+    ldrb w3, [x0, x1]
+    add x1, x1, #1
+    ldrb w4, [x0, x1]
+    add x1, x1, #1
+    ldrb w5, [x0, x1]
+    orr w0, w2, w3, lsl #8
+    orr w0, w0, w4, lsl #16
+    orr w0, w0, w5, lsl #24
+    ret
+
+// dmg_varint(x0 = buf, x1 = len, x2 = start, x3 = uint64_t *val_out) -> next_off (>=1) or 0 on truncated
+.p2align 2
+dmg_varint:
+    mov x4, #0                      // val
+    mov x5, #0                      // i
+1:  cmp x5, #8
+    b.hs 2f
+    add x6, x2, x5
+    cmp x6, x1
+    b.hs 9f
+    ldrb w7, [x0, x6]
+    and x8, x7, #0x7f
+    orr x4, x8, x4, lsl #7
+    add x5, x5, #1
+    tbz w7, #7, 3f
+    b 1b
+2:  add x6, x2, #8
+    cmp x6, x1
+    b.hs 9f
+    ldrb w7, [x0, x6]
+    orr x4, x7, x4, lsl #8
+    mov x5, #9
+3:  str x4, [x3]
+    add x0, x2, x5
+    ret
+9:  mov x0, #0
+    ret
+
+// dmg_out_hex2(w0 = byte): appends 2 lowercase hex digits to g_ctx out buffer.
+.p2align 2
+dmg_out_hex2:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ADDR x9, dmg_hex_digits
+    ubfx w10, w0, #4, #4
+    and w11, w0, #15
+    ldrb w10, [x9, x10]
+    ldrb w11, [x9, x11]
+    strb w10, [sp, #16]
+    strb w11, [sp, #17]
+    add x0, sp, #16
+    mov x1, #2
+    bl SYM(out_bytes)
+    ldp x29, x30, [sp], #32
+    ret
+
+// dmg_vec_push(x0 = DVEC *, x1 = elem_size) -> x0 = ptr to zeroed new slot
+.p2align 2
+dmg_vec_push:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    ldp x21, x22, [x19, #DVEC_PTR]  // ptr, len
+    ldr x23, [x19, #DVEC_CAP]
+    cmp x22, x23
+    b.lo 2f
+    lsl x23, x23, #1
+    mov x9, #32
+    cmp x23, x9
+    csel x23, x23, x9, hs
+    mul x0, x23, x20
+    bl SYM(arena_alloc)
+    mov x9, x0
+    mul x2, x22, x20
+    mov x1, x21
+    mov x21, x9
+    bl dmg_copy
+    str x21, [x19, #DVEC_PTR]
+    str x23, [x19, #DVEC_CAP]
+2:  mul x9, x22, x20
+    add x0, x21, x9
+    add x22, x22, #1
+    str x22, [x19, #DVEC_LEN]
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dmg_wal_checksum(x0 = data, x1 = len, w2 = s1, w3 = s2, w4 = big_endian, x5 = uint32_t out[2])
+.p2align 2
+dmg_wal_checksum:
+    mov x6, #0
+1:  add x7, x6, #8
+    cmp x7, x1
+    b.hi 9f
+    cbnz w4, 2f
+    ldrb w8, [x0, x6]
+    add x9, x6, #1
+    ldrb w10, [x0, x9]
+    add x9, x6, #2
+    ldrb w11, [x0, x9]
+    add x9, x6, #3
+    ldrb w12, [x0, x9]
+    orr w8, w8, w10, lsl #8
+    orr w8, w8, w11, lsl #16
+    orr w8, w8, w12, lsl #24
+    add x9, x6, #4
+    ldrb w10, [x0, x9]
+    add x9, x6, #5
+    ldrb w11, [x0, x9]
+    add x9, x6, #6
+    ldrb w12, [x0, x9]
+    add x9, x6, #7
+    ldrb w13, [x0, x9]
+    orr w10, w10, w11, lsl #8
+    orr w10, w10, w12, lsl #16
+    orr w10, w10, w13, lsl #24
+    b 3f
+2:  ldrb w13, [x0, x6]
+    add x9, x6, #1
+    ldrb w10, [x0, x9]
+    add x9, x6, #2
+    ldrb w11, [x0, x9]
+    add x9, x6, #3
+    ldrb w12, [x0, x9]
+    orr w8, w12, w11, lsl #8
+    orr w8, w8, w10, lsl #16
+    orr w8, w8, w13, lsl #24
+    add x9, x6, #4
+    ldrb w13, [x0, x9]
+    add x9, x6, #5
+    ldrb w12, [x0, x9]
+    add x9, x6, #6
+    ldrb w11, [x0, x9]
+    add x9, x6, #7
+    ldrb w14, [x0, x9]
+    orr w10, w14, w11, lsl #8
+    orr w10, w10, w12, lsl #16
+    orr w10, w10, w13, lsl #24
+3:  add w2, w2, w8
+    add w2, w2, w3
+    add w3, w3, w10
+    add w3, w3, w2
+    add x6, x6, #8
+    b 1b
+9:  str w2, [x5]
+    str w3, [x5, #4]
+    ret
+
+// dmg_decode_text(x0 = raw_p, x1 = raw_n, w2 = encoding, x3 = STR *out)
+// Decodes SQLite text (UTF-8 lossy for enc<=1; UTF-16LE for enc==2; UTF-16BE for enc==3).
+.p2align 2
+dmg_decode_text:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // raw_p
+    mov x20, x1                     // raw_n
+    mov w21, w2                     // encoding
+    mov x22, x3                     // out
+    cmp w21, #2
+    b.eq 10f
+    cmp w21, #3
+    b.eq 10f
+    // UTF-8 (lossy via text_lossy)
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl SYM(text_lossy)
+    b 99f
+10: // UTF-16LE (enc==2) or UTF-16BE (enc==3): at most 3 bytes per 2 input bytes
+    lsr x9, x20, #1
+    add x0, x9, x9, lsl #1
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x23, x0                     // dst start
+    mov x9, x0                      // dst cur
+    mov x10, #0                     // i
+11: add x11, x10, #2
+    cmp x11, x20
+    b.hi 15f
+    ldrb w12, [x19, x10]
+    add x13, x10, #1
+    ldrb w13, [x19, x13]
+    cmp w21, #2
+    b.ne 12f
+    orr w14, w12, w13, lsl #8       // LE
+    b 13f
+12: orr w14, w13, w12, lsl #8       // BE
+13: cmp w14, #0x80
+    b.hs 131f
+    strb w14, [x9], #1
+    b 14f
+131:
+    cmp w14, #0x800
+    b.hs 132f
+    lsr w15, w14, #6
+    orr w15, w15, #0xc0
+    strb w15, [x9], #1
+    and w15, w14, #0x3f
+    orr w15, w15, #0x80
+    strb w15, [x9], #1
+    b 14f
+132:
+    lsr w15, w14, #12
+    orr w15, w15, #0xe0
+    strb w15, [x9], #1
+    ubfx w15, w14, #6, #6
+    orr w15, w15, #0x80
+    strb w15, [x9], #1
+    and w15, w14, #0x3f
+    orr w15, w15, #0x80
+    strb w15, [x9], #1
+14: add x10, x10, #2
+    b 11b
+15: sub x10, x9, x23
+    mov x0, x23
+    mov x1, x10
+    mov x2, x22
+    bl SYM(text_lossy)
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ---- Stage 0/1: Environment, Namespace Sidecar, Header, Journal, WAL/SHM ----
+
+// dmg_has_trusted_env() -> 1 if any FSQLITE_TRUSTED_UNIX_* env var is set, else 0.
+.p2align 2
+dmg_has_trusted_env:
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_ENVP]
+    cbz x9, 9f
+1:  ldr x10, [x9], #8
+    cbz x10, 9f
+    ADDR x11, dmg_env_trusted
+2:  ldrb w12, [x11], #1
+    cbz w12, 8f
+    ldrb w13, [x10], #1
+    cmp w12, w13
+    b.eq 2b
+    b 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// dmg_ns_sidecars_safe(x0 = db_p, x1 = db_n) -> 0 if -fsqlite-ns-gate and -fsqlite-ns-use are absent or safe regular files, else 1.
+.p2align 2
+dmg_ns_sidecars_safe:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0                     // 0 = gate, 1 = use
+1:  ADDR x2, dmg_suf_ns_gate
+    cbz x21, 2f
+    ADDR x2, dmg_suf_ns_use
+2:  mov x0, x19
+    mov x1, x20
+    bl dmg_join_suffix
+    mov x22, x0
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 5f
+    tbnz x0, #63, 9f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+    ldrh w11, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+    ldr w11, [x9, #STAT_LINKS_OFF]
+#endif
+    and w12, w10, #S_IFMT
+    cmp w12, #S_IFREG
+    b.ne 9f                         // symlink / dir / fifo -> defer to lane 1
+    cmp w11, #1
+    b.ne 9f
+    ldr x12, [x9, #STAT_SIZE_OFF]
+    cbz x21, 3f
+    cmp x12, #40
+    b.hi 9f
+3:  mov x0, x22
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    bl SYM(sys_close)
+5:  add x21, x21, #1
+    cmp x21, #2
+    b.lo 1b
+    mov x0, #0
+    b 10f
+9:  mov x0, #1
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
+// dmg_check_header(x0 = head_p, x1 = head_n, x2 = STR *err_out) -> 1 if header error written, 0 if ok.
+.p2align 2
+dmg_check_header:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // head_p
+    mov x20, x2                     // err_out
+    cmp x1, #100
+    b.lo 80f
+
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]     // saved out_len
+
+    // 1. Page size encoding (bytes 16..17 BE)
+    mov x0, x19
+    mov x1, #16
+    bl dmg_u16_be
+    mov w22, w0                     // enc_ps
+    cmp w22, #1
+    b.ne 1f
+    mov w9, #65536
+    b 2f
+1:  mov w9, w22
+2:  cmp w9, #512
+    b.lo 10f
+    mov w10, #65536
+    cmp w9, w10
+    b.hi 10f
+    sub w10, w9, #1
+    tst w9, w10
+    b.eq 20f
+10: ADDR x0, dmg_s_hdr_ps
+    mov x1, #dmg_s_hdr_ps_len
+    bl SYM(out_bytes)
+    mov w0, w22
+    bl SYM(out_u64)
+    b 90f
+
+20: // 2. Read format version (byte 19 > 2)
+    ldrb w22, [x19, #19]
+    cmp w22, #2
+    b.ls 30f
+    ADDR x0, dmg_s_hdr_rv1
+    mov x1, #dmg_s_hdr_rv1_len
+    bl SYM(out_bytes)
+    mov w0, w22
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_hdr_rv2
+    mov x1, #dmg_s_hdr_rv2_len
+    bl SYM(out_bytes)
+    b 90f
+
+30: // 3. Payload fractions (bytes 21,22,23 must be 64, 32, 32)
+    ldrb w9, [x19, #21]
+    ldrb w10, [x19, #22]
+    ldrb w11, [x19, #23]
+    cmp w9, #64
+    b.ne 31f
+    cmp w10, #32
+    b.ne 31f
+    cmp w11, #32
+    b.eq 40f
+31: ADDR x0, dmg_s_hdr_fr1
+    mov x1, #dmg_s_hdr_fr1_len
+    bl SYM(out_bytes)
+    ldrb w0, [x19, #21]
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_hdr_fr2
+    mov x1, #dmg_s_hdr_fr2_len
+    bl SYM(out_bytes)
+    ldrb w0, [x19, #22]
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_hdr_fr3
+    mov x1, #dmg_s_hdr_fr3_len
+    bl SYM(out_bytes)
+    ldrb w0, [x19, #23]
+    bl SYM(out_u64)
+    b 90f
+
+40: // 4. Schema format (bytes 44..47 BE must be 0 or 4)
+    mov x0, x19
+    mov x1, #44
+    bl dmg_u32_be
+    mov w22, w0
+    cbz w22, 50f
+    cmp w22, #4
+    b.eq 50f
+    ADDR x0, dmg_s_hdr_sf
+    mov x1, #dmg_s_hdr_sf_len
+    bl SYM(out_bytes)
+    mov w0, w22
+    bl SYM(out_u64)
+    b 90f
+
+50: // 5. Text encoding (bytes 56..59 BE must be <= 3)
+    mov x0, x19
+    mov x1, #56
+    bl dmg_u32_be
+    mov w22, w0
+    cmp w22, #3
+    b.ls 60f
+    ADDR x0, dmg_s_hdr_enc
+    mov x1, #dmg_s_hdr_enc_len
+    bl SYM(out_bytes)
+    mov w0, w22
+    bl SYM(out_u64)
+    b 90f
+
+60: // 6. Engine version (bytes 72..75 BE must be <= 1)
+    mov x0, x19
+    mov x1, #72
+    bl dmg_u32_be
+    mov w22, w0
+    cmp w22, #1
+    b.ls 80f
+    ADDR x0, dmg_s_newer1
+    mov x1, #dmg_s_newer1_len
+    bl SYM(out_bytes)
+    mov w0, w22
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_newer2
+    mov x1, #dmg_s_newer2_len
+    bl SYM(out_bytes)
+    b 90f
+
+80: mov x0, #0
+    b 99f
+90: mov x0, x21
+    mov x1, x20
+    bl SYM(out_taken)
+    mov x0, #1
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dmg_check_journal(x0 = db_p, x1 = db_n, x2 = STR *err_out) -> 1 error written, 0 ok, -1 defer (NOT_MINE)
+.p2align 2
+dmg_check_journal:
+    sub sp, sp, #(80 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = 16B read buf
+    mov x19, x2                     // err_out
+    ADDR x2, dmg_suf_journal
+    bl dmg_join_suffix
+    mov x20, x0                     // jpath
+
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #80
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 80f
+    tbnz x0, #63, 85f
+    add x9, sp, #80
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFDIR
+    b.eq 70f
+    // If symlink, follow with sys_stat
+    cmp w11, #S_IFLNK
+    b.ne 10f
+    mov x0, x20
+    add x1, sp, #80
+    bl SYM(sys_stat)
+    cmn x0, #E_NOENT
+    b.eq 80f                        // dangling link -> br ignores
+    tbnz x0, #63, 85f
+    add x9, sp, #80
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFDIR
+    b.eq 70f
+10: cmp w11, #S_IFREG
+    b.ne 85f
+    mov x0, x20
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 85f               // perm denied -> defer to lane 1
+    mov x21, x0
+    add x1, sp, #48
+    mov x2, #16
+    bl SYM(sys_read)
+    mov x22, x0
+    mov x0, x21
+    bl SYM(sys_close)
+    tbnz x22, #63, 85f
+    cbz x22, 80f                    // empty journal -> ok
+    cmp x22, #8
+    b.hs 85f                        // >= 8 bytes real/full journal -> defer
+    // Check if any byte in [0..x22) is nonzero
+    mov x9, #0
+    add x10, sp, #48
+11: cmp x9, x22
+    b.hs 80f
+    ldrb w11, [x10, x9]
+    cbnz w11, 12f
+    add x9, x9, #1
+    b 11b
+12: ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_jtrunc1
+    mov x1, #dmg_s_jtrunc1_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_bytes
+    mov x1, #dmg_s_bytes_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    mov x1, x19
+    bl SYM(out_taken)
+    mov x0, #1
+    b 99f
+
+70: ADDR x9, dmg_s_isdir
+    mov x10, #dmg_s_isdir_len
+    stp x9, x10, [x19]
+    mov x0, #1
+    b 99f
+80: mov x0, #0
+    b 99f
+85: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + STAT_STRUCT)
+    ret
+
+// dmg_take_fd(x0 = fd, x1 = n): read exact n bytes from fd into arena memory and close fd.
+// Returns pointer on success, or NOT_MINE (-1) if shorter/error/too large.
+// Never maps -wal or -shm so concurrent checkpoints cannot cause SIGBUS.
+.p2align 2
+dmg_take_fd:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // fd
+    mov x20, x1                     // n
+    mov x9, #1
+    lsl x9, x9, #27                 // 128 MiB cap
+    cmp x20, x9
+    b.hi 3f
+    mov x0, x20
+    bl SYM(arena_alloc)
+    mov x21, x0                     // buf
+    mov x22, #0                     // got
+1:  mov x0, x19
+    add x1, x21, x22
+    sub x2, x20, x22
+    bl SYM(sys_read)
+    cmp x0, #0
+    b.le 2f
+    add x22, x22, x0
+    cmp x22, x20
+    b.lo 1b
+2:  mov x0, x19
+    bl SYM(sys_close)
+    cmp x22, x20
+    mov x9, #NOT_MINE
+    csel x0, x21, x9, eq
+    b 9f
+3:  mov x0, x19
+    bl SYM(sys_close)
+    mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dmg_setup_ddb(x0 = db_p, x1 = db_n, x2 = main_p, x3 = main_n, x4 = DMG_DB *ddb, x5 = STR *err_out)
+// -> 0 ok (ddb populated with page_size, usable, visible_pages, optional committed WAL table),
+//    1 error written to err_out (-wal is a dir), -1 defer (NOT_MINE: torn/bad WAL, bad SHM, or version mismatch).
+.p2align 2
+dmg_setup_ddb:
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..103] = uint32_t csum[2], [sp, #112..127] = STR shm, [sp, #128..] = stat
+    mov x19, x0                     // db_p
+    mov x20, x1                     // db_n
+    mov x21, x4                     // ddb
+    mov x22, x5                     // err_out
+    stp x2, x3, [x21, #DD_MAIN]
+
+    // Check file-format versions match (1,1) or (2,2); mismatch -> defer
+    ldrb w9, [x2, #18]
+    ldrb w10, [x2, #19]
+    cmp w9, w10
+    b.ne .dsd_defer
+    cmp w9, #1
+    b.eq 1f
+    cmp w9, #2
+    b.ne .dsd_defer
+
+1:  // Parse page_size and usable from main header
+    mov x0, x2
+    mov x1, #16
+    bl dmg_u16_be
+    cmp w0, #1
+    b.ne 2f
+    mov w0, #65536
+2:  mov x23, x0                     // page_size
+    str x23, [x21, #DD_PAGE_SIZE]
+    ldr x9, [x21, #DD_MAIN]
+    ldrb w10, [x9, #20]             // reserved
+    cmp x10, x23
+    b.hs .dsd_defer
+    sub x11, x23, x10
+    str x11, [x21, #DD_USABLE]
+
+    // Check -wal
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, dmg_suf_wal
+    bl dmg_join_suffix
+    mov x24, x0                     // wal_path
+    mov x0, #AT_FDCWD
+    mov x1, x24
+    add x2, sp, #128
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq .dsd_check_shm_nowal
+    tbnz x0, #63, .dsd_defer
+    add x9, sp, #128
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFDIR
+    b.eq .dsd_wal_dir
+    cmp w11, #S_IFREG
+    b.ne .dsd_defer
+    ldr x25, [x9, #STAT_SIZE_OFF]   // wal_size
+    cbz x25, .dsd_check_shm_nowal
+    cmp x25, #32
+    b.lo .dsd_defer                 // 1..31B torn WAL -> lane 3
+
+    // Read -shm BEFORE -wal (never mmap either): must exist, regular, >= 32768, O_RDWR openable
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, dmg_suf_shm
+    bl dmg_join_suffix
+    mov x27, x0                     // shm_path
+    mov x0, #AT_FDCWD
+    mov x1, x27
+    add x2, sp, #128
+    bl SYM(sys_statat)
+    tbnz x0, #63, .dsd_defer        // missing or error -> lane 3
+    add x9, sp, #128
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne .dsd_defer
+    ldr x9, [x9, #STAT_SIZE_OFF]
+    cmp x9, #32768
+    b.lo .dsd_defer
+    mov x0, x27
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, .dsd_defer
+    mov x28, x0                     // shm_fd
+    add x1, sp, #128
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .dsd_close_defer
+    add x9, sp, #128
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne .dsd_close_defer
+    ldr x9, [x9, #STAT_SIZE_OFF]
+    cmp x9, #32768
+    b.lo .dsd_close_defer
+    mov x0, x28
+    mov x1, #136
+    bl dmg_take_fd                  // reads header (136 bytes) and closes shm_fd
+    tbnz x0, #63, .dsd_defer
+    mov x9, #136
+    stp x0, x9, [sp, #112]          // save shm_p, shm_n
+
+    // Open and read -wal AFTER -shm (never mmap)
+    mov x0, x24
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, .dsd_defer
+    mov x28, x0                     // wal_fd
+    add x1, sp, #128
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .dsd_close_defer
+    add x9, sp, #128
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne .dsd_close_defer
+    ldr x25, [x9, #STAT_SIZE_OFF]   // fresh wal_n
+    cmp x25, #32
+    b.lo .dsd_close_defer
+    mov x0, x28
+    mov x1, x25
+    bl dmg_take_fd                  // reads wal_n bytes and closes wal_fd
+    tbnz x0, #63, .dsd_defer
+    mov x24, x0                     // wal_p
+    stp x24, x25, [x21, #DD_WAL]
+
+    // Validate WAL header: magic, version 3007000, page_size == db_ps, checksum
+    mov x0, x24
+    mov x1, #0
+    bl dmg_u32_be
+    movz w9, #0x0682
+    movk w9, #0x377f, lsl #16
+    cmp w0, w9
+    b.eq 10f
+    add w9, w9, #1                  // 0x377f0683 (BE)
+    cmp w0, w9
+    b.ne .dsd_defer
+    mov w26, #1                     // big_endian
+    b 11f
+10: mov w26, #0
+11: mov x0, x24
+    mov x1, #4
+    bl dmg_u32_be
+    movz w9, #0xe218
+    movk w9, #0x002d, lsl #16       // 3007000 = 0x002de218
+    cmp w0, w9
+    b.ne .dsd_defer
+    mov x0, x24
+    mov x1, #8
+    bl dmg_u32_be
+    cmp x0, x23
+    b.ne .dsd_defer
+    mov x0, x24
+    mov x1, #24
+    mov w2, #0
+    mov w3, #0
+    mov w4, w26
+    add x5, sp, #96
+    bl dmg_wal_checksum
+    mov x0, x24
+    mov x1, #24
+    bl dmg_u32_be
+    ldr w9, [sp, #96]
+    cmp w0, w9
+    b.ne .dsd_defer
+    mov x0, x24
+    mov x1, #28
+    bl dmg_u32_be
+    ldr w9, [sp, #100]
+    cmp w0, w9
+    b.ne .dsd_defer
+
+    // Validate -shm header (already read before -wal)
+    ldp x27, x28, [sp, #112]        // shm_p, shm_n
+    cmp x28, #136
+    b.lo .dsd_defer
+    // shm[0..48] == shm[48..96], version==3007000, isInit==1
+    mov x0, x27
+    add x1, x27, #48
+    mov x2, #48
+    bl SYM(k_equal)
+    cbz x0, .dsd_defer
+    mov x0, x27
+    mov x1, #0
+    bl dmg_u32_le
+    movz w9, #0xe218
+    movk w9, #0x002d, lsl #16
+    cmp w0, w9
+    b.ne .dsd_defer
+    ldrb w9, [x27, #12]
+    cmp w9, #1
+    b.ne .dsd_defer
+    // Check mx_frame == 0 or build committed WAL table
+    mov x0, x27
+    mov x1, #16
+    bl dmg_u32_le
+    mov x28, x0                     // mx_frame
+    // Check nBackfill <= mx_frame
+    mov x0, x27
+    mov x1, #96
+    bl dmg_u32_le
+    cmp x0, x28
+    b.hi .dsd_defer
+    // If wal_n == 32 && mx_frame == 0: no WAL frames to overlay
+    cbnz x28, 20f
+    cmp x25, #32
+    b.hi .dsd_defer                 // unindexed WAL frames -> lane 3
+    b .dsd_finish_hdr
+
+20: // Verify salt matches wal_hdr[16..24] and shm page_size == db_ps and big_endian matches
+    add x0, x27, #32
+    add x1, x24, #16
+    mov x2, #8
+    bl SYM(k_equal)
+    cbz x0, .dsd_defer
+    ldrb w9, [x27, #13]
+    cmp w9, w26
+    b.ne .dsd_defer
+    // Check mx_frame fits in wal_n
+    add x9, x23, #24                // frame_len
+    mul x10, x28, x9
+    add x10, x10, #32
+    cmp x10, x25
+    b.hi .dsd_defer
+    // Scan frames 0..mx_frame to find max pno and last commit_pages
+    mov x26, #0                     // wal_db_pages
+    mov x27, #0                     // max_pno
+    mov x11, #0                     // idx
+21: cmp x11, x28
+    b.hs 22f
+    add x9, x23, #24
+    madd x12, x11, x9, x24
+    add x12, x12, #32
+    mov x0, x12
+    mov x1, #0
+    bl dmg_u32_be
+    cmp x0, x27
+    csel x27, x0, x27, hi
+    mov x0, x12
+    mov x1, #4
+    bl dmg_u32_be
+    cbz w0, 215f
+    mov x26, x0
+215:
+    add x11, x11, #1
+    b 21b
+22: cmp x27, #65536
+    b.hi .dsd_defer
+    add x0, x27, #1
+    str x0, [x21, #DD_WAL_CAP]
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x21, #DD_WAL_TAB]
+    mov x27, x0                     // wal_tab
+    mov x11, #0
+23: cmp x11, x28
+    b.hs .dsd_finish_wal
+    add x9, x23, #24
+    madd x12, x11, x9, x24
+    add x12, x12, #32
+    mov x0, x12
+    mov x1, #0
+    bl dmg_u32_be
+    cbz w0, 235f
+    add x13, x12, #24
+    str x13, [x27, x0, lsl #3]
+235:
+    add x11, x11, #1
+    b 23b
+
+.dsd_check_shm_nowal:
+    // No WAL (or 0-byte WAL): check -shm if present isn't non-regular/unreadable
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, dmg_suf_shm
+    bl dmg_join_suffix
+    mov x27, x0
+    mov x0, #AT_FDCWD
+    mov x1, x27
+    add x2, sp, #128
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq .dsd_finish_hdr
+    tbnz x0, #63, .dsd_defer
+    add x9, sp, #128
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne .dsd_defer
+
+.dsd_finish_hdr:
+    mov x26, #0                     // wal_db_pages = 0
+.dsd_finish_wal:
+    // page1_hdr = wal_tab[1] if present else main.p
+    ldr x24, [x21, #DD_MAIN]        // default page1_hdr
+    ldr x9, [x21, #DD_WAL_TAB]
+    cbz x9, 30f
+    ldr x10, [x21, #DD_WAL_CAP]
+    cmp x10, #1
+    b.ls 30f
+    ldr x11, [x9, #8]
+    cbz x11, 30f
+    mov x24, x11
+30: // Populate header fields from main & page1_hdr
+    ldr x0, [x21, #DD_MAIN]
+    mov x1, #60
+    bl dmg_u32_be
+    str w0, [x21, #DD_HDR_UVER]
+
+    mov x0, x24
+    mov x1, #60
+    bl dmg_u32_be
+    str w0, [x21, #DD_EFF_UVER]
+    mov x0, x24
+    mov x1, #40
+    bl dmg_u32_be
+    str w0, [x21, #DD_COOKIE]
+    mov x0, x24
+    mov x1, #56
+    bl dmg_u32_be
+    str w0, [x21, #DD_ENCODING]
+    mov x0, x24
+    mov x1, #52
+    bl dmg_u32_be
+    str w0, [x21, #DD_LARGEST_ROOT]
+    mov x0, x24
+    mov x1, #32
+    bl dmg_u32_be
+    str w0, [x21, #DD_FREELIST]
+
+    // Visible page count: WAL commit count if committed WAL frames exist, else in_file = main.len / page_size
+    // (never header offset 28, matching fsqlite / store.rt:5953).
+    cbnz x26, 32f
+    ldr x9, [x21, #(DD_MAIN + 8)]
+    udiv x26, x9, x23
+32: str x26, [x21, #DD_VIS_PAGES]
+    mov x0, #0
+    b .dsd_ret
+
+.dsd_wal_dir:
+    ADDR x9, dmg_s_isdir
+    mov x10, #dmg_s_isdir_len
+    stp x9, x10, [x22]
+    mov x0, #1
+    b .dsd_ret
+.dsd_close_defer:
+    mov x0, x28
+    bl SYM(sys_close)
+.dsd_defer:
+    mov x0, #NOT_MINE
+.dsd_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
+    ret
+
+// ---- Stage 2: Page Fetch, B-tree Header Validation, Overflow, Record Decode, Tree Walk ----
+
+// dmg_fetch_page(x0 = DMG_DB *, x1 = pno, x2 = const uint8_t **page_out, x3 = STR *err_out) -> 0 ok, 1 error.
+.p2align 2
+dmg_fetch_page:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // ddb
+    mov x20, x1                     // pno
+    mov x21, x2                     // page_out
+    mov x22, x3                     // err_out
+
+    cbnz x20, 1f
+    ADDR x9, dmg_s_pg0
+    mov x10, #dmg_s_pg0_len
+    stp x9, x10, [x22]
+    mov x0, #1
+    b 99f
+
+1:  // Check WAL overlay
+    ldr x9, [x19, #DD_WAL_TAB]
+    cbz x9, 2f
+    ldr x10, [x19, #DD_WAL_CAP]
+    cmp x20, x10
+    b.hs 2f
+    ldr x11, [x9, x20, lsl #3]
+    cbz x11, 2f
+    str x11, [x21]
+    mov x0, #0
+    b 99f
+
+2:  // Main file
+    ldr x9, [x19, #DD_PAGE_SIZE]
+    sub x10, x20, #1
+    mul x11, x10, x9                // start
+    add x12, x11, x9                // end
+    ldp x13, x14, [x19, #DD_MAIN]   // main_p, main_n
+    cmp x12, x14
+    b.hi 3f
+    add x15, x13, x11
+    str x15, [x21]
+    mov x0, #0
+    b 99f
+
+3:  // Short read! got = max(0, main_n - start)
+    cmp x14, x11
+    b.ls 31f
+    sub x21, x14, x11               // got
+    b 32f
+31: mov x21, #0
+32: ADDR x9, SYM(g_ctx)
+    ldr x23, [x9, #CTX_OUT_LEN]
+    cmp x20, #1
+    b.ne 33f
+    ADDR x0, dmg_s_short1
+    mov x1, #dmg_s_short1_len
+    bl SYM(out_bytes)
+    b 34f
+33: ADDR x0, dmg_s_shortn
+    mov x1, #dmg_s_shortn_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_short_got
+    mov x1, #dmg_s_short_got_len
+    bl SYM(out_bytes)
+34: mov x0, x21
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_of
+    mov x1, #dmg_s_of_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #DD_PAGE_SIZE]
+    bl SYM(out_u64)
+    mov x0, x23
+    mov x1, x22
+    bl SYM(out_taken)
+    mov x0, #1
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dmg_validate_btree_header(x0 = page_p, x1 = pno, x2 = usable, x3 = is_index, x4 = STR *err_out)
+// Returns: >= 0 on ok (low 8 bits = ptype, bits 16..31 = cells, bits 32..47 = hdr_off), or -1 on error (err_out filled).
+.p2align 2
+dmg_validate_btree_header:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // page_p
+    mov x20, x1                     // pno
+    mov x21, x2                     // usable
+    mov x22, x3                     // is_index
+    mov x23, x4                     // err_out
+
+    mov x24, #0
+    cmp x20, #1
+    b.ne 1f
+    mov x24, #100                   // hdr_off
+1:  ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]     // saved out_len
+
+    // Check header length >= 8
+    add x9, x24, #8
+    cmp x21, x9
+    b.lo .dvh_short
+
+    ldrb w26, [x19, x24]            // ptype
+    cbnz x22, 2f
+    // Table: must be 0x05 or 0x0d
+    cmp w26, #0x05
+    b.eq 3f
+    cmp w26, #0x0d
+    b.eq 3f
+    b .dvh_bad_type
+2:  // Index: must be 0x02 or 0x0a
+    cmp w26, #0x02
+    b.eq 3f
+    cmp w26, #0x0a
+    b.ne .dvh_bad_type
+
+3:  mov x9, #8
+    cmp w26, #0x05
+    b.eq 31f
+    cmp w26, #0x02
+    b.ne 32f
+31: mov x9, #12
+32: add x27, x24, x9                // ptr_start = hdr_off + hdr_size
+    cmp x21, x27
+    b.lo .dvh_short
+
+    // cells = u16_be(page, hdr_off + 3)
+    mov x0, x19
+    add x1, x24, #3
+    bl dmg_u16_be
+    mov x28, x0                     // cells
+
+    // ptr_end = ptr_start + cells * 2
+    add x9, x27, x28, lsl #1
+    cmp x9, x21
+    b.hi .dvh_ptr_past
+
+    // raw_content = u16_be(page, hdr_off + 5); content = (raw == 0) ? 65536 : raw
+    mov x0, x19
+    add x1, x24, #5
+    bl dmg_u16_be
+    cbnz w0, 4f
+    mov w0, #65536
+4:  mov x10, x0                     // cell_content_offset
+    add x9, x27, x28, lsl #1        // ptr_end
+
+    // If cells > 0 && content >= usable -> non-empty page cell content offset
+    cbz x28, 5f
+    cmp x10, x21
+    b.hs .dvh_cc_out
+5:  // If ptr_end > content -> cell pointer array overlaps with cell content area
+    cmp x9, x10
+    b.hi .dvh_overlap
+
+    // If cells > 0: check all pointers in [ptr_end, usable)
+    cbz x28, .dvh_ok
+    mov x11, #65536                 // min_ptr
+    mov x12, #0                     // max_ptr
+    mov x13, #0                     // i
+    mov x14, #0                     // out_of_range
+6:  cmp x13, x28
+    b.hs 7f
+    add x15, x27, x13, lsl #1
+    ldrb w0, [x19, x15]
+    add x15, x15, #1
+    ldrb w1, [x19, x15]
+    orr x0, x1, x0, lsl #8          // p
+    cmp x0, x11
+    csel x11, x0, x11, lo
+    cmp x0, x12
+    csel x12, x0, x12, hi
+    cmp x0, x9
+    b.lo 61f
+    cmp x0, x21
+    b.lo 62f
+61: mov x14, #1
+62: add x13, x13, #1
+    b 6b
+7:  cbnz x14, .dvh_ptr_out
+
+.dvh_ok:
+    // Pack: ptype | (cells << 16) | (hdr_off << 32)
+    orr x0, x26, x28, lsl #16
+    orr x0, x0, x24, lsl #32
+    b .dvh_ret
+
+.dvh_short:
+    ADDR x0, dmg_s_bt_parse1
+    mov x1, #dmg_s_bt_parse1_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_bt_parse2
+    mov x1, #dmg_s_bt_parse2_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_bt_short
+    mov x1, #dmg_s_bt_short_len
+    bl SYM(out_bytes)
+    b .dvh_err
+
+.dvh_bad_type:
+    ADDR x0, dmg_s_bt_parse1
+    mov x1, #dmg_s_bt_parse1_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_bt_parse2
+    mov x1, #dmg_s_bt_parse2_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_bt_type
+    mov x1, #dmg_s_bt_type_len
+    bl SYM(out_bytes)
+    mov w0, w26
+    bl dmg_out_hex2
+    b .dvh_err
+
+.dvh_ptr_past:
+    ADDR x0, dmg_s_ptr_past1
+    mov x1, #dmg_s_ptr_past1_len
+    bl SYM(out_bytes)
+    mov x0, x28
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_ptr_past2
+    mov x1, #dmg_s_ptr_past2_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    bl SYM(out_u64)
+    b .dvh_err
+
+.dvh_cc_out:
+    mov x26, x10                    // save content
+    ADDR x0, dmg_s_cc_out1
+    mov x1, #dmg_s_cc_out1_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_cc_out2
+    mov x1, #dmg_s_cc_out2_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_bytes
+    mov x1, #dmg_s_bytes_len
+    bl SYM(out_bytes)
+    b .dvh_err
+
+.dvh_overlap:
+    mov x26, x9                     // ptr_end
+    mov x27, x10                    // content
+    ADDR x0, dmg_s_overlap1
+    mov x1, #dmg_s_overlap1_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_overlap2
+    mov x1, #dmg_s_overlap2_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    bl SYM(out_u64)
+    b .dvh_err
+
+.dvh_ptr_out:
+    mov x24, x11                    // min_ptr
+    mov x26, x12                    // max_ptr
+    mov x28, x9                     // ptr_end
+    ADDR x0, dmg_s_ptr_out1
+    mov x1, #dmg_s_ptr_out1_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_comma_sp
+    mov x1, #dmg_s_comma_sp_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_ptr_out2
+    mov x1, #dmg_s_ptr_out2_len
+    bl SYM(out_bytes)
+    mov x0, x28
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_comma_sp
+    mov x1, #dmg_s_comma_sp_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_rparen
+    mov x1, #dmg_s_rparen_len
+    bl SYM(out_bytes)
+
+.dvh_err:
+    mov x0, x25
+    mov x1, x23
+    bl SYM(out_taken)
+    mov x0, #-1
+.dvh_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dmg_read_cell_payload(x0 = DMG_DB *, x1 = page_p, x2 = at, x3 = total, x4 = is_index, x5 = STR *out, x6 = STR *err_out) -> 0 ok, 1 err.
+// (Note: internal function so >5 args in x0..x6 is allowed by a2x.py; keep clean by packing or using 5 args?
+// Wait: let's keep ALL functions <= 5 args so it's super clean! Pack (out, err_out) or store err_out in out[1]!)
+// Let's take x0 = DMG_DB *, x1 = page_p, x2 = at, x3 = total | (is_index << 63), x4 = STR out_and_err[2] (out at +0, err at +16).
+.p2align 2
+dmg_read_payload:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..103] = ov_p scratch
+    mov x19, x0                     // ddb
+    mov x20, x1                     // page_p
+    mov x21, x2                     // at
+    lsr x22, x3, #63                // is_index
+    bic x23, x3, #(1 << 63)         // total
+    mov x24, x4                     // out_and_err[2]
+
+    // Reject absurd total > 16 MiB defensively
+    mov x9, #16
+    lsl x9, x9, #20
+    cmp x23, x9
+    b.hi .drp_past
+
+    ldr x25, [x19, #DD_USABLE]      // u
+    cbnz x22, 1f
+    // Table: max_local = u - 35
+    cmp x25, #35
+    b.ls .drp_past
+    sub x9, x25, #35
+    b 2f
+1:  // Index: max_local = ((u - 12) * 64) / 255 - 23
+    cmp x25, #12
+    b.ls .drp_past
+    sub x9, x25, #12
+    lsl x9, x9, #6
+    mov x10, #255
+    udiv x9, x9, x10
+    cmp x9, #23
+    b.ls .drp_past
+    sub x9, x9, #23
+2:  // x9 = max_local
+    cmp x23, x9
+    b.hi 3f
+    mov x26, x23                    // local = total
+    b 5f
+3:  // min_local = ((u - 12) * 32) / 255 - 23
+    sub x10, x25, #12
+    lsl x10, x10, #5
+    mov x11, #255
+    udiv x10, x10, x11
+    cmp x10, #23
+    b.ls .drp_past
+    sub x10, x10, #23               // min_local
+    cmp x25, #4
+    b.ls .drp_past
+    sub x11, x25, #4                // room = u - 4
+    sub x12, x23, x10               // total - min_local
+    udiv x13, x12, x11
+    msub x14, x13, x11, x12         // % room
+    add x14, x10, x14               // k
+    cmp x14, x9
+    csel x26, x14, x10, ls          // local = (k <= max_local) ? k : min_local
+
+5:  add x27, x21, x26               // end = at + local
+    cmp x27, x25
+    b.hi .drp_past
+    cmp x26, x23
+    b.ne 6f
+    // Inline fast path: no overflow!
+    add x9, x20, x21
+    stp x9, x23, [x24]
+    mov x0, #0
+    b .drp_ret
+
+6:  // Overflow chain
+    add x9, x27, #4
+    cmp x9, x25
+    b.hi .drp_past
+    mov x0, x23
+    bl SYM(arena_alloc)
+    mov x28, x0                     // dst_start
+    stp x28, x23, [x24]
+    add x1, x20, x21
+    mov x2, x26
+    bl dmg_copy
+    mov x21, x0                     // dst_cur (reuse x21)
+    mov x0, x20
+    mov x1, x27
+    bl dmg_u32_be
+    mov x20, x0                     // next_pno (reuse x20)
+    mov x27, x26                    // copied so far
+    mov x26, #0                     // hops
+    ldr x22, [x19, #DD_VIS_PAGES]
+    add x22, x22, #16               // max_hops
+7:  cmp x27, x23
+    b.hs 8f
+    add x26, x26, #1
+    cbz x20, .drp_ovf
+    cmp x26, x22
+    b.hi .drp_ovf
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #96                 // &ov_p
+    add x3, x24, #16                // err_out
+    bl dmg_fetch_page
+    cbnz x0, .drp_err_ready
+    ldr x28, [sp, #96]              // ov_p
+    mov x0, x28
+    mov x1, #0
+    bl dmg_u32_be
+    mov x20, x0                     // next_pno
+    sub x10, x23, x27               // need
+    sub x11, x25, #4                // u - 4
+    cmp x10, x11
+    csel x12, x10, x11, lo          // take
+    mov x0, x21
+    add x1, x28, #4
+    mov x2, x12
+    bl dmg_copy
+    mov x21, x0
+    add x27, x27, x12
+    b 7b
+8:  mov x0, #0
+    b .drp_ret
+
+.drp_past:
+    ADDR x9, dmg_s_cell_past
+    mov x10, #dmg_s_cell_past_len
+    stp x9, x10, [x24, #16]
+    mov x0, #1
+    b .drp_ret
+.drp_ovf:
+    ADDR x9, dmg_s_ovf_bad
+    mov x10, #dmg_s_ovf_bad_len
+    stp x9, x10, [x24, #16]
+.drp_err_ready:
+    mov x0, #1
+.drp_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// dmg_decode_record(x0 = payload_p, x1 = payload_n, x2 = DB_VAL *vals, x3 = max_cols, x4 = uint64_t *ncols_out)
+// Strict SQLite record decoder (exact match to conflict/sqlite.rt::decode_record: rejects serial 10/11,
+// truncated header/body, or trailing unconsumed bytes). Returns 0 ok, 1 invalid.
+.p2align 2
+dmg_decode_record:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..103] = varint scratch
+    mov x19, x0                     // payload_p
+    mov x20, x1                     // payload_n
+    mov x21, x2                     // vals
+    mov x22, x3                     // max_cols
+    mov x23, x4                     // ncols_out
+
+    mov x0, x19
+    mov x1, x20
+    mov x2, #0
+    add x3, sp, #96
+    bl dmg_varint
+    ldr x24, [sp, #96]              // hdr_len
+    cbz x0, .ddr_bad
+    mov x25, x0                     // hdr_at
+    cmp x24, x25
+    b.lo .ddr_bad
+    cmp x24, x20
+    b.hi .ddr_bad
+
+    // Walk header serial types, simultaneously advancing body_at from hdr_len!
+    mov x26, x24                    // body_at = hdr_len
+    mov x27, #0                     // col_idx
+1:  cmp x25, x24
+    b.hs 2f
+    mov x0, x19
+    mov x1, x24                     // limit to hdr_len
+    mov x2, x25
+    add x3, sp, #96
+    bl dmg_varint
+    ldr x28, [sp, #96]              // st (serial type)
+    cbz x0, .ddr_bad
+    mov x25, x0
+    // Determine width & type from serial type x28
+    cmp x28, #0
+    b.eq .ddr_t_null
+    cmp x28, #8
+    b.eq .ddr_t_zero
+    cmp x28, #9
+    b.eq .ddr_t_one
+    cmp x28, #7
+    b.eq .ddr_t_f64
+    cmp x28, #10
+    b.eq .ddr_bad
+    cmp x28, #11
+    b.eq .ddr_bad
+    cmp x28, #12
+    b.hs .ddr_t_strblob
+    // Integer widths: st 1->1, 2->2, 3->3, 4->4, 5->6, 6->8
+    mov x9, x28
+    cmp x28, #5
+    b.ne 11f
+    mov x9, #6
+    b 12f
+11: cmp x28, #6
+    b.ne 12f
+    mov x9, #8
+12: add x10, x26, x9
+    cmp x10, x20
+    b.hi .ddr_bad
+    // Decode signed BE int of x9 bytes at x19 + x26
+    ldrsb x11, [x19, x26]
+    mov x12, #1
+13: cmp x12, x9
+    b.hs 14f
+    add x13, x26, x12
+    ldrb w14, [x19, x13]
+    orr x11, x14, x11, lsl #8
+    add x12, x12, #1
+    b 13b
+14: mov x26, x10
+    cmp x27, x22
+    b.hs 19f
+    mov x12, #DV_SIZE
+    madd x13, x27, x12, x21
+    mov x14, #DB_VAL_INT
+    str x14, [x13, #DV_TYPE]
+    str x11, [x13, #DV_INT]
+    b 19f
+
+.ddr_t_null:
+    cmp x27, x22
+    b.hs 19f
+    mov x12, #DV_SIZE
+    madd x13, x27, x12, x21
+    str xzr, [x13, #DV_TYPE]
+    stp xzr, xzr, [x13, #DV_PTR]
+    b 19f
+.ddr_t_zero:
+    mov x11, #0
+    b 15f
+.ddr_t_one:
+    mov x11, #1
+15: cmp x27, x22
+    b.hs 19f
+    mov x12, #DV_SIZE
+    madd x13, x27, x12, x21
+    mov x14, #DB_VAL_INT
+    str x14, [x13, #DV_TYPE]
+    str x11, [x13, #DV_INT]
+    b 19f
+.ddr_t_f64:
+    add x10, x26, #8
+    cmp x10, x20
+    b.hi .ddr_bad
+    mov x26, x10
+    cmp x27, x22
+    b.hs 19f
+    mov x12, #DV_SIZE
+    madd x13, x27, x12, x21
+    mov x14, #DB_VAL_FLOAT
+    str x14, [x13, #DV_TYPE]
+    b 19f
+.ddr_t_strblob:
+    sub x9, x28, #12
+    lsr x9, x9, #1                  // width = (st - 12) / 2
+    add x10, x26, x9
+    cmp x10, x20
+    b.hi .ddr_bad
+    cmp x27, x22
+    b.hs 18f
+    mov x12, #DV_SIZE
+    madd x13, x27, x12, x21
+    mov x14, #DB_VAL_BLOB
+    tbz x28, #0, 17f
+    mov x14, #DB_VAL_TEXT
+17: str x14, [x13, #DV_TYPE]
+    add x15, x19, x26
+    stp x15, x9, [x13, #DV_PTR]
+18: mov x26, x10
+19: add x27, x27, #1
+    b 1b
+
+2:  cmp x25, x24
+    b.ne .ddr_bad
+    cmp x26, x20
+    b.ne .ddr_bad                   // trailing bytes -> invalid record
+    cbz x23, 3f
+    str x27, [x23]
+3:  mov x0, #0
+    b .ddr_ret
+.ddr_bad:
+    mov x0, #1
+.ddr_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// dmg_walk_table(x0 = DMG_DB *, x1 = root, x2 = is_schema, x3 = cb(rowid, page_no, vals, ncols, ctx), x4 = ctx_and_err)
+// ctx_and_err points to { void *cb_ctx; STR err_out; } (24 bytes).
+// Callback returns 0 to continue, 1 to stop early, -1 on error (err_out filled).
+// Returns 0 ok, 1 error (err_out filled).
+.p2align 2
+dmg_walk_table:
+    sub sp, sp, #352
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = is_schema
+    // [sp, #104]      = cb
+    // [sp, #112]      = ctx_and_err
+    // [sp, #120..127] = page_p
+    // [sp, #128..159] = STR payload_and_err[2]
+    // [sp, #160..167] = plen / rowid scratch
+    // [sp, #168..175] = ncols
+    // [sp, #176..319] = DB_VAL vals[6] (6 * 24 = 144 bytes)
+    // [sp, #320..343] = DVEC stack (u64 pnos)
+    // [sp, #344..351] = seen_bitset_ptr (for pno < 65536 -> 8KB)
+    mov x19, x0                     // ddb
+    mov x20, x1                     // root
+    str x2, [sp, #96]
+    str x3, [sp, #104]
+    str x4, [sp, #112]
+
+    // Allocate 8KB seen bitset (covers pages 0..65535; reject >65535? or check)
+    mov x0, #8192
+    bl SYM(arena_alloc)
+    str x0, [sp, #344]
+
+    stp xzr, xzr, [sp, #320]
+    str xzr, [sp, #336]
+    add x0, sp, #320
+    mov x1, #8
+    bl dmg_vec_push
+    str x20, [x0]
+
+.dwt_pop:
+    ldr x9, [sp, #(320 + DVEC_LEN)]
+    cbz x9, .dwt_ok
+    sub x9, x9, #1
+    str x9, [sp, #(320 + DVEC_LEN)]
+    ldr x10, [sp, #(320 + DVEC_PTR)]
+    ldr x20, [x10, x9, lsl #3]      // pno
+
+    // Cycle check (if pno < 65536)
+    cmp x20, #65536
+    b.hs 1f
+    ldr x11, [sp, #344]
+    lsr x12, x20, #3
+    and x13, x20, #7
+    mov w14, #1
+    lsl w14, w14, w13
+    ldrb w15, [x11, x12]
+    tst w15, w14
+    b.ne .dwt_cycle
+    orr w15, w15, w14
+    strb w15, [x11, x12]
+
+1:  // Fetch page
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #120
+    ldr x3, [sp, #112]
+    add x3, x3, #8                  // err_out
+    bl dmg_fetch_page
+    cbnz x0, .dwt_err
+
+    // Validate B-tree header (is_index = 0)
+    ldr x0, [sp, #120]
+    mov x1, x20
+    ldr x2, [x19, #DD_USABLE]
+    mov x3, #0
+    ldr x4, [sp, #112]
+    add x4, x4, #8
+    bl dmg_validate_btree_header
+    tbnz x0, #63, .dwt_err
+    and x21, x0, #0xff              // ptype
+    ubfx x22, x0, #16, #16          // cells
+    ubfx x23, x0, #32, #16          // hdr_off
+    ldr x24, [sp, #120]             // page_p
+
+    cmp x21, #0x05
+    b.ne .dwt_leaf
+
+    // Interior table page: push right_child, then left_child[cells-1..0]
+    mov x0, x24
+    add x1, x23, #8
+    bl dmg_u32_be
+    mov x25, x0
+    add x0, sp, #320
+    mov x1, #8
+    bl dmg_vec_push
+    str x25, [x0]
+
+    add x26, x23, #12               // ptr_start
+    mov x27, x22                    // i = cells
+2:  cbz x27, .dwt_pop
+    sub x27, x27, #1
+    mov x0, x24
+    add x1, x26, x27, lsl #1
+    bl dmg_u16_be
+    mov x1, x0                      // cp
+    ldr x9, [x19, #DD_USABLE]
+    add x10, x1, #4
+    cmp x10, x9
+    b.hi .dwt_cell_past
+    mov x0, x24
+    bl dmg_u32_be
+    mov x25, x0                     // left_child
+    add x0, sp, #320
+    mov x1, #8
+    bl dmg_vec_push
+    str x25, [x0]
+    b 2b
+
+.dwt_leaf:
+    add x26, x23, #8                // ptr_start
+    mov x27, #0                     // i = 0
+3:  cmp x27, x22
+    b.hs .dwt_pop
+    mov x0, x24
+    add x1, x26, x27, lsl #1
+    bl dmg_u16_be
+    mov x28, x0                     // cp
+    ldr x25, [x19, #DD_USABLE]
+
+    // plen varint
+    mov x0, x24
+    mov x1, x25
+    mov x2, x28
+    add x3, sp, #160
+    bl dmg_varint
+    cbz x0, .dwt_trunc_var
+    mov x28, x0                     // next1
+    ldr x21, [sp, #160]             // plen
+
+    // rowid varint
+    mov x0, x24
+    mov x1, x25
+    mov x2, x28
+    add x3, sp, #160
+    bl dmg_varint
+    cbz x0, .dwt_trunc_rid
+    mov x28, x0                     // next2
+    ldr x25, [sp, #160]             // rowid
+
+    // Read payload (inline or overflow)
+    mov x0, x19
+    mov x1, x24
+    mov x2, x28
+    mov x3, x21                     // total (is_index=0)
+    add x4, sp, #128
+    bl dmg_read_payload
+    cbnz x0, .dwt_copy_perr
+
+    // Decode SQLite record (up to 6 columns)
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #176
+    mov x3, #6
+    add x4, sp, #168
+    bl dmg_decode_record
+    cbnz x0, .dwt_bad_rec
+
+    // Invoke callback if non-NULL: cb(rowid, page_no, vals, ncols, cb_ctx)
+    ldr x9, [sp, #104]
+    cbz x9, 4f
+    mov x0, x25
+    mov x1, x20
+    add x2, sp, #176
+    ldr x3, [sp, #168]
+    ldr x10, [sp, #112]
+    ldr x4, [x10]
+    blr x9
+    cmp x0, #1
+    b.eq .dwt_ok
+    tbnz x0, #63, .dwt_err
+4:  add x27, x27, #1
+    b 3b
+
+.dwt_cycle:
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_cycle
+    mov x1, #dmg_s_cycle_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    mov x0, x21
+    ldr x1, [sp, #112]
+    add x1, x1, #8
+    bl SYM(out_taken)
+    b .dwt_err
+
+.dwt_cell_past:
+    ADDR x9, dmg_s_cell_past
+    mov x10, #dmg_s_cell_past_len
+    ldr x11, [sp, #112]
+    stp x9, x10, [x11, #8]
+    b .dwt_err
+
+.dwt_trunc_var:
+    ADDR x9, dmg_s_trunc_var
+    mov x10, #dmg_s_trunc_var_len
+    ldr x11, [sp, #112]
+    stp x9, x10, [x11, #8]
+    b .dwt_err
+
+.dwt_trunc_rid:
+    ADDR x9, dmg_s_trunc_rid
+    mov x10, #dmg_s_trunc_rid_len
+    ldr x11, [sp, #112]
+    stp x9, x10, [x11, #8]
+    b .dwt_err
+
+.dwt_copy_perr:
+    ldp x9, x10, [sp, #144]
+    ldr x11, [sp, #112]
+    stp x9, x10, [x11, #8]
+    b .dwt_err
+
+.dwt_bad_rec:
+    ldr x9, [sp, #96]               // is_schema
+    cbz x9, 5f
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_sm_rec1
+    mov x1, #dmg_s_sm_rec1_len
+    bl SYM(out_bytes)
+    mov x0, x25                     // rowid
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_sm_rec2
+    mov x1, #dmg_s_sm_rec2_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    ldr x1, [sp, #112]
+    add x1, x1, #8
+    bl SYM(out_taken)
+    b .dwt_err
+5:  ADDR x9, dmg_s_bad_rec
+    mov x10, #dmg_s_bad_rec_len
+    ldr x11, [sp, #112]
+    stp x9, x10, [x11, #8]
+    b .dwt_err
+
+.dwt_ok:
+    mov x0, #0
+    b .dwt_ret
+.dwt_err:
+    mov x0, #1
+.dwt_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #352
+    ret
+
+// dmg_idx_has_pending_key(x0 = DMG_DB *, x1 = idx_root) -> 1 if idx_metadata_key contains sync_merge_pending_v1/v2, else 0.
+.p2align 2
+dmg_idx_has_pending_key:
+    sub sp, sp, #288
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..103]  = page_p
+    // [sp, #104..135] = payload_and_err[2]
+    // [sp, #136..143] = plen scratch
+    // [sp, #144..151] = ncols
+    // [sp, #152..199] = DB_VAL vals[2] (48B)
+    // [sp, #200..215] = dummy err STR
+    // [sp, #216..239] = DVEC stack
+    // [sp, #240..247] = seen_bitset
+    mov x19, x0                     // ddb
+    mov x20, x1                     // root
+    mov x0, #8192
+    bl SYM(arena_alloc)
+    str x0, [sp, #240]
+    stp xzr, xzr, [sp, #216]
+    str xzr, [sp, #232]
+    add x0, sp, #216
+    mov x1, #8
+    bl dmg_vec_push
+    str x20, [x0]
+
+.dip_pop:
+    ldr x9, [sp, #(216 + DVEC_LEN)]
+    cbz x9, .dip_no
+    sub x9, x9, #1
+    str x9, [sp, #(216 + DVEC_LEN)]
+    ldr x10, [sp, #(216 + DVEC_PTR)]
+    ldr x20, [x10, x9, lsl #3]
+    cmp x20, #65536
+    b.hs .dip_no
+    ldr x11, [sp, #240]
+    lsr x12, x20, #3
+    and x13, x20, #7
+    mov w14, #1
+    lsl w14, w14, w13
+    ldrb w15, [x11, x12]
+    tst w15, w14
+    b.ne .dip_no
+    orr w15, w15, w14
+    strb w15, [x11, x12]
+
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #96
+    add x3, sp, #200
+    bl dmg_fetch_page
+    cbnz x0, .dip_no
+    ldr x0, [sp, #96]
+    mov x1, x20
+    ldr x2, [x19, #DD_USABLE]
+    mov x3, #1                      // is_index
+    add x4, sp, #200
+    bl dmg_validate_btree_header
+    tbnz x0, #63, .dip_no
+    and x21, x0, #0xff
+    ubfx x22, x0, #16, #16
+    ubfx x23, x0, #32, #16
+    ldr x24, [sp, #96]
+
+    cmp x21, #0x02
+    b.ne .dip_leaf
+    mov x0, x24
+    add x1, x23, #8
+    bl dmg_u32_be
+    mov x25, x0
+    add x0, sp, #216
+    mov x1, #8
+    bl dmg_vec_push
+    str x25, [x0]
+    add x26, x23, #12
+    mov x27, x22
+1:  cbz x27, .dip_pop
+    sub x27, x27, #1
+    mov x0, x24
+    add x1, x26, x27, lsl #1
+    bl dmg_u16_be
+    mov x28, x0
+    ldr x9, [x19, #DD_USABLE]
+    add x10, x28, #4
+    cmp x10, x9
+    b.hi .dip_no
+    mov x0, x24
+    mov x1, x28
+    bl dmg_u32_be
+    mov x25, x0
+    add x0, sp, #216
+    mov x1, #8
+    bl dmg_vec_push
+    str x25, [x0]
+    add x2, x28, #4
+    b 5f
+
+.dip_leaf:
+    add x26, x23, #8
+    mov x27, #0
+2:  cmp x27, x22
+    b.hs .dip_pop
+    mov x0, x24
+    add x1, x26, x27, lsl #1
+    bl dmg_u16_be
+    mov x2, x0
+5:  // Check key at offset x2 in x24
+    mov x0, x24
+    ldr x1, [x19, #DD_USABLE]
+    add x3, sp, #136
+    bl dmg_varint
+    cbz x0, 6f
+    mov x2, x0
+    ldr x3, [sp, #136]
+    orr x3, x3, #(1 << 63)          // is_index = 1
+    mov x0, x19
+    mov x1, x24
+    add x4, sp, #104
+    bl dmg_read_payload
+    cbnz x0, 6f
+    ldp x0, x1, [sp, #104]
+    add x2, sp, #152
+    mov x3, #2
+    add x4, sp, #144
+    bl dmg_decode_record
+    cbnz x0, 6f
+    ldr x9, [sp, #144]
+    cbz x9, 6f
+    ldr x9, [sp, #(152 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 6f
+    ldp x0, x9, [sp, #(152 + DV_PTR)]
+    mov x10, #dmg_k_pend1_len
+    cmp x9, x10
+    b.ne 6f
+    ADDR x1, dmg_k_pend1
+    mov x2, #dmg_k_pend1_len
+    bl SYM(k_equal)
+    cbnz x0, .dip_yes
+    ldp x0, x9, [sp, #(152 + DV_PTR)]
+    ADDR x1, dmg_k_pend2
+    mov x2, #dmg_k_pend2_len
+    bl SYM(k_equal)
+    cbnz x0, .dip_yes
+6:  cmp x21, #0x02
+    b.eq 1b
+    add x27, x27, #1
+    b 2b
+
+.dip_yes:
+    mov x0, #1
+    b .dip_ret
+.dip_no:
+    mov x0, #0
+.dip_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #288
+    ret
+
+
+// ---- Stage 3: SQL Lexer, CREATE INDEX Parser, and sqlite_master Validator ----
+
+// dmg_skip_sql_ws(x0 = buf, x1 = len, x2 = at) -> x0 = new at
+.p2align 2
+dmg_skip_sql_ws:
+.dsw_loop:
+    cmp x2, x1
+    b.hs 9f
+    ldrb w3, [x0, x2]
+    cmp w3, #' '
+    b.eq 1f
+    cmp w3, #'\t'
+    b.eq 1f
+    cmp w3, #'\n'
+    b.eq 1f
+    cmp w3, #'\r'
+    b.eq 1f
+    // Check "--" line comment
+    cmp w3, #'-'
+    b.ne 2f
+    add x4, x2, #1
+    cmp x4, x1
+    b.hs 9f
+    ldrb w5, [x0, x4]
+    cmp w5, #'-'
+    b.ne 9f
+    add x2, x2, #2
+11: cmp x2, x1
+    b.hs .dsw_loop
+    ldrb w3, [x0, x2]
+    add x2, x2, #1
+    cmp w3, #'\n'
+    b.ne 11b
+    b .dsw_loop
+2:  // Check "/*" block comment
+    cmp w3, #'/'
+    b.ne 9f
+    add x4, x2, #1
+    cmp x4, x1
+    b.hs 9f
+    ldrb w5, [x0, x4]
+    cmp w5, #'*'
+    b.ne 9f
+    add x2, x2, #2
+21: add x4, x2, #1
+    cmp x4, x1
+    b.hs 22f
+    ldrb w3, [x0, x2]
+    ldrb w5, [x0, x4]
+    cmp w3, #'*'
+    b.ne 23f
+    cmp w5, #'/'
+    b.ne 23f
+    add x2, x2, #2
+    b .dsw_loop
+23: add x2, x2, #1
+    b 21b
+22: mov x2, x1
+    b 9f
+1:  add x2, x2, #1
+    b .dsw_loop
+9:  mov x0, x2
+    ret
+
+// dmg_is_sql_kw(x0 = p, x1 = n) -> 1 if ASCII case-insensitive match to any SQL_KEYWORDS, else 0.
+.p2align 2
+dmg_is_sql_kw:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, dmg_sql_keywords
+1:  ldrb w9, [x21]
+    cbz w9, 8f
+    mov x0, x21
+    bl dmg_c_len
+    mov x22, x0
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl dmg_eq_ci
+    cbnz x0, 9f
+    add x21, x21, x22
+    add x21, x21, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #1
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dmg_take_sql_word(x0 = buf, x1 = len, x2 = start, x3 = STR *word_out, x4 = uint64_t *quoted_out) -> next_off (>=1) or 0 on fail.
+.p2align 2
+dmg_take_sql_word:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0                     // buf
+    mov x20, x1                     // len
+    mov x21, x3                     // word_out
+    mov x22, x4                     // quoted_out
+    bl dmg_skip_sql_ws
+    mov x23, x0                     // at
+    cmp x23, x20
+    b.hs .dtsw_fail
+    ldrb w24, [x19, x23]
+    // Quoted identifier: '"', '`', or '['
+    cmp w24, #'"'
+    b.eq 10f
+    cmp w24, #'`'
+    b.eq 10f
+    cmp w24, #'['
+    b.ne 20f
+    mov w24, #']'                   // close char
+10: add x23, x23, #1                // cur
+    // Allocate worst-case len - cur bytes in arena
+    sub x0, x20, x23
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x25, x0                     // dst start
+    mov x9, x0                      // dst cur
+11: cmp x23, x20
+    b.hs .dtsw_fail
+    ldrb w10, [x19, x23]
+    cmp w10, w24
+    b.ne 13f
+    cmp w24, #']'
+    b.eq 12f
+    add x11, x23, #1
+    cmp x11, x20
+    b.hs 12f
+    ldrb w12, [x19, x11]
+    cmp w12, w24
+    b.ne 12f
+    strb w24, [x9], #1
+    add x23, x23, #2
+    b 11b
+12: sub x10, x9, x25
+    stp x25, x10, [x21]
+    mov x9, #1
+    cbz x22, 125f
+    str x9, [x22]
+125:
+    add x0, x23, #1
+    b .dtsw_ret
+13: strb w10, [x9], #1
+    add x23, x23, #1
+    b 11b
+
+20: // Bare identifier: [A-Za-z_][A-Za-z0-9_]*, rejecting trailing '$'
+    sub w9, w24, #'A'
+    cmp w9, #25
+    b.ls 21f
+    sub w9, w24, #'a'
+    cmp w9, #25
+    b.ls 21f
+    cmp w24, #'_'
+    b.ne .dtsw_fail
+21: mov x25, x23                    // start
+    add x23, x23, #1
+22: cmp x23, x20
+    b.hs 24f
+    ldrb w10, [x19, x23]
+    sub w9, w10, #'A'
+    cmp w9, #25
+    b.ls 23f
+    sub w9, w10, #'a'
+    cmp w9, #25
+    b.ls 23f
+    sub w9, w10, #'0'
+    cmp w9, #9
+    b.ls 23f
+    cmp w10, #'_'
+    b.ne 24f
+23: add x23, x23, #1
+    b 22b
+24: cmp x23, x20
+    b.hs 25f
+    ldrb w10, [x19, x23]
+    cmp w10, #'$'
+    b.eq .dtsw_fail
+25: add x9, x19, x25
+    sub x10, x23, x25
+    stp x9, x10, [x21]
+    cbz x22, 26f
+    str xzr, [x22]
+26: mov x0, x23
+    b .dtsw_ret
+
+.dtsw_fail:
+    mov x0, #0
+.dtsw_ret:
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dmg_take_sql_ident(x0 = buf, x1 = len, x2 = start, x3 = STR *ident_out) -> next_off (>=1) or 0 on fail.
+.p2align 2
+dmg_take_sql_ident:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = quoted
+    mov x19, x3
+    add x4, sp, #32
+    bl dmg_take_sql_word
+    cbz x0, 9f
+    mov x20, x0
+    ldr x9, [sp, #32]
+    cbnz x9, 8f                     // quoted -> always valid ident
+    ldp x0, x1, [x19]
+    bl dmg_is_sql_kw
+    cbnz x0, 9f
+8:  mov x0, x20
+    b 10f
+9:  mov x0, #0
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dmg_parse_create_index(x0 = sql_p, x1 = sql_n, x2 = STR out_idx_tbl[2], x3 = DVEC *cols_out)
+// Parses CREATE [UNIQUE] INDEX [IF NOT EXISTS] <idx> ON <tbl> (<cols>) [WHERE ...].
+// Returns: 0 ok, 1 definitely invalid CREATE INDEX SQL (emit error), 2 expression/complex index (conservative skip).
+.p2align 2
+dmg_parse_create_index:
+    sub sp, sp, #128
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]  = STR tmp word
+    // [sp, #80..87]  = quoted
+    // [sp, #88..103] = STR col
+    // [sp, #104]     = lparen_pos (after ON tbl '(')
+    mov x19, x0                     // sql_p
+    mov x20, x1                     // sql_n
+    mov x21, x2                     // out_idx_tbl[2]
+    mov x22, x3                     // cols_out DVEC
+    stp xzr, xzr, [x22, #DVEC_PTR]
+    str xzr, [x22, #DVEC_CAP]
+
+    // "CREATE"
+    mov x0, x19
+    mov x1, x20
+    mov x2, #0
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x23, x0
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_create
+    mov x3, #dmg_k_create_len
+    bl dmg_eq_ci
+    cbz x0, .dpci_bad
+
+    // Optional "UNIQUE", then "INDEX"
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x23, x0
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_unique
+    mov x3, #dmg_k_unique_len
+    bl dmg_eq_ci
+    cbz x0, 1f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x23, x0
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+1:  ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_index
+    mov x3, #dmg_k_index_len
+    bl dmg_eq_ci
+    cbz x0, .dpci_bad
+
+    // Optional "IF NOT EXISTS"
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x24, x0
+    ldr x9, [sp, #80]
+    cbnz x9, 2f
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_if
+    mov x3, #dmg_k_if_len
+    bl dmg_eq_ci
+    cbz x0, 2f
+    // Expect NOT EXISTS
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x24, x0
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_not
+    mov x3, #dmg_k_not_len
+    bl dmg_eq_ci
+    cbz x0, .dpci_bad
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x24, x0
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_exists
+    mov x3, #dmg_k_exists_len
+    bl dmg_eq_ci
+    cbz x0, .dpci_bad
+    mov x23, x24
+
+2:  // <idx_name>
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    mov x3, x21                     // out_idx_tbl[0]
+    bl dmg_take_sql_ident
+    cbz x0, .dpci_bad
+    mov x23, x0
+
+    // Optional schema qualifier? If next non-ws is '.', defer conservatively (2)
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    cmp w9, #'.'
+    b.eq .dpci_expr
+
+    // "ON"
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    mov x23, x0
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_on
+    mov x3, #dmg_k_on_len
+    bl dmg_eq_ci
+    cbz x0, .dpci_bad
+
+    // <tbl_name>
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, x21, #16                // out_idx_tbl[1]
+    bl dmg_take_sql_ident
+    cbz x0, .dpci_bad
+    mov x23, x0
+
+    // '('
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    cmp w9, #'('
+    b.ne .dpci_bad
+    add x23, x23, #1
+    str x23, [sp, #104]             // save start of column list
+
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    cmp w9, #')'
+    b.eq .dpci_bad                  // empty ()
+
+.dpci_col_loop:
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    // Numeric literal column (e.g. "1") vs ident
+    sub w10, w9, #'0'
+    cmp w10, #9
+    b.hi 30f
+    add x23, x23, #1
+29: cmp x23, x20
+    b.hs 35f
+    ldrb w9, [x19, x23]
+    sub w10, w9, #'0'
+    cmp w10, #9
+    b.ls 291f
+    // Reject 1abc / 1_ / 1$
+    sub w10, w9, #'A'
+    cmp w10, #25
+    b.ls .dpci_bad
+    sub w10, w9, #'a'
+    cmp w10, #25
+    b.ls .dpci_bad
+    cmp w9, #'_'
+    b.eq .dpci_bad
+    cmp w9, #'$'
+    b.eq .dpci_bad
+    b 35f
+291:
+    add x23, x23, #1
+    b 29b
+
+30: // Column ident
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #88
+    bl dmg_take_sql_ident
+    cbz x0, .dpci_maybe_expr
+    mov x23, x0
+    // If immediately followed by '(' or '+' or '-' or '|' -> expression index (e.g. lower(id)) -> conservative 2!
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    cmp w9, #'('
+    b.eq .dpci_expr
+    cmp w9, #'+'
+    b.eq .dpci_expr
+    cmp w9, #'-'
+    b.eq .dpci_expr
+    cmp w9, #'|'
+    b.eq .dpci_expr
+    // Push column name into cols_out
+    mov x0, x22
+    mov x1, #16
+    bl dmg_vec_push
+    ldp x9, x10, [sp, #88]
+    stp x9, x10, [x0]
+
+35: // Optional COLLATE <ident> and ASC|DESC
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, 38f
+    mov x24, x0
+    ldr x9, [sp, #80]
+    cbnz x9, 38f
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_collate
+    mov x3, #dmg_k_collate_len
+    bl dmg_eq_ci
+    cbz x0, 36f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    add x3, sp, #64
+    bl dmg_take_sql_ident
+    cbz x0, .dpci_bad
+    mov x23, x0
+    // Check ASC/DESC after COLLATE
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, 38f
+    mov x24, x0
+    ldr x9, [sp, #80]
+    cbnz x9, 38f
+36: ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_asc
+    mov x3, #dmg_k_asc_len
+    bl dmg_eq_ci
+    cbnz x0, 37f
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_desc
+    mov x3, #dmg_k_desc_len
+    bl dmg_eq_ci
+    cbz x0, 38f
+37: mov x23, x24
+
+38: mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    cmp w9, #','
+    b.ne 39f
+    add x23, x23, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_bad
+    ldrb w9, [x19, x23]
+    cmp w9, #')'
+    b.eq .dpci_bad                  // trailing comma
+    b .dpci_col_loop
+39: cmp w9, #')'
+    b.ne .dpci_bad
+    add x23, x23, #1
+
+    // Tail: optional ';' or WHERE ...
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs .dpci_ok
+    ldrb w9, [x19, x23]
+    cmp w9, #';'
+    b.ne 40f
+    add x23, x23, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    cmp x0, x20
+    b.hs .dpci_ok
+    b .dpci_bad
+40: mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #64
+    add x4, sp, #80
+    bl dmg_take_sql_word
+    cbz x0, .dpci_bad
+    ldr x9, [sp, #80]
+    cbnz x9, .dpci_bad
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dmg_k_where
+    mov x3, #dmg_k_where_len
+    bl dmg_eq_ci
+    cbnz x0, .dpci_ok
+    b .dpci_bad
+
+.dpci_maybe_expr:
+    // If starts with '(' or '\'' (expression / string literal in index) -> conservative 2
+    ldrb w9, [x19, x23]
+    cmp w9, #'('
+    b.eq .dpci_expr
+    cmp w9, #'\''
+    b.eq .dpci_expr
+    b .dpci_bad
+
+.dpci_ok:
+    mov x0, #0
+    b .dpci_ret
+.dpci_bad:
+    mov x0, #1
+    b .dpci_ret
+.dpci_expr:
+    mov x0, #2
+.dpci_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #128
+    ret
+
+// dmg_table_has_column(x0 = tbl_sql_p, x1 = tbl_sql_n, x2 = col_p, x3 = col_n) -> 1 if found, 0 else.
+.p2align 2
+dmg_table_has_column:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #72..87] = STR word
+    mov x19, x0                     // sql_p
+    mov x20, x1                     // sql_n
+    mov x21, x2                     // col_p
+    mov x22, x3                     // col_n
+    mov x23, #0                     // at
+1:  cmp x23, x20
+    b.hs 90f
+    ldrb w9, [x19, x23]
+    cmp w9, #'('
+    b.eq 2f
+    add x23, x23, #1
+    b 1b
+2:  mov x24, #0                     // depth
+    mov x25, #0                     // expect_col
+3:  cmp x23, x20
+    b.hs 90f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl dmg_skip_sql_ws
+    mov x23, x0
+    cmp x23, x20
+    b.hs 90f
+    ldrb w9, [x19, x23]
+    cbz w9, 90f
+    cmp w9, #'('
+    b.ne 4f
+    add x24, x24, #1
+    add x23, x23, #1
+    cmp x24, #1
+    b.ne 3b
+    mov x25, #1
+    b 3b
+4:  cmp w9, #')'
+    b.ne 5f
+    cbz x24, 90f
+    sub x24, x24, #1
+    add x23, x23, #1
+    cbz x24, 90f
+    b 3b
+5:  cmp w9, #','
+    b.ne 6f
+    cmp x24, #1
+    b.ne 6f
+    add x23, x23, #1
+    mov x25, #1
+    b 3b
+6:  cmp w9, #'\''
+    b.ne 7f
+    add x23, x23, #1
+61: cmp x23, x20
+    b.hs 3b
+    ldrb w9, [x19, x23]
+    add x23, x23, #1
+    cmp w9, #'\''
+    b.ne 61b
+    cmp x23, x20
+    b.hs 3b
+    ldrb w9, [x19, x23]
+    cmp w9, #'\''
+    b.ne 3b
+    add x23, x23, #1
+    b 61b
+7:  cmp x24, #1
+    b.ne 8f
+    cbz x25, 8f
+    mov x25, #0
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    add x3, sp, #72
+    mov x4, #0
+    bl dmg_take_sql_word
+    cbz x0, 8f
+    mov x23, x0
+    ldp x0, x1, [sp, #72]
+    mov x2, x21
+    mov x3, x22
+    bl dmg_eq_ci
+    cbnz x0, 80f
+    b 3b
+8:  add x23, x23, #1
+    b 3b
+80: mov x0, #1
+    b 99f
+90: mov x0, #0
+99: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dmg_count_autoindexes(x0 = sql_p, x1 = sql_n) -> x0 = count (exact match to conflict/sqlite.rt::count_table_autoindexes)
+.p2align 2
+dmg_count_autoindexes:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // sql_p
+    mov x20, x1                     // sql_n
+    mov x21, #0                     // count
+    mov x22, #0                     // at
+1:  cmp x22, x20
+    b.hs 9f
+    sub x9, x20, x22
+    cmp x9, #6
+    b.lo 2f
+    add x0, x19, x22
+    ADDR x1, dmg_k_UNIQUE
+    mov x2, #6
+    bl SYM(k_equal)
+    cbz x0, 2f
+    add x21, x21, #1
+    b 3f
+2:  sub x9, x20, x22
+    cmp x9, #11
+    b.lo 3f
+    add x0, x19, x22
+    ADDR x1, dmg_k_PK
+    mov x2, #11
+    bl SYM(k_equal)
+    cbz x0, 3f
+    // Check if preceded by "INTEGER " (8 bytes)
+    cmp x22, #8
+    b.lo 21f
+    add x0, x19, x22
+    sub x0, x0, #8
+    ADDR x1, dmg_k_INTEGER_SP
+    mov x2, #8
+    bl SYM(k_equal)
+    cbnz x0, 3f
+21: add x21, x21, #1
+3:  add x22, x22, #1
+    b 1b
+9:  mov x0, x21
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dmg_parse_autoindex_slot(x0 = idx_p, x1 = idx_n, x2 = tbl_p, x3 = tbl_n) -> x0 = slot (>=0) or -1 if not autoindex name
+.p2align 2
+dmg_parse_autoindex_slot:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // idx_p
+    mov x20, x1                     // idx_n
+    mov x21, x2                     // tbl_p
+    mov x22, x3                     // tbl_n
+    // Prefix: "sqlite_autoindex_" (17) + tbl_name + "_" (1) + digits (>=1)
+    add x9, x22, #19
+    cmp x20, x9
+    b.lo 9f
+    mov x0, x19
+    mov x1, #17
+    ADDR x2, dmg_k_auto_pfx
+    mov x3, #17
+    bl dmg_eq_ci
+    cbz x0, 9f
+    add x0, x19, #17
+    mov x1, x22
+    mov x2, x21
+    mov x3, x22
+    bl dmg_eq_ci
+    cbz x0, 9f
+    add x9, x22, #17
+    ldrb w10, [x19, x9]
+    cmp w10, #'_'
+    b.ne 9f
+    add x9, x9, #1                  // start of digits
+    mov x10, #0                     // val
+    mov x11, #10
+1:  cmp x9, x20
+    b.hs 8f
+    ldrb w12, [x19, x9]
+    sub w12, w12, #'0'
+    cmp w12, #9
+    b.hi 9f
+    mul x10, x10, x11
+    add x10, x10, x12
+    add x9, x9, #1
+    b 1b
+8:  mov x0, x10
+    b 10f
+9:  mov x0, #-1
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dmg_schema_row_cb(x0 = rowid, x1 = page_no, x2 = DB_VAL *vals, x3 = ncols, x4 = DSW *) -> 0 ok.
+.p2align 2
+dmg_schema_row_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0                     // rowid
+    mov x20, x1                     // page_no
+    mov x21, x2                     // vals
+    mov x22, x3                     // ncols
+    mov x23, x4                     // dsw
+    ldr x24, [x23, #DSW_DDB]        // ddb
+
+    add x0, x23, #DSW_VEC
+    mov x1, #DI_SIZE
+    bl dmg_vec_push
+    mov x25, x0                     // DMG_ITEM *it
+    str x19, [x25, #DI_ROWID]
+    str x20, [x25, #DI_PAGE]
+
+    // col 0: type
+    cmp x22, #1
+    b.lo 1f
+    ldr x9, [x21, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1f
+    ldp x0, x1, [x21, #DV_PTR]
+    ldr w2, [x24, #DD_ENCODING]
+    add x3, x25, #DI_TYPE
+    bl dmg_decode_text
+1:  // col 1: name
+    cmp x22, #2
+    b.lo 2f
+    ldr x9, [x21, #(1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 2f
+    ldp x0, x1, [x21, #(1 * DV_SIZE + DV_PTR)]
+    ldr w2, [x24, #DD_ENCODING]
+    add x3, x25, #DI_NAME
+    bl dmg_decode_text
+2:  // col 2: tbl_name
+    cmp x22, #3
+    b.lo 3f
+    ldr x9, [x21, #(2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 3f
+    ldp x0, x1, [x21, #(2 * DV_SIZE + DV_PTR)]
+    ldr w2, [x24, #DD_ENCODING]
+    add x3, x25, #DI_TBL
+    bl dmg_decode_text
+3:  // col 3: rootpage
+    cmp x22, #4
+    b.lo 4f
+    ldr x9, [x21, #(3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 4f
+    ldr x9, [x21, #(3 * DV_SIZE + DV_INT)]
+    str x9, [x25, #DI_ROOT]
+4:  // col 4: sql
+    cmp x22, #5
+    b.lo 5f
+    ldr x9, [x21, #(4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 5f
+    ldp x0, x1, [x21, #(4 * DV_SIZE + DV_PTR)]
+    ldr w2, [x24, #DD_ENCODING]
+    add x3, x25, #DI_SQL
+    bl dmg_decode_text
+5:  mov x0, #0
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dmg_is_type(x0 = DMG_ITEM *, x1 = lit_p, x2 = lit_n) -> 1 or 0
+.p2align 2
+dmg_is_type:
+    ldp x9, x10, [x0, #DI_TYPE]
+    cmp x10, x2
+    b.ne 9f
+    mov x0, x9
+    b SYM(k_equal)
+9:  mov x0, #0
+    ret
+
+// dmg_validate_sqlite_master(x0 = DMG_DB *, x1 = DMG_ITEM *items, x2 = nitems, x3 = STR *err_out)
+// Exact port of conflict/sqlite.rt::validate_sqlite_master.
+// Returns: 0 ok, 1 error written to err_out, 2 conservative skip (expression index).
+.p2align 2
+dmg_validate_sqlite_master:
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = saved out_len
+    // [sp, #104..135] = STR decl_idx_tbl[2] (32B)
+    // [sp, #136..159] = DVEC cols (24B)
+    // [sp, #160..167] = scratch
+    mov x19, x0                     // ddb
+    mov x20, x1                     // items
+    mov x21, x2                     // nitems
+    mov x22, x3                     // err_out
+
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #96]
+
+    // ---- Pass 1: check_schema_basics ----
+    mov x23, #0                     // i
+.dvsm_p1:
+    cmp x23, x21
+    b.hs .dvsm_p2_init
+    mov x9, #DI_SIZE
+    madd x24, x23, x9, x20          // it = &items[i]
+
+    // Check type is table | index | view | trigger
+    mov x0, x24
+    ADDR x1, dmg_k_table
+    mov x2, #dmg_k_table_len
+    bl dmg_is_type
+    mov x25, x0                     // is_table
+    cbnz x25, 10f
+    mov x0, x24
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    bl dmg_is_type
+    mov x26, x0                     // is_index
+    cbnz x26, 11f
+    mov x0, x24
+    ADDR x1, dmg_k_view
+    mov x2, #dmg_k_view_len
+    bl dmg_is_type
+    cbnz x0, .dvsm_p1_next
+    mov x0, x24
+    ADDR x1, dmg_k_trigger
+    mov x2, #dmg_k_trigger_len
+    bl dmg_is_type
+    cbnz x0, .dvsm_p1_next
+    // Unsupported type
+    ADDR x0, dmg_s_sm_type1
+    mov x1, #dmg_s_sm_type1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_type2
+    mov x1, #dmg_s_sm_type2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TYPE]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+10: // Table: check name eq_ci tbl_name
+    mov x26, #0
+    ldp x0, x1, [x24, #DI_NAME]
+    ldp x2, x3, [x24, #DI_TBL]
+    bl dmg_eq_ci
+    cbnz x0, 12f
+    ADDR x0, dmg_s_sm_tbl1
+    mov x1, #dmg_s_sm_tbl1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_tbl2
+    mov x1, #dmg_s_sm_tbl2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+11: // Index: check duplicate index name among items[0..i)
+    mov x27, #0
+111:
+    cmp x27, x23
+    b.hs 12f
+    mov x9, #DI_SIZE
+    madd x28, x27, x9, x20
+    mov x0, x28
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    bl dmg_is_type
+    cbz x0, 112f
+    ldp x0, x1, [x28, #DI_NAME]
+    ldp x2, x3, [x24, #DI_NAME]
+    bl dmg_eq_ci
+    cbz x0, 112f
+    ADDR x0, dmg_s_sm_dup1
+    mov x1, #dmg_s_sm_dup1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x28, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_and
+    mov x1, #dmg_s_sm_and_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+112:
+    add x27, x27, #1
+    b 111b
+
+12: // Table or Index rootpage checks
+    ldr x27, [x24, #DI_ROOT]
+    cbnz x27, 13f
+    ADDR x0, dmg_s_sm_type1
+    mov x1, #dmg_s_sm_type1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_root0
+    mov x1, #dmg_s_sm_root0_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+13: cmp x27, #1
+    b.ne 14f
+    ADDR x0, dmg_s_sm_root1a
+    mov x1, #dmg_s_sm_root1a_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TYPE]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sp_btick
+    mov x1, #dmg_s_sp_btick_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+14: ldr x9, [x19, #DD_VIS_PAGES]
+    cmp x27, x9
+    b.ls 15f
+    ADDR x0, dmg_s_sm_gt1
+    mov x1, #dmg_s_sm_gt1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TYPE]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sp_btick
+    mov x1, #dmg_s_sp_btick_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_gt2
+    mov x1, #dmg_s_sm_gt2_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_sm_gt3
+    mov x1, #dmg_s_sm_gt3_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #DD_VIS_PAGES]
+    bl SYM(out_u64)
+    b .dvsm_err
+
+15: ldr w9, [x19, #DD_LARGEST_ROOT]
+    cbz w9, 16f
+    cmp x27, #2
+    b.ne 16f
+    ADDR x0, dmg_s_sm_gt1
+    mov x1, #dmg_s_sm_gt1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TYPE]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sp_btick
+    mov x1, #dmg_s_sp_btick_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_av2
+    mov x1, #dmg_s_sm_av2_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+16: // Check shared rootpage among items[0..i) (tables & indexes)
+    mov x28, #0
+161:
+    cmp x28, x23
+    b.hs .dvsm_p1_next
+    mov x9, #DI_SIZE
+    madd x25, x28, x9, x20
+    ldr x9, [x25, #DI_ROOT]
+    cmp x9, x27
+    b.ne 162f
+    mov x0, x25
+    ADDR x1, dmg_k_table
+    mov x2, #dmg_k_table_len
+    bl dmg_is_type
+    cbnz x0, 163f
+    mov x0, x25
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    bl dmg_is_type
+    cbz x0, 162f
+163:
+    ADDR x0, dmg_s_sm_shr1
+    mov x1, #dmg_s_sm_shr1_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_sm_shr2
+    mov x1, #dmg_s_sm_shr2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x25, #DI_TYPE]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sp_btick
+    mov x1, #dmg_s_sp_btick_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x25, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sm_shr3
+    mov x1, #dmg_s_sm_shr3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TYPE]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_sp_btick
+    mov x1, #dmg_s_sp_btick_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+162:
+    add x28, x28, #1
+    b 161b
+
+.dvsm_p1_next:
+    add x23, x23, #1
+    b .dvsm_p1
+
+    // ---- Pass 2: compute autoindex_slots for each table ----
+.dvsm_p2_init:
+    mov x23, #0
+20: cmp x23, x21
+    b.hs .dvsm_p3_init
+    mov x9, #DI_SIZE
+    madd x24, x23, x9, x20
+    mov x0, x24
+    ADDR x1, dmg_k_table
+    mov x2, #dmg_k_table_len
+    bl dmg_is_type
+    cbz x0, 21f
+    ldp x0, x1, [x24, #DI_SQL]
+    cbz x0, 21f
+    bl dmg_count_autoindexes
+    str x0, [x24, #DI_AUTO_SLOTS]
+21: add x23, x23, #1
+    b 20b
+
+    // ---- Pass 3: validate every index against its table ----
+.dvsm_p3_init:
+    mov x23, #0
+.dvsm_p3:
+    cmp x23, x21
+    b.hs .dvsm_p4_init
+    mov x9, #DI_SIZE
+    madd x24, x23, x9, x20          // idx item
+    mov x0, x24
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    bl dmg_is_type
+    cbz x0, .dvsm_p3_next
+
+    // Find matching table item (last table item with eq_ci(name, idx->tbl_name))
+    mov x25, #0                     // found table item *
+    mov x26, #0
+30: cmp x26, x21
+    b.hs 31f
+    mov x9, #DI_SIZE
+    madd x27, x26, x9, x20
+    mov x0, x27
+    ADDR x1, dmg_k_table
+    mov x2, #dmg_k_table_len
+    bl dmg_is_type
+    cbz x0, 305f
+    ldp x0, x1, [x27, #DI_NAME]
+    ldp x2, x3, [x24, #DI_TBL]
+    bl dmg_eq_ci
+    cbz x0, 305f
+    mov x25, x27
+305:
+    add x26, x26, #1
+    b 30b
+31: cbnz x25, 32f
+    // Index refers to missing ordinary table
+    ADDR x0, dmg_s_idx_miss1
+    mov x1, #dmg_s_idx_miss1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_idx_miss2
+    mov x1, #dmg_s_idx_miss2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+32: // Check implicit (sql == NULL) vs explicit (sql != NULL)
+    ldp x0, x1, [x24, #DI_SQL]
+    cbnz x0, 34f
+    // Implicit index
+    ldp x0, x1, [x24, #DI_NAME]
+    ldp x2, x3, [x24, #DI_TBL]
+    bl dmg_parse_autoindex_slot
+    tbnz x0, #63, .dvsm_p3_next
+    mov x26, x0                     // slot
+    ldr x9, [x25, #DI_AUTO_SLOTS]
+    cbz x26, 33f
+    cmp x26, x9
+    b.hi 33f
+    cmp x26, #64
+    b.hs .dvsm_p3_next
+    mov x10, #1
+    lsl x10, x10, x26
+    ldr x11, [x25, #DI_FOUND_MASK]
+    orr x11, x11, x10
+    str x11, [x25, #DI_FOUND_MASK]
+    b .dvsm_p3_next
+33: ADDR x0, dmg_s_imp_slot1
+    mov x1, #dmg_s_imp_slot1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_imp_slot2
+    mov x1, #dmg_s_imp_slot2_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_on_tbl
+    mov x1, #dmg_s_on_tbl_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+34: // Explicit index: check collision with implicit slot
+    ldp x0, x1, [x24, #DI_NAME]
+    ldp x2, x3, [x24, #DI_TBL]
+    bl dmg_parse_autoindex_slot
+    tbnz x0, #63, 35f
+    cbz x0, 35f
+    ldr x9, [x25, #DI_AUTO_SLOTS]
+    cmp x0, x9
+    b.hi 35f
+    ADDR x0, dmg_s_exp_col1
+    mov x1, #dmg_s_exp_col1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_exp_col2
+    mov x1, #dmg_s_exp_col2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+35: // Parse CREATE INDEX SQL
+    ldp x0, x1, [x24, #DI_SQL]
+    add x2, sp, #104                // decl_idx_tbl[2]
+    add x3, sp, #136                // cols DVEC
+    bl dmg_parse_create_index
+    cmp x0, #2
+    b.eq .dvsm_p3_next              // expression/complex index -> valid in br
+    cbz x0, 36f
+    ADDR x0, dmg_s_ci_parse
+    mov x1, #dmg_s_ci_parse_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+36: // Check decl_idx == idx->name and decl_tbl == idx->tbl_name (case-insensitive)
+    ldp x0, x1, [sp, #104]
+    ldp x2, x3, [x24, #DI_NAME]
+    bl dmg_eq_ci
+    cbz x0, 361f
+    ldp x0, x1, [sp, #120]
+    ldp x2, x3, [x24, #DI_TBL]
+    bl dmg_eq_ci
+    cbnz x0, 37f
+361:
+    ADDR x0, dmg_s_ci_decl1
+    mov x1, #dmg_s_ci_decl1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ci_decl2
+    mov x1, #dmg_s_ci_decl2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #104]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_on_tbl
+    mov x1, #dmg_s_on_tbl_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #120]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ci_decl3
+    mov x1, #dmg_s_ci_decl3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+
+37: // Check each indexed column exists in table SQL
+    ldp x26, x27, [sp, #(136 + DVEC_PTR)]  // cols ptr, count
+    mov x28, #0
+371:
+    cmp x28, x27
+    b.hs .dvsm_p3_next
+    ldp x0, x1, [x25, #DI_SQL]
+    add x9, x26, x28, lsl #4
+    ldp x2, x3, [x9]
+    bl dmg_table_has_column
+    cbnz x0, 372f
+    ADDR x0, dmg_s_ci_col1
+    mov x1, #dmg_s_ci_col1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_on_tbl
+    mov x1, #dmg_s_on_tbl_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ci_col2
+    mov x1, #dmg_s_ci_col2_len
+    bl SYM(out_bytes)
+    add x9, x26, x28, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ci_col3
+    mov x1, #dmg_s_ci_col3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    b .dvsm_err
+372:
+    add x28, x28, #1
+    b 371b
+
+.dvsm_p3_next:
+    add x23, x23, #1
+    b .dvsm_p3
+
+    // ---- Pass 4: verify every table has all its implicit autoindex slots 1..autoindex_slots ----
+.dvsm_p4_init:
+    mov x23, #0
+40: cmp x23, x21
+    b.hs .dvsm_ok
+    mov x9, #DI_SIZE
+    madd x24, x23, x9, x20
+    mov x0, x24
+    ADDR x1, dmg_k_table
+    mov x2, #dmg_k_table_len
+    bl dmg_is_type
+    cbz x0, 42f
+    ldr x25, [x24, #DI_AUTO_SLOTS]
+    ldr x26, [x24, #DI_FOUND_MASK]
+    mov x27, #1
+41: cmp x27, x25
+    b.hi 42f
+    cmp x27, #64
+    b.hs 42f
+    mov x9, #1
+    lsl x9, x9, x27
+    tst x26, x9
+    b.ne 415f
+    ADDR x0, dmg_s_miss_slot1
+    mov x1, #dmg_s_miss_slot1_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_for_tbl
+    mov x1, #dmg_s_for_tbl_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+415:
+    add x27, x27, #1
+    b 41b
+42: add x23, x23, #1
+    b 40b
+
+.dvsm_ok:
+    mov x0, #0
+    b .dvsm_ret
+.dvsm_err:
+    ldr x0, [sp, #96]
+    mov x1, x22
+    bl SYM(out_taken)
+    mov x0, #1
+.dvsm_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+
+// dmg_find_root(x0 = DMG_ITEM *items, x1 = nitems, x2 = type_p, x3 = type_n, x4 = STR *name) -> x0 = root or 0
+.p2align 2
+dmg_find_root:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // items
+    mov x20, x1                     // nitems
+    mov x21, x2                     // type_p
+    mov x22, x3                     // type_n
+    mov x23, x4                     // name STR *
+    mov x24, #0
+1:  cmp x24, x20
+    b.hs 9f
+    mov x9, #DI_SIZE
+    madd x0, x24, x9, x19
+    mov x1, x21
+    mov x2, x22
+    bl dmg_is_type
+    cbz x0, 2f
+    mov x9, #DI_SIZE
+    madd x9, x24, x9, x19
+    ldp x0, x1, [x9, #DI_NAME]
+    ldp x2, x3, [x23]
+    bl dmg_eq_ci
+    cbz x0, 2f
+    mov x9, #DI_SIZE
+    madd x9, x24, x9, x19
+    ldr x0, [x9, #DI_ROOT]
+    b 10f
+2:  add x24, x24, #1
+    b 1b
+9:  mov x0, #0
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// Pending-merge scan context (64 bytes)
+#define DPM_DDB        0
+#define DPM_CURR_CNT   8
+#define DPM_LEG_CNT    16
+#define DPM_CURR_VAL   24   // STR (first current value; p==0 if NULL)
+#define DPM_LEG_VAL    40   // STR (first legacy value; p==0 if NULL)
+#define DPM_SIZE       64
+
+// dmg_meta_pend_cb(x0 = rowid, x1 = page_no, x2 = DB_VAL *vals, x3 = ncols, x4 = DPM *) -> 0
+.p2align 2
+dmg_meta_pend_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR key
+    mov x19, x2                     // vals
+    mov x20, x3                     // ncols
+    mov x21, x4                     // dpm
+    cmp x20, #1
+    b.lo 9f
+    ldr x9, [x19, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x22, [x21, #DPM_DDB]
+    ldp x0, x1, [x19, #DV_PTR]
+    ldr w2, [x22, #DD_ENCODING]
+    add x3, sp, #48
+    bl dmg_decode_text
+
+    ldp x0, x9, [sp, #48]
+    mov x10, #dmg_k_pend2_len
+    cmp x9, x10
+    b.ne 9f
+    ADDR x1, dmg_k_pend2
+    mov x2, #dmg_k_pend2_len
+    bl SYM(k_equal)
+    cbz x0, 2f
+    // sync_merge_pending_v2
+    ldr x9, [x21, #DPM_CURR_CNT]
+    cbnz x9, 1f
+    cmp x20, #2
+    b.lo 1f
+    ldr x10, [x19, #(DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 1f
+    ldp x0, x1, [x19, #(DV_SIZE + DV_PTR)]
+    ldr w2, [x22, #DD_ENCODING]
+    add x3, x21, #DPM_CURR_VAL
+    bl dmg_decode_text
+1:  ldr x9, [x21, #DPM_CURR_CNT]
+    add x9, x9, #1
+    str x9, [x21, #DPM_CURR_CNT]
+    b 9f
+
+2:  ldp x0, x9, [sp, #48]
+    ADDR x1, dmg_k_pend1
+    mov x2, #dmg_k_pend1_len
+    bl SYM(k_equal)
+    cbz x0, 9f
+    // sync_merge_pending_v1
+    ldr x9, [x21, #DPM_LEG_CNT]
+    cbnz x9, 3f
+    cmp x20, #2
+    b.lo 3f
+    ldr x10, [x19, #(DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 3f
+    ldp x0, x1, [x19, #(DV_SIZE + DV_PTR)]
+    ldr w2, [x22, #DD_ENCODING]
+    add x3, x21, #DPM_LEG_VAL
+    bl dmg_decode_text
+3:  ldr x9, [x21, #DPM_LEG_CNT]
+    add x9, x9, #1
+    str x9, [x21, #DPM_LEG_CNT]
+9:  mov x0, #0
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dmg_trim_ascii_empty(x0 = p, x1 = n, x2 = STR *trimmed_out) -> 1 if empty/NULL/whitespace-only, else 0.
+.p2align 2
+dmg_trim_ascii_empty:
+    cbz x0, 9f
+    cbz x1, 9f
+1:  cbz x1, 9f
+    ldrb w9, [x0]
+    cmp w9, #' '
+    b.eq 11f
+    cmp w9, #'\t'
+    b.eq 11f
+    cmp w9, #'\n'
+    b.eq 11f
+    cmp w9, #'\r'
+    b.ne 2f
+11: add x0, x0, #1
+    sub x1, x1, #1
+    b 1b
+2:  cbz x1, 9f
+    sub x10, x1, #1
+    ldrb w9, [x0, x10]
+    cmp w9, #' '
+    b.eq 21f
+    cmp w9, #'\t'
+    b.eq 21f
+    cmp w9, #'\n'
+    b.eq 21f
+    cmp w9, #'\r'
+    b.ne 3f
+21: sub x1, x1, #1
+    b 2b
+3:  stp x0, x1, [x2]
+    mov x0, #0
+    ret
+9:  stp xzr, xzr, [x2]
+    mov x0, #1
+    ret
+
+// dmg_emit_pending_refusal(x0 = SETUP *, x1 = DPM *, x2 = flags) -> 0 if emitted via fault_keep, NOT_MINE if none/unhandled.
+.p2align 2
+dmg_emit_pending_refusal:
+    sub sp, sp, #(112 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR trimmed
+    // [sp, #80..95] = STR diag
+    // [sp, #96..103] = saved out_len
+    // [sp, #112..]  = HOLD
+    mov x19, x0                     // setup
+    mov x20, x1                     // dpm
+    mov x21, x2                     // flags
+
+    ldr x22, [x20, #DPM_CURR_CNT]
+    ldr x23, [x20, #DPM_LEG_CNT]
+    orr x9, x22, x23
+    cbz x9, .depr_none
+
+    // Only emit refusal for mutating commands (RF_DISP_REFUSE)
+    bl SYM(open_refused_disposition)
+    cmp x0, #RF_DISP_REFUSE
+    b.ne .depr_none
+
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #96]
+
+    // Classify (cond_ptr/len in x24/x25 -> save via flag w24: 0=malformed, 1=legacy) and diag in [sp, #80..95]
+    cbz x22, 20f
+    cbz x23, 30f
+    // Both legacy and current
+    mov x24, #0                     // malformed
+    ADDR x0, dmg_s_pm_both1
+    mov x1, #dmg_s_pm_both1_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_pm_both2
+    mov x1, #dmg_s_pm_both2_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_pm_both3
+    mov x1, #dmg_s_pm_both3_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #96]
+    add x1, sp, #80
+    bl SYM(out_taken)
+    b 50f
+
+20: // current == 0, legacy > 0
+    cmp x23, #1
+    b.ls 21f
+    mov x24, #0                     // malformed
+    ADDR x0, dmg_s_pm_ldup1
+    mov x1, #dmg_s_pm_ldup1_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_pm_ldup2
+    mov x1, #dmg_s_pm_ldup2_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #96]
+    add x1, sp, #80
+    bl SYM(out_taken)
+    b 50f
+21: ldp x0, x1, [x20, #DPM_LEG_VAL]
+    add x2, sp, #64
+    bl dmg_trim_ascii_empty
+    cbz x0, 22f
+    mov x24, #0                     // malformed
+    ADDR x9, dmg_s_pm_lemp
+    mov x10, #dmg_s_pm_lemp_len
+    stp x9, x10, [sp, #80]
+    b 50f
+22: mov x24, #1                     // legacy
+    ADDR x9, dmg_s_pm_leg1
+    mov x10, #dmg_s_pm_leg1_len
+    stp x9, x10, [sp, #80]
+    b 50f
+
+30: // current > 0, legacy == 0
+    cmp x22, #1
+    b.ls 31f
+    mov x24, #0                     // malformed
+    ADDR x0, dmg_s_pm_ldup1
+    mov x1, #dmg_s_pm_ldup1_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_pm_cdup2
+    mov x1, #dmg_s_pm_cdup2_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #96]
+    add x1, sp, #80
+    bl SYM(out_taken)
+    b 50f
+31: ldp x0, x1, [x20, #DPM_CURR_VAL]
+    add x2, sp, #64
+    bl dmg_trim_ascii_empty
+    cbz x0, 32f
+    mov x24, #0                     // malformed
+    ADDR x9, dmg_s_pm_cemp
+    mov x10, #dmg_s_pm_cemp_len
+    stp x9, x10, [sp, #80]
+    b 50f
+32: ldp x9, x10, [sp, #64]
+    cmp x10, #2
+    b.ne .depr_none
+    ldrb w11, [x9]
+    ldrb w12, [x9, #1]
+    cmp w11, #'{'
+    b.ne .depr_none
+    cmp w12, #'}'
+    b.ne .depr_none
+    mov x24, #0                     // malformed
+    ADDR x9, dmg_s_pm_cobj
+    mov x10, #dmg_s_pm_cobj_len
+    stp x9, x10, [sp, #80]
+
+50: // Take & drop HOLD_TWO unless DMG_LOCKED
+    tbnz x21, #0, 51f               // DMG_LOCKED
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, sp, #112
+    bl SYM(hold_take)
+    cbnz x0, 55f
+    add x0, sp, #112
+    bl SYM(hold_drop)
+
+51: // Check no_db (CTX_FLAGS & F_NO_DB or OPT_NO_DB or setup_no_db)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    tst x10, #F_NO_DB
+    b.ne 60f
+    mov w0, #OPT_NO_DB
+    bl SYM(line_global)
+    cbnz x0, 60f
+    bl SYM(setup_no_db)
+    cbnz x0, 60f
+
+    // DB mutation refusal
+    ADDR x0, dmg_s_pm_db1
+    mov x1, #dmg_s_pm_db1_len
+    bl SYM(out_bytes)
+    cbnz x24, 52f
+    ADDR x0, dmg_s_pm_mal
+    mov x1, #dmg_s_pm_mal_len
+    b 53f
+52: ADDR x0, dmg_s_pm_leg
+    mov x1, #dmg_s_pm_leg_len
+53: bl SYM(out_bytes)
+    ADDR x0, dmg_s_pm_db2
+    mov x1, #dmg_s_pm_db2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_pm_db3
+    mov x1, #dmg_s_pm_db3_len
+    bl SYM(out_bytes)
+    b 70f
+
+60: // no-DB mutation refusal
+    ADDR x0, dmg_s_pm_nodb1
+    mov x1, #dmg_s_pm_nodb1_len
+    bl SYM(out_bytes)
+    cbnz x24, 62f
+    ADDR x0, dmg_s_pm_mal
+    mov x1, #dmg_s_pm_mal_len
+    b 63f
+62: ADDR x0, dmg_s_pm_leg
+    mov x1, #dmg_s_pm_leg_len
+63: bl SYM(out_bytes)
+    ADDR x0, dmg_s_pm_nodb2
+    mov x1, #dmg_s_pm_nodb2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_pm_nodb3
+    mov x1, #dmg_s_pm_nodb3_len
+    bl SYM(out_bytes)
+
+70: ldr x0, [sp, #96]
+    add x1, sp, #64
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_sync_conflict)
+55: cmn x0, #1
+    b.eq .depr_none
+    ldr x1, [sp, #96]
+    bl SYM(fault_keep)
+    mov x0, #0
+    b .depr_ret
+
+.depr_none:
+    mov x0, #NOT_MINE
+.depr_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + H_SIZE)
+    ret
+
+// ---- Public Entry Points ----
+
+// int64_t damage_open_failed(SETUP *setup, uint64_t flags):
+// Called from rows_open / w_check_nodb_db / write_ready / cmd_sync when db_open or store_ready failed
+// on an existing beads.db. Diagnoses header, rollback journal, -wal dir, sqlite_master schema reload,
+// sqlite_sequence, and metadata/pending-merge damage, and emits br's exact error/warning via open_refused
+// (and fault_keep).
+// Always returns NOT_MINE (with CTX_FAULT populated if diagnosed, or CTX_FAULT untouched if outside scope).
+FN(damage_open_failed)
+    sub sp, sp, #(224 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR err_out
+    // [sp, #112..127] = STR main_file
+    // [sp, #128..151] = ctx_and_err { void *cb_ctx; STR err_out; } (24B)
+    // [sp, #152..183] = DSW (32B: ddb, DVEC items)
+    // [sp, #184..199] = STR name scratch
+    // [sp, #200..207] = page_p scratch
+    // [sp, #208..215] = refuse_lock_flag (0 or REFUSE_LOCKED)
+    // [sp, #224..]    = STAT_STRUCT
+    mov x19, x0                     // setup
+    mov x20, x1                     // flags
+    mov x9, #0
+    tbz x20, #0, 1f
+    mov x9, #REFUSE_LOCKED
+1:  str x9, [sp, #208]
+
+    // Already have a fault? Do not overwrite
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, .dof_ret
+
+    // Refuse non-empty RUST_LOG or FSQLITE_TRUSTED_UNIX_* env vars
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 2f
+    ldrb w9, [x0]
+    cbnz w9, .dof_ret
+2:  bl dmg_has_trusted_env
+    cbnz x0, .dof_ret
+
+    // Check disposition (skip doctor / sync --merge)
+    bl SYM(open_refused_disposition)
+    cbz x0, .dof_ret
+    mov x21, x0                     // disposition (1=REFUSE, 2=READONLY)
+
+    // Stat main DB: must exist as regular file with nlink == 1
+    ldp x22, x23, [x19, #SU_DB]     // db_p, db_n
+    cbz x22, .dof_ret
+    cbz x23, .dof_ret
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    tbnz x0, #63, .dof_ret
+    add x9, sp, #224
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+    ldrh w11, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+    ldr w11, [x9, #STAT_LINKS_OFF]
+#endif
+    and w12, w10, #S_IFMT
+    cmp w12, #S_IFREG
+    b.ne .dof_ret
+    cmp w11, #1
+    b.ne .dof_ret
+
+    // On mutating commands, require beads.db to be O_RDWR openable (defer EACCES to perm.S)
+    cmp x21, #RF_DISP_REFUSE
+    b.ne 3f
+    mov x0, x22
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, .dof_ret
+    bl SYM(sys_close)
+3:
+    // Check namespace sidecars are safe (else defer to lane 1)
+    mov x0, x22
+    mov x1, x23
+    bl dmg_ns_sidecars_safe
+    cbnz x0, .dof_ret
+
+    // Map main DB
+    mov x0, x22
+    add x1, sp, #112
+    bl SYM(file_map)
+    cbnz x0, .dof_ret
+    ldp x24, x25, [sp, #112]        // main_p, main_n
+
+    // Must start with "SQLite format 3\0" (non-SQLite handled elsewhere)
+    cmp x25, #16
+    b.lo .dof_ret
+    mov x0, x24
+    ADDR x1, dmg_sqlite_magic
+    mov x2, #16
+    bl SYM(k_equal)
+    cbz x0, .dof_ret
+
+    // Short SQLite file (16 <= len < 100): Pending sync-merge state is unknown...
+    cmp x25, #100
+    b.hs 10f
+    cmp x21, #RF_DISP_REFUSE
+    b.ne .dof_ret                   // read-only short SQLite needs WAL/SHM stale-index guard first -> defer
+    ADDR x9, dmg_s_pend_miss
+    mov x10, #dmg_s_pend_miss_len
+    stp x9, x10, [sp, #96]
+    mov x0, x19
+    ldr x1, [sp, #208]
+    mov x9, #(REFUSE_KIND_CONFLICT | REFUSE_FAULT)
+    orr x1, x1, x9
+    add x2, sp, #96
+    bl SYM(open_refused)
+    b .dof_ret
+
+10: // Stage 1a: SQLite 100-byte header checks
+    mov x0, x24
+    mov x1, x25
+    add x2, sp, #96
+    bl dmg_check_header
+    cbnz x0, .dof_refuse_db
+
+    // Stage 1b: Rollback journal checks (-journal dir or nonzero truncated magic < 8B)
+    mov x0, x22
+    mov x1, x23
+    add x2, sp, #96
+    bl dmg_check_journal
+    cmp x0, #1
+    b.eq .dof_refuse_db
+    tbnz x0, #63, .dof_ret          // defer non-empty >=8B or perm denied
+
+    // Stage 1c: WAL / SHM setup (-wal dir -> refuse; bad/torn WAL or bad SHM -> defer to lane 3)
+    mov x0, #DD_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0                     // DMG_DB *ddb
+    mov x0, x22
+    mov x1, x23
+    mov x2, x24
+    mov x3, x25
+    mov x4, x26
+    add x5, sp, #96
+    bl dmg_setup_ddb
+    cmp x0, #1
+    b.eq .dof_refuse_db
+    tbnz x0, #63, .dof_ret          // defer to lane 3
+
+    // Stage 1d: Walk sqlite_master (page 1, is_schema = 1)
+    str x26, [sp, #(152 + DSW_DDB)]
+    stp xzr, xzr, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+    str xzr, [sp, #(152 + DSW_VEC + DVEC_CAP)]
+    add x9, sp, #152
+    str x9, [sp, #128]              // ctx_and_err.cb_ctx = &dsw
+    stp xzr, xzr, [sp, #136]
+    mov x0, x26
+    mov x1, #1
+    mov x2, #1                      // is_schema
+    ADDR x3, dmg_schema_row_cb
+    add x4, sp, #128
+    bl dmg_walk_table
+    cbz x0, 20f
+    ldp x9, x10, [sp, #136]
+    stp x9, x10, [sp, #96]
+    b .dof_refuse_db
+
+20: // Stage 1e: Validate sqlite_master items
+    mov x0, x26
+    ldp x1, x2, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+    add x3, sp, #96
+    bl dmg_validate_sqlite_master
+    cmp x0, #1
+    b.eq .dof_refuse_db
+    cbnz x0, .dof_ret
+
+    // Stage 1f: Validate sqlite_sequence B-tree (fsqlite loads it during schema reload!)
+    ADDR x9, dmg_k_seq
+    mov x10, #dmg_k_seq_len
+    stp x9, x10, [sp, #184]
+    ldp x0, x1, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+    ADDR x2, dmg_k_table
+    mov x3, #dmg_k_table_len
+    add x4, sp, #184
+    bl dmg_find_root
+    cbz x0, 30f
+    str xzr, [sp, #128]
+    stp xzr, xzr, [sp, #136]
+    mov x1, x0
+    mov x0, x26
+    mov x2, #0                      // not schema
+    mov x3, #0                      // no row callback needed
+    add x4, sp, #128
+    bl dmg_walk_table
+    cbz x0, 30f
+    ldp x9, x10, [sp, #136]
+    stp x9, x10, [sp, #96]
+    b .dof_refuse_db
+
+30: // Stage 1g: metadata & idx_metadata_key pending sync-merge check
+    ADDR x9, dmg_k_meta
+    mov x10, #dmg_k_meta_len
+    stp x9, x10, [sp, #184]
+    ldp x0, x1, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+    ADDR x2, dmg_k_table
+    mov x3, #dmg_k_table_len
+    add x4, sp, #184
+    bl dmg_find_root
+    mov x27, x0                     // mroot
+    cbnz x27, 31f
+    ldr w9, [x26, #DD_EFF_UVER]
+    cmp w9, #19
+    b.ne .dof_ret
+    ADDR x9, dmg_s_no_meta
+    mov x10, #dmg_s_no_meta_len
+    stp x9, x10, [sp, #96]
+    b .dof_refuse_db
+
+31: // Check if metadata root first byte == 0x00 -> OpenRead failed
+    mov x0, x26
+    mov x1, x27
+    add x2, sp, #200
+    add x3, sp, #96
+    bl dmg_fetch_page
+    cbnz x0, 32f
+    ldr x9, [sp, #200]
+    ldrb w10, [x9]
+    cbnz w10, 32f
+    mov x28, x27
+    b .dof_openread
+
+32: // Check idx_metadata_key root first byte == 0x00 -> OpenRead failed
+    ADDR x9, dmg_k_idx_meta
+    mov x10, #dmg_k_idx_meta_len
+    stp x9, x10, [sp, #184]
+    ldp x0, x1, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+    ADDR x2, dmg_k_index
+    mov x3, #dmg_k_index_len
+    add x4, sp, #184
+    bl dmg_find_root
+    mov x28, x0                     // ikroot
+    cbz x28, 34f
+    mov x0, x26
+    mov x1, x28
+    add x2, sp, #200
+    add x3, sp, #96
+    bl dmg_fetch_page
+    cbnz x0, 34f
+    ldr x9, [sp, #200]
+    ldrb w10, [x9]
+    cbnz w10, 34f
+    b .dof_openread
+
+34: // Check pending sync-merge rows in metadata (and if metadata walk fails while idx_metadata_key has a pending key -> refuse)
+    mov x0, #DPM_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0                     // DPM *
+    str x26, [x25, #DPM_DDB]
+    str x25, [sp, #128]
+    stp xzr, xzr, [sp, #136]
+    mov x0, x26
+    mov x1, x27                     // mroot
+    mov x2, #0
+    ADDR x3, dmg_meta_pend_cb
+    add x4, sp, #128
+    bl dmg_walk_table
+    cbz x0, 35f
+    // Reading metadata failed: only wrap as pending-inspection failure if idx_metadata_key actually has a pending key!
+    cbz x28, .dof_ret
+    mov x0, x26
+    mov x1, x28
+    bl dmg_idx_has_pending_key
+    cbz x0, .dof_ret
+    ldp x9, x10, [sp, #136]
+    stp x9, x10, [sp, #96]
+    b .dof_refuse_db
+
+35: // Metadata read cleanly: check if malformed/legacy pending sync-merge rows exist
+    mov x0, x19
+    mov x1, x25
+    mov x2, x20
+    bl dmg_emit_pending_refusal
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .dof_ret
+    // Check for persistent triggers outside canonical schema contract (non---no-db only)
+    mov x0, x19
+    ldp x1, x2, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+    mov x3, x20
+    mov x4, x21
+    bl dmg_check_triggers
+    b .dof_ret
+
+.dof_openread:
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_openread
+    mov x1, #dmg_s_openread_len
+    bl SYM(out_bytes)
+    mov x0, x28
+    bl SYM(out_u64)
+    mov x0, x25
+    add x1, sp, #96
+    bl SYM(out_taken)
+
+.dof_refuse_db:
+    mov x0, x19
+    ldr x1, [sp, #208]
+    orr x1, x1, #(REFUSE_KIND_DB | REFUSE_FAULT)
+    add x2, sp, #96
+    bl SYM(open_refused)
+
+.dof_ret:
+    mov x0, #NOT_MINE
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(224 + STAT_STRUCT)
+    ret
+END(damage_open_failed)
+
+// int64_t damage_btree_page_err(const DB *db, uint32_t pno, uint64_t is_index):
+// Called from db.S when a read-only command hits a corrupt B-tree page while walking a table/index
+// AFTER db_open succeeded. Emits the exact DATABASE_ERROR via fault_keep(2, out_len_before) without
+// emitting sync_merge_pending_unknown or taking locks. Always returns NOT_MINE.
+FN(damage_btree_page_err)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR err_out
+    mov x19, x0                     // db
+    mov w20, w1                     // pno
+    mov x21, x2                     // is_index
+
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, .dbpe_ret
+
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, .dbpe_ret
+1:  // Only emit directly for read-only commands (writes may auto-recover or take locks first)
+    bl SYM(open_refused_disposition)
+    cmp x0, #RF_DISP_READONLY
+    b.ne .dbpe_ret
+
+    mov x0, x19
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, .dbpe_ret
+
+    // Validate page header
+    mov x1, x20
+    ldr x2, [x19, #DB_USABLE]
+    mov x3, x21
+    add x4, sp, #48
+    bl dmg_validate_btree_header
+    tbz x0, #63, .dbpe_ret          // header was valid -> different error (keep NOT_MINE)
+
+    // Strip leading "Database error: " (16 bytes) and emit error_database via fault_keep
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #48]
+    mov x9, #dmg_s_db_pfx_len
+    cmp x1, x9
+    b.lo .dbpe_ret
+    add x0, x0, x9
+    sub x1, x1, x9
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq .dbpe_ret
+    mov x1, x22
+    bl SYM(fault_keep)
+
+.dbpe_ret:
+    mov x0, #NOT_MINE
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(damage_btree_page_err)
+
+// dmg_check_triggers(x0 = SETUP *, x1 = DMG_ITEM *items, x2 = count, x3 = flags, x4 = disposition) -> 0 emitted, -1 none.
+// Emits CONFIG_ERROR "schema application refused: persistent trigger \"<name>\" is outside the canonical schema contract"
+// for the first trigger in sqlite_master when not in --no-db mode. Takes HOLD_TWO on mutating commands & sync --status.
+.p2align 2
+dmg_check_triggers:
+    sub sp, sp, #(112 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR msg
+    // [sp, #80..87] = saved out_len
+    // [sp, #88..95] = flags
+    // [sp, #96..103] = disposition
+    // [sp, #112..]  = HOLD (H_SIZE)
+    mov x19, x0                     // setup
+    mov x20, x1                     // items
+    mov x21, x2                     // count
+    str x3, [sp, #88]               // flags
+    str x4, [sp, #96]               // disposition
+
+    // --no-db never applies schema -> never refuses on triggers
+    tbnz x3, #1, .dct_none          // DMG_NO_DB
+
+    // Find first item with DI_TYPE == "trigger"
+    mov x22, #0
+    mov x23, #DI_SIZE
+1:  cmp x22, x21
+    b.hs .dct_none
+    madd x24, x22, x23, x20
+    ldp x0, x9, [x24, #DI_TYPE]
+    mov x10, #dmg_k_trigger_len
+    cmp x9, x10
+    b.ne 2f
+    ADDR x1, dmg_k_trigger
+    mov x2, #dmg_k_trigger_len
+    bl SYM(k_equal)
+    cbnz x0, 3f
+2:  add x22, x22, #1
+    b 1b
+
+3:  // Found trigger at x24! Check whether br acquires HOLD_TWO before emitting schema application refused
+    ldr x9, [sp, #88]               // flags
+    tbnz x9, #0, 5f                 // DMG_LOCKED -> already held
+    ldr x10, [sp, #96]              // disposition
+    cmp x10, #RF_DISP_REFUSE
+    b.eq 4f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.ne 5f
+4:  mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, sp, #112
+    bl SYM(hold_take)
+    cbnz x0, .dct_none
+    add x0, sp, #112
+    bl SYM(hold_drop)
+
+5:  // Format: schema application refused: persistent trigger "<escaped>" is outside the canonical schema contract
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_OUT_LEN]
+    str x9, [sp, #80]
+    ADDR x0, dmg_s_trig1
+    mov x1, #dmg_s_trig1_len
+    bl SYM(out_bytes)
+    ldp x20, x21, [x24, #DI_NAME]
+    mov x22, #0
+6:  cmp x22, x21
+    b.hs 8f
+    ldrb w23, [x20, x22]
+    cmp w23, #'"'
+    b.eq 7f
+    cmp w23, #'\\'
+    b.ne 75f
+7:  mov w9, #'\\'
+    strb w9, [sp, #64]
+    add x0, sp, #64
+    mov x1, #1
+    bl SYM(out_bytes)
+75: strb w23, [sp, #64]
+    add x0, sp, #64
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x22, x22, #1
+    b 6b
+8:  ADDR x0, dmg_s_trig2
+    mov x1, #dmg_s_trig2_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #80]
+    add x1, sp, #64
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_config)
+    cmn x0, #1
+    b.eq .dct_none
+    ldr x1, [sp, #80]
+    bl SYM(fault_keep)
+    mov x0, #0
+    b .dct_ret
+.dct_none:
+    mov x0, #NOT_MINE
+.dct_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + H_SIZE)
+    ret
+
+// int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index):
+// Walks the table (is_index==0) or index (is_index==1) B-tree rooted at `root` in an already-opened DB
+// for a read-only command, diagnosing corrupt headers, cell pointer bounds/overlaps, cycles, or short reads.
+// Emits DATABASE_ERROR directly via error_database + fault_keep (no warning, no locks). Always returns NOT_MINE.
+FN(damage_page_tree_err)
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR err_out
+    // [sp, #112..135] = DVEC stack (u64 pnos)
+    // [sp, #136..143] = seen_bitset (8KB)
+    // [sp, #144..151] = saved out_len
+    // [sp, #152..159] = is_index
+    mov x19, x0                     // db
+    mov w20, w1                     // root
+    str x2, [sp, #152]              // is_index
+
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, .dpte_ret
+
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, .dpte_ret
+1:  bl SYM(open_refused_disposition)
+    cmp x0, #RF_DISP_READONLY
+    b.ne .dpte_ret
+
+    mov x0, #8192
+    bl SYM(arena_alloc)
+    str x0, [sp, #136]
+    stp xzr, xzr, [sp, #112]
+    str xzr, [sp, #128]
+    add x0, sp, #112
+    mov x1, #8
+    bl dmg_vec_push
+    str x20, [x0]
+
+.dpte_pop:
+    ldr x9, [sp, #(112 + DVEC_LEN)]
+    cbz x9, .dpte_ret
+    sub x9, x9, #1
+    str x9, [sp, #(112 + DVEC_LEN)]
+    ldr x10, [sp, #(112 + DVEC_PTR)]
+    ldr x20, [x10, x9, lsl #3]      // pno
+
+    // Cycle check
+    cmp x20, #65536
+    b.hs 2f
+    ldr x11, [sp, #136]
+    lsr x12, x20, #3
+    and x13, x20, #7
+    mov w14, #1
+    lsl w14, w14, w13
+    ldrb w15, [x11, x12]
+    tst w15, w14
+    b.ne .dpte_cycle
+    orr w15, w15, w14
+    strb w15, [x11, x12]
+
+2:  cbz x20, .dpte_pg0
+    mov x0, x19
+    mov x1, x20
+    bl SYM(db_page)
+    cbz x0, .dpte_short
+    mov x24, x0                     // page_p
+
+    mov x1, x20
+    ldr x2, [x19, #DB_USABLE]
+    ldr x3, [sp, #152]              // is_index
+    add x4, sp, #96                 // err_out
+    bl dmg_validate_btree_header
+    tbnz x0, #63, .dpte_emit
+
+    and x21, x0, #0xff              // ptype
+    ubfx x22, x0, #16, #16          // cells
+    ubfx x23, x0, #32, #16          // hdr_off
+    cmp x21, #0x05
+    b.eq 3f
+    cmp x21, #0x02
+    b.ne .dpte_pop
+
+3:  // Interior page: push right_child, then left_child[cells-1..0]
+    mov x0, x24
+    add x1, x23, #8
+    bl dmg_u32_be
+    mov x25, x0
+    add x0, sp, #112
+    mov x1, #8
+    bl dmg_vec_push
+    str x25, [x0]
+
+    add x26, x23, #12               // ptr_start
+    mov x27, x22                    // i = cells
+4:  cbz x27, .dpte_pop
+    sub x27, x27, #1
+    mov x0, x24
+    add x1, x26, x27, lsl #1
+    bl dmg_u16_be
+    mov x1, x0
+    ldr x9, [x19, #DB_USABLE]
+    add x10, x1, #4
+    cmp x10, x9
+    b.hi .dpte_cell_past
+    mov x0, x24
+    bl dmg_u32_be
+    mov x25, x0
+    add x0, sp, #112
+    mov x1, #8
+    bl dmg_vec_push
+    str x25, [x0]
+    b 4b
+
+.dpte_pg0:
+    ADDR x9, dmg_s_pg0
+    mov x10, #dmg_s_pg0_len
+    stp x9, x10, [sp, #96]
+    b .dpte_emit
+
+.dpte_cell_past:
+    ADDR x9, dmg_s_cell_past
+    mov x10, #dmg_s_cell_past_len
+    stp x9, x10, [sp, #96]
+    b .dpte_emit
+
+.dpte_cycle:
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_cycle
+    mov x1, #dmg_s_cycle_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(out_taken)
+    b .dpte_emit
+
+.dpte_short:
+    ldr x25, [x19, #DB_PAGE_SIZE]
+    sub x9, x20, #1
+    mul x10, x9, x25
+    ldr x11, [x19, #(DB_MAIN + 8)]
+    cmp x11, x10
+    b.ls 5f
+    sub x21, x11, x10
+    b 6f
+5:  mov x21, #0
+6:  ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    cmp x20, #1
+    b.ne 7f
+    ADDR x0, dmg_s_short1
+    mov x1, #dmg_s_short1_len
+    bl SYM(out_bytes)
+    b 8f
+7:  ADDR x0, dmg_s_shortn
+    mov x1, #dmg_s_shortn_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_short_got
+    mov x1, #dmg_s_short_got_len
+    bl SYM(out_bytes)
+8:  mov x0, x21
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_of
+    mov x1, #dmg_s_of_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    bl SYM(out_u64)
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+
+.dpte_emit:
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #96]
+    mov x9, #dmg_s_db_pfx_len
+    cmp x1, x9
+    b.lo .dpte_ret
+    add x0, x0, x9
+    sub x1, x1, x9
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq .dpte_ret
+    mov x1, x22
+    bl SYM(fault_keep)
+
+.dpte_ret:
+    mov x0, #NOT_MINE
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+END(damage_page_tree_err)
+
+// int64_t damage_import_page_err(const DB *db):
+// Called from rw_db when auto-import failed on an opened DB for a read-only command.
+// Checks the 11 B-trees that br's auto-import reads in exact priority order (never config / idx_deps_issue).
+RODATA
+.p2align 1
+dmg_imp_roots:
+    .hword DB_ROOT_ISSUES, 0
+    .hword DB_ROOT_IDX_ISSUES_ID, 1
+    .hword DB_ROOT_METADATA, 0
+    .hword DB_ROOT_IDX_METADATA_KEY, 1
+    .hword DB_ROOT_DIRTY, 0
+    .hword DB_ROOT_DEPS, 0
+    .hword DB_ROOT_IDX_DEPS_TARGET, 1
+    .hword DB_ROOT_LABELS, 0
+    .hword DB_ROOT_IDX_LABELS_AUTO, 1
+    .hword DB_ROOT_COMMENTS, 0
+    .hword DB_ROOT_IDX_COMMENTS_ISSUE, 1
+    .hword 0, 0
+TEXT
+FN(damage_import_page_err)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, dmg_imp_roots
+1:  ldrh w9, [x20], #2
+    ldrh w2, [x20], #2
+    cbz w9, 9f
+    ldr w1, [x19, x9]
+    cbz w1, 1b
+    mov x0, x19
+    bl SYM(damage_page_tree_err)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, 1b
+9:  mov x0, #NOT_MINE
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(damage_import_page_err)
+
+// int64_t damage_is_phantom_empty(const DB *db, uint32_t root):
+// Returns 1 if `root` has a non-zero page-type byte that is not a valid SQLite B-tree page type
+// (0x02, 0x05, 0x0a, 0x0d), matching fsqlite-vdbe open_storage_cursor phantom-empty behavior; else 0.
+FN(damage_is_phantom_empty)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov w19, w1
+    cbz w19, 9f
+    bl SYM(db_page)
+    cbz x0, 9f
+    cmp w19, #1
+    mov x9, #100
+    csel x9, x9, xzr, eq
+    ldrb w10, [x0, x9]
+    cbz w10, 9f
+    cmp w10, #0x02
+    b.eq 9f
+    cmp w10, #0x05
+    b.eq 9f
+    cmp w10, #0x0a
+    b.eq 9f
+    cmp w10, #0x0d
+    b.eq 9f
+    mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(damage_is_phantom_empty)
+
+// int64_t damage_is_zero_page(const DB *db, uint32_t root):
+// Returns 1 if `root` is readable and its B-tree page-type byte is 0x00 (causes OpenRead failed); else 0.
+FN(damage_is_zero_page)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov w19, w1
+    cbz w19, 9f
+    bl SYM(db_page)
+    cbz x0, 9f
+    cmp w19, #1
+    mov x9, #100
+    csel x9, x9, xzr, eq
+    ldrb w10, [x0, x9]
+    cmp w10, #0
+    cset x0, eq
+    b 10f
+9:  mov x0, #0
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(damage_is_zero_page)
+
+// int64_t damage_openread_err(const DB *db, uint32_t root):
+// Emits DATABASE_ERROR "internal error: OpenRead failed: could not open storage cursor on root page <root>"
+// via error_database + fault_keep for read-only commands. Always returns NOT_MINE.
+FN(damage_openread_err)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR msg
+    mov w19, w1
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 9f
+1:  bl SYM(open_refused_disposition)
+    cmp x0, #RF_DISP_READONLY
+    b.ne 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_openread
+    mov x9, #dmg_s_db_pfx_len
+    add x0, x0, x9
+    mov x1, #dmg_s_openread_len
+    sub x1, x1, x9
+    bl SYM(out_bytes)
+    uxtw x0, w19
+    bl SYM(out_u64)
+    mov x0, x20
+    add x1, sp, #32
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #32]
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, x20
+    bl SYM(fault_keep)
+9:  mov x0, #NOT_MINE
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(damage_openread_err)
+
+// int64_t damage_seq_full_err(void):
+// Emits DATABASE_ERROR "database is full" via error_database + fault_keep. Always returns NOT_MINE.
+FN(damage_seq_full_err)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 9f
+1:  ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_dbfull
+    mov x1, #dmg_s_dbfull_len
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, x19
+    bl SYM(fault_keep)
+9:  mov x0, #NOT_MINE
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(damage_seq_full_err)
+
+NOTE_STACK
