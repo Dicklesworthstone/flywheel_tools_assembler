@@ -1,6 +1,76 @@
-br/out/
-.DS_Store
-__pycache__/
+# Build output of each tool: objects, br.sym and the programs (br/build.sh), and the test programs and
+# reference libraries beside them
+/*/out/
+*.o
+*.a
+*.dSYM/
+
+# There is no pattern for `*.s`: on a file system that ignores case it would match the sources, `*.S`.
+
+# Bazel's output, its lock, and a checkout's own settings (br/proofs, beside a checkout of Rattle)
+bazel-*
+MODULE.bazel.lock
+.bazelrc
+.bazelversion
+
+# Beads: the issues and the config are tracked. The database, locks, history and snapshots are each machine's own
 .beads/*
 !.beads/issues.jsonl
 !.beads/config.yaml
+
+# bv (beads viewer) local config and caches
+.bv/
+
+# Local scratch SQLite databases (never tracked)
+*.db
+*.db-journal
+*.db-wal*
+*.db-shm
+*.sqlite3
+*.sqlite3-*
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Backups that editors and in-place tools leave (`sed -i.bak`)
+*.bak
+*.orig
+
+# Crashes, traces and profiles
+core.[0-9]*
+*.core
+perf.data
+perf.data.old
+*.trace/
+
+# Local agent/session artifacts
+.ee/
+.ntm/
+.swarm/
+.doctor/
+.agent-mail-project-id
+.agent-mail.yaml
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+SESSION_STATUS.md
+
+# UBS scan output
+ubs.json
+ubs.txt
+ubs_output.*
+
+# Secrets
+.env
+.env.*
+*.pem

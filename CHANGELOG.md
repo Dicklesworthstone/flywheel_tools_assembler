@@ -1,0 +1,94 @@
+# Changelog
+
+All notable changes to **flywheel\_tools\_assembler** -- ports of the Agent Flywheel tools to hand-written arm64 and x86-64 machine code. The first is [`br`](https://github.com/Dicklesworthstone/beads_rust) 0.7.6.
+
+Project inception: 2026-12-26. Repository: <https://github.com/Dicklesworthstone/flywheel_tools_assembler>.
+
+This changelog is organized by capability rather than diff order. Each version section groups changes into what they mean for users, not how they fell out of the commit graph. Commit links are live and point to the canonical GitHub URL.
+
+**Notation**
+
+- **Release** = published GitHub Release with pre-built binaries attached.
+- **Tag** = git tag without a published GitHub Release.
+- **Native** = a captured case of `br` that the port answers with the same status and output. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
+- Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
+
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf), 2026-12-26. Counts are those that each commit recorded.
+
+## Version Timeline
+
+There are no releases or tags yet. The first release waits until the port can stand in for `br`.
+
+| Version | Date | Kind | Headline |
+|---|---|---|---|
+| [Unreleased](#unreleased) | 2026-12-26 | None | Reads on arm64: 1,473 of 26,130 captured cases native, 0 wrong. x86-64: 28. No writes, no Windows |
+
+How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
+
+| Commit | Scope of the count | Native | Wrong |
+|---|---|---|---|
+| [ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7) | `ready`, `blocked`: 1,534 cases | 359 | 0 |
+| [992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc) | `ready`, `blocked`, `show`: 2,600 cases | 638 | 0 |
+| [b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81) | The same and `list`: 5,451 cases | 1,097 | 0 |
+| [502bf70](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/502bf70) | The same: 5,451 cases | 1,288 | 0 |
+| [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) | Everything: 26,130 cases | 1,473 | 0 |
+
+## Representative commits
+
+The commits to read first:
+
+- [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) -- one binary: the hand-over to a second program is removed, and what isn't ported ends with 97.
+- [59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73) -- the first answers from `br`'s SQLite database, read in place.
+- [521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1) -- the vector kernels, their tests against beads\_rattle, and the first proved kernel.
+- [b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81) -- `list` with its filters, as JSON and as text.
+- [9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd) -- the start: a freestanding program on four targets, and the counter of native cases.
+
+---
+
+## Unreleased
+
+Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattle](https://github.com/Dicklesworthstone/beads_rattle), the port of `br` to Rattle, as the question whether that project's spec, proofs and 26,130 captured cases could carry a much smaller and faster port in machine code.
+
+### One binary, and an honest gap
+
+- **The hand-over to a second program is gone** ([c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf)). Until this commit, a call that the assembly couldn't answer started `br-full`, a larger build of the Rattle port beside it. Commit messages before it mention that program. It hid what was missing, so it is removed, with its environment variables.
+- What isn't ported now prints `br: this port doesn't do that yet` and ends with status 97, before anything is written to standard output.
+- The smoke test runs the program alone, in an empty folder with an empty `PATH`.
+
+### Commands on arm64
+
+- **`ready` and `blocked`** ([ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7), [59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73)): first from `issues.jsonl`, then from `br`'s database, with labels read by their index and `blocked_issues_cache` used where `br` uses it.
+- **`show`** as JSON ([992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc)) and as text ([7c8cbc9](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/7c8cbc9)). The database answers by its indexes, without a scan of the table. Text is wrapped by Unicode width.
+- **`list`** as JSON and text, with its common filters ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
+- **`comments ID`** as JSON and text ([ef5adae](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ef5adae)). `comments add` is a write, and missing.
+- **`search`** with `--all` and `--limit`, for ASCII texts ([3620bf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3620bf6)).
+- **`dep cycles`**, only where there is no cycle ([2e611ad](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/2e611ad)). With a cycle it ends with 97.
+
+### Reading the tracker
+
+- `beads.db` and its WAL are mapped and read in place. Before the rows may answer, the port checks for what `br` would import or flush first ([59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73)).
+- Locks and leftover files beside a missing database are recognized ([992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc)), and every read looks at the database's other files ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
+- `issues.jsonl` is read in one pass. Dates with offsets, other forms of the file, and wisps are read too ([502bf70](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/502bf70)).
+
+### Kernels
+
+- NEON and AVX2 scans, UTF-8 validation, comparison and hashing, and the text functions for numbers, JSON strings and dates ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1), [ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7)).
+- SHA-256 with the ARMv8 instructions ([ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7)). The x86-64 version isn't written.
+- Case-insensitive substring search in NEON, equal to beads\_rattle's on 400,000 random texts ([3620bf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3620bf6)).
+
+### Platforms
+
+- The program starts on four targets: `mac-arm64`, `linux-arm64`, `linux-x64` and `mac-x64`. Linux programs are static and use no libc ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd)).
+- On x86-64 only `--version` and `-V` are connected. Windows isn't started.
+
+### Proofs, tests and measurement
+
+- `k_line`, the scan for the end of a line, is proved by Rattle as an AVX2 `asm fn` for x86-64 Linux ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1)). The x86-64 program doesn't call it yet. Everything else is tested, not proved.
+- `br/test/native.py` counts native, missing and wrong answers over `br`'s captured cases ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd)).
+- Kernels run on random texts that end right before an unreadable page, against beads\_rattle's own functions ([521d7c1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/521d7c1)).
+- The display width was compared for every Unicode code point ([7c8cbc9](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/7c8cbc9)).
+- `br/test/bench.py` times the port and `br` in turns, and refuses to time a command whose answers differ ([09e1c36](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/09e1c36)).
+
+### Known gaps
+
+- All writes, most commands, all commands on x86-64, and Windows. Many calls that `br` answers with an error end with 97 here. Each gap belongs to an open bead in `.beads/issues.jsonl`.
