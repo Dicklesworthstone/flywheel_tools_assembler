@@ -21,6 +21,21 @@ old() {
   [ -n "$(find include -newer "$object" -name '*.h')" ]
 }
 
+# assemble SOURCE OBJECT: one module for $target
+assemble() {
+  local source=$1 object=$2 name part
+  name=$(basename "$source" .S)
+  if [ $dir = arm-64 ] || [[ $BYHAND == *" $name "* ]]; then
+    ! old "$object" "$dir/$name.S" || "$CLANG" -target "$triple" "${flags[@]}" -Iinclude -g0 -c "$dir/$name.S" -o "$object"
+  elif old "$object" "$source" tools/a2x.py; then
+    part=$out/obj/$name
+    "$CLANG" -target aarch64-unknown-linux-gnu -march=armv8-a+crypto+crc -Iinclude "${numbers[@]}" -E "$source" -o "$part.i" &&
+      "$MC" -triple aarch64-unknown-linux-gnu -mattr=+aes,+sha2,+crc -filetype=asm "$part.i" -o "$part.arm" &&
+      python3 -I tools/a2x.py "$part.arm" "$part.s" $mac &&
+      "$CLANG" -target "$triple" "${flags[@]}" -g0 -c "$part.s" -o "$object"
+  fi
+}
+
 for target in "$@"; do
   mac= numbers=(-DBR_FOR_X64)
   case $target in
@@ -34,22 +49,15 @@ for target in "$@"; do
   [ $dir = arm-64 ] || need "$MC" llvm-mc MC
   out=out/$target
   mkdir -p "$out/obj"
-  objects=()
-  for source in arm-64/*.S; do
-    name=$(basename "$source" .S) object=$out/obj/$(basename "$source" .S).o
-    objects+=("$object")
-    if [ $dir = arm-64 ] || [[ $BYHAND == *" $name "* ]]; then
-      if old "$object" "$dir/$name.S"; then
-        "$CLANG" -target "$triple" "${flags[@]}" -Iinclude -g0 -c "$dir/$name.S" -o "$object"
-      fi
-    elif old "$object" "$source" tools/a2x.py; then
-      part=$out/obj/$name
-      "$CLANG" -target aarch64-unknown-linux-gnu -march=armv8-a+crypto+crc -Iinclude "${numbers[@]}" -E "$source" -o "$part.i"
-      "$MC" -triple aarch64-unknown-linux-gnu -mattr=+aes,+sha2,+crc -filetype=asm "$part.i" -o "$part.arm"
-      python3 -I tools/a2x.py "$part.arm" "$part.s" $mac
-      "$CLANG" -target "$triple" "${flags[@]}" -g0 -c "$part.s" -o "$object"
-    fi
+  objects=() jobs=()
+  for source in arm-64/*.S; do      # side by side: a module takes a moment, and waits for the disk most of it
+    objects+=("$out/obj/$(basename "$source" .S).o")
+    assemble "$source" "${objects[${#objects[@]}-1]}" &
+    jobs+=($!)
   done
+  bad=
+  for job in "${jobs[@]}"; do wait "$job" || bad=1; done
+  [ -z "$bad" ] || { echo "error: $target isn't linked" >&2; exit 1; }
   case $target in
     mac-*) "$CLANG" -target "$triple" -isysroot "$(xcrun --show-sdk-path)" -Wl,-dead_strip -o "$out/br" "${objects[@]}" ;;
     *) # the names of the functions stay in br.sym, at the same addresses: for a trace or a profile
