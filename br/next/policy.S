@@ -14884,7 +14884,8 @@ FN(policy_check_capacity)
     mov x1, #I_ASSIGNEE
     add x2, sp, #720
     bl p_cap_issue_str
-    ldp x0, x1, [sp, #720]
+    ldr x0, [sp, #720]
+    ldr x1, [sp, #728]
     stp xzr, xzr, [x19, #CR_ASGN]
     cbz x0, 13f
     add x2, x19, #CR_ASGN
@@ -15292,7 +15293,8 @@ FN(policy_check_capacity)
     // Find matching group in cap->groups (trimmed ASCII ci)
     ldp x0, x1, [x19, #CKV_KEY]
     bl p_strip_ascii
-    stp x0, x1, [sp, #720]
+    str x0, [sp, #720]
+    str x1, [sp, #728]
     ldp x28, x9, [x21, #CP_GROUPS]
     str x9, [sp, #792]
     mov x10, #0
@@ -15304,7 +15306,8 @@ FN(policy_check_capacity)
     madd x12, x10, x11, x28
     ldp x0, x1, [x12, #CG_NAME]
     bl p_strip_ascii
-    ldp x2, x3, [sp, #720]
+    ldr x2, [sp, #720]
+    ldr x3, [sp, #728]
     bl p_ascii_ci_eq
     cbnz x0, 433f
     ldr x10, [sp, #736]
@@ -15403,9 +15406,12 @@ FN(policy_check_capacity)
     b 410b
 
 50: // ---- Step 4: Scoped capacities
-    stp xzr, xzr, [sp, #672]
-    stp xzr, xzr, [sp, #688]
-    stp xzr, xzr, [sp, #704]
+    str xzr, [sp, #672]
+    str xzr, [sp, #680]
+    str xzr, [sp, #688]
+    str xzr, [sp, #696]
+    str xzr, [sp, #704]
+    str xzr, [sp, #712]
     ldp x0, x1, [x20, #PCC_ACTOR]
     cbz x0, 501f
     add x2, sp, #672

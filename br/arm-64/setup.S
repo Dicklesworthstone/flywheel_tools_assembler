@@ -102,7 +102,6 @@
 #define SC_PROJ_INHERITED       174
 #define SC_HAS_BR_INH           175
 #define SC_BR_INH_VAL           176
-#define SC_YAML_ALLOW_DUP       177
 #define SC_DIR_MODE             180
 #define SC_DB_PAR_MODE          184
 #define SC_DB_MODE              188
@@ -2562,10 +2561,7 @@ y_parse_flow_map:
     add x3, x21, #YE_IS_STR
     bl y_parse_key
     cbnz x0, 9f
-    // Duplicate key check against all previous entries (skipped in yaml_parse_policy)
-    ADDR x9, SYM(g_setup_cfg)
-    ldrb w9, [x9, #SC_YAML_ALLOW_DUP]
-    cbnz w9, 3f
+    // Duplicate key check against all previous entries
     ldp x4, x5, [x22, #YV_PTR]
     sub x5, x5, #1                  // prev count
 2:  cbz x5, 3f
@@ -3132,10 +3128,7 @@ y_parse_map_rest:
     add x3, x28, #YE_IS_STR
     bl y_parse_key
     cbnz x0, 9f
-    // Duplicate key check (skipped in yaml_parse_policy)
-    ADDR x9, SYM(g_setup_cfg)
-    ldrb w9, [x9, #SC_YAML_ALLOW_DUP]
-    cbnz w9, 4f
+    // Duplicate key check
     ldp x4, x5, [x23, #YV_PTR]
     sub x5, x5, #1
 3:  cbz x5, 4f
@@ -3479,21 +3472,9 @@ y_parse_node:
     ldp x29, x30, [sp], #96
     ret
 
-// int64_t yaml_parse_policy(const uint8_t *p, uint64_t n, YAML_NODE *out):
-// Parses YAML 1.2 document allowing duplicate map keys (for policy.yaml BTreeMaps). 0 ok, -1 err.
-FN(yaml_parse_policy)
-    ADDR x9, SYM(g_setup_cfg)
-    mov w10, #1
-    strb w10, [x9, #SC_YAML_ALLOW_DUP]
-    b y_parse_doc_common
-END(yaml_parse_policy)
-
 // int64_t yaml_parse(const uint8_t *p, uint64_t n, YAML_NODE *out):
 // Parses YAML 1.2 document (serde_norway 0.9.42 subset). 0 on success, -1 on error.
 FN(yaml_parse)
-    ADDR x9, SYM(g_setup_cfg)
-    strb wzr, [x9, #SC_YAML_ALLOW_DUP]
-y_parse_doc_common:
     stp x29, x30, [sp, #-192]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -6204,8 +6185,7 @@ s_beside_dir:
 // Component 6: Command Classification Helpers & setup_open
 // ============================================================================
 
-// int64_t setup_cmd_is_routed(int64_t cmd_id): 1 if command uses routes.jsonl / town.json, else 0
-FN(setup_cmd_is_routed)
+// s_cmd_is_routed(x0 = cmd_id or -1): 1 if command uses routes.jsonl / town.json, else 0
 s_cmd_is_routed:
     tbnz x0, #63, 8f                // -1 -> not routed
     cmp x0, #CMD_SHOW
@@ -6258,19 +6238,6 @@ s_cmd_is_routed:
     ret
 7:  mov x0, #1
     ret
-END(setup_cmd_is_routed)
-
-// int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out): 1 ok, 0 err
-FN(setup_follow_redirects)
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    add x3, sp, #16                 // dev
-    add x4, sp, #24                 // ino
-    add x5, sp, #32                 // mode
-    bl s_follow_redirects
-    ldp x29, x30, [sp], #48
-    ret
-END(setup_follow_redirects)
 
 // s_cmd_checks_prefix(x0 = cmd_id or -1, x1 = ctx_flags):
 // S13.1.1: 1 if command fails on unusable configured issue_prefix even beside an existing DB.
@@ -6594,29 +6561,12 @@ s_discover_env_beads_for_cli_db:
     ret
 
 // int64_t setup_open(SETUP *out):
-// Legacy entry point: calls setup_open_base and applies policy_setup_compat guard for unaware commands.
-FN(setup_open)
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x19, [sp, #16]
-    mov x19, x0
-    bl SYM(setup_open_base)
-    cbnz x0, 9f
-    mov x0, x19
-    bl SYM(policy_setup_compat)
-9:  ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-END(setup_open)
-
-// int64_t setup_open_base(SETUP *out):
 // Discovers tracker (.beads/_beads/--db/BEADS_DIR/BD_DB/redirect/worktree/symlinks),
-// parses metadata.json & 4-layer YAML+env config, checks env/files/sidecars,
+// parses metadata.json & 4-layer YAML+env config, checks policy/routes/env/files/sidecars,
 // and fills SETUP (paths NUL-terminated in arena) and g_setup_cfg.
-// Callers should then call policy_load (and routes_load for routed commands).
 // Returns 0 on success, NOT_MINE whenever any error or unported feature applies.
 #define SO_FRAME (448 + STAT_STRUCT)
-FN(setup_open_base)
+FN(setup_open)
     sub sp, sp, #SO_FRAME
     stp x29, x30, [sp]
     mov x29, sp
@@ -7328,9 +7278,130 @@ FN(setup_open_base)
     bl s_follow_redirects
     cbz x0, .su_fail
 
-    // 3. We have resolved SU_DIR! Policy & routes are validated by policy.S (or policy_setup_compat).
+    // 3. We have resolved SU_DIR! Check policy.yaml and (if routed) routes.jsonl & town.json
 .su_have_dir:
+    // 3a. policy.yaml (follows symlinks; dead symlink or ENOENT -> empty policy)
+    ldp x0, x1, [x19, #SU_DIR]
+    ADDR x2, str_policy_yaml
+    mov x3, #11
+    add x4, sp, #112
+    bl s_path_join
+    ldr x0, [sp, #112]
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq .su_check_routes
+    cmn x0, #E_NOTDIR
+    b.eq .su_check_routes
+    tbnz x0, #63, .su_fail
+    add x9, sp, #448
+    LOAD_MODE w2, x9
+    and w2, w2, #S_IFMT
+    cmp w2, #S_IFREG
+    b.ne .su_fail
+    ldr x0, [sp, #112]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    add x2, sp, #128
+    bl s_map_reg
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #208                // YAML_NODE (32B in pathbuf)
+    bl SYM(yaml_parse)
+    cbnz x0, .su_fail
+    ldr x0, [sp, #(208 + YN_KIND)]
+    cmp x0, #YAML_NULL
+    b.ne .su_fail                   // non-empty policy.yaml -> belongs to policy.S (fta-fyk.1.4)
+
+.su_check_routes:
+    ldr x0, [sp, #192]              // cmd_id
+    bl s_cmd_is_routed
+    cbz x0, .su_load_meta
+    // Local <SU_DIR>/routes.jsonl
+    ldp x0, x1, [x19, #SU_DIR]
+    ADDR x2, str_routes_jsonl
+    mov x3, #12
+    add x4, sp, #112
+    bl s_path_join
+    ldr x0, [sp, #112]
+    bl s_check_routes_file_empty
+    cbnz x0, .su_fail
+    // Town walk from parent of SU_DIR up to root for mayor/town.json
+    ldp x0, x1, [x19, #SU_DIR]
+    add x2, sp, #112                // cur_root STR
+    add x3, sp, #128                // leaf STR
+    bl s_split_parent_file
+    cbz x0, .su_load_meta
+    ldp x0, x1, [sp, #112]
+    cbnz x1, 1f
+    ADDR x0, str_dot
+    mov x1, #1
+    b 2f
+1:  bl s_dup_z
+2:  stp x0, x1, [sp, #112]          // cur_root
+    mov x21, #0                     // depth
+    stp xzr, xzr, [sp, #96]         // prev dev/ino
+.su_town_loop:
+    ldp x0, x1, [sp, #112]
+    ADDR x2, str_town
+    mov x3, #15
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    bl s_stat_is_reg_follow
+    cbz x0, .su_town_step
+    // Found town root! Check <cur_root>/.beads
+    ldp x0, x1, [sp, #112]
+    ADDR x2, str_beads
+    mov x3, #6
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    tbnz x0, #63, .su_load_meta
+    add x9, sp, #448
+    LOAD_MODE w2, x9
+    and w2, w2, #S_IFMT
+    cmp w2, #S_IFDIR
+    b.ne .su_load_meta
+    LOAD_DEV_INO x4, x5, x9
+    ldp x6, x7, [x20, #SC_DIR_DEV]
+    cmp x4, x6
+    b.ne 3f
+    cmp x5, x7
+    b.eq .su_load_meta              // same tracker -> already checked routes.jsonl
+3:  ldp x0, x1, [sp, #128]
+    ADDR x2, str_routes_jsonl
+    mov x3, #12
+    add x4, sp, #144
+    bl s_path_join
+    ldr x0, [sp, #144]
+    bl s_check_routes_file_empty
+    cbnz x0, .su_fail
     b .su_load_meta
+.su_town_step:
+    ldr x0, [sp, #112]
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    tbnz x0, #63, .su_load_meta
+    add x9, sp, #448
+    LOAD_DEV_INO x4, x5, x9
+    cbz x21, 4f
+    ldp x6, x7, [sp, #96]
+    cmp x4, x6
+    b.ne 4f
+    cmp x5, x7
+    b.eq .su_load_meta
+4:  cmp x21, #MAX_DEPTH
+    b.hs .su_load_meta
+    stp x4, x5, [sp, #96]
+    add x21, x21, #1
+    ldp x0, x1, [sp, #112]
+    ADDR x2, str_dotdot
+    mov x3, #2
+    add x4, sp, #112
+    bl s_path_join
+    b .su_town_loop
 
     // 4. Parse <SU_DIR>/metadata.json
 .su_load_meta:
@@ -7984,7 +8055,7 @@ FN(setup_open_base)
     ldp x29, x30, [sp]
     add sp, sp, #SO_FRAME
     ret
-END(setup_open_base)
+END(setup_open)
 
 // ============================================================================
 // Component 7: Exported setup_* getters (api.h)

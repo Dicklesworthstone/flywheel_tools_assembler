@@ -50,7 +50,8 @@
 #define F_RDLCK 1
 #define F_UNLCK 2
 #define F_WRLCK 3
-#define DE_TYPE 20         /* an entry of a folder: u16 length at 16, u8 type, name */
+#define DE_INO 0           /* an entry of a folder: u64 inode, u16 length at 16, u8 type, name */
+#define DE_TYPE 20
 #define DE_NAME 21
 #define STAT_STRUCT 144
 #else
@@ -72,6 +73,7 @@
 #define F_RDLCK 0
 #define F_WRLCK 1
 #define F_UNLCK 2
+#define DE_INO 0
 #define DE_TYPE 18
 #define DE_NAME 19
 #if defined(__aarch64__) && !defined(BR_FOR_X64)

@@ -44,6 +44,10 @@ In this order. Don't guess, and don't remember `br`: look.
   - A line that it doesn't know stops the build and is named. Use a plainer instruction. The translator is the orchestrator's: ask for a new form.
 - Somebody's unfinished module breaks `br/build.sh` for all. Build the last commit with only your files over it instead:
   `bash br/tools/mine.sh NAME arm-64/file.S include/hold.h -- mac-arm64`. The program is in `br/out/mine/NAME/br/out/TARGET/br`.
+- **A commit can happen at any moment**, by an automatic sweep of every file that rested for 90 seconds, so `br/arm-64/`, `br/include/` and
+  `br/tools/` have to build at all times. A new module, or a change that takes longer than that, is written in **`br/next/NAME.S`**, which
+  `build.sh` doesn't read. `mine.sh NAME next/NAME.S` builds with it in the place of `arm-64/NAME.S`. It moves to `arm-64/` when it links and
+  its cases have no wrong answer. The line in `handlers.h` is the orchestrator's.
 - After each change: `bash br/tools/mine.sh NAME FILE..` for all four targets. If x86-64 differs from arm64 in anything, tell the orchestrator at once.
 - Every global function has the arm64 C ABI. Say above it what it takes, returns, and expects. Callee-saved registers are saved.
   In the modules by hand for x86-64: `rsp` is 16-aligned at each `call`, and `vzeroupper` comes before `ret` where `ymm` was used.
