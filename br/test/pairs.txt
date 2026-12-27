@@ -545,3 +545,533 @@
 --db -- update zz-1 --title A --no-auto-flush --json + dep remove zz-3 zz-1 --json
 --db -- update zz-1 --title A --no-auto-flush --json + update zz-1 --add-label core --json
 --db -- update zz-1 --title A --no-auto-flush --json + update zz-1 zz-2 zz-3 --remove-label nope --json
+
+# config set, config delete
+--db -- config set actor=alice --json
+--db -- config set actor=alice
+--db -- config set actor alice --json
+--db -- config set actor alice
+--db -- config set issue_prefix=newp --json
+--db -- config set display.color=false --json
+--db --put '.beads/config.yaml={display: {color: true}}' -- config set display.width=80 --no-db --json
+--put '.beads/config.yaml={tags: [one, two]}' -- config set actor=alice --no-db --json
+--db -- config set external-projects.app.v1=../app --no-db --json
+-- config set default_priority=3 --no-db --json
+-- config set min_hash_length=04 --no-db --json
+-- config set no_db=true --no-db --json
+-- config set actor=null --no-db --json
+-- config set max_collision_prob=0.25 --no-db --json
+-- config set actor= --no-db --json
+-- config set actor=a=b --no-db --json
+-- config set actor 'a: b' --no-db --json
+-- config set actor 'a #b' --no-db --json
+-- config set actor True --no-db --json
+-- config set actor yes --no-db --json
+-- config set actor ' lead' --no-db --json
+-- config set foo=bar --no-db --json
+-- config set foo=bar --no-db
+-- config set foo=bar --no-db -q
+-- config set id.prefix=foo --no-db --json
+-- config set auto.flush=false --no-db --json
+-- config set issue_prefix=--- --no-db --json
+-- config set issue_prefix=--- --no-db
+-- config set
+-- config set badarg --no-db
+-- config set badarg --no-db --json
+-- config set actor=alice --no-db -q
+-- config set actor=alice --no-db -q --json
+--env BR_OUTPUT_FORMAT=toon -- config set actor=alice --no-db
+--env BR_OUTPUT_FORMAT=json -- config set actor=alice --no-db
+-- config set json true --no-db --json
+-- config set no-git-ops true --no-db --json
+-- config set actor=alice --no-db --json + config set display.color=false --no-db --json + config delete actor --no-db --json + config delete display.color --no-db --json
+-- config delete issue_prefix --no-db
+-- config delete issue_prefix --no-db --json
+-- config delete issue_prefix --no-db -q
+-- config delete issue_prefix --no-db -q --json
+-- config unset issue_prefix --no-db --json
+-- config delete nope --no-db
+-- config delete nope --no-db --json
+--env BR_OUTPUT_FORMAT=toon -- config delete issue_prefix --no-db
+--db -- config delete issue_prefix --json
+--db -- config delete issue_prefix
+--db -- config delete issue-prefix --json
+--db -- config delete nope --json
+-- config delete issue_prefix --json
+-- config delete issue_prefix
+-- config delete nope --json
+-- config set a=1 --no-db --json + config set b=2 --no-db --json + config set c=3 --no-db --json + config delete a --no-db --json
+-- config set external_projects.app.v1=../old --no-db --json + config set external-projects.app.v1=../new --no-db --json + config delete external-projects.app.v1 --no-db --json
+--put '.beads/real.yaml=actor: x' --link '.beads/config.yaml=real.yaml' -- config set actor=y --no-db --json
+--put '.beads/real.yaml=actor: x' --link '.beads/config.yaml=real.yaml' -- config set actor=y --no-db
+--put '.beads/real.yaml=actor: x' --link '.beads/config.yaml=real.yaml' -- config delete actor --no-db --json
+--put '../home/.config/beads/config.yaml=actor: bob' -- config delete actor --no-db --json
+--put '../home/.beads/config.yaml=actor: bob' -- config delete actor --no-db --json
+--put '../home/.config/beads/config.yaml=actor: bob' --put '.beads/config.yaml=actor: proj' -- config delete actor --no-db
+-- config set actor "a: 'b'" --no-db --json
+
+# defer and undefer: every option, date form, and error
+--db -- defer zz-1 --json
+--db -- defer zz-1
+--db -- defer zz-1 -q
+--db -- defer zz-1 --robot
+--db -- defer zz-1 --until 2027-06-01T12:00:00Z --json
+--db -- defer zz-1 --until 2027-06-01T12:00:00Z
+--db -- defer zz-1 --until +2d --json
+--db --env TZ=UTC -- defer zz-1 --until 2027-06-01 --json
+--db --env TZ=UTC -- defer zz-1 --until tomorrow --json
+--db --env TZ=UTC -- defer zz-1 --until next-week --json
+--db --env TZ=America/New_York -- defer zz-1 --until 2027-06-01 --json
+--db -- defer zz-1 --until 2027-06-01T00:00:00Z --transition-comment 'waiting on review' --json
+--db -- defer zz-1 zz-2 --until 2027-06-01T00:00:00Z --json
+--db -- defer zz-1 zz-3 --json
+--db -- defer zz-3 --json
+--db -- defer zz-1 --until 2027-06-01T00:00:00Z --json + defer zz-1 --until 2027-06-01T00:00:00Z --json
+--db -- defer zz-1 --until 2027-06-01T00:00:00Z --json + defer zz-1 --until 2027-07-01T00:00:00Z --json
+--db -- defer zz-1 --until 2027-06-01T00:00:00Z --json + defer zz-1 --json
+--db -- defer zz-1 --no-auto-flush --json
+--db -- defer zz-1 --format toon
+-- defer zz-1 --json
+-- defer zz-1 --no-db --json
+-- defer zz-1 --until 2027-06-01T00:00:00Z --transition-comment hi --no-db --json
+--db -- defer --json
+--db -- defer zz-1 --until bad-date --json
+--db -- defer zz-1 --until +5x --json
+--db -- defer zz-404 --json
+--db -- defer zz-1 zz-1 --json
+--db -- defer zz-1 --until 2027-06-01T00:00:00Z --json + defer zz-1 --until 2027-07-01T00:00:00Z --transition-comment nope --json
+--db -- defer zz-1 --transition-comment '   ' --json
+--db -- defer zz-1 --json + undefer zz-1 --json
+--db -- defer zz-1 --json + undefer zz-1
+--db -- defer zz-1 --json + undefer zz-1 -q
+--db -- defer zz-1 --json + undefer zz-1 --transition-comment 'ready now' --json
+--db -- defer zz-1 zz-2 --json + undefer zz-1 zz-2 --transition-comment 'all back' --json
+--db -- undefer zz-1 --json
+--db -- undefer zz-1
+--db -- undefer zz-3 --json
+--db -- update zz-1 --defer 2027-06-01T00:00:00Z --json + undefer zz-1 --transition-comment 'no-op cmt' --json
+--db -- defer zz-1 --json + undefer zz-1 --no-auto-flush --json
+--db -- defer zz-1 --json + undefer zz-1 --format toon
+--db -- defer zz-1 --json + undefer zz-1 zz-3 --json
+-- defer zz-1 --no-db --json + undefer zz-1 --transition-comment back --no-db --json
+--db -- undefer --json
+--db -- undefer zz-404 --json
+--db -- defer zz-1 --json + undefer zz-1 zz-1 --json
+--db -- defer zz-1 --json + undefer zz-1 --transition-comment '  ' --json
+
+# delete: preview, dry-run, soft delete, force, cascade, reason, from-file, hard, last-touched, errors
+--db -- delete zz-1 --json
+--db -- delete zz-1
+--db -- delete zz-1 -q
+--db -- delete zz-1 --format toon
+--db -- delete zz-1 --dry-run --json
+--db -- delete zz-1 --dry-run
+--db -- delete zz-1 --hard --json
+--db --add '{"id":"zz-4","title":"Fourth","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-4","depends_on_id":"zz-2","type":"blocks","created_at":"2025-03-01T13:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- delete zz-1 --json
+--db --add '{"id":"zz-4","title":"Fourth","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-4","depends_on_id":"zz-2","type":"blocks","created_at":"2025-03-01T13:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- delete zz-1
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- delete zz-2 --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- delete zz-1 --json
+--db -- delete zz-3 --dry-run --json
+--db -- delete zz-3 --dry-run
+--db -- delete zz-1 --dry-run --force --json
+--db -- delete zz-1 --dry-run --force
+--db -- delete zz-1 --dry-run --cascade --json
+--db -- delete zz-1 --dry-run --cascade
+--db -- delete zz-3 --hard --dry-run --json
+--db -- delete zz-3 --hard --dry-run
+--db -- delete --hard --dry-run --json
+--db -- delete --hard --dry-run
+--db --add '{"id":"zz-4","title":"Gone","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","deleted_at":"2025-03-02T10:00:00Z","deleted_by":"ann","delete_reason":"old","original_type":"task","source_repo":".","compaction_level":0,"original_size":0}' -- delete --hard --dry-run --json
+--db --add '{"id":"zz-4","title":"Gone","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","deleted_at":"2025-03-02T10:00:00Z","deleted_by":"ann","delete_reason":"old","original_type":"task","source_repo":".","compaction_level":0,"original_size":0}' -- delete --hard --dry-run
+--db -- delete --hard --json
+--db -- delete --hard
+--db -- delete zz-1 --force --json
+--db -- delete zz-1 --force
+--db -- delete zz-1 --force -q
+--db -- delete zz-1 --force --robot
+--db -- delete zz-1 --force --format toon
+--db -- delete zz-1 --force --reason 'no longer needed' --json
+--db -- delete zz-1 --force --reason '' --json
+--db -- delete zz-1 --force --no-auto-flush --json
+-- delete zz-1 --force --json
+-- delete zz-1 --force --no-db --json
+-- delete zz-1 --cascade --no-db --json
+--add '{"id":"zz-4","title":"Fourth","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-4","depends_on_id":"zz-2","type":"blocks","created_at":"2025-03-01T13:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- delete zz-1 --cascade --no-db --json
+--db -- delete zz-3 --json
+--db -- delete zz-3
+--db --add '{"id":"zz-4","title":"Gone","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","deleted_at":"2025-03-02T10:00:00Z","deleted_by":"ann","delete_reason":"old","original_type":"task","source_repo":".","compaction_level":0,"original_size":0}' -- delete zz-4 --json
+--db --add '{"id":"zz-4","title":"Solo","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- delete zz-4 zz-3 --json
+--db -- update zz-3 --title 'Updated' --json + delete zz-3 --json
+--db -- update zz-2 --title 'Updated' --json + delete zz-3 --json
+--db -- update zz-1 --title 'Updated' --json + delete zz-1 --json
+--db --put 'ids.txt=# comment\n\n  zz-3  \r\nzz-2\n' -- delete --from-file ids.txt --json
+--db --put 'ids.txt=# only comments\n  \n' -- delete --from-file ids.txt --json
+--db -- delete --from-file nope.txt --json
+--db -- delete --from-file nope.txt
+--db -- delete --from-file .beads --json
+--db -- delete --json
+--db -- delete
+--db -- delete zz-404 --json
+--db -- delete zz-zzz zz-aaa --json
+--db -- delete 'bad!' --json
+--db -- delete zz --json
+
+# sync
+--db -- sync --status --json
+--db -- sync --status
+--db -- sync --status -q
+--db -- sync --status --robot
+--db -- update zz-1 --title Changed --no-auto-flush --json + sync --status --json
+--db -- update zz-1 --title Changed --no-auto-flush --json + sync --status
+-- sync --status --json
+-- sync --status
+--jsonl /dev/null -- sync --status --json
+-- sync --status --no-db --json
+-- sync --status --no-db
+--put .beads/beads.db= -- sync --status --json
+--put .beads/beads.db= -- sync --status
+--add '{"id":"zz-wisp-1","title":"W","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- sync --status --json
+--add '<<<<<<< HEAD' -- sync --status --no-db --json
+--add '<<<<<<< HEAD' -- sync --status --json
+--db --later-add '<<<<<<< HEAD' -- sync --status --json
+--db --later-add '<<<<<<< HEAD' -- sync --status
+--db --later 'First thing=>Changed' -- sync --status --json
+--db --later 'First thing=>Changed' -- sync --status
+--db --put .beads/.beads.lock= -- sync --status --json
+--env BR_OUTPUT_FORMAT=toon --db -- sync --status
+--env TOON_DEFAULT_FORMAT=json -- sync --status
+--db -- sync --flush-only --json
+--db -- sync --flush-only
+--db -- sync --flush-only -q
+--db -- sync --flush-only --manifest --json
+--db -- update zz-1 --title Flushed --no-auto-flush --json + sync --flush-only --json
+--db -- update zz-1 --title Flushed --no-auto-flush --json + sync --flush-only
+--db -- update zz-1 --title Flushed --no-auto-flush --json + sync --flush-only --manifest --json
+--db -- sync --flush-only --force --json
+--db -- sync --flush-only --force
+--db -- sync --flush-only --force -q
+--db -- sync --flush-only --force --manifest --json
+--db -- sync --flush-only --force --manifest
+--db -- sync --flush-only --force --error-policy best-effort --json
+--db -- sync --flush-only --force --error-policy best_effort --json
+--db -- sync --flush-only --force --error-policy partial
+--db -- sync --flush-only --force --error-policy required-core --manifest --json
+--db -- sync --flush-only --force --manifest --export-parallelism 4 --error-policy required_core --json
+--db -- sync --flush-only --error-policy strict --export-parallelism 1 --json
+--db -- sync --flush-only --error-policy best --json
+--db -- sync --flush-only --force --export-parallelism 2 --json
+--db -- sync --flush-only --allow-external-jsonl --json
+-- sync --flush-only --json
+-- sync --flush-only
+-- sync --flush-only --force --json
+-- sync --flush-only --force --manifest --json
+--jsonl /dev/null -- sync --flush-only --json
+--jsonl /dev/null -- sync --flush-only --force --json
+--put .beads/beads.db= -- sync --flush-only --json
+--put .beads/beads.db= -- sync --flush-only --force --json
+--put .beads/beads.db= --jsonl /dev/null -- sync --flush-only --json
+-- sync --flush-only --no-db --json
+-- sync --flush-only --no-db --force --json
+-- sync --flush-only --no-db --force --manifest --json
+--env BR_OUTPUT_FORMAT=toon --db -- sync --flush-only --force
+--db --later-add '<<<<<<< HEAD' -- sync --flush-only --json
+--db --later-add '<<<<<<< HEAD' -- sync --flush-only --force --json
+--db --later 'First thing=>Changed' -- sync --flush-only --json
+--db --later 'First thing=>Changed' -- sync --flush-only --force --json
+--db --later-add '{"id":"zz-9","title":"Peer","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z"}' -- sync --flush-only --json
+--db --later-add 'not json' -- sync --flush-only --json
+--db --later-add '{"id":"zz-1","title":"Dup","status":"open","priority":1,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-02T10:00:00Z"}' -- sync --flush-only --json
+--add '<<<<<<< HEAD' --add '=======' --add '>>>>>>> branch' -- sync --flush-only --no-db --json
+--add '<<<<<<< HEAD' --add '=======' --add '>>>>>>> branch' -- sync --flush-only --json
+--add '<<<<<<< HEAD' -- sync --flush-only --force --json
+--add '{"id":"zz-wisp-1","title":"W","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- sync --flush-only --json
+--add '{"id":"zz-wisp-1","title":"W","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- sync --flush-only --force --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --force --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --db --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --db --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --force --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","closed_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","closed_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --no-db --json
+--put '.beads/metadata.json={"deletions_retention_days":30}' --db --add '{"id":"zz-t1","title":"Old","status":"tombstone","priority":2,"issue_type":"task","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z","closed_at":"2020-01-01T00:00:00Z","deleted_at":"2020-01-01T00:00:00Z"}' -- sync --flush-only --json
+--put .beads/other=x --link .beads/.manifest.json=other --db -- sync --flush-only --force --manifest --json
+--mode .beads/.manifest.json=755 --db -- sync --flush-only --force --manifest --json
+--link .beads/.br_history=other --db -- sync --flush-only --force --json
+--db -- sync --json
+--db -- sync --status --flush-only --json
+--db -- sync --flush-only --error-policy bogus --json
+--db -- sync --flush-only --error-policy bogus
+--db -- sync --flush-only --export-parallelism 0 --json
+--db -- sync --flush-only --rebuild --json
+--db -- sync --flush-only --skip-invalid-records --json
+--db -- sync --flush-only --dry-run --json
+--db -- sync --flush-only --apply --json
+--db -- sync --flush-only --force-db --json
+--db -- sync --flush-only --force-jsonl --json
+--db -- sync --merge --force-db --force-jsonl --json
+--db -- sync --merge --force --force-db --json
+--db -- sync --reconcile --force --json
+--db -- sync --reconcile --rename-prefix --json
+--db -- sync --reconcile --orphans skip --json
+--db -- sync --witness --witness-chunk-lines 0 --json
+--db -- sync --witness --witness-parallelism 0 --json
+--db -- sync --reconcile-additive --apply --json
+--db -- sync --reconcile-additive --apply --expect-plan-sha256 bad --json
+--db -- sync --import-only --skip-invalid-records --force --json
+
+# policy / setup (policy.S + setup.S)
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, closed]}}' -- list --json
+--db --put '.beads/policy.yaml={close_policy: {require_close_reason: {enabled: true, min_length: 10}}, allow_bypass: false}' -- list --json
+--db --put '.beads/policy.yaml={close_policy: {require_close_reason: {enabled: true, min_length: 10}}, allow_bypass: false}' -- ready --json
+--db --put '.beads/policy.yaml={workflow: {status_groups: {ready: [open]}}}' -- ready --json
+--db --put '.beads/policy.yaml={zeta_unk: 1, alpha_unk: 2}' -- list --json
+--db --put '.beads/policy.yaml={zeta_unk: 1, alpha_unk: 2}' -- show zz-1 --json
+--db --put '.beads/policy.yaml={zeta_unk: 1}' -- show zz-1
+--db --put '.beads/policy.yaml={zeta_unk: 1}' -- ready --json
+--db --put '.beads/policy.yaml={zeta_unk: 1}' -- blocked --json
+--db --put '.beads/policy.yaml={zeta_unk: 1}' -- list --limit 1 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, closed]}}' -- show zz-1 --json
+--db --put '.beads/routes.jsonl={"prefix":"ext-","path":"../ext"}' -- show zz-1 --json
+--db --put '.beads/routes.jsonl={"prefix":"zz-","path":"."}' -- show zz-1 --json
+--db --put '.beads/routes.jsonl=# comment only' -- show zz-1 --json
+--db --mode '.beads/routes.jsonl=755' -- show zz-1 --json
+--db --put 'mayor/town.json={}' --put '.beads/routes.jsonl={"prefix":"ext-","path":"../ext"}' -- show zz-1 --json
+--db --put '.beads/other=' --link '.beads/.sync.lock=other' -- list --json
+--db --put '.beads/config.yaml={no-db: true}' -- show zz-1 --json
+--db --put '.beads/config.yaml={inherited_context: {enabled: true}}' -- show zz-1 --json
+--db --put '.beads/config.yaml={display: {color: true}}' -- list
+--put '.beads/other=' --link '.beads/.write.lock=other' -- ready --json --no-db
+--put '.beads/policy.yaml={workflow: {statuses: [open, closed]}}' -- list --json --no-db
+--put '.beads/policy.yaml={zeta_unk: 1, alpha_unk: 2}' -- show zz-1 --json --no-db
+--put '.beads/policy.yaml={bad' -- show zz-1 --json --no-db
+
+
+# close and reopen
+--db -- close zz-1 --json
+--db -- close zz-1
+--db -- close zz-1 --robot
+--db -- close zz-1 --format toon
+--db -- close zz-1 -q
+--db -- close ZZ-1 --json
+--db -- close 1 --json
+-- close zz-1 --json
+-- close zz-1 --json --no-db
+-- close zz-1 --no-db
+-- close zz-1 --format toon --no-db
+-- close zz-1 -q --no-db
+--db -- close zz-1 --reason 'shipped fix' --json
+--db -- close zz-1 -r 'shipped fix'
+--db -- close zz-1 --reason '' --json
+--db -- close zz-1 --reason ''
+--db -- close zz-1 --reason '' --json --no-db
+--db -- close zz-1 --session sess-42 --json
+--db --swap '"id":"zz-1"=>"id":"zz-1","closed_by_session":"old-sess"' -- close zz-1 --session '' --json
+--db --swap '"id":"zz-1"=>"id":"zz-1","closed_by_session":"old-sess"' -- close zz-1 --json
+--db -- close zz-1 --transition-comment '  padded comment  ' --json
+--db -- close zz-1 --transition-comment 'verified' --reason 'done deal' --session s1 --json
+--db -- close zz-1 --transition-comment 'verified' --json --no-db
+--db -- close zz-1 --no-auto-flush --json
+--db -- close zz-1 --no-auto-flush --json + sync --flush-only --json
+--db -- close zz-1 --agent-name bot --harness claude --model sonnet --json
+--db -- close zz-1 --bypass-reason '' --json
+-- close zz-1 --bypass-policy --bypass-reason 'urgent' --json --no-db
+--db -- close zz-2 --json
+--db -- close zz-2
+--db -- close zz-2 -q
+--db -- close zz-2 --format toon
+--db -- close zz-2 --json --no-db
+--db -- close zz-2 --force --json
+--db -- close zz-2 -f --reason 'override'
+--db -- close zz-2 --force --json --no-db
+--db -- close zz-1 zz-2 --json
+--db -- close zz-2 zz-1 --json
+--db -- close zz-1 zz-2 --reason 'batch' --session s2 --transition-comment 'all done' --json
+--db -- close zz-1 zz-3 --json
+--db -- close zz-1 zz-3
+--db -- close zz-1 zz-3 -q
+--db -- close zz-1 zz-3 --format toon
+--db -- close zz-1 zz-3 --json --no-db
+--db -- close zz-3 --json
+--db -- close zz-3 --force --json
+--db -- close zz-3 zz-3 --json
+--db -- close zz-2 zz-3 --json
+--db --swap '"status":"closed","priority":3=>"status":"tombstone","priority":3' -- close zz-3 --json
+--db --swap '"labels":["core","ui"]=>"labels":["core","ui"],"dependencies":[{"issue_id":"zz-1","depends_on_id":"zz-2","type":"blocks","created_at":"2025-03-01T11:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]' -- close zz-1 zz-2 --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- close zz-1 --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' -- close zz-1 zz-2 --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' --swap '"issue_type":"task"=>"issue_type":"epic"' -- close zz-1 --json
+--db --add '{"id":"zz-1.1","title":"Sub1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- close zz-1 --json
+--db --add '{"id":"zz-1.1","title":"Sub1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- close zz-1 zz-1.1 --json
+--db --add '{"id":"zz-1.1","title":"Sub1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-1.2","title":"Sub2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-1.3","title":"Sub3","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-1.4","title":"Sub4","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-1.5","title":"Sub5","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-1.6","title":"Sub6","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T13:00:00Z","created_by":"ann","updated_at":"2025-03-01T13:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- close zz-1 --json
+--db -- close zz-1 --suggest-next --json
+--db -- close zz-1 --suggest-next
+--db -- close zz-1 --suggest-next --format toon
+--db -- close zz-1 --suggest-next --json --no-db
+--db -- close zz-2 --force --suggest-next --json
+--db -- close zz-3 --suggest-next --json
+--db --add '{"id":"zz-4","title":"HighPrio","status":"open","priority":0,"issue_type":"task","created_at":"2025-03-01T09:00:00Z","created_by":"ann","updated_at":"2025-03-01T09:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-4","depends_on_id":"zz-1","type":"blocks","created_at":"2025-03-01T09:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-5","title":"NewerP2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-02T09:00:00Z","created_by":"ann","updated_at":"2025-03-02T09:00:00Z","source_repo":".","compaction_level":0,"original_size":0,"dependencies":[{"issue_id":"zz-5","depends_on_id":"zz-1","type":"blocks","created_at":"2025-03-02T09:00:00Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- close zz-1 --suggest-next --json
+--db --swap '"type":"blocks"=>"type":"parent-child"' --swap '"issue_type":"task"=>"issue_type":"epic"' -- close zz-2 --suggest-next --json
+--db -- close zz-404 --json
+--db -- close zz-1 zz-1 --json
+--db -- close zz-1 zz-2 --suggest-next --json
+--db -- close zz-1 --bypass-policy --json
+--db -- close zz-1 --bypass-policy --bypass-reason '   ' --json
+--db -- close zz-1 --bypass-reason 'why' --json
+--db -- close zz-1 --transition-comment '' --json
+--db -- close zz-1 --transition-comment '' --actor xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- close --json
+--db --put .beads/last-touched=zz-1\nann\n -- close --json
+--db --put .beads/last-touched=zz-1\nann\n -- close
+--db --put .beads/last-touched=zz-1\nbob\n -- close
+--db --swap '"created_at":"2025-03-01T10:00:00Z"=>"created_at":"2099-01-01T00:00:00Z"' -- close zz-1 --json
+--db --swap '"title":"First thing"=>"title":"First thing","deleted_at":"2025-03-01T10:30:00Z","deleted_by":"bob","delete_reason":"oops"' -- close zz-1 --json
+--db -- reopen zz-3 --json
+--db -- reopen zz-3
+--db -- reopen zz-3 --robot
+--db -- reopen zz-3 --format toon
+--db -- reopen zz-3 -q
+--db -- reopen ZZ-3 --json
+-- reopen zz-3 --json
+-- reopen zz-3 --json --no-db
+-- reopen zz-3 -q --no-db
+--db -- reopen zz-3 --reason 'regression found' --json
+--db -- reopen zz-3 -r 'regression found'
+--db -- reopen zz-3 --reason '' --json
+--db -- reopen zz-3 --reason '  padded  ' --json
+--db -- reopen zz-3 --reason 'regression' --json --no-db
+--db -- reopen zz-3 --no-auto-flush --json
+-- reopen zz-3 --agent-name bot --harness claude --model sonnet --json --no-db
+--db --swap '"close_reason":"done"=>"close_reason":"done","closed_by_session":"s-old","defer_until":"2026-06-01T00:00:00Z"' -- reopen zz-3 --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","deleted_at":"2025-03-01T10:30:00Z","deleted_by":"bob","delete_reason":"oops"' -- reopen zz-3 --json
+--db -- reopen zz-1 --json
+--db -- reopen zz-1 zz-3 --json
+--db -- reopen zz-1 zz-3 --reason 'need again'
+--db --swap '"status":"closed","priority":3=>"status":"tombstone","priority":3' -- reopen zz-3 --json
+--db --swap '"status":"closed","priority":3=>"status":"tombstone","priority":3' -- reopen zz-3
+--db -- reopen zz-3 zz-3 --json
+--db -- reopen zz-404 --json
+--db -- reopen --json
+--db --put .beads/last-touched=zz-3\nann\n -- reopen --json
+--db --put .beads/last-touched=zz-3\nann\n -- reopen
+--db --put .beads/last-touched=zz-3\nbob\n -- reopen
+--db --swap '"created_at":"2025-03-01T12:00:00Z"=>"created_at":"2099-01-01T00:00:00Z"' --swap '2025-03-05T10:00:00Z=>2099-01-02T00:00:00Z' -- reopen zz-3 --json
+--db -- reopen zz-3 --reason 'x' --actor xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx --json
+--db -- close zz-1 --reason 'first' --session s1 --json + reopen zz-1 --reason 'retrying' --json + close zz-1 --reason 'final' --json
+--db -- close zz-1 --no-auto-flush --json + reopen zz-3 --json
+--db -- close zz-1 zz-3 --json + reopen zz-3 --json
+--db -- close zz-1 --no-auto-flush --json + reopen zz-2 --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"emergency","policy_gates_fired":["require_close_reason","gate_b"]' -- close zz-1 --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"emergency","policy_gates_fired":["require_close_reason","gate_b"]' -- reopen zz-3 --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"emergency","policy_gates_fired":["require_close_reason","gate_b"]' -- update zz-3 --title 'Bypassed' --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"","policy_gates_fired":["g1"]' -- update zz-3 --priority 1 --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"emergency","policy_gates_fired":["require_close_reason","gate_b"]' -- comments add zz-3 hi --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"emergency","policy_gates_fired":["require_close_reason","gate_b"]' -- close zz-1 --no-auto-flush --json + reopen zz-3 --json
+--db --swap '"close_reason":"done"=>"close_reason":"done","bypassed_policy":true,"bypass_reason":"emerg","policy_gates_fired":["g1"]' -- reopen zz-3 --no-auto-flush --json + sync --flush-only --json
+
+# create and q (6-fix regression pairs)
+--put 'alt/.beads/config.yaml=issue_prefix: zz' --put 'alt/.beads/issues.jsonl={"id":"zz-1","title":"First","status":"open","priority":1,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --put '.beads/redirect=../alt/.beads' -- create "Via redirect" --parent zz-1 --json
+--put 'alt/.beads/config.yaml=issue_prefix: zz' --put 'alt/.beads/issues.jsonl={"id":"zz-1","title":"First","status":"open","priority":1,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --env BEADS_DIR=HERE/alt/.beads -- create "Via env dir" --parent zz-1 --json
+--db --put '.beads/config.yaml=issue_prefix: über' --swap '"zz-1"=>"ber-1"' -- create "Wide pfx child" --parent 1 --json
+--db --put '.beads/config.yaml=issue_prefix: "p'\''q!"' --swap '"zz-1"=>"pq-1"' -- create "Quoted pfx child" --parent 1 --json
+--db --put '.beads/config.yaml=issue_prefix: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-z' --swap '"zz-1"=>"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1"' -- create "Cut pfx child" --parent 1 --json
+--db -- create "Cap dep bad" --parent zz-1 --deps Blocks:zz-2,WAITS_FOR:zz-3 --json
+--db -- create "Cap dep ok" --parent zz-1 --deps Blocks:zz-2,WAITS-FOR:zz-3 --json
+--db --add '{"id":"zz-9","title":"Has ref","status":"open","priority":2,"issue_type":"task","external_ref":"gh-7","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- create "Dry dup ref" --parent zz-1 --external-ref gh-7 --dry-run --json
+--db -- create "Dry dup deps" --parent zz-1 --deps "zz-2,related:zz-1,zz-2" --dry-run --json
+-- q --no-db --json
+-- q "   " --no-db
+-- q --json
+--db --add '{"id":"zz-9","title":"Second thing","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T09:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- create "Ambig dep" --parent zz-1 --deps "Second thing" --json
+--db --add '{"id":"zz-9","title":"Second thing","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T09:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- create "Ambig dep txt" --parent zz-1 --deps "Second thing"
+
+
+# audit (cmd_audit.S — deterministic cases without PID-hashed IDs)
+--db -- audit record --json
+--db -- audit record
+--db -- audit record --kind '   ' --json
+-- audit record --kind '   ' --no-db --json
+--db -- audit coordination --json
+--db -- audit coordination
+-- audit coordination --no-db --json
+--db -- audit label int-1 --json
+--db -- audit label int-1 --label '   ' --json
+--db -- audit label '   ' --label good --json
+--db -- audit label int-1 --label good --json
+-- audit label int-1 --label good --no-db --json
+--db --put '.beads/interactions.jsonl={"id":"int-other","kind":"llm_call"}' -- audit label int-1 --label good --json
+--db --put .beads/other=x --link .beads/interactions.jsonl=other -- audit record --kind llm_call --json
+--db --put .beads/other=x --link .beads/interactions.jsonl=other -- audit label int-1 --label good --json
+--db --put outside.jsonl=x --link .beads/interactions.jsonl=../outside.jsonl -- audit record --kind llm_call --json
+--db --put outside.jsonl=x --link .beads/interactions.jsonl=../outside.jsonl -- audit label int-1 --label good --json
+--db --mode .beads/interactions.jsonl=755 -- audit record --kind llm_call --json
+--db --mode .beads/interactions.jsonl=755 -- audit label int-1 --label good --json
+--put 'alt/.beads/issues.jsonl={"id":"b-1","title":"Alt","status":"open","priority":1,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- --db alt/.beads/beads.db audit label int-1 --label good --json
+
+# capacity (cmd_capacity.S — exempt, renew, revoke)
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix'
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix' --robot
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix' -q
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix' --json -q
+--db --env BR_OUTPUT_FORMAT=toon --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix'
+--db --env TOON_DEFAULT_FORMAT=toon --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'urgent hotfix'
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --group active --provider mgr --reason 'group override' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --group active --provider mgr --reason 'group override'
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'fresh db' --json
+--db --later-add '{"id":"zz-9","title":"Later","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-9 --status in_progress --provider mgr --reason 'imported' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'with ttl' --expires +12h --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'iso' --expires 2028-01-01T00:00:00Z --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'date' --expires 2028-06-15 --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'rel' --expires +2d --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'blank exp' --expires '   ' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt 1 --status ' IN_PROGRESS ' --provider ' MGR ' --reason '  trimmed  ' --actor carol --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt ZZ-1 --status in_progress --provider mgr --reason 'upper' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-3 --status in_progress --provider mgr --reason 'closed issue' --json
+--db --put '.beads/policy.yaml={extra_key: 1, workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'warn test' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, review, closed], capacity: {admission: [{name: g1, transitions: {from: [open], to: [in_progress]}, require_below: {statuses: {review: 2}}}], exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status review --provider mgr --reason 'admission' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {scopes: {assignee: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'scoped status' --json + capacity exempt zz-1 --group active --provider mgr --reason 'scoped group' --json
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'no db' --no-db --json
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'no db' --no-db
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'no db' --no-db -q
+--env BR_OUTPUT_FORMAT=toon --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'no db' --no-db
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'first' --expires +2h --json + capacity exempt zz-1 --status in_progress --provider ops --reason 'second' --expires +6h --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'first' --json + capacity revoke zz-1 --status in_progress --provider ops --reason 'done' --json + capacity exempt zz-1 --status in_progress --provider ops --reason 'regranted' --expires +4h --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 's1' --json + capacity exempt zz-1 --group active --provider mgr --reason 'g1' --json + capacity exempt zz-2 --status in_progress --provider mgr --reason 's2' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops], max_ttl_seconds: 86400}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'initial' --expires +2h --json + capacity renew zz-1 --status in_progress --provider ops --reason 'extended' --expires +10h --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'initial' --expires +2h --json + capacity renew zz-1 --status in_progress --provider ops --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr, ops]}}}}' -- capacity exempt zz-1 --group active --provider mgr --reason 'init' --json + capacity renew 1 --group active --provider ops --expires +5h --reason 'more time'
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity renew zz-1 --status in_progress --provider mgr --expires +5h --robot
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity renew zz-1 --status in_progress --provider mgr --expires +5h -q
+--db --env BR_OUTPUT_FORMAT=toon --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity renew zz-1 --status in_progress --provider mgr --expires +5h
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --provider rogue --reason 'no longer needed' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --reason '   ' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --group active --provider mgr --reason 'init' --json + capacity revoke 1 --group active --provider ops --reason 'done'
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --provider ops --robot
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --provider ops -q
+--db --env BR_OUTPUT_FORMAT=toon --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --provider ops --reason 'ok'
+--db -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'no policy' --json
+--db -- capacity renew zz-1 --status in_progress --provider mgr --json
+--db -- capacity revoke zz-1 --status in_progress --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'no providers' --json
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], max_ttl_seconds: 0}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'bad pol' --json
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr, mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'dup prov' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --provider mgr --reason 'no target' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, groups: {active: {statuses: [in_progress], hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --group active --provider mgr --reason 'both' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason '   ' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider rogue --reason 'unauth' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status blocked --provider mgr --reason 'unconf status' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --group missing --provider mgr --reason 'unconf group' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], require_expiry: true}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'need exp' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'past' --expires 2025-01-01T00:00:00Z --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], max_ttl_seconds: 3600}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'too long' --expires +48h --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'bad exp' --expires not-a-date --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-404 --status in_progress --provider mgr --reason 'missing' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt ü --status in_progress --provider mgr --reason 'utf8' --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity renew zz-1 --status in_progress --provider mgr --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --json + capacity renew zz-1 --status in_progress --provider mgr --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], require_expiry: true, max_ttl_seconds: 3600}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --expires +30m --json + capacity renew zz-1 --status in_progress --provider rogue --expires +30m --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], require_expiry: true}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --expires +1h --json + capacity renew zz-1 --status in_progress --provider mgr --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr], max_ttl_seconds: 3600}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --expires +30m --json + capacity renew zz-1 --status in_progress --provider mgr --expires +48h --json
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity renew zz-1 --status in_progress --provider mgr --no-db --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity revoke zz-1 --status in_progress --json
+--db --put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity exempt zz-1 --status in_progress --provider mgr --reason 'init' --json + capacity revoke zz-1 --status in_progress --json + capacity revoke zz-1 --status in_progress --json
+--put '.beads/policy.yaml={workflow: {statuses: [open, in_progress, closed], capacity: {statuses: {in_progress: {hard: 1}}, exemptions: {providers: [mgr]}}}}' -- capacity revoke zz-1 --status in_progress --no-db --json

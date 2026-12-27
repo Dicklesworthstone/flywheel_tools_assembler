@@ -12,6 +12,9 @@ missing  not ported yet: a gap, and work left to do
 touched  of the missing ones, those where the port gave up only after it had written, made or renamed something (locks aside). A bug, always.
          Counted where `find` is GNU's and ORACLE_WS is set, else null
 WRONG    it answered, and otherwise than br. A bug, always
+machine  the golden names the machine that it was recorded on (x86_64-unknown-linux-gnu), and the port, built for another one, names its own.
+         But for that name, and the width of the blanks and lines around it, both are the same. Not compared with a br of that machine
+The goldens were recorded without a network, so the port has none here: its curl gets a proxy that isn't there.
 These numbers say nothing about standard error: the oracle drops it, so the goldens have none. beads_rattle's legacy/errors_gate.py compares it.
 A golden whose error begins with `oracle:` holds a word that the oracle itself refuses: no program ran, so the case is left out.
 --command takes the first word, or two (`dep add`). The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
@@ -22,6 +25,7 @@ import json
 import os
 import pathlib
 import queue
+import re
 import shlex
 import subprocess
 import sys
@@ -33,6 +37,15 @@ from concurrent.futures import ThreadPoolExecutor
 def command_of(arguments):
     words = [word for word in arguments if not word.startswith(("@", "-"))]
     return words[0] if words else "(none)"
+
+
+RECORDED_ON = b"x86_64-unknown-linux-gnu"
+MACHINE = re.compile(rb"(x86_64|aarch64)-(unknown-linux-gnu|apple-darwin)")
+
+
+def without_machine(out):
+    """An answer without the machine's name, and without the width that a panel has for it"""
+    return re.sub(rb" +", b" ", re.sub(rb"(\xe2\x94\x80)+", b"-", MACHINE.sub(b"MACHINE", out)))
 
 
 def is_asked(arguments, wanted):
@@ -51,6 +64,7 @@ def main():
     options.add_argument("--command", default="")
     options.add_argument("--only", default="")
     options.add_argument("--part", default="0/1")
+    options.add_argument("--cases", type=pathlib.Path, help="only the cases that this file names, such as the wrong ones of an earlier run")
     options.add_argument("--show", type=int, default=12)
     options.add_argument("--names", type=pathlib.Path, help="a file for one line per case: native, missing or WRONG, and its name")
     args = options.parse_args()
@@ -60,6 +74,7 @@ def main():
     lib.__file__ = str(args.skill / "cases.py")
     exec(compile(text[:text.index("\ndef main():")], lib.__file__, "exec"), lib.__dict__)
     program, names = args.br.resolve(), args.names and args.names.resolve()
+    named = set(args.cases.read_text(encoding="utf-8", errors="surrogateescape").split()) if args.cases else None
     os.chdir(args.port)
     cases, goldens = lib.read_cases(pathlib.Path("cases.tsv")), lib.read_goldens(pathlib.Path("goldens.json"))["cases"]
     cases = [case for case in cases if not str(goldens.get(case.name, {}).get("err") or "").startswith("oracle:")]
@@ -67,7 +82,8 @@ def main():
     wanted = set(args.command.split(",")) if args.command else None
     part, parts = map(int, args.part.split("/"))
     asked = [case for case in cases
-             if case.name in goldens and args.only in case.name and (wanted is None or is_asked(case.arguments, wanted))]
+             if case.name in goldens and args.only in case.name and (wanted is None or is_asked(case.arguments, wanted))
+             and (named is None or case.name in named)]
     asked = asked[part::parts]
     if not asked:
         sys.exit("error: no case is left")
@@ -85,7 +101,7 @@ def main():
             place = pathlib.Path(folder, f"w{number}")
             place.mkdir()
             marker, wrapper = place / "missing", place / "br"
-            wrapper.write_text(f"#!/bin/sh\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
+            wrapper.write_text(f"#!/bin/sh\nexport https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
                                f"[ $s = 97 ] || exit $s\nb={listing}\n"
                                f"if [ \"$a\" = \"$b\" ]; then echo x; else echo touched; fi >> {shlex.quote(str(marker))}\nexit 7\n")
             wrapper.chmod(0o755)
@@ -103,7 +119,11 @@ def main():
             if got is None:
                 return "WRONG", "over 60 s"
             golden = goldens[case.name]
-            text = lib.difference({"exit": golden["exit"], "out": lib.unpack(golden["out"]), "err": got["err"]}, got)
+            out = lib.unpack(golden["out"])
+            text = lib.difference({"exit": golden["exit"], "out": out, "err": got["err"]}, got)
+            if text and RECORDED_ON in out and RECORDED_ON not in got["out"] and not lib.difference(
+                    {"exit": golden["exit"], "out": without_machine(out), "err": got["err"]}, {**got, "out": without_machine(got["out"])}):
+                return "machine", ""
             return ("WRONG", text) if text else ("native", "")
 
         with ThreadPoolExecutor(args.jobs) as pool:
@@ -123,10 +143,10 @@ def main():
             shown += 1
             print(f"WRONG {case.name} {json.dumps(case.arguments)[:200]}: {text[:300]}")
     for name, row in sorted(table.items(), key=lambda item: (-item[1]["native"], item[0])):
-        if row["native"] or row["WRONG"]:
-            print(f"{name:18} native {row['native']:6} missing {row['missing']:6} WRONG {row['WRONG']:5}")
+        if row["native"] or row["WRONG"] or row["machine"]:
+            print(f"{name:18} native {row['native']:6} missing {row['missing']:6} WRONG {row['WRONG']:5}" + (f" machine {row['machine']}" if row["machine"] else ""))
     print(json.dumps({"native": counts["native"], "missing": counts["missing"], "wrong": counts["WRONG"],
-                      "touched": counts["touched"] if looks else None, "asked": len(asked),
+                      "machine": counts["machine"], "touched": counts["touched"] if looks else None, "asked": len(asked),
                       "all_cases": total}))
     return 1 if counts["WRONG"] or counts["touched"] else 0
 

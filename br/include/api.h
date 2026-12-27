@@ -83,6 +83,10 @@ int64_t setup_prefix_unusable(void);                             /* 1 if merged 
 int64_t setup_has_configured_prefix(void);                       /* 1 if any config file or BD_ISSUE_PREFIX/BD_PREFIX sets a prefix */
 int64_t setup_db_place(void);                                    /* DB_PLACE_STANDARD, DB_PLACE_NAMED, or DB_PLACE_EXTERNAL */
 int64_t setup_has_cli_db(void);                                  /* 1 if --db was given on the command line */
+int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command uses routes.jsonl / town.json, else 0 */
+int64_t setup_cmd_opens_storage(int64_t cmd_id);                 /* 1 if command opens storage in setup_open (write_makes_db), else 0 */
+int64_t setup_cmd_is_write(int64_t cmd_id);                      /* 1 if command is a mutating write command (acquires HOLD_TWO/HOLD_THREE), else 0 */
+int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains; 1 ok, 0 err */
 
 /* policy.S: lane 1. Project policy (.beads/policy.yaml) and cross-project routing (routes.jsonl, mayor/town.json).
  * Rules: DISC-025, S41, S95, S99, S100 (slice 81), S101 (slice 82). Every exported function takes <= 5 arguments. */
@@ -239,6 +243,7 @@ uint64_t policy_unknown_keys(const POLICY *pol, const STR **out);/* sorted dedup
 /* Status groups & workflow statuses (lanes 3, 5, 6: list, ready, coordination, scheduler, all writes) */
 uint64_t policy_is_strict(const POLICY *pol);                    /* 1 if workflow.strict: true */
 uint64_t policy_statuses(const POLICY *pol, const STR **out);    /* configured workflow.statuses */
+uint64_t policy_status_stage(const POLICY *pol, const STR *status); /* rollup rank: 0 unlisted, 1..N in workflow.statuses (trim+uni_lower, first match), or built-in draft=1..in_progress=5 when NULL/empty */
 uint64_t policy_allows_status(const POLICY *pol, const uint8_t *st, uint64_t n); /* 1 if !strict || empty || declared (Unicode ci) */
 uint64_t policy_status_declared(const POLICY *pol, const uint8_t *st, uint64_t n); /* 1 if declared in workflow.statuses (Unicode ci) */
 int64_t  policy_validate_status(const POLICY *pol, const uint8_t *st, uint64_t n); /* 0 ok, or emits VALIDATION_FAILED("status") -> 4 */

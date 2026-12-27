@@ -16,6 +16,9 @@
 #define MAX_WALK 64
 #define MAX_SYML 40
 #define ENT_BUF  8192
+#define p_io_utf8_len  34
+#define p_pv_hint_len  435
+#define p_cap_hint_len 95
 
 // YAML AST definitions (matching setup.S / api.h)
 #define YAML_NULL   0
@@ -283,7 +286,7 @@
 #define CP_EX_MAX_TTL   144         // i64 (-1 unset)
 #define CP_SCOPES       152         // CSC*, n
 #define CP_NSCOPES      160
-#define CP_SIZE         176
+#define CAPP_SIZE       176
 
 // Internal POLICY struct (288 bytes)
 #define POL_STRICT          0
@@ -934,6 +937,7 @@ p_split_parent_leaf:
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -949,23 +953,23 @@ p_split_parent_leaf:
     b 1b
 2:  cbz x20, 9f
     // Find last '/'
-    mov x9, x20
-3:  cbz x9, 5f
-    sub x9, x9, #1
-    ldrb w10, [x19, x9]
+    mov x23, x20
+3:  cbz x23, 5f
+    sub x23, x23, #1
+    ldrb w10, [x19, x23]
     cmp w10, #'/'
     b.ne 3b
-    // Found '/' at x9
-    add x10, x9, #1
+    // Found '/' at x23
+    add x10, x23, #1
     sub x11, x20, x10
     cbz x11, 9f                     // root "/" has no leaf
     add x0, x19, x10
     mov x1, x11
     mov x2, x22
     bl p_dup_z
-    cbz x9, 4f
+    cbz x23, 4f
     mov x0, x19
-    mov x1, x9
+    mov x1, x23
     mov x2, x21
     bl p_dup_z
     b 8f
@@ -984,7 +988,8 @@ p_split_parent_leaf:
 8:  mov x0, #1
     b 10f
 9:  mov x0, #0
-10: ldp x21, x22, [sp, #32]
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
@@ -1037,14 +1042,14 @@ p_canon_dir:
     add x9, sp, #96
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
-    str xzr, [sp, #184]             // depth = 0
+    str xzr, [sp, #184]             // [sp+184]=depth(w), [sp+188]=pass(w)
     mov x0, #ENT_BUF
     bl SYM(arena_alloc)
     mov x21, x0                     // ent_buf
 
 .pcd_loop:
-    ldr x9, [sp, #184]
-    cmp x9, #MAX_WALK
+    ldr w9, [sp, #184]
+    cmp w9, #MAX_WALK
     b.hs .pcd_fail
     // next_path = cur_path + "/.."
     ldp x0, x1, [sp, #128]
@@ -1052,6 +1057,8 @@ p_canon_dir:
     mov x3, #2
     add x4, sp, #144
     bl p_path_join
+    str wzr, [sp, #188]             // pass = 0 (fast d_ino match when same dev)
+.pcd_open_par:
     ldr x0, [sp, #144]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_DIRECTORY)
     mov x2, #0
@@ -1099,7 +1106,15 @@ p_canon_dir:
     b.ne 1f
     ldrb w11, [x19, #2]
     cbz w11, .pcd_next_ent
-1:  // Fast check: if same dev (par_dev == cur_dev), check d_ino first!
+1:  // Skip non-directories when d_type is known (DT_UNKNOWN == 0 or DT_DIR)
+    ldrb w9, [x27, #DE_TYPE]
+    cbz w9, 15f
+    cmp w9, #DT_DIR
+    b.ne .pcd_next_ent
+15: // Pass 0 fast check: if same dev, check d_ino first (handles huge dirs like $TMPDIR);
+    // Pass 1 skips d_ino filter (handles APFS firmlinks / mount points where d_ino != st_ino).
+    ldr w9, [sp, #188]
+    cbnz w9, 2f
     cmp x22, x24
     b.ne 2f
     ldr x9, [x27, #DE_INO]
@@ -1144,20 +1159,29 @@ p_canon_dir:
 .pcd_end_ent:
     mov x0, x20
     bl SYM(sys_close)
-    cbz x26, .pcd_fail
+    cbnz x26, .pcd_advance
+    // Retry once without d_ino filter (APFS firmlinks / bind mounts where d_ino != st_ino)
+    ldr w9, [sp, #188]
+    cbnz w9, .pcd_fail
+    cmp x22, x24
+    b.ne .pcd_fail
+    mov w9, #1
+    str w9, [sp, #188]
+    b .pcd_open_par
+.pcd_advance:
     // Advance cur = parent
     ldp x9, x10, [sp, #144]
     stp x9, x10, [sp, #128]
     stp x22, x23, [sp, #168]
-    ldr x9, [sp, #184]
-    add x9, x9, #1
-    str x9, [sp, #184]
+    ldr w9, [sp, #184]
+    add w9, w9, #1
+    str w9, [sp, #184]
     b .pcd_loop
 
 .pcd_pwd_fallback:
     // If parent was unreadable (EACCES) and depth == 0, try PWD if its (dev,ino) matches
-    ldr x9, [sp, #184]
-    cbnz x9, .pcd_fail
+    ldr w9, [sp, #184]
+    cbnz w9, .pcd_fail
     ADDR x0, p_env_pwd
     bl SYM(env_find)
     cbz x0, .pcd_fail
@@ -1380,291 +1404,18 @@ FN(policy_canonical_path)
     ret
 END(policy_canonical_path)
 
-// ---- Unicode 17.0.0 str::to_lowercase() (exact port of edgetext.rt + edge_table.rt)
-
-// p_uni_case_class(w0 = cp) -> w0 = 0 (uncased), 1 (cased), 2 (case-ignorable) (leaf)
-p_uni_case_class:
-    cmp w0, #128
-    b.hs 2f
-    cmp w0, #39
-    b.eq 12f
-    cmp w0, #46
-    b.eq 12f
-    cmp w0, #58
-    b.eq 12f
-    cmp w0, #94
-    b.eq 12f
-    cmp w0, #96
-    b.eq 12f
-    orr w1, w0, #0x20
-    sub w1, w1, #'a'
-    cmp w1, #25
-    b.ls 11f
-    mov w0, #0
-    ret
-11: mov w0, #1
-    ret
-12: mov w0, #2
-    ret
-2:  // Binary search p_uni_class_tbl (8B entries: from, to|(code<<24))
-    ADDR x1, p_uni_class_tbl
-    mov x2, #0                      // lo
-    mov x3, #UNI_CLASS_COUNT        // hi
-3:  cmp x2, x3
-    b.hs 8f
-    add x4, x2, x3
-    lsr x4, x4, #1
-    add x5, x1, x4, lsl #3
-    ldr w6, [x5]                    // from
-    cmp w0, w6
-    b.lo 4f
-    ldr w7, [x5, #4]
-    and w8, w7, #0x00FFFFFF         // to
-    cmp w0, w8
-    b.hi 5f
-    lsr w0, w7, #24
-    ret
-4:  mov x3, x4
-    b 3b
-5:  add x2, x4, #1
-    b 3b
-8:  mov w0, #0
-    ret
-
-// p_uni_lower_one(w0 = cp) -> w0 = lowered cp (leaf)
-p_uni_lower_one:
-    cmp w0, #128
-    b.hs 2f
-    sub w1, w0, #'A'
-    cmp w1, #25
-    b.hi 1f
-    add w0, w0, #32
-1:  ret
-2:  // Binary search p_uni_lower_tbl (12B entries: from, to, out|(step<<24))
-    ADDR x1, p_uni_lower_tbl
-    mov x2, #0
-    mov x3, #UNI_LOWER_COUNT
-    mov x9, #12
-3:  cmp x2, x3
-    b.hs 8f
-    add x4, x2, x3
-    lsr x4, x4, #1
-    madd x5, x4, x9, x1
-    ldr w6, [x5]                    // from
-    cmp w0, w6
-    b.lo 4f
-    ldr w7, [x5, #4]                // to
-    cmp w0, w7
-    b.hi 5f
-    ldr w8, [x5, #8]                // out | (step << 24)
-    lsr w10, w8, #24                // step (1 or 2)
-    and w8, w8, #0x00FFFFFF         // out
-    sub w11, w0, w6                 // diff = cp - from
-    cmp w10, #1
-    b.eq 6f
-    // step == 2: only even diff maps!
-    tbnz w11, #0, 8f
-6:  add w0, w8, w11
-    ret
-4:  mov x3, x4
-    b 3b
-5:  add x2, x4, #1
-    b 3b
-8:  ret
-
-// p_utf8_decode_one(x0 = p, x1 = end) -> x0 = cp, x1 = byte_len (leaf)
-p_utf8_decode_one:
-    ldrb w2, [x0]
-    tbz w2, #7, 1f
-    sub x6, x1, x0
-    cmp w2, #0xE0
-    b.lo 2f
-    cmp w2, #0xF0
-    b.lo 3f
-    cmp x6, #4
-    b.lo 1f
-    ldrb w3, [x0, #1]
-    ldrb w4, [x0, #2]
-    ldrb w5, [x0, #3]
-    and w2, w2, #0x07
-    and w3, w3, #0x3F
-    and w4, w4, #0x3F
-    and w5, w5, #0x3F
-    lsl w2, w2, #18
-    orr w2, w2, w3, lsl #12
-    orr w2, w2, w4, lsl #6
-    orr w0, w2, w5
-    mov x1, #4
-    ret
-3:  cmp x6, #3
-    b.lo 1f
-    ldrb w3, [x0, #1]
-    ldrb w4, [x0, #2]
-    and w2, w2, #0x0F
-    and w3, w3, #0x3F
-    and w4, w4, #0x3F
-    lsl w2, w2, #12
-    orr w2, w2, w3, lsl #6
-    orr w0, w2, w4
-    mov x1, #3
-    ret
-2:  cmp x6, #2
-    b.lo 1f
-    ldrb w3, [x0, #1]
-    and w2, w2, #0x1F
-    and w3, w3, #0x3F
-    lsl w2, w2, #6
-    orr w0, w2, w3
-    mov x1, #2
-    ret
-1:  uxtw x0, w2
-    mov x1, #1
-    ret
-
-// p_buf_push_utf8(x0 = PVEC *, w1 = cp)
-p_buf_push_utf8:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    add x2, sp, #16
-    cmp w1, #0x80
-    b.hs 1f
-    strb w1, [x2]
-    mov x3, #1
-    b 4f
-1:  cmp w1, #0x800
-    b.hs 2f
-    lsr w4, w1, #6
-    orr w4, w4, #0xC0
-    strb w4, [x2]
-    and w4, w1, #0x3F
-    orr w4, w4, #0x80
-    strb w4, [x2, #1]
-    mov x3, #2
-    b 4f
-2:  cmp w1, #0x10000
-    b.hs 3f
-    lsr w4, w1, #12
-    orr w4, w4, #0xE0
-    strb w4, [x2]
-    lsr w4, w1, #6
-    and w4, w4, #0x3F
-    orr w4, w4, #0x80
-    strb w4, [x2, #1]
-    and w4, w1, #0x3F
-    orr w4, w4, #0x80
-    strb w4, [x2, #2]
-    mov x3, #3
-    b 4f
-3:  lsr w4, w1, #18
-    orr w4, w4, #0xF0
-    strb w4, [x2]
-    lsr w4, w1, #12
-    and w4, w4, #0x3F
-    orr w4, w4, #0x80
-    strb w4, [x2, #1]
-    lsr w4, w1, #6
-    and w4, w4, #0x3F
-    orr w4, w4, #0x80
-    strb w4, [x2, #2]
-    and w4, w1, #0x3F
-    orr w4, w4, #0x80
-    strb w4, [x2, #3]
-    mov x3, #4
-4:  mov x1, x2
-    mov x2, x3
-    bl p_buf_push
-    ldp x29, x30, [sp], #48
-    ret
+// ---- Unicode 17.0.0 str::to_lowercase() via uni.S (text_lower)
 
 // void policy_uni_lower(const uint8_t *p, uint64_t n, STR *out):
 // Exact Rust Unicode 17.0 str::to_lowercase() into arena (NUL-terminated).
 FN(policy_uni_lower)
-    stp x29, x30, [sp, #-112]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    str x25, [sp, #64]
-    mov x19, x0                     // p
-    mov x20, x1                     // n
-    mov x21, x2                     // out
-    cbz x20, 0f
-    bl SYM(k_ascii)
-    cmp x0, x20
-    b.ne 1f
-0:  mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    bl p_ascii_lower
-    b 9f
-1:  add x22, sp, #80                // bytebuf PVEC (32B)
-    stp xzr, xzr, [x22]
-    str xzr, [x22, #16]
-    add x23, x19, x20               // end
-    mov x24, #0                     // before_cased = 0
-2:  cmp x19, x23
-    b.hs 8f
-    mov x0, x19
-    mov x1, x23
-    bl p_utf8_decode_one            // x0 = cp, x1 = blen
-    mov w25, w0
-    add x19, x19, x1
-    // Special case 1: U+0130 ('İ') -> 'i' (105) + U+0307 (775)
-    cmp w25, #304
-    b.ne 3f
-    mov x0, x22
-    mov w1, #105
-    bl p_buf_push_utf8
-    mov x0, x22
-    mov w1, #775
-    bl p_buf_push_utf8
-    mov x24, #1
-    b 2b
-3:  // Special case 2: U+03A3 ('Σ') -> final sigma 962 if before_cased && !has_cased_fwd(rest), else 963
-    cmp w25, #931
-    b.ne 4f
-    mov w1, #963
-    cbz x24, 35f
-    // Scan forward from x19..x23 for first non-case-ignorable char
-    mov x9, x19
-31: cmp x9, x23
-    b.hs 34f
-    mov x0, x9
-    mov x1, x23
-    bl p_utf8_decode_one
-    add x9, x9, x1
-    bl p_uni_case_class
-    cmp w0, #2
-    b.eq 31b
-    cmp w0, #1
-    b.eq 33f                        // followed by cased -> 963
-34: mov w1, #962
-    b 35f
-33: mov w1, #963
-35: mov x0, x22
-    bl p_buf_push_utf8
-    mov x24, #1
-    b 2b
-4:  mov w0, w25
-    bl p_uni_lower_one
-    mov w1, w0
-    mov x0, x22
-    bl p_buf_push_utf8
-    mov w0, w25
-    bl p_uni_case_class
-    cmp w0, #2
-    b.eq 2b
-    cmp w0, #1
-    cset x24, eq
-    b 2b
-8:  mov x0, x22
-    mov x1, x21
-    bl p_buf_str
-9:  ldr x25, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    stp x0, x1, [sp, #16]
+    add x0, sp, #16
+    mov x1, x2
+    bl SYM(text_lower)
+    ldp x29, x30, [sp], #32
     ret
 END(policy_uni_lower)
 
@@ -1735,6 +1486,10 @@ p_uni_ci_eq:
 
 // p_yaml_u64(x0 = p, x1 = n, x2 = u64 *out) -> 1 ok (YAML 1.2 unsigned int: optional '+', dec / 0x / 0o / 0b), 0 err
 p_yaml_u64:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
     bl p_strip_ascii
     cbz x1, 9f
     ldrb w6, [x0]
@@ -1794,10 +1549,12 @@ p_yaml_u64:
     b.hi 9f
 2:  madd x3, x3, x4, x6
     b 1b
-8:  str x3, [x2]
+8:  str x3, [x19]
     mov x0, #1
-    ret
+    b 10f
 9:  mov x0, #0
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // p_yaml_bool_opt(x0 = YAML_NODE *, x1 = u64 *out): Bool -> val, Null -> 0, else err. Returns 1 ok, 0 err.
@@ -4142,7 +3899,7 @@ p_parse_workflow_capacity:
     mov x19, x1
     ldp x20, x21, [x0, #YN_DATA]    // entries*, n
     // Allocate CAP_POL
-    mov x0, #CP_SIZE
+    mov x0, #CAPP_SIZE
     bl SYM(arena_alloc)
     mov x22, x0                     // CAP_POL*
     ADDR x9, p_lit_all
@@ -9645,6 +9402,101 @@ FN(policy_statuses)
     ret
 END(policy_statuses)
 
+// uint64_t policy_status_stage(const POLICY *pol, const STR *status):
+// Rollup rank of status (sqlite.rs::derived_rollup, S4.6):
+//   - If pol != NULL && pol->nstatuses > 0:
+//       1-based index of first match in pol->statuses after Unicode trim + to_lowercase;
+//       0 if unlisted (ranks lowest; ties resolve lexicographically by caller).
+//   - Else (pol == NULL or workflow.statuses empty):
+//       built-in ladder: draft=1, deferred=2, open=3, blocked=4, in_progress=5, else 0.
+FN(policy_status_stage)
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]   = status trimmed STR
+    // [sp, #80..95]   = norm_st STR
+    // [sp, #96..111]  = cand trimmed STR
+    // [sp, #112..127] = cand norm STR
+    cbz x1, 8f
+    mov x19, x0                     // pol
+    ldp x0, x1, [x1]                // status->p, status->n
+    add x2, sp, #64
+    bl p_trim_uni
+    ldp x0, x1, [sp, #64]
+    add x2, sp, #80
+    bl SYM(policy_uni_lower)        // [sp, #80] = norm_st
+
+    cbz x19, 5f
+    ldp x20, x21, [x19, #POL_STATUSES]
+    cbz x21, 5f
+
+    // Custom workflow.statuses order: first matching position (1-based), else 0
+    mov x22, #0
+1:  cmp x22, x21
+    b.hs 8f
+    add x9, x20, x22, lsl #4
+    ldp x0, x1, [x9]
+    add x2, sp, #96
+    bl p_trim_uni
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #112
+    bl SYM(policy_uni_lower)
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #80]
+    bl p_memeq
+    cbnz x0, 2f
+    add x22, x22, #1
+    b 1b
+2:  add x0, x22, #1
+    b 9f
+
+5:  // Built-in ladder: draft=1, deferred=2, open=3, blocked=4, in_progress=5, else 0
+    ldp x23, x24, [sp, #80]
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, p_lit_draft
+    bl p_memeq_c
+    cbnz x0, 51f
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, p_lit_deferred
+    bl p_memeq_c
+    cbnz x0, 52f
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, p_lit_open
+    bl p_memeq_c
+    cbnz x0, 53f
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, p_lit_blocked
+    bl p_memeq_c
+    cbnz x0, 54f
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, p_lit_in_progress
+    bl p_memeq_c
+    cbnz x0, 55f
+8:  mov x0, #0
+    b 9f
+51: mov x0, #1
+    b 9f
+52: mov x0, #2
+    b 9f
+53: mov x0, #3
+    b 9f
+54: mov x0, #4
+    b 9f
+55: mov x0, #5
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+END(policy_status_stage)
+
 // uint64_t policy_status_declared(const POLICY *pol, const uint8_t *st, uint64_t n)
 FN(policy_status_declared)
     stp x29, x30, [sp, #-80]!
@@ -12640,7 +12492,7 @@ FN(policy_check_close)
     add x3, sp, #320
     bl SYM(err_ctx_object)
     ADDR x9, p_gate_cl_self
-    mov x10, #34
+    mov x10, #35
     stp x9, x10, [sp, #336]
     mov x0, x24
     add x1, sp, #352
@@ -12943,14 +12795,17 @@ END(policy_has_capacity)
 
 // void policy_capacity_info(const POLICY *pol, POLICY_CAP_INFO *out)
 FN(policy_capacity_info)
-    stp x29, x30, [sp, #-144]!
+    stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96..127] = tmp PVEC of STR (for lowercased group statuses)
+    // [sp, #96..119]  = tmp PVEC of STR (for lowercased group statuses)
+    // [sp, #128..135] = dst POLICY_CAP_RULE*
+    // [sp, #136..143] = count / len
+    // [sp, #144..159] = tmp STR (never overlaps PVEC [96..119]!)
     mov x19, x0                     // pol
     mov x20, x1                     // out
     // Zero out (88 bytes) and set defaults
@@ -13085,17 +12940,17 @@ FN(policy_capacity_info)
     ldp x0, x1, [x9]
     bl p_strip_ascii
     cbz x1, 64f
-    add x2, sp, #112
+    add x2, sp, #144
     bl p_ascii_lower
     // Check if already in sp+96 PVEC
     ldp x2, x3, [sp, #96]
-    ldp x0, x1, [sp, #112]
+    ldp x0, x1, [sp, #144]
     bl p_has_ascii_str
     cbnz x0, 64f
     add x0, sp, #96
     mov x1, #16
     bl p_vec_push
-    ldp x9, x10, [sp, #112]
+    ldp x9, x10, [sp, #144]
     stp x9, x10, [x0]
 64: add x28, x28, #1
     b 61b
@@ -13112,7 +12967,7 @@ FN(policy_capacity_info)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp], #160
     ret
 END(policy_capacity_info)
 
@@ -13125,9 +12980,9 @@ END(policy_capacity_info)
 #define CR_PROSP_ST 48      // STR
 #define CR_PROSP_TY 64      // STR
 #define CR_ASGN     80      // STR (trimmed, p=0 if none)
-#define CR_PARENT   96      // i64 (-1 if none)
-#define CR_FLAGS    104     // u64: bit0=cur_set, bit1=prosp_set, bit2=exempt, bit3=pop, bit4=visited
-#define CR_SIZE     112
+#define CREC_PARENT 96      // i64 (-1 if none)
+#define CREC_FLAGS  104     // u64: bit0=cur_set, bit1=prosp_set, bit2=exempt, bit3=pop, bit4=visited
+#define CREC_SIZE   112
 
 // CAP_EDGE (16 bytes): {u64 child_idx, u64 parent_idx}
 #define CE_CHILD    0
@@ -13152,11 +13007,11 @@ p_cap_status_in:
     stp x21, x22, [sp, #32]
     str x23, [sp, #48]
     cbz x0, 8f
+    mov x21, x2
+    mov x22, x3
     bl p_strip_ascii
     mov x19, x0
     mov x20, x1
-    mov x21, x2
-    mov x22, x3
     mov x23, #0
 1:  cmp x23, x22
     b.hs 8f
@@ -13279,7 +13134,7 @@ p_cap_find_row:
     mov x23, #0
 1:  cmp x23, x20
     b.hs 8f
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x10, x23, x9, x19
     ldp x0, x1, [x10, #CR_ID]
     mov x2, x21
@@ -13451,22 +13306,22 @@ p_cap_has_descendant_in:
     mov x9, #0
 0:  cmp x9, x24
     b.hs 01f
-    mov x10, #CR_SIZE
+    mov x10, #CREC_SIZE
     madd x11, x9, x10, x23
-    ldr x12, [x11, #CR_FLAGS]
+    ldr x12, [x11, #CREC_FLAGS]
     bic x12, x12, #16
-    str x12, [x11, #CR_FLAGS]
+    str x12, [x11, #CREC_FLAGS]
     add x9, x9, #1
     b 0b
 01: // Allocate queue of nrows u64s in arena? No, reuse stack-friendly small scan or arena_alloc(nrows*8)
     lsl x0, x24, #3
     bl SYM(arena_alloc)
     mov x25, x0                     // queue u64*
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x10, x20, x9, x23
-    ldr x11, [x10, #CR_FLAGS]
+    ldr x11, [x10, #CREC_FLAGS]
     orr x11, x11, #16
-    str x11, [x10, #CR_FLAGS]
+    str x11, [x10, #CREC_FLAGS]
     str x20, [x25]
     mov x26, #0                     // qhead
     mov x9, #1                      // qtail
@@ -13485,12 +13340,12 @@ p_cap_has_descendant_in:
     cmp x15, x11
     b.ne 3f
     ldr x16, [x14, #CE_CHILD]
-    mov x17, #CR_SIZE
+    mov x17, #CREC_SIZE
     madd x17, x16, x17, x23
-    ldr x15, [x17, #CR_FLAGS]
+    ldr x15, [x17, #CREC_FLAGS]
     tbnz x15, #4, 3f                // already visited
     orr x15, x15, #16
-    str x15, [x17, #CR_FLAGS]
+    str x15, [x17, #CREC_FLAGS]
     tst x15, x21
     b.ne 7f                         // descendant is in active set!
     str x16, [x25, x9, lsl #3]
@@ -13513,14 +13368,14 @@ p_cap_has_ancestor_in:
     mov x5, x1                      // cur
     mov x6, x4                      // steps remaining (cycle guard <= nrows)
 1:  cbz x6, 8f
-    mov x7, #CR_SIZE
+    mov x7, #CREC_SIZE
     madd x8, x5, x7, x3
-    ldr x5, [x8, #CR_PARENT]
+    ldr x5, [x8, #CREC_PARENT]
     tbnz x5, #63, 8f                // -1 -> no parent
     cmp x5, x1
     b.eq 8f                         // cycle back to start
     madd x8, x5, x7, x3
-    ldr x9, [x8, #CR_FLAGS]
+    ldr x9, [x8, #CREC_FLAGS]
     tst x9, x2
     b.ne 7f
     sub x6, x6, #1
@@ -13547,23 +13402,23 @@ p_cap_root_of:
     mov x11, #0
 0:  cmp x11, x10
     b.hs 1f
-    mov x12, #CR_SIZE
+    mov x12, #CREC_SIZE
     madd x13, x11, x12, x9
-    ldr x14, [x13, #CR_FLAGS]
+    ldr x14, [x13, #CREC_FLAGS]
     bic x14, x14, #16
-    str x14, [x13, #CR_FLAGS]
+    str x14, [x13, #CREC_FLAGS]
     add x11, x11, #1
     b 0b
 1:  mov x11, x0                     // cur idx
-    mov x12, #CR_SIZE
+    mov x12, #CREC_SIZE
 2:  madd x13, x11, x12, x9
-    ldr x14, [x13, #CR_FLAGS]
+    ldr x14, [x13, #CREC_FLAGS]
     orr x14, x14, #16
-    str x14, [x13, #CR_FLAGS]
-    ldr x15, [x13, #CR_PARENT]
+    str x14, [x13, #CREC_FLAGS]
+    ldr x15, [x13, #CREC_PARENT]
     tbnz x15, #63, 3f
     madd x16, x15, x12, x9
-    ldr x17, [x16, #CR_FLAGS]
+    ldr x17, [x16, #CREC_FLAGS]
     tbnz x17, #4, 3f                // cycle -> stop at cur
     mov x11, x15
     b 2b
@@ -13616,9 +13471,9 @@ p_cap_count_rows:
     // "all": count rows with bit_mask set
 1:  cmp x27, x24
     b.hs 90f
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x10, x27, x9, x23
-    ldr x11, [x10, #CR_FLAGS]
+    ldr x11, [x10, #CREC_FLAGS]
     tst x11, x20
     b.eq 11f
     add x25, x25, #1
@@ -13628,9 +13483,9 @@ p_cap_count_rows:
 10: // "weighted": sum weight_for(row)
     cmp x27, x24
     b.hs 90f
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x28, x27, x9, x23
-    ldr x11, [x28, #CR_FLAGS]
+    ldr x11, [x28, #CREC_FLAGS]
     tst x11, x20
     b.eq 19f
     mov x0, x22
@@ -13649,9 +13504,9 @@ p_cap_count_rows:
 20: // "leaf_work": exclude rows with descendant in active set
     cmp x27, x24
     b.hs 29f
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x10, x27, x9, x23
-    ldr x11, [x10, #CR_FLAGS]
+    ldr x11, [x10, #CREC_FLAGS]
     tst x11, x20
     b.eq 22f
     mov x0, x19
@@ -13671,9 +13526,9 @@ p_cap_count_rows:
 30: // "roots": exclude rows with ancestor in active set
     cmp x27, x24
     b.hs 39f
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x10, x27, x9, x23
-    ldr x11, [x10, #CR_FLAGS]
+    ldr x11, [x10, #CREC_FLAGS]
     tst x11, x20
     b.eq 32f
     mov x0, x19
@@ -13725,9 +13580,9 @@ p_cap_repo_counts:
     mov x26, #0                     // i
 1:  cmp x26, x24
     b.hs 4f
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x27, x26, x9, x23          // CAP_ROW*
-    str xzr, [x27, #CR_FLAGS]
+    str xzr, [x27, #CREC_FLAGS]
     // Check exempt
     mov x0, x19
     add x1, x27, #CR_ID
@@ -13743,9 +13598,9 @@ p_cap_repo_counts:
     bl p_cap_status_in
     cbz x0, 2f
     cbnz x28, 2f
-    ldr x9, [x27, #CR_FLAGS]
+    ldr x9, [x27, #CREC_FLAGS]
     orr x9, x9, #1                  // bit0 = in cur_set
-    str x9, [x27, #CR_FLAGS]
+    str x9, [x27, #CREC_FLAGS]
 2:  // Check prosp_st in members
     ldp x0, x1, [x27, #CR_PROSP_ST]
     cbz x0, 3f
@@ -13767,9 +13622,9 @@ p_cap_repo_counts:
     b 3f
 24: add x25, x25, #1
     b 3f
-25: ldr x9, [x27, #CR_FLAGS]
+25: ldr x9, [x27, #CREC_FLAGS]
     orr x9, x9, #2                  // bit1 = in prosp_set
-    str x9, [x27, #CR_FLAGS]
+    str x9, [x27, #CREC_FLAGS]
 3:  add x26, x26, #1
     b 1b
 
@@ -14508,11 +14363,11 @@ p_cap_eval_one_scoped:
 .peos_rloop:
     cmp x22, x28
     b.hs .peos_moves
-    mov x9, #CR_SIZE
+    mov x9, #CREC_SIZE
     madd x23, x22, x9, x27          // CAP_ROW*
-    ldr x9, [x23, #CR_FLAGS]
+    ldr x9, [x23, #CREC_FLAGS]
     bic x9, x9, #8                  // clear bit3 (in_pop)
-    str x9, [x23, #CR_FLAGS]
+    str x9, [x23, #CREC_FLAGS]
     ldp x0, x1, [x23, #CR_CUR_ST]
     cbz x0, .peos_rnext
     ldp x2, x3, [x20, #SP_MEMB]
@@ -14570,9 +14425,9 @@ p_cap_eval_one_scoped:
     bl p_memeq
     cbz x0, .peos_rnext
 .peos_rmatch:
-    ldr x9, [x23, #CR_FLAGS]
+    ldr x9, [x23, #CREC_FLAGS]
     orr x9, x9, #8
-    str x9, [x23, #CR_FLAGS]
+    str x9, [x23, #CREC_FLAGS]
     ldr x9, [sp, #400]
     add x9, x9, #1
     str x9, [sp, #400]
@@ -14645,9 +14500,9 @@ p_cap_eval_one_scoped:
     bl p_cap_find_row
     tbnz x0, #63, .peos_mnext
     ldr x9, [x19, #CW_ROWS]
-    mov x10, #CR_SIZE
+    mov x10, #CREC_SIZE
     madd x9, x0, x10, x9
-    ldr x10, [x9, #CR_FLAGS]
+    ldr x10, [x9, #CREC_FLAGS]
     tbz x10, #3, .peos_mnext
     mov x0, x19
     add x1, x20, #SP_SKIND
@@ -14851,7 +14706,7 @@ FN(policy_check_capacity)
     mov x9, #ISSUE_SIZE
     madd x25, x28, x9, x26          // ISSUE*
     mov x0, x23
-    mov x1, #CR_SIZE
+    mov x1, #CREC_SIZE
     bl p_vec_push
     mov x19, x0                     // CAP_ROW* (temporarily use x19; pol saved? Wait: we only need x21=cap!)
     mov x0, x25
@@ -14894,7 +14749,7 @@ FN(policy_check_capacity)
     cbnz x9, 13f
     stp xzr, xzr, [x19, #CR_ASGN]
 13: mov x9, #-1
-    str x9, [x19, #CR_PARENT]
+    str x9, [x19, #CREC_PARENT]
     add x28, x28, #1
     b 1b
 
@@ -14934,9 +14789,9 @@ FN(policy_check_capacity)
     tbnz x0, #63, 35f
     mov x25, x0                     // parent_idx
     ldr x9, [x22, #CW_ROWS]
-    mov x10, #CR_SIZE
+    mov x10, #CREC_SIZE
     madd x9, x28, x10, x9
-    str x25, [x9, #CR_PARENT]
+    str x25, [x9, #CREC_PARENT]
     mov x0, x24
     mov x1, #CE_SIZE
     bl p_vec_push
@@ -14962,7 +14817,7 @@ FN(policy_check_capacity)
     bl p_cap_find_row
     tbnz x0, #63, 112f
     ldr x9, [x22, #CW_ROWS]
-    mov x10, #CR_SIZE
+    mov x10, #CREC_SIZE
     madd x19, x0, x10, x9
     ldp x9, x10, [x25, #PCM_TO]
     stp x9, x10, [x19, #CR_PROSP_ST]
@@ -14972,7 +14827,7 @@ FN(policy_check_capacity)
     stp x9, x10, [x19, #CR_PROSP_TY]
     b 115f
 112: mov x0, x23
-    mov x1, #CR_SIZE
+    mov x1, #CREC_SIZE
     bl p_vec_push
     mov x19, x0
     ldp x9, x10, [x25, #PCM_ID]
@@ -14988,7 +14843,7 @@ FN(policy_check_capacity)
 114: stp x9, x10, [x19, #CR_CUR_TY]
     stp x9, x10, [x19, #CR_PROSP_TY]
     mov x9, #-1
-    str x9, [x19, #CR_PARENT]
+    str x9, [x19, #CREC_PARENT]
     ldp x9, x10, [x23, #PV_PTR]
     stp x9, x10, [x22, #CW_ROWS]
 115: add x28, x28, #1
@@ -15646,3 +15501,1629 @@ FN(policy_check_capacity)
     add sp, sp, #PCC_FRAME
     ret
 END(policy_check_capacity)
+
+
+// ============================================================================
+// Section 10: Cross-Project Routing (routes.jsonl, mayor/town.json) & Setup Compat
+// ============================================================================
+
+// p_is_beads_dir_leaf(x0 = p, x1 = n) -> 1 if ".beads" or "_beads", else 0
+p_is_beads_dir_leaf:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x2, p_rt_dot_beads
+    bl p_memeq_c
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, p_rt_und_beads
+    bl p_memeq_c
+    b 9f
+8:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// p_load_one_routes_file(x0 = path_cstr, x1 = emit, x2 = PVEC *out_entries):
+// Parses one routes.jsonl file (skipping blank and '#'-comment lines).
+// Missing or non-regular file (e.g. directory) -> 0 routes, returns 0.
+// Invalid UTF-8 -> error_io (8), invalid JSON / missing prefix|path -> error_config (7), else NOT_MINE.
+#define PLRF_FRAME (272 + STAT_STRUCT)
+p_load_one_routes_file:
+    sub sp, sp, #PLRF_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = path STR
+    // [sp, #112..127] = file STR
+    // [sp, #128..143] = trimmed STR
+    // [sp, #144..167] = JSONV (24B)
+    // [sp, #168..199] = JSONV_ERR (32B)
+    // [sp, #200..231] = err_buf PVEC (32B)
+    // [sp, #232..239] = emit
+    // [sp, #240..247] = out_entries PVEC*
+    // [sp, #248..255] = open_fd
+    // [sp, #256..263] = raw_n
+    // [sp, #272..]    = STAT_STRUCT
+    mov x19, x0                     // path_cstr
+    str x1, [sp, #232]              // emit
+    str x2, [sp, #240]              // out_entries
+    bl p_c_len
+    stp x19, x0, [sp, #96]
+
+    // Stat path (follows symlinks): ENOENT / ENOTDIR / !S_IFREG -> 0 routes
+    mov x0, x19
+    add x1, sp, #272
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq .plrf_ok
+    cmn x0, #E_NOTDIR
+    b.eq .plrf_ok
+    tbnz x0, #63, .plrf_io_err
+    add x9, sp, #272
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .plrf_ok
+
+    // Open & mmap regular file
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, .plrf_io_err
+    mov x20, x0
+    str x20, [sp, #248]
+    add x1, sp, #272
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .plrf_close_io
+    ldr x21, [sp, #(272 + STAT_SIZE_OFF)]
+    cbnz x21, 1f
+    mov x0, x20
+    bl SYM(sys_close)
+    b .plrf_ok
+1:  mov x0, x21
+    mov x1, #PROT_READ
+    mov x2, #MAP_PRIVATE
+    mov x3, x20
+    bl SYM(sys_mmap)
+    tbnz x0, #63, .plrf_close_io
+    stp x0, x21, [sp, #112]
+    mov x0, x20
+    bl SYM(sys_close)
+
+    // Validate UTF-8
+    ldp x0, x1, [sp, #112]
+    bl SYM(k_utf8)
+    cbnz x0, 2f
+    ldr x9, [sp, #232]
+    cbz x9, .plrf_qerr
+    ADDR x0, p_io_utf8
+    mov x1, #p_io_utf8_len
+    bl SYM(error_io)
+    b .plrf_ret
+
+2:  // Walk lines (1-based lnum in x24)
+    ldp x22, x9, [sp, #112]         // cur
+    add x23, x22, x9                // end
+    mov x24, #0                     // lnum
+.plrf_line:
+    cmp x22, x23
+    b.hs .plrf_ok
+    add x24, x24, #1
+    mov x0, x22
+    sub x1, x23, x22
+    bl SYM(k_line)
+    mov x25, x22                    // raw_p
+    mov x26, x0                     // raw_n
+    add x22, x22, x0
+    cmp x22, x23
+    b.hs 21f
+    add x22, x22, #1                // skip '\n'
+21: // Strip trailing '\r'
+    cbz x26, .plrf_line
+    sub x9, x26, #1
+    ldrb w10, [x25, x9]
+    cmp w10, #'\r'
+    b.ne 22f
+    sub x26, x26, #1
+    cbz x26, .plrf_line
+22: str x26, [sp, #256]
+    mov x0, x25
+    mov x1, x26
+    add x2, sp, #128
+    bl p_trim_uni
+    ldp x9, x10, [sp, #128]
+    cbz x10, .plrf_line
+    ldrb w11, [x9]
+    cmp w11, #'#'
+    b.eq .plrf_line
+
+    // Strict JSON parse via jsonv_parse
+    mov x0, x25
+    mov x1, x26
+    add x2, sp, #144                // JSONV
+    add x3, sp, #168                // JSONV_ERR
+    bl SYM(jsonv_parse)
+    cbnz x0, .plrf_json_err
+
+    // Must be JSON object
+    ldr x9, [sp, #(144 + JV_KIND)]
+    cmp x9, #JV_OBJECT
+    b.ne .plrf_type_err
+
+    // Look up "prefix"
+    add x0, sp, #144
+    ADDR x1, p_rt_k_prefix
+    mov x2, #6
+    bl SYM(jsonv_get)
+    cbz x0, .plrf_miss_pfx
+    mov x27, x0
+    ldr x9, [x27, #JV_KIND]
+    cmp x9, #JV_STR
+    b.ne .plrf_type_err
+
+    // Look up "path"
+    add x0, sp, #144
+    ADDR x1, p_rt_k_path
+    mov x2, #4
+    bl SYM(jsonv_get)
+    cbz x0, .plrf_miss_path
+    mov x28, x0
+    ldr x9, [x28, #JV_KIND]
+    cmp x9, #JV_STR
+    b.ne .plrf_type_err
+
+    // Push ROUTE_ENTRY { prefix, path }
+    ldr x0, [sp, #240]
+    mov x1, #RE_SIZE
+    bl p_vec_push
+    ldp x9, x10, [x27, #JV_A]
+    stp x9, x10, [x0, #RE_PFX]
+    ldp x9, x10, [x28, #JV_A]
+    stp x9, x10, [x0, #RE_PATH]
+    b .plrf_line
+
+.plrf_json_err:
+    ldr x9, [sp, #232]
+    cbz x9, .plrf_qerr
+    add x27, sp, #200               // err_buf
+    stp xzr, xzr, [x27]
+    str xzr, [x27, #16]
+    mov x0, x27
+    ADDR x1, p_rt_inv_pfx
+    bl p_buf_push_c
+    mov x0, x27
+    ldp x1, x2, [sp, #96]
+    bl p_buf_push
+    mov x0, x27
+    mov w1, #':'
+    bl p_buf_push_b
+    mov x0, x27
+    mov x1, x24
+    bl p_buf_push_u64
+    mov x0, x27
+    ADDR x1, p_lit_colon_sp
+    bl p_buf_push_c
+    mov x0, x27
+    ldp x1, x2, [sp, #(168 + JVE_MSG_P)]
+    bl p_buf_push
+    ldp x0, x1, [x27, #PV_PTR]
+    bl SYM(error_config)
+    b .plrf_ret
+
+.plrf_miss_pfx:
+    ADDR x28, p_rt_miss_pfx
+    b .plrf_miss_emit
+.plrf_miss_path:
+    ADDR x28, p_rt_miss_path
+.plrf_miss_emit:
+    ldr x9, [sp, #232]
+    cbz x9, .plrf_qerr
+    add x27, sp, #200
+    stp xzr, xzr, [x27]
+    str xzr, [x27, #16]
+    mov x0, x27
+    ADDR x1, p_rt_inv_pfx
+    bl p_buf_push_c
+    mov x0, x27
+    ldp x1, x2, [sp, #96]
+    bl p_buf_push
+    mov x0, x27
+    mov w1, #':'
+    bl p_buf_push_b
+    mov x0, x27
+    mov x1, x24
+    bl p_buf_push_u64
+    mov x0, x27
+    mov x1, x28
+    bl p_buf_push_c
+    mov x0, x27
+    ldr x1, [sp, #256]
+    bl p_buf_push_u64
+    ldp x0, x1, [x27, #PV_PTR]
+    bl SYM(error_config)
+    b .plrf_ret
+
+.plrf_type_err:
+    ldr x9, [sp, #232]
+    cbz x9, .plrf_qerr
+    mov x0, #NOT_MINE
+    b .plrf_ret
+
+.plrf_close_io:
+    mov x21, x0
+    ldr x0, [sp, #248]
+    bl SYM(sys_close)
+    mov x0, x21
+.plrf_io_err:
+    ldr x9, [sp, #232]
+    cbz x9, .plrf_qerr
+    add x1, sp, #128
+    bl SYM(error_os)
+    cbnz x0, .plrf_nm
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_io)
+    b .plrf_ret
+
+.plrf_nm:
+    mov x0, #NOT_MINE
+    b .plrf_ret
+.plrf_qerr:
+    mov x0, #1
+    b .plrf_ret
+.plrf_ok:
+    mov x0, #0
+.plrf_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #PLRF_FRAME
+    ret
+
+// p_routes_load_impl(x0 = const SETUP *setup, x1 = emit, x2 = ROUTES **out) -> 0 ok, >0 err, NOT_MINE
+#define PRLI_FRAME (256 + STAT_STRUCT)
+p_routes_load_impl:
+    sub sp, sp, #PRLI_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..127]  = local_vec PVEC
+    // [sp, #128..159] = town_vec PVEC
+    // [sp, #160..175] = cur STR
+    // [sp, #176..191] = tmp1 STR
+    // [sp, #192..207] = tmp2 STR
+    // [sp, #208..223] = tmp3 STR
+    // [sp, #224..231] = emit
+    // [sp, #232..239] = out ROUTES**
+    // [sp, #240..247] = depth
+    // [sp, #256..]    = STAT_STRUCT
+    mov x19, x0                     // setup
+    str x1, [sp, #224]              // emit
+    str x2, [sp, #232]              // out
+
+    mov x0, #RT_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // rt
+
+    // Canonicalize SU_DIR -> RT_LOCAL_BEADS
+    ldr x0, [x19, #SU_DIR]
+    add x1, x20, #RT_LOCAL_BEADS
+    bl SYM(policy_canonical_path)
+    cbz x0, 1f
+    ldp x0, x1, [x19, #SU_DIR]
+    add x2, x20, #RT_LOCAL_BEADS
+    bl p_dup_z
+1:  // Stat local_beads -> RT_LOCAL_DEV / RT_LOCAL_INO
+    ldr x0, [x20, #RT_LOCAL_BEADS]
+    add x1, sp, #256
+    bl SYM(sys_stat)
+    tbnz x0, #63, 15f
+    add x9, sp, #256
+    P_LOAD_DEV_INO x10, x11, x9
+    stp x10, x11, [x20, #RT_LOCAL_DEV]
+15: // local_root = parent(local_beads)
+    ldp x0, x1, [x20, #RT_LOCAL_BEADS]
+    add x2, x20, #RT_LOCAL_ROOT
+    add x3, sp, #176
+    bl p_split_parent_leaf
+    cbnz x0, 2f
+    ADDR x0, p_lit_slash
+    mov x1, #1
+    stp x0, x1, [x20, #RT_LOCAL_ROOT]
+
+2:  // Load local <local_beads>/routes.jsonl
+    add x21, sp, #96
+    stp xzr, xzr, [x21]
+    str xzr, [x21, #16]
+    ldp x0, x1, [x20, #RT_LOCAL_BEADS]
+    ADDR x2, p_rt_routes_jsonl
+    mov x3, #12
+    add x4, sp, #176
+    bl p_path_join
+    ldr x0, [sp, #176]
+    ldr x1, [sp, #224]
+    mov x2, x21
+    bl p_load_one_routes_file
+    cbnz x0, .prli_ret
+    ldp x9, x10, [x21, #PV_PTR]
+    stp x9, x10, [x20, #RT_LOCAL_LIST]
+
+    // Walk up from local_root looking for mayor/town.json
+    ldp x9, x10, [x20, #RT_LOCAL_ROOT]
+    stp x9, x10, [sp, #160]         // cur
+    str xzr, [sp, #240]             // depth = 0
+3:  ldr x9, [sp, #240]
+    cmp x9, #MAX_WALK
+    b.hs 5f
+    ldp x0, x1, [sp, #160]
+    ADDR x2, p_rt_town_json
+    mov x3, #15
+    add x4, sp, #176
+    bl p_path_join
+    ldr x0, [sp, #176]
+    add x1, sp, #256
+    bl SYM(sys_stat)
+    tbnz x0, #63, 4f
+    add x9, sp, #256
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 4f
+
+    // Found town root!
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [x20, #RT_TOWN_ROOT]
+    // Check <town_root>/.beads
+    mov x0, x9
+    mov x1, x10
+    ADDR x2, p_rt_dot_beads
+    mov x3, #6
+    add x4, sp, #176
+    bl p_path_join
+    ldr x0, [sp, #176]
+    add x1, sp, #256
+    bl SYM(sys_stat)
+    tbnz x0, #63, 5f
+    add x9, sp, #256
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne 5f
+    P_LOAD_DEV_INO x10, x11, x9
+    ldp x12, x13, [x20, #RT_LOCAL_DEV]
+    cmp x10, x12
+    b.ne 35f
+    cmp x11, x13
+    b.eq 5f                         // same tracker as local -> done
+35: // Canonicalize town .beads and load its routes.jsonl
+    ldr x0, [sp, #176]
+    add x1, sp, #192
+    bl SYM(policy_canonical_path)
+    cbz x0, 36f
+    ldp x9, x10, [sp, #176]
+    stp x9, x10, [sp, #192]
+36: ldp x0, x1, [sp, #192]
+    ADDR x2, p_rt_routes_jsonl
+    mov x3, #12
+    add x4, sp, #208
+    bl p_path_join
+    add x22, sp, #128
+    stp xzr, xzr, [x22]
+    str xzr, [x22, #16]
+    ldr x0, [sp, #208]
+    ldr x1, [sp, #224]
+    mov x2, x22
+    bl p_load_one_routes_file
+    cbnz x0, .prli_ret
+    ldp x9, x10, [x22, #PV_PTR]
+    stp x9, x10, [x20, #RT_TOWN_LIST]
+    b 5f
+
+4:  // Step up to parent
+    ldp x0, x1, [sp, #160]
+    cmp x1, #1
+    b.ne 41f
+    ldrb w9, [x0]
+    cmp w9, #'/'
+    b.eq 5f
+41: add x2, sp, #176
+    add x3, sp, #192
+    bl p_split_parent_leaf
+    cbz x0, 5f
+    ldp x0, x1, [sp, #176]
+    ldp x2, x3, [sp, #160]
+    bl p_memeq
+    cbnz x0, 5f
+    ldp x9, x10, [sp, #176]
+    stp x9, x10, [sp, #160]
+    ldr x9, [sp, #240]
+    add x9, x9, #1
+    str x9, [sp, #240]
+    b 3b
+
+5:  ldr x9, [sp, #232]
+    cbz x9, 51f
+    str x20, [x9]
+51: mov x0, #0
+.prli_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #PRLI_FRAME
+    ret
+
+// int64_t routes_load(const SETUP *setup, ROUTES **out)
+FN(routes_load)
+    mov x2, x1
+    mov x1, #1
+    b p_routes_load_impl
+END(routes_load)
+
+// p_routes_match_entry(x0 = const ROUTES *rt, x1 = id_p, x2 = id_n, x3 = STR *base_out, x4 = STR *rel_out) -> 1 or 0
+p_routes_match_entry:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
+    mov x19, x0                     // rt
+    mov x20, x1                     // id_p
+    mov x21, x2                     // id_n
+    mov x22, x3                     // base_out
+    mov x23, x4                     // rel_out
+    // Find last '-' in id
+    mov x9, x21
+1:  cbz x9, 8f
+    sub x9, x9, #1
+    ldrb w10, [x20, x9]
+    cmp w10, #'-'
+    b.ne 1b
+    add x24, x9, #1                 // pfx_n = last_dash + 1
+
+    // 1. Search local routes
+    ldp x25, x26, [x19, #RT_LOCAL_LIST]
+    mov x27, #0
+2:  cmp x27, x26
+    b.hs 3f
+    lsl x10, x27, #5                // * RE_SIZE (32)
+    add x11, x25, x10
+    ldp x0, x1, [x11, #RE_PFX]
+    mov x2, x20
+    mov x3, x24
+    bl p_memeq
+    cbz x0, 21f
+    ldp x10, x11, [x19, #RT_LOCAL_ROOT]
+    stp x10, x11, [x22]
+    lsl x10, x27, #5
+    add x11, x25, x10
+    ldp x10, x11, [x11, #RE_PATH]
+    stp x10, x11, [x23]
+    b 7f
+21: add x27, x27, #1
+    b 2b
+
+3:  // 2. Search town routes
+    ldp x25, x26, [x19, #RT_TOWN_LIST]
+    mov x27, #0
+4:  cmp x27, x26
+    b.hs 8f
+    lsl x10, x27, #5
+    add x11, x25, x10
+    ldp x0, x1, [x11, #RE_PFX]
+    mov x2, x20
+    mov x3, x24
+    bl p_memeq
+    cbz x0, 41f
+    ldp x10, x11, [x19, #RT_TOWN_ROOT]
+    stp x10, x11, [x22]
+    lsl x10, x27, #5
+    add x11, x25, x10
+    ldp x10, x11, [x11, #RE_PATH]
+    stp x10, x11, [x23]
+    b 7f
+41: add x27, x27, #1
+    b 4b
+
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x27, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// p_routes_resolve_one_impl(x0 = const ROUTES *rt, x1 = const STR *id, x2 = emit, x3 = STR *target_out, x4 = u64 *is_local_out)
+#define PRRO_FRAME (288 + STAT_STRUCT)
+p_routes_resolve_one_impl:
+    sub sp, sp, #PRRO_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = base STR
+    // [sp, #112..127] = rel STR
+    // [sp, #128..143] = target_root STR
+    // [sp, #144..159] = cand STR
+    // [sp, #160..175] = followed STR
+    // [sp, #176..191] = canon STR
+    // [sp, #192..207] = tmp_par STR
+    // [sp, #208..223] = tmp_leaf STR
+    // [sp, #224..255] = err_buf PVEC
+    // [sp, #256..263] = emit
+    // [sp, #264..271] = target_out
+    // [sp, #272..279] = is_local_out
+    // [sp, #288..]    = STAT_STRUCT
+    cbz x0, .prro_nm
+    mov x19, x0                     // rt
+    str x2, [sp, #256]              // emit
+    str x3, [sp, #264]              // target_out
+    str x4, [sp, #272]              // is_local_out
+
+    ldp x1, x2, [x1]                // id.p, id.n
+    add x3, sp, #96                 // base_out
+    add x4, sp, #112                // rel_out
+    bl p_routes_match_entry
+    cbnz x0, 1f
+    // Unmatched -> local tracker!
+    ldp x9, x10, [x19, #RT_LOCAL_BEADS]
+    mov x11, #1
+    b .prro_store_ok
+
+1:  // Trim rel
+    ldp x0, x1, [sp, #112]
+    add x2, sp, #112
+    bl p_trim_uni
+    ldp x20, x21, [sp, #112]        // rel_p, rel_n
+    cbz x21, 11f
+    cmp x21, #1
+    b.ne 12f
+    ldrb w9, [x20]
+    cmp w9, #'.'
+    b.ne 12f
+11: // "." or empty -> base
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [sp, #128]
+    b 2f
+12: ldrb w9, [x20]
+    cmp w9, #'/'
+    b.ne 13f
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #128
+    bl p_dup_z
+    b 2f
+13: ldp x0, x1, [sp, #96]
+    mov x2, x20
+    mov x3, x21
+    add x4, sp, #128
+    bl p_path_join
+
+2:  // Check if leaf of target_root is .beads or _beads
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #192
+    add x3, sp, #208
+    bl p_split_parent_leaf
+    cbz x0, 22f
+    ldp x0, x1, [sp, #208]
+    bl p_is_beads_dir_leaf
+    cbz x0, 22f
+    // Leaf is .beads / _beads: cand = target_root
+    ldp x9, x10, [sp, #128]
+    stp x9, x10, [sp, #144]
+    mov x0, x9
+    add x1, sp, #288
+    bl SYM(sys_stat)
+    tbnz x0, #63, .prro_missing
+    add x9, sp, #288
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.eq 3f
+    b .prro_missing
+
+22: // Try <target_root>/.beads then <target_root>/_beads
+    ldp x0, x1, [sp, #128]
+    ADDR x2, p_rt_dot_beads
+    mov x3, #6
+    add x4, sp, #144                // cand = <target_root>/.beads
+    bl p_path_join
+    ldr x0, [sp, #144]
+    add x1, sp, #288
+    bl SYM(sys_stat)
+    tbnz x0, #63, 23f
+    add x9, sp, #288
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.eq 3f
+23: ldp x0, x1, [sp, #128]
+    ADDR x2, p_rt_und_beads
+    mov x3, #6
+    add x4, sp, #160                // tmp = <target_root>/_beads
+    bl p_path_join
+    ldr x0, [sp, #160]
+    add x1, sp, #288
+    bl SYM(sys_stat)
+    tbnz x0, #63, .prro_missing     // err_target stays [sp, #144] (<target_root>/.beads)!
+    add x9, sp, #288
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .prro_missing
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [sp, #144]
+
+3:  // Follow .beads/redirect chains
+    ldp x0, x1, [sp, #144]
+    add x2, sp, #160
+    bl SYM(setup_follow_redirects)
+    cbz x0, .prro_redir_fail
+
+    // Canonicalize followed dir
+    ldr x0, [sp, #160]
+    add x1, sp, #176
+    bl SYM(policy_canonical_path)
+    cbz x0, 35f
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [sp, #176]
+
+35: // Check is_local by (dev, ino)
+    ldr x0, [sp, #176]
+    add x1, sp, #288
+    bl SYM(sys_stat)
+    tbnz x0, #63, 36f
+    mov x11, #0
+    add x9, sp, #288
+    P_LOAD_DEV_INO x12, x13, x9
+    ldp x14, x15, [x19, #RT_LOCAL_DEV]
+    cmp x12, x14
+    b.ne 37f
+    cmp x13, x15
+    cset x11, eq
+    b 37f
+36: ldp x0, x1, [sp, #176]
+    ldp x2, x3, [x19, #RT_LOCAL_BEADS]
+    bl p_memeq
+    mov x11, x0
+37: ldp x9, x10, [sp, #176]
+
+.prro_store_ok:
+    ldr x12, [sp, #264]
+    cbz x12, 41f
+    stp x9, x10, [x12]
+41: ldr x12, [sp, #272]
+    cbz x12, 42f
+    str x11, [x12]
+42: mov x0, #0
+    b .prro_ret
+
+.prro_missing:
+    ldr x9, [sp, #256]
+    cbz x9, .prro_qerr
+    // Canonicalize err_target if it exists as a file/link, else use as-is
+    ldr x0, [sp, #144]
+    add x1, sp, #176
+    bl SYM(policy_canonical_path)
+    cbz x0, 51f
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [sp, #176]
+51: add x20, sp, #224
+    stp xzr, xzr, [x20]
+    str xzr, [x20, #16]
+    mov x0, x20
+    ADDR x1, p_rt_not_found
+    bl p_buf_push_c
+    mov x0, x20
+    ldp x1, x2, [sp, #176]
+    bl p_buf_push
+    ldp x0, x1, [x20, #PV_PTR]
+    bl SYM(error_config)
+    b .prro_ret
+
+.prro_redir_fail:
+    ldr x9, [sp, #256]
+    cbz x9, .prro_qerr
+.prro_nm:
+    mov x0, #NOT_MINE
+    b .prro_ret
+.prro_qerr:
+    mov x0, #1
+.prro_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #PRRO_FRAME
+    ret
+
+// int64_t routes_resolve_one(const ROUTES *routes, const STR *id, STR *target_beads_dir, uint64_t *is_local_out)
+FN(routes_resolve_one)
+    mov x4, x3
+    mov x3, x2
+    mov x2, #1
+    b p_routes_resolve_one_impl
+END(routes_resolve_one)
+
+// Internal group builder entry (64B): dir(0), is_local(16), idx_vec PVEC(24..55)
+#define RGW_DIR     0
+#define RGW_LOCAL   16
+#define RGW_VEC     24
+#define RGW_SIZE    64
+
+// int64_t routes_group_ids(const ROUTES *routes, const STR *ids, uint64_t nids, ROUTE_GROUP **groups_out, uint64_t *ngroups_out)
+FN(routes_group_ids)
+    stp x29, x30, [sp, #-192]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..127]  = groups PVEC of RGW (64B)
+    // [sp, #128..143] = tdir STR
+    // [sp, #144..151] = is_local
+    // [sp, #152..159] = groups_out
+    // [sp, #160..167] = ngroups_out
+    mov x19, x0                     // routes
+    mov x20, x1                     // ids
+    mov x21, x2                     // nids
+    str x3, [sp, #152]
+    str x4, [sp, #160]
+
+    add x22, sp, #96
+    stp xzr, xzr, [x22]
+    str xzr, [x22, #16]
+    mov x23, #0                     // i
+1:  cmp x23, x21
+    b.hs 4f
+    mov x0, x19
+    add x1, x20, x23, lsl #4
+    add x2, sp, #128                // tdir
+    add x3, sp, #144                // is_local
+    bl SYM(routes_resolve_one)
+    cbnz x0, .rgi_ret
+
+    // Search existing groups for tdir
+    ldp x24, x25, [x22, #PV_PTR]
+    mov x26, #0
+2:  cmp x26, x25
+    b.hs 3f
+    lsl x9, x26, #6                 // * RGW_SIZE (64)
+    add x27, x24, x9
+    ldp x0, x1, [x27, #RGW_DIR]
+    ldp x2, x3, [sp, #128]
+    bl p_memeq
+    cbnz x0, 35f
+    add x26, x26, #1
+    b 2b
+3:  // New group
+    mov x0, x22
+    mov x1, #RGW_SIZE
+    bl p_vec_push
+    mov x27, x0
+    ldp x9, x10, [sp, #128]
+    stp x9, x10, [x27, #RGW_DIR]
+    ldr x9, [sp, #144]
+    str x9, [x27, #RGW_LOCAL]
+    stp xzr, xzr, [x27, #RGW_VEC]
+    str xzr, [x27, #(RGW_VEC + 16)]
+35: add x0, x27, #RGW_VEC
+    mov x1, #8
+    bl p_vec_push
+    str x23, [x0]
+    add x23, x23, #1
+    b 1b
+
+4:  // Materialize ROUTE_GROUP[ngroups]
+    ldp x24, x25, [x22, #PV_PTR]
+    mov x26, #0
+    cbz x25, 5f
+    mov x9, #RG_SIZE
+    mul x0, x25, x9
+    bl SYM(arena_alloc)
+    mov x26, x0                     // out array
+    mov x23, #0
+41: cmp x23, x25
+    b.hs 5f
+    lsl x9, x23, #6
+    add x27, x24, x9                // RGW*
+    mov x9, #RG_SIZE
+    madd x28, x23, x9, x26          // ROUTE_GROUP*
+    ldp x9, x10, [x27, #RGW_DIR]
+    stp x9, x10, [x28, #RG_DIR]
+    ldr x9, [x27, #RGW_LOCAL]
+    str x9, [x28, #RG_IS_LOCAL]
+    ldp x9, x10, [x27, #(RGW_VEC + PV_PTR)]
+    stp x9, x10, [x28, #RG_INDICES]
+    add x23, x23, #1
+    b 41b
+
+5:  ldr x9, [sp, #152]
+    cbz x9, 51f
+    str x26, [x9]
+51: ldr x9, [sp, #160]
+    cbz x9, 52f
+    str x25, [x9]
+52: mov x0, #0
+.rgi_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #192
+    ret
+END(routes_group_ids)
+
+// p_policy_is_default_empty(x0 = const POLICY *pol) -> 1 if completely empty/default, 0 if any rule/unknown key present (leaf)
+p_policy_is_default_empty:
+    cbz x0, 8f
+    ldr x9, [x0, #POL_ALLOW_BYPASS]
+    cmp x9, #1
+    b.ne 9f
+    ldr x9, [x0, #POL_STRICT]
+    ldr x10, [x0, #POL_REQ_CLOSE_RSN]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_REQ_ACCEPT]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_FORBID_SELF]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_FORBID_DEF]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_REQ_TYPED_REFS]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_IS_CAPTURING]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_HAS_WF_GATES]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_HAS_WF_OTHER]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_HAS_WF_CAP]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NSTATUSES]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NREADY_GRP]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NTRANS]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NCTRANS]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NEROUTES]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NFRULES]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NGRULES]
+    orr x9, x9, x10
+    ldr x10, [x0, #POL_NUNKNOWN]
+    orr x9, x9, x10
+    cbnz x9, 9f
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// int64_t policy_setup_compat(const SETUP *setup):
+// Compatibility guard called by setup_open for legacy commands not yet calling policy_load / routes_load directly.
+// Validates policy.yaml and (if routed) routes.jsonl/town.json; emits exact br errors via fault_keep when safe,
+// returns 0 if safe for the command (emitting GH #515 unknown-key stderr warning if any), else NOT_MINE.
+FN(policy_setup_compat)
+    stp x29, x30, [sp, #-256]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..127]  = LINE (32B)
+    // [sp, #128..143] = tmp STR
+    // [sp, #144..159] = tmp2 STR
+    // [sp, #160..167] = POLICY*
+    // [sp, #168..175] = ROUTES*
+    // [sp, #176..183] = saved CTX_FLAGS
+    // [sp, #184..191] = is_local
+    // [sp, #192..207] = w_str STR
+    // [sp, #208..223] = tdir STR
+    // [sp, #224..231] = can_emit (1 if DB already exists, F_NO_DB, or write_makes_db already ran)
+    // [sp, #232..239] = saved out_len
+    mov x19, x0                     // setup
+    mov x20, #0                     // pol = NULL
+
+    bl SYM(line_cmd_id)
+    mov x21, x0                     // cmd_id
+
+    // Determine can_emit: safe to emit policy/routes faults via fault_keep without file-state drift
+    mov x9, #1
+    ldr w10, [x19, #SU_HAS_DB]
+    cbnz w10, 05f
+    ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_FLAGS]
+    tbnz x10, #1, 05f               // F_NO_DB
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    mov x9, x0
+05: str x9, [sp, #224]              // can_emit
+
+    // br 0.7.6 `show --no-db` skips policy.yaml completely (no load, no error, no warning), while still checking routes.jsonl
+    cmp x21, #CMD_SHOW
+    b.ne 10f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, .psc_routes        // F_NO_DB -> skip policy.yaml, still validate routes.jsonl
+
+10: // 1. Quietly load & validate policy.yaml; on invalid (1) emit via policy_load + fault_keep when can_emit
+    mov x0, x19
+    add x1, sp, #160
+    bl SYM(policy_load_quiet)
+    cbz x0, 11f
+    cmp x0, #1
+    b.ne .psc_nm                    // NOT_MINE -> don't emit
+    ldr x9, [sp, #224]
+    cbz x9, .psc_nm
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #232]
+    mov x0, x19
+    add x1, sp, #160
+    bl SYM(policy_load)
+    b .psc_keep_fault
+11: ldr x20, [sp, #160]             // pol
+
+    // 2. Check if policy affects this unaware command
+    mov x0, x20
+    bl p_policy_is_default_empty
+    cbnz x0, .psc_routes
+
+    // CMD_LIST / CMD_SEARCH: safe unless pol.statuses > 0 AND --status flag was given
+    cmp x21, #CMD_LIST
+    b.eq 21f
+    cmp x21, #CMD_SEARCH
+    b.ne 22f
+21: ldr x9, [x20, #POL_NSTATUSES]
+    cbz x9, .psc_routes
+    ADDR x22, SYM(g_ctx)
+    ldr x9, [x22, #CTX_FLAGS]
+    str x9, [sp, #176]
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(line_command)
+    ldr x9, [sp, #176]
+    str x9, [x22, #CTX_FLAGS]
+    cbnz x0, .psc_nm
+    add x0, sp, #96
+    mov w1, #OPT_STATUS
+    bl SYM(line_flag)
+    cbnz x0, .psc_nm
+    b .psc_routes
+
+22: // CMD_READY: safe iff effective ready_statuses is valid AND equals default ["open"]
+    cmp x21, #CMD_READY
+    b.ne 25f
+    ldp x22, x23, [x20, #POL_READY_GRP]
+    cbz x23, .psc_routes
+    mov x24, #0                     // i
+23: cmp x24, x23
+    b.hs .psc_routes
+    add x9, x22, x24, lsl #4
+    ldp x0, x1, [x9]
+    add x2, sp, #128
+    bl p_trim_uni
+    ldp x0, x1, [sp, #128]
+    cbz x1, 24f
+    add x2, sp, #144
+    bl SYM(policy_uni_lower)
+    // If strict && statuses > 0: must be declared (else emit VALIDATION_FAILED via fault_keep)
+    ldr x9, [x20, #POL_STRICT]
+    cbz x9, 231f
+    ldr x9, [x20, #POL_NSTATUSES]
+    cbz x9, 231f
+    mov x0, x20
+    ldp x1, x2, [sp, #144]
+    bl SYM(policy_status_declared)
+    cbnz x0, 231f
+    ldr x9, [sp, #224]
+    cbz x9, .psc_nm
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #232]
+    mov x0, x20
+    add x1, sp, #128
+    add x2, sp, #144
+    add x3, sp, #152
+    bl SYM(policy_ready_statuses)
+    b .psc_keep_fault
+231: // Must equal "open" (cmd_ready.S only handles default ["open"])
+    ldp x0, x1, [sp, #144]
+    ADDR x2, p_lit_open
+    bl p_memeq_c
+    cbz x0, .psc_nm
+24: add x24, x24, #1
+    b 23b
+
+25: // Other pure read commands unaffected by valid policy rules (only unknown-key warning)
+    cmp x21, #CMD_SHOW
+    b.eq .psc_routes
+    cmp x21, #CMD_BLOCKED
+    b.eq .psc_routes
+    cmp x21, #CMD_COMMENTS
+    b.eq .psc_routes
+    cmp x21, #CMD_COMMENTS_LIST
+    b.eq .psc_routes
+    cmp x21, #CMD_DEP_LIST
+    b.eq .psc_routes
+    cmp x21, #CMD_DEP_TREE
+    b.eq .psc_routes
+    cmp x21, #CMD_DEP_CYCLES
+    b.eq .psc_routes
+    cmp x21, #CMD_GRAPH
+    b.eq .psc_routes
+    // Write commands & any other unaware command -> refuse when policy.yaml is non-empty
+    b .psc_nm
+
+.psc_routes:
+    // 3. If command is routed, validate local & town routes.jsonl quietly; on invalid (1) emit via routes_load + fault_keep
+    mov x0, x21
+    bl SYM(setup_cmd_is_routed)
+    cbz x0, .psc_ok
+    mov x0, x19
+    mov x1, #0                      // quiet
+    add x2, sp, #168
+    bl p_routes_load_impl
+    cbz x0, 30f
+    cmp x0, #1
+    b.ne .psc_nm
+    ldr x9, [sp, #224]
+    cbz x9, .psc_nm
+    // Only emit routes error when word 0 is a prefixed ID (contains '-', matching routing::extract_prefix)
+    ADDR x23, SYM(g_ctx)
+    ldr x9, [x23, #CTX_FLAGS]
+    str x9, [sp, #176]
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(line_command)
+    ldr x9, [sp, #176]
+    str x9, [x23, #CTX_FLAGS]
+    cbnz x0, .psc_nm
+    ldr w24, [sp, #(96 + L_NWORDS)]
+    cbz w24, .psc_nm
+    ldr x25, [sp, #(96 + L_WORDS)]
+    ldr x27, [x25]                  // word 0 (issue ID)
+    mov x9, #0
+28: ldrb w10, [x27, x9]
+    cbz w10, .psc_nm                // no '-' in word 0 -> extract_prefix would be None
+    cmp w10, #'-'
+    b.eq 29f
+    add x9, x9, #1
+    b 28b
+29: ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #232]
+    mov x0, x19
+    add x1, sp, #168
+    bl SYM(routes_load)
+    b .psc_keep_fault
+
+30: ldr x22, [sp, #168]             // rt
+    ldr x9, [x22, #RT_NLOCAL]
+    ldr x10, [x22, #RT_NTOWN]
+    orr x9, x9, x10
+    cbz x9, .psc_ok
+
+    // Non-empty routes exist: check every positional word resolves cleanly to local tracker
+    ADDR x23, SYM(g_ctx)
+    ldr x9, [x23, #CTX_FLAGS]
+    str x9, [sp, #176]
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(line_command)
+    ldr x9, [sp, #176]
+    str x9, [x23, #CTX_FLAGS]
+    cbnz x0, .psc_nm
+    ldr w24, [sp, #(96 + L_NWORDS)]
+    cbz w24, .psc_nm                // no positional ID -> could read last-touched which may be routed
+    ldr x25, [sp, #(96 + L_WORDS)]
+    mov x26, #0
+31: cmp x26, x24
+    b.hs .psc_ok
+    ldr x27, [x25, x26, lsl #3]     // C str word
+    mov x0, x27
+    bl p_c_len
+    stp x27, x0, [sp, #192]
+    mov x0, x22                     // rt
+    add x1, sp, #192                // &w_str
+    mov x2, #0                      // quiet
+    add x3, sp, #208                // &tdir
+    add x4, sp, #184                // &is_local
+    bl p_routes_resolve_one_impl
+    cbnz x0, .psc_nm
+    ldr x9, [sp, #184]
+    cbz x9, .psc_nm                 // external route -> command must handle routing itself
+    add x26, x26, #1
+    b 31b
+
+.psc_keep_fault:
+    cmp x0, #0
+    b.le 91f
+    mov x25, x0
+    // Write commands with F_NO_DB or existing DB still hold HOLD_THREE before policy/routes load
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbz x0, 90f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 89f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 90f                 // !F_NO_DB && !SU_HAS_DB -> pending_settle already creates locks + DB
+89: mov x0, #128                    // H_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x0, x19
+    mov x1, #7                      // HOLD_THREE
+    mov x2, x26
+    bl SYM(hold_take)
+    cbnz x0, 91f
+    mov x0, x26
+    bl SYM(hold_drop)
+90: mov x0, x25
+    ldr x1, [sp, #232]
+    bl SYM(fault_keep)
+    b .psc_nm
+91: ADDR x9, SYM(g_ctx)
+    ldr x10, [sp, #232]
+    str x10, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    b .psc_nm
+
+.psc_ok:
+    cbz x20, .psc_done
+    ldr x9, [x20, #POL_NUNKNOWN]
+    cbz x9, .psc_done
+    // main.S::out_as_note overwrites CTX_NOTE instead of appending; refuse commands that
+    // may call out_as_note (plain list/search/ready/blocked/dep cycles, or TOON --stats)
+    // so an unknown-key warning is never dropped.
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    tbnz x10, #4, .psc_nm           // F_TOON (16)
+    tbnz x10, #0, .psc_warn         // F_JSON (1)
+    tbnz x10, #5, .psc_warn         // F_CSV (32)
+    cmp x21, #CMD_LIST
+    b.eq .psc_nm
+    cmp x21, #CMD_SEARCH
+    b.eq .psc_nm
+    cmp x21, #CMD_READY
+    b.eq .psc_nm
+    cmp x21, #CMD_BLOCKED
+    b.eq .psc_nm
+    cmp x21, #CMD_DEP_CYCLES
+    b.eq .psc_nm
+.psc_warn:
+    mov x0, x20
+    bl SYM(policy_warn_unknown)
+.psc_done:
+    mov x0, #0
+    b .psc_ret
+.psc_nm:
+    mov x0, #NOT_MINE
+.psc_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #256
+    ret
+END(policy_setup_compat)
+
+RODATA
+p_cap_hint: .asciz "Drain the named queue before admitting fresh work; inspect it with `br list --status <status>`."
+p_ce_adm_dup1: .asciz "capacity admission rule name '"
+p_ce_adm_empty: .asciz "capacity admission rule name cannot be empty"
+p_ce_adm_ft: .asciz "' requires non-empty transitions.from and transitions.to lists"
+p_ce_adm_insp: .asciz "' must inspect at least one status or group"
+p_ce_adm_pfx: .asciz "capacity admission rule '"
+p_ce_adm_rep_gr: .asciz "' repeats required group '"
+p_ce_adm_rep_st: .asciz "' repeats required status '"
+p_ce_adm_und_gr: .asciz "' references undeclared group '"
+p_ce_adm_zero_gr: .asciz "' has zero threshold for group '"
+p_ce_adm_zero_st: .asciz "' has zero threshold for status '"
+p_ce_cap_pfx: .asciz "capacity "
+p_ce_ci_end: .asciz "' case-insensitively"
+p_ce_dup_ci_end: .asciz "' is duplicated case-insensitively"
+p_ce_grp_dup1: .asciz "capacity group name '"
+p_ce_grp_empty: .asciz "capacity group name cannot be empty"
+p_ce_grp_need_st: .asciz "' must include at least one status"
+p_ce_grp_pfx: .asciz "capacity group '"
+p_ce_grp_rep: .asciz "' repeats status '"
+p_ce_gt_zero: .asciz " thresholds must be greater than zero"
+p_ce_must_cfg: .asciz " must configure soft and/or hard"
+p_ce_need_wf_st: .asciz "capacity requires workflow.statuses to declare every status it references"
+p_ce_prov_dup: .asciz "exemptions.providers entry '"
+p_ce_prov_empty: .asciz "exemptions.providers entries cannot be empty"
+p_ce_sc_bad1: .asciz "capacity scope '"
+p_ce_sc_bad2: .asciz "' is not recognized; valid scopes are repository, actor, assignee, harness, session, and subtree"
+p_ce_sc_empty: .asciz "' must declare at least one status or group limit"
+p_ce_sc_pfx: .asciz "scope '"
+p_ce_sc_sep: .asciz "': "
+p_ce_soft_gt1: .asciz " soft limit ("
+p_ce_soft_gt2: .asciz ") cannot exceed hard limit ("
+p_ce_st_dup1: .asciz "capacity status '"
+p_ce_st_empty: .asciz "capacity status name cannot be empty"
+p_ce_ttl_zero: .asciz "exemptions.max_ttl_seconds must be greater than zero when set"
+p_ce_undecl1: .asciz "capacity references undeclared workflow status '"
+p_ce_wf_st_uniq: .asciz "workflow.statuses must be non-empty and unique (case-insensitive) when capacity is configured"
+p_ce_wt_iss_empty: .asciz "counting.weights.issues keys cannot be empty"
+p_ce_wt_req: .asciz "counting.weights requires counting.hierarchy: weighted (found '"
+p_ce_wt_req2: .asciz "')"
+p_ce_wt_type_dup: .asciz "counting.weights.types entry '"
+p_ce_wt_type_empty: .asciz "counting.weights.types keys cannot be empty"
+p_cfg_fail_parse: .asciz "failed to parse "
+p_cl_ac1: .asciz "acceptance criteria policy: "
+p_cl_ac2: .asciz " unchecked criteria remain: "
+p_cl_ac_more1: .asciz " (+"
+p_cl_ac_more2: .asciz " more)"
+p_cl_def1: .asciz "deferred-dependents policy: cannot close "
+p_cl_def2: .asciz ": it has "
+p_cl_def3: .asciz " deferred dependent(s): "
+p_cl_def4: .asciz ". Reopen each (`br update <dep> --status=open`) or close-as-superseded with a duplicate_of edge before closing "
+p_cl_ref_def: .asciz "commit, pr, reviewer, investigation, agent-mail, dashboard"
+p_cl_ref_mis1: .asciz "close_reason has typed refs ("
+p_cl_ref_mis2: .asciz ") but none satisfy the required kinds: "
+p_cl_ref_none: .asciz "close_reason has no typed references; policy requires at least one of: "
+p_cl_rsn1: .asciz "close_reason fails policy: minimum length is "
+p_cl_rsn2: .asciz " chars (got "
+p_cl_self1: .asciz "actor policy: close.actor '"
+p_cl_self2: .asciz "' matches the actor who set in_progress; cross-validation required"
+p_code_cap_exc: .asciz "WORKFLOW_CAPACITY_EXCEEDED"
+p_code_pol_viol: .asciz "POLICY_VIOLATION"
+p_cpp_adm1: .asciz "workflow.capacity.admission."
+p_cpp_adm_gr: .asciz ".require_below.groups."
+p_cpp_adm_st: .asciz ".require_below.statuses."
+p_cpp_gr: .asciz "workflow.capacity.groups."
+p_cpp_sc: .asciz "workflow.capacity.scopes."
+p_cpp_sc_gr: .asciz ".groups."
+p_cpp_sc_st: .asciz ".statuses."
+p_cpp_st: .asciz "workflow.capacity.statuses."
+p_ct_dup1: .asciz " duplicates class transition '"
+p_ct_dup2: .asciz "' '"
+p_ct_dup3: .asciz "' -> '"
+p_ct_dup4: .asciz "' (case-insensitive)"
+p_ct_lit_err: .asciz " must be a non-empty literal name without outer whitespace, control characters, or wildcards"
+p_ct_nograph: .asciz "class transitions require a non-empty workflow.transitions graph"
+p_ct_res1: .asciz " source '"
+p_ct_res2: .asciz "' is reserved for workflow.transitions"
+p_ct_und1: .asciz " status '"
+p_ct_und2: .asciz "' is not declared in workflow.statuses"
+p_cv_adm1: .asciz " admission guard '"
+p_cv_adm2: .asciz "' requires the observed queue to remain below "
+p_cv_adm3: .asciz " (current: "
+p_cv_hard1: .asciz " would exceed its hard limit (current: "
+p_cv_hard2: .asciz ", hard: "
+p_cv_tr1: .asciz "cannot transition "
+p_cw_agg: .asciz ", aggregate-excluded: "
+p_cw_cap1: .asciz " capacity '"
+p_cw_cnt: .asciz ", counting: "
+p_cw_ex: .asciz ", exempt: "
+p_cw_for: .asciz " for '"
+p_cw_from: .asciz " from "
+p_cw_pol: .asciz "; policy: "
+p_cw_prosp: .asciz ", prospective: "
+p_cw_soft1: .asciz " has reached or exceeded its soft limit (current: "
+p_cw_soft2: .asciz ", soft: "
+p_cw_tail: .asciz "). Drain existing work before admitting more"
+p_cw_to: .asciz " to "
+p_cw_tr1: .asciz "transitioned "
+p_env_pwd: .asciz "PWD="
+p_er_dup: .asciz " duplicates the same label/target pair case-insensitively"
+p_er_lit_err: .asciz " must be a non-empty literal without outer whitespace or control characters"
+p_er_need_init: .asciz "entry routes require strict workflow transition enforcement and an explicit non-empty transitions.initial rule; without that gate there is no initial admission to narrow"
+p_er_und1: .asciz " target '"
+p_fld_wf_cap: .asciz "workflow.capacity"
+p_fld_wf_ct: .asciz "workflow.class_transitions"
+p_fld_wf_er: .asciz "workflow.entry_routes"
+p_fld_wf_rdy: .asciz "workflow.status_groups.ready"
+p_fld_wf_req: .asciz "workflow.required_fields"
+p_gate_cl_ac: .asciz "acceptance_criteria_unchecked"
+p_gate_cl_def: .asciz "forbid_close_with_deferred_dependents"
+p_gate_cl_ref1: .asciz "typed_references_required"
+p_gate_cl_ref2: .asciz "typed_references_required_kind_missing"
+p_gate_cl_rsn: .asciz "close_reason_min_length"
+p_gate_cl_self: .asciz "forbid_self_close_after_in_progress"
+p_gate_min_rev: .asciz "gate_min_reviewers"
+p_gate_tac_miss: .asciz "transition_acceptance_criteria_missing"
+p_gate_tac_unc: .asciz "transition_acceptance_criteria_unchecked"
+p_gate_tcmt_miss: .asciz "transition_comment_missing"
+p_gate_tpre_inc: .asciz "transition_prerequisites_incomplete"
+p_gf_dot_lbl: .asciz ".label"
+p_gf_dot_prio: .asciz ".priority"
+p_gf_exp_cgate: .asciz "\", expected struct ConditionalGate"
+p_gf_exp_i32_s: .asciz "\", expected i32"
+p_gf_exp_i32_v: .asciz "`, expected i32"
+p_gf_exp_seq: .asciz "`, expected a sequence"
+p_gf_inv_int1: .asciz "invalid type: integer `"
+p_gf_inv_str1: .asciz "invalid type: string \""
+p_gf_inv_vali1: .asciz "invalid value: integer `"
+p_gf_lbl_seq: .asciz "invalid type: sequence, expected a string"
+p_gf_pfx: .asciz "workflow.gates."
+p_gf_ra_sep: .asciz ".require_all: "
+p_gf_ri_sep: .asciz ".require_if["
+p_gs_empty: .asciz "empty gate spec (expected a bare gate name or `min_reviewers: N`)"
+p_gs_nonneg: .asciz "min_reviewers must be a non-negative integer"
+p_gs_too_large: .asciz "min_reviewers is too large"
+p_gs_unk1: .asciz "unknown gate spec key '"
+p_gs_unk2: .asciz "' (expected a bare gate name or `min_reviewers: N`)"
+p_gs_untagged: .asciz "data did not match any variant of untagged enum Raw"
+p_gv_mr1: .asciz "' requires at least "
+p_gv_mr2: .asciz " reviewer(s) to pass for "
+p_gv_mr3: .asciz ", but only 0 distinct reviewer(s) have. Record a review with `br gate report "
+p_gv_mr4: .asciz " --gate min_reviewers --provider reviewer:<who> --status pass --to "
+p_gv_nam1: .asciz "' requires gate '"
+p_gv_nam2: .asciz "' to pass for "
+p_gv_nam3: .asciz ", but no provider has reported a pass. Record a result with `br gate report "
+p_gv_nam4: .asciz " --gate "
+p_gv_nam5: .asciz " --provider <name> --status pass --to "
+p_gv_tail: .asciz "`."
+p_in_err1: .asciz "initial status '"
+p_in_err2: .asciz "' is not permitted by the project workflow policy (.beads/policy.yaml workflow.transitions, key 'initial'). Allowed initial statuses: "
+p_io_utf8: .asciz "stream did not contain valid UTF-8"
+p_lit_FALSE: .asciz "FALSE"
+p_lit_False: .asciz "False"
+p_lit_TRUE: .asciz "TRUE"
+p_lit_True: .asciz "True"
+p_lit_ac: .asciz "acceptance_criteria"
+p_lit_ac_hdr: .asciz "acceptance criteria"
+p_lit_acp: .asciz "acceptance_criteria_present"
+p_lit_act_len: .asciz "actual_length"
+p_lit_actor: .asciz "actor"
+p_lit_actual: .asciz "actual"
+p_lit_adm_gr: .asciz "admission_group"
+p_lit_adm_pfx: .asciz "admission_"
+p_lit_adm_st: .asciz "admission_status"
+p_lit_admission: .asciz "admission"
+p_lit_agg_excl: .asciz "aggregate_parents_excluded"
+p_lit_all: .asciz "all"
+p_lit_allow_bypass: .asciz "allow_bypass"
+p_lit_any: .asciz "any"
+p_lit_assignee: .asciz "assignee"
+p_lit_attribution: .asciz "attribution"
+p_lit_blocked: .asciz "blocked"
+p_lit_cap_kind: .asciz "capacity_kind"
+p_lit_cap_name: .asciz "capacity_name"
+p_lit_capacity: .asciz "capacity"
+p_lit_capture: .asciz "capture"
+p_lit_cl_actor: .asciz "close_actor"
+p_lit_class_trans: .asciz "class_transitions"
+p_lit_close_policy: .asciz "close_policy"
+p_lit_cnt_mode: .asciz "counting_mode"
+p_lit_colon_sp: .asciz ": "
+p_lit_comma_sp: .asciz ", "
+p_lit_counting: .asciz "counting"
+p_lit_current: .asciz "current"
+p_lit_dash_sp: .asciz "- "
+p_lit_def_cnt: .asciz "deferred_dependent_count"
+p_lit_def_deps: .asciz "deferred_dependents"
+p_lit_default: .asciz "default"
+p_lit_deferred: .asciz "deferred"
+p_lit_detail: .asciz "detail"
+p_lit_docend: .asciz "..."
+p_lit_docstart: .asciz "---"
+p_lit_dot: .asciz "."
+p_lit_dot_q: .asciz ".\""
+p_lit_dotdot: .asciz ".."
+p_lit_draft: .asciz "draft"
+p_lit_empty: .asciz ""
+p_lit_empty_arr: .asciz "[]"
+p_lit_empty_map: .asciz "{}"
+p_lit_enabled: .asciz "enabled"
+p_lit_entry_routes: .asciz "entry_routes"
+p_lit_exempt: .asciz "exempt"
+p_lit_exemptions: .asciz "exemptions"
+p_lit_fail_provs: .asciz "failing_providers"
+p_lit_false: .asciz "false"
+p_lit_fields: .asciz "fields"
+p_lit_fnd_kinds: .asciz "found_kinds"
+p_lit_forbid_def: .asciz "forbid_close_with_deferred_dependents"
+p_lit_forbid_self: .asciz "forbid_self_close_after_in_progress"
+p_lit_from: .asciz "from"
+p_lit_from_st: .asciz "from_status"
+p_lit_gate: .asciz "gate"
+p_lit_gate_pfx: .asciz "gate_"
+p_lit_gates: .asciz "gates"
+p_lit_group: .asciz "group"
+p_lit_groups: .asciz "groups"
+p_lit_groups_dot: .asciz "groups."
+p_lit_hard: .asciz "hard"
+p_lit_hard_lim: .asciz "hard_limit"
+p_lit_harness: .asciz "harness"
+p_lit_hierarchy: .asciz "hierarchy"
+p_lit_in_progress: .asciz "in_progress"
+p_lit_initial: .asciz "initial"
+p_lit_initial_ang: .asciz "<initial>"
+p_lit_inprogress: .asciz "inprogress"
+p_lit_ip_actor: .asciz "in_progress_actor"
+p_lit_issue_id: .asciz "issue_id"
+p_lit_issue_type: .asciz "issue_type"
+p_lit_issues: .asciz "issues"
+p_lit_label: .asciz "label"
+p_lit_leaf_work: .asciz "leaf_work"
+p_lit_max_ttl: .asciz "max_ttl_seconds"
+p_lit_message: .asciz "message"
+p_lit_min_length: .asciz "min_length"
+p_lit_min_rev: .asciz "min_reviewers"
+p_lit_missing: .asciz "missing"
+p_lit_name: .asciz "name"
+p_lit_nl_dash: .asciz "\n- "
+p_lit_no_check: .asciz "no_checklist_items"
+p_lit_null: .asciz "null"
+p_lit_open: .asciz "open"
+p_lit_par_ch: .asciz "parent-child"
+p_lit_paren_none: .asciz "(none)"
+p_lit_pol_path: .asciz "policy_path"
+p_lit_policy_yaml: .asciz "policy.yaml"
+p_lit_pre: .asciz "prerequisites_complete"
+p_lit_priority: .asciz "priority"
+p_lit_prosp: .asciz "prospective"
+p_lit_providers: .asciz "providers"
+p_lit_ready: .asciz "ready"
+p_lit_reason: .asciz "reason"
+p_lit_regex: .asciz "regex"
+p_lit_repository: .asciz "repository"
+p_lit_req_ac: .asciz "require_acceptance_criteria_satisfied"
+p_lit_req_cr: .asciz "require_close_reason"
+p_lit_req_expiry: .asciz "require_expiry"
+p_lit_req_field: .asciz "required_field"
+p_lit_req_fields: .asciz "required_fields"
+p_lit_req_kinds: .asciz "required_kinds"
+p_lit_req_trefs: .asciz "require_typed_references"
+p_lit_require_all: .asciz "require_all"
+p_lit_require_below: .asciz "require_below"
+p_lit_require_if: .asciz "require_if"
+p_lit_required: .asciz "required"
+p_lit_reviewer: .asciz "reviewer"
+p_lit_reviewers: .asciz "reviewers"
+p_lit_roots: .asciz "roots"
+p_lit_rule_sp: .asciz "rule "
+p_lit_scope: .asciz "scope"
+p_lit_scope_key: .asciz "scope_key"
+p_lit_scopes: .asciz "scopes"
+p_lit_semi_sp: .asciz "; "
+p_lit_session: .asciz "session"
+p_lit_slash: .asciz "/"
+p_lit_soft: .asciz "soft"
+p_lit_soft_lim: .asciz "soft_limit"
+p_lit_status: .asciz "status"
+p_lit_status_groups: .asciz "status_groups"
+p_lit_statuses: .asciz "statuses"
+p_lit_statuses_dot: .asciz "statuses."
+p_lit_strict: .asciz "strict"
+p_lit_subtree: .asciz "subtree"
+p_lit_summary: .asciz "summary"
+p_lit_task: .asciz "task"
+p_lit_tcmt: .asciz "transition_comment"
+p_lit_tier: .asciz "tier"
+p_lit_to: .asciz "to"
+p_lit_to_st: .asciz "to_status"
+p_lit_total: .asciz "total"
+p_lit_transitions: .asciz "transitions"
+p_lit_true: .asciz "true"
+p_lit_types: .asciz "types"
+p_lit_unc_cnt: .asciz "unchecked_count"
+p_lit_unc_items: .asciz "unchecked_items"
+p_lit_unchecked: .asciz "unchecked"
+p_lit_violations: .asciz "violations"
+p_lit_weighted: .asciz "weighted"
+p_lit_weights: .asciz "weights"
+p_lit_wf_strict: .asciz "workflow.strict"
+p_lit_workflow: .asciz "workflow"
+p_lit_zero: .asciz "0"
+p_plain_bad_marks: .asciz "\"'[]{}!&*|>%@`#,"
+p_pv_cl_sum: .asciz " gates fired:\n"
+p_pv_hint: .asciz "Fix the violation(s) above. For a transition gate, scope the requirement in .beads/policy.yaml: workflow.required_fields takes \"from -> to\" and bare target-status keys, and acceptance_criteria_present requires the field without requiring its checklist to be complete (acceptance_criteria requires both). `br close` additionally accepts --bypass-policy --bypass-reason \"<text>\" when the policy allows bypass; those flags are close-only."
+p_pv_msg_pfx: .asciz "Policy violation for "
+p_pv_wf_sum: .asciz " workflow requirement(s) failed:"
+p_rdy_err1: .asciz "ready status group contains status(es) not permitted by the project workflow policy (.beads/policy.yaml workflow.strict): "
+p_rdy_err2: .asciz ". Allowed statuses: "
+p_re_empty_key: .asciz "required-field rule keys must not be empty"
+p_re_malf1: .asciz "malformed required-field transition '"
+p_re_malf_one: .asciz "' (expected 'from -> to' or a bare target status)"
+p_re_malf_two: .asciz "' (expected exactly one 'from -> to' separator or a bare target status)"
+p_re_need_fld: .asciz "' must name at least one field"
+p_re_rule_pfx: .asciz "required-field rule '"
+p_re_targ_out1: .asciz "required-field target '"
+p_re_targ_out2: .asciz "' is outside the configured workflow: "
+p_re_trans_out1: .asciz "required-field transition '"
+p_re_trans_out2: .asciz "' references a status outside the configured workflow: "
+p_rf_ac_miss: .asciz "' requires non-empty acceptance criteria for "
+p_rf_ac_unc1: .asciz "' requires all acceptance criteria to be satisfied for "
+p_rf_ac_unc2: .asciz " unchecked item(s) remain"
+p_rf_cmt_miss: .asciz "' requires a new non-empty transition comment for "
+p_rf_exp_seq: .asciz ", expected a sequence at line "
+p_rf_exp_tag: .asciz ", expected a YAML tag starting with '!'"
+p_rf_head1: .asciz "transition '"
+p_rf_head2: .asciz " -> "
+p_rf_pfx: .asciz "workflow.required_fields."
+p_rf_pre1: .asciz "' requires a non-empty completed prerequisite checklist for "
+p_rf_pre2: .asciz " item(s), "
+p_rf_pre3: .asciz " unchecked"
+p_rf_rb_col: .asciz "]: "
+p_rf_unk_var1: .asciz "unknown variant `"
+p_rf_unk_var2: .asciz "`, expected one of `acceptance_criteria`, `acceptance_criteria_present`, `prerequisites_complete`, `transition_comment`"
+p_rk_agmail: .asciz "agent-mail"
+p_rk_commit: .asciz "commit"
+p_rk_dash: .asciz "dashboard"
+p_rk_invest: .asciz "investigation"
+p_rk_pr: .asciz "pr"
+p_rk_reviewer: .asciz "reviewer"
+p_rt_dot_beads: .asciz ".beads"
+p_rt_inv_pfx: .asciz "Invalid route at "
+p_rt_k_path: .asciz "path"
+p_rt_k_prefix: .asciz "prefix"
+p_rt_miss_path: .asciz ": missing field `path` at line 1 column "
+p_rt_miss_pfx: .asciz ": missing field `prefix` at line 1 column "
+p_rt_not_found: .asciz "Redirect target not found: "
+p_rt_routes_jsonl: .asciz "routes.jsonl"
+p_rt_town_json: .asciz "mayor/town.json"
+p_rt_und_beads: .asciz "_beads"
+p_same_cmt1: .asciz "issue "
+p_same_cmt2: .asciz ": transition comments and workflow-policy bypasses cannot be attached to a same-status update"
+p_sd_bool: .asciz "boolean `"
+p_sd_int: .asciz "integer `"
+p_sd_map: .asciz "map"
+p_sd_seq: .asciz "sequence"
+p_sd_str: .asciz "string "
+p_sd_unit: .asciz "unit value"
+p_st_err1: .asciz "status '"
+p_st_err2: .asciz "' is not permitted by the project workflow policy (.beads/policy.yaml workflow.strict). Allowed statuses: "
+p_top_exp_ab: .asciz ", expected a boolean at line "
+p_top_exp_cp: .asciz ", expected struct ClosePolicy at line "
+p_top_exp_wf: .asciz ", expected struct Workflow at line "
+p_top_flow_map: .asciz "invalid type: map, expected field identifier at line "
+p_top_flow_seq: .asciz "invalid type: sequence, expected field identifier at line "
+p_top_inv: .asciz ": invalid type: "
+p_top_wf_pfx: .asciz "workflow: "
+p_tr_err1: .asciz "transition '"
+p_tr_err2: .asciz "' -> '"
+p_tr_err3: .asciz "' is not permitted by the project workflow policy (.beads/policy.yaml workflow.transitions). Valid next statuses from '"
+p_tr_err4: .asciz "': "
+p_w_pfx1: .asciz "warning: "
+p_w_pfx2: .asciz " has "
+p_w_pfx3: .asciz " unknown key(s) that br ignores, so the rules they were meant to configure are NOT enforced: "
+p_w_suf: .asciz ". Check for typos (run `br doctor` for details).\n"
+p_ye_at_line: .asciz " at line "
+p_ye_col: .asciz " column "
+p_ye_dupkey1: .asciz "duplicate entry with key \""
+p_ye_exp_ident: .asciz ", expected field identifier at line "
+p_ye_inv_type: .asciz "invalid type: "
+p_ye_mapval1: .asciz "mapping values are not allowed in this context at line "
+p_ye_tab_plain1: .asciz "found a tab character that violates indentation at line "
+p_ye_tab_plain2: .asciz ", while scanning a plain scalar at line "
+p_ye_tab_tok1: .asciz "found character that cannot start any token at line "
+p_ye_tab_tok2: .asciz ", while scanning for the next token"
+
+NOTE_STACK
