@@ -1078,6 +1078,48 @@ FN(newdb_empty)
     ret
 END(newdb_empty)
 
+// int64_t newdb_fresh(PAGER *pager_out, DB *db_out) -> 0 or NOT_MINE.
+// A database without issues as br makes it where there is none: newdb_empty, and the 7 metadata rows of a tracker with nothing to export.
+// It has no issue_prefix: br stores that only for init, or when it imports.
+FN(newdb_fresh)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // pager
+    mov x20, x1                     // db
+    bl SYM(newdb_empty)
+    tbnz x0, #63, 9f
+    ADDR x21, nd_init_meta_table
+1:  ldr x2, [x21, #0]
+    cbz x2, 2f
+    ldr x3, [x21, #8]
+    ldr x4, [x21, #16]
+    ldr x5, [x21, #24]
+    mov x0, x19
+    mov x1, x20
+    bl SYM(newdb_set_metadata)
+    tbnz x0, #63, 9f
+    add x21, x21, #32
+    b 1b
+2:  // the size in page 1, in case a table grew
+    mov x0, x19
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 8f
+    ldr w9, [x19, #PG_PAGE_COUNT]
+    str x9, [x20, #DB_PAGE_COUNT]
+    rev w9, w9
+    str w9, [x0, #28]
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(newdb_fresh)
+
 // int64_t newdb_init_db(PAGER *pager_out, DB *db_out, const uint8_t *prefix, uint64_t prefix_n) -> 0 or NOT_MINE.
 // Creates a schema-19 DB populated with br init's 7 metadata rows and normalized config.issue_prefix.
 FN(newdb_init_db)
@@ -1091,22 +1133,9 @@ FN(newdb_init_db)
     mov x20, x1                     // db
     mov x21, x2                     // prefix_p
     mov x22, x3                     // prefix_n
-    bl SYM(newdb_empty)
+    bl SYM(newdb_fresh)
     tbnz x0, #63, 99f
-    // Insert the 7 init metadata rows (matching starting.rt::write_init_db)
-    ADDR x23, nd_init_meta_table
-1:  ldr x2, [x23, #0]
-    cbz x2, 2f
-    ldr x3, [x23, #8]
-    ldr x4, [x23, #16]
-    ldr x5, [x23, #24]
-    mov x0, x19
-    mov x1, x20
-    bl SYM(newdb_set_metadata)
-    tbnz x0, #63, 99f
-    add x23, x23, #32
-    b 1b
-2:  // Normalize prefix and store config.issue_prefix
+    // Normalize prefix and store config.issue_prefix
     mov x0, x21
     mov x1, x22
     add x2, sp, #64

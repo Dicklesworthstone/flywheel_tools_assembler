@@ -3848,7 +3848,7 @@ FN(cmd_show)
 END(cmd_show)
 
 // int64_t cmd_comments(void): `br comments ID` and `br comments list ID` (S5.10, S21.5).
-// Note: `comments add` returns NOT_MINE until cmd_comments.S/write.S fixes corrupt-DB WRONGs (add_db_head_free_both, add_db_page_issues_active).
+// `br comments add` is in cmd_comments.S.
 FN(cmd_comments)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -3857,8 +3857,10 @@ FN(cmd_comments)
     str x23, [sp, #48]
     bl SYM(line_cmd_id)
     cmp x0, #CMD_COMMENTS_ADD
-    b.eq 9f
-    bl sh_has_rust_log
+    b.ne 1f
+    bl SYM(cmd_comments_add)
+    b 10f
+1:  bl sh_has_rust_log
     cbnz x0, 9f
     mov x0, #SW_SIZE
     bl SYM(arena_alloc)

@@ -9,6 +9,8 @@ refuses with 7 can't pass because the port didn't try.
 
 native   the same status and standard output as br's
 missing  not ported yet: a gap, and work left to do
+touched  of the missing ones, those where the port gave up only after it had written, made or renamed something (locks aside). A bug, always.
+         Counted where `find` is GNU's and ORACLE_WS is set, else null
 WRONG    it answered, and otherwise than br. A bug, always
 These numbers say nothing about standard error: the oracle drops it, so the goldens have none. beads_rattle's legacy/errors_gate.py compares it.
 A golden whose error begins with `oracle:` holds a word that the oracle itself refuses: no program ran, so the case is left out.
@@ -21,6 +23,7 @@ import os
 import pathlib
 import queue
 import shlex
+import subprocess
 import sys
 import tempfile
 import types
@@ -69,14 +72,22 @@ def main():
     if not asked:
         sys.exit("error: no case is left")
 
+    # What is in the case's folder, before and behind the program: the wrapper compares the two if the program ends with 97.
+    place_of_cases = os.environ.get("ORACLE_WS", "").rstrip("/")
+    looks = bool(place_of_cases) and "GNU" in subprocess.run(["find", "--version"], capture_output=True, text=True).stdout
+    listing = ("$(find \"$r\" ! -name '*.lock' \\( -type d -printf '%P d %m\\n' -o -printf '%P %y %m %s %T@ %l\\n' \\) 2>/dev/null | sort)"
+               if looks else "none")
+    root = f"r=$PWD\nwhile [ -n \"$r\" ] && [ \"${{r%/*}}\" != {shlex.quote(place_of_cases)} ]; do r=${{r%/*}}; done\n[ -n \"$r\" ] || r=$PWD\n" if looks else ""
+
     with tempfile.TemporaryDirectory() as folder:
         workers = queue.Queue()
         for number in range(args.jobs):
             place = pathlib.Path(folder, f"w{number}")
             place.mkdir()
             marker, wrapper = place / "missing", place / "br"
-            wrapper.write_text(f"#!/bin/sh\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
-                               f"[ $s = 97 ] || exit $s\necho x >> {shlex.quote(str(marker))}\nexit 7\n")
+            wrapper.write_text(f"#!/bin/sh\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
+                               f"[ $s = 97 ] || exit $s\nb={listing}\n"
+                               f"if [ \"$a\" = \"$b\" ]; then echo x; else echo touched; fi >> {shlex.quote(str(marker))}\nexit 7\n")
             wrapper.chmod(0o755)
             workers.put((marker, wrapper))
 
@@ -86,7 +97,7 @@ def main():
                 before = marker.stat().st_size if marker.exists() else 0
                 got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper)], case, 60)
                 if marker.exists() and marker.stat().st_size > before:
-                    return "missing", ""
+                    return "missing", "touched" if marker.stat().st_size > before + len("x\n") else ""
             finally:
                 workers.put((marker, wrapper))
             if got is None:
@@ -104,15 +115,20 @@ def main():
     for case, (kind, text) in zip(asked, answers):
         table[command_of(case.arguments)][kind] += 1
         counts[kind] += 1
+        if kind == "missing" and text:
+            counts["touched"] += 1
+            if counts["touched"] <= args.show:
+                print(f"TOUCHED {case.name} {json.dumps(case.arguments)[:200]}: ended with 97, and left something else than it found")
         if kind == "WRONG" and shown < args.show:
             shown += 1
             print(f"WRONG {case.name} {json.dumps(case.arguments)[:200]}: {text[:300]}")
     for name, row in sorted(table.items(), key=lambda item: (-item[1]["native"], item[0])):
         if row["native"] or row["WRONG"]:
             print(f"{name:18} native {row['native']:6} missing {row['missing']:6} WRONG {row['WRONG']:5}")
-    print(json.dumps({"native": counts["native"], "missing": counts["missing"], "wrong": counts["WRONG"], "asked": len(asked),
+    print(json.dumps({"native": counts["native"], "missing": counts["missing"], "wrong": counts["WRONG"],
+                      "touched": counts["touched"] if looks else None, "asked": len(asked),
                       "all_cases": total}))
-    return 1 if counts["WRONG"] else 0
+    return 1 if counts["WRONG"] or counts["touched"] else 0
 
 
 if __name__ == "__main__":

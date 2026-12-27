@@ -234,7 +234,6 @@ TEXT_LIT sy_mk_purged,     "purged_ids_pending_export"
 TEXT_LIT sy_mk_omitted,    "import_omitted_ids"
 TEXT_LIT sy_mk_mp1,        "sync_merge_pending_v1"
 TEXT_LIT sy_mk_mp2,        "sync_merge_pending_v2"
-TEXT_LIT sy_ck_prefix,     "issue_prefix"
 TEXT_LIT sy_by_pol,        ",\"bypassed_policy\":true"
 TEXT_LIT sy_by_reason,     ",\"bypass_reason\":"
 TEXT_LIT sy_by_gates,      ",\"policy_gates_fired\":"
@@ -2764,6 +2763,10 @@ sy_check_db_trees:
     mov w2, #0
     bl SYM(root_check)
     cbnz x0, 9f
+    mov x0, x19                     // and it takes new pages from the list of free ones
+    mov x1, #0
+    bl SYM(trees_check)
+    b 10f
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -5762,7 +5765,7 @@ sy_run_flush_only:
     tbnz x21, #SO_B_NO_DB, .Lf_nodb
     ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
     cbnz w9, .Lf_with_db
-    // Absent DB + absent JSONL: create empty schema-19 DB via newdb_empty + pager_commit, then export empty tracker!
+    // Absent DB + absent JSONL: make an empty database first
     tbnz x21, #SO_B_HAS_JSONL, .Lf_notmine
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
@@ -5772,26 +5775,21 @@ sy_run_flush_only:
     str x0, [x19, #SY_DB]
     ldr x0, [x19, #SY_PAGER]
     ldr x1, [x19, #SY_DB]
-    bl SYM(newdb_empty)
-    cbnz x0, .Lf_notmine
-    ldr x0, [x19, #(SY_SETUP + SU_DIR)]
-    mov x1, #0
-    add x2, sp, #464
-    bl SYM(newdb_bootstrap_prefix)
-    cbnz x0, .Lf_notmine
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_ck_prefix
-    mov x3, #sy_ck_prefix_len
-    ldp x4, x5, [sp, #464]
-    bl SYM(newdb_set_config)
+    bl SYM(newdb_fresh)
     cbnz x0, .Lf_notmine
     ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
     add x2, x19, #SY_HOLD
     bl SYM(pager_commit)
     cbnz x0, .Lf_notmine
-    b .Lf_nodb                      // writes empty issues.jsonl, beads.base.jsonl, and emits 0-issue output!
+    // It is a database like any other now, whose issues.jsonl is missing: read it, and export it
+    mov w9, #1
+    str w9, [x19, #(SY_SETUP + SU_HAS_DB)]
+    stp xzr, xzr, [x19, #(SY_SETUP + SU_CACHE)]      // SU_CACHE, SU_OPENED
+    mov x0, x19
+    bl sy_check_db_write_health
+    cbnz x0, .Lf_notmine
+    b .Lf_with_db
 
 .Lf_nodb:
     tbnz x21, #SO_B_HAS_JSONL, .Lf_nodb_has_file
@@ -7247,19 +7245,7 @@ sy_run_status:
     str x0, [x19, #SY_DB]
     ldr x0, [x19, #SY_PAGER]
     ldr x1, [x19, #SY_DB]
-    bl SYM(newdb_empty)
-    cbnz x0, 73f
-    ldr x0, [x19, #(SY_SETUP + SU_DIR)]
-    mov x1, #0
-    add x2, sp, #104
-    bl SYM(newdb_bootstrap_prefix)
-    cbnz x0, 73f
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_ck_prefix
-    mov x3, #sy_ck_prefix_len
-    ldp x4, x5, [sp, #104]
-    bl SYM(newdb_set_config)
+    bl SYM(newdb_fresh)
     cbnz x0, 73f
     ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP

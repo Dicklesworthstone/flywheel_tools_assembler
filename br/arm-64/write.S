@@ -59,6 +59,9 @@ w_suf_chead:    .asciz "-wal-cert-head"
 w_suf_ns_gate:  .asciz "-fsqlite-ns-gate"
 w_suf_ns_use:   .asciz "-fsqlite-ns-use"
 w_suf_mig:      .asciz ".fsqlite-migration-state"
+TEXT_LIT w_hist_pre,  "History directory '"
+TEXT_LIT w_hist_link, "/.br_history' must not be a symlink"
+TEXT_LIT w_hist_dir,  "/.br_history' must be a directory"
 
 TEXT
 
@@ -806,7 +809,7 @@ w_check_sidecar_rw:
     ldrh w11, [x9, #STAT_LINKS_OFF]
 #else
     ldr w10, [x9, #STAT_MODE_OFF]
-    ldr x11, [x9, #STAT_LINKS_OFF]
+    ldr w11, [x9, #STAT_LINKS_OFF]  // u32 on arm64, and the low half of a u64 on x86-64
 #endif
     and w12, w10, #0170000
     cmp w12, #0100000               // must be S_IFREG (no symlink, dir, FIFO)
@@ -838,9 +841,10 @@ w_check_sidecar_rw:
     ldp x29, x30, [sp], #(64 + STAT_STRUCT)
     ret
 
-// w_check_db_write(x0 = SETUP *setup, x1 = const DB *db) -> 0 if DB + sidecars are clean for a write (S13.7/S21), else NOT_MINE.
-.p2align 2
-w_check_db_write:
+// int64_t write_ready(SETUP *setup, const DB *db): 0 if a write may change this database: its side files are as `br` leaves them
+// (S13.7, S21), its trees and its free pages are sound, and a copy can go into .br_history (where none can, `br` commits, says so, and
+// leaves issues.jsonl as it is). Else NOT_MINE. Under the locks, behind store_ready.
+FN(write_ready)
     stp x29, x30, [sp, #-(96 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -864,7 +868,7 @@ w_check_db_write:
     ldrh w11, [x9, #STAT_LINKS_OFF]
 #else
     ldr w10, [x9, #STAT_MODE_OFF]
-    ldr x11, [x9, #STAT_LINKS_OFF]
+    ldr w11, [x9, #STAT_LINKS_OFF]  // u32 on arm64, and the low half of a u64 on x86-64
 #endif
     and w12, w10, #0170000
     cmp w12, #0100000
@@ -1031,7 +1035,12 @@ w_check_db_write:
     cmp x0, x24
     b.ne 95f
 
-80: mov x0, #0
+80: mov x0, x19
+    bl SYM(history_ready)
+    cbnz x0, 95f
+    mov x0, x20
+    mov x1, #1
+    bl SYM(trees_check)
     b 99f
 95: mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
@@ -1039,6 +1048,7 @@ w_check_db_write:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(96 + STAT_STRUCT)
     ret
+END(write_ready)
 
 // w_has_row_cb(x0 = const DB_ROW *row, x1 = void *ctx) -> 1 (stops tree_walk on first row)
 .p2align 2
@@ -1129,6 +1139,18 @@ w_meta_merge_cb:
     ldp x29, x30, [sp], #64
     ret
 
+// w_has_one_link(x0 = struct stat *): 1 or 0
+.p2align 2
+w_has_one_link:
+#ifdef OS_MAC
+    ldrh w9, [x0, #STAT_LINKS_OFF]
+#else
+    ldr w9, [x0, #STAT_LINKS_OFF]   // u32 on arm64, and the low half of a u64 on x86-64
+#endif
+    cmp w9, #1
+    cset x0, eq
+    ret
+
 // w_check_nodb_db(x0 = SETUP *setup) -> 0 if --no-db may proceed beside SU_DB, else NOT_MINE.
 // Even with --no-db, br requires an existing beads.db to be writable (O_RDWR, S12.11/write.rt).
 // If SU_DB does not start with "SQLite format 3\0", br ignores its contents.
@@ -1156,7 +1178,12 @@ w_check_nodb_db:
     bl SYM(sys_read)
     str x0, [sp, #80]
     mov x0, x20
+    add x1, sp, #96
+    bl SYM(sys_fstat)
+    mov x21, x0
+    mov x0, x20
     bl SYM(sys_close)
+    cbnz x21, 95f
     ldr x9, [sp, #80]
     tbnz x9, #63, 95f
     cmp x9, #16
@@ -1167,7 +1194,11 @@ w_check_nodb_db:
     bl SYM(k_equal)
     cbz x0, 80f                     // not SQLite magic -> br ignores it
 
-    // Scan .beads/ directory for any beads.db-* or .br-db-openers-* entries: each must be a plain R/W file
+    add x0, sp, #96                 // a database with a second name: `br` refuses it
+    bl w_has_one_link
+    cbz x0, 95f
+
+    // Scan .beads/ directory for any beads.db-* or .br-db-openers-* entries: each must be a plain R/W file with one name
     ldr x0, [x19, #SU_DIR]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_DIRECTORY)
     mov x2, #0
@@ -1222,6 +1253,9 @@ w_check_nodb_db:
     and w11, w10, #0600
     cmp w11, #0600
     b.ne 94f
+    add x0, sp, #96
+    bl w_has_one_link
+    cbz x0, 94f
 15: ldrh w9, [x22, #DE_LENGTH]
     cbz w9, 94f
     add x22, x22, x9
@@ -1236,6 +1270,11 @@ w_check_nodb_db:
     ldr x0, [x19, #SU_DB]
     mov x1, x20
     bl SYM(db_open)
+    cbnz x0, 95f
+    mov x0, x20                     // `br` opens this one, too
+    ldr w1, [x20, #DB_ROOT_SEQUENCE]
+    mov w2, #0
+    bl SYM(root_check)
     cbnz x0, 95f
     str xzr, [sp, #80]
     mov x0, x20
@@ -1350,6 +1389,62 @@ w_emit_io_err:
 7:  mov x0, #1                      // IO_ERROR exit status fallback
 8:  ldp x29, x30, [sp], #32
     ret
+
+// w_put(x0 = to, x1 = from, x2 = n) -> x0 = to + n
+w_put:
+    cbz x2, 2f
+1:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x2, x2, #1
+    b.ne 1b
+2:  ret
+
+// int64_t history_failed(SETUP *setup, int64_t rc): `br`'s error for a history_keep that said `rc` with --no-db. -> the exit status
+FN(history_failed)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR of .beads, as `br` says it: absolute
+    mov x20, x0
+    mov x19, x1
+    ldr x0, [x0, #SU_DIR]
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 2f
+    mov x0, x20
+    bl SYM(history_ready)
+    ADDR x21, w_hist_link
+    mov x22, #w_hist_link_len
+    cmp x0, #1
+    b.eq 1f
+    ADDR x21, w_hist_dir
+    mov x22, #w_hist_dir_len
+    cmp x0, #2
+    b.eq 1f
+2:  mov x0, x19
+    bl w_emit_io_err
+    b 9f
+1:  ldr x0, [sp, #56]
+    add x0, x0, #(w_hist_pre_len + w_hist_link_len + w_hist_dir_len)
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ADDR x1, w_hist_pre
+    mov x2, #w_hist_pre_len
+    bl w_put
+    ldp x1, x2, [sp, #48]
+    bl w_put
+    mov x1, x21
+    mov x2, x22
+    bl w_put
+    sub x1, x0, x20
+    mov x0, x20
+    bl SYM(error_config)
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(history_failed)
 
 // int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more)
 // Executes the 5 steps in api.h around one change of one issue.
@@ -1536,7 +1631,7 @@ FN(write_one)
     // Validate DB & sidecars for write (-wal-cert, -wal-cert-head, -journal, -fsqlite-ns-*, O_RDWR, format)
     mov x0, x19
     mov x1, x25
-    bl w_check_db_write
+    bl SYM(write_ready)
     cbnz x0, .wo_drop_not_mine
     // Refuse if close_metadata has any row (layout.h/export.S do not emit bypassed_policy yet)
     ldr w1, [x25, #DB_ROOT_CLOSE_META]
@@ -1649,7 +1744,7 @@ FN(write_one)
     add x1, x23, #WW_OLD
     add x2, x23, #(WW_CHANGE + CH_NOW)
     bl SYM(history_keep)
-    cbnz x0, .wo_commit_err
+    cbnz x0, .wo_history_err
 
 30: ldr x24, [sp, #96]              // is_no_db
     cbnz x24, 31f
@@ -1678,6 +1773,16 @@ FN(write_one)
     mov x0, #0
     b .wo_ret
 
+.wo_history_err:
+    mov x25, x0
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_SNAP]
+    add x0, x23, #WW_HOLD
+    bl SYM(hold_drop)
+    mov x0, x19
+    mov x1, x25
+    bl SYM(history_failed)
+    b .wo_ret
 .wo_commit_err:
     mov x25, x0
     ADDR x9, SYM(g_ctx)
@@ -2007,7 +2112,7 @@ FN(write_run)
     cbnz x9, .wr_drop_not_mine
     mov x0, x19
     mov x1, x25
-    bl w_check_db_write
+    bl SYM(write_ready)
     cbnz x0, .wr_drop_not_mine
 
     // Determine DB export/flush readiness flags in [sp, #104]:
@@ -2192,7 +2297,7 @@ FN(write_run)
     add x1, x23, #WR_OLD
     add x2, x23, #(WR_WC + WC_CHANGE + CH_NOW)
     bl SYM(history_keep)
-    cbnz x0, .wr_commit_err
+    cbnz x0, .wr_history_err
 
     ldr x24, [sp, #96]
     cbnz x24, 31f
@@ -2220,6 +2325,16 @@ FN(write_run)
     mov x0, #0
     b .wr_ret
 
+.wr_history_err:
+    mov x25, x0
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_SNAP]
+    add x0, x23, #WR_HOLD
+    bl SYM(hold_drop)
+    mov x0, x19
+    mov x1, x25
+    bl SYM(history_failed)
+    b .wr_ret
 .wr_commit_err:
     mov x25, x0
     ADDR x9, SYM(g_ctx)

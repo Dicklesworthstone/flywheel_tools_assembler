@@ -3768,6 +3768,49 @@ f_buf_append_quoted:
     strb w10, [x0], #1
     ret
 
+// int64_t history_ready(SETUP *setup): can a copy go into .br_history? 0 if yes, if the folder isn't there yet, or if the
+// settings want no copies. 1: a symbolic link stands there. 2: something else that is no folder. 3: a folder that can't be written, or
+// can't be looked at. Touches nothing.
+FN(history_ready)
+    stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR path
+    mov x19, x0
+    bl f_history_disabled
+    cbnz x0, 8f
+    add x0, x19, #SU_DIR
+    ADDR x1, f_name_history
+    add x2, sp, #32
+    bl f_join_c
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #32]
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 8f
+    tbnz x0, #63, 3f
+    add x9, sp, #48
+    LOAD_MODE w19, x9
+    and w10, w19, #S_IFMT
+    mov x0, #1
+    mov w11, #0120000               // a link
+    cmp w10, w11
+    b.eq 9f
+    mov x0, #2
+    cmp w10, #S_IFDIR
+    b.ne 9f
+    tbnz w19, #7, 8f                // its owner may write
+    bl SYM(sys_geteuid)
+    cbz x0, 9f
+3:  mov x0, #3
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #(48 + STAT_STRUCT)
+    ret
+END(history_ready)
+
 // int64_t history_keep(SETUP *setup, const STR *old, const DATE *now)
 // Copies `old` into .beads/.br_history/<stem>.YYYYMMDD_HHMMSS_NNNNNNNNN.jsonl with .meta.json sidecar,
 // honoring dedup, min-interval throttle, 30-day max age, max 100 copies, and BR_HISTORY_MAX_BYTES budget.

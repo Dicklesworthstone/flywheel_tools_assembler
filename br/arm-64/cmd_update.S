@@ -7632,6 +7632,10 @@ u_exec_txn:
     cbnz x0, .uet_drop_not_mine
     ldr x9, [x22, #SU_BAD_PREFIX]
     cbnz x9, .uet_drop_not_mine
+    mov x0, x22
+    mov x1, x24
+    bl SYM(write_ready)
+    cbnz x0, .uet_drop_not_mine
     // Require clean DB (no close_metadata, no pre-existing dirty_issues, needs_flush != "true")
     ldr w1, [x24, #DB_ROOT_CLOSE_META]
     cbz w1, 10f
@@ -7800,7 +7804,7 @@ u_exec_txn:
     add x1, x19, #UC_OLD_JSONL
     add x2, sp, #(224 + CH_NOW)
     bl SYM(history_keep)
-    cbnz x0, .uet_commit_err
+    cbnz x0, .uet_history_err
 
     ldr x0, [x22, #SU_JSONL]
     ldp x1, x2, [x19, #UC_NEW_JSONL]
@@ -7947,6 +7951,16 @@ u_exec_txn:
     mov x0, #0
     b .uet_ret
 
+.uet_history_err:
+    mov x25, x0
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_SNAP]
+    add x0, sp, #96
+    bl SYM(hold_drop)
+    mov x0, x22
+    mov x1, x25
+    bl SYM(history_failed)
+    b .uet_ret
 .uet_commit_err:
     mov x25, x0
     ADDR x9, SYM(g_ctx)

@@ -281,6 +281,158 @@ FN(root_check)
     ret
 END(root_check)
 
+// L_bit(bitmap, page): 1 if the page's bit is set, else 0
+.p2align 2
+L_bit:
+    lsr x9, x1, #3
+    and w10, w1, #7
+    ldrb w9, [x0, x9]
+    lsr w9, w9, w10
+    and x0, x9, #1
+    ret
+
+// L_bit_set(bitmap, page)
+.p2align 2
+L_bit_set:
+    lsr x9, x1, #3
+    and w10, w1, #7
+    mov w11, #1
+    lsl w11, w11, w10
+    ldrb w12, [x0, x9]
+    orr w12, w12, w11
+    strb w12, [x0, x9]
+    ret
+
+// L_tree_cb(const DB_ROW *row, uint64_t more[3]): a row of the schema. more: the DB, the bitmap that gets the row's root page, and whether
+// that page has to be sound. 0 or NOT_MINE.
+.p2align 2
+L_tree_cb:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = number of columns, [sp, #40..159] = DB_VAL[5]
+    mov x19, x1
+    add x1, sp, #40
+    mov x2, #5
+    add x3, sp, #32
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(40 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x20, [sp, #(40 + 3 * DV_SIZE + DV_INT)]
+    ldr x9, [x19]
+    ldr x9, [x9, #DB_PAGE_COUNT]
+    cmp x20, x9
+    b.hi 9f
+    ldr x0, [x19, #8]
+    mov x1, x20
+    bl L_bit_set
+    ldr x9, [x19, #16]
+    cbz x9, 8f
+    ldr x9, [sp, #(40 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x9, [sp, #(40 + DV_PTR)]
+    ldrb w9, [x9]
+    cmp w9, #'i'                    // "index", or else "table"
+    cset w2, eq
+    ldr x0, [x19]
+    mov x1, x20
+    bl L_check_page_hdr
+    cbz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+
+// int64_t trees_check(DB *db, uint64_t is_strict): before a write. The list of free pages is one that `br` takes pages from (S40.1: no trunk
+// with more leaves than fit, no first page of a table or index on it), and with is_strict the first page of each of the 73 tables and
+// indexes is sound. 0 or NOT_MINE.
+FN(trees_check)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..103] = more[3] of L_tree_cb
+    mov x19, x0
+    str x1, [sp, #96]
+    ldr x20, [x19, #DB_PAGE_COUNT]
+    lsr x21, x20, #3
+    add x21, x21, #1                // bytes of a bitmap
+    lsl x0, x21, #1
+    bl SYM(arena_alloc)
+    mov x22, x0                     // the first pages of the trees, and behind them the trunks that came
+    stp x19, x22, [sp, #80]
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, L_tree_cb
+    add x3, sp, #80
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, #1
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldr w23, [x0, #32]              // first trunk
+    rev w23, w23
+    ldr w9, [x0, #36]               // free pages
+    cbz w9, 8f                      // none, says the head: `br` doesn't look at the first
+1:  cbz x23, 8f
+    cmp x23, x20
+    b.hi 8f
+    add x0, x22, x21
+    mov x1, x23
+    bl L_bit
+    cbnz x0, 8f                     // a ring ends here
+    add x0, x22, x21
+    mov x1, x23
+    bl L_bit_set
+    mov x0, x22
+    mov x1, x23
+    bl L_bit
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x23
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldr w23, [x0]                   // next trunk
+    rev w23, w23
+    ldr w24, [x0, #4]               // leaves
+    rev w24, w24
+    ldr x9, [x19, #DB_USABLE]
+    lsr x9, x9, #2
+    sub x9, x9, #2
+    cmp x24, x9
+    b.hi 9f
+    add x25, x0, #8
+2:  cbz x24, 1b
+    ldr w1, [x25], #4
+    rev w1, w1
+    sub x24, x24, #1
+    cmp x1, #2
+    b.lo 2b
+    cmp x1, x20
+    b.hi 2b
+    mov x0, x22
+    bl L_bit
+    cbz x0, 2b
+    b 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+END(trees_check)
+
 // Internal helper: L_check_page_hdr(x0=db, x1=pgno, w2=want_index [0=tbl,1=idx,2=any])
 // Returns: x0=page_ptr (or 0 on error), w1=kind, w2=cells, w3=ptr_start
 // Validates page number, page type, cell pointer array, content offset, and every cell pointer.

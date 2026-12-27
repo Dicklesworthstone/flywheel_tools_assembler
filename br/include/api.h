@@ -357,6 +357,7 @@ int64_t toon_answer(uint64_t is_list, uint64_t has_stats);       /* the JSON tha
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
 int64_t db_open(const char *path, DB *out);
+int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a write: 0 if the list of free pages, and with is_strict the first page of each tree, is sound, or NOT_MINE */
 int64_t store_ready(DB *db, SETUP *setup);                       /* 0: the rows may answer */
 SET *rows_set(SETUP *setup);                                     /* store.S asks it: every issue of the database, or 0 */
 int64_t store_unchanged(void);                                   /* main.S, before the answer goes out: 0 if no commit came between */
@@ -406,6 +407,8 @@ typedef struct HOLD HOLD;
 int64_t hold_take(SETUP *setup, uint64_t kind, HOLD *out);       /* br's locks in br's order, waiting as --lock-timeout says (S12.10, S13.7). 0, NOT_MINE, or a status after br's own error is put out */
 void hold_drop(HOLD *hold);
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
+int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
+int64_t history_failed(SETUP *setup, int64_t rc);                /* with --no-db: br's error behind a history_keep that failed. -> the exit status */
 int64_t history_keep(SETUP *setup, const STR *old, const DATE *now);   /* the old issues.jsonl into .br_history, and what is too old out of it (S12) */
 int64_t last_touched(SETUP *setup, const uint8_t *id, uint64_t n);
 
@@ -438,6 +441,7 @@ int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count,
 
 /* write.S: lane 6. What all write commands share */
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
+int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
 
 /* errors.S: lane 5. br's structured errors (JSON on stdout or sanitized text on stderr) and JSONL error diagnostics.
