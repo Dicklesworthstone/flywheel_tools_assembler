@@ -15,8 +15,8 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is an early work in progress, and not a replacement for `br` yet.** It answers 1,473 of 26,130 captured cases of `br` (5.6 %), on
-> arm64 and on x86-64, all of them reads, and none wrongly in status or standard output. No command that writes is ported, and there is no
+> **This is an early work in progress, and not a replacement for `br` yet.** It answers 1,470 of 26,130 captured cases of `br` (5.6 %), on
+> arm64 and on x86-64, all of them reads, and none wrongly in status, standard output or standard error. No command that writes is ported, and there is no
 > Windows build. What isn't ported says so and ends with status 97.
 
 ---
@@ -62,15 +62,15 @@ Coverage is counted and never estimated. Each of the 26,130 cases is `native` (t
 
 | | arm64 | x86-64 |
 |---|---|---|
-| Cases answered as `br` does | **1,473** of 26,130 | **1,473** of 26,130 |
+| Cases answered as `br` does | **1,470** of 26,130 | **1,470** of 26,130 |
 | Cases answered otherwise | **0** | **0** |
 | Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `--version` | The same |
 | Text output at a terminal | Not yet: only piped text, and JSON | Not yet |
 | Commands that write | None | None |
 | Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
 
-Counted at commit [`803773e`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) on Linux, x86-64 on a real processor and arm64 under qemu.
-What `br` writes to standard error isn't compared yet.
+Counted at commit [`4a9bb05`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4a9bb05) on Linux, x86-64 on a real processor and arm64 under qemu.
+Standard error is compared on x86-64, by a gate of beads_rattle.
 
 ---
 
@@ -146,7 +146,7 @@ what it takes and returns.
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
 | Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **No** |
-| Coverage of the 26,130 cases | The reference | Almost all | 1,473 |
+| Coverage of the 26,130 cases | The reference | Almost all | 1,470 |
 | Writes | Yes | Yes | Not yet |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
 | Platforms | Linux, macOS, Windows | x86-64 Linux | macOS and Linux |
@@ -238,11 +238,11 @@ python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 
 ## Commands
 
-Cases of each command that the program answers as `br` 0.7.6 does, in status and standard output, at `803773e`. The rest end with 97.
+Cases of each command that the program answers as `br` 0.7.6 does, at `4a9bb05`. The rest end with 97.
 
 | Command | Native | Cases | What works |
 |---|---|---|---|
-| `list` | 496 | 2,851 | With the common filters, `--sort`, `--limit`, `--all`, `--format json` |
+| `list` | 493 | 2,851 | With the common filters, `--sort`, `--limit`, `--all`, `--format json` |
 | `ready` | 372 | 1,160 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
 | `show` | 283 | 1,066 | Text is wrapped by Unicode width |
 | `blocked` | 137 | 374 | With `--limit` |
@@ -250,7 +250,7 @@ Cases of each command that the program answers as `br` 0.7.6 does, in status and
 | `comments` | 53 | 3,372 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
 | `dep` | 28 | 1,582 | `dep cycles`, where there is no cycle |
 | Everything else | 31 | 15,296 | 25 of them are `--version` and `-V` |
-| **Total** | **1,473** | **26,130** | |
+| **Total** | **1,470** | **26,130** | |
 
 Each of these prints JSON with `--json`, and text into a pipe or a file. Text at a terminal, where `br` draws panels and colors, isn't
 ported and ends with 97, also with `--no-color`. Only `--version` works there.

@@ -21,7 +21,7 @@ There are no releases or tags yet. The first release waits until the port can st
 
 | Version | Date | Kind | Headline |
 |---|---|---|---|
-| [Unreleased](#unreleased) | 2026-12-26 | None | Reads: 1,473 of 26,130 captured cases native on arm64 and on x86-64, 0 wrong in status or standard output. No writes, no Windows |
+| [Unreleased](#unreleased) | 2026-12-26 | None | Reads: 1,470 of 26,130 captured cases native on arm64 and on x86-64, 0 wrong. No writes, no Windows |
 
 How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
 
@@ -33,6 +33,9 @@ How the count grew. The first rows cover only the commands that were being porte
 | [502bf70](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/502bf70) | The same: 5,451 cases | 1,288 | 0 |
 | [c2b0cdf](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c2b0cdf) | Everything: 26,130 cases | 1,473 | 0 |
 | [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) | The same, and x86-64 for the first time: 1,473, from 28 | 1,473 | 0 |
+| [4a9bb05](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4a9bb05) | The same, with standard error compared too | 1,470 | 0 |
+
+Up to 803773e the counts say nothing about standard error. Three of those 1,473 answers were wrong there: `br` moves a torn WAL away and warns, and the port said nothing. It ends with 97 there now.
 
 ## Representative commits
 
@@ -97,6 +100,6 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 
 ### Known gaps
 
-- All writes, most commands, text at a terminal, and Windows. The counts leave out standard error. Many calls that `br` answers with an error end with 97 here.
+- All writes, most commands, text at a terminal, and Windows. Many calls that `br` answers with an error end with 97 here.
 - `br`'s log to standard error (`RUST_LOG=info` or `debug`) isn't printed.
 - The work left is in `.beads/issues.jsonl`: 74 beads that cover all of `br` 0.7.6 ([ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1)).

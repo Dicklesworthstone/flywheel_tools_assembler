@@ -42,7 +42,9 @@ In this order. Don't guess, and don't remember `br`: look.
   - x18 is never used. More than five arguments (`x5` and up) only between modules that are translated, never to `rt`, `kern`, `text`, `shablock`.
   - The system's own numbers (`O_*`, ..) are loaded with `NUMBER w1, (O_RDONLY | O_NOFOLLOW)`. Ask `#ifdef OS_MAC`, never `__APPLE__`.
   - A line that it doesn't know stops the build and is named. Use a plainer instruction. The translator is the orchestrator's: ask for a new form.
-- After each change: `bash br/build.sh` for all four targets. If x86-64 differs from arm64 in anything, tell the orchestrator at once.
+- Somebody's unfinished module breaks `br/build.sh` for all. Build the last commit with only your files over it instead:
+  `bash br/tools/mine.sh NAME arm-64/file.S include/hold.h -- mac-arm64`. The program is in `br/out/mine/NAME/br/out/TARGET/br`.
+- After each change: `bash br/tools/mine.sh NAME FILE..` for all four targets. If x86-64 differs from arm64 in anything, tell the orchestrator at once.
 - Every global function has the arm64 C ABI. Say above it what it takes, returns, and expects. Callee-saved registers are saved.
   In the modules by hand for x86-64: `rsp` is 16-aligned at each `call`, and `vzeroupper` comes before `ret` where `ymm` was used.
 - Only `rt.S` makes system calls. Memory comes from `arena_alloc`. Nothing is freed.
