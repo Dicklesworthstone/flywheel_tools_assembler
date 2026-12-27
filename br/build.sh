@@ -29,10 +29,10 @@ assemble() {
     ! old "$object" "$dir/$name.S" || "$CLANG" -target "$triple" "${flags[@]}" -Iinclude -g0 -c "$dir/$name.S" -o "$object"
   elif old "$object" "$source" tools/a2x.py; then
     part=$out/obj/$name
-    "$CLANG" -target aarch64-unknown-linux-gnu -march=armv8-a+crypto+crc -Iinclude "${numbers[@]}" -E "$source" -o "$part.i" &&
-      "$MC" -triple aarch64-unknown-linux-gnu -mattr=+aes,+sha2,+crc -filetype=asm "$part.i" -o "$part.arm" &&
-      python3 -I tools/a2x.py "$part.arm" "$part.s" $mac &&
-      "$CLANG" -target "$triple" "${flags[@]}" -g0 -c "$part.s" -o "$object"
+    "$CLANG" -target aarch64-unknown-linux-gnu -march=armv8-a+crypto+crc -Iinclude "${numbers[@]}" -E "$source" |
+      "$MC" -triple aarch64-unknown-linux-gnu -mattr=+aes,+sha2,+crc -filetype=asm -o "$part.arm" &&
+      python3 -I tools/a2x.py "$part.arm" /dev/stdout $mac |
+      "$CLANG" -target "$triple" "${flags[@]}" -g0 -x assembler -c - -o "$part.new" && mv "$part.new" "$object"
   fi
 }
 
