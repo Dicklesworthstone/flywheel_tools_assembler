@@ -3,6 +3,7 @@
 // redirect, policy, route, town, symlink, or worktree .git file that could change br's answer -> NOT_MINE.
 #include "asm.h"
 #include "layout.h"
+#include "line.h"
 #include "sysdef.h"
 
 #define S_IFMT  0xF000
@@ -911,6 +912,7 @@ s_parse_config:
     add x0, x6, #1
     bl SYM(arena_alloc)
     mov x8, #0
+    sub x6, x26, x25                // again: the call may have changed it
 76: cmp x8, x6
     b.hs 77f
     ldrb w4, [x25, x8]
@@ -1126,6 +1128,14 @@ FN(setup_open)
     stp xzr, xzr, [x19, #96]
     stp xzr, xzr, [x19, #112]
 
+    // --db and --jsonl name other files: not read yet
+    mov w0, #OPT_DB
+    bl SYM(line_global)
+    cbnz x0, .su_fail
+    mov w0, #OPT_JSONL
+    bl SYM(line_global)
+    cbnz x0, .su_fail
+
     // 2. Scan envp: UTF-8 check, reject BEADS_*/BD_*/FSQLITE_*/TOON_*/BR_*, capture HOME=
     ADDR x20, SYM(g_ctx)
     ldr x21, [x20, #CTX_ENVP]
@@ -1155,6 +1165,18 @@ FN(setup_open)
     bl s_starts
     cbnz x0, .su_fail
 
+    mov x0, x24
+    ADDR x1, env_br_fmt
+    bl s_starts
+    cbnz x0, .su_env_home
+    mov x0, x24
+    ADDR x1, env_toon_fmt
+    bl s_starts
+    cbnz x0, .su_env_home
+    mov x0, x24
+    ADDR x1, env_toon_stats
+    bl s_starts
+    cbnz x0, .su_env_home
     mov x0, x24
     ADDR x1, env_toon
     bl s_starts
@@ -1599,6 +1621,9 @@ env_beads:        .asciz "BEADS_"
 env_bd:           .asciz "BD_"
 env_fsqlite:      .asciz "FSQLITE_"
 env_toon:         .asciz "TOON_"
+env_br_fmt:       .asciz "BR_OUTPUT_FORMAT="       // toon.S reads these three
+env_toon_fmt:     .asciz "TOON_DEFAULT_FORMAT="
+env_toon_stats:   .asciz "TOON_STATS="
 env_br:           .asciz "BR_"
 env_home:         .asciz "HOME="
 

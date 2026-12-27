@@ -63,6 +63,7 @@
 #define OPT_WRAP             12
 #define OPT_STATS            13
 #define OPT_DETAILED         14
+#define OPT_FORMAT           15    // format_flags (toon.S) has read it
 
 // 253402300799 = 9999-12-31T23:59:59Z (0x3afff4417f)
 #define MAX_VALID_SEC_LO  0x417f
@@ -91,10 +92,7 @@ s_opt_brief:            .asciz "--brief"
 s_opt_wrap:             .asciz "--wrap"
 s_opt_stats:            .asciz "--stats"
 s_opt_detailed:         .asciz "--detailed"
-
-// Env names
-s_env_br_fmt:           .asciz "BR_OUTPUT_FORMAT="
-s_env_toon_fmt:         .asciz "TOON_DEFAULT_FORMAT="
+s_opt_format:           .asciz "--format"
 
 // Empty NUL-terminated dummy for out_quoted(p, 0)
 s_empty:                .byte 0
@@ -210,6 +208,8 @@ ready_opts:
     .long 0, OPT_WRAP
     .quad s_opt_stats
     .long 0, OPT_STATS
+    .quad s_opt_format
+    .long 1, OPT_FORMAT
     .quad 0
     .long 0, 0
 
@@ -223,6 +223,8 @@ blocked_opts:
     .long 0, OPT_WRAP
     .quad s_opt_stats
     .long 0, OPT_STATS
+    .quad s_opt_format
+    .long 1, OPT_FORMAT
     .quad s_opt_type
     .long 1, OPT_TYPE
     .quad s_opt_t
@@ -293,14 +295,7 @@ cmd_common:
     cset w11, ne
     str w11, [x19, #RS_IS_QUIET]
 
-    // Non-JSON safety checks: env format overrides and TTY
     cbnz w10, .Lcc_clock
-    ADDR x0, s_env_br_fmt
-    bl local_env_find
-    cbnz x0, .Lcc_not_mine
-    ADDR x0, s_env_toon_fmt
-    bl local_env_find
-    cbnz x0, .Lcc_not_mine
     ldr w11, [x19, #RS_IS_QUIET]
     cbnz w11, .Lcc_clock
     mov x0, #1
@@ -376,25 +371,6 @@ cmd_common:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
-    ret
-
-// local_env_find(const char *prefix_eq): returns value pointer or 0. Safe if CTX_ENVP == 0.
-local_env_find:
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_ENVP]
-    cbz x9, 4f
-1:  ldr x10, [x9], #8
-    cbz x10, 4f
-    mov x11, x0
-2:  ldrb w12, [x11], #1
-    cbz w12, 3f
-    ldrb w13, [x10], #1
-    cmp w12, w13
-    b.eq 2b
-    b 1b
-3:  mov x0, x10
-    ret
-4:  mov x0, #0
     ret
 
 // local_strlen(const char *s): length of C string
@@ -661,6 +637,8 @@ parse_opts:
     b.eq .Lpo_stats
     cmp x25, #OPT_DETAILED
     b.eq .Lpo_detailed
+    cmp x25, #OPT_FORMAT
+    b.eq .Lpo_next
     b .Lpo_bad
 
 .Lpo_limit:

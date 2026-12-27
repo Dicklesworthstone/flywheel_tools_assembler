@@ -58,6 +58,8 @@ for target in "$@"; do
   bad=
   for job in "${jobs[@]}"; do wait "$job" || bad=1; done
   [ -z "$bad" ] || { echo "error: $target isn't linked" >&2; exit 1; }
+  # A register that is needed behind a call that may change it: that works on one machine, and not on another.
+  [ $dir = arm-64 ] || python3 -I tools/calls.py "$out"/obj/*.arm > "$out/obj/calls.txt" || { cat "$out/obj/calls.txt" >&2; exit 1; }
   case $target in
     mac-*) "$CLANG" -target "$triple" -isysroot "$(xcrun --show-sdk-path)" -Wl,-dead_strip -o "$out/br" "${objects[@]}" ;;
     *) # the names of the functions stay in br.sym, at the same addresses: for a trace or a profile

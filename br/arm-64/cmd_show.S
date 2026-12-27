@@ -2124,7 +2124,7 @@ sh_json_rollup:
 // sh_trim(x0 = p, x1 = end) -> x0, x1 without the white characters at both ends
 .p2align 2
 sh_trim:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x20, x1
@@ -2143,7 +2143,9 @@ sh_trim:
     b 2b
 21: mov x0, x13
     mov x1, x20
+    str x13, [sp, #32]
     bl SYM(white)
+    ldr x13, [sp, #32]
     add x0, x13, x0
     cmp x0, x20
     b.ne 3f
@@ -2152,7 +2154,7 @@ sh_trim:
 3:  mov x0, x19
     mov x1, x20
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 
 #define TK_TEXT 0            // STR

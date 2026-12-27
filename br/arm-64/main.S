@@ -85,6 +85,8 @@ FN(br_main)
     mov x20, x0
     bl SYM(store_unchanged)         // a commit came between two pages: to be read again, with br's locks
     cbnz x0, 8f
+    bl SYM(toon_finish)             // --format toon, for all commands
+    cbnz x0, 8f
     ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
     bl SYM(write_all)

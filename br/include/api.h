@@ -25,12 +25,46 @@ void out_bytes(const void *p, uint64_t n);                       /* behind the a
 int64_t file_map(const char *path, STR *out);                    /* 0 or -errno */
 const char *env_find(const char *name);                          /* env_find("TMPDIR="): the value, or 0 */
 
-/* line.S, setup.S: lane 1 */
+/* line.S, setup.S: lane 1. Command IDs (CMD_*) and option slots (OPT_*) are in include/line.h. */
 typedef struct { const char *name; uint32_t takes_value; uint32_t slot; } OPTION;   /* "--limit" or "-n"; a 0 name ends a table */
-int64_t line_read(void);                                         /* global options into CTX_FLAGS, the command into CTX_CMD */
-int64_t line_options(const OPTION *table, uint64_t skip, LINE *out);   /* the words behind the command and `skip` subcommand words */
-const char *line_value(const LINE *line, uint32_t slot);         /* the last value of a slot, "" for a flag that is there, or 0 */
-int64_t setup_open(SETUP *out);                                  /* the tracker's folder and files */
+int64_t line_read(void);                                         /* parses CLI as clap 4.6.7: 0 ok (sets CTX_FLAGS/CTX_CMD), 2 usage error (stderr in CTX_NOTE, CTX_CMD=0), or NOT_MINE (help) */
+int64_t line_options(const OPTION *table, uint64_t skip, LINE *out);   /* legacy: words and options against a handler's own table */
+int64_t line_cmd_id(void);                                       /* resolved CMD_* (0..101) from line_read(), or NOT_MINE */
+int64_t line_command(uint64_t cmd, LINE *out);                   /* fills LINE (words + global and command options in CLI order) for CMD_* or CMD_ANY; updates CTX_FLAGS. 0 or NOT_MINE */
+const char *line_value(const LINE *line, uint32_t slot);         /* asks for a value: last C string of `slot`, "" for a flag that is there, or 0 */
+uint64_t line_flag(const LINE *line, uint32_t slot);             /* asks for a flag: how many times `slot` appeared (0 if absent, 1 for a flag, N for repeated/-v) */
+uint64_t line_values(const LINE *line, uint32_t slot, const char ***out); /* asks for a list of values: arena array of C strings in CLI order into *out; returns count */
+const char *line_global(uint32_t slot);                          /* last value of a global option (OPT_DB..OPT_NO_COLOR) from line_read(), "" for a flag, or 0 */
+int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files */
+#define YAML_NULL   0
+#define YAML_BOOL   1
+#define YAML_SCALAR 2
+#define YAML_SEQ    3
+#define YAML_MAP    4
+typedef struct YAML_NODE { uint64_t kind; uint64_t data; uint64_t len; uint64_t flags; } YAML_NODE;
+typedef struct YAML_ENTRY { STR key; uint64_t is_str; uint64_t pad; YAML_NODE val; } YAML_ENTRY;
+typedef struct YAML_KV { STR key; STR val; } YAML_KV;
+int64_t yaml_parse(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 (serde_norway 0.9.42 subset) parser; 0 or -1 */
+uint64_t yaml_flatten(const YAML_NODE *doc, YAML_KV **out);      /* flattens Map/Scalar/Bool to dot-joined keys (as br's flatten_yaml) */
+int64_t yaml_is_int128_rejected(const uint8_t *p, uint64_t n);   /* 1 if 65..128-bit integer rejected by serde_norway, else 0 */
+int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br normalizes a non-empty issue_prefix from p[0..n], else 0 */
+#define DB_PLACE_STANDARD 0
+#define DB_PLACE_NAMED    1
+#define DB_PLACE_EXTERNAL 2
+int64_t setup_config_get(const char *key, STR *out);             /* canonical key lookup in merged 4-layer config; 1 if found, 0 else */
+int64_t setup_no_db(void);                                       /* 1 if config/env/CLI enables no-db */
+int64_t setup_no_auto_import(void);                              /* 1 if config/env/CLI disables auto-import */
+int64_t setup_no_auto_flush(void);                               /* 1 if config/env/CLI disables auto-flush */
+int64_t setup_history_enabled(void);                             /* 1 if history enabled (default 1), 0 if disabled */
+int64_t setup_lock_timeout(uint64_t *out);                       /* 1 if configured (CLI or config/env), writes ms into *out; else 0 */
+int64_t setup_actor(STR *out);                                   /* 1 if trimmed non-empty actor configured in config/env; else 0 */
+int64_t setup_display_color(void);                               /* -1 unset, 0 false, 1 true */
+int64_t setup_retention_days(uint64_t *out);                     /* 1 if metadata.json sets non-zero deletions_retention_days; else 0 */
+int64_t setup_inherited_enabled(void);                           /* 1 if BR_INHERITED_CONTEXT or config inherited_context.enabled */
+int64_t setup_prefix_unusable(void);                             /* 1 if merged config sets an unusable issue_prefix/prefix */
+int64_t setup_has_configured_prefix(void);                       /* 1 if any config file or BD_ISSUE_PREFIX/BD_PREFIX sets a prefix */
+int64_t setup_db_place(void);                                    /* DB_PLACE_STANDARD, DB_PLACE_NAMED, or DB_PLACE_EXTERNAL */
+int64_t setup_has_cli_db(void);                                  /* 1 if --db was given on the command line */
 
 /* kern.S, text.S: lane 2 */
 uint64_t k_plain(const uint8_t *p, uint64_t n);                  /* how many bytes from the start are no quote, backslash or control */
@@ -47,6 +81,49 @@ void out_i64(int64_t value);
 int64_t json_unescape(const uint8_t *p, uint64_t n, STR *out);   /* the inside of a JSON string. NOT_MINE if it is malformed */
 int64_t date_read(const uint8_t *p, uint64_t n, DATE *out);
 void out_date(const DATE *date);                                 /* as specs/Dates.antt `shown`, without quotes */
+
+/* dates.S: lane 2. Flexible CLI dates (--due, --defer, --until, --since, --expires), time zones (TZ, /etc/localtime),
+ * and SQLite datetime('now') rounding (S2.6, S7.3, S28.6, S29.8, S30.8, S31.1, S77.1, DISC-030, DISC-068). */
+#define DATE_OK            0   /* valid 4-digit year (0000..9999) UTC DATE written to *out */
+#define DATE_ERR_FORMAT    1   /* invalid time format (try: +1h, -7d, tomorrow, next-week, or 2025-01-15) */
+#define DATE_ERR_UNIT      2   /* invalid unit (use m, h, d, w) */
+#define DATE_ERR_RANGE     3   /* relative duration is out of supported range */
+#define DATE_ERR_DST       4   /* invalid local time around DST transition */
+#define DATE_ERR_YEAR      5   /* valid chrono DateTime<Utc> outside 0000..9999 (*out still set; date_format_chrono gives br's CONFIG_ERROR text) */
+#define DATE_ERR_NO_ZONE   6   /* zoneless date/keyword needs local timezone, and neither TZ nor /etc/localtime loaded (DISC-068) */
+#define TZ_SIZE          128   /* opaque loaded timezone struct (arena-backed transitions + POSIX rule) */
+typedef struct TZ { uint64_t raw[16]; } TZ;
+int64_t tz_load(TZ *out);                                        /* loads local zone from TZ (zoneinfo or POSIX) else /etc/localtime; 0 or NOT_MINE */
+int64_t tz_parse_posix(const uint8_t *p, uint64_t n, TZ *out);   /* parses a POSIX TZ rule string; 0 or NOT_MINE */
+int64_t tz_parse_tzif(const uint8_t *p, uint64_t n, TZ *out);    /* parses TZif v1/v2/v3 bytes; 0 or NOT_MINE */
+int64_t tz_offset_at(const TZ *tz, int64_t utc_sec);             /* UTC offset in seconds (east positive) at utc_sec */
+int64_t tz_local_to_utc(const TZ *tz, int64_t local_sec, int64_t *utc_out); /* br local->UTC (ambiguous -> latest; gap -> +1h -> latest; else -1) */
+int64_t date_is_local(const uint8_t *p, uint64_t n);             /* 1 if trimmed input is plain YYYY-MM-DD or day keyword (today/yesterday/tomorrow/next-week/nextweek), else 0 */
+int64_t date_parse_rfc3339(const uint8_t *p, uint64_t n, DATE *out); /* strict CLI RFC 3339 (including :00 offset seconds); 0 or NOT_MINE */
+int64_t date_parse_flexible(const uint8_t *p, uint64_t n, const DATE *now, const TZ *tz, DATE *out); /* now==0 reads g_ctx clock; tz==0 auto-loads via tz_load if needed; returns DATE_OK or DATE_ERR_* */
+int64_t date_emit_error(int64_t err, const char *field, const DATE *out_date); /* emits br's exact VALIDATION_FAILED or CONFIG_ERROR for DATE_ERR_*, returning br exit status, or NOT_MINE for DATE_ERR_NO_ZONE */
+void date_format_chrono(const DATE *date, STR *out);             /* formats any chrono UTC DATE (including years <0 or >9999 with +/-YYYY, +00:00 suffix) into arena */
+int64_t date_database_second(const DATE *now, int64_t *sec_out); /* S7.3/DISC-030: SQLite datetime('now') rounded UTC second (1970..9999); 0 or NOT_MINE */
+
+/* jsonv.S: lane 2. serde_json::Value DOM, strict parser (depth 128, preserve_order, exact line/col errors),
+ * canonical writer, and exact f64 decimal parsing + zmij/serde_json shortest round-trip formatting (S2.3, S31.6, S46). */
+#define JV_NULL   0
+#define JV_BOOL   1              /* a = 0 or 1 */
+#define JV_U64    2              /* a = uint64_t */
+#define JV_I64    3              /* a = int64_t (negative; -0 is JV_F64 -0.0) */
+#define JV_F64    4              /* a = uint64_t IEEE-754 finite f64 bit pattern */
+#define JV_STR    5              /* a = const uint8_t * (unescaped UTF-8), b = byte length */
+#define JV_ARRAY  6              /* a = JSONV *, b = element count */
+#define JV_OBJECT 7              /* a = JSONV_KV *, b = entry count (insertion order, deduped to last value) */
+typedef struct JSONV { uint64_t kind; uint64_t a; uint64_t b; } JSONV;             /* 24 bytes */
+typedef struct JSONV_KV { STR key; JSONV val; } JSONV_KV;                          /* 40 bytes */
+typedef struct JSONV_ERR { STR msg; uint64_t line; uint64_t col; } JSONV_ERR;      /* 32 bytes */
+int64_t f64_parse(const uint8_t *p, uint64_t n, uint64_t *bits_out);               /* exact decimal -> IEEE-754 f64 bits; 0 or -1 */
+uint64_t f64_format(uint64_t bits, uint8_t *buf);                                  /* finite f64 bits -> serde_json/zmij ASCII into buf[32]; len or 0 */
+int64_t jsonv_parse(const uint8_t *p, uint64_t n, JSONV *out, JSONV_ERR *err);     /* strict serde_json::Value; 0 ok, 1 error (*err filled) */
+void jsonv_write(const JSONV *v);                                                  /* appends compact canonical JSON to g_ctx out buffer */
+int64_t jsonv_canonical(const uint8_t *p, uint64_t n, STR *out, JSONV_ERR *err);   /* parse + compact canonical JSON in arena (NUL-terminated); 0 or 1 */
+const JSONV *jsonv_get(const JSONV *obj, const uint8_t *key, uint64_t key_n);      /* object key lookup; value ptr or 0 */
 
 /* sha256.S: lane 2 */
 void sha256(const uint8_t *p, uint64_t n, uint8_t out[32]);
@@ -69,6 +146,11 @@ int64_t out_wrapped(const uint8_t *p, uint64_t n, uint64_t width); /* a clean te
 uint64_t white(const uint8_t *p, const uint8_t *end);            /* bytes of the white character there, or 0 */
 const uint8_t *skip_white(const uint8_t *p, const uint8_t *end);
 int64_t out_fields(const ISSUE *issue);                          /* {"id":.. up to the labels, without the bracket at the end */
+
+/* toon.S: the orchestrator */
+uint64_t format_flags(uint64_t flags);                           /* line_read asks it: F_JSON, F_TOON as --format and the environment say */
+int64_t toon_finish(void);                                       /* main.S asks it: with F_TOON the answer becomes TOON. A command does nothing for TOON */
+int64_t toon_answer(uint64_t is_list, uint64_t has_stats);       /* the JSON that was put out becomes TOON; is_list: as the page of `list`. 0, or NOT_MINE if it is no JSON */
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
 int64_t db_open(const char *path, DB *out);
@@ -154,4 +236,52 @@ int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count,
 /* write.S: lane 6. What all write commands share */
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
+
+/* errors.S: lane 5. br's structured errors (JSON on stdout or sanitized text on stderr) and JSONL error diagnostics.
+ * Each error_* function emits the error (or returns NOT_MINE if RUST_LOG is set and non-empty) and returns br's exit status. */
+uint64_t error_status(const char *code);                         /* ErrorCode::exit_code (1..8, 130) */
+uint64_t error_retryable(const char *code);                      /* ErrorCode::is_retryable (1 or 0) */
+uint64_t error_is_json(void);                                    /* should_render_errors_as_json (1 or 0) */
+uint64_t error_is_color(void);                                   /* should_color_human_errors (1 or 0) */
+int64_t error_os(int64_t neg_errno, STR *out);                   /* -errno -> "<strerror> (os error N)" in arena; 0 or NOT_MINE */
+void err_jtext(const uint8_t *p, uint64_t n, STR *out);          /* JSON-quoted string in arena */
+void err_debug_quote(const uint8_t *p, uint64_t n, STR *out);    /* Rust {:?}-quoted string in arena */
+void err_ctx_object(const char *const *keys, const STR *json_vals, uint64_t count, STR *out); /* compact JSON object in arena */
+int64_t error_put(const char *code, const STR *parts, uint64_t nparts, const STR *hint, const STR *context); /* message = concat(parts); hint/context may be 0 */
+int64_t error_put_retry(const char *code, const STR *msg, const STR *hint, const STR *context, int64_t retryable); /* retryable: -1 default, 0 false, 1 true */
+int64_t error_not_found(const uint8_t *id, uint64_t n, const STR *nearest, uint64_t nnearest); /* ISSUE_NOT_FOUND (status 3); pass 0, 0 for CLI br */
+int64_t error_ambiguous(const uint8_t *partial, uint64_t n, const STR *matches, uint64_t count); /* AMBIGUOUS_ID (status 3) */
+int64_t error_invalid_id(const uint8_t *id, uint64_t n);
+int64_t error_id_collision(const uint8_t *id, uint64_t n);
+int64_t error_validation(const char *field, const uint8_t *reason, uint64_t n);
+int64_t error_validation_hint(const char *field, const uint8_t *reason, uint64_t n, const STR *hint);
+int64_t error_invalid_status(const uint8_t *status, uint64_t n);
+int64_t error_invalid_type(const uint8_t *kind, uint64_t n);
+int64_t error_invalid_priority(const uint8_t *prio, uint64_t n);
+int64_t error_config(const uint8_t *msg, uint64_t n);
+int64_t error_database(const uint8_t *msg, uint64_t n);
+int64_t error_database_busy_recovery(void);
+int64_t error_not_initialized(void);
+int64_t error_already_initialized(const uint8_t *path, uint64_t n);
+int64_t error_database_not_found(const uint8_t *path, uint64_t n);
+int64_t error_database_locked(const uint8_t *path, uint64_t n);
+int64_t error_write_lock_timeout(const char *role, const uint8_t *path, uint64_t path_n, int64_t timeout_ms, uint64_t retryable);
+int64_t error_schema_mismatch(int64_t expected, int64_t found);
+int64_t error_sync_conflict(const uint8_t *msg, uint64_t n);
+int64_t error_io(const uint8_t *msg, uint64_t n);
+int64_t error_json(const uint8_t *msg, uint64_t n);
+int64_t error_yaml(const uint8_t *msg, uint64_t n);
+int64_t error_internal(const uint8_t *msg, uint64_t n);
+int64_t error_jsonl_parse(int64_t line, const uint8_t *reason, uint64_t n);
+int64_t error_prefix_mismatch(const STR *expected, const STR *found);
+int64_t error_import_collision(int64_t count);
+int64_t error_dependency_cycle(const uint8_t *path, uint64_t n);
+int64_t error_self_dependency(const uint8_t *id, uint64_t n);
+int64_t error_dependency_not_found(const uint8_t *id, uint64_t n);
+int64_t error_duplicate_dependency(const STR *from, const STR *to);
+int64_t error_has_dependents(const uint8_t *id, uint64_t n, int64_t count);
+int64_t error_nothing_to_do(const uint8_t *reason, uint64_t n);
+int64_t error_close_incomplete(int64_t closed, int64_t skipped, const uint8_t *summary, uint64_t n);
+int64_t error_update_precondition(const STR *id, const STR *expected, const STR *actual);
+int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE */
 #endif

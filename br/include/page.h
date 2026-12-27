@@ -1,0 +1,147 @@
+/* page.h: SQLite page cache and B-tree writer contract (lane 4: btree.S).
+ * Usable from both .S (PG_* offsets and PGF_* flags) and .c (struct PAGER).
+ * Pages are read in place from the mapped DB/WAL; pager_write copies a page on first touch.
+ * commit.S (lane 2) reads PG_DB, PG_PAGE_SIZE, PG_USABLE, PG_PAGES, PG_DIRTY, PG_PAGE_COUNT, PG_ORIG_PAGES, PG_NDIRTY. */
+#ifndef BR_PAGE_H
+#define BR_PAGE_H
+
+#include "layout.h"
+#include "db.h"
+
+/* ---- PAGER flags */
+#define PGF_MODIFIED   1   /* page 1 file_change_counter has been bumped for this write transaction */
+#define PGF_NO_COUNTER 2   /* do not auto-bump page 1 counters (brand-new DB built before header is written) */
+
+/* ---- PAGER offsets (128 bytes) */
+#define PG_DB          0   /* DB * (may be 0 for a brand-new in-memory DB) */
+#define PG_PAGE_SIZE   8   /* uint64_t (512..65536, power of 2) */
+#define PG_USABLE      16  /* uint64_t (page_size - reserved, >= 480) */
+#define PG_PAGES       24  /* uint8_t **: 1-indexed array of dirty page copies (0 if clean) */
+#define PG_DIRTY       32  /* uint32_t *: dense list of unique dirty page numbers, in order dirtied */
+#define PG_PAGE_COUNT  40  /* uint32_t: current database size in pages */
+#define PG_ORIG_PAGES  44  /* uint32_t: database size in pages when pager_open ran */
+#define PG_CAP         48  /* uint32_t: allocated slots in PG_PAGES (valid indices 1..cap-1) */
+#define PG_NDIRTY      52  /* uint32_t: number of unique dirty pages in PG_DIRTY */
+#define PG_DIRTY_CAP   56  /* uint32_t: allocated slots in PG_DIRTY */
+#define PG_FLAGS       60  /* uint32_t: PGF_* */
+/* Private reusable scratch buffers owned by btree.S (allocated lazily on first use, reused across ops) */
+#define PG_SCRATCH     64  /* uint8_t *: 3 * page_size scratch (cell build + defrag tmp + aux) */
+#define PG_OVF_BUF     72  /* uint8_t *: reusable buffer for reading overflow payloads */
+#define PG_OVF_CAP     80  /* uint64_t: capacity in bytes of PG_OVF_BUF */
+#define PG_SPLIT_BUF   88  /* uint8_t *: reusable buffer for split/merge cells and descriptors */
+#define PG_SPLIT_CAP   96  /* uint64_t: capacity in bytes of PG_SPLIT_BUF */
+#define PG_SIZE        128
+
+/* ---- BULK_ROW offsets (24 bytes): one sorted table row for bottom-up B-tree build */
+#define BR_ROWID       0   /* int64_t: strictly ascending rowid */
+#define BR_PTR         8   /* const uint8_t *: SQLite record payload */
+#define BR_LEN         16  /* uint64_t: payload byte length */
+#define BR_SIZE        24
+
+/* ---- IMPORT_RENAME offsets (48 bytes): one --rename-prefix rename record */
+#define IRN_OLD        0   /* STR (16) */
+#define IRN_NEW        16  /* STR (16) */
+#define IRN_FALLBACK   32  /* STR (16): empty unless regenerated-on-collision */
+#define IRN_SIZE       48
+
+/* ---- IMPORT_RESULT offsets (80 bytes) */
+#define IR_CREATED     0   /* uint64_t */
+#define IR_UPDATED     8   /* uint64_t */
+#define IR_SKIPPED     16  /* uint64_t */
+#define IR_TOMB_SKIP   24  /* uint64_t */
+#define IR_ORPHANS     32  /* uint64_t */
+#define IR_BLK_REBUILT 40  /* uint64_t: 0 or 1 */
+#define IR_DUP_CMTS    48  /* uint64_t: exact duplicate comments skipped */
+#define IR_NRENAMES    56  /* uint64_t */
+#define IR_RENAMES     64  /* IMPORT_RENAME * */
+#define IR_FLAGS       72  /* uint64_t: bit 0 = current shortcut, bit 1 = missing jsonl, bit 2 = recovery format */
+#define IR_SIZE        80
+
+#define IRF_CURRENT    1
+#define IRF_MISSING    2
+#define IRF_RECOVERY   4
+
+/* ---- import_jsonl_to_db flags */
+#define IMPF_FORCE          1
+#define IMPF_REBUILD        2
+#define IMPF_RENAME_PREFIX  4
+#define IMPF_IS_AUTO        8   /* auto-import before read/write */
+#define IMPF_NO_DB          16
+#define IMPF_ALREADY_LOCKED 32  /* caller holds HOLD * */
+
+/* ---- orphan modes */
+#define IMPO_DEFAULT   0
+#define IMPO_STRICT    1
+#define IMPO_RESURRECT 2
+#define IMPO_SKIP      3
+#define IMPO_ALLOW     4
+
+#ifndef __ASSEMBLER__
+#include "api.h"
+
+struct PAGER {
+    DB *db;
+    uint64_t page_size;
+    uint64_t usable;
+    uint8_t **pages;
+    uint32_t *dirty;
+    uint32_t page_count;
+    uint32_t orig_pages;
+    uint32_t cap;
+    uint32_t ndirty;
+    uint32_t dirty_cap;
+    uint32_t flags;
+    uint8_t *scratch;
+    uint8_t *ovf_buf;
+    uint64_t ovf_cap;
+    uint8_t *split_buf;
+    uint64_t split_cap;
+    uint64_t _pad[3];
+};
+
+typedef struct {
+    int64_t rowid;
+    STR rec;
+} BULK_ROW;
+
+typedef struct {
+    STR old_id;
+    STR new_id;
+    STR fallback;
+} IMPORT_RENAME;
+
+typedef struct {
+    uint64_t created;
+    uint64_t updated;
+    uint64_t skipped;
+    uint64_t tombstone_skipped;
+    uint64_t orphans_removed;
+    uint64_t blocked_cache_rebuilt;
+    uint64_t exact_dup_comments;
+    uint64_t n_renames;
+    IMPORT_RENAME *renames;
+    uint64_t flags;
+} IMPORT_RESULT;
+
+/* newdb.S: brand-new schema-19 database, metadata/config upsert, bootstrap prefix, and `br init` */
+int64_t newdb_empty(PAGER *pager_out, DB *db_out);
+int64_t newdb_init_db(PAGER *pager_out, DB *db_out, const uint8_t *prefix, uint64_t prefix_n);
+int64_t newdb_set_metadata(PAGER *pager, const DB *db, const uint8_t *key, uint64_t klen, const uint8_t *val, uint64_t vlen);
+int64_t newdb_set_config(PAGER *pager, const DB *db, const uint8_t *key, uint64_t klen, const uint8_t *val, uint64_t vlen);
+int64_t newdb_serialize(PAGER *pager, STR *out);
+int64_t newdb_schema_version(const char *db_path, uint32_t *ver_out);
+int64_t newdb_bootstrap_prefix(const char *beads_dir, const STR *disk_jsonl, STR *out);
+const void *newdb_master_table(void);
+int64_t cmd_init(void);
+
+/* import.S: bottom-up B-tree bulk builders, JSONL->DB import, old-schema safe heal, `br sync --import-only` */
+typedef struct HOLD HOLD;
+int64_t btree_bulk_table(PAGER *pager, const BULK_ROW *rows, uint64_t count, uint64_t on_page_1, uint32_t *root_out);
+int64_t btree_bulk_index(PAGER *pager, const STR *keys, uint64_t count, uint32_t *root_out);
+int64_t import_build_fresh(const STR *jsonl, const DATE *now, const STR *prefix, const STR *jsonl_path, PAGER *pager_out, DB *db_out, IMPORT_RESULT *res_out);
+int64_t import_old_schema_safe(const char *db_path, const STR *jsonl, uint32_t *ver_out);
+int64_t import_jsonl_to_db(SETUP *setup, HOLD *hold_or_null, uint64_t flags, uint64_t orphan_mode, const DATE *now, IMPORT_RESULT *res_out);
+int64_t cmd_sync_import(void);
+
+#endif /* !__ASSEMBLER__ */
+#endif /* BR_PAGE_H */

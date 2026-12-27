@@ -351,14 +351,7 @@ ls_read_options:
     b.eq 18f
     cmp x23, #LO_MAX
     b.eq 19f
-    ldrb w9, [x24]                  // --format json, or text
-    ADDR x10, SYM(g_ctx)
-    ldr x10, [x10, #CTX_FLAGS]
-    cmp w9, #'t'
-    b.ne 80f
-    tst x10, #F_JSON
-    b.eq 80f
-    b 99f
+    b 80f                           // --format: format_flags has read it
 11: ldrb w9, [x24]
     cbz w9, 99f
     mov x0, x24
@@ -802,6 +795,8 @@ FN(cmd_list)
     cbnz w9, 99f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_CSV
+    b.ne 99f
     and x23, x9, #F_JSON
     and x24, x9, #F_QUIET
     orr x10, x23, x24
@@ -1084,6 +1079,8 @@ FN(cmd_search)
     b.ne 99f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_CSV
+    b.ne 99f
     and x23, x9, #F_JSON
     and x24, x9, #F_QUIET
     orr x10, x23, x24

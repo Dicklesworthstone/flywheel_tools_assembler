@@ -11,7 +11,8 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done
 [ $# -eq 0 ] || { shift; targets=("$@"); }
 place=$PWD/out/mine/$name
 mkdir -p "$place/last" "$place/br"
-git -C .. archive HEAD br | tar -x -C "$place/last"
+git -C .. archive -o "$place/last.tar" HEAD br      # no pipe: tar stops before the padding, and git would fail of that
+tar -xf "$place/last.tar" -C "$place/last"
 for file in ${files[@]+"${files[@]}"}; do
   [ -f "$file" ] || { echo "error: no file br/$file" >&2; exit 2; }
   mkdir -p "$(dirname "$place/last/br/$file")"

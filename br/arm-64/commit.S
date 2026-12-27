@@ -1,0 +1,942 @@
+// commit.S (arm64): crash-safe SQLite database commit for pager_commit (fta-fyk.3.2).
+// Writes the modified PAGER pages to disk so that a kill at any syscall leaves either the exact state before
+// or the exact state after, readable and writable by both br 0.7.6 and sqlite3.
+// Safe replacement order (SPEC.md S13.7, S42; beads_rattle shell/src/sqlwrite.rt::put_in_place):
+//   1. Ensure exclusive database opener lease (HOLD_OPENERS_EX) so no peer holds old files open.
+//   2. Determine target file mode (kept_mode: preserve existing schema-19 mode, else 0600).
+//   3. Write & fsync new complete DB image into a sibling temp file BEFORE touching any live file.
+//   4. If the existing DB has committed WAL frames, write & fsync the merged OLD image into a sibling
+//      temp file, rename it over beads.db, and fsync the parent folder (so beads.db holds the old state alone).
+//   5. Remove -wal, fsync parent folder (NEVER remove -shm before -wal is durably gone), then remove
+//      -shm, -journal, -wal-cert, -wal-cert-head, and fsync parent folder.
+//   6. Atomically rename the new DB temp file over beads.db and fsync parent folder.
+#include "asm.h"
+#include "layout.h"
+#include "sysdef.h"
+#include "db.h"
+#include "page.h"
+#include "hold.h"
+
+#define S_IFMT         0xF000
+#define S_IFREG        0x8000
+#define E_INTR         4
+#define E_IO           5
+#define E_INVAL        22
+#define E_ROFS         30
+#define WBUF_SIZE      65536
+#define SQLITE_VER_NUM 3052000
+
+.macro C_LOAD_MODE dst, base
+#ifdef OS_MAC
+    ldrh \dst, [\base, #STAT_MODE_OFF]
+#else
+    ldr \dst, [\base, #STAT_MODE_OFF]
+#endif
+.endm
+
+RODATA
+c_sqlite_magic:    .ascii "SQLite format 3\0"
+c_hex_digits:      .ascii "0123456789abcdef"
+c_dot:             .asciz "."
+c_slash:           .asciz "/"
+TEXT_LIT c_mid_new, ".new."
+TEXT_LIT c_mid_old, ".old."
+c_suf_wal:         .asciz "-wal"
+c_suf_shm:         .asciz "-shm"
+c_suf_journal:     .asciz "-journal"
+c_suf_cert:        .asciz "-wal-cert"
+c_suf_cert_head:   .asciz "-wal-cert-head"
+c_suf_gate:        .asciz "-fsqlite-ns-gate"
+c_suf_use:         .asciz "-fsqlite-ns-use"
+c_use_head:        .ascii "FSQLNS01\001\001"
+
+TEXT
+
+// ============================================================================
+// Local helpers
+// ============================================================================
+
+// c_memcpy(dst, src, n): returns dst + n
+c_memcpy:
+    cbz x2, 4f
+    subs x2, x2, #16
+    b.lo 2f
+1:  ldp x9, x10, [x1], #16
+    stp x9, x10, [x0], #16
+    subs x2, x2, #16
+    b.hs 1b
+2:  adds x2, x2, #16
+    b.eq 4f
+3:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x2, x2, #1
+    b.ne 3b
+4:  ret
+
+// c_memzero(dst, n): zeroes n bytes, returns dst + n
+c_memzero:
+    cbz x1, 4f
+    subs x1, x1, #16
+    b.lo 2f
+1:  stp xzr, xzr, [x0], #16
+    subs x1, x1, #16
+    b.hs 1b
+2:  adds x1, x1, #16
+    b.eq 4f
+3:  strb wzr, [x0], #1
+    subs x1, x1, #1
+    b.ne 3b
+4:  ret
+
+// c_copy_c(dst, cstr): copies including NUL, returns ptr to NUL
+c_copy_c:
+1:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    cbnz w9, 1b
+    sub x0, x0, #1
+    ret
+
+// c_put_dec(dst, val): unsigned decimal, returns dst + digits
+c_put_dec:
+    mov x9, x0
+    mov x10, x1
+    mov x11, #10
+    cbnz x10, 1f
+    mov w12, #'0'
+    strb w12, [x9], #1
+    mov x0, x9
+    ret
+1:  mov x12, x9
+2:  cbz x10, 3f
+    udiv x13, x10, x11
+    msub x14, x13, x11, x10
+    add w14, w14, #'0'
+    strb w14, [x9], #1
+    mov x10, x13
+    b 2b
+3:  mov x0, x9
+    sub x13, x9, #1
+4:  cmp x12, x13
+    b.hs 5f
+    ldrb w14, [x12]
+    ldrb w15, [x13]
+    strb w15, [x12], #1
+    strb w14, [x13], #-1
+    b 4b
+5:  ret
+
+// c_put_hex64(dst, val): writes 16 lowercase hex digits, returns dst + 16
+c_put_hex64:
+    ADDR x9, c_hex_digits
+    add x10, x0, #16
+    mov x11, x10
+1:  cmp x11, x0
+    b.ls 2f
+    sub x11, x11, #1
+    and x12, x1, #15
+    ldrb w13, [x9, x12]
+    strb w13, [x11]
+    lsr x1, x1, #4
+    b 1b
+2:  mov x0, x10
+    ret
+
+// c_open_retry(path, flags, mode)
+c_open_retry:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl SYM(sys_open)
+    cmn x0, #E_INTR
+    b.eq 1b
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// c_fsync_retry(fd)
+c_fsync_retry:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+1:  mov x0, x19
+    bl SYM(sys_fsync)
+    cmn x0, #E_INTR
+    b.eq 1b
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// c_fsync_dir(const char *dir_path): fsyncs parent folder (best-effort on filesystems that return EINVAL/EROFS)
+c_fsync_dir:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl c_open_retry
+    tbnz x0, #63, 1f
+    mov x19, x0
+    bl c_fsync_retry
+    mov x0, x19
+    bl SYM(sys_close)
+1:  mov x0, #0
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// c_split_path(const char *path, uint64_t len, STR *parent_out, STR *base_out)
+c_split_path:
+    mov x9, x1
+1:  cbz x9, 2f
+    sub x9, x9, #1
+    ldrb w10, [x0, x9]
+    cmp w10, #'/'
+    b.ne 1b
+    cbnz x9, 15f
+    ADDR x10, c_slash
+    mov x11, #1
+    stp x10, x11, [x2]
+    b 16f
+15: stp x0, x9, [x2]
+16: add x10, x0, x9
+    add x10, x10, #1
+    sub x11, x1, x9
+    sub x11, x11, #1
+    stp x10, x11, [x3]
+    ret
+2:  ADDR x10, c_dot
+    mov x11, #1
+    stp x10, x11, [x2]
+    stp x0, x1, [x3]
+    ret
+
+// c_kept_mode(const char *target): matches sqlwrite.rt::kept_mode.
+// Returns mode (0600 for missing, non-regular, or schema < 19; else existing mode & 07777).
+c_kept_mode:
+    sub sp, sp, #(112 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..95]: 64-byte header read buf
+    // [sp, #112..]:  stat buf
+    mov x19, x0                     // target
+    add x1, sp, #112
+    bl SYM(sys_stat)
+    tbnz x0, #63, .Lkm_600
+    add x9, sp, #112
+    C_LOAD_MODE w20, x9
+    and w10, w20, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .Lkm_600
+    and w20, w20, #07777
+    // Inspect first 64 bytes for older SQLite schema (user_version < 19)
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl c_open_retry
+    tbnz x0, #63, .Lkm_keep
+    mov x19, x0                     // fd
+    add x1, sp, #32
+    mov x2, #64
+    mov x3, #0
+    bl SYM(sys_pread)
+    str x0, [sp, #96]               // how many bytes there were
+    mov x0, x19
+    bl SYM(sys_close)
+    ldr x9, [sp, #96]
+    cmp x9, #64
+    b.ne .Lkm_keep
+    ADDR x10, c_sqlite_magic
+    ldp x11, x12, [sp, #32]
+    ldp x13, x14, [x10]
+    cmp x11, x13
+    ccmp x12, x14, #0, eq
+    b.ne .Lkm_keep
+    ldr w11, [sp, #92]              // offset 32 + 60 = 92 (user_version)
+    rev w11, w11
+    cmp w11, #19
+    b.lo .Lkm_600
+.Lkm_keep:
+    mov w0, w20
+    b .Lkm_ret
+.Lkm_600:
+    mov w0, #0600
+.Lkm_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT)
+    ret
+
+// c_create_tmp(const STR *parent, const STR *base, const uint8_t *mid, uint64_t mid_len, uint64_t mode)
+// Wait: we also need path_out! Bundle via x0 = spec ptr (48 bytes):
+//   +0:  parent STR*
+//   +8:  base STR*
+//   +16: mid ptr
+//   +24: mid_len u64
+//   +32: mode u64
+//   +40: path_out char** (arena NUL-terminated path written here)
+// Returns fd (>= 0) on success, or -errno.
+c_create_tmp:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..87]: rnd u64
+    mov x19, x0                     // spec
+    ldr x20, [x19, #0]              // parent STR*
+    ldr x21, [x19, #8]              // base STR*
+    ldr x9, [x20, #8]               // parent.n
+    ldr x10, [x21, #8]              // base.n
+    ldr x11, [x19, #24]             // mid_len
+    add x0, x9, x10
+    add x0, x0, x11
+    add x0, x0, #64
+    bl SYM(arena_alloc)
+    mov x22, x0                     // tmp_path
+    bl SYM(sys_getpid)
+    mov x23, x0                     // pid
+    mov x24, #0                     // attempt 0..15
+
+.Lct_try:
+    cmp x24, #16
+    b.hs .Lct_exist
+    add x0, sp, #80
+    mov x1, #8
+    bl SYM(sys_random)
+    tbnz x0, #63, .Lct_ret
+    mov x0, x22
+    ldp x1, x2, [x20]               // parent
+    bl c_memcpy
+    // Don't double-slash if parent == "/"
+    ldp x9, x10, [x20]
+    cmp x10, #1
+    b.ne 1f
+    ldrb w11, [x9]
+    cmp w11, #'/'
+    b.eq 2f
+1:  mov w11, #'/'
+    strb w11, [x0], #1
+2:  mov w11, #'.'
+    strb w11, [x0], #1
+    ldp x1, x2, [x21]               // base
+    bl c_memcpy
+    ldp x1, x2, [x19, #16]          // mid, mid_len
+    bl c_memcpy
+    mov x1, x23
+    bl c_put_dec
+    mov w11, #'.'
+    strb w11, [x0], #1
+    ldr x1, [sp, #80]
+    bl c_put_hex64
+    strb wzr, [x0]
+
+    mov x0, x22
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
+    ldr x2, [x19, #32]              // mode
+    bl c_open_retry
+    cmn x0, #E_EXIST
+    b.ne 3f
+    add x24, x24, #1
+    b .Lct_try
+3:  tbnz x0, #63, .Lct_ret
+    mov x25, x0                     // fd
+    mov x0, x22
+    ldr x1, [x19, #32]
+    bl SYM(sys_chmod)
+    tbnz x0, #63, 4f
+    ldr x9, [x19, #40]
+    str x22, [x9]
+    mov x0, x25
+    b .Lct_ret
+4:  mov x26, x0
+    mov x0, x25
+    bl SYM(sys_close)
+    mov x0, x22
+    bl SYM(sys_unlink)
+    mov x0, x26
+    b .Lct_ret
+.Lct_exist:
+    mov x0, #-E_EXIST
+.Lct_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// c_write_pages(int64_t fd, void *src_obj, uint64_t is_pager, uint8_t *wbuf, uint64_t count_and_ps)
+// Better: x0 = fd, x1 = src_obj (PAGER* if is_pager=1, DB* if is_pager=0), x2 = is_pager, x3 = wbuf (WBUF_SIZE).
+// Streams pages 1..page_count, applying standalone rollback-mode header updates on page 1 when is_pager=1
+// (and syncing page_count on page 1 when is_pager=0), then fsyncs and closes fd.
+// Returns 0 or -errno (always closes fd).
+c_write_pages:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // fd
+    mov x20, x1                     // pager or db
+    mov x21, x2                     // is_pager (1=PAGER, 0=DB)
+    mov x22, x3                     // wbuf
+    cbz x21, 1f
+    ldr x23, [x20, #PG_PAGE_SIZE]
+    ldr w24, [x20, #PG_PAGE_COUNT]
+    b 2f
+1:  ldr x23, [x20, #DB_PAGE_SIZE]
+    ldr x24, [x20, #DB_PAGE_COUNT]
+2:  mov x25, #1                     // pgno = 1..page_count
+    mov x26, #0                     // wbuf_used
+
+.Lwp_loop:
+    cmp x25, x24
+    b.hi .Lwp_flush_final
+    // If wbuf_used + page_size > WBUF_SIZE, flush first
+    add x9, x26, x23
+    cmp x9, #WBUF_SIZE
+    b.ls 3f
+    mov x0, x19
+    mov x1, x22
+    mov x2, x26
+    bl SYM(write_all)
+    tbnz x0, #63, .Lwp_fail
+    mov x26, #0
+
+3:  // Read page x25
+    mov x0, x20
+    mov x1, x25
+    cbz x21, 31f
+    bl SYM(pager_read)
+    b 32f
+31: bl SYM(db_page)
+32: add x27, x22, x26               // dst = wbuf + wbuf_used
+    cbnz x0, 33f
+    // Missing page: page 1 missing is fatal; sparse page > 1 is zero-filled (store.rt::pages)
+    cmp x25, #1
+    b.eq .Lwp_ioerr
+    mov x0, x27
+    mov x1, x23
+    bl c_memzero
+    b 34f
+33: mov x1, x0
+    mov x0, x27
+    mov x2, x23
+    bl c_memcpy
+
+34: // Patch page 1 header cleanly in our write buffer copy
+    cmp x25, #1
+    b.ne .Lwp_next
+    // Always ensure db_size_pages (offset 28) matches exact written page_count
+    rev w9, w24
+    str w9, [x27, #28]
+    cbz x21, .Lwp_next              // for merged OLD file, preserve its original header version & change_counter
+    // Standalone NEW DB without WAL: set rollback journal mode 1/1 (sqlwrite.rt)
+    mov w9, #1
+    strb w9, [x27, #18]
+    strb w9, [x27, #19]
+    // Ensure sqlite_version_number (offset 96) is non-zero
+    ldr w9, [x27, #96]
+    cbnz w9, 35f
+    NUMBER w9, SQLITE_VER_NUM
+    rev w9, w9
+    str w9, [x27, #96]
+35: // If pager wasn't marked PGF_MODIFIED and isn't PGF_NO_COUNTER, bump file_change_counter & version_valid_for
+    ldr w9, [x20, #PG_FLAGS]
+    tst w9, #(PGF_MODIFIED | PGF_NO_COUNTER)
+    b.ne .Lwp_next
+    ldr w10, [x27, #24]
+    rev w10, w10
+    add w10, w10, #1
+    rev w10, w10
+    str w10, [x27, #24]
+    str w10, [x27, #92]
+
+.Lwp_next:
+    add x26, x26, x23
+    add x25, x25, #1
+    b .Lwp_loop
+
+.Lwp_flush_final:
+    cbz x26, 4f
+    mov x0, x19
+    mov x1, x22
+    mov x2, x26
+    bl SYM(write_all)
+    tbnz x0, #63, .Lwp_fail
+4:  mov x0, x19
+    bl c_fsync_retry
+    tbnz x0, #63, .Lwp_fail
+    mov x0, x19
+    bl SYM(sys_close)
+    b .Lwp_ret
+
+.Lwp_ioerr:
+    mov x0, #-E_IO
+.Lwp_fail:
+    mov x28, x0
+    mov x0, x19
+    bl SYM(sys_close)
+    mov x0, x28
+.Lwp_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// The engine's own two locks on a database, "-fsqlite-ns-gate" and "-fsqlite-ns-use". br takes them behind the lease, so no br has them
+// while we have that one alone; another program with the same engine, which knows nothing of the lease, may.
+#define ENGINE_WAIT 3000            // times 10 ms, as long as for the other locks
+
+// c_engine(x0 = the database's path in a buffer, x1 = its end there, x2 = int64_t fds[2]): both alone, -1 for a file that isn't there.
+// 0, or -E_WOULDBLOCK if somebody keeps one. The caller closes them.
+c_engine:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x9, #-1
+    stp x9, x9, [x21]
+    ADDR x1, c_suf_gate
+    mov x23, #0
+1:  mov x0, x20
+    bl c_copy_c
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl c_open_retry
+    tbnz x0, #63, 4f
+    str x0, [x21, x23, lsl #3]
+    mov x22, #0
+2:  ldr x0, [x21, x23, lsl #3]
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl SYM(sys_flock)
+    cbz x0, 4f
+    cmp x22, #ENGINE_WAIT
+    b.hs 8f
+    add x22, x22, #1
+    mov x0, #10
+    bl SYM(sys_sleep)
+    b 2b
+4:  ADDR x1, c_suf_use
+    add x23, x23, #1
+    cmp x23, #2
+    b.ne 1b
+    mov x0, #0
+    b 9f
+8:  mov x0, #-E_WOULDBLOCK
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// c_name_file(x0 = "-fsqlite-ns-use", open and locked, or -1, x1 = the database's path): the engine keeps there which file the database
+// is: FSQLNS01, 1, 1, the device and the inode, both u64 with the high byte first, and 14 zeros. Until br opens it for a write, `br doctor`
+// takes a database that was replaced for a foreign one. So the record gets the new file's numbers, as from the engine
+// (replace_quiescent_identity_record). A longer file has a history behind it, and is the engine's. A crash before this leaves what br mends.
+c_name_file:
+    sub sp, sp, #(96 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    tbnz x19, #63, 9f
+    mov x0, x1
+    add x1, sp, #96
+    bl SYM(sys_stat)
+    cbnz x0, 9f
+    mov x0, x19
+    add x1, sp, #48
+    mov x2, #48
+    mov x3, #0
+    bl SYM(sys_pread)
+    cmp x0, #40
+    b.ne 9f
+    ADDR x9, c_use_head
+    ldr x10, [x9]
+    ldrh w11, [x9, #8]
+    ldr x12, [sp, #48]
+    ldrh w13, [sp, #56]
+    cmp x10, x12
+    b.ne 9f
+    cmp w11, w13
+    b.ne 9f
+#ifdef OS_MAC
+    ldrsw x9, [sp, #96]             // st_dev
+#else
+    ldr x9, [sp, #96]
+#endif
+    ldr x10, [sp, #(96 + STAT_INO_OFF)]
+    rev x9, x9
+    rev x10, x10
+    stp x9, x10, [sp, #24]
+    mov x0, x19
+    add x1, sp, #24
+    mov x2, #16
+    mov x3, #10
+    bl SYM(sys_pwrite)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(96 + STAT_STRUCT)
+    ret
+
+// ============================================================================
+// int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold)
+// ============================================================================
+FN(pager_commit)
+    sub sp, sp, #(240 + STAT_STRUCT + H_SIZE + 16)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // Stack layout:
+    //   [sp, #96..111]:  parent STR
+    //   [sp, #112..127]: base STR
+    //   [sp, #128..175]: tmp_spec (48 bytes)
+    //   [sp, #176]:      new_tmp_path char*
+    //   [sp, #184]:      old_tmp_path char*
+    //   [sp, #192]:      parent_cstr char*
+    //   [sp, #200]:      side_buf char* (target + max 16 bytes suffix)
+    //   [sp, #208]:      mode u64
+    //   [sp, #216]:      owned_local_hold u64 (1 if hold==NULL and we took local HOLD)
+    //   [sp, #224]:      wbuf uint8_t* (64 KiB)
+    //   [sp, #232]:      old_db DB* (non-NULL iff WAL has committed frames to merge first)
+    //   [sp, #240..]:    stat buf (STAT_STRUCT)
+    //   [sp, #240+STAT_STRUCT..]: local HOLD (H_SIZE)
+    //   [sp, #PC_ENGINE]: the engine's two locks, or -1
+#define PC_ENGINE (240 + STAT_STRUCT + H_SIZE)
+    mov x19, x0                     // pager
+    mov x20, x1                     // setup
+    mov x21, x2                     // hold (may be NULL)
+    str xzr, [sp, #176]
+    str xzr, [sp, #184]
+    str xzr, [sp, #216]
+    str xzr, [sp, #232]
+    mov x9, #-1
+    add x10, sp, #PC_ENGINE
+    stp x9, x9, [x10]
+
+    // 0. Validate inputs
+    cbz x19, .Lpc_inval
+    cbz x20, .Lpc_inval
+    ldp x22, x23, [x20, #SU_DB]     // target ptr, target len
+    cbz x22, .Lpc_inval
+    cbz x23, .Lpc_inval
+    ldr x24, [x19, #PG_PAGE_SIZE]
+    cmp x24, #512
+    b.lo .Lpc_inval
+    mov x9, #65536
+    cmp x24, x9
+    b.hi .Lpc_inval
+    sub x9, x24, #1
+    tst x24, x9
+    b.ne .Lpc_inval
+    ldr w25, [x19, #PG_PAGE_COUNT]
+    cbz w25, .Lpc_inval
+
+    // No-op check: 0 dirty pages on an existing DB with unchanged page count -> done!
+    ldr w9, [x19, #PG_NDIRTY]
+    cbnz w9, 1f
+    ldr w10, [x19, #PG_ORIG_PAGES]
+    cmp w25, w10
+    b.ne 1f
+    ldr x11, [x19, #PG_DB]
+    cbz x11, 1f
+    ldr x12, [x11, #DB_MAIN]
+    cbnz x12, .Lpc_ok
+
+1:  // 1. Ensure exclusive database opener lease (HOLD_OPENERS_EX) before touching disk!
+    cbnz x21, 11f
+    // Caller passed hold == NULL: acquire local exclusive opener lease for duration of commit
+    add x21, sp, #(240 + STAT_STRUCT)
+    mov x0, x20
+    mov x1, #HOLD_OPENERS_EX
+    mov x2, x21
+    bl SYM(hold_take)
+    cbnz x0, .Lpc_locked
+    mov x9, #1
+    str x9, [sp, #216]
+    b 2f
+11: ldr x9, [x21, #H_HELD]
+    tbnz x9, #4, 2f                 // HOLD_OPENERS_EX == 16 (bit 4) already held!
+    mov x0, x20
+    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX)
+    mov x2, x21
+    bl SYM(hold_take)
+    cbnz x0, .Lpc_locked
+
+2:  // 2. Split target into parent / base, allocate parent_cstr, side_buf, wbuf, and compute kept_mode
+    mov x0, x22
+    mov x1, x23
+    add x2, sp, #96                 // parent
+    add x3, sp, #112                // base
+    bl c_split_path
+    ldr x9, [sp, #120]              // base.n
+    cbz x9, .Lpc_inval
+
+    // NUL-terminated parent dir path
+    ldp x26, x27, [sp, #96]
+    add x0, x27, #1
+    bl SYM(arena_alloc)
+    str x0, [sp, #192]
+    mov x1, x26
+    mov x2, x27
+    bl c_memcpy
+    strb wzr, [x0]
+
+    // Sidecar path buffer (target + up to 24 bytes)
+    add x0, x23, #32
+    bl SYM(arena_alloc)
+    str x0, [sp, #200]
+    mov x1, x22
+    mov x2, x23
+    bl c_memcpy
+    strb wzr, [x0]
+
+    // 64 KiB streaming write buffer
+    mov x0, #WBUF_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #224]
+
+    // The engine's locks, before the first change
+    ldr x0, [sp, #200]
+    add x1, x0, x23
+    add x2, sp, #PC_ENGINE
+    bl c_engine
+    cbnz x0, .Lpc_locked
+
+    // Target mode (sqlwrite.rt::kept_mode)
+    mov x0, x22
+    bl c_kept_mode
+    str x0, [sp, #208]
+
+    // 3. Write & fsync the NEW complete DB image into sibling temp file BEFORE touching anything live
+    add x9, sp, #96
+    str x9, [sp, #128]              // parent STR*
+    add x9, sp, #112
+    str x9, [sp, #136]              // base STR*
+    ADDR x9, c_mid_new
+    str x9, [sp, #144]
+    mov x9, #c_mid_new_len
+    str x9, [sp, #152]
+    ldr x9, [sp, #208]              // mode
+    str x9, [sp, #160]
+    add x9, sp, #176                // &new_tmp_path
+    str x9, [sp, #168]
+    add x0, sp, #128
+    bl c_create_tmp
+    tbnz x0, #63, .Lpc_err
+    mov x1, x19                     // pager
+    mov x2, #1                      // is_pager = 1
+    ldr x3, [sp, #224]              // wbuf
+    bl c_write_pages
+    tbnz x0, #63, .Lpc_unlink_new
+
+    // 4. Determine if existing DB has committed WAL frames that must be merged into main BEFORE unlinking -wal
+    ldr x26, [x19, #PG_DB]
+    cbz x26, 41f
+    ldr x9, [x26, #DB_MAIN]
+    cbz x9, 41f
+    ldr x10, [x26, #DB_WAL_TABLE]
+    cbz x10, .Lpc_sidecars          // DB already opened & verified 0 committed WAL frames!
+    str x26, [sp, #232]
+    b .Lpc_merge_old
+
+41: // No open DB on pager (e.g. newdb.S replacing existing DB): check if "<target>-wal" exists with size > 32
+    ldr x0, [sp, #200]
+    add x0, x0, x23
+    ADDR x1, c_suf_wal
+    bl c_copy_c
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #200]
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lpc_sidecars
+    add x9, sp, #240
+    C_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .Lpc_sidecars
+    ldr x11, [x9, #STAT_SIZE_OFF]
+    cmp x11, #32
+    b.ls .Lpc_sidecars
+    // Open old DB via db_open so we can merge its committed WAL frames
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x0, x22
+    mov x1, x26
+    bl SYM(db_open)
+    cbnz x0, .Lpc_sidecars
+    ldr x10, [x26, #DB_WAL_TABLE]
+    cbz x10, .Lpc_sidecars
+    str x26, [sp, #232]
+
+.Lpc_merge_old:
+    // Write & fsync merged OLD DB image, then atomically rename over target + fsync parent dir
+    ADDR x9, c_mid_old
+    str x9, [sp, #144]
+    mov x9, #c_mid_old_len
+    str x9, [sp, #152]
+    add x9, sp, #184                // &old_tmp_path
+    str x9, [sp, #168]
+    add x0, sp, #128
+    bl c_create_tmp
+    tbnz x0, #63, .Lpc_unlink_new
+    ldr x1, [sp, #232]              // old_db
+    mov x2, #0                      // is_pager = 0 (read from old_db)
+    ldr x3, [sp, #224]              // wbuf
+    bl c_write_pages
+    tbnz x0, #63, .Lpc_unlink_both
+    ldr x0, [sp, #184]              // old_tmp_path
+    mov x1, x22                     // target
+    bl SYM(sys_rename)
+    tbnz x0, #63, .Lpc_unlink_both
+    str xzr, [sp, #184]             // old_tmp is now target
+    ldr x0, [sp, #192]
+    bl c_fsync_dir
+
+    // 5. Remove sidecars in STRICT crash-safe order:
+    //    FIRST -wal (+ immediate parent dir fsync!), THEN -shm, -journal, -wal-cert, -wal-cert-head (+ parent dir fsync)
+.Lpc_sidecars:
+    // 5a. -wal (mandatory: if unlink fails with anything other than ENOENT, abort while old DB is intact!)
+    ldr x0, [sp, #200]
+    add x0, x0, x23
+    ADDR x1, c_suf_wal
+    bl c_copy_c
+    ldr x0, [sp, #200]
+    bl SYM(sys_unlink)
+    cbnz x0, 51f
+    // -wal was removed: fsync parent dir BEFORE touching -shm!
+    ldr x0, [sp, #192]
+    bl c_fsync_dir
+    b 52f
+51: cmn x0, #E_NOENT
+    b.ne .Lpc_unlink_new
+
+52: // 5b. -shm
+    ldr x0, [sp, #200]
+    add x0, x0, x23
+    ADDR x1, c_suf_shm
+    bl c_copy_c
+    ldr x0, [sp, #200]
+    bl SYM(sys_unlink)
+
+    // 5c. -journal
+    ldr x0, [sp, #200]
+    add x0, x0, x23
+    ADDR x1, c_suf_journal
+    bl c_copy_c
+    ldr x0, [sp, #200]
+    bl SYM(sys_unlink)
+
+    // 5d. -wal-cert
+    ldr x0, [sp, #200]
+    add x0, x0, x23
+    ADDR x1, c_suf_cert
+    bl c_copy_c
+    ldr x0, [sp, #200]
+    bl SYM(sys_unlink)
+
+    // 5e. -wal-cert-head
+    ldr x0, [sp, #200]
+    add x0, x0, x23
+    ADDR x1, c_suf_cert_head
+    bl c_copy_c
+    ldr x0, [sp, #200]
+    bl SYM(sys_unlink)
+
+    // Durably settle all sidecar removals before moving new DB into place
+    ldr x0, [sp, #192]
+    bl c_fsync_dir
+
+    // 6. Atomically move NEW DB into place and fsync parent dir!
+    ldr x0, [sp, #176]              // new_tmp_path
+    mov x1, x22                     // target
+    bl SYM(sys_rename)
+    tbnz x0, #63, .Lpc_unlink_new
+    str xzr, [sp, #176]
+    ldr x0, [sp, #192]
+    bl c_fsync_dir
+
+    // 7. The engine's record of which file the database is
+    add x9, sp, #PC_ENGINE
+    ldr x0, [x9, #8]
+    mov x1, x22
+    bl c_name_file
+
+.Lpc_ok:
+    mov x0, #0
+    b .Lpc_cleanup
+
+.Lpc_unlink_both:
+    mov x27, x0
+    ldr x0, [sp, #184]
+    cbz x0, 91f
+    bl SYM(sys_unlink)
+91: mov x0, x27
+.Lpc_unlink_new:
+    mov x27, x0
+    ldr x0, [sp, #176]
+    cbz x0, 92f
+    bl SYM(sys_unlink)
+92: mov x0, x27
+    b .Lpc_cleanup
+.Lpc_locked:
+    mov x0, #-E_WOULDBLOCK
+    b .Lpc_cleanup
+.Lpc_inval:
+    mov x0, #-E_INVAL
+.Lpc_err:
+.Lpc_cleanup:
+    mov x27, x0
+    add x9, sp, #PC_ENGINE
+    ldr x0, [x9, #8]
+    tbnz x0, #63, 1f
+    bl SYM(sys_close)
+1:  add x9, sp, #PC_ENGINE
+    ldr x0, [x9]
+    tbnz x0, #63, 1f
+    bl SYM(sys_close)
+1:
+    ldr x9, [sp, #216]
+    cbz x9, .Lpc_ret
+    mov x0, x21
+    bl SYM(hold_drop)
+.Lpc_ret:
+    mov x0, x27
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(240 + STAT_STRUCT + H_SIZE + 16)
+    ret
+END(pager_commit)
+
+NOTE_STACK

@@ -35,6 +35,8 @@
 #define F_NO_DB 2
 #define F_QUIET 4
 #define F_NO_COLOR 8
+#define F_TOON 16          /* with F_JSON: the command answers in JSON, and main.S makes TOON of it (toon.S) */
+#define F_CSV 32           /* CSV is asked for, by --format or the environment. It counts for list and search only (S22) */
 
 /* ---- issue: one row or one line, ISSUE_SIZE bytes. Texts point into the mapped file, the database or the arena.
  * I_RAW has a bit for each STR field, by its index (offset - I_ID) / 16: set if the text is still JSON-escaped (it came from
