@@ -2,10 +2,10 @@
 // Rules: beads_rattle's docs/SPEC.md S13.3, and br's own src/sync/mod.rs for the witness of the file. db.S reads the pages.
 #include "asm.h"
 #include "layout.h"
-#include "sysdef.h"
 #include "line.h"
-#include "db.h"
 #include "page.h"
+#include "sysdef.h"
+#include "db.h"
 
 // A list that grows: address, how many, room for how many
 #define V_P 0
@@ -24,7 +24,7 @@
 // The headers of beads.db (100 bytes), its -wal (32) and its -shm (136), before the first read and at the end
 #define SN_SETUP 0
 #define SN_BYTES 16
-#define SN_HALF 288
+#define SN_HALF LOOK_SIZE
 #define SN_SIZE (16 + 2 * SN_HALF)
 
 // What a column of `issues` has to be. NULL is right where the number is odd
@@ -38,12 +38,20 @@
 #define IS_FLAG 7        // 0 or 1. The offset is the bit
 #define COLUMNS 39
 
+BSS_SYM(rw_stop, 8, 3)              // 1: an import found settings that end the command, also if it asks again
+
 // What the walks of rows_set share
 #define W_DB 0
 #define W_SET 8
 #define W_LIST 16        // V_*
 #define W_ORDER 48       // u32[]: the labels as the index has them, and how many
 #define W_SIZE 64
+
+BSS_SYM(rw_need_import, 8, 3)
+BSS_SYM(rw_bad_pfx, 16, 3)
+BSS_SYM(rw_pfx_key, 16, 3)
+BSS_SYM(rw_pfx_multi, 8, 3)
+BSS_SYM(rw_lbl_corrupt_db, 8, 3)
 
 TEXT
 
@@ -300,30 +308,41 @@ FN(row_issue)
     ldr w10, [x19, #I_BITS]
     orr w10, w10, #IB_TERMINAL
     str w10, [x19, #I_BITS]
-82: ldp x0, x1, [x19, #I_STATUS]
+82: mov x23, #0                     // 1: `br` reads this row, but it checks more in a file and at a change
+    ldp x0, x1, [x19, #I_STATUS]
+    cbz x1, 821f
     bl rw_is_word
     cbz x0, 9f
-    ldp x0, x1, [x19, #I_TYPE]
+    b 822f
+821: mov x23, #1
+822: ldp x0, x1, [x19, #I_TYPE]
+    cbz x1, 823f
     bl rw_is_word
     cbz x0, 9f
+    b 824f
+823: mov x23, #1
+824:
     ldr x9, [x19, #(I_SOURCE_REPO + 8)]
     cbz x9, 9f
     ldp x9, x10, [x19, #I_EXTERNAL_REF]
-83: cbz x10, 84f                    // printable and no space: nothing to trim
-    ldrb w11, [x9], #1
-    sub x10, x10, #1
-    sub w11, w11, #33
-    cmp w11, #93
-    b.ls 83b
-    b 9f
+    add x20, x9, x10
+    mov x21, x9
+83: cmp x21, x20                    // no white space: nothing to trim
+    b.hs 84f
+    mov x0, x21
+    mov x1, x20
+    bl SYM(white)
+    cbnz x0, 9f
+    add x21, x21, #1
+    b 83b
 84: ldr x9, [x19, #I_CREATED_SEC]   // no change before it was made
     ldr w10, [x19, #I_CREATED_NS]
     ldr x11, [x19, #I_UPDATED_SEC]
     ldr w12, [x19, #I_UPDATED_NS]
     cmp x11, x9
-    b.lt 9f
+    b.lt 841f
     ccmp x12, x10, #2, eq
-    b.lo 9f
+    b.lo 841f
     ldr w11, [x19, #I_BITS]         // closed, and since when: both or neither
     ldr x12, [x19, #I_CLOSED_AT]
     tst w11, #IB_TERMINAL
@@ -331,15 +350,22 @@ FN(row_issue)
     cmp x12, #0
     cset w14, ne
     cmp w13, w14
-    b.ne 9f
+    b.ne 841f
     cbz w13, 85f
     ldr x11, [sp, #RI_CLOSED]
     ldr w12, [sp, #(RI_CLOSED + 8)]
     cmp x11, x9
-    b.lt 9f
+    b.lt 841f
     ccmp w12, w10, #2, eq
-    b.lo 9f
-85: mov x0, #0
+    b.hs 85f
+841: mov x23, #1
+85: cbz x23, 86f
+    bl SYM(setup_only_reads)
+    cbz x0, 9f
+    ldr w9, [x19, #I_BITS]
+    orr w9, w9, #IB_ODD
+    str w9, [x19, #I_BITS]
+86: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x25, x26, [sp, #64]
@@ -501,11 +527,129 @@ rw_has_row:
     mov x0, #1
     ret
 
+// rw_settings(x0 = DB *, x1 = SETUP *, x2 = uint64_t *has_dup_or_null):
+// 0 if the rows of `config` are sound, with SU_BAD_PREFIX (and rw_bad_pfx / *has_dup), else NOT_MINE
+rw_settings:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    ADDR x9, SYM(rw_bad_pfx)
+    stp xzr, xzr, [x9]
+    ADDR x9, SYM(rw_pfx_key)
+    stp xzr, xzr, [x9]
+    ADDR x9, SYM(rw_pfx_multi)
+    str xzr, [x9]
+    cbz x2, 1f
+    str xzr, [x2]
+1:  add x3, sp, #16                 // V_*, 32 bytes, [32]=SETUP*, [40]=has_dup*
+    stp xzr, xzr, [x3]
+    stp xzr, xzr, [x3, #16]
+    str x1, [x3, #32]
+    str x2, [x3, #40]
+    str xzr, [x1, #SU_BAD_PREFIX]
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    ADDR x2, rw_config_row
+    bl SYM(tree_walk)
+    ldp x29, x30, [sp], #80
+    ret
+
+// rw_reads_config() -> 1 if the current read-only command reads the `config` table (show, comments, or plain text list/search/ready/blocked), else 0.
+rw_reads_config:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW
+    b.eq 8f
+    cmp x0, #CMD_COMMENTS
+    b.eq 8f
+    cmp x0, #CMD_COMMENTS_LIST
+    b.eq 8f
+    cmp x0, #CMD_LIST
+    b.eq 1f
+    cmp x0, #CMD_SEARCH
+    b.eq 1f
+    cmp x0, #CMD_READY
+    b.eq 1f
+    cmp x0, #CMD_BLOCKED
+    b.ne 9f
+1:  ADDR x19, SYM(g_ctx)
+    ldr x9, [x19, #CTX_FLAGS]
+    mov x10, #(F_JSON | F_TOON)
+    tst x9, x10
+    b.ne 9f
+    mov w0, #OPT_JSON
+    bl SYM(line_global)
+    cbnz x0, 9f
+    mov w0, #OPT_QUIET
+    bl SYM(line_global)
+    cbnz x0, 9f
+    // Check argv for "--format", "--format=", or "--robot"
+    ldr x20, [x19, #CTX_ARGC]
+    ldr x19, [x19, #CTX_ARGV]
+    mov x9, #1
+2:  cmp x9, x20
+    b.hs 8f
+    ldr x10, [x19, x9, lsl #3]
+    ldrb w11, [x10]
+    cmp w11, #'-'
+    b.ne 3f
+    ldrb w11, [x10, #1]
+    cmp w11, #'-'
+    b.ne 3f
+    ldrb w11, [x10, #2]
+    cmp w11, #'r'
+    b.ne 25f
+    ldrb w11, [x10, #3]
+    cmp w11, #'o'
+    b.ne 3f
+    ldrb w11, [x10, #4]
+    cmp w11, #'b'
+    b.ne 3f
+    ldrb w11, [x10, #5]
+    cmp w11, #'o'
+    b.ne 3f
+    ldrb w11, [x10, #6]
+    cmp w11, #'t'
+    b.ne 3f
+    ldrb w11, [x10, #7]
+    cbz w11, 9f
+    b 3f
+25: cmp w11, #'f'
+    b.ne 3f
+    ldrb w11, [x10, #3]
+    cmp w11, #'o'
+    b.ne 3f
+    ldrb w11, [x10, #4]
+    cmp w11, #'r'
+    b.ne 3f
+    ldrb w11, [x10, #5]
+    cmp w11, #'m'
+    b.ne 3f
+    ldrb w11, [x10, #6]
+    cmp w11, #'a'
+    b.ne 3f
+    ldrb w11, [x10, #7]
+    cmp w11, #'t'
+    b.ne 3f
+    ldrb w11, [x10, #8]
+    cbz w11, 9f
+    cmp w11, #'='
+    b.eq 9f
+3:  add x9, x9, #1
+    b 2b
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // int64_t store_ready(DB *, SETUP *): 0 if `br` answers a read from the rows as they are (S13.3.1, S13.3.10.1), else NOT_MINE:
 // it would import the file first, or it stops at a merge half done.
 #define SR_META 48
 #define SR_FILE (SR_META + M_SIZE)   // STR, 32 bytes, 64 bytes
-#define SR_FRAME (SR_FILE + 112)
+#define SR_DUP  (SR_FILE + 112)      // u64: 1 if config table had duplicate keys
+#define SR_FRAME (SR_FILE + 128)
 FN(store_ready)
     stp x29, x30, [sp, #-SR_FRAME]!
     mov x29, sp
@@ -513,6 +657,8 @@ FN(store_ready)
     stp x21, x22, [sp, #32]
     mov x19, x0
     mov x20, x1
+    ADDR x9, SYM(rw_need_import)
+    str xzr, [x9]
     add x21, sp, #SR_META
     stp xzr, xzr, [x21]
     stp xzr, xzr, [x21, #16]
@@ -524,8 +670,17 @@ FN(store_ready)
     ADDR x2, rw_meta_row
     mov x3, x21
     bl SYM(tree_walk)
-    cbnz x0, 9f
-    mov x0, x19                     // `br` opens these two at its start
+    cbz x0, 11f
+    // Check pending-merge failure first (in case idx_metadata_key has a pending key), else direct page error
+    mov x0, x20
+    mov x1, #0
+    bl SYM(damage_open_failed)
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+11: mov x0, x19                     // `br` opens these two at its start
     ldr w1, [x19, #DB_ROOT_SEQUENCE]
     mov w2, #0
     bl SYM(root_check)
@@ -534,19 +689,29 @@ FN(store_ready)
     ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
     mov w2, #1
     bl SYM(root_check)
-    cbnz x0, 9f
-    // The settings
-    add x3, sp, #SR_FILE
-    stp xzr, xzr, [x3]
-    stp xzr, xzr, [x3, #16]
-    str x20, [x3, #32]
-    str xzr, [x20, #SU_BAD_PREFIX]
+    cbz x0, 12f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+12: // The settings
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #SR_DUP
+    bl rw_settings
+    cbz x0, 13f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.ne 9f
+    bl rw_reads_config
+    cbz x0, 13f                     // read-only command doesn't read config -> skip corrupt config page!
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_CONFIG]
-    ADDR x2, rw_config_row
-    bl SYM(tree_walk)
-    cbnz x0, 9f
-    // Who waits: the table, unless it is stale
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+13: // Who waits: the table, unless it is stale
     add x0, x21, #M_WAITS
     ADDR x1, rw_stale
     mov x2, #5
@@ -559,17 +724,20 @@ FN(store_ready)
     ADDR x2, rw_has_row
     mov x3, #0
     bl SYM(tree_walk)
-    tbnz x0, #63, 9f
-    cbnz x0, 8f
-    add x0, x21, #M_FLUSH
+    tbz x0, #63, 135f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY: corrupt dirty_issues only matters if auto-import is needed
+    b.ne 9f
+    b 14f
+135: cbnz x0, 8f
+14: add x0, x21, #M_FLUSH
     ADDR x1, rw_true
     mov x2, #4
     bl rw_is
     cbnz x0, 8f
     ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 8f
-    // If --no-auto-import (CLI/env/config) or --allow-stale is set, br answers from the DB as-is without importing!
-    bl SYM(setup_no_auto_import)
+    bl SYM(setup_no_auto_import)    // then br answers from the database as it is
     cbnz x0, 8f
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
@@ -578,15 +746,15 @@ FN(store_ready)
     ADDR x1, rw_true
     mov x2, #4
     bl rw_is
-    cbnz x0, 9f
+    cbnz x0, 95f
     add x0, x21, #M_RECEIPT
     ADDR x1, rw_one
     mov x2, #1
     bl rw_is
-    cbz x0, 9f
+    cbz x0, 95f
     ldr x9, [x21, #(M_HASH + 8)]
     cmp x9, #64
-    b.ne 9f
+    b.ne 95f
     mov x0, x21
     mov x1, x20
     bl rw_is_witnessed
@@ -607,9 +775,48 @@ FN(store_ready)
     add x1, x22, #48
     mov x2, #64
     bl rw_is
-    cbz x0, 9f
-8:  mov x0, #0
+    cbz x0, 95f
+8:  bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.eq 81f
+    ldr x9, [sp, #SR_DUP]           // writes rebuild DB when config has duplicate keys
+    cbnz x9, 9f
+    b 85f
+81: ldr x9, [sp, #SR_DUP]           // stats/other read commands rebuild DB on duplicate config keys
+    cbz x9, 82f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_LIST
+    b.eq 82f
+    cmp x0, #CMD_READY
+    b.eq 82f
+    cmp x0, #CMD_BLOCKED
+    b.eq 82f
+    cmp x0, #CMD_SEARCH
+    b.eq 82f
+    cmp x0, #CMD_COUNT
+    b.eq 82f
+    cmp x0, #CMD_SHOW
+    b.eq 82f
+    cmp x0, #CMD_COMMENTS
+    b.eq 82f
+    cmp x0, #CMD_COMMENTS_LIST
+    b.ne 9f
+82: ldr x9, [x20, #SU_BAD_PREFIX]
+    cbz x9, 85f
+    bl rw_reads_config
+    cbz x0, 85f
+    ADDR x9, SYM(rw_pfx_multi)
+    ldr x9, [x9]
+    cbnz x9, 9f                     // multiple distinct prefix keys -> br HashMap order is non-deterministic; stay NOT_MINE
+    ADDR x9, SYM(rw_bad_pfx)
+    ldp x0, x1, [x9]
+    bl SYM(damage_bad_prefix_err)
+    b 9f
+85: mov x0, #0
     b 10f
+95: ADDR x9, SYM(rw_need_import)
+    mov x10, #1
+    str x10, [x9]
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -617,8 +824,8 @@ FN(store_ready)
     ret
 END(store_ready)
 
-// rw_look(x0 = SETUP *, x1 = where SN_HALF bytes go): the headers of the three files. What isn't there leaves zeros.
-rw_look:
+// void store_look(const SETUP *setup, uint8_t out[LOOK_SIZE]): the headers of the three files. What isn't there leaves zeros.
+FN(store_look)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -681,7 +888,7 @@ FN(store_unchanged)
     cbz x19, 1f
     ldr x0, [x19, #SN_SETUP]
     add x1, x19, #(SN_BYTES + SN_HALF)
-    bl rw_look
+    bl SYM(store_look)
     add x0, x19, #SN_BYTES
     add x1, x19, #(SN_BYTES + SN_HALF)
     mov x2, #SN_HALF
@@ -704,40 +911,68 @@ rw_db:
     mov x19, x0
     ldr x20, [x19, #SU_OPENED]
     cbnz x20, 8f
+    ADDR x9, SYM(rw_stop)
+    ldr x9, [x9]
+    cbnz x9, 8f
     mov x0, #SN_SIZE
     bl SYM(arena_alloc)
-    mov x22, x0                     // snap
-    str x19, [x22, #SN_SETUP]
+    mov x21, x0
+    str x19, [x21, #SN_SETUP]
     mov x0, x19
-    add x1, x22, #SN_BYTES
-    bl rw_look
+    add x1, x21, #SN_BYTES
+    bl SYM(store_look)
     ADDR x9, SYM(g_ctx)
-    str x22, [x9, #CTX_SNAP]
+    str x21, [x9, #CTX_SNAP]
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
+    str xzr, [sp, #48]
     ldr x0, [x19, #SU_DB]
     mov x1, x21
     bl SYM(db_open)
-    cbnz x0, 1f
+    mov x22, x0
+    cbnz x22, 05f                   // x20 is 0
     mov x0, x21
     mov x1, x19
     bl SYM(store_ready)
     cbz x0, 7f
-1:  // DB needs auto-import (stale/unreceipted JSONL or <19 schema): check eligibility before touching disk!
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+    mov x0, x21                     // the import loads the whole configuration, and stops at a prefix that can't be used
+    mov x1, x19
+    add x2, sp, #56                 // has_dup
+    bl rw_settings
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    ldr x10, [sp, #56]
+    orr x0, x0, x9
+    orr x0, x0, x10
+    str x0, [sp, #48]
+05: // Diagnose damaged database / malformed pending sync-merge before auto-import
+    mov x0, x19
+    mov x1, #0
+    cbnz x22, 055f
+    ADDR x9, SYM(rw_need_import)
+    ldr x9, [x9]
+    cbz x9, 055f
+    mov x1, #4                      // DMG_NEED_IMPORT
+055: bl SYM(damage_open_failed)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+    ldr x9, [sp, #48]
+    cbnz x9, 8f
+1:  // An older schema, or a file that has changed since: br takes it over before it answers
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 8f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tbnz x9, #1, 8f                 // F_NO_DB
-    bl SYM(setup_db_place)
-    cbnz x0, 8f                     // must be DB_PLACE_STANDARD (0)
     bl SYM(setup_no_auto_import)
     cbnz x0, 8f
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
     cbnz x0, 8f
-    // Attempt auto-import under locks (returns 0 iff DB committed or already current; else NOT_MINE/1)
     mov x0, x19
     mov x1, #0
     mov x2, #IMPF_IS_AUTO
@@ -745,20 +980,32 @@ rw_db:
     mov x4, #0
     mov x5, #0
     bl SYM(import_jsonl_to_db)
-    cbnz x0, 8f
-    // Re-snapshot CTX_SNAP AFTER our own commit so store_unchanged() checks only external writers!
-    mov x0, x19
-    add x1, x22, #SN_BYTES
-    bl rw_look
-    // Re-open freshly imported/upgraded DB!
-    ldr x0, [x19, #SU_DB]
+    cbz x0, 60f
+    // Auto-import failed: if db_open had succeeded AND JSONL genuinely needed auto-import, diagnose corrupt B-tree pages
+    cbnz x22, 8f
+    ADDR x9, SYM(rw_need_import)
+    ldr x9, [x9]
+    cbz x9, 8f
+    mov x0, x21
+    bl SYM(damage_import_page_err)
+    b 8f
+60: ldr x0, [x19, #SU_DB]           // what is in memory now
     mov x1, x21
     bl SYM(db_open)
     cbnz x0, 8f
-    mov x0, x21
+    mov x0, x21                     // the import takes the settings over as they are
     mov x1, x19
-    bl SYM(store_ready)
-    cbnz x0, 8f
+    add x2, sp, #56                 // has_dup
+    bl rw_settings
+    cbnz x0, 65f
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    ldr x10, [sp, #56]
+    orr x9, x9, x10
+    cbz x9, 7f
+65: ADDR x9, SYM(rw_stop)
+    mov x10, #1
+    str x10, [x9]
+    b 8f
 7:  mov x20, x21
     str x20, [x19, #SU_OPENED]
 8:  mov x0, x20
@@ -766,6 +1013,17 @@ rw_db:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
+
+// int64_t rows_open(SETUP *): 0 if the database is open and its rows may answer, with the import that has to come before. Or NOT_MINE
+FN(rows_open)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl rw_db
+    cmp x0, #0
+    csetm x0, eq
+    ldp x29, x30, [sp], #16
+    ret
+END(rows_open)
 
 // rw_issue_row(x0 = DB_ROW, x1 = W_*): one more ISSUE in the list
 rw_issue_row:
@@ -937,8 +1195,13 @@ rw_link:
     ldr w9, [sp, #56]
     str w9, [x19, #D_CREATED_NS]
     ldp x0, x1, [x19, #D_TYPE]
+    cbz x1, 3f
     bl rw_is_word
     cbz x0, 9f
+    b 4f
+3:  bl SYM(setup_only_reads)
+    cbz x0, 9f
+4:
     mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -1032,6 +1295,390 @@ rw_walk:
     ldr x0, [x0, #W_DB]
     b SYM(tree_walk)
 
+// rw_cstr_eq(x0 = cstr, x1 = lit, x2 = len) -> 1 if cstr == lit (exact NUL-terminated), else 0.
+rw_cstr_eq:
+    mov x3, #0
+1:  cmp x3, x2
+    b.hs 2f
+    ldrb w4, [x0, x3]
+    ldrb w5, [x1, x3]
+    cmp w4, w5
+    b.ne 9f
+    add x3, x3, #1
+    b 1b
+2:  ldrb w4, [x0, x3]
+    cbnz w4, 9f
+    mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// rw_cstr_pfx(x0 = cstr, x1 = lit, x2 = len) -> 1 if cstr starts with lit (exact prefix), else 0.
+rw_cstr_pfx:
+    mov x3, #0
+1:  cmp x3, x2
+    b.hs 2f
+    ldrb w4, [x0, x3]
+    ldrb w5, [x1, x3]
+    cmp w4, w5
+    b.ne 9f
+    add x3, x3, #1
+    b 1b
+2:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// rw_label_mode() -> read-only label strategy for rows_set:
+//   0 = SKIP labels (CMD_DEP, or plain-text filtered list / ready / search without --label)
+//   1 = COVERING scan of sqlite_autoindex_labels_1 (unfiltered CMD_LIST)
+//   2 = INDEX SCAN + TABLE SEEK, deferring corrupt DB_ROOT_LABELS via rw_lbl_corrupt_db (JSON/CSV ready, search, filtered list)
+//   3 = INDEX SCAN + TABLE SEEK, immediate error on corrupt DB_ROOT_LABELS (explicit --label/-l/--label-any)
+//   4 = LEGACY strict walk (other commands)
+rw_label_mode:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    bl SYM(line_cmd_id)
+    mov x19, x0
+    cmp x19, #CMD_DEP
+    b.eq .rlm_skip
+    cmp x19, #CMD_LIST
+    b.eq 1f
+    cmp x19, #CMD_READY
+    b.eq 1f
+    cmp x19, #CMD_SEARCH
+    b.ne .rlm_legacy
+
+1:  // Track bits in x22: bit 0 = has_lbl_filter, bit 1 = is_structured, bit 2 = has_any_filter
+    mov x22, #0
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    mov x11, #(F_JSON | F_TOON)
+    tst x10, x11
+    b.eq 11f
+    orr x22, x22, #2
+11: mov w0, #OPT_JSON
+    bl SYM(line_global)
+    cbz x0, 12f
+    orr x22, x22, #2
+12: ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_ARGC]
+    ldr x21, [x9, #CTX_ARGV]
+    mov x23, #1                     // i = 1
+2:  cmp x23, x20
+    b.hs .rlm_decide
+    ldr x24, [x21, x23, lsl #3]     // arg
+    ldrb w9, [x24]
+    cmp w9, #'-'
+    b.ne .rlm_next
+    ldrb w10, [x24, #1]
+    cbz w10, .rlm_next
+    // Check "--" end-of-options
+    cmp w10, #'-'
+    b.ne 20f
+    ldrb w11, [x24, #2]
+    cbz w11, .rlm_decide
+
+20: // Label filters: -l, --label, --label=, --label-any, --label-any=, --label-or, --label-or=
+    mov x0, x24
+    ADDR x1, rwl_opt_l
+    mov x2, #2
+    bl rw_cstr_eq
+    cbnz x0, .rlm_lbl
+    mov x0, x24
+    ADDR x1, rwl_opt_label
+    mov x2, #7
+    bl rw_cstr_eq
+    cbnz x0, .rlm_lbl
+    mov x0, x24
+    ADDR x1, rwl_opt_label_eq
+    mov x2, #8
+    bl rw_cstr_pfx
+    cbnz x0, .rlm_lbl
+    mov x0, x24
+    ADDR x1, rwl_opt_lbl_any
+    mov x2, #11
+    bl rw_cstr_eq
+    cbnz x0, .rlm_lbl
+    mov x0, x24
+    ADDR x1, rwl_opt_lbl_any_eq
+    mov x2, #12
+    bl rw_cstr_pfx
+    cbnz x0, .rlm_lbl
+    mov x0, x24
+    ADDR x1, rwl_opt_lbl_or
+    mov x2, #10
+    bl rw_cstr_eq
+    cbnz x0, .rlm_lbl
+    mov x0, x24
+    ADDR x1, rwl_opt_lbl_or_eq
+    mov x2, #11
+    bl rw_cstr_pfx
+    cbnz x0, .rlm_lbl
+
+    // Structured / label-printing output flags: --format, --format=, --robot, --long, --pretty, --tree, --json
+    mov x0, x24
+    ADDR x1, rwl_opt_json
+    mov x2, #6
+    bl rw_cstr_eq
+    cbnz x0, .rlm_struct
+    mov x0, x24
+    ADDR x1, rwl_opt_robot
+    mov x2, #7
+    bl rw_cstr_eq
+    cbnz x0, .rlm_struct
+    mov x0, x24
+    ADDR x1, rwl_opt_long
+    mov x2, #6
+    bl rw_cstr_eq
+    cbnz x0, .rlm_struct
+    mov x0, x24
+    ADDR x1, rwl_opt_pretty
+    mov x2, #8
+    bl rw_cstr_eq
+    cbnz x0, .rlm_struct
+    mov x0, x24
+    ADDR x1, rwl_opt_tree
+    mov x2, #6
+    bl rw_cstr_eq
+    cbnz x0, .rlm_struct
+    mov x0, x24
+    ADDR x1, rwl_opt_format
+    mov x2, #8
+    bl rw_cstr_eq
+    cbnz x0, .rlm_struct_val
+    mov x0, x24
+    ADDR x1, rwl_opt_format_eq
+    mov x2, #9
+    bl rw_cstr_pfx
+    cbnz x0, .rlm_struct
+
+    // Known non-filter flags (so CMD_LIST stays unfiltered):
+    ADDR x25, rwl_nonfilt_0
+21: ldrb w26, [x25], #1
+    cbz w26, 22f
+    mov x0, x24
+    mov x1, x25
+    uxtw x2, w26
+    bl rw_cstr_eq
+    cbnz x0, .rlm_next
+    add x25, x25, x26
+    b 21b
+
+22: // 1-arg non-filter flags: --db, --actor, --lock-timeout, --limit, -n, --offset, --sort (or =val form)
+    ADDR x25, rwl_nonfilt_1
+23: ldrb w26, [x25], #1
+    cbz w26, 24f
+    mov x0, x24
+    mov x1, x25
+    uxtw x2, w26
+    bl rw_cstr_eq
+    cbnz x0, .rlm_next_val
+    mov x0, x24
+    mov x1, x25
+    uxtw x2, w26
+    bl rw_cstr_pfx
+    cbz x0, 235f
+    ldrb w11, [x24, x26]
+    cmp w11, #'='
+    b.eq .rlm_next
+235: add x25, x25, x26
+    b 23b
+
+24: // Anything else starting with '-' is a filter flag!
+    orr x22, x22, #4
+    b .rlm_next
+
+.rlm_lbl:
+    orr x22, x22, #1                // has_lbl_filter
+    orr x22, x22, #4                // has_any_filter
+    b .rlm_next
+.rlm_struct_val:
+    orr x22, x22, #2
+    add x23, x23, #1
+    b .rlm_next
+.rlm_struct:
+    orr x22, x22, #2
+    b .rlm_next
+.rlm_next_val:
+    add x23, x23, #1
+.rlm_next:
+    add x23, x23, #1
+    b 2b
+
+.rlm_decide:
+    tbnz x22, #0, .rlm_imm          // explicit --label / --label-any -> mode 3
+    cmp x19, #CMD_LIST
+    b.ne 3f
+    tbz x22, #2, .rlm_cover         // unfiltered CMD_LIST -> mode 1 (covering index!)
+3:  tbz x22, #1, .rlm_skip          // plain text (no --json/--format/--long/--pretty/--tree) & no --label -> mode 0 (skip!)
+    mov x0, #2                      // structured filtered list / ready / search -> mode 2 (index+seek, defer corrupt)
+    b .rlm_ret
+.rlm_skip:
+    mov x0, #0
+    b .rlm_ret
+.rlm_cover:
+    mov x0, #1
+    b .rlm_ret
+.rlm_imm:
+    mov x0, #3
+    b .rlm_ret
+.rlm_legacy:
+    mov x0, #4
+.rlm_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// rw_label_covering_cb(x0 = DB_ROW, x1 = W_*): covering scan of sqlite_autoindex_labels_1 (col0=issue_id, col1=label).
+rw_label_covering_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    stp xzr, xzr, [x1, #48]
+    str xzr, [x1, #64]
+    mov x2, #3
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    ldr x10, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_TEXT
+    ccmp x10, #DB_VAL_TEXT, #0, eq
+    b.ne 9f
+    ldr x0, [x20, #W_SET]
+    ldp x1, x2, [sp, #(32 + DV_PTR)]
+    bl SYM(set_find)
+    tbnz x0, #63, 8f                // orphan issue_id in index -> ignore
+    mov x19, x0
+    ldr x9, [x20, #W_SET]
+    ldr x9, [x9, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x9, x19, x10, x9
+    ldr w10, [x9, #I_NLABELS]
+    add w10, w10, #1
+    str w10, [x9, #I_NLABELS]
+    add x0, x20, #W_LIST
+    mov x1, #32
+    bl rw_room
+    str w19, [x0, #16]
+    mov x1, x0
+    add x0, sp, #(32 + DV_SIZE)
+    bl rw_text
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// rw_label_idx_seek_cb(x0 = DB_ROW, x1 = W_*): scans sqlite_autoindex_labels_1, seeks labels table by rowid,
+// pushes (tbl_label, issue_idx) to W_LIST. On corrupt labels table sets rw_lbl_corrupt_db and returns 1.
+rw_label_idx_seek_cb:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    stp xzr, xzr, [x1, #48]
+    str xzr, [x1, #64]
+    mov x2, #3
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 2 * DV_SIZE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x0, [x20, #W_DB]
+    ldr w1, [x0, #DB_ROOT_LABELS]
+    ldr x2, [sp, #(32 + 2 * DV_SIZE + DV_INT)]
+    add x3, sp, #112
+    bl SYM(tree_seek)
+    cmp x0, #1
+    b.eq 8f                         // TableSeek::NotFound -> ignore
+    cbz x0, 1f
+    // Corrupt labels table! Record DB and stop walk with rc = 1
+    ldr x9, [x20, #W_DB]
+    ADDR x10, SYM(rw_lbl_corrupt_db)
+    str x9, [x10]
+    mov x0, #1
+    b 10f
+1:  add x0, sp, #112
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    ldr x10, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_TEXT
+    ccmp x10, #DB_VAL_TEXT, #0, eq
+    b.ne 9f
+    ldr x0, [x20, #W_SET]
+    ldp x1, x2, [sp, #(32 + DV_PTR)]
+    bl SYM(set_find)
+    tbnz x0, #63, 8f
+    mov x19, x0
+    ldr x9, [x20, #W_SET]
+    ldr x9, [x9, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x9, x19, x10, x9
+    ldr w10, [x9, #I_NLABELS]
+    add w10, w10, #1
+    str w10, [x9, #I_NLABELS]
+    add x0, x20, #W_LIST
+    mov x1, #32
+    bl rw_room
+    str w19, [x0, #16]
+    mov x1, x0
+    add x0, sp, #(32 + DV_SIZE)
+    bl rw_text
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// int64_t rows_check_labels_corrupt(void): if rows_set deferred a corrupt DB_ROOT_LABELS error (mode 2),
+// emit damage_page_tree_err(db, DB_ROOT_LABELS, 0) and return NOT_MINE; else return 0.
+FN(rows_check_labels_corrupt)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(rw_lbl_corrupt_db)
+    ldr x0, [x9]
+    cbz x0, 8f
+    str xzr, [x9]
+    ldr w1, [x0, #DB_ROOT_LABELS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    mov x0, #NOT_MINE
+    b 10f
+8:  mov x0, #0
+10: ldp x29, x30, [sp], #16
+    ret
+END(rows_check_labels_corrupt)
+
 // SET *rows_set(SETUP *): the issues of the database in the order of their rows, with labels (in the order of their index, which sorts
 // them) and links (in the order of theirs), or 0 for what isn't ported yet
 FN(rows_set)
@@ -1042,6 +1689,8 @@ FN(rows_set)
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     str x27, [sp, #80]
+    ADDR x9, SYM(rw_lbl_corrupt_db)
+    str xzr, [x9]
     bl rw_db
     cbz x0, 9f
     mov x19, x0
@@ -1054,13 +1703,111 @@ FN(rows_set)
     ldr w1, [x19, #DB_ROOT_ISSUES]
     ADDR x2, rw_issue_row
     bl rw_walk
-    cbnz x0, 9f
-    ldp x9, x10, [x21, #W_LIST]
+    cbz x0, 11f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+11: ldp x9, x10, [x21, #W_LIST]
     stp x9, x10, [x20, #S_ISSUES]
     mov x0, x20
     bl rw_index
 
-    // Labels: all of them, their order, and then a place for each issue's
+    // Labels: read-only commands follow fsqlite's exact query plan; writes use strict legacy walk
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.ne 115f
+    bl rw_label_mode
+    mov x24, x0                     // mode: 0=skip, 1=covering, 2=idx+seek defer, 3=idx+seek imm, 4=legacy
+    cbz x24, 3f
+    cmp x24, #4
+    b.eq 115f
+    cmp x24, #1
+    b.ne 112f
+
+    // Mode 1: unfiltered list -> covering scan of sqlite_autoindex_labels_1
+    mov x0, x21
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    ADDR x2, rw_label_covering_cb
+    bl rw_walk
+    cbz x0, 118f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+
+112: // Mode 2 / 3: scan sqlite_autoindex_labels_1 and seek labels table by rowid
+    mov x0, x21
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    ADDR x2, rw_label_idx_seek_cb
+    bl rw_walk
+    cbz x0, 118f
+    cmp x0, #1
+    b.eq 113f                       // corrupt DB_ROOT_LABELS captured in rw_lbl_corrupt_db!
+    // Corrupt index itself
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_LIST
+    b.eq 1121f
+    cmp x0, #CMD_SEARCH
+    b.ne 9f
+1121: mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+
+113: // DB_ROOT_LABELS was corrupt while index was non-empty
+    cmp x24, #3
+    b.ne 114f
+    // Mode 3 (explicit --label / --label-any): fail immediately
+    ADDR x9, SYM(rw_lbl_corrupt_db)
+    str xzr, [x9]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_LABELS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+114: // Mode 2: zero any partial I_NLABELS counts and defer error until after command filtering
+    ldp x9, x10, [x20, #S_ISSUES]
+1141: cbz x10, 3f
+    str wzr, [x9, #I_NLABELS]
+    add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 1141b
+
+118: // Scatter W_LIST directly (already in sqlite_autoindex_labels_1 leaf order!)
+    ldp x22, x23, [x21, #W_LIST]
+    cbz x23, 3f
+    lsl x0, x23, #4
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x20, #S_ISSUES]
+1181: cbz x10, 1182f
+    str x0, [x9, #I_LABELS]
+    ldr w11, [x9, #I_NLABELS]
+    str wzr, [x9, #I_NLABELS]
+    add x0, x0, x11, lsl #4
+    add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 1181b
+1182: ldr w9, [x22, #16]
+    ldr x10, [x20, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x13, x9, x11, x10
+    ldr x14, [x13, #I_LABELS]
+    ldr w15, [x13, #I_NLABELS]
+    add x14, x14, x15, lsl #4
+    add w15, w15, #1
+    str w15, [x13, #I_NLABELS]
+    ldr q0, [x22]
+    str q0, [x14]
+    add x22, x22, #32
+    subs x23, x23, #1
+    b.ne 1182b
+    b 3f
+
+115: // Legacy strict labels walk (writes & non-list/ready/search/dep commands)
     mov x0, x21
     ldr w1, [x19, #DB_ROOT_LABELS]
     ADDR x2, rw_label_row
@@ -1075,8 +1822,18 @@ FN(rows_set)
     ADDR x2, rw_label_entry
     mov x3, x21
     bl SYM(tree_walk)
-    cbnz x0, 9f
-    ldp x27, x9, [x21, #W_ORDER]
+    cbz x0, 12f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_LIST
+    b.eq 121f
+    cmp x0, #CMD_SEARCH
+    b.ne 9f
+121: mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+12: ldp x27, x9, [x21, #W_ORDER]
     cmp x9, x23
     b.ne 9f
     cbz x23, 3f
@@ -1112,8 +1869,18 @@ FN(rows_set)
     ldr w1, [x19, #DB_ROOT_DEPS]
     ADDR x2, rw_link_row
     bl rw_walk
-    cbnz x0, 9f
-    ldp x22, x23, [x21, #W_LIST]
+    cbz x0, 31f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS
+    b.eq 9f
+    cmp x0, #CMD_COMMENTS_LIST
+    b.eq 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_DEPS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+31: ldp x22, x23, [x21, #W_LIST]
     cbz x23, 7f
     lsl x0, x23, #7
     bl SYM(arena_alloc)
@@ -1255,7 +2022,8 @@ rw_take_rowid:
     ldp x29, x30, [sp], #80
     ret
 
-// rw_one_label(x0 = DB_ROW, x1 = RO_*): an entry of the index of `labels`. The text is the row's, and has to be the entry's.
+// rw_one_label(x0 = DB_ROW, x1 = RO_*): an entry of sqlite_autoindex_labels_1. Seeks labels table by rowid,
+// skips TableSeek::NotFound or mismatched tbl_issue_id, and appends tbl_label (does not require tbl_label == idx_label).
 rw_one_label:
     stp x29, x30, [sp, #-144]!
     mov x29, sp
@@ -1274,19 +2042,13 @@ rw_one_label:
     ldr x9, [sp, #(32 + 2 * DV_SIZE)]
     cmp x9, #DB_VAL_INT
     b.ne 9f
-    add x0, x20, #RO_LIST
-    mov x1, #16
-    bl rw_room
-    mov x19, x0
-    mov x1, x0
-    add x0, sp, #(32 + DV_SIZE)
-    bl rw_text
-    cbnz x0, 9f
     ldr x0, [x20, #RO_DB]
     ldr w1, [x0, #DB_ROOT_LABELS]
     ldr x2, [sp, #(32 + 2 * DV_SIZE + DV_INT)]
     add x3, sp, #112
     bl SYM(tree_seek)
+    cmp x0, #1
+    b.eq 8f                         // TableSeek::NotFound -> skip
     cbnz x0, 9f
     add x0, sp, #112
     add x1, sp, #32
@@ -1305,12 +2067,15 @@ rw_one_label:
     add x0, sp, #(32 + DV_PTR)
     ldp x1, x2, [x20, #RO_ID]
     bl rw_is
-    cbz x0, 9f
-    add x0, sp, #(32 + DV_SIZE + DV_PTR)
-    ldp x1, x2, [x19]
-    bl rw_is
-    cbz x0, 9f
-    mov x0, #0
+    cbz x0, 8f                      // tbl_issue_id != requested id -> skip
+    add x0, x20, #RO_LIST
+    mov x1, #16
+    bl rw_room
+    mov x1, x0
+    add x0, sp, #(32 + DV_SIZE)
+    bl rw_text
+    b 10f
+8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
@@ -1419,6 +2184,66 @@ rw_one_comment:
     ldp x29, x30, [sp], #224
     ret
 
+// rw_scan_comment(x0 = DB_ROW, x1 = RO_*): table scan of `comments` filtering by RO_ID (used by read-only `comments <id>` when idx_comments_issue is damaged).
+rw_scan_comment:
+    stp x29, x30, [sp, #-208]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40..55] = STR issue_id scratch, [sp, #64..183] = DB_VAL[5] (120B), [sp, #184..199] = DATE scratch
+    mov x19, x1                     // RO *
+    ldr x20, [x0, #DR_ROWID]        // comment rowid
+    add x1, sp, #64
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #(5 * DV_SIZE)
+    b.lo 1b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    add x0, sp, #(64 + DV_SIZE)
+    add x1, sp, #40
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #40
+    ldp x1, x2, [x19, #RO_ID]
+    bl rw_is
+    cbz x0, 8f                      // different issue -> skip
+    add x0, x19, #RO_LIST
+    mov x1, #COMMENT_SIZE
+    bl rw_room
+    mov x21, x0
+    str x20, [x21, #C_NUMBER]
+    ldp x9, x10, [sp, #40]
+    stp x9, x10, [x21, #C_ISSUE_ID]
+    add x0, sp, #(64 + 2 * DV_SIZE)
+    add x1, x21, #C_AUTHOR
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(64 + 3 * DV_SIZE)
+    add x1, x21, #C_TEXT
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(64 + 4 * DV_SIZE)
+    add x1, x21, #C_CREATED_AT
+    bl rw_text
+    cbnz x0, 9f
+    ldp x9, x10, [x21, #C_CREATED_AT]
+    stp x9, x10, [x21, #C_ORDER]
+    add x0, x21, #C_CREATED_AT
+    add x1, sp, #184
+    bl rw_date
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #208
+    ret
+
 // rw_seek(x0 = RO_*, w1 = root of the index, x2 = what takes an entry): the list is empty first
 rw_seek:
     stp xzr, xzr, [x0, #RO_LIST]
@@ -1450,8 +2275,13 @@ FN(row_one)
     ADDR x4, rw_take_rowid
     add x5, sp, #48
     bl SYM(index_seek)
-    cbnz x0, 9f
-    ldp x9, x2, [sp, #48]
+    cbz x0, 11f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_ISSUES_ID]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+11: ldp x9, x2, [sp, #48]
     cbz x9, 7f
     cmp x9, #1
     b.ne 9f
@@ -1459,8 +2289,13 @@ FN(row_one)
     ldr w1, [x19, #DB_ROOT_ISSUES]
     add x3, sp, #64
     bl SYM(tree_seek)
-    cbnz x0, 9f
+    cbz x0, 12f
     mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+12: mov x0, x19
     add x1, sp, #64
     mov x2, x20
     bl SYM(row_issue)
@@ -1470,30 +2305,77 @@ FN(row_one)
     bl rw_is
     cbz x0, 9f
     cbnz x21, 8f
-    mov x0, x19                     // `br` opens these three, whether there is something in them or not
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.ne 125f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS
+    b.eq 135f
+    cmp x0, #CMD_COMMENTS_LIST
+    b.eq 135f
+    // Read-only show: do NOT eagerly root_check(DB_ROOT_LABELS) — only touched if index matches RO_ID!
+    b 126f
+125: mov x0, x19                    // writes eagerly check all three roots
     ldr w1, [x19, #DB_ROOT_LABELS]
     mov w2, #0
     bl SYM(root_check)
     cbnz x0, 9f
-    mov x0, x19
+126: mov x0, x19
     ldr w1, [x19, #DB_ROOT_DEPS]
     mov w2, #0
     bl SYM(root_check)
-    cbnz x0, 9f
+    cbz x0, 13f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS
+    b.eq 9f
+    cmp x0, #CMD_COMMENTS_LIST
+    b.eq 9f
     mov x0, x19
+    ldr w1, [x19, #DB_ROOT_DEPS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+13: mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     mov w2, #0
     bl SYM(root_check)
-    cbnz x0, 9f
-    mov x0, x22
+    cbz x0, 14f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+14: // Labels via sqlite_autoindex_labels_1 (phantom-empty -> 0 labels; 0x00 -> OpenRead failed)
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    bl SYM(damage_is_phantom_empty)
+    cbnz x0, 145f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    bl SYM(damage_is_zero_page)
+    cbz x0, 141f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    bl SYM(damage_openread_err)
+    b 9f
+141: mov x0, x22
     ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
     ADDR x2, rw_one_label
     bl rw_seek
-    cbnz x0, 9f
-    ldp x9, x10, [x22, #RO_LIST]
+    cbz x0, 142f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_LABELS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+142: ldp x9, x10, [x22, #RO_LIST]
     str x9, [x20, #I_LABELS]
     str w10, [x20, #I_NLABELS]
-    str xzr, [x22, #RO_WHICH]       // D_ISSUE_ID
+145: str xzr, [x22, #RO_WHICH]      // D_ISSUE_ID
     mov x0, x22
     ldr w1, [x19, #DB_ROOT_IDX_DEPS_ISSUE]
     ADDR x2, rw_one_link
@@ -1502,12 +2384,50 @@ FN(row_one)
     ldp x9, x10, [x22, #RO_LIST]
     str x9, [x20, #I_DEPS]
     str w10, [x20, #I_NDEPS]
-    mov x0, x22
+    b 15f
+135: // Read-only `comments <id>`: reads `comments` table (does NOT drop comments on phantom-empty idx_comments_issue!)
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    mov w2, #0
+    bl SYM(root_check)
+    cbz x0, 136f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
+    b 9f
+136: mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    mov w2, #1
+    bl SYM(root_check)
+    cbz x0, 151f
+    stp xzr, xzr, [x22, #RO_LIST]
+    str xzr, [x22, #(RO_LIST + V_CAP)]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    ADDR x2, rw_scan_comment
+    mov x3, x22
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    b 152f
+15: mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    bl SYM(damage_is_phantom_empty)
+    cbnz x0, 8f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    bl SYM(damage_is_zero_page)
+    cbz x0, 151f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    bl SYM(damage_openread_err)
+    b 9f
+151: mov x0, x22
     ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
     ADDR x2, rw_one_comment
     bl rw_seek
     cbnz x0, 9f
-    ldp x0, x1, [x22, #RO_LIST]
+152: ldp x0, x1, [x22, #RO_LIST]
     str x0, [x20, #I_COMMENTS]
     str w1, [x20, #I_NCOMMENTS]
     ADDR x2, rw_cmp_comment
@@ -1524,7 +2444,7 @@ FN(row_one)
     ret
 END(row_one)
 
-// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the STR of a part, and a byte for each issue): 1 in the issue's if the comment has the part
+// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the ASKED of a part, and a byte for each issue): 1 in the issue's if the comment has the part
 rw_said_row:
     stp x29, x30, [sp, #-176]!
     mov x29, sp
@@ -1554,9 +2474,8 @@ rw_said_row:
     bl rw_text
     cbnz x0, 9f
     ldp x0, x1, [sp, #32]
-    ldr x9, [x20, #16]
-    ldp x2, x3, [x9]
-    bl SYM(k_has)
+    ldr x2, [x20, #16]
+    bl SYM(text_has)
     cbz x0, 2f
     ldr x9, [x20, #24]
     strb w0, [x9, x19]
@@ -1633,8 +2552,13 @@ FN(row_dependents)
     mov x0, x21
     ADDR x2, rw_one_link
     bl rw_seek
-    cbnz x0, 9f
-    ldp x9, x10, [x21, #RO_LIST]
+    cbz x0, 11f
+    ldr x0, [x21, #RO_DB]
+    ldr w1, [x0, #DB_ROOT_IDX_DEPS_TARGET]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    b 9f
+11: ldp x9, x10, [x21, #RO_LIST]
     str x9, [x19]
     str x10, [x20]
     b 10f
@@ -1645,13 +2569,16 @@ FN(row_dependents)
     ret
 END(row_dependents)
 
-// rw_config_row(x0 = DB_ROW, x1 = V_*, 32 bytes, and behind them the SETUP): `config` has no key twice (S13.3.7), and a prefix there
-// has to be one that `br` could use, or some commands fail: SU_BAD_PREFIX
+// rw_config_row(x0 = DB_ROW, x1 = V_* [0..23], [32]=SETUP*, [40]=uint64_t *has_dup):
+// Records duplicate keys in *has_dup (keeps scanning so unusable issue_prefix is still caught),
+// normalizes key (ASCII lowercase, '_' -> '-') to match issue-prefix / prefix, and validates via yaml_is_usable_prefix.
 rw_config_row:
-    stp x29, x30, [sp, #-112]!
+    stp x29, x30, [sp, #-144]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    // [sp, #48..111] = 2 * DV_SIZE (64B)
+    // [sp, #112..127] = normalized key (up to 16 bytes)
     mov x20, x1
     add x1, sp, #48
     stp xzr, xzr, [x1]
@@ -1674,80 +2601,138 @@ rw_config_row:
     mov x0, x21
     ldp x1, x2, [x19]
     bl rw_is
-    cbnz x0, 9f
-    add x21, x21, #16
+    cbz x0, 15f
+    ldr x9, [x20, #40]
+    cbz x9, 2f
+    mov x10, #1
+    str x10, [x9]                   // record duplicate config key, keep scanning
+    b 2f
+15: add x21, x21, #16
     sub x22, x22, #1
     b 1b
-2:  mov x0, x19
-    ADDR x1, rw_prefix
-    mov x2, #12
-    bl rw_is
-    cbnz x0, 3f
-    mov x0, x19
+2:  // Normalize key (ASCII lowercase, '_' -> '-') if length is 6 or 12
+    ldp x9, x10, [x19]
+    cmp x10, #6
+    b.eq 21f
+    cmp x10, #12
+    b.ne 8f
+21: add x11, sp, #112
+    mov x12, #0
+22: cmp x12, x10
+    b.hs 24f
+    ldrb w13, [x9, x12]
+    sub w14, w13, #'A'
+    cmp w14, #26
+    b.hs 23f
+    add w13, w13, #32
+23: cmp w13, #'_'
+    mov w14, #'-'
+    csel w13, w14, w13, eq
+    strb w13, [x11, x12]
+    add x12, x12, #1
+    b 22b
+24: cmp x10, #12
+    b.ne 25f
+    mov x0, x11
     ADDR x1, rw_prefix_dash
     mov x2, #12
-    bl rw_is
+    bl SYM(k_equal)
     cbnz x0, 3f
-    mov x0, x19
+    b 8f
+25: mov x0, x11
     ADDR x1, rw_prefix_word
     mov x2, #6
-    bl rw_is
+    bl SYM(k_equal)
     cbz x0, 8f
-3:  ldr x9, [sp, #(48 + DV_SIZE)]   // small letters, digits, - and _, and the first a letter or a digit
+3:  // Track whether multiple distinct raw prefix keys exist (br's HashMap iteration is non-deterministic across them)
+    ADDR x9, SYM(rw_pfx_key)
+    ldp x10, x11, [x9]
+    cbnz x11, 31f
+    ldp x10, x11, [x19]
+    stp x10, x11, [x9]
+    b 32f
+31: mov x0, x19
+    mov x1, x10
+    mov x2, x11
+    bl rw_is
+    cbnz x0, 32f
+    ADDR x9, SYM(rw_pfx_multi)
+    mov x10, #1
+    str x10, [x9]
+32: ldr x9, [sp, #(48 + DV_SIZE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 7f
-    ldp x9, x10, [sp, #(48 + DV_SIZE + DV_PTR)]
-    cbz x10, 7f
-    ldrb w11, [x9]
-    cmp w11, #'-'
-    b.eq 7f
-    cmp w11, #'_'
-    b.eq 7f
-4:  ldrb w11, [x9], #1
-    sub w12, w11, #'a'
-    cmp w12, #26
-    b.lo 5f
-    sub w12, w11, #'0'
-    cmp w12, #10
-    b.lo 5f
-    cmp w11, #'-'
-    b.eq 5f
-    cmp w11, #'_'
-    b.ne 7f
-5:  subs x10, x10, #1
-    b.ne 4b
+    ldp x0, x1, [sp, #(48 + DV_SIZE + DV_PTR)]
+    bl SYM(yaml_is_usable_prefix)
+    cbz x0, 7f
+    // Usable prefix: if only one raw prefix key so far, HashMap::insert overwrote any earlier duplicate row of the same key
+    ADDR x9, SYM(rw_pfx_multi)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    ldr x9, [x20, #32]
+    str xzr, [x9, #SU_BAD_PREFIX]
     b 8f
-7:  ldr x9, [x20, #32]
+7:  bl SYM(setup_has_configured_prefix)
+    cbnz x0, 8f                     // config.yaml / env overrides DB prefix -> ignore unusable DB value
+    ldr x9, [x20, #32]
     mov x10, #1
     str x10, [x9, #SU_BAD_PREFIX]
+    ldr x9, [sp, #(48 + DV_SIZE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x9, x10, [sp, #(48 + DV_SIZE + DV_PTR)]
+    ADDR x11, SYM(rw_bad_pfx)
+    stp x9, x10, [x11]
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp], #144
     ret
 
-// rw_is_word(x0, x1 = a text): 1 if it isn't empty and has only small letters, digits, _ and -, which is how `br` writes a status, a
-// type and the kind of a link. Of others the case may matter.
+// rw_is_word(x0, x1 = a text): 1 if it isn't empty and is written in small letters, as `br` writes a status, a type and the kind of a link.
+// Of others the case may matter
 rw_is_word:
     cbz x1, 2f
-1:  ldrb w9, [x0], #1
-    sub w10, w9, #'a'
-    cmp w10, #26
-    b.lo 3f
-    sub w10, w9, #'0'
-    cmp w10, #10
-    b.lo 3f
-    cmp w9, #'_'
-    b.eq 3f
-    cmp w9, #'-'
-    b.ne 2f
-3:  subs x1, x1, #1
+    mov x10, x0
+    mov x11, x1
+1:  ldrb w9, [x10], #1
+    sub w12, w9, #'A'
+    cmp w12, #26
+    b.lo 2f
+    tbnz w9, #7, 4f
+    subs x11, x11, #1
     b.ne 1b
-    mov x0, #1
+3:  cmp x1, #10                     // `br` reads this one as in_progress, but the database doesn't
+    b.ne 5f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x1, rw_inprogress
+    mov x2, #10
+    bl SYM(k_equal)
+    eor x0, x0, #1
+    ldp x29, x30, [sp], #16
+    ret
+5:  mov x0, #1
     ret
 2:  mov x0, #0
+    ret
+4:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    add x0, sp, #16
+    add x1, sp, #32
+    bl SYM(text_lower)
+    ldp x0, x9, [sp, #16]
+    ldp x1, x2, [sp, #32]
+    cmp x2, x9
+    mov x9, x0
+    mov x0, #0
+    b.ne 6f
+    mov x0, x9
+    bl SYM(k_equal)
+6:  ldp x29, x30, [sp], #48
     ret
 
 RODATA
@@ -1826,9 +2811,77 @@ rw_true:      .ascii "true"
 rw_one:       .ascii "1"
 rw_stale:     .ascii "stale"
 rw_closed:    .ascii "closed"
+rw_inprogress: .ascii "inprogress"
 rw_tombstone: .ascii "tombstone"
 rw_v1:        .ascii "v1;"
 rw_utc:       .ascii "+00:00"
 rw_dot:       .ascii "."
+
+rwl_opt_l:          .ascii "-l"
+rwl_opt_label:      .ascii "--label"
+rwl_opt_label_eq:   .ascii "--label="
+rwl_opt_lbl_any:    .ascii "--label-any"
+rwl_opt_lbl_any_eq: .ascii "--label-any="
+rwl_opt_lbl_or:     .ascii "--label-or"
+rwl_opt_lbl_or_eq:  .ascii "--label-or="
+rwl_opt_json:       .ascii "--json"
+rwl_opt_robot:      .ascii "--robot"
+rwl_opt_long:       .ascii "--long"
+rwl_opt_pretty:     .ascii "--pretty"
+rwl_opt_tree:       .ascii "--tree"
+rwl_opt_format:     .ascii "--format"
+rwl_opt_format_eq:  .ascii "--format="
+
+rwl_nonfilt_0:
+    .byte 5
+    .ascii "--all"
+    .byte 2
+    .ascii "-a"
+    .byte 7
+    .ascii "--quiet"
+    .byte 2
+    .ascii "-q"
+    .byte 10
+    .ascii "--no-color"
+    .byte 16
+    .ascii "--no-auto-import"
+    .byte 13
+    .ascii "--allow-stale"
+    .byte 7
+    .ascii "--no-db"
+    .byte 11
+    .ascii "--no-daemon"
+    .byte 15
+    .ascii "--no-auto-flush"
+    .byte 9
+    .ascii "--reverse"
+    .byte 6
+    .ascii "--wrap"
+    .byte 9
+    .ascii "--verbose"
+    .byte 2
+    .ascii "-v"
+    .byte 7
+    .ascii "--stats"
+    .byte 0
+
+rwl_nonfilt_1:
+    .byte 5
+    .ascii "--now"
+    .byte 4
+    .ascii "--db"
+    .byte 7
+    .ascii "--actor"
+    .byte 14
+    .ascii "--lock-timeout"
+    .byte 7
+    .ascii "--limit"
+    .byte 2
+    .ascii "-n"
+    .byte 8
+    .ascii "--offset"
+    .byte 6
+    .ascii "--sort"
+    .byte 0
 
 NOTE_STACK

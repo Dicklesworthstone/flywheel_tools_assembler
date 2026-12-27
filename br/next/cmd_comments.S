@@ -1,0 +1,867 @@
+// cmd_comments.S (arm64): `br comments add` (SPEC.md S12, S21, S46, S66, S89; Write.antt; fta-bh9).
+// Calls write_one / write_actor / write_layer_actor / write_date_str / write_is_blank (write.S),
+// change_comment (tables.S), line_command (line.S), setup_open (setup.S), issue_one / issue_all (store.S).
+#include "asm.h"
+#include "layout.h"
+#include "sysdef.h"
+#include "line.h"
+
+#define CA_MOST_TEXT 10485760
+
+// CHANGE struct offsets (matching api.h & write.S)
+#define CH_PAGER 0
+#define CH_DB    8
+#define CH_SETUP 16
+#define CH_ACTOR 24
+#define CH_NOW   40
+
+// ID_RES struct offsets (matching ids.S)
+#define IDR_ID       0
+#define IDR_INDEX    16
+#define IDR_MATCHES  24
+#define IDR_NMATCHES 32
+#define IDR_FLAGS    40
+#define IDR_SIZE     48
+
+// CA_CTX: state passed to ca_apply callback and used to format Step 5 output (zeroed in arena).
+// Keep small fields (< 504 bytes) ahead of CA_ISSUE (640 bytes) so every ldp/stp fits immediate range.
+#define CA_TEXT      0      // STR (16)
+#define CA_AUTHOR    16     // STR (16)
+#define CA_NEW_ID    32     // u64
+#define CA_CMT_DATE  40     // STR (16)
+#define CA_OUT_ID    56     // STR (16)
+#define CA_IS_JSON   72     // u32
+#define CA_IS_QUIET  76     // u32
+#define CA_LINE      80     // LINE (32)
+#define CA_ALL       112    // SET (64)
+#define CA_SETUP     176    // SETUP (128)
+#define CA_ISSUE     304    // ISSUE (640)
+#define CA_FAULT     944    // u64: what is wrong with the question, or 0. br tells it after it has looked for the issue
+#define CA_SIZE      960
+
+#define CF_NO_TEXT   1
+#define CF_BLANK     2
+#define CF_AUTHOR    3
+#define CF_ISSUE     4      // the issue: it isn't there, several are meant, or it is a tombstone
+
+#define S_IFMT       0170000
+#define S_IFREG      0100000
+
+RODATA
+ca_env_rust_log: .asciz "RUST_LOG="
+
+ca_env_bd_act:   .asciz "BD_ACTOR="
+ca_env_bds_act:  .asciz "BEADS_ACTOR="
+ca_env_user:     .asciz "USER="
+ca_env_logname:  .asciz "LOGNAME="
+ca_env_username: .asciz "USERNAME="
+
+ca_str_tomb:     .ascii "tombstone"
+
+TEXT_LIT ca_j_id,       "{\"id\":"
+TEXT_LIT ca_j_iid,      ",\"issue_id\":"
+TEXT_LIT ca_j_author,   ",\"author\":"
+TEXT_LIT ca_j_text,     ",\"text\":"
+TEXT_LIT ca_j_cat,      ",\"created_at\":"
+TEXT_LIT ca_j_end,      "}\n"
+TEXT_LIT ca_t_added,    "Comment added to "
+TEXT_LIT ca_t_nl,       "\n"
+TEXT_LIT ca_unknown,    "unknown"
+ca_f_text:       .asciz "text"
+ca_f_author:     .asciz "author"
+ca_f_issue:      .asciz "issue_id"
+TEXT_LIT ca_e_no_text,  "comment text required"
+TEXT_LIT ca_e_blank,    "comment text cannot be empty"
+TEXT_LIT ca_e_author,   "exceeds 200 characters"
+TEXT_LIT ca_e_tomb,     "cannot add comment to tombstone issue: "
+
+RELRO
+.p2align 3
+ca_author_envs:
+    .quad ca_env_bd_act
+    .quad ca_env_bds_act
+    .quad ca_env_user
+    .quad ca_env_logname
+    .quad ca_env_username
+    .quad 0
+
+TEXT
+
+// ca_c_len(x0 = C string) -> x0 = length. Clobbers x1, w2.
+.p2align 2
+ca_c_len:
+    mov x1, x0
+1:  ldrb w2, [x0], #1
+    cbnz w2, 1b
+    sub x0, x0, x1
+    sub x0, x0, #1
+    ret
+
+// ca_is_tombstone(x0 = const ISSUE *) -> x0 = 1 if status == "tombstone", else 0.
+.p2align 2
+ca_is_tombstone:
+    ldp x1, x2, [x0, #I_STATUS]
+    cmp x2, #9
+    b.ne 9f
+    mov x0, x1
+    ADDR x1, ca_str_tomb
+    mov x2, #9
+    b SYM(k_equal)
+9:  mov x0, #0
+    ret
+
+// ca_resolve_id(x0 = SETUP *su, x1 = const char *raw, x2 = ISSUE *out, x3 = SET *all_scratch) -> 0 if unique non-wisp found, 1 if br has an error for this id, else NOT_MINE.
+// Fast path: exact ASCII lowercase lookup via issue_one; fallback: issue_all + id_resolve (ids.S).
+.p2align 2
+ca_resolve_id:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]   = STR norm (fast path)
+    // [sp, #80..127]  = ID_RES (48 bytes)
+    mov x19, x0                     // su
+    mov x20, x1                     // raw
+    mov x21, x2                     // out (ISSUE *)
+    mov x22, x3                     // all_scratch (SET *)
+
+    // Fast path: if raw is plain non-empty ASCII without whitespace or uppercase, try O(log N) exact issue_one
+    mov x0, x20
+    bl ca_c_len
+    mov x24, x0
+    cbz x24, 20f
+    mov x9, #0
+1:  cmp x9, x24
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    cmp w10, #0x21
+    b.lo 20f                        // whitespace/control -> full id_resolve
+    cmp w10, #0x7f
+    b.hs 20f                        // non-ASCII -> full id_resolve
+    sub w11, w10, #'A'
+    cmp w11, #25
+    b.ls 20f                        // uppercase -> full id_resolve
+    add x9, x9, #1
+    b 1b
+2:  mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    mov x3, x21
+    bl SYM(issue_one)
+    cmn x0, #1
+    b.eq .cr_fail
+    cbnz x0, 20f
+    ldr w9, [x21, #I_BITS]
+    tbnz w9, #2, .cr_fail           // IB_WISP
+    ldp x0, x1, [x21, #I_ID]
+    bl SYM(id_is_wisp)
+    cbnz x0, .cr_fail
+    mov x0, #0
+    b .cr_ret
+
+20: // Full resolution via issue_all + id_resolve (ids.S: padded, prefixless, case-insensitive, unique partial)
+    mov x0, x19
+    mov x1, x22
+    bl SYM(issue_all)
+    cbnz x0, .cr_fail
+    mov x0, x22                     // set
+    add x1, x19, #SU_PREFIX         // prefix STR*
+    mov x2, x20                     // raw
+    mov x3, x24                     // raw_n
+    add x4, sp, #80                 // ID_RES *
+    bl SYM(id_resolve)
+    cmp x0, #0
+    b.gt .cr_none
+    b.lt .cr_fail
+    mov x0, x19
+    ldp x1, x2, [sp, #(80 + IDR_ID)]
+    mov x3, x21
+    bl SYM(issue_one)
+    cbnz x0, .cr_fail
+    ldr w9, [x21, #I_BITS]
+    tbnz w9, #2, .cr_fail
+    ldp x0, x1, [x21, #I_ID]
+    bl SYM(id_is_wisp)
+    cbnz x0, .cr_fail
+    mov x0, #0
+    b .cr_ret
+
+.cr_none:
+    mov x0, #1
+    b .cr_ret
+.cr_fail:
+    mov x0, #NOT_MINE
+.cr_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// ca_read_file_text(x0 = const char *path, x1 = STR *out) -> 0 on success, NOT_MINE on error / >10MiB / non-UTF-8.
+.p2align 2
+ca_read_file_text:
+    stp x29, x30, [sp, #-(64 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // path
+    mov x20, x1                     // out
+    stp xzr, xzr, [x20]
+
+    // Check "-" (stdin)
+    ldrb w9, [x19]
+    cmp w9, #'-'
+    b.ne .crf_disk
+    ldrb w9, [x19, #1]
+    cbnz w9, .crf_disk
+
+    // Stdin: reserve MOST_TEXT + 16 in demand-paged arena and read until EOF
+    movz x0, #0x0010
+    movk x0, #0x00a0, lsl #16       // 10485776 = 10 MiB + 16
+    bl SYM(arena_alloc)
+    mov x21, x0                     // buf
+    mov x22, #0                     // total
+    movz x23, #0x0001
+    movk x23, #0x00a0, lsl #16      // MOST_TEXT + 1 = 10485761
+1:  sub x2, x23, x22
+    cbz x2, .crf_fail               // > MOST_TEXT bytes
+    mov x0, #0                      // fd 0 (stdin)
+    add x1, x21, x22
+    bl SYM(sys_read)
+    tbnz x0, #63, .crf_fail
+    cbz x0, 2f
+    add x22, x22, x0
+    b 1b
+2:  movz x9, #0x0000
+    movk x9, #0x00a0, lsl #16       // 10485760 = MOST_TEXT
+    cmp x22, x9
+    b.hi .crf_fail
+    b .crf_utf8
+
+.crf_disk:
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, .crf_fail
+    mov x24, x0                     // fd
+    add x1, sp, #64
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .crf_close_fail
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .crf_close_fail
+    ldr x23, [x9, #STAT_SIZE_OFF]   // size
+    movz x9, #0x0000
+    movk x9, #0x00a0, lsl #16       // 10485760 = MOST_TEXT
+    cmp x23, x9
+    b.hi .crf_close_fail
+    cbz x23, 5f
+    add x0, x23, #16
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x22, #0
+3:  sub x2, x23, x22
+    cbz x2, 4f
+    mov x0, x24
+    add x1, x21, x22
+    bl SYM(sys_read)
+    tbnz x0, #63, .crf_close_fail
+    cbz x0, 4f
+    add x22, x22, x0
+    b 3b
+4:  mov x0, x24
+    bl SYM(sys_close)
+    b .crf_utf8
+5:  mov x0, x24
+    bl SYM(sys_close)
+    mov x21, #0
+    mov x22, #0
+
+.crf_utf8:
+    cbz x22, 8f
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_utf8)
+    cbz x0, .crf_fail
+8:  stp x21, x22, [x20]
+    mov x0, #0
+    b .crf_ret
+
+.crf_close_fail:
+    mov x0, x24
+    bl SYM(sys_close)
+.crf_fail:
+    mov x0, #NOT_MINE
+.crf_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(64 + STAT_STRUCT)
+    ret
+
+// ca_resolve_author(x0 = CA_CTX *ctx) -> 0 on success (sets ctx->CA_AUTHOR), else NOT_MINE.
+// S12.3: --author unless blank (untrimmed), else write_layer_actor (trimmed), else first non-blank of
+// BD_ACTOR, BEADS_ACTOR, USER, LOGNAME, USERNAME (untrimmed), else "unknown". Refused if > 200 bytes.
+.p2align 2
+ca_resolve_author:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // ctx
+
+    // 1. --author if present and not blank (untrimmed)
+    add x0, x19, #CA_LINE
+    mov w1, #OPT_AUTHOR
+    bl SYM(line_value)
+    cbz x0, 10f
+    mov x20, x0
+    bl ca_c_len
+    mov x21, x0
+    mov x0, x20
+    mov x1, x21
+    bl SYM(write_is_blank)
+    cbnz x0, 10f
+    stp x20, x21, [x19, #CA_AUTHOR]
+    b 50f
+
+10: // 2. Configuration layer actor (trimmed)
+    add x0, x19, #CA_SETUP
+    add x1, x19, #CA_LINE
+    add x2, x19, #CA_AUTHOR
+    bl SYM(write_layer_actor)
+    cmn x0, #1
+    b.eq 95f
+    cbz x0, 50f
+
+    // 3. First non-blank of BD_ACTOR, BEADS_ACTOR, USER, LOGNAME, USERNAME (untrimmed)
+    ADDR x22, ca_author_envs
+20: ldr x0, [x22], #8
+    cbz x0, 30f
+    bl SYM(env_find)
+    cbz x0, 20b
+    mov x20, x0
+    bl ca_c_len
+    mov x21, x0
+    mov x0, x20
+    mov x1, x21
+    bl SYM(k_utf8)
+    cbz x0, 95f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(write_is_blank)
+    cbnz x0, 20b
+    stp x20, x21, [x19, #CA_AUTHOR]
+    b 50f
+
+30: ADDR x9, ca_unknown
+    mov x10, #ca_unknown_len
+    stp x9, x10, [x19, #CA_AUTHOR]
+
+50: // S12.3: author must be <= 200 bytes
+    ldr x9, [x19, #(CA_AUTHOR + 8)]
+    cmp x9, #200
+    b.ls 60f
+    ldr x9, [x19, #CA_FAULT]        // a fault of the text comes first
+    cbnz x9, 60f
+    mov x9, #CF_AUTHOR
+    str x9, [x19, #CA_FAULT]
+60: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ca_refuse(x0 = WRITE_CTX *wc, x1 = CA_CTX *): under the locks, as br: the issue is looked for, and then the first fault is told.
+// The error's status. NOT_MINE if there is no fault any more, since somebody else has written in between.
+.p2align 2
+ca_refuse:
+    stp x29, x30, [sp, #-(48 + IDR_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..95] = ID_RES
+    mov x19, x1                     // ctx
+    ldr x20, [x0]                   // WRITE_CTX.set
+    ldr x9, [x19, #(CA_LINE + L_WORDS)]
+    ldr x21, [x9]                   // raw id
+    mov x0, x21
+    bl ca_c_len
+    mov x3, x0
+    mov x2, x21
+    mov x0, x20
+    add x1, x19, #(CA_SETUP + SU_PREFIX)
+    add x4, sp, #48
+    bl SYM(id_resolve)
+    cbz x0, 1f
+    tbnz x0, #63, 8f
+    add x1, sp, #48
+    bl SYM(id_emit_error)
+    b 9f
+1:  ldr x9, [x19, #CA_FAULT]
+    cmp x9, #CF_NO_TEXT
+    b.eq 2f
+    cmp x9, #CF_BLANK
+    b.eq 3f
+    cmp x9, #CF_AUTHOR
+    b.eq 4f
+    // a tombstone?
+    ldr x9, [sp, #(48 + IDR_INDEX)]
+    ldr x10, [x20, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x0, x9, x11, x10
+    bl ca_is_tombstone
+    cbz x0, 8f
+    ldr x20, [sp, #(48 + IDR_ID + 8)]
+    mov x9, #ca_e_tomb_len
+    add x0, x20, x9
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ADDR x9, ca_e_tomb
+    mov x10, #ca_e_tomb_len
+5:  ldrb w11, [x9], #1
+    strb w11, [x0], #1
+    subs x10, x10, #1
+    b.ne 5b
+    ldr x9, [sp, #(48 + IDR_ID)]
+    mov x10, x20
+6:  cbz x10, 7f
+    ldrb w11, [x9], #1
+    strb w11, [x0], #1
+    sub x10, x10, #1
+    b 6b
+7:  mov x9, #ca_e_tomb_len
+    add x2, x20, x9
+    mov x1, x21
+    ADDR x0, ca_f_issue
+    bl SYM(error_validation)
+    b 9f
+2:  ADDR x0, ca_f_text
+    ADDR x1, ca_e_no_text
+    mov x2, #ca_e_no_text_len
+    bl SYM(error_validation)
+    b 9f
+3:  ADDR x0, ca_f_text
+    ADDR x1, ca_e_blank
+    mov x2, #ca_e_blank_len
+    bl SYM(error_validation)
+    b 9f
+4:  ADDR x0, ca_f_author
+    ADDR x1, ca_e_author
+    mov x2, #ca_e_author_len
+    bl SYM(error_validation)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + IDR_SIZE)
+    ret
+
+// ca_apply(x0 = ISSUE *iss, x1 = CHANGE *ch, x2 = void *more [CA_CTX *]):
+// Write callback for write_one (Step 3). Mutates *iss in memory and updates DB via change_comment if ch->pager != 0.
+.p2align 2
+ca_apply:
+    stp x29, x30, [sp, #-256]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]   = DATE whole_now (16)
+    // [sp, #96..111]  = STR upd_str (16)
+    // [sp, #112..127] = STR cmt_date (16)
+    // [sp, #128..135] = uint64_t new_id (8)
+    // [sp, #144..239] = COMMENT new_cmt (96)
+    mov x19, x0                     // iss
+    mov x20, x1                     // ch
+    mov x21, x2                     // ctx
+
+    // Re-check not wisp and not tombstone under locks
+    ldr w9, [x19, #I_BITS]
+    tbnz w9, #2, .cap_fail
+    mov x0, x19
+    bl ca_is_tombstone
+    cbnz x0, .cap_fail
+
+    // Format issue updated_at (with nanoseconds, S7.2)
+    add x0, x20, #CH_NOW
+    add x1, sp, #96
+    bl SYM(write_date_str)
+
+    // Format comment created_at (whole second, ns = 0, S12.5)
+    ldr x9, [x20, #CH_NOW]          // sec
+    str x9, [sp, #80]
+    str xzr, [sp, #88]              // ns = 0, zero = 0
+    add x0, sp, #80
+    add x1, sp, #112
+    bl SYM(write_date_str)
+
+    // Populate COMMENT new_cmt at [sp, #144]
+    add x22, sp, #144
+    str xzr, [x22, #C_NUMBER]
+    ldp x9, x10, [x19, #I_ID]
+    stp x9, x10, [x22, #C_ISSUE_ID]
+    ldp x9, x10, [x21, #CA_AUTHOR]
+    stp x9, x10, [x22, #C_AUTHOR]
+    ldp x9, x10, [x21, #CA_TEXT]
+    stp x9, x10, [x22, #C_TEXT]
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [x22, #C_CREATED_AT]
+    ldr x9, [sp, #80]               // whole_now.sec
+    str x9, [x22, #C_ORDER]
+    str xzr, [x22, #(C_ORDER + 8)]  // ns = 0
+
+    // Determine comment ID (and write DB rows if ch->pager != 0)
+    ldr x9, [x20, #CH_PAGER]
+    cbz x9, .cap_nodb_id
+
+    mov x0, x20                     // CHANGE *
+    mov x1, x19                     // const ISSUE *
+    mov x2, x22                     // const COMMENT *
+    add x3, sp, #128                // uint64_t *id
+    bl SYM(change_comment)
+    cbnz x0, .cap_ret
+    ldr x23, [sp, #128]             // new_id
+    b .cap_append
+
+.cap_nodb_id:
+    // --no-db: max C_NUMBER across all issues in set + 1 (S12.5)
+    ldr x0, [x20, #CH_SETUP]
+    add x1, x21, #CA_ALL
+    bl SYM(issue_all)
+    cbnz x0, .cap_fail
+    ldp x24, x25, [x21, #(CA_ALL + S_ISSUES)]
+    mov x23, #0                     // max_id
+1:  cbz x25, 4f
+    ldr x9, [x24, #I_COMMENTS]
+    ldr w10, [x24, #I_NCOMMENTS]
+2:  cbz w10, 3f
+    ldr x11, [x9, #C_NUMBER]
+    cmp x11, x23
+    csel x23, x11, x23, hi
+    add x9, x9, #COMMENT_SIZE
+    sub w10, w10, #1
+    b 2b
+3:  add x24, x24, #ISSUE_SIZE
+    sub x25, x25, #1
+    b 1b
+4:  mov x9, #0x7fffffffffffffff
+    cmp x23, x9
+    b.hs .cap_fail                  // no room above INT64_MAX (S12.5)
+    add x23, x23, #1                // new_id = max_id + 1
+
+.cap_append:
+    str x23, [x22, #C_NUMBER]
+    // Allocate (ncomments + 1) * COMMENT_SIZE and append new_cmt
+    ldr w24, [x19, #I_NCOMMENTS]
+    add w25, w24, #1
+    mov x9, #COMMENT_SIZE
+    mul x0, x25, x9
+    bl SYM(arena_alloc)
+    mov x26, x0                     // new comments array
+    ldr x9, [x19, #I_COMMENTS]
+    mov x10, #0                     // byte offset
+    mov x11, #COMMENT_SIZE
+    mul x12, x24, x11               // old bytes
+10: cmp x10, x12
+    b.hs 11f
+    add x13, x9, x10
+    ldp q0, q1, [x13]
+    add x14, x26, x10
+    stp q0, q1, [x14]
+    add x10, x10, #32
+    b 10b
+11: add x14, x26, x12               // dst for new_cmt (96 bytes)
+    ldp q0, q1, [x22]
+    ldp q2, q3, [x22, #32]
+    ldp q4, q5, [x22, #64]
+    stp q0, q1, [x14]
+    stp q2, q3, [x14, #32]
+    stp q4, q5, [x14, #64]
+    str x26, [x19, #I_COMMENTS]
+    str w25, [x19, #I_NCOMMENTS]
+
+    // Update issue updated_at (STR + numeric sec/ns + clear I_RAW bit 13 = I_UPDATED_AT/16)
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [x19, #I_UPDATED_AT]
+    ldr x9, [x20, #CH_NOW]
+    ldr w10, [x20, #(CH_NOW + 8)]
+    str x9, [x19, #I_UPDATED_SEC]
+    str w10, [x19, #I_UPDATED_NS]
+    mov x9, #1
+    lsl x9, x9, #(I_UPDATED_AT / 16)
+    ldr x10, [x19, #I_RAW]
+    bic x10, x10, x9
+    str x10, [x19, #I_RAW]
+
+    // Save results in ctx for Step 5 answer
+    str x23, [x21, #CA_NEW_ID]
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [x21, #CA_CMT_DATE]
+    ldp x9, x10, [x19, #I_ID]
+    stp x9, x10, [x21, #CA_OUT_ID]
+    mov x0, #0
+    b .cap_ret
+
+.cap_fail:
+    mov x0, #NOT_MINE
+.cap_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #256
+    ret
+
+// int64_t cmd_comments_add(void): `br comments add ID [TEXT...] [-m MSG] [-f FILE] [--author NAME]`
+FN(cmd_comments_add)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+
+    // Refuse RUST_LOG (non-empty changes stderr logging)
+    ADDR x0, ca_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, .ca_not_mine
+1:
+    mov x0, #CA_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0                     // CA_CTX *ctx
+
+    mov x0, #CMD_COMMENTS_ADD
+    add x1, x19, #CA_LINE
+    bl SYM(line_command)
+    cbnz x0, .ca_not_mine
+
+    // Reject options not yet handled by write_one
+    add x0, x19, #CA_LINE
+    mov w1, #OPT_VERBOSE
+    bl SYM(line_value)
+    cbnz x0, .ca_not_mine
+    add x0, x19, #CA_LINE
+    mov w1, #OPT_DB
+    bl SYM(line_value)
+    cbnz x0, .ca_not_mine
+    add x0, x19, #CA_LINE
+    mov w1, #OPT_PORT_JSONL
+    bl SYM(line_value)
+    cbnz x0, .ca_not_mine
+
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    and w10, w20, #F_JSON
+    str w10, [x19, #CA_IS_JSON]
+    and w11, w20, #F_QUIET
+    str w11, [x19, #CA_IS_QUIET]
+
+    // --no-auto-import and --allow-stale are handled cleanly by rows.S + write.S::w_db_export.
+2:  // If plain text output (neither --json nor -q) and stdout is a TTY -> rich panel (NOT_MINE)
+    ldr w10, [x19, #CA_IS_JSON]
+    cbnz w10, 3f
+    ldr w11, [x19, #CA_IS_QUIET]
+    cbnz w11, 3f
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cbnz x0, .ca_not_mine
+
+3:  // Must have at least 1 positional word (the issue ID)
+    ldr w21, [x19, #(CA_LINE + L_NWORDS)]
+    cbz w21, .ca_not_mine
+    ldr x22, [x19, #(CA_LINE + L_WORDS)]
+
+    // ---- Resolve comment text (S12.2): --file > --message > joined words[1..] ----
+    add x0, x19, #CA_LINE
+    mov w1, #OPT_FILE
+    bl SYM(line_value)
+    cbz x0, 10f
+    add x1, x19, #CA_TEXT
+    bl ca_read_file_text
+    cbnz x0, .ca_not_mine
+    b 20f
+
+10: add x0, x19, #CA_LINE
+    mov w1, #OPT_MESSAGE
+    bl SYM(line_value)
+    cbz x0, 12f
+    mov x23, x0
+    bl ca_c_len
+    stp x23, x0, [x19, #CA_TEXT]
+    b 20f
+
+12: // Join positional words[1..nwords) with single ASCII space
+    cmp w21, #2
+    b.hs 125f
+    mov x9, #CF_NO_TEXT
+    str x9, [x19, #CA_FAULT]
+    b 25f
+125:
+    // Pass 1: total length
+    mov x23, #1                     // i = 1
+    mov x24, #0                     // total
+13: cmp w23, w21
+    b.hs 14f
+    ldr x0, [x22, x23, lsl #3]
+    bl ca_c_len
+    add x24, x24, x0
+    add x23, x23, #1
+    cmp w23, w21
+    b.hs 14f
+    add x24, x24, #1                // space separator
+    b 13b
+14: mov x0, x24
+    bl SYM(arena_alloc)
+    stp x0, x24, [x19, #CA_TEXT]
+    mov x24, x0                     // dst
+    mov x23, #1                     // i = 1
+15: cmp w23, w21
+    b.hs 20f
+    cmp x23, #1
+    b.eq 16f
+    mov w9, #' '
+    strb w9, [x24], #1
+16: ldr x9, [x22, x23, lsl #3]
+17: ldrb w10, [x9], #1
+    cbz w10, 18f
+    strb w10, [x24], #1
+    b 17b
+18: add x23, x23, #1
+    b 15b
+
+20: // Validate comment text: not blank (Unicode White_Space), no NUL bytes (S12.2)
+    ldp x23, x24, [x19, #CA_TEXT]
+    mov x0, x23
+    mov x1, x24
+    bl SYM(write_is_blank)
+    cbz x0, 205f
+    mov x9, #CF_BLANK
+    str x9, [x19, #CA_FAULT]
+    b 25f
+205:
+    mov x9, #0
+21: cmp x9, x24
+    b.hs 25f
+    ldrb w10, [x23, x9]
+    cbz w10, .ca_not_mine           // embedded NUL byte
+    add x9, x9, #1
+    b 21b
+
+25: // ---- Open tracker setup ----
+    add x0, x19, #CA_SETUP
+    bl SYM(setup_open)
+    cbnz x0, .ca_not_mine
+
+    // ---- Resolve comment author (S12.3) ----
+    mov x0, x19
+    bl ca_resolve_author
+    cbnz x0, .ca_not_mine
+
+    // ---- Step 1 pre-lock resolve target issue ----
+    add x0, x19, #CA_SETUP
+    ldr x1, [x22]                   // words[0] = raw issue id
+    add x2, x19, #CA_ISSUE
+    add x3, x19, #CA_ALL
+    bl ca_resolve_id
+    tbnz x0, #63, .ca_not_mine
+    ldr x9, [x19, #(CA_SETUP + SU_BAD_PREFIX)]
+    cbnz x9, .ca_not_mine
+    cbnz x0, 26f
+    ldr x9, [x19, #CA_FAULT]
+    cbnz x9, 26f
+    add x0, x19, #CA_ISSUE
+    bl ca_is_tombstone
+    cbz x0, 27f
+26: add x0, x19, #CA_SETUP
+    mov x1, #0
+    ADDR x2, ca_refuse
+    mov x3, x19
+    bl SYM(write_run)
+    cbnz x0, .ca_ret
+    b .ca_not_mine
+27:
+
+    // ---- Steps 1..5 via write_one ----
+    add x0, x19, #CA_SETUP
+    add x1, x19, #CA_ISSUE
+    ADDR x2, ca_apply
+    mov x3, x19
+    bl SYM(write_one)
+    cbnz x0, .ca_ret                // NOT_MINE or br error status
+
+    // ---- Emit answer (S12.6) ----
+    ldr w9, [x19, #CA_IS_JSON]
+    cbz w9, 40f
+    // JSON: {"id":N,"issue_id":"...","author":"...","text":"...","created_at":"..."}\n
+    ADDR x0, ca_j_id
+    mov x1, #ca_j_id_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #CA_NEW_ID]
+    bl SYM(out_u64)
+    ADDR x0, ca_j_iid
+    mov x1, #ca_j_iid_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #CA_OUT_ID]
+    bl SYM(out_quoted)
+    ADDR x0, ca_j_author
+    mov x1, #ca_j_author_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #CA_AUTHOR]
+    bl SYM(out_quoted)
+    ADDR x0, ca_j_text
+    mov x1, #ca_j_text_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #CA_TEXT]
+    bl SYM(out_quoted)
+    ADDR x0, ca_j_cat
+    mov x1, #ca_j_cat_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #CA_CMT_DATE]
+    bl SYM(out_quoted)
+    ADDR x0, ca_j_end
+    mov x1, #ca_j_end_len
+    bl SYM(out_bytes)
+    mov x0, #0
+    b .ca_ret
+
+40: // Plain text (unless -q)
+    ldr w9, [x19, #CA_IS_QUIET]
+    cbnz w9, 45f
+    ADDR x0, ca_t_added
+    mov x1, #ca_t_added_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #CA_OUT_ID]
+    bl SYM(out_bytes)
+    ADDR x0, ca_t_nl
+    mov x1, #ca_t_nl_len
+    bl SYM(out_bytes)
+45: mov x0, #0
+    b .ca_ret
+
+.ca_not_mine:
+    mov x0, #NOT_MINE
+.ca_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(cmd_comments_add)
+
+NOTE_STACK

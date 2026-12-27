@@ -67,6 +67,29 @@
 #define DATE_ERR_YEAR    5
 #define DATE_ERR_NO_ZONE 6
 
+// Policy struct offsets (matching policy.S & api.h)
+#define PCI_HAS_ACTING  56
+#define PCI_SIZE        88
+#define PCM_ID          0
+#define PCM_FROM        16
+#define PCM_TO          32
+#define PCM_TYPE        48
+#define PCM_CUR_ASGN    64
+#define PCM_PROSP_ASGN  80
+#define PCM_SIZE        96
+#define PCC_SET         0
+#define PCC_MOVES       8
+#define PCC_NMOVES      16
+#define PCC_OCC         24
+#define PCC_NOCC        32
+#define PCC_EXEMPTS     40
+#define PCC_NEXEMPTS    48
+#define PCC_ACTOR       56
+#define PCC_HARNESS     72
+#define PCC_SESSION     88
+#define PCC_NOW_SEC     104
+#define PCC_SIZE        112
+
 // File stat masks
 #define C_S_IFMT        0170000
 #define C_S_IFREG       0100000
@@ -180,7 +203,8 @@
 #define CC_IMPORT_NMADE 408     // u64
 #define CC_IMPORT_FAIL  416     // u64 (1 if Phase 2 dropped any edge -> exit 5)
 #define CC_IMPORT_EMPTY 424     // u64 (1 if markdown file had 0 issues)
-#define CC_SIZE         432
+#define CC_POLICY       432     // POLICY * (loaded inside write_run callback)
+#define CC_SIZE         448
 
 // MD_ITEM: parsed markdown issue (224 bytes)
 #define MI_TITLE        0       // STR (16)
@@ -280,6 +304,8 @@ c_s_true:           .ascii "true"
 c_s_null:           .ascii "null"
 c_s_yaml:           .ascii ".yaml"
 c_s_yml:            .ascii ".yml"
+c_s_table:          .ascii "table"
+c_s_cap_exempts:    .ascii "capacity_exemptions"
 
 // Field names (C strings for errors.S)
 c_f_title:          .asciz "title"
@@ -3373,6 +3399,167 @@ c_emit_dry_human:
 // SECTION 5: Single-issue create & q write_run callback
 // ============================================================================
 
+// c_open_setup(x0 = SETUP *su) -> 0 or NOT_MINE.
+// Calls setup_open first so all standard setup/config/policy faults remain emitted via CTX_FAULT;
+// falls back to setup_open_base only when policy_setup_compat refused a valid non-empty policy.yaml.
+.p2align 2
+c_open_setup:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(setup_open)
+    cbz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+    mov x0, x19
+    bl SYM(setup_open_base)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// c_master_exempt_cb(x0 = const DB_ROW *row, x1 = uint32_t *root_out) -> 1 when table 'capacity_exemptions' found.
+.p2align 2
+c_master_exempt_cb:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+0:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #120
+    b.lo 0b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, c_s_table
+    mov x3, #5
+    bl c_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, c_s_cap_exempts
+    mov x3, #19
+    bl c_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x19]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+
+// c_check_single_capacity(x0 = WRITE_CTX *wc, x1 = C_CTX *cc, x2 = const POLICY *pol) -> 0 ok, >0 emitted err, or NOT_MINE.
+.p2align 2
+c_check_single_capacity:
+    sub sp, sp, #368
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..135]  = POLICY_CAP_INFO (88B)
+    // [sp, #144..239] = POLICY_CAP_MOVE (96B)
+    // [sp, #240..351] = POLICY_CAP_CTX (112B)
+    // [sp, #352..367] = { warns, nwarns } / root+last scratch
+    mov x19, x0                     // wc
+    mov x20, x1                     // cc
+    mov x21, x2                     // pol
+    ldr x22, [x20, #CC_VALS]        // vals
+
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(policy_capacity_info)
+    ldr x9, [sp, #(48 + PCI_HAS_ACTING)]
+    cbnz x9, 95f                    // actor/harness/session scopes need capacity_occupancy rows
+
+    // In DB mode, refuse conservatively if capacity_exemptions table is non-empty
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 1f
+    ldr x0, [x19, #WC_CH_DB]
+    cbz x0, 1f
+    str wzr, [sp, #352]
+    mov w1, #1
+    ADDR x2, c_master_exempt_cb
+    add x3, sp, #352
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldr w1, [sp, #352]
+    cbz w1, 1f
+    ldr x0, [x19, #WC_CH_PAGER]
+    add x2, sp, #360
+    bl SYM(table_last)
+    cbnz x0, 95f
+    ldr x9, [sp, #360]
+    cbnz x9, 95f
+
+1:  // Zero & fill POLICY_CAP_MOVE (96B) and POLICY_CAP_CTX (112B)
+    add x9, sp, #144
+    mov x10, #0
+2:  add x11, x9, x10
+    stp xzr, xzr, [x11]
+    add x10, x10, #16
+    cmp x10, #208
+    b.lo 2b
+
+    ldp x9, x10, [x22, #CV_OUT_ID]
+    stp x9, x10, [sp, #(144 + PCM_ID)]
+    ldp x9, x10, [x22, #CV_STATUS_NORM]
+    stp x9, x10, [sp, #(144 + PCM_TO)]
+    ldp x9, x10, [x22, #CV_TYPE_NORM]
+    stp x9, x10, [sp, #(144 + PCM_TYPE)]
+    ldp x9, x10, [x22, #CV_ASSIGNEE]
+    stp x9, x10, [sp, #(144 + PCM_PROSP_ASGN)]
+
+    ldr x9, [x19, #WC_SET]
+    str x9, [sp, #(240 + PCC_SET)]
+    add x9, sp, #144
+    str x9, [sp, #(240 + PCC_MOVES)]
+    mov x9, #1
+    str x9, [sp, #(240 + PCC_NMOVES)]
+    ldp x9, x10, [x20, #CC_ACTOR]
+    stp x9, x10, [sp, #(240 + PCC_ACTOR)]
+    ldr x9, [x20, #CC_NOW]
+    str x9, [sp, #(240 + PCC_NOW_SEC)]
+
+    stp xzr, xzr, [sp, #352]
+    mov x0, x21
+    add x1, sp, #240
+    add x2, sp, #352
+    add x3, sp, #360
+    bl SYM(policy_check_capacity)
+    cbnz x0, 99f
+    ldr x9, [sp, #360]              // nwarns
+    cbnz x9, 95f                    // soft warnings wrap output JSON -> NOT_MINE for now
+    mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #368
+    ret
+
 // c_single_cb(x0 = WRITE_CTX *wc, x1 = void *more [C_CTX *cc]):
 // Validates config, inputs, parent, labels, deps, external_ref, cycles; generates ID;
 // populates ISSUE + calls change_issue (unless dry-run).
@@ -3427,6 +3614,13 @@ c_single_cb:
     add x0, x20, #CC_NOW
     add x1, x21, #CV_NOW_STR
     bl SYM(write_date_str)
+
+    // 0. Load & validate policy.yaml (emits GH #515 unknown-key warning once)
+    str xzr, [x20, #CC_POLICY]
+    add x0, x20, #CC_SETUP
+    add x1, x20, #CC_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .csc_ret
 
     // 0. `br q` validates non-empty title right after startup lock/storage open, before config/estimate!
     tbz x22, #CB_IS_Q, 0f
@@ -3588,9 +3782,28 @@ c_single_cb:
     ldr x9, [sp, #136]
     cbnz x9, 67f
     b .csc_nm
-66: ldr x0, [sp, #320]              // set
+66: ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 661f
+    ldr x0, [sp, #320]              // set
     add x1, sp, #128
     bl SYM(id_first_prefix)
+    b 67f
+661: // --no-db: exact br prefix resolution (raw JSONL first non-"tombstone" id, else folder name)
+    stp xzr, xzr, [sp, #144]        // empty settings STR
+    mov x2, #0                      // jsonl STR* (0 if absent)
+    ldr w9, [x20, #(CC_SETUP + SU_HAS_JSONL)]
+    cbz w9, 662f
+    ldr x0, [x20, #(CC_SETUP + SU_JSONL)]
+    add x1, sp, #160
+    bl SYM(file_map)
+    tbnz x0, #63, .csc_nm
+    add x2, sp, #160
+662:
+    add x0, sp, #144
+    ldr x1, [x20, #(CC_SETUP + SU_DIR)]
+    add x3, sp, #128
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .csc_nm
 67: // Prefix for ID resolution defaults to "br" if empty
     ldp x9, x10, [sp, #128]
     cbnz x10, 68f
@@ -4295,19 +4508,45 @@ c_single_cb:
     mov x0, #0
     b .csc_ret
 
-95: // 18. Real write pre-guards for shared-module gaps (BEFORE touching pager/DB!):
-    // - --no-db write: write_run's --no-db exporter only replaces existing issues, doesn't append new ones yet.
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, .csc_nm
-    // - --ephemeral or -wisp- ID: tables.S::change_issue currently marks dirty_issues for wisps.
-    tbnz x22, #CB_IS_EPHEMERAL, .csc_nm
-    ldp x0, x1, [x21, #CV_OUT_ID]
-    bl SYM(id_is_wisp)
-    cbnz x0, .csc_nm
-    // - empty --external-ref "": tables.S stores NULL and export.S omits empty external_ref.
-    tbz x22, #CB_HAS_EXT_REF, 955f
-    ldr x9, [x21, #(CV_EXT_REF + 8)]
-    cbz x9, .csc_nm
+95: // 18. Workflow policy checks (status strictness, initial/entry routes, capacity) before DB/JSONL mutation
+    ldr x26, [x20, #CC_POLICY]
+    cbz x26, 955f
+    mov x0, x26
+    ldp x1, x2, [x21, #CV_STATUS_NORM]
+    bl SYM(policy_validate_status)
+    cbnz x0, .csc_ret
+    // has_related = 1 iff any resolved non-external dependency/parent exists in CC_RES_DEPS
+    mov x4, #0
+    ldr x27, [x20, #CC_RES_DEPS]
+    ldr x28, [x20, #CC_NRES_DEPS]
+    mov x9, #0
+951:
+    cmp x9, x28
+    b.hs 953f
+    mov x10, #CD_SIZE
+    madd x11, x9, x10, x27
+    ldr x12, [x11, #CD_IS_EXT]
+    cbnz x12, 952f
+    mov x4, #1
+    b 953f
+952:
+    add x9, x9, #1
+    b 951b
+953:
+    mov x0, x26
+    add x1, x21, #CV_STATUS_NORM
+    ldr x2, [x20, #CC_VALID_LABELS]
+    ldr x3, [x20, #CC_NVALID_LBL]
+    bl SYM(policy_check_initial)
+    cbnz x0, .csc_ret
+    mov x0, x26
+    bl SYM(policy_has_capacity)
+    cbz x0, 955f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x26
+    bl c_check_single_capacity
+    cbnz x0, .csc_ret
 
 955: // 19. Build new ISSUE struct in arena (ISSUE_SIZE = 640 bytes, zeroed)
     mov x0, #ISSUE_SIZE
@@ -4376,6 +4615,9 @@ c_single_cb:
 965: // Priority, bits, minutes, numeric dates
     ldr w9, [x20, #CC_PRIO]
     str w9, [x26, #I_PRIORITY]
+    tbz x22, #CB_IS_EPHEMERAL, 9655f
+    orr w27, w27, #IB_WISP
+9655:
     tbz x22, #CB_HAS_EST, 966f
     orr w27, w27, #IB_MINUTES
     ldr x9, [x20, #CC_EST]
@@ -4438,14 +4680,16 @@ c_single_cb:
     add x28, x28, #1
     b 97b
 
-98: // 20. Apply DB write via tables.S::change_issue(ch, before=0, after=iss)!
+98: // 20. Apply DB write via tables.S::change_issue(ch, before=0, after=iss) unless --no-db!
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 980f
     add x0, x19, #WC_CHANGE
     mov x1, #0
     mov x2, x26
     bl SYM(change_issue)
     cbnz x0, .csc_nm
 
-    // 21. For `br q`: append skipped-label warnings now that creation succeeded
+980: // 21. For `br q`: append skipped-label warnings now that creation succeeded
     ldr x9, [sp, #344]
     cbz x9, 99f
     ldr x23, [x20, #CC_NRAW_LABELS]
@@ -6516,6 +6760,22 @@ c_import_cb:
     add x1, x21, #CV_NOW_STR
     bl SYM(write_date_str)
 
+    // 0. Load & validate policy.yaml (unknown-key warning; refuse strict/capacity bulk imports conservatively)
+    str xzr, [x20, #CC_POLICY]
+    add x0, x20, #CC_SETUP
+    add x1, x20, #CC_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .cic_ret
+    ldr x26, [x20, #CC_POLICY]
+    cbz x26, 05f
+    mov x0, x26
+    bl SYM(policy_is_strict)
+    cbnz x0, .cic_nm
+    mov x0, x26
+    bl SYM(policy_has_capacity)
+    cbnz x0, .cic_nm
+05:
+
     // 1. Conflict checks: title and --external-ref
     tbz x22, #CB_HAS_TITLE, 1f
     ADDR x0, c_f_file
@@ -6680,9 +6940,28 @@ c_import_cb:
     cbnz x9, 269f
     b .cic_nm
 268:
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 2681f
     ldr x0, [x19, #WC_SET]
     add x1, sp, #128
     bl SYM(id_first_prefix)
+    b 269f
+2681:
+    stp xzr, xzr, [sp, #160]        // empty settings STR
+    mov x2, #0
+    ldr w9, [x20, #(CC_SETUP + SU_HAS_JSONL)]
+    cbz w9, 2682f
+    ldr x0, [x20, #(CC_SETUP + SU_JSONL)]
+    add x1, sp, #176
+    bl SYM(file_map)
+    tbnz x0, #63, .cic_nm
+    add x2, sp, #176
+2682:
+    add x0, sp, #160
+    ldr x1, [x20, #(CC_SETUP + SU_DIR)]
+    add x3, sp, #128
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .cic_nm
 269:
     ldp x9, x10, [sp, #128]
     cbnz x10, 270f
@@ -7215,6 +7494,9 @@ c_import_cb:
 363:
     ldr w9, [sp, #480]
     str w9, [x25, #I_PRIORITY]
+    tbz x22, #CB_IS_EPHEMERAL, 3635f
+    orr w26, w26, #IB_WISP
+3635:
     tbz x22, #CB_HAS_EST, 364f
     orr w26, w26, #IB_MINUTES
     ldr x9, [x20, #CC_EST]
@@ -7752,26 +8034,11 @@ c_import_cb:
 60: // ========================================================================
     // Pre-write guards BEFORE touching pager/DB (zero disk writes on NOT_MINE!)
     // ========================================================================
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, .cic_nm
-    tbnz x22, #CB_IS_EPHEMERAL, .cic_nm
     // Phase 2 bulk deps leave blocked_cache_state='stale' in br 0.7.6, whereas tables.S::change_done rebuilds it!
     ldr x9, [sp, #520]
     cbnz x9, .cic_nm
-    // Refuse if any created ID contains "-wisp-"
-    mov x24, #0
-61: cmp x24, x23
-    b.hs 62f
-    ldr x9, [sp, #400]
-    mov x10, #MM_SIZE
-    madd x25, x24, x10, x9
-    ldp x0, x1, [x25, #MM_ID]
-    bl SYM(id_is_wisp)
-    cbnz x0, .cic_nm
-    add x24, x24, #1
-    b 61b
 
-62: // Commit all Phase 1 issues via tables.S::change_issue(ch, 0, made[i].issue)
+62: // Commit all Phase 1 issues via tables.S::change_issue(ch, 0, made[i].issue) unless --no-db
     lsl x0, x23, #3
     bl SYM(arena_alloc)
     mov x26, x0                     // const ISSUE **changed_ptrs
@@ -7783,11 +8050,14 @@ c_import_cb:
     madd x25, x24, x10, x9
     ldr x27, [x25, #MM_ISSUE]
     str x27, [x26, x24, lsl #3]
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 635f
     add x0, x19, #WC_CHANGE
     mov x1, #0
     mov x2, x27
     bl SYM(change_issue)
     cbnz x0, .cic_nm
+635:
     add x24, x24, #1
     b 63b
 
@@ -8164,9 +8434,9 @@ FN(cmd_create)
     add x3, x19, #CC_NRAW_DEPS
     bl c_split_commas
 
-70: // Open tracker setup first (resolves BEADS_DIR, parent traversal, .beads/redirect; refuses policy.yaml/routes.jsonl)
+70: // Open tracker setup first (resolves BEADS_DIR, parent traversal, .beads/redirect; allows policy.yaml)
     add x0, x19, #CC_SETUP
-    bl SYM(setup_open)
+    bl c_open_setup
     cbnz x0, .cc_nm
 
     // Sync config/env no_db into CC_FLAGS and g_ctx.CTX_FLAGS
@@ -8547,7 +8817,7 @@ FN(cmd_q)
     stp xzr, xzr, [x20, #CV_REPO_PATH]
 
     add x0, x19, #CC_SETUP
-    bl SYM(setup_open)
+    bl c_open_setup
     cbnz x0, .cq_nm
 
     // Sync config/env no_db into CC_FLAGS and g_ctx.CTX_FLAGS

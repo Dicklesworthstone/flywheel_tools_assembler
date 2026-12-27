@@ -49,7 +49,7 @@ ISSUES = [
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+")          # a process and its time in the name of a file, and a file's age
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|\d+(?=s old \()")     # a process and its time in the name of a file, a file's age
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
 WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode", "--git")
@@ -202,6 +202,14 @@ def compare(port, words, base):
     return out
 
 
+def tried(port, words, base):
+    """a tracker that can't be made is this line's fault, and doesn't stop the others. It counts as different"""
+    try:
+        return compare(port, words, base)
+    except (subprocess.CalledProcessError, sqlite3.Error) as error:
+        return [f"no tracker: {error}", *str(getattr(error, "stderr", None) or b"").splitlines()[:3]]
+
+
 def lines_of(file, only):
     names = {}
     for line in pathlib.Path(file).read_text().splitlines():
@@ -241,9 +249,9 @@ def main():
         if keep:
             base = keep / f"{number:04d}"
             base.mkdir(parents=True)
-            return compare(port, line, base)
+            return tried(port, line, base)
         with tempfile.TemporaryDirectory(prefix="pairs") as folder:
-            return compare(port, line, pathlib.Path(folder).resolve())
+            return tried(port, line, pathlib.Path(folder).resolve())
 
     same = refused = 0
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:

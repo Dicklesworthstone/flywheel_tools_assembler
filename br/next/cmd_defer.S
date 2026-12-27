@@ -5,6 +5,26 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "line.h"
+#include "db.h"
+
+// POLICY_MOVE_CTX offsets (matching policy.S & api.h)
+#define PMC_ID          0
+#define PMC_FROM        16
+#define PMC_TO          32
+#define PMC_TYPE        48
+#define PMC_ACCEPT      64
+#define PMC_PREREQ      80
+#define PMC_DESC        96
+#define PMC_DESIGN      112
+#define PMC_NOTES       128
+#define PMC_LABELS      144
+#define PMC_NLABELS     152
+#define PMC_PRIO        160
+#define PMC_COMMENT     168
+#define PMC_HAS_CMT     184
+#define PMC_SIZE        192
+#define PMF_CHECK_GRAPH         1
+#define PMF_HAS_DB_GATE_HISTORY 2
 
 // WRITE_CTX offsets (matching write.S)
 #define WC_SET          0       // SET *
@@ -82,7 +102,8 @@
 #define DF_NSKIPPED     152     // u64
 #define DF_LINE         160     // LINE (32 bytes)
 #define DF_SETUP        192     // SETUP (128 bytes)
-#define DF_SIZE         320
+#define DF_POLICY       320     // POLICY *
+#define DF_SIZE         336
 
 RODATA
 df_env_rust_log:    .asciz "RUST_LOG="
@@ -98,6 +119,8 @@ df_lit_tombstone:   .ascii "tombstone"
 df_lit_deferred:    .ascii "deferred"
 df_lit_open:        .ascii "open"
 df_lit_utc_plus:    .ascii "+00:00"
+df_lit_table:       .ascii "table"
+df_lit_ghist:       .ascii "gate_result_history"
 
 // Error fields & messages (exact br 0.7.6)
 df_f_ids:           .asciz "ids"
@@ -766,6 +789,317 @@ df_max_comment_id:
     b 1b
 4:  ret
 
+// df_open_setup(x0 = DF_CTX *ctx) -> 0 or NOT_MINE.
+// Calls setup_open first to preserve all standard faults; if policy_setup_compat refused a valid policy.yaml,
+// falls back to setup_open_base and verifies routes.jsonl has no external targets for positional IDs.
+.p2align 2
+df_open_setup:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64]      = ROUTES *rt
+    // [sp, #72..87]  = STR word
+    // [sp, #88..103] = STR target_dir
+    // [sp, #104]     = u64 is_local
+    mov x19, x0                     // ctx
+    add x0, x19, #DF_SETUP
+    bl SYM(setup_open)
+    cbz x0, 80f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 95f
+    add x0, x19, #DF_SETUP
+    bl SYM(setup_open_base)
+    cbnz x0, 95f
+    // Validate routes: if any routes configured, every positional ID must resolve locally
+    str xzr, [sp, #64]
+    add x0, x19, #DF_SETUP
+    add x1, sp, #64
+    bl SYM(routes_load)
+    cbnz x0, 95f
+    ldr x20, [sp, #64]              // rt
+    cbz x20, 80f
+    ldr w21, [x19, #(DF_LINE + L_NWORDS)]
+    cbz w21, 80f                    // empty IDs fails validation before routing
+    ldr x22, [x19, #(DF_LINE + L_WORDS)]
+    mov x23, #0
+1:  cmp x23, x21
+    b.hs 80f
+    ldr x24, [x22, x23, lsl #3]
+    mov x0, x24
+    bl df_c_len
+    stp x24, x0, [sp, #72]
+    mov x0, x20
+    add x1, sp, #72
+    add x2, sp, #88
+    add x3, sp, #104
+    bl SYM(routes_resolve_one)
+    cbnz x0, 95f
+    ldr x9, [sp, #104]
+    cbz x9, 95f                     // external route -> NOT_MINE
+    add x23, x23, #1
+    b 1b
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// df_master_ghist_cb(x0 = const DB_ROW *row, x1 = uint32_t *root_out) -> 1 when table 'gate_result_history' found.
+.p2align 2
+df_master_ghist_cb:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+0:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #120
+    b.lo 0b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, df_lit_table
+    mov x3, #5
+    bl df_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, df_lit_ghist
+    mov x3, #19
+    bl df_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x19]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+
+// df_check_policy_batch(x0 = WRITE_CTX *wc, x1 = DF_CTX *ctx) -> 0 ok, >0 emitted err, or NOT_MINE.
+// Enforces br's exact enforce_workflow_transition_batch_in_tx order on planned[0..nplanned-1]:
+// per item: policy_validate_status (if explicit target status), same-status --transition-comment rejection,
+// then policy_check_move (transitions, class_transitions, required_fields, gates).
+.p2align 2
+df_check_policy_batch:
+    sub sp, sp, #384
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
+    // [sp, #288..335] = STR parts[3] (48B)
+    // [sp, #336..351] = STR msg (16B)
+    // [sp, #352]      = pm_flags
+    // [sp, #360]      = root / last scratch
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    ldr x21, [x20, #DF_POLICY]      // pol (may be 0)
+    ldr x22, [x20, #DF_PLANNED]
+    ldr x23, [x20, #DF_NPLANNED]
+
+    mov x24, #PMF_CHECK_GRAPH
+    cbz x21, 5f
+    mov x0, x21
+    bl SYM(policy_has_capacity)
+    cbnz x0, 95f                    // capacity handled in next batch
+
+    // Detect DB gate_result_history rows when workflow.gates is non-empty
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 5f
+    mov x0, x21
+    bl SYM(policy_has_gates)
+    cbz x0, 5f
+    ldr x0, [x19, #WC_CH_DB]
+    cbz x0, 5f
+    str wzr, [sp, #360]
+    mov w1, #1
+    ADDR x2, df_master_ghist_cb
+    add x3, sp, #360
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldr w1, [sp, #360]
+    cbz w1, 5f
+    ldr x0, [x19, #WC_CH_PAGER]
+    add x2, sp, #368
+    bl SYM(table_last)
+    cbnz x0, 95f
+    ldr x9, [sp, #368]
+    cbz x9, 5f
+    orr x24, x24, #PMF_HAS_DB_GATE_HISTORY
+
+5:  str x24, [sp, #352]
+    mov x25, #0                     // i
+10: cmp x25, x23
+    b.hs 80f
+    mov x9, #DP_SIZE
+    madd x26, x25, x9, x22          // DF_PLAN *pl
+    ldr x9, [x20, #DF_IS_DEFER]
+    cbz x9, 30f
+
+    // ---- defer: target status is always "deferred" ----
+    cbz x21, 12f
+    mov x0, x21
+    ADDR x1, df_lit_deferred
+    mov x2, #8
+    bl SYM(policy_validate_status)
+    cbnz x0, 99f
+12: ldr x9, [x26, #DP_WAS_DEFERRED]
+    cbz x9, 20f
+    // Already deferred -> same-status update: reject --transition-comment, skip transition rules
+    ldr x9, [x20, #DF_HAS_CMT]
+    cbz x9, 50f
+    ADDR x9, df_e_same1
+    mov x10, #df_e_same1_len
+    stp x9, x10, [sp, #288]
+    ldp x9, x10, [x26, #DP_ID]
+    stp x9, x10, [sp, #304]
+    ADDR x9, df_e_same2
+    mov x10, #df_e_same2_len
+    stp x9, x10, [sp, #320]
+    add x0, sp, #288
+    mov x1, #3
+    add x2, sp, #336
+    bl df_cat
+    ADDR x0, df_f_status
+    ldp x1, x2, [sp, #336]
+    bl SYM(error_validation)
+    b 99f
+
+20: // Real transition: DP_PREV_STATUS -> "deferred"
+    cbz x21, 50f
+    ADDR x27, df_lit_deferred
+    mov x28, #8
+    b 40f
+
+30: // ---- undefer: target status is "open" iff DP_WAS_DEFERRED == 1 ----
+    ldr x9, [x26, #DP_WAS_DEFERRED]
+    cbnz x9, 32f
+    // Not changing status (only clearing defer_until)
+    ldr x9, [x20, #DF_HAS_CMT]
+    cbnz x9, 95f
+    b 50f
+32: cbz x21, 50f
+    mov x0, x21
+    ADDR x1, df_lit_open
+    mov x2, #4
+    bl SYM(policy_validate_status)
+    cbnz x0, 99f
+    ADDR x27, df_lit_open
+    mov x28, #4
+
+40: // Build POLICY_MOVE_CTX at [sp, #96..287] for target (x27, x28)
+    add x9, sp, #96
+    mov x10, #0
+41: add x11, x9, x10
+    stp xzr, xzr, [x11]
+    add x10, x10, #16
+    cmp x10, #PMC_SIZE
+    b.lo 41b
+
+    ldr x9, [x19, #WC_SET]
+    ldr x9, [x9, #S_ISSUES]
+    ldr x10, [x26, #DP_SET_IDX]
+    mov x11, #ISSUE_SIZE
+    madd x24, x10, x11, x9          // const ISSUE *iss
+
+    ldp x9, x10, [x26, #DP_ID]
+    stp x9, x10, [sp, #(96 + PMC_ID)]
+    ldp x9, x10, [x26, #DP_PREV_STATUS]
+    stp x9, x10, [sp, #(96 + PMC_FROM)]
+    stp x27, x28, [sp, #(96 + PMC_TO)]
+
+    mov x0, x24
+    mov x1, #I_TYPE
+    add x2, sp, #(96 + PMC_TYPE)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x24
+    mov x1, #I_ACCEPTANCE
+    add x2, sp, #(96 + PMC_ACCEPT)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x24
+    mov x1, #I_PREREQUISITES
+    add x2, sp, #(96 + PMC_PREREQ)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x24
+    mov x1, #I_DESCRIPTION
+    add x2, sp, #(96 + PMC_DESC)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x24
+    mov x1, #I_DESIGN
+    add x2, sp, #(96 + PMC_DESIGN)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+    mov x0, x24
+    mov x1, #I_NOTES
+    add x2, sp, #(96 + PMC_NOTES)
+    bl SYM(issue_text)
+    cbnz x0, 95f
+
+    ldr x9, [x24, #I_LABELS]
+    ldr w10, [x24, #I_NLABELS]
+    str x9, [sp, #(96 + PMC_LABELS)]
+    str x10, [sp, #(96 + PMC_NLABELS)]
+    ldr w9, [x24, #I_PRIORITY]
+    str x9, [sp, #(96 + PMC_PRIO)]
+    ldr x9, [x20, #DF_HAS_CMT]
+    str x9, [sp, #(96 + PMC_HAS_CMT)]
+    cbz x9, 42f
+    ldp x9, x10, [x20, #DF_CMT_RAW]
+    stp x9, x10, [sp, #(96 + PMC_COMMENT)]
+42: mov x0, x21
+    add x1, sp, #96
+    ldr x2, [sp, #352]              // pm_flags
+    mov x3, #0
+    mov x4, #0
+    bl SYM(policy_check_move)
+    cbnz x0, 99f
+
+50: add x25, x25, #1
+    b 10b
+
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #384
+    ret
+
 // ============================================================================
 // SECTION 2: Shared write_run callback for `defer` and `undefer`
 // ============================================================================
@@ -807,7 +1141,14 @@ df_write_cb:
     bl SYM(error_validation)
     b .dwc_ret
 
-1:  // 2. For `defer`, parse --until if given (before resolving IDs, matching br)
+1:  // 1b. Load & validate policy.yaml (emits GH #515 unknown-key warning once)
+    str xzr, [x20, #DF_POLICY]
+    add x0, x20, #DF_SETUP
+    add x1, x20, #DF_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .dwc_ret
+
+    // 2. For `defer`, parse --until if given (before resolving IDs, matching br)
     ldr x9, [x20, #DF_IS_DEFER]
     cbz x9, 5f
     ldr x9, [x20, #DF_HAS_UNTIL]
@@ -1083,36 +1424,11 @@ df_write_cb:
 24: add x23, x23, #1
     b 22b
 
-25: // 5b. For `defer` with --transition-comment, reject any already-deferred target
-    ldr x9, [x20, #DF_IS_DEFER]
-    cbz x9, 28f
-    ldr x9, [x20, #DF_HAS_CMT]
-    cbz x9, 28f
-    mov x23, #0
-26: cmp x23, x22
-    b.hs 28f
-    mov x9, #DP_SIZE
-    madd x24, x23, x9, x21
-    ldr x10, [x24, #DP_WAS_DEFERRED]
-    cbz x10, 27f
-    ADDR x9, df_e_same1
-    mov x10, #df_e_same1_len
-    stp x9, x10, [sp, #144]
-    ldp x9, x10, [x24, #DP_ID]
-    stp x9, x10, [sp, #160]
-    ADDR x9, df_e_same2
-    mov x10, #df_e_same2_len
-    stp x9, x10, [sp, #176]
-    add x0, sp, #144
-    mov x1, #3
-    add x2, sp, #224
-    bl df_cat
-    ADDR x0, df_f_status
-    ldp x1, x2, [sp, #224]
-    bl SYM(error_validation)
-    b .dwc_ret
-27: add x23, x23, #1
-    b 26b
+25: // 5b. Policy status/transition/gate/required-field checks + same-status comment check (before comment validation!)
+    mov x0, x19
+    mov x1, x20
+    bl df_check_policy_batch
+    cbnz x0, .dwc_ret
 
 28: // 5c. Per-target comment validation + comment ID room + updated_at >= created_at
     ldr x0, [x19, #WC_SET]
@@ -1256,6 +1572,10 @@ df_write_cb:
     bic x9, x9, x10
     str x9, [x26, #I_RAW]
     ldr w9, [x26, #I_BITS]
+    tst w9, #IB_TERMINAL
+    b.eq 391f
+    str xzr, [x26, #I_BYPASS]       // reopened: what is known of its close goes
+391:
     bic w9, w9, #IB_TERMINAL
     str w9, [x26, #I_BITS]
     mov x0, x26
@@ -1550,8 +1870,8 @@ df_run:
     ldr x9, [x9, #CTX_FLAGS]
     tbz x9, #1, .dfr_not_mine       // DB mode DATE_ERR_YEAR -> NOT_MINE untouched
 
-55: add x0, x20, #DF_SETUP
-    bl SYM(setup_open)
+55: mov x0, x20
+    bl df_open_setup
     cbnz x0, .dfr_not_mine
 
     // If plain TTY panel would be printed -> NOT_MINE (panel.S not in HEAD yet)
@@ -1563,7 +1883,10 @@ df_run:
     cbnz x0, .dfr_not_mine
 
 6:  add x0, x20, #DF_SETUP
-    mov x1, #0
+    ldr w9, [x20, #(DF_LINE + L_NWORDS)]
+    cmp w9, #0
+    mov x9, #WRF_EARLY
+    csel x1, x9, xzr, eq
     ADDR x2, df_write_cb
     mov x3, x20
     bl SYM(write_run)

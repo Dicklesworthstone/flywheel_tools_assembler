@@ -36,6 +36,8 @@
 #define DL_MODE_PURGE_DRY   3
 #define DL_MODE_PURGE_EMPTY 4
 #define DL_MODE_SOFT        5
+#define DL_MODE_HARD        6
+#define DL_MODE_PURGE       7
 
 #define DL_MOST_TOUCHED     4096
 #define DL_MAX_FROM_FILE    (16 * 1024 * 1024)
@@ -66,7 +68,9 @@
 #define DL_LINE         184     // LINE (32 bytes)
 #define DL_SETUP        216     // SETUP (128 bytes)
 #define DL_PRECHECK     344     // u64 (1 during pre-lock read-only capability check)
-#define DL_SIZE         368
+#define DL_LABELS_REM   352     // u64
+#define DL_EVENTS_REM   360     // u64
+#define DL_SIZE         384
 
 RODATA
 dl_env_rust_log:    .asciz "RUST_LOG="
@@ -96,7 +100,9 @@ TEXT_LIT dl_j_arr_end,      "]}\n"
 TEXT_LIT dl_j_res_open,     "{\"deleted\":["
 TEXT_LIT dl_j_del_cnt,      "],\"deleted_count\":"
 TEXT_LIT dl_j_deps_rem,     ",\"dependencies_removed\":"
-TEXT_LIT dl_j_lbl_ev_ref,   ",\"labels_removed\":0,\"events_removed\":0,\"references_updated\":0,\"orphaned_issues\":["
+TEXT_LIT dl_j_lbl_rem,      ",\"labels_removed\":"
+TEXT_LIT dl_j_ev_rem,       ",\"events_removed\":"
+TEXT_LIT dl_j_ref_orph,     ",\"references_updated\":0,\"orphaned_issues\":["
 TEXT_LIT dl_j_comma,        ","
 
 // Plain text literals
@@ -123,6 +129,9 @@ TEXT_LIT dl_t_pdry_none,    "Dry-run: no tombstones to purge.\n"
 TEXT_LIT dl_t_pdry_hdr1,    "Dry-run: Would purge "
 TEXT_LIT dl_t_pdry_hdr2,    " tombstone(s):\n"
 TEXT_LIT dl_t_p_none,       "\xe2\x9c\x93 No tombstones to purge.\n"
+TEXT_LIT dl_t_p_hdr1,       "\xe2\x9c\x93 Purged "
+TEXT_LIT dl_t_p_hdr2,       " tombstone(s)\n"
+dl_lit_routes_suf:          .ascii "/routes.jsonl"
 
 .macro LPUT lit
     ADDR x0, \lit
@@ -852,6 +861,353 @@ dl_collect_marked_ids:
 // SECTION 3: write_run callback for `delete`
 // ============================================================================
 
+// dl_collect_nbrs(x0 = SET *, x1 = uint64_t u_idx, x2 = STR **out_arr, x3 = uint64_t *out_cnt):
+// Collects deduplicated valid neighbor IDs (outgoing valid targets + incoming valid sources) of issue u_idx,
+// matching deleting.rt::neighbors_of.
+.p2align 2
+dl_collect_nbrs:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]  = out_arr ptr
+    // [sp, #104] = out_cnt ptr
+    mov x19, x0                     // set
+    mov x20, x1                     // u_idx
+    stp x2, x3, [sp, #96]
+
+    // Allocate capacity = 32 initially (grow if needed)
+    mov x21, #32                    // cap
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    mov x22, x0                     // arr
+    mov x23, #0                     // cnt
+
+    // Target u_id = issues[u_idx].I_ID
+    ldr x24, [x19, #S_ISSUES]
+    mov x9, #ISSUE_SIZE
+    madd x25, x20, x9, x24          // u_iss
+
+    // 1. Outgoing valid targets of u_iss
+    ldr x26, [x25, #I_DEPS]
+    ldr w27, [x25, #I_NDEPS]
+1:  cbz w27, 10f
+    mov x0, x19
+    ldp x1, x2, [x26, #D_TARGET]
+    bl dl_is_valid_target
+    cbz x0, 2f
+    mov x0, x22
+    mov x1, x23
+    ldp x2, x3, [x26, #D_TARGET]
+    bl dl_strs_has
+    cbnz x0, 2f
+    cmp x23, x21
+    b.lo 15f
+    lsl x21, x21, #1
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    mov x9, #0
+14: cmp x9, x23
+    b.hs 145f
+    add x10, x22, x9, lsl #4
+    ldp x11, x12, [x10]
+    add x10, x0, x9, lsl #4
+    stp x11, x12, [x10]
+    add x9, x9, #1
+    b 14b
+145:
+    mov x22, x0
+15: add x9, x22, x23, lsl #4
+    ldp x10, x11, [x26, #D_TARGET]
+    stp x10, x11, [x9]
+    add x23, x23, #1
+2:  add x26, x26, #DEP_SIZE
+    sub w27, w27, #1
+    b 1b
+
+10: // 2. Incoming valid sources pointing to u_iss->I_ID
+    ldr x28, [x19, #S_COUNT]
+    mov x27, #0                     // w = 0..S_COUNT-1
+11: cmp x27, x28
+    b.hs 30f
+    mov x9, #ISSUE_SIZE
+    madd x9, x27, x9, x24           // w_iss
+    ldr w10, [x9, #I_BITS]
+    tbnz w10, #2, 19f               // skip wisp
+    ldr x26, [x9, #I_DEPS]
+    ldr w10, [x9, #I_NDEPS]
+    cbz w10, 19f
+13: cbz w10, 19f
+    // Compare dep.target == u_iss->I_ID (inline loop? Use dl_str_eq -> save w10? Use callee-saved? We have no free callee-saved!)
+    // Check length & bytes inline (pure leaf, no bl!):
+    ldp x11, x12, [x26, #D_TARGET]
+    ldp x13, x14, [x25, #I_ID]
+    cmp x12, x14
+    b.ne 135f
+    mov x15, #0
+131:
+    cmp x15, x12
+    b.hs 136f
+    ldrb w0, [x11, x15]
+    ldrb w1, [x13, x15]
+    cmp w0, w1
+    b.ne 135f
+    add x15, x15, #1
+    b 131b
+135:
+    add x26, x26, #DEP_SIZE
+    sub w10, w10, #1
+    b 13b
+136:
+    // Matched! w_iss has a valid link to u_iss (since u_iss is in set). Add w_iss->I_ID if not in arr.
+    mov x9, #ISSUE_SIZE
+    madd x26, x27, x9, x24          // w_iss
+    mov x0, x22
+    mov x1, x23
+    ldp x2, x3, [x26, #I_ID]
+    bl dl_strs_has
+    cbnz x0, 19f
+    cmp x23, x21
+    b.lo 17f
+    lsl x21, x21, #1
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    mov x9, #0
+16: cmp x9, x23
+    b.hs 165f
+    add x10, x22, x9, lsl #4
+    ldp x11, x12, [x10]
+    add x10, x0, x9, lsl #4
+    stp x11, x12, [x10]
+    add x9, x9, #1
+    b 16b
+165:
+    mov x22, x0
+17: add x9, x22, x23, lsl #4
+    ldp x10, x11, [x26, #I_ID]
+    stp x10, x11, [x9]
+    add x23, x23, #1
+19: add x27, x27, #1
+    b 11b
+
+30: ldp x9, x10, [sp, #96]
+    str x22, [x9]
+    str x23, [x10]
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// dl_hard_events_est(x0 = SET *, x1 = const uint8_t *in_final, x2 = const uint64_t *final_idxs,
+//                    x3 = uint64_t nfinal, x4 = uint64_t *out_est) -> 0 deterministic (*out_est set), -1 non-deterministic (DISC-052).
+.p2align 2
+dl_hard_events_est:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]  = out_est
+    // [sp, #104] = nbrs_arr
+    // [sp, #112] = nbrs_cnt
+    // [sp, #120] = back_arr
+    // [sp, #128] = back_cnt
+    mov x19, x0                     // set
+    mov x20, x1                     // in_final
+    mov x21, x2                     // final_idxs
+    mov x22, x3                     // nfinal
+    str x4, [sp, #96]
+    mov x23, #0                     // count = 0
+    mov x24, #0                     // k = 0..nfinal-1
+
+1:  cmp x24, x22
+    b.hs 8f
+    ldr x25, [x21, x24, lsl #3]     // u = final_idxs[k]
+    mov x0, x19
+    mov x1, x25
+    add x2, sp, #104
+    add x3, sp, #112
+    bl dl_collect_nbrs
+    ldp x26, x27, [sp, #104]        // nbrs, nnbrs
+    cbz x27, 7f                     // 0 neighbors -> +0
+
+    // Check if all neighbors are outside in_final
+    mov x28, #0                     // i = 0..nnbrs-1
+2:  cmp x28, x27
+    b.hs 3f                         // all outside -> +1!
+    mov x0, x19
+    add x9, x26, x28, lsl #4
+    ldp x1, x2, [x9]
+    bl SYM(set_find)
+    tbnz x0, #63, 25f               // external -> outside
+    ldrb w9, [x20, x0]
+    cbnz w9, 4f                     // inside in_final!
+25: add x28, x28, #1
+    b 2b
+3:  add x23, x23, #1
+    b 7f
+
+4:  // Has neighbor inside in_final: deterministic iff isolated 2-node pair!
+    cmp x27, #1
+    b.ne 9f                         // >=2 neighbors with >=1 inside -> non-deterministic
+    // Single neighbor other = nbrs[0]; must be in in_final and != u
+    mov x0, x19
+    ldp x1, x2, [x26]
+    bl SYM(set_find)
+    tbnz x0, #63, 9f
+    mov x28, x0                     // other_idx
+    ldrb w9, [x20, x28]
+    cbz w9, 9f
+    cmp x28, x25
+    b.eq 9f                         // self-loop -> non-deterministic
+    // Collect other's neighbors: must have len == 1 and equal u's ID
+    mov x0, x19
+    mov x1, x28
+    add x2, sp, #120
+    add x3, sp, #128
+    bl dl_collect_nbrs
+    ldp x9, x10, [sp, #120]
+    cmp x10, #1
+    b.ne 9f
+    mov x0, x19
+    ldp x1, x2, [x9]
+    bl SYM(set_find)
+    cmp x0, x25
+    b.ne 9f
+    // Isolated pair {u, other}: count +1 iff index_in(u) < index_in(other)
+    mov x9, #0
+5:  cmp x9, x22
+    b.hs 9f
+    ldr x10, [x21, x9, lsl #3]
+    cmp x10, x28
+    b.eq 6f
+    add x9, x9, #1
+    b 5b
+6:  cmp x24, x9
+    b.hs 7f
+    add x23, x23, #1
+
+7:  add x24, x24, #1
+    b 1b
+
+8:  ldr x9, [sp, #96]
+    cbz x9, 85f
+    str x23, [x9]
+85: mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// dl_open_setup(x0 = DL_CTX *ctx) -> 0 ok, or NOT_MINE.
+// Calls setup_open first; if refused by policy_setup_compat (CTX_FAULT == 0), falls back to setup_open_base
+// and verifies routes.jsonl has no external targets for positional IDs (and refuses --from-file if routes.jsonl exists).
+.p2align 2
+dl_open_setup:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64]      = ROUTES *rt
+    // [sp, #72..87]  = STR word
+    // [sp, #88..103] = STR target_dir
+    // [sp, #104]     = u64 is_local
+    // [sp, #112..143]= scratch
+    mov x19, x0                     // ctx
+    add x0, x19, #DL_SETUP
+    bl SYM(setup_open)
+    cbz x0, 80f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 95f
+    add x0, x19, #DL_SETUP
+    bl SYM(setup_open_base)
+    cbnz x0, 95f
+    str xzr, [sp, #64]
+    add x0, x19, #DL_SETUP
+    add x1, sp, #64
+    bl SYM(routes_load)
+    cbnz x0, 95f
+    ldr x21, [sp, #64]              // rt
+    cbz x21, 80f
+    // If --from-file is given and local routes.jsonl exists, refuse conservatively
+    ldr x9, [x19, #DL_FROM_FILE]
+    cbz x9, 10f
+    ldr x0, [x19, #(DL_SETUP + SU_DIR)]
+    cbz x0, 95f
+    mov x20, x0
+    bl dl_c_len
+    mov x22, x0
+    add x0, x22, #15
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x9, #0
+1:  cmp x9, x22
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    strb w10, [x23, x9]
+    add x9, x9, #1
+    b 1b
+2:  ADDR x10, dl_lit_routes_suf
+    mov x9, #0
+3:  cmp x9, #13
+    b.hs 4f
+    ldrb w11, [x10, x9]
+    add x12, x22, x9
+    strb w11, [x23, x12]
+    add x9, x9, #1
+    b 3b
+4:  add x12, x22, #13
+    strb wzr, [x23, x12]
+    mov x0, #256
+    bl SYM(arena_alloc)
+    mov x1, x0
+    mov x0, x23
+    bl SYM(sys_stat)
+    tbz x0, #63, 95f                // routes.jsonl exists with --from-file -> NOT_MINE
+10: ldr w22, [x19, #(DL_LINE + L_NWORDS)]
+    cbz w22, 80f                    // id-less purge or empty-ID validation stays local
+    ldr x23, [x19, #(DL_LINE + L_WORDS)]
+    mov x24, #0
+11: cmp x24, x22
+    b.hs 80f
+    ldr x0, [x23, x24, lsl #3]
+    str x0, [sp, #72]
+    bl dl_c_len
+    str x0, [sp, #80]
+    mov x0, x21
+    add x1, sp, #72
+    add x2, sp, #88
+    add x3, sp, #104
+    bl SYM(routes_resolve_one)
+    cbnz x0, 95f
+    ldr x9, [sp, #104]
+    cbz x9, 95f
+    add x24, x24, #1
+    b 11b
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
 // dl_write_cb(x0 = WRITE_CTX *wc, x1 = DL_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
 .p2align 2
 dl_write_cb:
@@ -874,16 +1230,35 @@ dl_write_cb:
     // [sp, #216..223] = uint8_t *in_all
     // [sp, #224..231] = uint8_t *in_extra
     // [sp, #232..239] = uint8_t *in_final
-    // [sp, #240..247] = uint8_t *has_link (for final_ids) / removed_so_far
+    // [sp, #240..247] = uint8_t *has_link (for final_ids)
     // [sp, #248..255] = uint8_t *lost_out (for survivors)
     // [sp, #256..263] = const ISSUE **changed_ptrs
     // [sp, #264..271] = u64 nchanged
     // [sp, #272..279] = u64 *final_idxs
-    // [sp, #280..287] = u64 seen_del
+    // [sp, #280..287] = scratch (POLICY* / ev_del)
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
+    str xzr, [x20, #DL_LABELS_REM]
+    str xzr, [x20, #DL_EVENTS_REM]
 
-    // ---- 1. Gather raw IDs from CLI words + optional --from-file ----
+    // ---- 0. Load & validate .beads/policy.yaml (before ID resolution, emitting GH #515 warnings) ----
+    ldr x9, [x20, #DL_PRECHECK]
+    cbz x9, 02f
+    ldr x0, [x19, #WC_CH_SETUP]
+    add x1, sp, #280
+    bl SYM(policy_load_quiet)
+    cmn x0, #1
+    b.eq .dlc_not_mine
+    cbz x0, 05f
+    // policy_load_quiet == 1 (known error): let write_run run so policy_load emits exact br error after DB/locks
+    mov x0, #0
+    b .dlc_ret
+02: ldr x0, [x19, #WC_CH_SETUP]
+    add x1, sp, #280
+    bl SYM(policy_load)
+    cbnz x0, .dlc_ret
+
+05: // ---- 1. Gather raw IDs from CLI words + optional --from-file ----
     ldr w21, [x20, #(DL_LINE + L_NWORDS)]
     add x22, x21, #16               // initial cap
     str x22, [sp, #192]
@@ -1009,10 +1384,54 @@ dl_write_cb:
     mov x0, #0
     b .dlc_ret
 16: ldr x9, [x20, #DL_NFINAL]
-    cbnz x9, .dlc_not_mine          // actual purge of >=1 tombstones needs tables.S purge + write.S line removal
+    cbnz x9, 17f
     mov x9, #DL_MODE_PURGE_EMPTY
     str x9, [x20, #DL_MODE]
     str xzr, [x19, #WC_NCHANGED]
+    mov x0, #0
+    b .dlc_ret
+
+17: // Purge >= 1 tombstones: sum labels across marked tombstones
+    mov x27, #0                     // labels_rem
+    mov x26, #0
+18: cmp x26, x24
+    b.hs 19f
+    ldrb w9, [x25, x26]
+    cbz w9, 185f
+    mov x9, #ISSUE_SIZE
+    madd x10, x26, x9, x23
+    ldr w11, [x10, #I_NLABELS]
+    add x27, x27, x11
+185:
+    add x26, x26, #1
+    b 18b
+19: str x27, [x20, #DL_LABELS_REM]
+    str xzr, [x20, #DL_DEPS_REM]
+    str xzr, [x20, #DL_NORPHANS]
+    str xzr, [x20, #DL_EVENTS_REM]
+    ldr x9, [x20, #DL_PRECHECK]
+    cbnz x9, 199f
+    ldr x0, [x20, #DL_FINAL]
+    ldr x1, [x20, #DL_NFINAL]
+    bl SYM(write_set_purged)
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 198f
+    str xzr, [sp, #280]
+    add x0, x19, #WC_CHANGE
+    ldr x1, [x20, #DL_FINAL]
+    ldr x2, [x20, #DL_NFINAL]
+    add x3, sp, #280
+    bl SYM(change_purge_issues)
+    cbnz x0, .dlc_not_mine
+    ldr x9, [sp, #280]
+    str x9, [x20, #DL_EVENTS_REM]
+198:
+    str xzr, [x19, #WC_NCHANGED]
+    mov x9, #DL_MODE_PURGE
+    str x9, [x20, #DL_MODE]
+    mov x9, #1
+    str x9, [x20, #DL_CLEAR_LT]
+199:
     mov x0, #0
     b .dlc_ret
 
@@ -1199,10 +1618,6 @@ dl_write_cb:
     bl dl_collect_marked_ids
     cbnz x0, .dlc_not_mine
 
-    // Hard delete of >= 1 issue -> NOT_MINE (needs tables.S purge + write.S line removal)
-    ldr x9, [x20, #DL_HARD]
-    cbnz x9, .dlc_not_mine
-
     // Map final_ids[k] -> final_idxs[k]
     ldr x25, [x20, #DL_NFINAL]
     lsl x0, x25, #3
@@ -1280,144 +1695,119 @@ dl_write_cb:
 
 45: str x24, [x20, #DL_DEPS_REM]
 
-    // ---- 8. DB-mode safety checks BEFORE any DB mutation ----
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, 60f
+    // ---- 8. Hard-delete vs Soft-delete precheck & execution ----
+    ldr x9, [x20, #DL_HARD]
+    cbz x9, 60f
 
-    // 8a. Reject already-tombstone target WITH links (needs tb_remove_all_deps without status change)
+    // 8-hard: compute labels_removed across final_idxs[0..nfinal-1]
     ldr x25, [x20, #DL_NFINAL]
     ldr x26, [sp, #272]             // final_idxs
-    mov x27, #0
-46: cmp x27, x25
-    b.hs 48f
-    ldr x28, [x26, x27, lsl #3]     // u
-    ldr x9, [sp, #240]              // has_link
-    ldrb w10, [x9, x28]
-    cbz w10, 47f
-    ldr x9, [x22, #S_ISSUES]
+    ldr x27, [x22, #S_ISSUES]
+    mov x28, #0                     // labels_rem
+    mov x21, #0
+46: cmp x21, x25
+    b.hs 47f
+    ldr x9, [x26, x21, lsl #3]
     mov x10, #ISSUE_SIZE
-    madd x0, x28, x10, x9
-    mov x1, #I_STATUS
-    add x2, sp, #144
-    bl SYM(issue_text)
-    cbnz x0, .dlc_not_mine
-    ldp x0, x1, [sp, #144]
-    ADDR x2, dl_lit_tombstone
-    mov x3, #9
-    bl dl_str_eq
-    cbnz x0, .dlc_not_mine
-47: add x27, x27, #1
+    madd x11, x9, x10, x27
+    ldr w12, [x11, #I_NLABELS]
+    add x28, x28, x12
+    add x21, x21, #1
     b 46b
+47: str x28, [x20, #DL_LABELS_REM]
 
-48: // 8b. Check event-order safety: no later final_ids[k] has remaining links after an earlier non-terminal deleted issue
-    cmp x25, #2
-    b.lo 60f
-    add x0, x23, #1
-    bl SYM(arena_alloc)
-    mov x24, x0                     // removed_so_far[S_COUNT]
-    str xzr, [sp, #280]             // seen_del = 0
-    mov x27, #0                     // k = 0..nfinal-1
-49: cmp x27, x25
-    b.hs 60f
-    ldr x28, [x26, x27, lsl #3]     // u = final_idxs[k]
-    ldr x9, [sp, #280]
-    cbz x9, 55f
-    // seen_del == 1: verify u has NO remaining valid links (not touching removed_so_far)
-    // Check outgoing deps of u
-    ldr x9, [x22, #S_ISSUES]
-    mov x10, #ISSUE_SIZE
-    madd x9, x28, x10, x9
-    ldr x21, [x9, #I_DEPS]
-    ldr w9, [x9, #I_NDEPS]
-    str x9, [sp, #192]              // reuse scratch slot for ndep loop counter
-50: ldr x9, [sp, #192]
-    cbz x9, 52f
+    // Check DISC-052 determinism for --hard --json (and estimate events_removed for --no-db)
+    str xzr, [sp, #280]
     mov x0, x22
-    ldp x1, x2, [x21, #D_TARGET]
-    bl dl_is_valid_target
-    cbz x0, 51f
-    mov x0, x22
-    ldp x1, x2, [x21, #D_TARGET]
-    bl SYM(set_find)
-    tbnz x0, #63, .dlc_not_mine     // external: link -> remaining!
-    ldrb w10, [x24, x0]
-    cbz w10, .dlc_not_mine          // target not yet removed -> remaining!
-51: add x21, x21, #DEP_SIZE
-    ldr x9, [sp, #192]
-    sub x9, x9, #1
-    str x9, [sp, #192]
+    ldr x1, [sp, #232]              // in_final
+    mov x2, x26                     // final_idxs
+    mov x3, x25                     // nfinal
+    add x4, sp, #280
+    bl dl_hard_events_est
+    cbz x0, 48f
+    ldr x9, [x20, #DL_IS_JSON]
+    cbnz x9, .dlc_not_mine          // DISC-052: non-deterministic events_removed in JSON/TOON mode
+48: ldr x9, [sp, #280]
+    str x9, [x20, #DL_EVENTS_REM]
+
+    // Pre-lock check stops here for --hard
+    ldr x9, [x20, #DL_PRECHECK]
+    cbz x9, 49f
+    mov x0, #0
+    b .dlc_ret
+
+49: // Execute hard delete!
+    ldr x0, [x20, #DL_FINAL]
+    ldr x1, [x20, #DL_NFINAL]
+    bl SYM(write_set_purged)
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 55f
+
+    // DB mode Phase 1: remove_all_dependencies for each id in final_ids (advances events seq & bumps surviving dependents)
+    ldr x25, [x20, #DL_NFINAL]
+    ldr x26, [x20, #DL_FINAL]
+    mov x27, #0
+50: cmp x27, x25
+    b.hs 51f
+    add x0, x19, #WC_CHANGE
+    add x1, x26, x27, lsl #4
+    mov x2, #0
+    bl SYM(change_unlink_all)
+    cbnz x0, .dlc_not_mine
+    add x27, x27, #1
     b 50b
 
-52: // Check incoming deps to u from any w with removed_so_far[w] == 0
-    mov x9, #0                      // w = 0..S_COUNT-1
-    str x9, [sp, #192]
-521:
-    ldr x9, [sp, #192]
-    cmp x9, x23
-    b.hs 55f
-    ldrb w10, [x24, x9]
-    cbnz w10, 528f
-    ldr x10, [x22, #S_ISSUES]
-    mov x11, #ISSUE_SIZE
-    madd x10, x9, x11, x10
-    ldr w11, [x10, #I_BITS]
-    tbnz w11, #2, 528f
-    ldr x21, [x10, #I_DEPS]
-    ldr w11, [x10, #I_NDEPS]
-    str x11, [sp, #184]
-523:
-    ldr x11, [sp, #184]
-    cbz x11, 528f
-    mov x0, x22
-    ldp x1, x2, [x21, #D_TARGET]
-    bl SYM(set_find)
-    cmp x0, x28
-    b.eq .dlc_not_mine              // remaining incoming link to u!
-    add x21, x21, #DEP_SIZE
-    ldr x11, [sp, #184]
-    sub x11, x11, #1
-    str x11, [sp, #184]
-    b 523b
-528:
-    ldr x9, [sp, #192]
-    add x9, x9, #1
-    str x9, [sp, #192]
-    b 521b
-
-55: // Mark removed_so_far[u] = 1; if u is non-terminal, seen_del = 1
-    mov w9, #1
-    strb w9, [x24, x28]
-    ldr x9, [sp, #280]
-    cbnz x9, 57f
-    ldr x9, [x22, #S_ISSUES]
-    mov x10, #ISSUE_SIZE
-    madd x0, x28, x10, x9
-    mov x1, #I_STATUS
-    add x2, sp, #144
-    bl SYM(issue_text)
+51: // DB mode Phase 2: purge all rows across 11 tables & capture exact deleted events count
+    str xzr, [sp, #280]
+    add x0, x19, #WC_CHANGE
+    ldr x1, [x20, #DL_FINAL]
+    ldr x2, [x20, #DL_NFINAL]
+    add x3, sp, #280
+    bl SYM(change_purge_issues)
     cbnz x0, .dlc_not_mine
-    ldp x0, x1, [sp, #144]
-    ADDR x2, dl_lit_closed
-    mov x3, #6
-    bl dl_str_eq
-    cbnz x0, 57f
-    ldp x0, x1, [sp, #144]
-    ADDR x2, dl_lit_tombstone
-    mov x3, #9
-    bl dl_str_eq
-    cbnz x0, 57f
+    ldr x9, [sp, #280]
+    str x9, [x20, #DL_EVENTS_REM]
+    str xzr, [x19, #WC_NCHANGED]
+    stp xzr, xzr, [x19, #WC_TOUCHED]
+    mov x9, #DL_MODE_HARD
+    str x9, [x20, #DL_MODE]
     mov x9, #1
-    str x9, [sp, #280]
-57: add x27, x27, #1
-    b 49b
+    str x9, [x20, #DL_CLEAR_LT]
+    mov x0, #0
+    b .dlc_ret
 
-60: // Pre-lock check stops here before any DB/export mutation
+55: // --no-db mode --hard: build survivor changed_ptrs via Step 9b (purged IDs omitted by write_set_purged)
+    add x0, x23, #1
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #256]
+    str xzr, [sp, #264]
+    b 70f
+
+60: // Pre-lock check stops here for soft delete
     ldr x9, [x20, #DL_PRECHECK]
     cbz x9, 601f
     mov x0, #0
     b .dlc_ret
 601:
-    // ---- 9. Hydrate, mutate, and apply DB changes ----
+    // ---- 9. Hydrate, mutate, and apply DB changes (two-phase: unlink all first, then soft-delete) ----
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 605f
+    ldr x25, [x20, #DL_NFINAL]
+    ldr x26, [x20, #DL_FINAL]
+    mov x27, #0
+602:
+    cmp x27, x25
+    b.hs 605f
+    add x0, x19, #WC_CHANGE
+    add x1, x26, x27, lsl #4
+    mov x2, #0
+    bl SYM(change_unlink_all)
+    cbnz x0, .dlc_not_mine
+    add x27, x27, #1
+    b 602b
+
+605:
     add x0, x23, #1
     lsl x0, x0, #3
     bl SYM(arena_alloc)
@@ -1473,6 +1863,7 @@ dl_write_cb:
     ldr w9, [x24, #I_BITS]
     orr w9, w9, #IB_TERMINAL
     str w9, [x24, #I_BITS]
+    str xzr, [x24, #I_BYPASS]
     mov x0, x24
     add x1, x19, #WC_CH_NOW
     bl dl_set_updated_now
@@ -1608,7 +1999,11 @@ dl_write_cb:
     str x9, [x19, #WC_CHANGED]
     str x10, [x19, #WC_NCHANGED]
     stp xzr, xzr, [x19, #WC_TOUCHED]
+    ldr x11, [x20, #DL_HARD]
     mov x9, #DL_MODE_SOFT
+    mov x10, #DL_MODE_HARD
+    cmp x11, #0
+    csel x9, x10, x9, ne
     str x9, [x20, #DL_MODE]
     mov x9, #1
     str x9, [x20, #DL_CLEAR_LT]
@@ -1750,10 +2145,21 @@ dl_precheck:
     str x10, [x22, #WC_CH_SETUP]
     str x23, [x22, #WC_SET]
 
-    // For --no-db without issues.jsonl, pre_set stays empty; otherwise load via issue_all
+    // For --no-db without issues.jsonl, pre_set stays empty; for --no-db with issues.jsonl,
+    // map & jsonl_read directly so unset TMPDIR on macOS does not trip store.S::st_has_temp
     cbz x9, 3f
     ldr w11, [x19, #(DL_SETUP + SU_HAS_JSONL)]
     cbz w11, 4f
+    ldr x0, [x19, #(DL_SETUP + SU_JSONL)]
+    cbz x0, .dpre_nm
+    add x1, sp, #64                 // temp STR (overwritten at 4:)
+    bl SYM(file_map)
+    cbnz x0, .dpre_nm
+    add x0, sp, #64
+    mov x1, x23
+    bl SYM(jsonl_read)
+    cbnz x0, .dpre_nm
+    b 4f
 3:  add x0, x19, #DL_SETUP
     mov x1, x23
     bl SYM(issue_all)
@@ -1871,8 +2277,8 @@ FN(cmd_delete)
     ubfx x11, x20, #2, #1           // F_QUIET (only if not JSON)
 3:  str x11, [x19, #DL_IS_QUIET]
 
-    add x0, x19, #DL_SETUP
-    bl SYM(setup_open)
+    mov x0, x19
+    bl dl_open_setup
     cbnz x0, .cdel_not_mine
 
     // Refuse rich TTY panels (panel.S not in HEAD)
@@ -1887,8 +2293,22 @@ FN(cmd_delete)
     bl dl_precheck
     cbnz x0, .cdel_not_mine
 
-    add x0, x19, #DL_SETUP
-    mov x1, #0
+    mov x21, #0                     // without an id (and not --hard purge), or if --from-file can't be read, it fails before br opens storage
+    ldr x0, [x19, #DL_FROM_FILE]
+    cbz x0, 41f
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 42f
+    bl SYM(sys_close)
+    b 43f
+41: ldr w9, [x19, #(DL_LINE + L_NWORDS)]
+    cbnz w9, 43f
+    ldr x9, [x19, #DL_HARD]
+    cbnz x9, 43f                    // `delete --hard` with no IDs purges tombstones (not early error!)
+42: mov x21, #WRF_EARLY
+43: add x0, x19, #DL_SETUP
+    mov x1, x21
     ADDR x2, dl_write_cb
     mov x3, x19
     bl SYM(write_run)
@@ -1917,7 +2337,7 @@ FN(cmd_delete)
     b.eq 12f
     cmp x20, #DL_MODE_PURGE_DRY
     b.eq 14f
-    // DL_MODE_PURGE_EMPTY or DL_MODE_SOFT: result_json
+    // DL_MODE_PURGE_EMPTY, DL_MODE_SOFT, DL_MODE_HARD, DL_MODE_PURGE: result_json
     LPUT dl_j_res_open
     ldr x0, [x19, #DL_FINAL]
     ldr x1, [x19, #DL_NFINAL]
@@ -1928,7 +2348,13 @@ FN(cmd_delete)
     LPUT dl_j_deps_rem
     ldr x0, [x19, #DL_DEPS_REM]
     bl SYM(out_u64)
-    LPUT dl_j_lbl_ev_ref
+    LPUT dl_j_lbl_rem
+    ldr x0, [x19, #DL_LABELS_REM]
+    bl SYM(out_u64)
+    LPUT dl_j_ev_rem
+    ldr x0, [x19, #DL_EVENTS_REM]
+    bl SYM(out_u64)
+    LPUT dl_j_ref_orph
     ldr x0, [x19, #DL_ORPHANS]
     ldr x1, [x19, #DL_NORPHANS]
     bl dl_out_json_list
@@ -1991,8 +2417,10 @@ FN(cmd_delete)
     b.eq 70f
     cmp x20, #DL_MODE_PURGE_EMPTY
     b.eq 75f
+    cmp x20, #DL_MODE_PURGE
+    b.eq 76f
 
-    // DL_MODE_SOFT: result_text
+    // DL_MODE_SOFT or DL_MODE_HARD: result_text
     LPUT dl_t_res_hdr1
     ldr x0, [x19, #DL_NFINAL]
     bl SYM(out_u64)
@@ -2114,6 +2542,16 @@ FN(cmd_delete)
 
 75: // Purge empty text
     LPUT dl_t_p_none
+    b .cdel_ok
+
+76: // Purge non-empty text
+    LPUT dl_t_p_hdr1
+    ldr x0, [x19, #DL_NFINAL]
+    bl SYM(out_u64)
+    LPUT dl_t_p_hdr2
+    ldr x0, [x19, #DL_FINAL]
+    ldr x1, [x19, #DL_NFINAL]
+    bl dl_out_bullets
 
 .cdel_ok:
     mov x0, #0

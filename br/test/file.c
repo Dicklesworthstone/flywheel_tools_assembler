@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <dirent.h>
 
+struct DB_VAL { uint64_t _d[3]; };
 #include "api.h"
 #include "hold.h"
 
@@ -34,6 +35,13 @@ static uint8_t test_arena[16 << 20];
 static uint64_t test_arena_used = 0;
 static uint8_t test_out[1 << 20];
 static uint64_t test_out_len = 0;
+uint8_t g_notice[16];
+void read_release(SETUP *setup) { (void)setup; }
+#ifdef __APPLE__
+int64_t sys_realpath(const char *path, char *out) {
+    return realpath(path, out) ? 0 : -errno;
+}
+#endif
 
 static void ctx_reset(int argc, char **argv, char **envp, uint64_t flags) {
     memset(g_ctx, 0, sizeof g_ctx);
@@ -222,6 +230,24 @@ int64_t file_map(const char *path, STR *out) {
     close(fd);
     return 0;
 }
+
+/* Shims for setup/line/db modules not linked in this standalone file.o unit test */
+int64_t line_cmd_id(void) { return -1; }
+const char *line_global(uint32_t slot) { (void)slot; return NULL; }
+int64_t setup_cmd_opens_storage(int64_t cmd_id) { (void)cmd_id; return 1; }
+int64_t setup_cmd_is_write(int64_t cmd_id) { (void)cmd_id; return 0; }
+int64_t setup_db_place(void) { return 0; }
+int64_t setup_no_auto_import(void) { return 0; }
+int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n) { (void)p; (void)n; return 1; }
+int64_t db_open(const char *path, DB *out) { (void)path; (void)out; return -1; }
+int64_t root_check(const DB *db, uint32_t root, uint32_t is_index) { (void)db; (void)root; (void)is_index; return -1; }
+int64_t tree_walk(const DB *db, uint32_t root, int64_t (*cb)(const void *, void *), void *ctx) {
+    (void)db; (void)root; (void)cb; (void)ctx; return -1;
+}
+int64_t record_decode(const void *row, DB_VAL *vals, uint64_t max_cols, uint64_t *out_ncols) {
+    (void)row; (void)vals; (void)max_cols; (void)out_ncols; return -1;
+}
+int64_t store_ready(DB *db, SETUP *setup) { (void)db; (void)setup; return -1; }
 
 /* ---- Test assertions & helpers */
 static int failures = 0;
@@ -921,6 +947,190 @@ int main(void) {
     test_locks_and_br(root);
     test_history_keep(root);
     test_last_touched(root);
+
+    /* ---- 6. Wave 1 opener/transition lock precedence & WAL checkpoint skipped error */
+    {
+        char tw[1024], bw[1024], trp[1200], opp[1200], otherp[1200];
+        snprintf(tw, sizeof tw, "%s/tr_w1", root);
+        snprintf(bw, sizeof bw, "%s/.beads", tw);
+        mkdir(tw, 0755);
+        mkdir(bw, 0755);
+        snprintf(otherp, sizeof otherp, "%s/other", bw);
+        write_str(otherp, "x", 0644);
+        /* Discover exact opener/transition lock names by running hold_take once */
+        uint8_t setup_buf[SU_SIZE];
+        uint8_t hold_buf[H_SIZE];
+        char *env_empty[] = {NULL};
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        CHECK(hold_take((SETUP *)setup_buf, HOLD_OPENERS_EX, (HOLD *)hold_buf) == 0, "w1 seed openers");
+        hold_drop((HOLD *)hold_buf);
+        char op_name[256] = {0}, tr_name[256] = {0};
+        DIR *dp = opendir(bw);
+        struct dirent *de;
+        while (dp && (de = readdir(dp))) {
+            if (strncmp(de->d_name, ".br-db-openers-", 15) == 0 && strstr(de->d_name, ".transition.lock"))
+                strncpy(tr_name, de->d_name, sizeof tr_name - 1);
+            else if (strncmp(de->d_name, ".br-db-openers-", 15) == 0)
+                strncpy(op_name, de->d_name, sizeof op_name - 1);
+        }
+        if (dp) closedir(dp);
+        CHECK(op_name[0] && tr_name[0], "w1 discovered op=%s tr=%s", op_name, tr_name);
+        snprintf(opp, sizeof opp, "%s/%s", bw, op_name);
+        snprintf(trp, sizeof trp, "%s/%s", bw, tr_name);
+
+        /* Case A: broken openers symlink must fail on openers WITHOUT creating .transition.lock */
+        unlink(opp);
+        unlink(trp);
+        symlink("other", opp);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        int64_t rc = hold_take((SETUP *)setup_buf, HOLD_OPENERS_EX, (HOLD *)hold_buf);
+        CHECK(rc == 7, "w1 broken openers returns 7 (got %lld)", (long long)rc);
+        CHECK(!file_exists(trp), "w1 broken openers must NOT create .transition.lock");
+        test_out[test_out_len] = 0;
+        CHECK(strstr((const char *)test_out, "Refusing unsafe database opener lease path") != NULL,
+              "w1 broken openers message: %s", (const char *)test_out);
+
+        /* Case B: broken .transition.lock symlink must emit WAL_CHECKPOINT_SKIPPED_MSG WITHOUT creating openers */
+        unlink(opp);
+        unlink(trp);
+        symlink("other", trp);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_OPENERS_EX, (HOLD *)hold_buf);
+        CHECK(rc == 7, "w1 broken transition returns 7 (got %lld)", (long long)rc);
+        CHECK(!file_exists(opp), "w1 broken transition must NOT create openers lock");
+        test_out[test_out_len] = 0;
+        CHECK(strstr((const char *)test_out, "WAL checkpoint skipped: another br process has the database open") != NULL,
+              "w1 transition message: %s", (const char *)test_out);
+        unlink(trp);
+    }
+
+    /* ---- 7. Workspace write waiter queue (.beads/.write-waiters.lock/) */
+    {
+        char tw[1024], bw[1024], wlp[1200], qp[1200], pbuf[1400], tgt[1200];
+        uint8_t setup_buf[SU_SIZE];
+        uint8_t hold_buf[H_SIZE];
+        char *env_empty[] = {NULL};
+        struct stat st;
+
+        /* 7a. Uncontended: .write-waiters.lock/ must NOT be created */
+        snprintf(tw, sizeof tw, "%s/wq_uncont", root);
+        snprintf(bw, sizeof bw, "%s/.beads", tw);
+        mkdir(tw, 0755); mkdir(bw, 0755);
+        snprintf(qp, sizeof qp, "%s/.write-waiters.lock", bw);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        CHECK(hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf) == 0, "wq 7a uncontended succeeds");
+        hold_drop((HOLD *)hold_buf);
+        CHECK(lstat(qp, &st) != 0 && errno == ENOENT, "wq 7a uncontended must NOT create .write-waiters.lock");
+
+        /* 7b. Contended --lock-timeout 0: fails 2 WITHOUT creating .write-waiters.lock/ */
+        snprintf(wlp, sizeof wlp, "%s/.write.lock", bw);
+        int hfd = open(wlp, O_RDWR | O_CREAT, 0644);
+        CHECK(hfd >= 0 && flock(hfd, LOCK_EX) == 0, "wq 7b hold .write.lock");
+        char *argv_to0[] = {"br", "create", "--lock-timeout", "0", NULL};
+        ctx_reset(4, argv_to0, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        int64_t rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        CHECK(rc == 2, "wq 7b timeout 0 returns 2 (got %lld)", (long long)rc);
+        CHECK(lstat(qp, &st) != 0 && errno == ENOENT, "wq 7b timeout 0 must NOT create .write-waiters.lock");
+
+        /* 7c. Contended --lock-timeout 120: creates .write-waiters.lock/ (0700), leaves it empty after timeout */
+        char *argv_to120[] = {"br", "create", "--lock-timeout", "120", NULL};
+        ctx_reset(4, argv_to120, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        CHECK(rc == 2, "wq 7c timeout 120 returns 2 (got %lld)", (long long)rc);
+        CHECK(lstat(qp, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0700,
+              "wq 7c .write-waiters.lock dir mode 0700");
+        int nent = 0;
+        DIR *dp = opendir(qp);
+        struct dirent *de;
+        while (dp && (de = readdir(dp))) {
+            if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0) nent++;
+        }
+        if (dp) closedir(dp);
+        CHECK(nent == 0, "wq 7c .write-waiters.lock empty after timeout (nent=%d)", nent);
+        flock(hfd, LOCK_UN); close(hfd);
+
+        /* 7d. Contended wait that succeeds (child holds .write.lock 150ms then releases) */
+        pid_t cpid = fork();
+        if (cpid == 0) {
+            int cfd = open(wlp, O_RDWR | O_CREAT, 0644);
+            if (cfd >= 0) { flock(cfd, LOCK_EX); usleep(150000); flock(cfd, LOCK_UN); close(cfd); }
+            _exit(0);
+        }
+        usleep(30000);
+        char *argv_to2000[] = {"br", "create", "--lock-timeout", "2000", NULL};
+        ctx_reset(4, argv_to2000, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        CHECK(rc == 0, "wq 7d contended wait succeeds (rc=%lld)", (long long)rc);
+        if (rc == 0) hold_drop((HOLD *)hold_buf);
+        int wst = 0; waitpid(cpid, &wst, 0);
+        nent = 0;
+        dp = opendir(qp);
+        while (dp && (de = readdir(dp))) {
+            if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0) nent++;
+        }
+        if (dp) closedir(dp);
+        CHECK(nent == 0, "wq 7d .write-waiters.lock empty after success (nent=%d)", nent);
+
+        /* 7e. Abandoned waiter ignored & preserved; live waiter blocks free .write.lock */
+        snprintf(pbuf, sizeof pbuf, "%s/00000000000000000001-0123456789abcdef.waiter", qp);
+        write_str(pbuf, "dead", 0600);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        CHECK(rc == 0, "wq 7e abandoned waiter does not block");
+        if (rc == 0) hold_drop((HOLD *)hold_buf);
+        CHECK(file_exists(pbuf), "wq 7e abandoned waiter file preserved");
+
+        int lfd = open(pbuf, O_RDWR);
+        CHECK(lfd >= 0 && flock(lfd, LOCK_EX) == 0, "wq 7e lock live waiter");
+        char *argv_to80[] = {"br", "create", "--lock-timeout", "80", NULL};
+        ctx_reset(4, argv_to80, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        CHECK(rc == 2, "wq 7e live waiter blocks free .write.lock (rc=%lld)", (long long)rc);
+        flock(lfd, LOCK_UN); close(lfd);
+        unlink(pbuf);
+
+        /* 7f. Broken queue errors: unexpected entry, symlink entry, file queue, symlink queue */
+        snprintf(pbuf, sizeof pbuf, "%s/junk", qp);
+        write_str(pbuf, "x", 0600);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        test_out[test_out_len] = 0;
+        CHECK(rc == 7 && strstr((const char *)test_out, "unexpected waiter entry") != NULL,
+              "wq 7f unexpected entry rc=%lld out=%s", (long long)rc, (const char *)test_out);
+        unlink(pbuf);
+
+        snprintf(tgt, sizeof tgt, "%s/ext_f", tw);
+        write_str(tgt, "x", 0600);
+        snprintf(pbuf, sizeof pbuf, "%s/00000000000000000001-0123456789abcdef.waiter", qp);
+        symlink(tgt, pbuf);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        test_out[test_out_len] = 0;
+        CHECK(rc == 7 && strstr((const char *)test_out, "must not be a symlink") != NULL,
+              "wq 7f symlink entry rc=%lld out=%s", (long long)rc, (const char *)test_out);
+        unlink(pbuf);
+        rmdir(qp);
+
+        write_str(qp, "notadir", 0644);
+        ctx_reset(0, NULL, env_empty, F_JSON);
+        make_setup(setup_buf, bw, 1, 0);
+        rc = hold_take((SETUP *)setup_buf, HOLD_WRITE, (HOLD *)hold_buf);
+        test_out[test_out_len] = 0;
+        CHECK(rc == 7 && strstr((const char *)test_out, "expected a directory, not a symlink or special file") != NULL,
+              "wq 7f file queue rc=%lld out=%s", (long long)rc, (const char *)test_out);
+        unlink(qp);
+    }
 
     printf("file.c: %d checks, %d failures (dir %s)\n", checks, failures, root);
     return failures ? 1 : 0;

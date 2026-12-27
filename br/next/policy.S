@@ -16459,17 +16459,11 @@ FN(policy_setup_compat)
     bl SYM(line_cmd_id)
     mov x21, x0                     // cmd_id
 
-    // Determine can_emit: safe to emit policy/routes faults via fault_keep without file-state drift
-    mov x9, #1
-    ldr w10, [x19, #SU_HAS_DB]
-    cbnz w10, 05f
-    ADDR x10, SYM(g_ctx)
-    ldr x10, [x10, #CTX_FLAGS]
-    tbnz x10, #1, 05f               // F_NO_DB
+    // Determine can_emit: only for commands in s_opens_storage (sync handles locks/policy per sub-mode)
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
-    mov x9, x0
-05: str x9, [sp, #224]              // can_emit
+    str x0, [sp, #224]              // can_emit
+    mov x28, #0                     // is_routes_fault = 0
 
     // br 0.7.6 `show --no-db` skips policy.yaml completely (no load, no error, no warning), while still checking routes.jsonl
     cmp x21, #CMD_SHOW
@@ -16622,7 +16616,8 @@ FN(policy_setup_compat)
     b.eq 29f
     add x9, x9, #1
     b 28b
-29: ADDR x9, SYM(g_ctx)
+29: mov x28, #1                     // is_routes_fault = 1
+    ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_OUT_LEN]
     str x10, [sp, #232]
     mov x0, x19
@@ -16672,20 +16667,26 @@ FN(policy_setup_compat)
     cmp x0, #0
     b.le 91f
     mov x25, x0
-    // Write commands with F_NO_DB or existing DB still hold HOLD_THREE before policy/routes load
+    // Write commands: !F_NO_DB && !SU_HAS_DB already has locks+DB via pending_settle;
+    // F_NO_DB policy fault -> HOLD_THREE (7); existing DB (!F_NO_DB) or F_NO_DB routes fault -> HOLD_TWO (3).
     mov x0, x21
     bl SYM(setup_cmd_is_write)
     cbz x0, 90f
-    ldr w9, [x19, #SU_HAS_DB]
-    cbnz w9, 89f
     ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbz x9, #1, 90f                 // !F_NO_DB && !SU_HAS_DB -> pending_settle already creates locks + DB
+    ldr x10, [x9, #CTX_FLAGS]
+    tbnz x10, #1, 88f               // F_NO_DB
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 90f                     // !F_NO_DB && !SU_HAS_DB -> pending_settle already creates locks + DB
+    mov x27, #3                     // HOLD_TWO
+    b 89f
+88: mov x27, #7                     // HOLD_THREE for F_NO_DB policy fault
+    cbz x28, 89f
+    mov x27, #3                     // HOLD_TWO for F_NO_DB routes fault
 89: mov x0, #128                    // H_SIZE
     bl SYM(arena_alloc)
     mov x26, x0
     mov x0, x19
-    mov x1, #7                      // HOLD_THREE
+    mov x1, x27
     mov x2, x26
     bl SYM(hold_take)
     cbnz x0, 91f

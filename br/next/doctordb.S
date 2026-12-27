@@ -2998,14 +2998,25 @@ FN(ddb_namespace_identity)
 20: // Both exist: verify gate, use, db are regular non-symlink files
     add x9, sp, #160
     DDB_LOAD_MODE w10, x9
-    and w10, w10, #S_IFMT
-    cmp w10, #S_IFREG
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
     b.ne 99f
+    and w0, w10, #07777
+    ldr w1, [x9, #STAT_GID_OFF]
+    ldr x2, [x19]
+    bl ddb_sidecar_mode_admitted
+    cbz x0, 99f                     // unadmitted gate mode -> fsqlite refuses open -> NOT_MINE
     add x9, sp, #(160 + STAT_STRUCT)
     DDB_LOAD_MODE w10, x9
-    and w10, w10, #S_IFMT
-    cmp w10, #S_IFREG
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
     b.ne 99f
+    and w0, w10, #07777
+    ldr w1, [x9, #STAT_GID_OFF]
+    ldr x2, [x19]
+    bl ddb_sidecar_mode_admitted
+    cbz x0, 99f                     // unadmitted use mode -> fsqlite refuses open -> NOT_MINE
+    add x9, sp, #(160 + STAT_STRUCT)
     ldr x10, [x9, #STAT_SIZE_OFF]
     cmp x10, #40
     b.ne 99f
@@ -3511,7 +3522,12 @@ FN(ddb_sync_merge_pending)
     cbz x21, 99f
     ldr w9, [x21, #DDB_FLAGS]
     tbnz w9, #0, 30f                // is_canonical_v19
-    // Non-canonical schema
+    ldr w10, [x21, #DDB_EFF_UVER]
+    cmp w10, #19
+    b.ne 21f                        // genuine non-v19 schema -> emit non-current schema
+    tbz w9, #1, 99f                 // v19 with dirty integrity -> NOT_MINE
+    b 30f                           // v19 with clean integrity (e.g. nullable legacy col) -> inspect!
+21: // Non-v19 schema
     add x0, sp, #112
     mov x1, #256
     bl SYM(doc_sb_init)
@@ -4515,8 +4531,12 @@ ddb_check_ro_open_obs:
     mov x1, #128
     bl SYM(doc_sb_init)
     ldr w9, [x21, #DDB_FLAGS]
-    tbz w9, #0, 3f                  // !is_canonical_v19
-    add x0, sp, #72
+    tbnz w9, #0, 21f                // is_canonical_v19 -> opened=true
+    ldr w10, [x21, #DDB_EFF_UVER]
+    cmp w10, #19
+    b.ne 3f                         // non-v19 schema -> opened=false
+    tbz w9, #1, 99f                 // v19 with dirty integrity -> NOT_MINE
+21: add x0, sp, #72
     ADDR x1, ddb_ro_ok_det
     bl SYM(doc_sb_put_c)
     add x0, sp, #72
@@ -5096,9 +5116,43 @@ ddb_bm_equal:
     ldp x29, x30, [sp], #80
     ret
 
-// ddb_check_projection_parity(x0=ddb, x1=now_secs) -> x0 bit0=blocked_mismatch, bit1=ready_mismatch, bit2=valid
-// Matches store/doctor.rt `check_projection_parity` (blocked_map + load_cached_blocked_map + ready comparison).
-#define PP_FRAME 384
+// ddb_bm_vals_eq(x0=const BM *a, x1=const BM *b) -> 1 if sorted-deduped vals vectors equal else 0
+ddb_bm_vals_eq:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldr x21, [x0, #(BM_VALS + VEC_LEN)]
+    ldr x9, [x1, #(BM_VALS + VEC_LEN)]
+    cmp x21, x9
+    b.ne 9f
+    ldr x19, [x0, #(BM_VALS + VEC_PTR)]
+    ldr x20, [x1, #(BM_VALS + VEC_PTR)]
+    mov x22, #0
+1:  cmp x22, x21
+    b.hs 8f
+    add x9, x19, x22, lsl #4
+    add x10, x20, x22, lsl #4
+    ldp x0, x1, [x9]
+    ldp x2, x3, [x10]
+    bl ddb_str_eq
+    cbz x0, 9f
+    add x22, x22, #1
+    b 1b
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ddb_check_projection_parity(x0=ddb, x1=now_secs, x2=uint64_t *out8_or_0)
+// -> x0 bit0=blocked_mismatch, bit1=ready_mismatch, bit2=valid.
+// When out8 != 0, populates:
+//   out[0]=direct_blocked, out[1]=blocked_missing, out[2]=blocked_extra, out[3]=blocked_mismatched,
+//   out[4]=cached_ready,   out[5]=direct_ready,    out[6]=ready_missing, out[7]=ready_extra.
+#define PP_FRAME 400
 ddb_check_projection_parity:
     sub sp, sp, #PP_FRAME
     stp x29, x30, [sp]
@@ -5124,8 +5178,10 @@ ddb_check_projection_parity:
     //   [sp, #360]:      issues_tbl ptr
     //   [sp, #368]:      deps_tbl ptr
     //   [sp, #376]:      now_secs
+    //   [sp, #384]:      out8_or_0
     mov x19, x0                     // ddb
     str x1, [sp, #376]
+    str x2, [sp, #384]
     stp xzr, xzr, [sp, #96]
     str xzr, [sp, #112]
     stp xzr, xzr, [sp, #120]
@@ -5590,16 +5646,80 @@ ddb_check_projection_parity:
 59: add x23, x23, #1
     b 51b
 
-60: // Finalize direct_map & compare direct_map == cached_map
+60: // Finalize direct_map & compare direct_map vs cached_map
     add x0, sp, #96
     bl ddb_bm_finalize
+    ldr x20, [sp, #384]             // out8_or_0
+    cbnz x20, 601f
     add x0, sp, #96
     add x1, sp, #120
     bl ddb_bm_equal
     eor x28, x0, #1                 // bit0 = blocked_mismatch
     orr x28, x28, #4                // bit2 = valid
+    b 609f
 
-    // 5. Ready projection parity over issues table
+601: // Populate out[0..3] (blocked parity counts) and zero out[4..7]
+    stp xzr, xzr, [x20, #0]
+    stp xzr, xzr, [x20, #16]
+    stp xzr, xzr, [x20, #32]
+    stp xzr, xzr, [x20, #48]
+    ldr x21, [sp, #(96 + VEC_PTR)]  // direct_map ptr
+    ldr x22, [sp, #(96 + VEC_LEN)]  // direct_map len
+    str x22, [x20, #0]              // out[0] = direct_blocked
+    mov x23, #0
+602: cmp x23, x22
+    b.hs 605f
+    mov x9, #BM_SIZE
+    mul x9, x23, x9
+    add x24, x21, x9                // direct entry
+    add x0, sp, #120
+    ldp x1, x2, [x24, #BM_KEY_P]
+    mov x3, #0
+    bl ddb_bm_find_or_add
+    cbnz x0, 603f
+    ldr x9, [x20, #8]               // out[1] = blocked_missing
+    add x9, x9, #1
+    str x9, [x20, #8]
+    b 604f
+603: mov x1, x0
+    mov x0, x24
+    bl ddb_bm_vals_eq
+    cbnz x0, 604f
+    ldr x9, [x20, #24]              // out[3] = blocked_mismatched
+    add x9, x9, #1
+    str x9, [x20, #24]
+604: add x23, x23, #1
+    b 602b
+
+605: ldr x21, [sp, #(120 + VEC_PTR)] // cached_map ptr
+    ldr x22, [sp, #(120 + VEC_LEN)]  // cached_map len
+    mov x23, #0
+606: cmp x23, x22
+    b.hs 608f
+    mov x9, #BM_SIZE
+    mul x9, x23, x9
+    add x24, x21, x9                // cached entry
+    add x0, sp, #96
+    ldp x1, x2, [x24, #BM_KEY_P]
+    mov x3, #0
+    bl ddb_bm_find_or_add
+    cbnz x0, 607f
+    ldr x9, [x20, #16]              // out[2] = blocked_extra
+    add x9, x9, #1
+    str x9, [x20, #16]
+607: add x23, x23, #1
+    b 606b
+
+608: ldr x9, [x20, #8]
+    ldr x10, [x20, #16]
+    ldr x11, [x20, #24]
+    orr x9, x9, x10
+    orr x9, x9, x11
+    cmp x9, #0
+    cset x28, ne
+    orr x28, x28, #4                // bit2 = valid
+
+609: // 5. Ready projection parity over issues table
     ldr x20, [sp, #360]             // issues tbl
     ldr x21, [x20, #DTBL_ROWS]
     ldr x22, [x20, #DTBL_NROWS]
@@ -5686,11 +5806,35 @@ ddb_check_projection_parity:
     mov x3, #0
     bl ddb_bm_find_or_add
     cmp x0, #0
-    cset x26, ne
+    cset x26, ne                    // in_cached_blocked
+    ldr x9, [sp, #384]              // out8_or_0
+    cbnz x9, 651f
     cmp x25, x26
     b.eq 69f
     orr x28, x28, #2                // ready_mismatch = 1
     b 70f
+651: // out[4]=cached_ready, out[5]=direct_ready, out[6]=ready_missing, out[7]=ready_extra
+    cbnz x26, 652f
+    ldr x10, [x9, #32]              // cached_ready++
+    add x10, x10, #1
+    str x10, [x9, #32]
+652: cbnz x25, 653f
+    ldr x10, [x9, #40]              // direct_ready++
+    add x10, x10, #1
+    str x10, [x9, #40]
+653: cmp x25, x26
+    b.eq 69f
+    orr x28, x28, #2
+    cbnz x25, 654f
+    // !in_direct_blocked && in_cached_blocked -> direct ready, missing from cached ready
+    ldr x10, [x9, #48]              // ready_missing++
+    add x10, x10, #1
+    str x10, [x9, #48]
+    b 69f
+654: // in_direct_blocked && !in_cached_blocked -> extra in cached ready
+    ldr x10, [x9, #56]              // ready_extra++
+    add x10, x10, #1
+    str x10, [x9, #56]
 69: add x23, x23, #1
     b 61b
 
@@ -5705,6 +5849,36 @@ ddb_check_projection_parity:
     ldp x29, x30, [sp]
     add sp, sp, #PP_FRAME
     ret
+
+// int64_t projection_counts(const char *db_path, uint64_t out[8]) -> 0 or NOT_MINE (-1)
+// For `br info --projections`: opens db_path read-only and fills:
+//   out[0] = direct_blocked, out[1] = blocked_missing, out[2] = blocked_extra, out[3] = blocked_mismatched,
+//   out[4] = cached_ready,   out[5] = direct_ready,    out[6] = ready_missing, out[7] = ready_extra.
+FN(projection_counts)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: DDB *ddb
+    mov x19, x1
+    str xzr, [sp, #32]
+    add x1, sp, #32
+    bl SYM(ddb_open_walk)
+    cbnz x0, 97f
+    ldr x20, [sp, #32]
+    cbz x20, 97f
+    ADDR x9, SYM(g_ctx)
+    ldr x1, [x9, #CTX_NOW_SEC]
+    mov x0, x20
+    mov x2, x19
+    bl ddb_check_projection_parity
+    tbz x0, #2, 97f
+    mov x0, #0
+    b 99f
+97: mov x0, #NOT_MINE
+99: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(projection_counts)
 
 // ddb_find_issue_row(x0=DDB_TABLE *issues_tbl, x1=id_p, x2=id_n) -> DROW * or 0
 ddb_find_issue_row:
@@ -5945,6 +6119,7 @@ ddb_check_recoverable_anomalies:
 6:  // 5. Projection parity
     mov x0, x19
     mov x1, x20
+    mov x2, #0
     bl ddb_check_projection_parity
     tbz x0, #2, 7f
     mov x24, x0

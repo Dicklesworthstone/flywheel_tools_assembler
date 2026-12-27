@@ -95,7 +95,7 @@ ex_fields:
     EX_FIELD EF_BYPASS,   0,                     ""
     EX_FIELD EF_DATE_OPT, I_DUE_AT,              ",\"due_at\":"
     EX_FIELD EF_DATE_OPT, I_DEFER_UNTIL,         ",\"defer_until\":"
-    EX_FIELD EF_TEXT,     I_EXTERNAL_REF,        ",\"external_ref\":"
+    EX_FIELD EF_GIVEN,    I_EXTERNAL_REF,        ",\"external_ref\":"
     EX_FIELD EF_TEXT,     I_SOURCE_SYSTEM,       ",\"source_system\":"
     EX_FIELD EF_REPO,     I_SOURCE_REPO,         ",\"source_repo\":"
     EX_FIELD EF_TEXT,     I_AGENT_CONTEXT,       ",\"agent_context\":"
@@ -934,9 +934,31 @@ END(export_pager_view)
 // On NOT_MINE, restores CTX_OUT_LEN so nothing partial remains in out_.
 // ============================================================================
 FN(export_line)
-    mov x1, #0
+    cbz x0, 1f
+    ldr x9, [x0, #I_BYPASS]         // an issue of a line has it with itself
+    cbnz x9, 2f
+1:  mov x1, #0
     b SYM(export_line_extra)
+2:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR
+    mov x19, x0
+    mov x0, x9
+    add x1, sp, #32
+    bl ex_format_bypass
+    cbnz x0, 3f
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(export_line_extra)
+3:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 END(export_line)
+
+FN(bypass_text)
+    b ex_format_bypass
+END(bypass_text)
 
 FN(export_line_db)
     cbz x1, 1f
@@ -2019,6 +2041,17 @@ ex_is_conflict:
 9:  mov x0, #0
     ret
 
+// int64_t line_id(const uint8_t *p, uint64_t n, STR *id): the id of a line of issues.jsonl, as it stands there. 0 or NOT_MINE
+FN(line_id)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x1, x0, x1
+    add x3, sp, #16
+    bl ex_scan_line
+    ldp x29, x30, [sp], #32
+    ret
+END(line_id)
+
 // ex_scan_line(x0=p, x1=end, x2=STR* id_out, x3=uint64_t* flags_out) -> x0 (0 ok, NOT_MINE err)
 // flags_out: bit 0 = status is "tombstone" (ASCII case-insensitive), bit 1 = wisp (ephemeral:true or "-wisp-" in id).
 .p2align 2
@@ -2808,6 +2841,16 @@ FN(export_file_db)
 
     // Lookup bypass extra if any
     mov x28, #0                     // extra ptr
+    ldr x9, [sp, #232]
+    cbnz x9, 1f
+    ldr x0, [x22, #I_BYPASS]        // without a database it's the line's own
+    cbz x0, .Lef_ch_ser
+    add x1, sp, #192
+    bl ex_format_bypass
+    cbnz x0, .Lef_fail
+    add x28, sp, #192
+    b .Lef_ch_ser
+1:
     ldr x1, [sp, #224]
     cbz x1, .Lef_ch_ser
     ldr x0, [sp, #216]
@@ -3564,5 +3607,539 @@ FN(export_old_ids)
     ldp x29, x30, [sp], #160
     ret
 END(export_old_ids)
+
+// ============================================================================
+// int64_t export_certify_incremental(const STR *old, const ISSUE *const *changed,
+//                                    uint64_t count, const DB *db, STR *conflict_id_out)
+// Exact match of v0.7.6 certify_incremental_source_changes (src/sync/mod.rs:13707):
+//   - Parses baseline receipts from metadata['jsonl_row_hashes'] (empty if absent)
+//   - Serializes & hashes each changed issue's canonical line, sorted ascending by id
+//   - Scans old JSONL (strict UTF-8, no conflict markers, valid JSON, unique IDs), hashing
+//     each trimmed non-blank line
+//   - Checks each changed id in ascending id order: if current[id] != baseline[id] &&
+//     current[id] != sha256(new_line[id]), stores *conflict_id_out = id and returns 1.
+// Returns 0 (all changed ids certified), 1 (conflict id stored), or NOT_MINE (-1).
+// ============================================================================
+#define EC_ID   0       // STR (16B)
+#define EC_HEX  16      // uint8_t[64] (64B)
+#define EC_SIZE 80
+
+// ex_trim_ascii(x0 = start, x1 = end) -> x0 = new_start, x1 = new_end (Rust str::trim_ascii). Leaf.
+.p2align 2
+ex_trim_ascii:
+1:  cmp x0, x1
+    b.hs 4f
+    ldrb w9, [x0]
+    cmp w9, #' '
+    b.eq 11f
+    sub w10, w9, #9
+    cmp w10, #5
+    b.hs 2f
+11: add x0, x0, #1
+    b 1b
+2:  cmp x1, x0
+    b.ls 4f
+    ldrb w9, [x1, #-1]
+    cmp w9, #' '
+    b.eq 21f
+    sub w10, w9, #9
+    cmp w10, #5
+    b.hs 4f
+21: sub x1, x1, #1
+    b 2b
+4:  ret
+
+// ex_receipts_json(x0 = const DB *db, x1 = { JSONV_KV **sorted_ptrs, uint64_t n } *out) -> 0 or NOT_MINE.
+// Exact match of serde_json::from_str::<BTreeMap<String, String>>(metadata['jsonl_row_hashes']).
+// Returns {0, 0} if metadata key absent; requires JSON object where every value is a JSON string.
+// Sorts unique key pointers ascending via ex_mergesort(ex_cmp_str) for O(log N) lookup.
+#define EJ_JV_STR   5
+#define EJ_JV_OBJ   7
+#define EJ_KV_SIZE  40
+
+.p2align 2
+ex_receipts_json:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..95]   = EM_* (48B)
+    // [sp, #96..119]  = JSONV (24B)
+    // [sp, #128..159] = JSONV_ERR (32B)
+    mov x19, x1
+    stp xzr, xzr, [x19]
+    ADDR x9, ex_mk_rhash
+    mov x10, #ex_mk_rhash_len
+    stp x9, x10, [sp, #(48 + EM_KEY)]
+    str xzr, [sp, #(48 + EM_HAS)]
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    ADDR x2, ex_meta_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    tbnz x0, #63, .Lerj_bad
+    cbz x0, .Lerj_ok                // absent -> empty map
+    ldp x0, x1, [sp, #(48 + EM_VAL)]
+    add x2, sp, #96
+    add x3, sp, #128
+    bl SYM(jsonv_parse)
+    cbnz x0, .Lerj_bad
+    ldr x9, [sp, #96]
+    cmp x9, #EJ_JV_OBJ
+    b.ne .Lerj_bad
+    ldp x20, x21, [sp, #104]        // kvs (JSONV_KV *), count
+    cbz x21, .Lerj_ok
+    lsl x0, x21, #3
+    bl SYM(arena_alloc)
+    mov x22, x0                     // JSONV_KV **ptrs
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    mov x10, #EJ_KV_SIZE
+    madd x11, x9, x10, x20          // &kvs[i]
+    ldr x12, [x11, #16]             // val.kind
+    cmp x12, #EJ_JV_STR
+    b.ne .Lerj_bad                  // value must be string
+    str x11, [x22, x9, lsl #3]
+    add x9, x9, #1
+    b 1b
+2:  cmp x21, #1
+    b.ls 3f
+    mov x0, x22
+    mov x1, x21
+    ADDR x2, ex_cmp_str             // JSONV_KV starts with STR key at offset 0
+    bl ex_mergesort
+3:  stp x22, x21, [x19]
+.Lerj_ok:
+    mov x0, #0
+    b .Lerj_ret
+.Lerj_bad:
+    mov x0, #NOT_MINE
+.Lerj_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+FN(export_certify_incremental)
+    sub sp, sp, #304
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = const STR *old
+    // [sp, #104]      = const ISSUE *const *changed
+    // [sp, #112]      = uint64_t count
+    // [sp, #120]      = const DB *db
+    // [sp, #128]      = STR *conflict_id_out
+    // [sp, #136..151] = { RH *rcpts, u64 rcpt_cnt }
+    // [sp, #152..167] = { EXPORT_BYPASS *byp, u64 byp_cnt }
+    // [sp, #168]      = uint64_t retention_days
+    // [sp, #176]      = EC *items
+    // [sp, #184]      = EC **item_ptrs
+    // [sp, #192]      = EC *cur_recs
+    // [sp, #200]      = uint64_t cur_cnt
+    // [sp, #208]      = uint32_t *cur_hash
+    // [sp, #216]      = uint64_t cur_mask
+    // [sp, #224..239] = STR tmp_str
+    // [sp, #240]      = uint64_t tmp_flags
+    // [sp, #248..279] = uint8_t sha32[32]
+
+    cbz x3, .Lci_fail
+    cbz x4, .Lci_fail
+    stp xzr, xzr, [x4]
+    str x0, [sp, #96]
+    str x1, [sp, #104]
+    str x2, [sp, #112]
+    str x3, [sp, #120]
+    str x4, [sp, #128]
+    stp xzr, xzr, [sp, #136]
+    stp xzr, xzr, [sp, #152]
+    str xzr, [sp, #168]
+    stp xzr, xzr, [sp, #192]
+    stp xzr, xzr, [sp, #208]
+
+    cbz x2, .Lci_ok
+    cbz x1, .Lci_fail
+
+    // 1. Load baseline jsonl_row_hashes via serde_json-compatible parser (empty if absent)
+    mov x0, x3
+    add x1, sp, #136
+    bl ex_receipts_json
+    cbnz x0, .Lci_fail
+
+    ldr x0, [sp, #120]
+    add x1, sp, #152
+    add x2, sp, #160
+    bl SYM(export_bypass_load)
+    cbnz x0, .Lci_fail
+
+    add x0, sp, #168
+    bl SYM(setup_retention_days)
+    cbnz x0, 1f
+    str xzr, [sp, #168]
+
+1:  // 2. Build EC[count] + EC*[count] for changed[], rejecting wisps / retention tombstones
+    ldr x19, [sp, #112]             // count
+    mov x9, #EC_SIZE
+    mul x0, x19, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #176]              // items
+    lsl x0, x19, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #184]              // item_ptrs
+
+    mov x20, #0                     // i
+.Lci_ch_l:
+    cmp x20, x19
+    b.hs .Lci_ch_sort
+    ldr x9, [sp, #104]
+    ldr x21, [x9, x20, lsl #3]      // const ISSUE *iss
+    cbz x21, .Lci_fail
+    ldr x9, [sp, #176]
+    mov x10, #EC_SIZE
+    madd x22, x20, x10, x9          // EC *it
+    ldr x9, [sp, #184]
+    str x22, [x9, x20, lsl #3]
+
+    // Refuse wisp in changed[]
+    ldr w9, [x21, #I_BITS]
+    tbnz w9, #2, .Lci_fail
+    mov x0, x21
+    mov x1, #I_ID
+    add x2, x22, #EC_ID
+    bl ex_issue_str
+    cbnz x0, .Lci_fail
+    ldp x0, x1, [x22, #EC_ID]
+    cbz x1, .Lci_fail
+    ADDR x2, ex_s_wisp
+    mov x3, #6
+    bl SYM(k_has)
+    cbnz x0, .Lci_fail
+
+    // Refuse tombstone when retention_days > 0
+    ldr x9, [sp, #168]
+    cbz x9, .Lci_ch_ser
+    mov x0, x21
+    mov x1, #I_STATUS
+    add x2, sp, #224
+    bl ex_issue_str
+    cbnz x0, .Lci_fail
+    ldp x0, x1, [sp, #224]
+    cmp x1, #9
+    b.ne .Lci_ch_ser
+    ADDR x1, ex_s_tombstone
+    mov x2, #9
+    bl ex_bytes_eq
+    cbnz x0, .Lci_fail
+
+.Lci_ch_ser:
+    // Serialize canonical line and hash into it->EC_HEX
+    mov x23, #0
+    ldr x1, [sp, #160]
+    cbz x1, 2f
+    ldr x0, [sp, #152]
+    ldp x2, x3, [x22, #EC_ID]
+    bl SYM(export_bypass_find)
+    mov x23, x0
+2:  ADDR x24, SYM(g_ctx)
+    ldr x25, [x24, #CTX_OUT_LEN]
+    mov x0, x21
+    mov x1, x23
+    bl SYM(export_line_extra)
+    cbnz x0, .Lci_fail
+    ldr x26, [x24, #CTX_OUT_LEN]
+    str x25, [x24, #CTX_OUT_LEN]
+    ldr x0, [x24, #CTX_OUT_PTR]
+    add x0, x0, x25
+    sub x1, x26, x25
+    add x2, sp, #248
+    bl SYM(sha256)
+    add x0, sp, #248
+    add x1, x22, #EC_HEX
+    bl SYM(hex32)
+
+    add x20, x20, #1
+    b .Lci_ch_l
+
+.Lci_ch_sort:
+    cmp x19, #1
+    b.ls .Lci_scan_old
+    ldr x0, [sp, #184]
+    mov x1, x19
+    ADDR x2, ex_cmp_str
+    bl ex_mergesort
+    // Reject duplicate changed IDs
+    ldr x20, [sp, #184]
+    mov x21, #0
+    sub x22, x19, #1
+3:  cmp x21, x22
+    b.hs .Lci_scan_old
+    ldr x0, [x20, x21, lsl #3]
+    add x9, x21, #1
+    ldr x1, [x20, x9, lsl #3]
+    bl SYM(k_compare)
+    cbz x0, .Lci_fail
+    add x21, x21, #1
+    b 3b
+
+    // 3. Scan old JSONL -> current[id] = sha256(trimmed_line)
+.Lci_scan_old:
+    ldr x9, [sp, #96]
+    cbz x9, .Lci_check
+    ldp x19, x20, [x9]              // old->p, old->n
+    cbz x20, .Lci_check
+    cbz x19, .Lci_fail
+    mov x0, x19
+    mov x1, x20
+    bl SYM(k_utf8)
+    cbz x0, .Lci_fail
+
+    // Count non-empty lines
+    add x21, x19, x20               // end
+    mov x22, x19                    // cur
+    mov x23, #0                     // nlines
+4:  cmp x22, x21
+    b.hs 5f
+    mov x0, x22
+    sub x1, x21, x22
+    bl SYM(k_line)
+    cbz x0, 41f
+    add x23, x23, #1
+41: add x22, x22, x0
+    cmp x22, x21
+    b.hs 5f
+    add x22, x22, #1
+    b 4b
+5:  cbz x23, .Lci_check
+    mov x9, #(1 << 24)
+    cmp x23, x9
+    b.hi .Lci_fail
+
+    mov x9, #EC_SIZE
+    mul x0, x23, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #192]              // cur_recs
+    lsl x9, x23, #1
+    mov x24, #16
+6:  cmp x24, x9
+    b.hs 61f
+    lsl x24, x24, #1
+    b 6b
+61: sub x9, x24, #1
+    str x9, [sp, #216]              // cur_mask
+    lsl x0, x24, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #208]              // cur_hash
+
+    mov x22, x19                    // cur
+    mov x25, #0                     // cur_cnt
+.Lci_sl:
+    cmp x22, x21
+    b.hs .Lci_sl_done
+    mov x0, x22
+    sub x1, x21, x22
+    bl SYM(k_line)
+    add x23, x22, x0                // raw_end
+    mov x24, x23                    // next_cur
+    cmp x24, x21
+    b.hs 7f
+    add x24, x24, #1
+7:  mov x0, x22
+    mov x1, x23
+    bl ex_is_conflict
+    cbnz x0, .Lci_fail
+    // Skip blank lines
+    mov x0, x22
+    mov x1, x23
+    bl SYM(skip_white)
+    cmp x0, x23
+    b.hs .Lci_sl_next
+    // Trim ASCII whitespace for sha256 (matching Rust str::trim_ascii)
+    mov x0, x22
+    mov x1, x23
+    bl ex_trim_ascii
+    mov x26, x0                     // trim_start
+    mov x27, x1                     // trim_end
+    // Validate JSON object and extract id
+    mov x0, x26
+    mov x1, x27
+    add x2, sp, #224
+    add x3, sp, #240
+    bl ex_scan_line
+    cbnz x0, .Lci_fail
+
+    // Insert into cur_hash (reject duplicate ID)
+    ldp x0, x1, [sp, #224]
+    bl SYM(k_hash)
+    ldr x28, [sp, #216]             // cur_mask
+    and x20, x0, x28                // slot
+    ldr x19, [sp, #208]             // cur_hash
+.Lci_hl:
+    ldr w9, [x19, x20, lsl #2]
+    cbz w9, .Lci_hs
+    sub x9, x9, #1
+    ldr x10, [sp, #192]
+    mov x11, #EC_SIZE
+    madd x10, x9, x11, x10
+    ldp x0, x11, [x10, #EC_ID]
+    ldp x1, x12, [sp, #224]
+    cmp x11, x12
+    b.ne .Lci_hn
+    mov x2, x11
+    bl SYM(k_equal)
+    cbnz x0, .Lci_fail
+.Lci_hn:
+    add x20, x20, #1
+    and x20, x20, x28
+    b .Lci_hl
+.Lci_hs:
+    add w9, w25, #1
+    str w9, [x19, x20, lsl #2]
+    ldr x10, [sp, #192]
+    mov x11, #EC_SIZE
+    madd x28, x25, x11, x10         // EC *rec
+    ldp x9, x11, [sp, #224]
+    stp x9, x11, [x28, #EC_ID]
+    mov x0, x26
+    sub x1, x27, x26
+    add x2, sp, #248
+    bl SYM(sha256)
+    add x0, sp, #248
+    add x1, x28, #EC_HEX
+    bl SYM(hex32)
+    add x25, x25, #1
+
+.Lci_sl_next:
+    mov x22, x24
+    b .Lci_sl
+
+.Lci_sl_done:
+    str x25, [sp, #200]
+
+    // 4. Verify each changed item in sorted id order
+.Lci_check:
+    ldr x19, [sp, #184]             // item_ptrs
+    ldr x20, [sp, #112]             // count
+    mov x21, #0                     // i
+.Lci_ck_l:
+    cmp x21, x20
+    b.hs .Lci_ok
+    ldr x22, [x19, x21, lsl #3]     // EC *item
+
+    // Lookup current[id] -> x23 (ptr to 64-byte hex, or 0)
+    mov x23, #0
+    ldr x24, [sp, #208]             // cur_hash
+    cbz x24, .Lci_find_base
+    ldp x0, x1, [x22, #EC_ID]
+    bl SYM(k_hash)
+    ldr x25, [sp, #216]             // cur_mask
+    and x26, x0, x25                // slot
+    ldr x27, [sp, #192]             // cur_recs
+.Lci_cl:
+    ldr w9, [x24, x26, lsl #2]
+    cbz w9, .Lci_find_base
+    sub x9, x9, #1
+    mov x10, #EC_SIZE
+    madd x28, x9, x10, x27
+    ldp x0, x10, [x28, #EC_ID]
+    ldp x1, x11, [x22, #EC_ID]
+    cmp x10, x11
+    b.ne .Lci_cn
+    mov x2, x10
+    bl SYM(k_equal)
+    cbz x0, .Lci_cn
+    add x23, x28, #EC_HEX
+    b .Lci_find_base
+.Lci_cn:
+    add x26, x26, #1
+    and x26, x26, x25
+    b .Lci_cl
+
+.Lci_find_base:
+    // Binary search baseline[id] in sorted JSONV_KV* ptrs[0..rcpt_cnt) -> x24 (STR.p, or 0), x25 (STR.n)
+    mov x24, #0
+    mov x25, #0
+    ldp x26, x27, [sp, #136]        // ptrs, hi = rcpt_cnt
+    mov x28, #0                     // lo = 0
+.Lci_bl:
+    cmp x28, x27
+    b.hs .Lci_cmp
+    add x19, x28, x27
+    lsr x19, x19, #1                // mid
+    ldr x0, [x26, x19, lsl #3]      // &kv->key (offset 0)
+    mov x1, x22                     // &item->EC_ID
+    bl SYM(k_compare)
+    cbz x0, .Lci_bf
+    tbz x0, #63, 8f
+    add x28, x19, #1
+    b .Lci_bl
+8:  mov x27, x19
+    b .Lci_bl
+.Lci_bf:
+    ldr x9, [x26, x19, lsl #3]      // JSONV_KV *kv
+    ldp x24, x25, [x9, #24]         // kv->val.a (str ptr), kv->val.b (str len); mark found via x24 |= (non-null; use x26=1!)
+    // Note: if kv->val.b == 0, kv->val.a might be non-null; handle empty string by checking x24 != 0 vs x25 != 64 below!
+    cbnz x24, .Lci_cmp
+    // Empty string with ptr == 0: point to non-null dummy so x24 != 0 means "present"
+    ADDR x24, ex_s_wisp
+
+.Lci_cmp:
+    // Restore x19 = item_ptrs before continuing
+    ldr x19, [sp, #184]
+    // Match if current == baseline
+    cbnz x23, 9f
+    cbz x24, .Lci_ck_next           // both absent -> ok
+    b .Lci_conflict                 // current absent, baseline present
+9:  cbz x24, 91f                    // current present, baseline absent -> check already_published
+    cmp x25, #64
+    b.ne 91f                        // baseline value length != 64 (e.g. "x") -> cannot match 64-byte current sha256!
+    mov x0, x23
+    mov x1, x24
+    mov x2, #64
+    bl SYM(k_equal)
+    cbnz x0, .Lci_ck_next           // current == baseline -> ok
+91: // Check current == already_published (item->EC_HEX)
+    mov x0, x23
+    add x1, x22, #EC_HEX
+    mov x2, #64
+    bl SYM(k_equal)
+    cbnz x0, .Lci_ck_next           // already published -> ok
+
+.Lci_conflict:
+    // Copy id to arena and return 1
+    ldp x25, x26, [x22, #EC_ID]
+    mov x0, x26
+    bl SYM(arena_alloc)
+    mov x27, x0
+    mov x1, x25
+    mov x2, x26
+    bl ex_memcpy
+    ldr x9, [sp, #128]
+    stp x27, x26, [x9]
+    mov x0, #1
+    b .Lci_ret
+
+.Lci_ck_next:
+    add x21, x21, #1
+    b .Lci_ck_l
+
+.Lci_ok:
+    mov x0, #0
+    b .Lci_ret
+.Lci_fail:
+    mov x0, #NOT_MINE
+.Lci_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #304
+    ret
+END(export_certify_incremental)
 
 NOTE_STACK

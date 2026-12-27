@@ -15,6 +15,7 @@
 
 #define MG_S_IFMT        0170000
 #define MG_S_IFREG       0100000
+#define MG_S_IFLNK       0120000
 
 // JSONV kinds (matching api.h)
 #define JV_NULL          0
@@ -194,6 +195,137 @@
 
 #define ISSUE_COLS       39
 
+// REC_CTX (512 bytes): state for sync --reconcile
+#define RC_MC            0      // M_CTX *
+#define RC_DRY_RUN       8      // u64
+#define RC_FROM_FILE     16     // u64
+#define RC_IS_ALONE      24     // u64
+#define RC_ABS_JSONL     32     // STR (16)
+#define RC_FILE_HASH     48     // STR (16)
+#define RC_MTIME         64     // STR (16)
+#define RC_SIZE_STR      80     // STR (16)
+#define RC_FAST_WIT      96     // STR (16)
+#define RC_SIZE_U64      112    // u64
+#define RC_REC_COUNT     120    // u64
+#define RC_EPH_SKIP      128    // u64
+#define RC_DB_COUNT      136    // u64
+#define RC_HASH_MATCH    144    // u64
+#define RC_CREATED       152    // u64
+#define RC_UPDATED       160    // u64
+#define RC_SKIP_EQ       168    // u64
+#define RC_SKIP_OLD      176    // u64
+#define RC_SKIP_TOMB     184    // u64
+#define RC_DB_ONLY       192    // u64
+#define RC_REL_LBL       200    // u64
+#define RC_REL_DEP       208    // u64
+#define RC_REL_CMT       216    // u64
+#define RC_EV_BEFORE     224    // u64
+#define RC_EV_AFTER      232    // u64
+#define RC_EXP_HASHES    240    // u64
+#define RC_LOCAL_WINS    248    // u64
+#define RC_ORPHANS       256    // u64
+#define RC_BLOCKED_N     264    // u64
+#define RC_CHILD_N       272    // u64
+#define RC_NEEDS_FLUSH   280    // u64
+#define RC_META_REP      288    // u64
+#define RC_STORED_HASH   296    // STR (16)
+#define RC_ACTIONS       312    // M_VEC of R_ACT (24)
+#define RC_CREATED_IDS   336    // M_VEC of STR (24)
+#define RC_UPDATED_IDS   360    // M_VEC of STR (24)
+#define RC_DB_ONLY_IDS   384    // M_VEC of STR (24)
+#define RC_TARGET_IDS    408    // M_VEC of STR (24)
+#define RC_COLL_RENS     432    // M_VEC of M_KV (24)
+#define RC_EXIST_EH      456    // M_VEC of M_KV (24)
+#define RC_RAW_LINES     480    // M_VEC of M_KV (24): raw JSONL (id, trimmed_line) for jsonl_row_hashes
+#define RC_SIZE          512
+
+// R_ACT (64 bytes): one planned non-ephemeral JSONL row in sync --reconcile
+#define RA_REC           0      // M_REC *
+#define RA_DB_REC        8      // M_REC * (or 0)
+#define RA_TARGET_ID     16     // STR (16)
+#define RA_KIND          32     // u64: 0=Create, 1=Update, 2=SkipEqual, 3=SkipOlder, 4=SkipTombstone
+#define RA_CHASH         40     // STR (16)
+#define RA_SIZE          64
+
+// W_CHUNK (80 bytes): one chunk in JsonlMerkleWitness
+#define WC_INDEX         0      // u64
+#define WC_START         8      // u64
+#define WC_LINES         16     // u64
+#define WC_BYTES         24     // u64
+#define WC_HASH          32     // STR (64-byte hex)
+#define WC_FIRST         48     // STR (64-byte hex, p=0 if none)
+#define WC_LAST          64     // STR (64-byte hex, p=0 if none)
+#define WC_SIZE          80
+
+// W_WIT (64 bytes): JsonlMerkleWitness
+#define WW_CSIZE         0      // u64
+#define WW_LINES         8      // u64
+#define WW_BYTES         16     // u64
+#define WW_ROOT          24     // STR (64-byte hex)
+#define WW_CHUNKS        40     // M_VEC of W_CHUNK (24)
+#define WW_SIZE          64
+
+// W_STEP (48 bytes): JsonlChunkReuseStep
+#define WS_KIND          0      // u64: 0=reuse_unchanged, 1=rebuild_candidate, 2=read_added, 3=drop_removed
+#define WS_BASE_IDX      8      // i64 (-1 if None)
+#define WS_CAND_IDX      16     // i64 (-1 if None)
+#define WS_START         24     // u64
+#define WS_LINES         32     // u64
+#define WS_BYTES         40     // u64
+#define WS_SIZE          48
+
+// W_CMP (208 bytes): base comparison + reuse schedule + parallel batches summary
+#define WP_HAS_BASE      0      // u64
+#define WP_BASE_PATH     8      // STR (16)
+#define WP_ROOT_MATCH    24     // u64
+#define WP_DRIFT         32     // u64
+#define WP_COMP_CHUNKS   40     // u64
+#define WP_UNCHANGED     48     // u64
+#define WP_CHANGED       56     // u64
+#define WP_ADDED         64     // u64
+#define WP_REMOVED       72     // u64
+#define WP_UNCH_BYTES    80     // u64
+#define WP_CHGB_BYTES    88     // u64
+#define WP_CHGC_BYTES    96     // u64
+#define WP_ADD_BYTES     104    // u64
+#define WP_REM_BYTES     112    // u64
+#define WP_SAFE_PFX      120    // u64
+#define WP_FIRST_CHG     128    // i64 (-1 if None)
+#define WP_MAX_PAR       136    // u64
+#define WP_CAND_BATCH    144    // u64
+#define WP_DROP_BATCH    152    // u64
+#define WP_TOTAL_BATCH   160    // u64
+#define WP_STEPS         168    // M_VEC of W_STEP (24)
+#define WP_SIZE          208
+
+// MIG_CTX (416 bytes): state for sync --migrate-source-repo-path
+#define MG_MC            0      // M_CTX *
+#define MG_APPLY         8      // u64
+#define MG_NO_OP         16     // u64
+#define MG_JSONL_REWR    24     // u64
+#define MG_EXPECT_SHA    32     // STR (16)
+#define MG_PLAN_SHA      48     // STR (16)
+#define MG_TARGET_PATH   64     // STR (16)
+#define MG_TARGET_SHA    80     // STR (16)
+#define MG_ABS_JSONL     96     // STR (16)
+#define MG_SRC_RECS      112    // u64
+#define MG_DB_RECS       120    // u64
+#define MG_SRC_ONLY      128    // u64
+#define MG_SRC_NEWER     136    // u64
+#define MG_DB_NEWER      144    // u64
+#define MG_EQUAL         152    // u64
+#define MG_TOMBS         160    // u64
+#define MG_EPH_SKIP      168    // u64
+#define MG_PATHS_NORM    176    // u64
+#define MG_RECEIPT_ID    184    // STR (16)
+#define MG_FINAL_BY_ID   200    // M_VEC of M_REC * (24)
+#define MG_NORM_SRC      224    // M_VEC of M_REC * (24)
+#define MG_CHANGED       248    // M_VEC of M_REC * (24)
+#define MG_NORM_IDS      272    // M_VEC of STR (24)
+#define MG_CHANGED_IDS   296    // M_VEC of STR (24)
+#define MG_SRC_RAW_RECS  320    // M_VEC of M_REC * (24)
+#define MG_SIZE          352
+
 .macro MG_LOAD_MODE dst, base
 #ifdef OS_MAC
     ldrh \dst, [\base, #STAT_MODE_OFF]
@@ -206,6 +338,11 @@
     ADDR x0, \sym
     mov x1, #\sym\()_len
     bl SYM(out_bytes)
+.endm
+
+.macro MG_PUT_C ch
+    mov w0, #\ch
+    bl mg_out_ch
 .endm
 
 RODATA
@@ -242,6 +379,487 @@ mg_s_comments:        .ascii "comments"
 mg_s_deleted:         .ascii "deleted"
 mg_s_commented:       .ascii "commented"
 mg_s_merge_del:       .ascii "merge deletion"
+mg_env_fsq_db:        .asciz "FSQLITE_TRUSTED_UNIX_DATABASE="
+mg_env_fsq_gid:       .asciz "FSQLITE_TRUSTED_UNIX_GID="
+mg_env_beads_dir:     .asciz "BEADS_DIR="
+mg_env_bd_db:         .asciz "BD_DB="
+mg_env_bd_database:   .asciz "BD_DATABASE="
+mg_env_beads_db:      .asciz "BEADS_DB="
+mg_env_beads_jsonl:   .asciz "BEADS_JSONL="
+mg_env_beads_cache:   .asciz "BEADS_CACHE_DIR="
+mg_s_beads_dir:       .asciz ".beads"
+mg_s_beads_db:        .asciz ".beads/beads.db"
+mg_s_beads_jsonl:     .asciz ".beads/issues.jsonl"
+mg_s_beads_redir:     .asciz ".beads/redirect"
+mg_s_beads_meta:      .asciz ".beads/metadata.json"
+mg_s_beads_cfg:       .asciz ".beads/config.yaml"
+mg_s_bd:              .asciz "bd"
+mg_s_ipfx_pat:        .ascii "issue_prefix:"
+mg_ck_issue_pfx:      .asciz "issue_prefix"
+mg_ck_pfx:            .asciz "prefix"
+mg_s_eh_tbl:          .ascii "export_hashes"
+mg_s_eh_auto:         .ascii "sqlite_autoindex_export_hashes_1"
+
+// Reconcile text & JSON literals
+TEXT_LIT mg_rc_err_miss,    "Cannot reconcile: JSONL file not found at "
+TEXT_LIT mg_rc_err_nreg1,   "Path '"
+TEXT_LIT mg_rc_err_nreg2,   "' must be a regular file"
+TEXT_LIT mg_rc_err_dbopen1, "unable to open database file: '"
+TEXT_LIT mg_rc_err_dbopen2, "'"
+TEXT_LIT mg_rc_err_pfx1,    "issue_prefix "
+TEXT_LIT mg_rc_err_pfx2,    " contains no usable ASCII letters, digits, or separators"
+
+TEXT_LIT mg_rc_t_hdr_app,   "Reconciled JSONL into database (additive):\n"
+TEXT_LIT mg_rc_t_hdr_dry,   "Reconcile plan (dry run, nothing changed):\n"
+TEXT_LIT mg_rc_t_recs1,     "  JSONL records: "
+TEXT_LIT mg_rc_t_recs2,     " ("
+TEXT_LIT mg_rc_t_recs3,     " ephemeral skipped)\n  Create: "
+TEXT_LIT mg_rc_t_upd,       "  Update: "
+TEXT_LIT mg_rc_t_del,       "  Delete: 0 (structurally impossible)\n  Skipped: "
+TEXT_LIT mg_rc_t_eq,        " equal, "
+TEXT_LIT mg_rc_t_old,       " older-in-JSONL, "
+TEXT_LIT mg_rc_t_tomb,      " tombstone-protected\n"
+TEXT_LIT mg_rc_t_dbonly,    "  DB-only issues (absent from JSONL, untouched): "
+TEXT_LIT mg_rc_t_ev1,       "  Events: "
+TEXT_LIT mg_rc_t_ev2,       " before, "
+TEXT_LIT mg_rc_t_ev3,       " after (preserved)\n"
+TEXT_LIT mg_rc_t_feq,       "  Note: stored content hash matched the JSONL while rows diverged (false-equal state)\n"
+TEXT_LIT mg_rc_t_rel1,      "  Relations written: "
+TEXT_LIT mg_rc_t_rel2,      " labels, "
+TEXT_LIT mg_rc_t_rel3,      " dependencies, "
+TEXT_LIT mg_rc_t_rel4,      " comments\n"
+TEXT_LIT mg_rc_t_orph,      "  Dangling dependency rows removed: "
+TEXT_LIT mg_rc_t_mrep,      "  Sync metadata repaired (content hash + witness recorded)\n"
+TEXT_LIT mg_rc_t_nflush,    "  Local state still diverges from JSONL; database marked for flush (run: br sync --flush-only)\n"
+TEXT_LIT mg_rc_t_dryhint,   "  Run without --dry-run to apply.\n"
+
+TEXT_LIT mg_rc_j_1,         "{\"schema_version\":\"br.sync.reconcile.v1\",\"mode\":"
+TEXT_LIT mg_rc_j_app_m,     "\"apply\",\"applied\":true,\"jsonl_path\":"
+TEXT_LIT mg_rc_j_dry_m,     "\"dry_run\",\"applied\":false,\"jsonl_path\":"
+TEXT_LIT mg_rc_j_2,         ",\"source\":{\"record_count\":"
+TEXT_LIT mg_rc_j_3,         ",\"ephemeral_skipped\":"
+TEXT_LIT mg_rc_j_4,         ",\"content_hash\":"
+TEXT_LIT mg_rc_j_5,         ",\"mtime\":"
+TEXT_LIT mg_rc_j_6,         ",\"size_bytes\":"
+TEXT_LIT mg_rc_j_7,         "},\"target\":{\"db_issue_count\":"
+TEXT_LIT mg_rc_j_8,         ",\"stored_hash_matches_jsonl\":"
+TEXT_LIT mg_rc_j_9,         "},\"plan\":{\"created\":"
+TEXT_LIT mg_rc_j_10,        ",\"updated\":"
+TEXT_LIT mg_rc_j_11,        ",\"skipped_equal\":"
+TEXT_LIT mg_rc_j_12,        ",\"skipped_older\":"
+TEXT_LIT mg_rc_j_13,        ",\"skipped_tombstone\":"
+TEXT_LIT mg_rc_j_14,        ",\"deleted\":0,\"db_only\":"
+TEXT_LIT mg_rc_j_15,        "},\"previews\":{\"created_ids\":["
+TEXT_LIT mg_rc_j_16,        "],\"updated_ids\":["
+TEXT_LIT mg_rc_j_17,        "],\"db_only_ids\":["
+TEXT_LIT mg_rc_j_18,        "],\"preview_limit\":50},\"relations\":{\"labels\":"
+TEXT_LIT mg_rc_j_19,        ",\"dependencies\":"
+TEXT_LIT mg_rc_j_20,        ",\"comments\":"
+TEXT_LIT mg_rc_j_21,        "},\"events_before\":"
+TEXT_LIT mg_rc_j_22,        ",\"events_after\":"
+TEXT_LIT mg_rc_j_a1,        ",\"apply\":{\"export_hashes_recorded\":"
+TEXT_LIT mg_rc_j_a2,        ",\"uncertified_local_wins\":"
+TEXT_LIT mg_rc_j_a3,        ",\"orphan_dependencies_cleaned\":"
+TEXT_LIT mg_rc_j_a4,        ",\"blocked_cache_entries\":"
+TEXT_LIT mg_rc_j_a5,        ",\"child_counter_entries\":"
+TEXT_LIT mg_rc_j_a6,        ",\"needs_flush_set\":"
+TEXT_LIT mg_rc_j_a7,        ",\"metadata_repaired\":"
+TEXT_LIT mg_rc_j_a8,        "}"
+
+// Legacy status aliases -> "closed"
+mg_st_done:           .ascii "done"
+mg_st_complete:       .ascii "complete"
+mg_st_completed:      .ascii "completed"
+mg_st_finished:       .ascii "finished"
+mg_st_resolved:       .ascii "resolved"
+// Known hyphenated dependency types for underscore->hyphen normalization
+mg_dt_tbl:
+    .byte 12
+    .ascii "parent-child"
+    .byte 18
+    .ascii "conditional-blocks"
+    .byte 9
+    .ascii "waits-for"
+    .byte 9
+    .ascii "caused-by"
+    .byte 15
+    .ascii "discovered-from"
+    .byte 10
+    .ascii "relates-to"
+    .byte 10
+    .ascii "replies-to"
+    .byte 11
+    .ascii "authored-by"
+    .byte 11
+    .ascii "assigned-to"
+    .byte 11
+    .ascii "approved-by"
+    .byte 10
+    .ascii "tracked-by"
+    .byte 0
+
+// Witness domain tags, errors, text & JSON literals
+mg_wt_chunk_tag:      .ascii "br:jsonl-witness:chunk:v1\0"
+mg_wt_root_tag:       .ascii "br:jsonl-witness:root:v1\0"
+mg_wt_schema:         .ascii "br.jsonl-witness.v1"
+
+TEXT_LIT mg_wt_err_miss,    "JSONL file not found: "
+TEXT_LIT mg_wt_err_bsym1,   "Base JSONL snapshot '"
+TEXT_LIT mg_wt_err_bsym2,   "' must not be a symlink"
+TEXT_LIT mg_wt_err_breg2,   "' must be a regular file"
+
+TEXT_LIT mg_wt_t_1,         "JSONL Witness:\n  Path: "
+TEXT_LIT mg_wt_t_2,         "\n  Schema: br.jsonl-witness.v1\n  Lines: "
+TEXT_LIT mg_wt_t_3,         "\n  Bytes: "
+TEXT_LIT mg_wt_t_4,         "\n  Chunk size: "
+TEXT_LIT mg_wt_t_5,         " lines\n  Chunks: "
+TEXT_LIT mg_wt_t_6,         "\n  Root hash: "
+TEXT_LIT mg_wt_t_b1,        "  Base path: "
+TEXT_LIT mg_wt_t_b2,        "\n  Base comparison: drift="
+TEXT_LIT mg_wt_t_b3,        ", unchanged_chunks="
+TEXT_LIT mg_wt_t_b4,        ", changed_chunks="
+TEXT_LIT mg_wt_t_b5,        ", added_chunks="
+TEXT_LIT mg_wt_t_b6,        ", removed_chunks="
+TEXT_LIT mg_wt_t_b7,        ", safe_prefix_chunks="
+TEXT_LIT mg_wt_t_bfc,       "\n  First changed chunk: "
+TEXT_LIT mg_wt_t_b8,        "\n  Reuse plan actions: "
+TEXT_LIT mg_wt_t_b9,        "\n  Parallel work batches: "
+TEXT_LIT mg_wt_t_b10,       " (max_parallelism="
+TEXT_LIT mg_wt_t_b11,       ")\n  Reuse materialization: output_bytes="
+TEXT_LIT mg_wt_t_b12,       ", reused_chunks="
+TEXT_LIT mg_wt_t_b13,       ", rebuilt_chunks="
+TEXT_LIT mg_wt_t_b14,       ", read_added_chunks="
+TEXT_LIT mg_wt_t_b15,       ", dropped_chunks="
+
+TEXT_LIT mg_wt_j_1,         "{\"jsonl_path\":"
+TEXT_LIT mg_wt_j_2,         ",\"witness\":{\"schema_version\":\"br.jsonl-witness.v1\",\"chunk_size_lines\":"
+TEXT_LIT mg_wt_j_3,         ",\"line_count\":"
+TEXT_LIT mg_wt_j_4,         ",\"byte_count\":"
+TEXT_LIT mg_wt_j_5,         ",\"root_hash\":"
+TEXT_LIT mg_wt_j_6,         ",\"chunks\":["
+TEXT_LIT mg_wt_j_c1,        "{\"index\":"
+TEXT_LIT mg_wt_j_c2,        ",\"start_line\":"
+TEXT_LIT mg_wt_j_c3,        ",\"line_count\":"
+TEXT_LIT mg_wt_j_c4,        ",\"byte_count\":"
+TEXT_LIT mg_wt_j_c5,        ",\"hash\":"
+TEXT_LIT mg_wt_j_c6,        ",\"first_line_hash\":"
+TEXT_LIT mg_wt_j_c7,        ",\"last_line_hash\":"
+TEXT_LIT mg_wt_j_bp,        ",\"base_jsonl_path\":"
+TEXT_LIT mg_wt_j_bc,        ",\"base_comparison\":"
+TEXT_LIT mg_wt_j_rp,        ",\"base_reuse_plan\":{\"comparison\":"
+TEXT_LIT mg_wt_j_sc1,       ",\"schedule\":{\"total_actions\":"
+TEXT_LIT mg_wt_j_sc2,       ",\"candidate_output_actions\":"
+TEXT_LIT mg_wt_j_sc3,       ",\"metadata_only_drop_actions\":"
+TEXT_LIT mg_wt_j_sc4,       ",\"reusable_actions\":"
+TEXT_LIT mg_wt_j_sc5,       ",\"rebuild_actions\":"
+TEXT_LIT mg_wt_j_sc6,       ",\"read_added_actions\":"
+TEXT_LIT mg_wt_j_sc7,       ",\"candidate_output_line_count\":"
+TEXT_LIT mg_wt_j_sc8,       ",\"candidate_output_byte_count\":"
+TEXT_LIT mg_wt_j_sc9,       ",\"reusable_byte_count\":"
+TEXT_LIT mg_wt_j_sc10,      ",\"rebuild_byte_count\":"
+TEXT_LIT mg_wt_j_sc11,      ",\"read_added_byte_count\":"
+TEXT_LIT mg_wt_j_sc12,      ",\"dropped_byte_count\":"
+TEXT_LIT mg_wt_j_sc13,      ",\"max_parallel_candidate_actions\":"
+TEXT_LIT mg_wt_j_sc14,      ",\"deterministic_candidate_order\":true},\"actions\":["
+TEXT_LIT mg_wt_j_pw1,       "]},\"base_parallel_work_plan\":{\"max_parallelism\":"
+TEXT_LIT mg_wt_j_pw2,       ",\"total_batches\":"
+TEXT_LIT mg_wt_j_pw3,       ",\"candidate_output_batches\":"
+TEXT_LIT mg_wt_j_pw4,       ",\"metadata_only_drop_batches\":"
+TEXT_LIT mg_wt_j_pw5,       ",\"deterministic_batch_order\":true,\"batches\":["
+TEXT_LIT mg_wt_j_rm1,       "]},\"base_reuse_materialization\":{\"reused_chunks\":"
+TEXT_LIT mg_wt_j_rm2,       ",\"rebuilt_chunks\":"
+TEXT_LIT mg_wt_j_rm3,       ",\"read_added_chunks\":"
+TEXT_LIT mg_wt_j_rm4,       ",\"dropped_chunks\":"
+TEXT_LIT mg_wt_j_rm5,       ",\"output_byte_count\":"
+TEXT_LIT mg_wt_j_rm6,       ",\"reused_byte_count\":"
+TEXT_LIT mg_wt_j_rm7,       ",\"rebuilt_byte_count\":"
+TEXT_LIT mg_wt_j_rm8,       ",\"read_added_byte_count\":"
+TEXT_LIT mg_wt_j_rm9,       ",\"dropped_byte_count\":"
+
+TEXT_LIT mg_wt_cmp_1,       "{\"schema_versions_match\":true,\"chunk_size_lines_match\":true,\"root_hashes_match\":"
+TEXT_LIT mg_wt_cmp_2,       ",\"drift_detected\":"
+TEXT_LIT mg_wt_cmp_3,       ",\"base_line_count\":"
+TEXT_LIT mg_wt_cmp_4,       ",\"candidate_line_count\":"
+TEXT_LIT mg_wt_cmp_5,       ",\"base_byte_count\":"
+TEXT_LIT mg_wt_cmp_6,       ",\"candidate_byte_count\":"
+TEXT_LIT mg_wt_cmp_7,       ",\"base_chunk_count\":"
+TEXT_LIT mg_wt_cmp_8,       ",\"candidate_chunk_count\":"
+TEXT_LIT mg_wt_cmp_9,       ",\"comparable_chunk_count\":"
+TEXT_LIT mg_wt_cmp_10,      ",\"unchanged_chunks\":"
+TEXT_LIT mg_wt_cmp_11,      ",\"changed_chunks\":"
+TEXT_LIT mg_wt_cmp_12,      ",\"added_chunks\":"
+TEXT_LIT mg_wt_cmp_13,      ",\"removed_chunks\":"
+TEXT_LIT mg_wt_cmp_14,      ",\"unchanged_byte_count\":"
+TEXT_LIT mg_wt_cmp_15,      ",\"changed_base_byte_count\":"
+TEXT_LIT mg_wt_cmp_16,      ",\"changed_candidate_byte_count\":"
+TEXT_LIT mg_wt_cmp_17,      ",\"added_byte_count\":"
+TEXT_LIT mg_wt_cmp_18,      ",\"removed_byte_count\":"
+TEXT_LIT mg_wt_cmp_19,      ",\"safe_reuse_prefix_chunks\":"
+TEXT_LIT mg_wt_cmp_20,      ",\"first_changed_chunk_index\":"
+
+TEXT_LIT mg_wt_st_1,        "{\"action\":\""
+TEXT_LIT mg_wt_st_2,        "\",\"base_index\":"
+TEXT_LIT mg_wt_st_3,        ",\"candidate_index\":"
+TEXT_LIT mg_wt_st_4,        ",\"start_line\":"
+TEXT_LIT mg_wt_st_5,        ",\"line_count\":"
+TEXT_LIT mg_wt_st_6,        ",\"byte_count\":"
+TEXT_LIT mg_wt_ak_0,        "reuse_unchanged"
+TEXT_LIT mg_wt_ak_1,        "rebuild_candidate"
+TEXT_LIT mg_wt_ak_2,        "read_added"
+TEXT_LIT mg_wt_ak_3,        "drop_removed"
+
+TEXT_LIT mg_wt_bt_1,        "{\"index\":"
+TEXT_LIT mg_wt_bt_2,        ",\"kind\":\""
+TEXT_LIT mg_wt_bt_k0,       "candidate_output"
+TEXT_LIT mg_wt_bt_k1,       "metadata_only_drop"
+TEXT_LIT mg_wt_bt_3,        "\",\"action_count\":"
+TEXT_LIT mg_wt_bt_4,        ",\"candidate_start_index\":"
+TEXT_LIT mg_wt_bt_5,        ",\"candidate_end_index\":"
+TEXT_LIT mg_wt_bt_6,        ",\"line_count\":"
+TEXT_LIT mg_wt_bt_7,        ",\"byte_count\":"
+TEXT_LIT mg_wt_bt_8,        ",\"actions\":["
+TEXT_LIT mg_s_null_lit,     "null"
+
+// Migrate-source-repo-path strings
+TEXT_LIT mg_mg_err_inv1,    "Cannot migrate source_repo_path: JSONL contains "
+TEXT_LIT mg_mg_err_inv2,    " invalid record(s): "
+TEXT_LIT mg_mg_err_line,    "line "
+TEXT_LIT mg_mg_err_badrec,  ": invalid JSON issue record"
+TEXT_LIT mg_mg_err_div1,    "Issue "
+TEXT_LIT mg_mg_err_div2,    " has equal timestamps but divergent DB/JSONL payloads; resolve it before source_repo_path migration"
+TEXT_LIT mg_mg_err_dup1,    "source_repo_path migration projection contains duplicate external_ref "
+TEXT_LIT mg_mg_err_dup2,    " on "
+TEXT_LIT mg_mg_err_dup3,    " and "
+TEXT_LIT mg_mg_err_chg1,    "source_repo_path migration plan changed: expected "
+TEXT_LIT mg_mg_err_chg2,    ", current "
+
+TEXT_LIT mg_mg_j_1,         "{\"schema\":\"br.sync.source-repo-path-migration.v1\",\"mode\":"
+TEXT_LIT mg_mg_j_app,       "\"apply\",\"applied\":true,\"no_op\":"
+TEXT_LIT mg_mg_j_dry,       "\"dry_run\",\"applied\":false,\"no_op\":"
+TEXT_LIT mg_mg_j_2,         ",\"plan_sha256\":"
+TEXT_LIT mg_mg_j_3,         ",\"target_path\":"
+TEXT_LIT mg_mg_j_4,         ",\"target_path_sha256\":"
+TEXT_LIT mg_mg_j_5,         ",\"source_records\":"
+TEXT_LIT mg_mg_j_6,         ",\"database_records\":"
+TEXT_LIT mg_mg_j_7,         ",\"source_only_created\":"
+TEXT_LIT mg_mg_j_8,         ",\"source_newer_updated\":"
+TEXT_LIT mg_mg_j_9,         ",\"database_newer_preserved\":"
+TEXT_LIT mg_mg_j_10,        ",\"equal_records\":"
+TEXT_LIT mg_mg_j_11,        ",\"tombstones_preserved\":"
+TEXT_LIT mg_mg_j_12,        ",\"ephemeral_source_records_skipped\":"
+TEXT_LIT mg_mg_j_13,        ",\"paths_normalized\":"
+TEXT_LIT mg_mg_j_14,        ",\"changed_issue_ids\":["
+TEXT_LIT mg_mg_j_15,        "],\"jsonl_rewrite_required\":"
+TEXT_LIT mg_mg_j_16,        ",\"source_repo_preserved\":true,\"vcs_status\":\"not_probed\""
+TEXT_LIT mg_mg_j_rid,       ",\"receipt_id\":"
+
+TEXT_LIT mg_mg_t_1,         "source_repo_path migration "
+TEXT_LIT mg_mg_t_comp,      "complete"
+TEXT_LIT mg_mg_t_plan,      "plan"
+TEXT_LIT mg_mg_t_2,         ": plan_sha256="
+TEXT_LIT mg_mg_t_3,         "\n  Target: "
+TEXT_LIT mg_mg_t_4,         "\n  Source-only: "
+TEXT_LIT mg_mg_t_5,         "  source-newer: "
+TEXT_LIT mg_mg_t_6,         "  DB-newer preserved: "
+TEXT_LIT mg_mg_t_7,         "  equal: "
+TEXT_LIT mg_mg_t_8,         "\n  Paths normalized: "
+TEXT_LIT mg_mg_t_9,         "  changed DB rows: "
+TEXT_LIT mg_mg_t_10,        "  JSONL rewrite: "
+TEXT_LIT mg_mg_t_11,        "\n  source_repo preserved: yes; VCS status: not probed\n"
+TEXT_LIT mg_mg_t_noop,      "  Result: already normalized; no mutation required\n"
+TEXT_LIT mg_mg_t_app,       "  Apply: br sync --migrate-source-repo-path --apply --expect-plan-sha256 "
+
+// AdditiveDatabaseWitness / SourceRepoPathMigrationPlanDigest strings
+TEXT_LIT mg_aw_missing,     "\"Missing\""
+TEXT_LIT mg_aw_pres1,       "{\"Present\":{\"raw_sha256\":"
+TEXT_LIT mg_aw_pres2,       ",\"mtime\":"
+TEXT_LIT mg_aw_pres3,       ",\"size\":"
+TEXT_LIT mg_aw_pres4,       ",\"identity\":{\"Unix\":{\"device_id\":"
+TEXT_LIT mg_aw_pres5,       ",\"inode\":"
+TEXT_LIT mg_aw_pres6,       "}}}}"
+TEXT_LIT mg_aw_kept1,       "[\"beads-rust.sync-merge-kept-issue.v1\",{\"content_hash\":"
+TEXT_LIT mg_aw_kept2,       ",\"issue\":"
+TEXT_LIT mg_aw_kept3,       "}]"
+TEXT_LIT mg_aw_ki1,         "{\"issue_id\":"
+TEXT_LIT mg_aw_ki2,         ",\"payload_sha256\":"
+TEXT_LIT mg_aw_pd1,         "{\"schema\":\"br.sync.source-repo-path-migration.v1\",\"target_path\":"
+TEXT_LIT mg_aw_pd2,         ",\"source_before\":"
+TEXT_LIT mg_aw_pd3,         ",\"source_before_content_sha256\":"
+TEXT_LIT mg_aw_pd4,         ",\"database_before\":"
+TEXT_LIT mg_aw_pd5,         ",\"changed_issue_witnesses\":["
+TEXT_LIT mg_aw_pd6,         "],\"source_records\":"
+TEXT_LIT mg_aw_pd7,         ",\"source_only_created\":"
+TEXT_LIT mg_aw_pd8,         ",\"source_newer_updated\":"
+TEXT_LIT mg_aw_pd9,         ",\"database_newer_preserved\":"
+TEXT_LIT mg_aw_pd10,        ",\"equal_records\":"
+TEXT_LIT mg_aw_pd11,        ",\"tombstones_preserved\":"
+TEXT_LIT mg_aw_pd12,        ",\"ephemeral_source_records_skipped\":"
+TEXT_LIT mg_aw_pd13,        ",\"paths_normalized\":"
+TEXT_LIT mg_aw_pd14,        ",\"jsonl_rewrite_required\":"
+
+TEXT_LIT mg_aw_db1,         "{\"issues\":"
+TEXT_LIT mg_aw_db2,         ",\"issue_payload_sha256\":"
+TEXT_LIT mg_aw_db3,         ",\"issue_semantic_payload_sha256\":"
+TEXT_LIT mg_aw_db4,         ",\"issue_content_hashes\":"
+TEXT_LIT mg_aw_db5,         ",\"issue_content_hash_payload_sha256\":"
+TEXT_LIT mg_aw_db6,         ",\"relations\":{\"labels\":"
+TEXT_LIT mg_aw_db6b,        ",\"dependencies\":"
+TEXT_LIT mg_aw_db6c,        ",\"comments\":"
+TEXT_LIT mg_aw_db7,         "},\"label_payload_sha256\":"
+TEXT_LIT mg_aw_db8,         ",\"dependency_payload_sha256\":"
+TEXT_LIT mg_aw_db9,         ",\"comment_payload_sha256\":"
+TEXT_LIT mg_aw_db10,        ",\"export_hashes\":"
+TEXT_LIT mg_aw_db11,        ",\"export_hash_payload_sha256\":"
+TEXT_LIT mg_aw_db12,        ",\"events\":"
+TEXT_LIT mg_aw_db13,        ",\"event_payload_sha256\":"
+TEXT_LIT mg_aw_db14,        ",\"dirty_issues\":"
+TEXT_LIT mg_aw_db15,        ",\"dirty_payload_sha256\":"
+TEXT_LIT mg_aw_db16,        ",\"metadata_rows\":"
+TEXT_LIT mg_aw_db17,        ",\"metadata_payload_sha256\":"
+TEXT_LIT mg_aw_db18,        ",\"stable_metadata\":{\"rows\":"
+TEXT_LIT mg_aw_db_psha,     ",\"payload_sha256\":"
+TEXT_LIT mg_aw_db19,        "},\"blocked_cache_entries\":"
+TEXT_LIT mg_aw_db20,        ",\"blocked_cache_payload_sha256\":"
+TEXT_LIT mg_aw_db21,        ",\"child_counter_entries\":"
+TEXT_LIT mg_aw_db22,        ",\"child_counter_payload_sha256\":"
+TEXT_LIT mg_aw_db23,        ",\"config\":{\"rows\":"
+TEXT_LIT mg_aw_db24,        "},\"close_metadata\":{\"rows\":"
+TEXT_LIT mg_aw_db25,        "},\"gate_results\":{\"rows\":"
+TEXT_LIT mg_aw_db26,        "},\"gate_result_history\":{\"rows\":"
+TEXT_LIT mg_aw_db27,        "},\"schema_catalog\":{\"rows\":"
+TEXT_LIT mg_aw_db28,        "},\"sqlite_sequence\":{\"rows\":"
+TEXT_LIT mg_aw_db29,        ",\"stored_jsonl_content_hash\":"
+TEXT_LIT mg_aw_db30,        ",\"stored_jsonl_mtime\":"
+TEXT_LIT mg_aw_db31,        ",\"stored_jsonl_size\":"
+TEXT_LIT mg_aw_db32,        ",\"needs_flush\":"
+
+TEXT_LIT mg_aw_pfx_null,    "null"
+TEXT_LIT mg_aw_pfx_int,     "integer:"
+TEXT_LIT mg_aw_pfx_real,    "real:"
+TEXT_LIT mg_aw_pfx_text,    "text:"
+TEXT_LIT mg_aw_pfx_blob,    "blob:"
+TEXT_LIT mg_aw_t_table,     "table"
+TEXT_LIT mg_aw_t_sqlite,    "sqlite"
+TEXT_LIT mg_aw_tbl_issues,  "issues"
+TEXT_LIT mg_aw_tbl_labels,  "labels"
+TEXT_LIT mg_aw_tbl_deps,    "dependencies"
+TEXT_LIT mg_aw_tbl_cmts,    "comments"
+TEXT_LIT mg_aw_tbl_eh,      "export_hashes"
+TEXT_LIT mg_aw_tbl_ev,      "events"
+TEXT_LIT mg_aw_tbl_dirty,   "dirty_issues"
+TEXT_LIT mg_aw_tbl_meta,    "metadata"
+TEXT_LIT mg_aw_tbl_bcache,  "blocked_issues_cache"
+TEXT_LIT mg_aw_tbl_ccnt,    "child_counters"
+TEXT_LIT mg_aw_tbl_cfg,     "config"
+TEXT_LIT mg_aw_tbl_cmeta,   "close_metadata"
+TEXT_LIT mg_aw_tbl_gres,    "gate_results"
+TEXT_LIT mg_aw_tbl_ghist,   "gate_result_history"
+TEXT_LIT mg_aw_tbl_seq,     "sqlite_sequence"
+TEXT_LIT mg_aw_mk_mp2,      "sync_merge_pending_v2"
+TEXT_LIT mg_aw_mk_rrv,      "jsonl_row_receipt_version"
+TEXT_LIT mg_aw_mk_unimp,    "jsonl_unimported_source"
+TEXT_LIT mg_aw_mk_purged,   "purged_ids_pending_export"
+
+// Issue serde JSON field prefixes (exact beads_rust::model::Issue order)
+TEXT_LIT mg_ij_id,          "{\"id\":"
+TEXT_LIT mg_ij_title,       ",\"title\":"
+TEXT_LIT mg_ij_desc,        ",\"description\":"
+TEXT_LIT mg_ij_design,      ",\"design\":"
+TEXT_LIT mg_ij_acc,         ",\"acceptance_criteria\":"
+TEXT_LIT mg_ij_prereq,      ",\"prerequisites\":"
+TEXT_LIT mg_ij_notes,       ",\"notes\":"
+TEXT_LIT mg_ij_status,      ",\"status\":"
+TEXT_LIT mg_ij_prio,        ",\"priority\":"
+TEXT_LIT mg_ij_type,        ",\"issue_type\":"
+TEXT_LIT mg_ij_assignee,    ",\"assignee\":"
+TEXT_LIT mg_ij_owner,       ",\"owner\":"
+TEXT_LIT mg_ij_est,         ",\"estimated_minutes\":"
+TEXT_LIT mg_ij_cat,         ",\"created_at\":"
+TEXT_LIT mg_ij_cby,         ",\"created_by\":"
+TEXT_LIT mg_ij_uat,         ",\"updated_at\":"
+TEXT_LIT mg_ij_clat,        ",\"closed_at\":"
+TEXT_LIT mg_ij_clrsn,       ",\"close_reason\":"
+TEXT_LIT mg_ij_clses,       ",\"closed_by_session\":"
+TEXT_LIT mg_ij_due,         ",\"due_at\":"
+TEXT_LIT mg_ij_defer,       ",\"defer_until\":"
+TEXT_LIT mg_ij_extref,      ",\"external_ref\":"
+TEXT_LIT mg_ij_ssys,        ",\"source_system\":"
+TEXT_LIT mg_ij_srepo,       ",\"source_repo\":"
+TEXT_LIT mg_ij_srp,         ",\"source_repo_path\":"
+TEXT_LIT mg_ij_actx,        ",\"agent_context\":"
+TEXT_LIT mg_ij_delat,       ",\"deleted_at\":"
+TEXT_LIT mg_ij_delby,       ",\"deleted_by\":"
+TEXT_LIT mg_ij_delrsn,      ",\"delete_reason\":"
+TEXT_LIT mg_ij_otype,       ",\"original_type\":"
+TEXT_LIT mg_ij_clvl,        ",\"compaction_level\":"
+TEXT_LIT mg_ij_cmpat,       ",\"compacted_at\":"
+TEXT_LIT mg_ij_cmpcm,       ",\"compacted_at_commit\":"
+TEXT_LIT mg_ij_osize,       ",\"original_size\":"
+TEXT_LIT mg_ij_sender,      ",\"sender\":"
+TEXT_LIT mg_ij_eph,         ",\"ephemeral\":true"
+TEXT_LIT mg_ij_pin,         ",\"pinned\":true"
+TEXT_LIT mg_ij_tmpl,        ",\"is_template\":true"
+TEXT_LIT mg_ij_lbls,        ",\"labels\":["
+TEXT_LIT mg_ij_deps,        ",\"dependencies\":["
+TEXT_LIT mg_ij_cmts,        ",\"comments\":["
+TEXT_LIT mg_ij_d_iid,       "{\"issue_id\":"
+TEXT_LIT mg_ij_d_dep,       ",\"depends_on_id\":"
+TEXT_LIT mg_ij_d_type,      ",\"type\":"
+TEXT_LIT mg_ij_d_cat,       ",\"created_at\":"
+TEXT_LIT mg_ij_d_cby,       ",\"created_by\":"
+TEXT_LIT mg_ij_d_meta,      ",\"metadata\":"
+TEXT_LIT mg_ij_d_thr,       ",\"thread_id\":"
+TEXT_LIT mg_ij_c_id,        "{\"id\":"
+TEXT_LIT mg_ij_c_iid,       ",\"issue_id\":"
+TEXT_LIT mg_ij_c_auth,      ",\"author\":"
+TEXT_LIT mg_ij_c_text,      ",\"text\":"
+TEXT_LIT mg_ij_c_cat,       ",\"created_at\":"
+mg_hex_digits:              .ascii "0123456789abcdef"
+
+// Reconcile-additive strings
+mg_suf_beads_db:            .asciz "/beads.db"
+mg_suf_issues_j:            .asciz "/issues.jsonl"
+TEXT_LIT mg_ra_role_db,     "database-authority"
+TEXT_LIT mg_ra_role_src,    "source"
+TEXT_LIT mg_ra_sha_mid,     " sha256="
+TEXT_LIT mg_ra_err_insp,    "Could not inspect reviewed database "
+TEXT_LIT mg_ra_err_enoent,  ": No such file or directory (os error 2)"
+TEXT_LIT mg_ra_err_syml_db, "Reviewed additive reconciliation refuses a symlinked database: "
+TEXT_LIT mg_ra_err_reg_db,  "Reviewed additive reconciliation requires a regular database file: "
+TEXT_LIT mg_ra_err_schema,  "Additive reconciliation requires an existing current-schema database at "
+TEXT_LIT mg_ra_err_pol1,    "Could not validate path policy for reviewed source "
+TEXT_LIT mg_ra_err_pol2,    " (path-sensitive detail suppressed)"
+TEXT_LIT mg_ra_err_canon,   "Could not canonicalize additive reconciliation source "
+TEXT_LIT mg_ra_err_open,    "Could not open reviewed reconciliation source "
+TEXT_LIT mg_ra_err_badj1,   "Invalid JSON at line "
+TEXT_LIT mg_ra_err_badj2,   ": invalid JSON record"
+TEXT_LIT mg_ra_err_col_sp,  ": "
+TEXT_LIT mg_ra_err_expval,  "expected value at line 1 column "
+TEXT_LIT mg_ra_err_keystr,  "key must be a string at line 1 column "
+TEXT_LIT mg_ra_err_eofobj,  "EOF while parsing an object at line 1 column "
+TEXT_LIT mg_rc_w_pend1,     "warning: could not prove that no sync merge is pending (Database error: "
+TEXT_LIT mg_rc_w_pend2,     "). Read-only command will proceed with automatic sync disabled; do not mutate until `br doctor` succeeds.\n"
+TEXT_LIT mg_rc_w_aged1,     "warning: the tracker database is on schema "
+TEXT_LIT mg_rc_w_aged2,     " and explicitly read-only invocations never upgrade it; any ordinary br command upgrades it automatically when nothing exists only in the database, or run `br doctor migrate-schema heal`: Schema version mismatch: expected 19, found "
+TEXT_LIT mg_rc_w_aged3,     ". This read-only command reads issues.jsonl directly instead (as with --no-db).\n"
+TEXT_LIT mg_rc_w_heal1,     "br: tracker database was on schema "
+TEXT_LIT mg_rc_w_heal2,     " (this br uses 19); rebuilt it from the JSONL \xe2\x80\x94 backup at "
+TEXT_LIT mg_rc_s_brrec,     "/.br_recovery"
+TEXT_LIT mg_rc_s_bak_pfx,   "/beads.db.schema-"
+TEXT_LIT mg_rc_s_bak_suf,   ".bak"
+TEXT_LIT mg_pm_w_t1,        "warning: pending sync merge is "
+TEXT_LIT mg_pm_w_t2,        " (phase=unknown, receipt=unvalidated): "
+TEXT_LIT mg_pm_w_t3,        ". Read-only command will proceed with automatic sync disabled; run `br sync --merge` before mutating.\n"
+TEXT_LIT mg_pm_w_j1,        "{\"level\":\"warning\",\"code\":\"sync_merge_pending\",\"message\":\"Read-only command is proceeding with auto-import and auto-flush disabled because a sync merge is pending\",\"pending_sync_merge\":{\"condition\":"
+TEXT_LIT mg_pm_w_j2,        ",\"metadata_key\":"
+TEXT_LIT mg_pm_w_j3,        ",\"diagnostic\":"
+TEXT_LIT mg_pm_w_j4,        "},\"remediation\":\"Run `br sync --merge` before any tracker mutation.\"}\n"
+TEXT_LIT mg_pm_c_malf,      "malformed"
+TEXT_LIT mg_pm_c_leg,       "legacy"
+TEXT_LIT mg_pm_k_both,      "sync_merge_pending_v1,sync_merge_pending_v2"
+TEXT_LIT mg_pm_d_leg,       "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation (1 metadata row(s))"
+TEXT_LIT mg_ra_err_dup1,    "Duplicate issue id '"
+TEXT_LIT mg_ra_err_dup2,    "' in additive reconciliation source at line "
 mg_s_del_ev_cmt:      .ascii "Deleted issue: merge deletion"
 mg_b36_alpha:         .ascii "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -346,6 +964,8 @@ TEXT_LIT mg_ix_cm_auto,      "sqlite_autoindex_close_metadata_1"
 TEXT_LIT mg_ix_cm_rec,       "idx_close_metadata_recorded_at"
 TEXT_LIT mg_ix_cm_byp,       "idx_close_metadata_bypassed"
 TEXT_LIT mg_ix_d_thread,     "idx_dependencies_thread"
+TEXT_LIT mg_ix_b_at,         "idx_blocked_cache_blocked_at"
+TEXT_LIT mg_s_unk_suf,       ":unknown"
 
 // Output strings (JSON, plain, TTY, collision warnings)
 TEXT_LIT mg_j_ok1,           "{\"status\":\"success\",\"merged_issues\":"
@@ -3285,6 +3905,8 @@ mg_hyd_issue_cb:
     ldr x9, [sp, #(80 + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
+    ldr x9, [x20, #HC_EPH]
+    cbz x9, 3f                      // HC_EPH == 0 -> include ephemeral rows too!
     ldr x9, [sp, #(80 + 33 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_INT
     b.ne 1f
@@ -3306,7 +3928,14 @@ mg_hyd_issue_cb:
 3:  mov x0, #MR_SIZE
     bl SYM(arena_alloc)
     mov x21, x0                     // M_REC *
-    ldr x9, [x19, #DR_ROWID]
+    ldr x9, [sp, #(80 + 33 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 300f
+    ldr x9, [sp, #(80 + 33 * DV_SIZE + DV_INT)]
+    cbz x9, 300f
+    mov w10, #IB_WISP
+    str w10, [x21, #I_BITS]
+300: ldr x9, [x19, #DR_ROWID]
     str x9, [x21, #I_ROWID]
     // Direct 39-column decode (handles tombstones with closed_at=NULL, space timestamps, etc.)
     // col 0: id, col 1: content_hash, col 2..7: title..status
@@ -6040,14 +6669,16 @@ mg_conflict_kind_str:
 // mg_report_conflicts(x0=M_CTX *mc) -> br exit status (error_config)
 .p2align 2
 mg_report_conflicts:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..95]: STR msg
+    // [sp, #80..95]:  STR msg
+    // [sp, #96..111]: STR panel_out_saved
     mov x19, x0
+    stp xzr, xzr, [sp, #96]
 
     // 1. If rich TTY (!is_json && !is_quiet && !env_toon && rich_mode() > 0): render conflict panel first!
     ldr x9, [x19, #MC_IS_JSON]
@@ -6160,6 +6791,10 @@ mg_report_conflicts:
     mov x0, x20
     mov x2, #ST_NONE
     bl SYM(panel_out)
+    // Capture panel output so error_config (which clears CTX_OUT_LEN) preserves stdout panel!
+    mov x0, #0
+    add x1, sp, #96
+    bl SYM(out_taken)
 
 10: // 2. Build Config error message in out buffer, extract via out_taken, call error_config
     ADDR x25, SYM(g_ctx)
@@ -6198,11 +6833,16 @@ mg_report_conflicts:
     bl SYM(out_taken)
     ldp x0, x1, [sp, #80]
     bl SYM(error_config)
+    mov x20, x0
+    ldp x0, x1, [sp, #96]
+    cbz x1, 14f
+    bl SYM(out_bytes)
+14: mov x0, x20
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #112
     ret
 
 // ============================================================================
@@ -6942,6 +7582,50 @@ mg_idx2:
     add sp, sp, #144
     ret
 
+// mg_idx3(x0=PAGER*, w1=root, x2=const DB_VAL *cols3, x3=rowid, x4=1 put / 0 drop) -> 0 or NOT_MINE
+.p2align 2
+mg_idx3:
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..143]: DB_VAL[4] (96), [sp, #144..159]: STR key
+    mov x19, x0
+    mov w20, w1
+    mov x21, x4
+    ldp x9, x10, [x2, #0]
+    ldr x11, [x2, #16]
+    stp x9, x10, [sp, #48]
+    str x11, [sp, #64]
+    ldp x9, x10, [x2, #(DV_SIZE + 0)]
+    ldr x11, [x2, #(DV_SIZE + 16)]
+    stp x9, x10, [sp, #(48 + DV_SIZE)]
+    str x11, [sp, #(64 + DV_SIZE)]
+    ldp x9, x10, [x2, #(2 * DV_SIZE + 0)]
+    ldr x11, [x2, #(2 * DV_SIZE + 16)]
+    stp x9, x10, [sp, #(48 + 2 * DV_SIZE)]
+    str x11, [sp, #(64 + 2 * DV_SIZE)]
+    add x0, sp, #(48 + 3 * DV_SIZE)
+    mov x1, x3
+    bl mg_dv_int
+    add x0, sp, #48
+    mov x1, #4
+    add x2, sp, #144
+    bl SYM(record_make)
+    mov x0, x19
+    mov w1, w20
+    add x2, sp, #144
+    cbz x21, 1f
+    bl SYM(index_put)
+    b 2f
+1:  bl SYM(index_drop)
+2:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+
 // mg_seq_find_cb(x0=DB_ROW*, x1=ctx { STR name; i64 found_rowid; i64 seq_val })
 .p2align 2
 mg_seq_find_cb:
@@ -7525,15 +8209,14 @@ mg_reinsert_dep:
     bl SYM(table_put)
     cbnz x0, 9f
     // 7 indexes on dependencies:
-    // 1. autoindex (issue_id, depends_on_id)
+    // 1. sqlite_autoindex_dependencies_1 (schema 19: issue_id, depends_on_id, type, rowid)
     ldr x0, [x19, #MC_PAGER]
     ldr x9, [x19, #MC_DB]
     ldr w1, [x9, #DB_ROOT_IDX_DEPS_AUTO]
-    add x2, sp, #(48 + 0 * DV_SIZE)
-    add x3, sp, #(48 + 1 * DV_SIZE)
-    mov x4, x22
-    mov x5, #1
-    bl mg_idx2
+    add x2, sp, #48
+    mov x3, x22
+    mov x4, #1
+    bl mg_idx3
     cbnz x0, 9f
     // 2. idx_dependencies_issue
     ldr x0, [x19, #MC_PAGER]
@@ -7595,6 +8278,17 @@ mg_reinsert_dep:
     mov x5, #1
     bl mg_idx2
     cbnz x0, 9f
+    // If type == "blocks", add "<depends_on_id>:unknown" to blocked_issues_cache (if issue active & non-template)!
+    ldp x0, x1, [x21, #32]
+    ADDR x2, mg_s_blocks
+    mov x3, #6
+    bl mg_str_eq
+    cbz x0, 8f
+    mov x0, x19
+    add x1, x21, #0                 // issue_id STR*
+    add x2, x21, #16                // depends_on_id STR*
+    bl mg_blocked_add_dangling
+    cbnz x0, 9f
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -7602,6 +8296,568 @@ mg_reinsert_dep:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #272
+    ret
+
+// ---- Helpers for dangling blocks -> blocked_issues_cache & exact br merge comment IDs ----
+
+// mg_find_bat_cb(x0=DB_ROW*, x1=uint32_t *out_root): finds idx_blocked_issues_cache_blocked_at
+.p2align 2
+mg_find_bat_cb:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #(5 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #32
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, mg_ix_b_at
+    mov x3, #mg_ix_b_at_len
+    bl mg_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x20]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+
+// mg_find_issue_active_cb(x0=DB_ROW*, x1=ctx { STR id; uint64_t active }): checks non-terminal & non-template
+.p2align 2
+mg_find_issue_active_cb:
+    sub sp, sp, #1024
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x20, #16]
+    cbnz x9, 8f
+    add x0, sp, #48
+    mov x1, #(ISSUE_COLS * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #48
+    mov x2, #ISSUE_COLS
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(48 + DV_PTR)
+    mov x1, x20
+    bl mg_str_eq_s
+    cbz x0, 8f
+    ldr x9, [sp, #(48 + 35 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 1f
+    ldr x9, [sp, #(48 + 35 * DV_SIZE + DV_INT)]
+    cbnz x9, 8f
+1:  ldr x9, [sp, #(48 + 7 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(48 + 7 * DV_SIZE + DV_PTR)]
+    bl mg_is_terminal_str
+    cbnz x0, 8f
+    mov x9, #1
+    str x9, [x20, #16]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #1024
+    ret
+
+// mg_find_bc_row_cb(x0=DB_ROW*, x1=ctx { STR id; i64 rowid; STR blocked_by; STR blocked_at })
+.p2align 2
+mg_find_bc_row_cb:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x20, #16]
+    cbnz x9, 8f
+    add x0, sp, #32
+    mov x1, #(3 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #32
+    mov x2, #3
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + DV_PTR)
+    mov x1, x20
+    bl mg_str_eq_s
+    cbz x0, 8f
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x20, #16]
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x20, #24
+    bl mg_str_dup
+1:  ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 2 * DV_SIZE + DV_PTR)]
+    add x2, x20, #40
+    bl mg_str_dup
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// mg_pager_view(x0=PAGER *pg, x1=const DB *orig, x2=DB *view): builds live DB view overlaying pager dirty pages
+.p2align 2
+mg_pager_view:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // pg
+    mov x20, x1                     // orig
+    mov x21, x2                     // view
+    mov x0, x21
+    mov x1, x20
+    mov x2, #DB_SIZE
+    bl mg_memcpy
+    ldr w22, [x19, #PG_PAGE_COUNT]  // cur_pc
+    str x22, [x21, #DB_PAGE_COUNT]
+    add x0, x22, #2
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x21, #DB_WAL_TABLE]
+    mov x10, x0
+    ldr x12, [x20, #DB_WAL_TABLE]
+    cbz x12, 2f
+    ldr x13, [x20, #DB_PAGE_COUNT]
+    cmp x13, x22
+    csel x13, x22, x13, hi
+    mov x14, #1
+1:  cmp x14, x13
+    b.hi 2f
+    ldr x15, [x12, x14, lsl #3]
+    str x15, [x10, x14, lsl #3]
+    add x14, x14, #1
+    b 1b
+2:  ldr w9, [x19, #PG_NDIRTY]
+    ldr x12, [x19, #PG_DIRTY]
+    ldr x13, [x19, #PG_PAGES]
+    mov w14, #0
+3:  cmp w14, w9
+    b.hs 4f
+    ldr w15, [x12, x14, lsl #2]
+    cbz w15, 35f
+    cmp w15, w22
+    b.hi 35f
+    ldr x11, [x13, x15, lsl #3]
+    str x11, [x10, x15, lsl #3]
+35: add w14, w14, #1
+    b 3b
+4:  mov x0, #0
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_blocked_add_dangling(x0=M_CTX *mc, x1=const STR *issue_id, x2=const STR *target_id) -> 0 or NOT_MINE
+.p2align 2
+mg_blocked_add_dangling:
+    sub sp, sp, #(416 + DB_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..87]:   active_ctx { STR id; u64 active }
+    // [sp, #96..151]:  bc_ctx { STR id; i64 rowid; STR blocked_by; STR blocked_at } (56)
+    // [sp, #160..183]: M_VEC items (24) of STR
+    // [sp, #184..199]: STR marker ("<target>:unknown")
+    // [sp, #200..215]: STR new_json
+    // [sp, #216..231]: STR new_rec
+    // [sp, #232..255]: JSONV tmp (24)
+    // [sp, #256..287]: JSONV_ERR tmp (32)
+    // [sp, #288..359]: DB_VAL[3] (72)
+    // [sp, #368..383]: last_rowid / bat_root
+    // [sp, #416..]:    DB view
+    mov x19, x0                     // mc
+    mov x20, x1                     // issue_id STR*
+    mov x21, x2                     // target_id STR*
+    add x0, sp, #64
+    mov x1, #336
+    bl mg_memzero
+
+    // Sync view from pager
+    ldr x0, [x19, #MC_PAGER]
+    ldr x1, [x19, #MC_DB]
+    add x2, sp, #416
+    bl mg_pager_view
+    cbnz x0, 9f
+
+    // 1. Check issue_id is active & non-template in pager_view
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #64]
+    add x0, sp, #416
+    ldr w1, [sp, #(416 + DB_ROOT_ISSUES)]
+    ADDR x2, mg_find_issue_active_cb
+    add x3, sp, #64
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr x9, [sp, #80]
+    cbz x9, 8f
+
+    // 2. Build marker = "<target_id>:unknown"
+    ldp x22, x23, [x21]
+    add x0, x23, #9
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x1, x22
+    mov x2, x23
+    bl mg_memcpy
+    add x0, x24, x23
+    ADDR x1, mg_s_unk_suf
+    mov x2, #8
+    bl mg_memcpy
+    add x9, x23, #8
+    strb wzr, [x24, x9]
+    stp x24, x9, [sp, #184]
+
+    // 3. Look up existing blocked_issues_cache row for issue_id
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #96]
+    add x0, sp, #416
+    ldr w1, [sp, #(416 + DB_ROOT_BLOCKED)]
+    ADDR x2, mg_find_bc_row_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+    // 4. Parse existing JSON array (if row existed) into items M_VEC
+    ldr x9, [sp, #112]
+    cbz x9, 2f
+    ldp x0, x1, [sp, #120]
+    add x2, sp, #232
+    add x3, sp, #256
+    bl SYM(jsonv_parse)
+    cbnz x0, 2f
+    ldr x9, [sp, #232]
+    cmp x9, #JV_ARRAY
+    b.ne 2f
+    ldp x22, x23, [sp, #240]        // JSONV *elems, count
+    mov x24, #0
+1:  cmp x24, x23
+    b.hs 2f
+    mov x9, #24
+    madd x10, x24, x9, x22
+    ldr x11, [x10, #0]
+    cmp x11, #JV_STR
+    b.ne 15f
+    add x0, sp, #160
+    mov x1, #16
+    bl mg_vec_push
+    mov x9, #24
+    madd x10, x24, x9, x22
+    ldp x11, x12, [x10, #8]
+    stp x11, x12, [x0]
+15: add x24, x24, #1
+    b 1b
+
+2:  // Add marker if not already present, sort, serialize JSON array
+    add x0, sp, #160
+    add x1, sp, #184
+    bl mg_strvec_has
+    cbnz x0, 8f
+    add x0, sp, #160
+    mov x1, #16
+    bl mg_vec_push
+    ldp x9, x10, [sp, #184]
+    stp x9, x10, [x0]
+    ldp x0, x1, [sp, #160]
+    bl SYM(strs_sort)
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    MG_PUT_C '['
+    ldp x23, x24, [sp, #160]
+    mov x21, #0
+21: cmp x21, x24
+    b.hs 22f
+    cbz x21, 215f
+    MG_PUT_C ','
+215: add x9, x23, x21, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x21, x21, #1
+    b 21b
+22: MG_PUT_C ']'
+    mov x0, x22
+    add x1, sp, #200
+    bl SYM(out_taken)
+
+    // 5. Build DB_VAL[3] = (issue_id, new_json, blocked_at)
+    add x0, sp, #288
+    ldp x1, x2, [x20]
+    bl mg_dv_text
+    add x0, sp, #(288 + DV_SIZE)
+    ldp x1, x2, [sp, #200]
+    bl mg_dv_text
+    ldr x22, [sp, #112]
+    cbz x22, 3f
+    add x0, sp, #(288 + 2 * DV_SIZE)
+    ldp x1, x2, [sp, #136]
+    bl mg_dv_text
+    add x0, sp, #288
+    mov x1, #3
+    add x2, sp, #216
+    bl SYM(record_make)
+    ldr x0, [x19, #MC_PAGER]
+    ldr x9, [x19, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_BLOCKED]
+    mov x2, x22
+    add x3, sp, #216
+    bl SYM(table_put)
+    cbnz x0, 9f
+    b 8f
+
+3:  // Insert new row + 2 indexes
+    add x0, sp, #(288 + 2 * DV_SIZE)
+    ldp x1, x2, [x19, #MC_NOW_RFC]
+    bl mg_dv_text
+    add x0, sp, #288
+    mov x1, #3
+    add x2, sp, #216
+    bl SYM(record_make)
+    ldr x0, [x19, #MC_PAGER]
+    ldr x9, [x19, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_BLOCKED]
+    add x2, sp, #368
+    bl SYM(table_last)
+    cbnz x0, 9f
+    ldr x22, [sp, #368]
+    add x22, x22, #1
+    ldr x0, [x19, #MC_PAGER]
+    ldr x9, [x19, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_BLOCKED]
+    mov x2, x22
+    add x3, sp, #216
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #MC_PAGER]
+    ldr x9, [x19, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_IDX_BLOCKED_AUTO]
+    add x2, sp, #288
+    mov x3, x22
+    mov x4, #1
+    bl mg_idx1
+    cbnz x0, 9f
+    str wzr, [sp, #376]
+    add x0, sp, #416
+    mov w1, #1
+    ADDR x2, mg_find_bat_cb
+    add x3, sp, #376
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr w1, [sp, #376]
+    cbz w1, 8f
+    ldr x0, [x19, #MC_PAGER]
+    add x2, sp, #(288 + 2 * DV_SIZE)
+    mov x3, x22
+    mov x4, #1
+    bl mg_idx1
+    cbnz x0, 9f
+
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(416 + DB_SIZE)
+    ret
+
+// Live comment entry (24 bytes): { i64 id (0=deleted); STR issue_id; }
+// mg_live_cmt_cb(x0=DB_ROW*, x1=ctx { M_VEC live (24); i64 max_id })
+.p2align 2
+mg_live_cmt_cb:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #48
+    mov x1, #(2 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #48
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    mov x0, x20
+    mov x1, #24
+    bl mg_vec_push
+    mov x21, x0
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x21, #0]
+    ldr x10, [x20, #24]
+    cmp x9, x10
+    csel x10, x9, x10, gt
+    str x10, [x20, #24]
+    ldp x0, x1, [sp, #(48 + DV_SIZE + DV_PTR)]
+    add x2, x21, #8
+    bl mg_str_dup
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// mg_assign_merge_comment_ids(x0=M_CTX *mc, x1=M_VEC *ip_rows) -> 0 or NOT_MINE
+.p2align 2
+mg_assign_merge_comment_ids:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..127]:  live_ctx { M_VEC live (24); i64 max_id (8) }
+    // [sp, #128..159]: seq_ctx { STR name; i64 found_rowid; i64 seq_val }
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #96
+    mov x1, #64
+    bl mg_memzero
+
+    ldr x0, [x19, #MC_DB]
+    ldr w1, [x0, #DB_ROOT_COMMENTS]
+    ADDR x2, mg_live_cmt_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+    ADDR x9, mg_s_comments
+    mov x10, #8
+    stp x9, x10, [sp, #128]
+    ldr x0, [x19, #MC_DB]
+    ldr w1, [x0, #DB_ROOT_SEQUENCE]
+    cbz w1, 1f
+    ADDR x2, mg_seq_find_cb
+    add x3, sp, #128
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+1:  ldr x21, [sp, #120]
+    ldr x9, [sp, #152]
+    cmp x9, x21
+    csel x21, x9, x21, gt
+
+    ldp x22, x23, [x20, #MV_P]
+    mov x24, #0
+2:  cmp x24, x23
+    b.hs 8f
+    mov x9, #IW_SIZE
+    madd x25, x24, x9, x22
+    ldp x26, x27, [sp, #(96 + MV_P)]
+    mov x28, #0
+21: cmp x28, x27
+    b.hs 23f
+    mov x9, #24
+    madd x9, x28, x9, x26
+    ldr x10, [x9, #0]
+    cbz x10, 22f
+    add x0, x9, #8
+    add x1, x25, #IW_ID
+    bl mg_str_eq_s
+    cbz x0, 22f
+    mov x9, #24
+    madd x9, x28, x9, x26
+    str xzr, [x9, #0]
+22: add x28, x28, #1
+    b 21b
+
+23: ldp x26, x27, [x25, #IW_CMTS]
+    mov x28, #0
+24: cmp x28, x27
+    b.hs 29f
+    mov x9, #IWC_SIZE
+    madd x9, x28, x9, x26
+    ldr x10, [x9, #IWC_NUMBER]
+    cmp x10, #0
+    b.le 26f
+    ldp x11, x12, [sp, #(96 + MV_P)]
+    mov x13, #0
+25: cmp x13, x12
+    b.hs 27f
+    mov x14, #24
+    madd x14, x13, x14, x11
+    ldr x15, [x14, #0]
+    cmp x15, x10
+    b.eq 26f
+    add x13, x13, #1
+    b 25b
+26: add x21, x21, #1
+    mov x10, x21
+    b 28f
+27: cmp x10, x21
+    csel x21, x10, x21, gt
+28: mov x9, #IWC_SIZE
+    madd x9, x28, x9, x26
+    str x10, [x9, #IWC_NUMBER]
+    str x10, [sp, #160]
+    add x0, sp, #96
+    mov x1, #24
+    bl mg_vec_push
+    ldr x10, [sp, #160]
+    str x10, [x0, #0]
+    ldp x11, x12, [x25, #IW_ID]
+    stp x11, x12, [x0, #8]
+    add x28, x28, #1
+    b 24b
+
+29: add x24, x24, #1
+    b 2b
+
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
     ret
 
 // mg_issue_is_exportable(x0=const M_REC *rec, x1=M_CTX *mc) -> 1 if exported, 0 if skipped (ephemeral or expired tombstone)
@@ -8388,7 +9644,7 @@ mg_apply_and_commit:
     mov x10, #DEP_SIZE
     madd x9, x28, x10, x9           // DEP *d
     str x9, [sp, #800]
-    // Dedup on (issue_id, depends_on_id, type) — wait: SQLite PK is (issue_id, depends_on_id)!
+    // Dedup on schema-19 PRIMARY KEY (issue_id, depends_on_id, type)
     mov x11, #0
 432: cmp x11, x27
     b.hs 435f
@@ -8399,8 +9655,16 @@ mg_apply_and_commit:
     ldr x9, [sp, #800]
     add x1, x9, #D_TARGET
     bl mg_str_eq_s
+    cbz x0, 433f
     ldr x11, [sp, #808]
-    cbnz x0, 44f                    // duplicate (issue_id, depends_on_id) -> skip!
+    mov x10, #IWL_SIZE
+    madd x0, x11, x10, x26
+    add x0, x0, #32                 // type
+    ldr x9, [sp, #800]
+    add x1, x9, #D_TYPE
+    bl mg_str_eq_s
+    cbnz x0, 44f
+433: ldr x11, [sp, #808]
     add x11, x11, #1
     b 432b
 435: mov x10, #IWL_SIZE
@@ -8486,7 +9750,13 @@ mg_apply_and_commit:
 47: add x22, x22, #1
     b 41b
 
-48: // 4d. Compute child counters across all final_rows + eph_ids
+48: // 4c2. Pre-assign exact br 0.7.6 per-issue comment rowids before change_import!
+    mov x0, x19
+    add x1, sp, #304
+    bl mg_assign_merge_comment_ids
+    cbnz x0, .Lmac_nm
+
+    // 4d. Compute child counters across all final_rows + eph_ids
     add x0, x19, #MC_FINAL_ROWS
     add x1, x19, #MC_EPH_IDS
     add x2, sp, #328
@@ -10025,6 +11295,8104 @@ mg_run_merge:
     ret
 
 // ============================================================================
+// SECTION 7: sync --reconcile (--dry-run & live apply, text/JSON/quiet/no-db/alone/aged)
+// ============================================================================
+
+// mg_count_rows_cb(x0=DB_ROW*, x1=uint64_t *cnt) -> 0
+.p2align 2
+mg_count_rows_cb:
+    ldr x9, [x1]
+    add x9, x9, #1
+    str x9, [x1]
+    mov x0, #0
+    ret
+
+// mg_rc_meta_cb(x0=DB_ROW*, x1=REC_CTX *rc) -> 0 or NOT_MINE
+.p2align 2
+mg_rc_meta_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79]: DB_VAL[2]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #(2 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #32
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_chash
+    mov x3, #mg_mk_chash_len
+    bl mg_str_eq
+    cbz x0, 1f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x20, #RC_STORED_HASH
+    bl mg_str_dup
+    b 8f
+1:  // Check sync_merge_pending_v1
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_mp1
+    mov x3, #mg_mk_mp1_len
+    bl mg_str_eq
+    cbz x0, 2f
+    ldr x11, [x20, #RC_MC]
+    ldr x9, [x11, #MC_MP_V1_CNT]
+    cbnz x9, 15f
+    ldr x10, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 15f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x11, #MC_MP_V1_VAL
+    bl mg_str_dup
+15: ldr x11, [x20, #RC_MC]
+    ldr x9, [x11, #MC_MP_V1_CNT]
+    add x9, x9, #1
+    str x9, [x11, #MC_MP_V1_CNT]
+    b 8f
+2:  // Check sync_merge_pending_v2
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_mp2
+    mov x3, #mg_mk_mp2_len
+    bl mg_str_eq
+    cbz x0, 8f
+    ldr x11, [x20, #RC_MC]
+    ldr x9, [x11, #MC_MP_V2_CNT]
+    cbnz x9, 25f
+    ldr x10, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 25f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x11, #MC_MP_V2_VAL
+    bl mg_str_dup
+25: ldr x11, [x20, #RC_MC]
+    ldr x9, [x11, #MC_MP_V2_CNT]
+    add x9, x9, #1
+    str x9, [x11, #MC_MP_V2_CNT]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// mg_rc_emit_pending_warn(x0=M_CTX *mc) -> 0 ok (warning emitted via out_as_note) or NOT_MINE
+.p2align 2
+mg_rc_emit_pending_warn:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]:   STR cond
+    // [sp, #80..95]:   STR key
+    // [sp, #96..111]:  STR diag
+    // [sp, #112..127]: STR trimmed
+    mov x19, x0
+    ldr x21, [x19, #MC_MP_V1_CNT]
+    ldr x22, [x19, #MC_MP_V2_CNT]
+    orr x9, x21, x22
+    cbz x9, 8f
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    cbz x21, .Lmpmw_v2
+    cbz x22, .Lmpmw_v1
+    // Both v1 and v2 present -> malformed
+    ADDR x9, mg_pm_c_malf
+    mov x10, #mg_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, mg_pm_k_both
+    mov x10, #mg_pm_k_both_len
+    stp x9, x10, [sp, #80]
+    MG_PUT mg_pm_d_both1
+    mov x0, x21
+    bl SYM(out_u64)
+    MG_PUT mg_pm_d_both2
+    mov x0, x22
+    bl SYM(out_u64)
+    MG_PUT mg_pm_d_both3
+    b .Lmpmw_cap
+.Lmpmw_v1:
+    ADDR x9, mg_mk_mp1
+    mov x10, #mg_mk_mp1_len
+    stp x9, x10, [sp, #80]
+    cmp x21, #1
+    b.ls 1f
+    ADDR x9, mg_pm_c_malf
+    mov x10, #mg_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    MG_PUT mg_pm_d_dupl1
+    mov x0, x21
+    bl SYM(out_u64)
+    MG_PUT mg_pm_d_dupl2
+    b .Lmpmw_cap
+1:  ldp x9, x10, [x19, #MC_MP_V1_VAL]
+    stp x9, x10, [sp, #112]
+    cbz x9, 11f
+    add x0, sp, #112
+    bl SYM(text_trim)
+    ldr x9, [sp, #120]
+    cbnz x9, 12f
+11: ADDR x9, mg_pm_c_malf
+    mov x10, #mg_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, mg_pm_d_empl
+    mov x10, #mg_pm_d_empl_len
+    stp x9, x10, [sp, #96]
+    b .Lmpmw_emit
+12: ADDR x9, mg_pm_c_leg
+    mov x10, #mg_pm_c_leg_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, mg_pm_d_leg
+    mov x10, #mg_pm_d_leg_len
+    stp x9, x10, [sp, #96]
+    b .Lmpmw_emit
+.Lmpmw_v2:
+    ADDR x9, mg_mk_mp2
+    mov x10, #mg_mk_mp2_len
+    stp x9, x10, [sp, #80]
+    ADDR x9, mg_pm_c_malf
+    mov x10, #mg_pm_c_malf_len
+    stp x9, x10, [sp, #64]
+    cmp x22, #1
+    b.ls 2f
+    MG_PUT mg_pm_d_dupl1
+    mov x0, x22
+    bl SYM(out_u64)
+    MG_PUT mg_pm_d_dupc2
+    b .Lmpmw_cap
+2:  ldp x9, x10, [x19, #MC_MP_V2_VAL]
+    stp x9, x10, [sp, #112]
+    cbz x9, 21f
+    add x0, sp, #112
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #112]
+    cbnz x1, 22f
+21: ADDR x9, mg_pm_d_empc
+    mov x10, #mg_pm_d_empc_len
+    stp x9, x10, [sp, #96]
+    b .Lmpmw_emit
+22: ADDR x2, mg_s_empty_obj
+    mov x3, #2
+    bl mg_str_eq
+    cbz x0, 9f
+    ADDR x9, mg_pm_d_obj
+    mov x10, #mg_pm_d_obj_len
+    stp x9, x10, [sp, #96]
+    b .Lmpmw_emit
+.Lmpmw_cap:
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(out_taken)
+.Lmpmw_emit:
+    bl SYM(error_is_json)
+    cbz x0, 3f
+    MG_PUT mg_pm_w_j1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_quoted)
+    MG_PUT mg_pm_w_j2
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_quoted)
+    MG_PUT mg_pm_w_j3
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_quoted)
+    MG_PUT mg_pm_w_j4
+    b 4f
+3:  MG_PUT mg_pm_w_t1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    MG_PUT mg_pm_w_t2
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    MG_PUT mg_pm_w_t3
+4:  mov x0, x24
+    bl SYM(out_as_note)
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// mg_eh_roots_cb(x0=DB_ROW*, x1=uint32_t roots[2]) -> 0 or NOT_MINE
+.p2align 2
+mg_eh_roots_cb:
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #(5 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #32
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, mg_s_eh_tbl
+    mov x3, #13
+    bl mg_str_eq
+    cbz x0, 1f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x20, #0]
+    b 8f
+1:  ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ADDR x2, mg_s_eh_auto
+    mov x3, #32
+    bl mg_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str w9, [x20, #4]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+
+// mg_eh_read_cb(x0=DB_ROW*, x1=M_VEC *out of 40B { STR k; STR v; i64 rowid }) -> 0 or NOT_MINE
+.p2align 2
+mg_eh_read_cb:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..119]: DB_VAL[3]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #48
+    mov x1, #(3 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #48
+    mov x2, #3
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(48 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    mov x0, x20
+    mov x1, #40
+    bl mg_vec_push
+    mov x21, x0
+    ldp x0, x1, [sp, #(48 + DV_PTR)]
+    add x2, x21, #0
+    bl mg_str_dup
+    ldp x0, x1, [sp, #(48 + DV_SIZE + DV_PTR)]
+    add x2, x21, #16
+    bl mg_str_dup
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x21, #32]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// mg_is_shared_env() -> 1 if FSQLITE_TRUSTED_UNIX_DATABASE or FSQLITE_TRUSTED_UNIX_GID is set
+.p2align 2
+mg_is_shared_env:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x0, mg_env_fsq_db
+    bl SYM(env_find)
+    cbnz x0, 1f
+    ADDR x0, mg_env_fsq_gid
+    bl SYM(env_find)
+    cbnz x0, 1f
+    mov x0, #0
+    b 2f
+1:  mov x0, #1
+2:  ldp x29, x30, [sp], #16
+    ret
+
+// mg_normalize_dep_type(x0=STR *dt): if contains '_', replace '_'->'-' and check mg_dt_tbl
+.p2align 2
+mg_normalize_dep_type:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63]: 32-byte scratch buffer
+    mov x19, x0
+    ldp x9, x10, [x19]
+    cbz x10, 9f
+    cmp x10, #30
+    b.hi 9f
+    mov x11, #0
+    mov x12, #0
+    add x13, sp, #32
+1:  cmp x11, x10
+    b.hs 2f
+    ldrb w14, [x9, x11]
+    cmp w14, #'_'
+    b.ne 15f
+    mov w14, #'-'
+    mov x12, #1
+15: strb w14, [x13, x11]
+    add x11, x11, #1
+    b 1b
+2:  cbz x12, 9f                     // no underscores
+    ADDR x20, mg_dt_tbl
+3:  ldrb w11, [x20]
+    cbz w11, 9f
+    add x20, x20, #1
+    ldr x10, [x19, #8]
+    cmp x11, x10
+    b.ne 4f
+    add x0, sp, #32
+    mov x1, x20
+    mov x2, x10
+    bl SYM(k_equal)
+    cbz x0, 4f
+    ldr x10, [x19, #8]
+    stp x20, x10, [x19]
+    b 9f
+4:  ldrb w11, [x20, #-1]
+    add x20, x20, x11
+    b 3b
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// mg_ascii_ieq(x0=p1, x1=n1, x2=p2, x3=n2) -> 1 if ASCII case-insensitive equal (p2 is lowercase)
+.p2align 2
+mg_ascii_ieq:
+    cmp x1, x3
+    b.ne 8f
+    mov x9, #0
+1:  cmp x9, x1
+    b.hs 7f
+    ldrb w10, [x0, x9]
+    sub w11, w10, #'A'
+    cmp w11, #26
+    b.hs 2f
+    add w10, w10, #32
+2:  ldrb w11, [x2, x9]
+    cmp w10, w11
+    b.ne 8f
+    add x9, x9, #1
+    b 1b
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// mg_is_legacy_done_status(x0=p, x1=n) -> 1 if trimmed ASCII lowercase in {done,complete,completed,finished,resolved}
+.p2align 2
+mg_is_legacy_done_status:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    add x0, sp, #16
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #16]
+    ADDR x2, mg_st_done
+    mov x3, #4
+    bl mg_ascii_ieq
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #16]
+    ADDR x2, mg_st_complete
+    mov x3, #8
+    bl mg_ascii_ieq
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #16]
+    ADDR x2, mg_st_completed
+    mov x3, #9
+    bl mg_ascii_ieq
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #16]
+    ADDR x2, mg_st_finished
+    mov x3, #8
+    bl mg_ascii_ieq
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #16]
+    ADDR x2, mg_st_resolved
+    mov x3, #8
+    bl mg_ascii_ieq
+    b 9f
+8:  mov x0, #1
+9:  ldp x29, x30, [sp], #48
+    ret
+
+// mg_normalize_for_reconcile(x0=M_REC *r): exact port of beads_rust normalize_issue + content_hash
+.p2align 2
+mg_normalize_for_reconcile:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0
+
+    // 1. Labels: sort & dedup
+    ldr w20, [x19, #I_NLABELS]
+    cmp w20, #2
+    b.lo 2f
+    ldr x21, [x19, #I_LABELS]
+    mov x0, x21
+    mov x1, x20
+    bl SYM(strs_sort)
+    mov x22, #1
+    mov x23, #1
+1:  cmp x23, x20
+    b.hs 15f
+    sub x9, x22, #1
+    add x0, x21, x9, lsl #4
+    add x1, x21, x23, lsl #4
+    bl mg_str_eq_s
+    cbnz x0, 12f
+    add x9, x21, x23, lsl #4
+    ldp x10, x11, [x9]
+    add x9, x21, x22, lsl #4
+    stp x10, x11, [x9]
+    add x22, x22, #1
+12: add x23, x23, #1
+    b 1b
+15: str w22, [x19, #I_NLABELS]
+
+2:  // 2. Dependencies: normalize underscore dep_types, then dedup (issue_id, depends_on_id, dep_type) keeping newest created_at (first on tie)
+    ldr w20, [x19, #I_NDEPS]
+    cbz w20, 4f
+    ldr x21, [x19, #I_DEPS]
+    mov x22, #0
+21: cmp x22, x20
+    b.hs 22f
+    mov x9, #DEP_SIZE
+    madd x0, x22, x9, x21
+    add x0, x0, #D_TYPE
+    bl mg_normalize_dep_type
+    add x22, x22, #1
+    b 21b
+22: cmp w20, #2
+    b.lo 4f
+    // Allocate keep_idx array (u8[ndeps], initialized to 1)
+    add x0, x20, #16
+    bl SYM(arena_alloc)
+    mov x22, x0                     // keep[]
+    mov x9, #0
+    mov w10, #1
+23: cmp x9, x20
+    b.hs 24f
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    b 23b
+24: mov x23, #0                     // i
+25: cmp x23, x20
+    b.hs 35f
+    ldrb w9, [x22, x23]
+    cbz w9, 34f
+    add x24, x23, #1                // j
+26: cmp x24, x20
+    b.hs 34f
+    ldrb w9, [x22, x24]
+    cbz w9, 33f
+    mov x9, #DEP_SIZE
+    madd x25, x23, x9, x21          // dep[i]
+    madd x26, x24, x9, x21          // dep[j]
+    add x0, x25, #D_ISSUE_ID
+    add x1, x26, #D_ISSUE_ID
+    bl mg_str_eq_s
+    cbz x0, 33f
+    add x0, x25, #D_TARGET
+    add x1, x26, #D_TARGET
+    bl mg_str_eq_s
+    cbz x0, 33f
+    add x0, x25, #D_TYPE
+    add x1, x26, #D_TYPE
+    bl mg_str_eq_s
+    cbz x0, 33f
+    // Same (issue_id, depends_on_id, type): keep newer created_at (first on tie)
+    ldr x0, [x25, #D_CREATED_SEC]
+    ldr w1, [x25, #D_CREATED_NS]
+    ldr x2, [x26, #D_CREATED_SEC]
+    ldr w3, [x26, #D_CREATED_NS]
+    bl mg_date_cmp
+    cmp x0, #0
+    b.lt 27f
+    strb wzr, [x22, x24]            // drop j (i >= j)
+    b 33f
+27: strb wzr, [x22, x23]            // drop i (j > i)
+    b 34f
+33: add x24, x24, #1
+    b 26b
+34: add x23, x23, #1
+    b 25b
+35: // Compact kept deps in place
+    mov x23, #0                     // out
+    mov x24, #0                     // in
+36: cmp x24, x20
+    b.hs 38f
+    ldrb w9, [x22, x24]
+    cbz w9, 37f
+    cmp x23, x24
+    b.eq 365f
+    mov x9, #DEP_SIZE
+    madd x0, x23, x9, x21
+    madd x1, x24, x9, x21
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+365: add x23, x23, #1
+37: add x24, x24, #1
+    b 36b
+38: str w23, [x19, #I_NDEPS]
+
+4:  // 3. Exact-duplicate comments dedup (same C_GIVEN, C_ISSUE_ID, C_AUTHOR, C_TEXT, C_ORDER)
+    ldr w20, [x19, #I_NCOMMENTS]
+    cmp w20, #2
+    b.lo 5f
+    ldr x21, [x19, #I_COMMENTS]
+    mov x22, #1                     // out
+    mov x23, #1                     // i
+41: cmp x23, x20
+    b.hs 48f
+    mov x9, #COMMENT_SIZE
+    madd x25, x23, x9, x21          // c[i]
+    mov x24, #0                     // k < out
+42: cmp x24, x22
+    b.hs 46f
+    mov x9, #COMMENT_SIZE
+    madd x26, x24, x9, x21          // c[k]
+    ldr x9, [x25, #C_GIVEN]
+    ldr x10, [x26, #C_GIVEN]
+    cmp x9, x10
+    b.ne 45f
+    ldr x9, [x25, #C_ORDER]
+    ldr x10, [x26, #C_ORDER]
+    cmp x9, x10
+    b.ne 45f
+    ldr w9, [x25, #(C_ORDER + 8)]
+    ldr w10, [x26, #(C_ORDER + 8)]
+    cmp w9, w10
+    b.ne 45f
+    add x0, x25, #C_ISSUE_ID
+    add x1, x26, #C_ISSUE_ID
+    bl mg_str_eq_s
+    cbz x0, 45f
+    add x0, x25, #C_AUTHOR
+    add x1, x26, #C_AUTHOR
+    bl mg_str_eq_s
+    cbz x0, 45f
+    add x0, x25, #C_TEXT
+    add x1, x26, #C_TEXT
+    bl mg_str_eq_s
+    cbnz x0, 47f                    // exact dup -> drop!
+45: add x24, x24, #1
+    b 42b
+46: cmp x22, x23
+    b.eq 465f
+    mov x9, #COMMENT_SIZE
+    madd x0, x22, x9, x21
+    mov x1, x25
+    mov x2, #COMMENT_SIZE
+    bl mg_memcpy
+465: add x22, x22, #1
+47: add x23, x23, #1
+    b 41b
+48: str w22, [x19, #I_NCOMMENTS]
+
+5:  // 4. Legacy Go-beads status aliases -> "closed"
+    ldp x0, x1, [x19, #I_STATUS]
+    bl mg_is_legacy_done_status
+    cbz x0, 55f
+    ADDR x9, mg_s_closed
+    mov x10, #6
+    stp x9, x10, [x19, #I_STATUS]
+    ldr w9, [x19, #I_BITS]
+    orr w9, w9, #IB_TERMINAL
+    str w9, [x19, #I_BITS]
+
+55: // 5. Wisp detection
+    ldp x0, x1, [x19, #I_ID]
+    bl mg_has_wisp
+    cbz x0, 6f
+    ldr w9, [x19, #I_BITS]
+    orr w9, w9, #IB_WISP
+    str w9, [x19, #I_BITS]
+
+6:  // 6. Clamp updated_at >= created_at BEFORE closed_at repair! (Wait: beads_rust repairs closed_at BEFORE clamping updated_at, check order!)
+    // Exact beads_rust order: closed_at repair first, then external_ref trim, then updated_at clamp!
+    // Wait: if status is terminal and closed_at is None, closed_at = updated_at (pre-clamp or post-clamp? In beads_rust line 14732 closed_at comes before line 14755 clamp).
+    ldr w9, [x19, #I_BITS]
+    tst w9, #IB_TERMINAL
+    b.eq 62f
+    ldr x9, [x19, #I_CLOSED_AT]
+    cbnz x9, 63f
+    ldp x9, x10, [x19, #I_UPDATED_AT]
+    stp x9, x10, [x19, #I_CLOSED_AT]
+    b 63f
+62: stp xzr, xzr, [x19, #I_CLOSED_AT]
+
+63: // 7. Normalize external_ref: trim; empty -> None
+    ldr x9, [x19, #I_EXTERNAL_REF]
+    cbz x9, 65f
+    add x0, x19, #I_EXTERNAL_REF
+    bl SYM(text_trim)
+    ldr x9, [x19, #(I_EXTERNAL_REF + 8)]
+    cbnz x9, 65f
+    stp xzr, xzr, [x19, #I_EXTERNAL_REF]
+
+65: // 8. Clamp updated_at >= created_at
+    ldr x0, [x19, #I_UPDATED_SEC]
+    ldr w1, [x19, #I_UPDATED_NS]
+    ldr x2, [x19, #I_CREATED_SEC]
+    ldr w3, [x19, #I_CREATED_NS]
+    bl mg_date_cmp
+    tbz x0, #63, 7f
+    ldr x9, [x19, #I_CREATED_SEC]
+    ldr w10, [x19, #I_CREATED_NS]
+    str x9, [x19, #I_UPDATED_SEC]
+    str w10, [x19, #I_UPDATED_NS]
+    ldp x9, x10, [x19, #I_CREATED_AT]
+    stp x9, x10, [x19, #I_UPDATED_AT]
+
+7:  // 9. Recompute MR_CHASH & MR_SIG
+    mov x0, x19
+    add x1, x19, #MR_CHASH
+    bl mg_content_hash
+    mov x0, x19
+    bl mg_compute_sig
+
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// mg_rec_build_row_hashes(x0=M_VEC *raw_lines of M_KV (id, trimmed_line), x1=STR *out_json)
+// Sorts raw_lines by id ascending and builds {"<id>":"<sha256(trimmed_line)>",...}.
+.p2align 2
+mg_rec_build_row_hashes:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..111]: sha256 (32), [sp, #112..175]: hex64 (64), [sp, #176..183]: scratch
+    mov x19, x0
+    mov x20, x1
+    ldp x21, x22, [x19, #MV_P]
+    // Insertion sort raw_lines by key (id)
+    cmp x22, #2
+    b.lo 2f
+    mov x23, #1
+1:  cmp x23, x22
+    b.hs 2f
+    mov x24, x23
+11: cbz x24, 15f
+    sub x25, x24, #1
+    add x0, x21, x25, lsl #5
+    add x1, x21, x24, lsl #5
+    bl mg_str_cmp
+    cmp x0, #0
+    b.le 15f
+    add x9, x21, x25, lsl #5
+    add x10, x21, x24, lsl #5
+    ldp x11, x12, [x9]
+    ldp x13, x14, [x10]
+    stp x13, x14, [x9]
+    stp x11, x12, [x10]
+    ldp x11, x12, [x9, #16]
+    ldp x13, x14, [x10, #16]
+    stp x13, x14, [x9, #16]
+    stp x11, x12, [x10, #16]
+    mov x24, x25
+    b 11b
+15: add x23, x23, #1
+    b 1b
+2:  ADDR x25, SYM(g_ctx)
+    ldr x26, [x25, #CTX_OUT_LEN]
+    mov w9, #'{'
+    strb w9, [sp, #176]
+    mov w9, #','
+    strb w9, [sp, #177]
+    mov w9, #':'
+    strb w9, [sp, #178]
+    mov w9, #'"'
+    strb w9, [sp, #179]
+    mov w9, #'}'
+    strb w9, [sp, #180]
+    add x0, sp, #176
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x23, #0
+3:  cmp x23, x22
+    b.hs 4f
+    cbz x23, 31f
+    add x0, sp, #177
+    mov x1, #1
+    bl SYM(out_bytes)
+31: add x24, x21, x23, lsl #5
+    ldp x0, x1, [x24, #MKV_K]
+    bl SYM(out_quoted)
+    add x0, sp, #178
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #MKV_V]
+    add x2, sp, #80
+    bl SYM(sha256)
+    add x0, sp, #80
+    add x1, sp, #112
+    bl SYM(hex32)
+    add x0, sp, #179
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, sp, #112
+    mov x1, #64
+    bl SYM(out_bytes)
+    add x0, sp, #179
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x23, x23, #1
+    b 3b
+4:  add x0, sp, #180
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x0, x26
+    mov x1, x20
+    bl SYM(out_taken)
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
+
+// mg_rec_skip_matches(x0=const M_REC *db_rec, x1=const M_REC *inc_rec, x2=const STR *target_id) -> 1 if matches else 0
+// Exact port of skipped_import_matches_stored_issue (canonicalize_persisted_issue_defaults + normalize_issue_for_export + sync_equals).
+.p2align 2
+mg_rec_skip_matches:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // db_rec
+    mov x20, x1                     // inc_rec
+    mov x21, x2                     // target_id
+    cbz x19, 8f
+    mov x0, x19
+    bl mg_clone_rec
+    mov x19, x0
+    mov x0, x19
+    bl mg_clear_empty_fields
+    mov x0, x19
+    bl mg_compute_sig
+
+    mov x0, x20
+    bl mg_clone_rec
+    mov x20, x0
+    ldp x9, x10, [x21]
+    stp x9, x10, [x20, #I_ID]
+    mov x0, x20
+    bl mg_normalize_for_nodb
+    mov x0, x20
+    bl mg_clear_empty_fields
+    mov x0, x20
+    bl mg_compute_sig
+
+    add x0, x19, #MR_SIG
+    add x1, x20, #MR_SIG
+    mov x2, #32
+    bl SYM(k_equal)
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_rec_close_audit_matches(x0=const M_REC *db_rec, x1=const M_REC *inc_rec) -> 1 if close_audit matches export
+.p2align 2
+mg_rec_close_audit_matches:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    cbz x19, 8f
+    ldr x9, [x19, #MR_BYPASS]
+    cbz x9, 8f                      // no local bypass audit -> always matches
+    ldr x10, [x20, #MR_BYPASS]
+    cbz x10, 7f                     // DB bypassed but JSONL didn't -> mismatch!
+    add x0, x19, #MR_BY_REASON
+    add x1, x20, #MR_BY_REASON
+    bl mg_str_eq_s
+    cbz x0, 7f
+    add x0, x19, #MR_BY_GATES
+    add x1, x20, #MR_BY_GATES
+    bl mg_str_eq_s
+    b 9f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_rec_eh_sync_skip_only(x0=M_CTX *mc, x1=const uint32_t eh_roots[2], x2=const M_VEC *certs of M_KV,
+//                          x3=const M_VEC *uncert_ids of STR) -> 0 or NOT_MINE
+// Updates export_hashes directly on PAGER without disturbing unchanged rows or derived caches.
+.p2align 2
+mg_rec_eh_sync_skip_only:
+    sub sp, sp, #512
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..351]:  DB view (256)
+    // [sp, #352..375]: existing M_VEC of 40B { STR k; STR v; i64 rowid }
+    // [sp, #384..455]: DB_VAL[3] (72)
+    // [sp, #464..479]: STR rec
+    // [sp, #480]:      last_rowid
+    mov x19, x0                     // mc
+    mov x20, x1                     // eh_roots[2]
+    mov x21, x2                     // certs (M_KV)
+    mov x22, x3                     // uncert_ids (STR)
+    stp xzr, xzr, [sp, #352]
+    str xzr, [sp, #368]
+
+    // Read existing export_hashes from pager view
+    ldr x0, [x19, #MC_DB]
+    ldr x1, [x19, #MC_PAGER]
+    add x2, sp, #96
+    bl SYM(export_pager_view)
+    add x0, sp, #96
+    ldr w1, [x20, #0]
+    ADDR x2, mg_eh_read_cb
+    add x3, sp, #352
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+    // 1. Upsert certified rows (skip if existing hash matches!)
+    ldp x23, x24, [x21, #MV_P]
+    mov x25, #0
+1:  cmp x25, x24
+    b.hs 4f
+    add x26, x23, x25, lsl #5       // M_KV *cert
+    // Search existing[0..n]
+    ldp x27, x28, [sp, #(352 + MV_P)]
+    mov x9, #0
+    str x9, [sp, #480]              // found_rowid = 0
+11: cmp x9, x28
+    b.hs 2f
+    mov x10, #40
+    madd x11, x9, x10, x27
+    str x9, [sp, #488]
+    str x11, [sp, #496]
+    mov x0, x11
+    mov x1, x26
+    bl mg_str_eq_s
+    ldr x9, [sp, #488]
+    ldr x11, [sp, #496]
+    cbnz x0, 15f
+    add x9, x9, #1
+    b 11b
+15: // Found existing row at x11! Compare stored hash vs cert->MKV_V
+    add x0, x11, #16
+    add x1, x26, #MKV_V
+    bl mg_str_eq_s
+    cbnz x0, 3f                     // identical hash -> preserve existing exported_at!
+    ldr x11, [sp, #496]
+    ldr x9, [x11, #32]              // existing rowid
+    str x9, [sp, #480]
+    b 25f
+2:  // New row: get table_last + 1
+    ldr x0, [x19, #MC_PAGER]
+    ldr w1, [x20, #0]
+    add x2, sp, #480
+    bl SYM(table_last)
+    cbnz x0, 9f
+    ldr x9, [sp, #480]
+    add x9, x9, #1
+    str x9, [sp, #480]
+    // Insert index entry for new row
+    add x0, sp, #384
+    ldp x1, x2, [x26, #MKV_K]
+    bl mg_dv_text
+    ldr x0, [x19, #MC_PAGER]
+    ldr w1, [x20, #4]
+    add x2, sp, #384
+    ldr x3, [sp, #480]
+    mov x4, #1
+    bl mg_idx1
+    cbnz x0, 9f
+25: // Build 3-column record (issue_id, content_hash, exported_at=now_rfc) and table_put
+    add x0, sp, #384
+    ldp x1, x2, [x26, #MKV_K]
+    bl mg_dv_text
+    add x0, sp, #(384 + DV_SIZE)
+    ldp x1, x2, [x26, #MKV_V]
+    bl mg_dv_text
+    add x0, sp, #(384 + 2 * DV_SIZE)
+    ldp x1, x2, [x19, #MC_NOW_RFC]
+    bl mg_dv_text
+    add x0, sp, #384
+    mov x1, #3
+    add x2, sp, #464
+    bl SYM(record_make)
+    ldr x0, [x19, #MC_PAGER]
+    ldr w1, [x20, #0]
+    ldr x2, [sp, #480]
+    add x3, sp, #464
+    bl SYM(table_put)
+    cbnz x0, 9f
+3:  add x25, x25, #1
+    b 1b
+
+4:  // 2. Delete uncertified targets if present in existing
+    ldp x23, x24, [x22, #MV_P]
+    mov x25, #0
+41: cmp x25, x24
+    b.hs 8f
+    add x26, x23, x25, lsl #4       // STR *uid
+    ldp x27, x28, [sp, #(352 + MV_P)]
+    mov x9, #0
+42: cmp x9, x28
+    b.hs 49f
+    mov x10, #40
+    madd x11, x9, x10, x27
+    str x9, [sp, #488]
+    str x11, [sp, #496]
+    mov x0, x11
+    mov x1, x26
+    bl mg_str_eq_s
+    ldr x9, [sp, #488]
+    ldr x11, [sp, #496]
+    cbnz x0, 45f
+    add x9, x9, #1
+    b 42b
+45: // Drop index + table row
+    ldr x9, [x11, #32]
+    str x9, [sp, #480]
+    add x0, sp, #384
+    ldp x1, x2, [x26]
+    bl mg_dv_text
+    ldr x0, [x19, #MC_PAGER]
+    ldr w1, [x20, #4]
+    add x2, sp, #384
+    ldr x3, [sp, #480]
+    mov x4, #0
+    bl mg_idx1
+    cbnz x0, 9f
+    ldr x0, [x19, #MC_PAGER]
+    ldr w1, [x20, #0]
+    ldr x2, [sp, #480]
+    bl SYM(table_drop)
+    cbnz x0, 9f
+49: add x25, x25, #1
+    b 41b
+
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #512
+    ret
+
+// mg_rec_emit_id_array(x0=const M_VEC *ids of STR, x1=max_count)
+.p2align 2
+mg_rec_emit_id_array:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldp x19, x20, [x0, #MV_P]
+    cmp x20, x1
+    csel x20, x1, x20, hi
+    mov w9, #','
+    strb w9, [sp, #48]
+    mov x21, #0
+1:  cmp x21, x20
+    b.hs 2f
+    cbz x21, 15f
+    add x0, sp, #48
+    mov x1, #1
+    bl SYM(out_bytes)
+15: add x9, x19, x21, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x21, x21, #1
+    b 1b
+2:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_rec_emit_bool(x0=val): writes "true" or "false"
+.p2align 2
+mg_rec_emit_bool:
+    cbz x0, 1f
+    ADDR x0, mg_s_true
+    mov x1, #4
+    b SYM(out_bytes)
+1:  ADDR x0, mg_s_false
+    mov x1, #5
+    b SYM(out_bytes)
+
+// mg_rec_emit_json(x0=REC_CTX *rc): exact br.sync.reconcile.v1 JSON
+.p2align 2
+mg_rec_emit_json:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    MG_PUT mg_rc_j_1
+    ldr x9, [x19, #RC_DRY_RUN]
+    cbnz x9, 1f
+    MG_PUT mg_rc_j_app_m
+    b 2f
+1:  MG_PUT mg_rc_j_dry_m
+2:  ldp x0, x1, [x19, #RC_ABS_JSONL]
+    bl SYM(out_quoted)
+    MG_PUT mg_rc_j_2
+    ldr x0, [x19, #RC_REC_COUNT]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_3
+    ldr x0, [x19, #RC_EPH_SKIP]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_4
+    ldp x0, x1, [x19, #RC_FILE_HASH]
+    bl SYM(out_quoted)
+    MG_PUT mg_rc_j_5
+    ldp x0, x1, [x19, #RC_MTIME]
+    bl SYM(out_quoted)
+    MG_PUT mg_rc_j_6
+    ldr x0, [x19, #RC_SIZE_U64]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_7
+    ldr x0, [x19, #RC_DB_COUNT]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_8
+    ldr x0, [x19, #RC_HASH_MATCH]
+    bl mg_rec_emit_bool
+    MG_PUT mg_rc_j_9
+    ldr x0, [x19, #RC_CREATED]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_10
+    ldr x0, [x19, #RC_UPDATED]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_11
+    ldr x0, [x19, #RC_SKIP_EQ]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_12
+    ldr x0, [x19, #RC_SKIP_OLD]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_13
+    ldr x0, [x19, #RC_SKIP_TOMB]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_14
+    ldr x0, [x19, #RC_DB_ONLY]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_15
+    add x0, x19, #RC_CREATED_IDS
+    mov x1, #50
+    bl mg_rec_emit_id_array
+    MG_PUT mg_rc_j_16
+    add x0, x19, #RC_UPDATED_IDS
+    mov x1, #50
+    bl mg_rec_emit_id_array
+    MG_PUT mg_rc_j_17
+    add x0, x19, #RC_DB_ONLY_IDS
+    mov x1, #50
+    bl mg_rec_emit_id_array
+    MG_PUT mg_rc_j_18
+    ldr x0, [x19, #RC_REL_LBL]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_19
+    ldr x0, [x19, #RC_REL_DEP]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_20
+    ldr x0, [x19, #RC_REL_CMT]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_21
+    ldr x0, [x19, #RC_EV_BEFORE]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_22
+    ldr x0, [x19, #RC_EV_AFTER]
+    bl SYM(out_u64)
+    ldr x9, [x19, #RC_DRY_RUN]
+    cbnz x9, 3f
+    MG_PUT mg_rc_j_a1
+    ldr x0, [x19, #RC_EXP_HASHES]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_a2
+    ldr x0, [x19, #RC_LOCAL_WINS]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_a3
+    ldr x0, [x19, #RC_ORPHANS]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_a4
+    ldr x0, [x19, #RC_BLOCKED_N]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_a5
+    ldr x0, [x19, #RC_CHILD_N]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_j_a6
+    ldr x0, [x19, #RC_NEEDS_FLUSH]
+    bl mg_rec_emit_bool
+    MG_PUT mg_rc_j_a7
+    ldr x0, [x19, #RC_META_REP]
+    bl mg_rec_emit_bool
+    MG_PUT mg_rc_j_a8
+3:  mov w9, #'}'
+    strb w9, [sp, #32]
+    mov w9, #10
+    strb w9, [sp, #33]
+    add x0, sp, #32
+    mov x1, #2
+    bl SYM(out_bytes)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_rec_emit_text(x0=REC_CTX *rc): exact render_reconcile_receipt_text
+.p2align 2
+mg_rec_emit_text:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov w9, #10
+    strb w9, [sp, #32]
+    ldr x9, [x19, #RC_DRY_RUN]
+    cbnz x9, 1f
+    MG_PUT mg_rc_t_hdr_app
+    b 2f
+1:  MG_PUT mg_rc_t_hdr_dry
+2:  MG_PUT mg_rc_t_recs1
+    ldr x0, [x19, #RC_REC_COUNT]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_recs2
+    ldr x0, [x19, #RC_EPH_SKIP]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_recs3
+    ldr x0, [x19, #RC_CREATED]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_upd
+    ldr x0, [x19, #RC_UPDATED]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_del
+    ldr x0, [x19, #RC_SKIP_EQ]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_eq
+    ldr x0, [x19, #RC_SKIP_OLD]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_old
+    ldr x0, [x19, #RC_SKIP_TOMB]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_tomb
+    ldr x0, [x19, #RC_DB_ONLY]
+    cbz x0, 3f
+    MG_PUT mg_rc_t_dbonly
+    ldr x0, [x19, #RC_DB_ONLY]
+    bl SYM(out_u64)
+    add x0, sp, #32
+    mov x1, #1
+    bl SYM(out_bytes)
+3:  MG_PUT mg_rc_t_ev1
+    ldr x0, [x19, #RC_EV_BEFORE]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_ev2
+    ldr x0, [x19, #RC_EV_AFTER]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_ev3
+    ldr x9, [x19, #RC_HASH_MATCH]
+    cbz x9, 4f
+    ldr x9, [x19, #RC_CREATED]
+    ldr x10, [x19, #RC_UPDATED]
+    orr x9, x9, x10
+    cbz x9, 4f
+    MG_PUT mg_rc_t_feq
+4:  ldr x9, [x19, #RC_DRY_RUN]
+    cbnz x9, 8f
+    MG_PUT mg_rc_t_rel1
+    ldr x0, [x19, #RC_REL_LBL]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_rel2
+    ldr x0, [x19, #RC_REL_DEP]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_rel3
+    ldr x0, [x19, #RC_REL_CMT]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_t_rel4
+    ldr x0, [x19, #RC_ORPHANS]
+    cbz x0, 5f
+    MG_PUT mg_rc_t_orph
+    ldr x0, [x19, #RC_ORPHANS]
+    bl SYM(out_u64)
+    add x0, sp, #32
+    mov x1, #1
+    bl SYM(out_bytes)
+5:  ldr x9, [x19, #RC_META_REP]
+    cbz x9, 6f
+    MG_PUT mg_rc_t_mrep
+6:  ldr x9, [x19, #RC_NEEDS_FLUSH]
+    cbz x9, 9f
+    MG_PUT mg_rc_t_nflush
+    b 9f
+8:  MG_PUT mg_rc_t_dryhint
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_rec_emit_unusable_prefix(x0=M_CTX *mc) -> exit status (7)
+.p2align 2
+mg_rec_emit_unusable_prefix:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]: STR raw_pfx, [sp, #48..63]: STR msg
+    stp xzr, xzr, [sp, #32]
+    ADDR x0, mg_ck_issue_pfx
+    add x1, sp, #32
+    bl SYM(setup_config_get)
+    cbnz x0, 1f
+    ADDR x0, mg_ck_pfx
+    add x1, sp, #32
+    bl SYM(setup_config_get)
+1:  ADDR x19, SYM(g_ctx)
+    ldr x20, [x19, #CTX_OUT_LEN]
+    MG_PUT mg_rc_err_pfx1
+    ldp x0, x1, [sp, #32]
+    cbnz x0, 2f
+    ADDR x0, mg_s_dot
+    mov x1, #0
+2:  bl SYM(out_quoted)
+    MG_PUT mg_rc_err_pfx2
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_config)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_rec_apply_to_db(x0=REC_CTX *rc) -> 0 ok, >0 error, or NOT_MINE
+.p2align 2
+mg_rec_apply_to_db:
+    sub sp, sp, #928
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // Stack layout:
+    // [sp, #96..207]:  IMPORT_PLAN (112)
+    // [sp, #208..271]: CHANGE (64)
+    // [sp, #272..303]: uint32_t eroots[8] (32)
+    // [sp, #304..311]: uint32_t eh_roots[2] (8)
+    // [sp, #312..335]: ip_rows M_VEC of IMPORT_ROW (24)
+    // [sp, #336..359]: ip_counters M_VEC of 32B (24)
+    // [sp, #360..383]: ip_behind M_VEC of M_KV (24)
+    // [sp, #384..407]: cert_vec M_VEC of M_KV (24)
+    // [sp, #408..431]: uncert_ids M_VEC of STR (24)
+    // [sp, #432..455]: applied_ids M_VEC of STR (24)
+    // [sp, #456..479]: cert_bypass_recs M_VEC of M_REC * (24)
+    // [sp, #480..503]: pre_nonapp_dangling M_VEC of IWL_SIZE (24)
+    // [sp, #504..527]: all_post_ids M_VEC of STR (24)
+    // [sp, #528..783]: DB view (256)
+    // [sp, #784..799]: STR row_hashes_json
+    // [sp, #800..815]: STR key_tmp
+    // [sp, #816..831]: STR val_tmp
+    // [sp, #832..847]: scratch
+    // [sp, #848..863]: scratch2
+    // [sp, #864..887]: ip_certs_merged M_VEC of M_KV (24)
+    // [sp, #888..911]: exist_eh M_VEC of 40B (24)
+    mov x19, x0                     // rc
+    ldr x20, [x19, #RC_MC]          // mc
+    add x0, sp, #96
+    mov x1, #432
+    bl mg_memzero
+    str xzr, [sp, #864]
+    str xzr, [sp, #872]
+    str xzr, [sp, #880]
+    str xzr, [sp, #888]
+    str xzr, [sp, #896]
+    str xzr, [sp, #904]
+
+    // 1. Scan sqlite_master for extra roots + export_hashes roots
+    ldr x0, [x20, #MC_DB]
+    mov w1, #1
+    ADDR x2, mg_extra_roots_cb
+    add x3, sp, #272
+    bl SYM(tree_walk)
+    cbnz x0, .Lrad_nm
+    ldr x0, [x20, #MC_DB]
+    mov w1, #1
+    ADDR x2, mg_eh_roots_cb
+    add x3, sp, #304
+    bl SYM(tree_walk)
+    cbnz x0, .Lrad_nm
+    ldr w9, [sp, #304]
+    cbz w9, .Lrad_nm
+    ldr w9, [sp, #308]
+    cbz w9, .Lrad_nm
+
+    // 2. Read existing export_hashes rows
+    ldr x0, [x20, #MC_DB]
+    ldr w1, [sp, #304]
+    ADDR x2, mg_eh_read_cb
+    add x3, sp, #888
+    bl SYM(tree_walk)
+    cbnz x0, .Lrad_nm
+
+    // 3. Process each action in RC_ACTIONS:
+    //    - Apply collision_renames (incoming_id -> target_id) to rec's id/deps/comments
+    //    - Validate Create/Update rows before touching pager
+    //    - Build ip_rows, applied_ids, cert_vec, uncert_ids, cert_bypass_recs, RC_LOCAL_WINS
+    ldr x21, [x19, #(RC_ACTIONS + MV_P)]
+    ldr x22, [x19, #(RC_ACTIONS + MV_N)]
+    mov x23, #0
+1:  cmp x23, x22
+    b.hs 4f
+    mov x9, #RA_SIZE
+    madd x24, x23, x9, x21          // R_ACT *act
+    ldr x25, [x24, #RA_REC]         // M_REC *rec
+    ldr x26, [x24, #RA_KIND]        // kind
+
+    // Apply collision_renames if RC_COLL_RENS non-empty
+    ldr x9, [x19, #(RC_COLL_RENS + MV_N)]
+    cbz x9, 15f
+    mov x0, x25
+    bl mg_clone_rec
+    mov x25, x0
+    str x25, [x24, #RA_REC]
+    // Rename rec->I_ID
+    add x0, x19, #RC_COLL_RENS
+    mov x1, x25
+    bl mg_kv_find
+    cbz x0, 11f
+    ldp x9, x10, [x0, #MKV_V]
+    stp x9, x10, [x25, #I_ID]
+11: // Rename deps (issue_id & depends_on_id)
+    ldr w27, [x25, #I_NDEPS]
+    mov x28, #0
+12: cmp x28, x27
+    b.hs 13f
+    ldr x9, [x25, #I_DEPS]
+    mov x10, #DEP_SIZE
+    madd x9, x28, x10, x9
+    str x9, [sp, #832]
+    add x0, x19, #RC_COLL_RENS
+    add x1, x9, #D_ISSUE_ID
+    bl mg_kv_find
+    cbz x0, 121f
+    ldr x9, [sp, #832]
+    ldp x10, x11, [x0, #MKV_V]
+    stp x10, x11, [x9, #D_ISSUE_ID]
+121: ldr x9, [sp, #832]
+    add x0, x19, #RC_COLL_RENS
+    add x1, x9, #D_TARGET
+    bl mg_kv_find
+    cbz x0, 122f
+    ldr x9, [sp, #832]
+    ldp x10, x11, [x0, #MKV_V]
+    stp x10, x11, [x9, #D_TARGET]
+122: add x28, x28, #1
+    b 12b
+13: // Rename comments (issue_id)
+    ldr w27, [x25, #I_NCOMMENTS]
+    mov x28, #0
+14: cmp x28, x27
+    b.hs 15f
+    ldr x9, [x25, #I_COMMENTS]
+    mov x10, #COMMENT_SIZE
+    madd x9, x28, x10, x9
+    str x9, [sp, #832]
+    add x0, x19, #RC_COLL_RENS
+    add x1, x9, #C_ISSUE_ID
+    bl mg_kv_find
+    cbz x0, 141f
+    ldr x9, [sp, #832]
+    ldp x10, x11, [x0, #MKV_V]
+    stp x10, x11, [x9, #C_ISSUE_ID]
+141: add x28, x28, #1
+    b 14b
+
+15: // Branch on kind: 0=Create, 1=Update vs 2/3/4=Skip
+    cmp x26, #2
+    b.hs 3f
+
+    // ---- Create or Update ----
+    add x0, sp, #432                // applied_ids
+    add x1, x24, #RA_TARGET_ID
+    bl mg_strvec_add_uniq
+
+    // Add IMPORT_ROW to ip_rows
+    add x0, sp, #312
+    mov x1, #IW_SIZE
+    bl mg_vec_push
+    mov x27, x0                     // IMPORT_ROW *iw
+    cmp x26, #0
+    mov w9, #IW_NEW
+    mov w10, #IW_IN_PLACE
+    csel w9, w9, w10, eq
+    str w9, [x27, #IW_KIND]
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x27, #IW_ID]
+    // Ensure rec->I_ID == target_id and MR_FLAGS has MF_FROM_FILE (NULL content_hash? Wait: import sets content_hash = computed_hash!)
+    // IMPORTANT: reconcile's process_import_action -> upsert_issue_for_import stores issue.content_hash = Some(computed_hash)!
+    // So clear MF_FROM_FILE and set MR_CHASH = RA_CHASH!
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x25, #I_ID]
+    ldp x9, x10, [x24, #RA_CHASH]
+    str x9, [x25, #MR_CHASH]
+    str x10, [x25, #(MR_CHASH + 8)]
+    ldr x9, [x25, #MR_FLAGS]
+    bic x9, x9, #MF_FROM_FILE
+    str x9, [x25, #MR_FLAGS]
+
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    str x0, [x27, #IW_VALS]
+    mov x2, x0
+    mov x0, x25
+    add x1, x20, #MC_NOW
+    bl mg_build_issue_vals
+    cbnz x0, .Lrad_nm
+
+    // Labels (already sorted & deduped by mg_normalize_for_reconcile!)
+    ldr w9, [x25, #I_NLABELS]
+    ldr x10, [x25, #I_LABELS]
+    stp x10, x9, [x27, #IW_LABELS]
+
+    // Dependencies (STR[7] IWL entries, deduplicated on (issue_id, depends_on_id, type))
+    ldr w28, [x25, #I_NDEPS]
+    cbz w28, 22f
+    mov x9, #IWL_SIZE
+    mul x0, x28, x9
+    bl SYM(arena_alloc)
+    stp x0, x28, [x27, #IW_LINKS]
+    str x0, [sp, #832]              // dst base
+    mov x9, #0
+21: cmp x9, x28
+    b.hs 22f
+    str x9, [sp, #840]
+    ldr x10, [x25, #I_DEPS]
+    mov x11, #DEP_SIZE
+    madd x10, x9, x11, x10          // DEP *d
+    ldr x12, [sp, #832]
+    mov x11, #IWL_SIZE
+    madd x12, x9, x11, x12          // IWL *dst
+    str x10, [sp, #848]
+    str x12, [sp, #856]
+    ldp x0, x1, [x24, #RA_TARGET_ID]
+    stp x0, x1, [x12, #0]
+    ldp x0, x1, [x10, #D_TARGET]
+    stp x0, x1, [x12, #16]
+    ldp x0, x1, [x10, #D_TYPE]
+    stp x0, x1, [x12, #32]
+    ldr x0, [x10, #D_CREATED_SEC]
+    ldr w1, [x10, #D_CREATED_NS]
+    str x0, [sp, #800]
+    str w1, [sp, #808]
+    str wzr, [sp, #812]
+    add x0, sp, #800
+    add x1, x12, #48
+    bl mg_fmt_rfc_plus
+    ldr x10, [sp, #848]
+    ldr x12, [sp, #856]
+    ldp x0, x1, [x10, #D_CREATED_BY]
+    cbnz x0, 211f
+    ADDR x0, mg_s_import
+    mov x1, #6
+211: stp x0, x1, [x12, #64]
+    ldp x0, x1, [x10, #D_METADATA]
+    cbnz x0, 212f
+    ADDR x0, mg_s_empty_obj
+    mov x1, #2
+212: stp x0, x1, [x12, #80]
+    ldp x0, x1, [x10, #D_THREAD]
+    cbnz x0, 213f
+    ADDR x0, mg_s_dot
+    mov x1, #0
+213: stp x0, x1, [x12, #96]
+    ldr x9, [sp, #840]
+    add x9, x9, #1
+    b 21b
+
+22: // Comments (IWC_SIZE entries)
+    ldr w28, [x25, #I_NCOMMENTS]
+    cbz w28, 25f
+    mov x9, #IWC_SIZE
+    mul x0, x28, x9
+    bl SYM(arena_alloc)
+    stp x0, x28, [x27, #IW_CMTS]
+    str x0, [sp, #832]
+    mov x9, #0
+23: cmp x9, x28
+    b.hs 25f
+    str x9, [sp, #840]
+    ldr x10, [x25, #I_COMMENTS]
+    mov x11, #COMMENT_SIZE
+    madd x10, x9, x11, x10
+    ldr x12, [sp, #832]
+    mov x11, #IWC_SIZE
+    madd x12, x9, x11, x12
+    ldr x0, [x10, #C_GIVEN]
+    str x0, [x12, #IWC_NUMBER]
+    ldp x0, x1, [x24, #RA_TARGET_ID]
+    stp x0, x1, [x12, #(IWC_TEXTS + 0)]
+    ldp x0, x1, [x10, #C_AUTHOR]
+    stp x0, x1, [x12, #(IWC_TEXTS + 16)]
+    ldp x0, x1, [x10, #C_TEXT]
+    stp x0, x1, [x12, #(IWC_TEXTS + 32)]
+    ldr x0, [x10, #C_ORDER]
+    ldr w1, [x10, #(C_ORDER + 8)]
+    str x0, [sp, #800]
+    str w1, [sp, #808]
+    str wzr, [sp, #812]
+    add x0, sp, #800
+    add x1, x12, #(IWC_TEXTS + 48)
+    bl mg_fmt_rfc_plus
+    ldr x9, [sp, #840]
+    add x9, x9, #1
+    b 23b
+
+25: // Close bypass audit on Create/Update
+    ldr x9, [x25, #MR_BYPASS]
+    cbz x9, 26f
+    add x0, sp, #456
+    mov x1, #8
+    bl mg_vec_push
+    str x25, [x0]
+26: // Check if DB already had a DIFFERENT close_metadata bypass audit that conflicts with incoming!
+    ldr x0, [x24, #RA_DB_REC]
+    mov x1, x25
+    bl mg_rec_close_audit_matches
+    cbz x0, 27f
+    // Certified! Upsert into cert_vec (unique by target_id)
+    add x0, sp, #384
+    add x1, x24, #RA_TARGET_ID
+    bl mg_kv_find
+    cbnz x0, 29f
+    add x0, sp, #384
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x24, #RA_CHASH]
+    stp x9, x10, [x0, #MKV_V]
+    b 29f
+27: ldr x9, [x19, #RC_LOCAL_WINS]
+    add x9, x9, #1
+    str x9, [x19, #RC_LOCAL_WINS]
+    b 29f
+
+3:  // ---- SkipEqual / SkipOlder / SkipTombstone: certify against live DB row! ----
+    ldr x0, [x24, #RA_DB_REC]
+    mov x1, x25
+    add x2, x24, #RA_TARGET_ID
+    bl mg_rec_skip_matches
+    cbz x0, 35f
+    // Payload matches! Check close_audit
+    ldr x0, [x24, #RA_DB_REC]
+    mov x1, x25
+    bl mg_rec_close_audit_matches
+    cbz x0, 35f
+    // If incoming has bypassed_policy==1 and DB didn't, persist to close_metadata!
+    ldr x9, [x25, #MR_BYPASS]
+    cbz x9, 32f
+    ldr x10, [x24, #RA_DB_REC]
+    ldr x11, [x10, #MR_BYPASS]
+    cbnz x11, 32f
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x25, #I_ID]
+    add x0, sp, #456
+    mov x1, #8
+    bl mg_vec_push
+    str x25, [x0]
+32: // Certified!
+    add x0, sp, #384
+    add x1, x24, #RA_TARGET_ID
+    bl mg_kv_find
+    cbnz x0, 29f
+    add x0, sp, #384
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x24, #RA_CHASH]
+    stp x9, x10, [x0, #MKV_V]
+    b 29f
+35: // Uncertified local win!
+    ldr x9, [x19, #RC_LOCAL_WINS]
+    add x9, x9, #1
+    str x9, [x19, #RC_LOCAL_WINS]
+
+29: add x23, x23, #1
+    b 1b
+
+4:  // 4. Compute RC_EXP_HASHES = cert_vec.n, uncert_ids (plan target_ids NOT in cert_vec), RC_NEEDS_FLUSH, RC_META_REP=1
+    ldr x9, [sp, #(384 + MV_N)]
+    str x9, [x19, #RC_EXP_HASHES]
+    ldr x21, [x19, #(RC_TARGET_IDS + MV_P)]
+    ldr x22, [x19, #(RC_TARGET_IDS + MV_N)]
+    mov x23, #0
+41: cmp x23, x22
+    b.hs 42f
+    add x24, x21, x23, lsl #4
+    add x0, sp, #384
+    mov x1, x24
+    bl mg_kv_find
+    cbnz x0, 415f
+    add x0, sp, #408                // uncert_ids
+    mov x1, x24
+    bl mg_strvec_add_uniq
+415: add x23, x23, #1
+    b 41b
+
+42: ldr x9, [x19, #RC_LOCAL_WINS]
+    ldr x10, [x19, #RC_DB_ONLY]
+    orr x9, x9, x10
+    cmp x9, #0
+    cset x9, ne
+    str x9, [x19, #RC_NEEDS_FLUSH]
+    mov x9, #1
+    str x9, [x19, #RC_META_REP]
+
+    // 5. Build jsonl_row_hashes from raw JSONL lines
+    add x0, x19, #RC_RAW_LINES
+    add x1, sp, #784
+    bl mg_rec_build_row_hashes
+
+    // 6. Open pager + build CHANGE
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x20, #MC_PAGER]
+    mov x1, x0
+    ldr x0, [x20, #MC_DB]
+    bl SYM(pager_open)
+    cbnz x0, .Lrad_nm
+
+    add x25, sp, #208
+    ldr x9, [x20, #MC_PAGER]
+    ldr x10, [x20, #MC_DB]
+    stp x9, x10, [x25, #CH_PAGER]
+    add x9, x20, #MC_SETUP
+    str x9, [x25, #CH_SETUP]
+    ldp x9, x10, [x20, #MC_ACTOR]
+    stp x9, x10, [x25, #CH_ACTOR]
+    ldp x9, x10, [x20, #MC_NOW]
+    stp x9, x10, [x25, #CH_NOW]
+    str xzr, [x25, #CH_WISH]
+
+    // 7. Build metadata updates in ip_behind
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_last_imp
+    mov x10, #mg_mk_last_imp_len
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x20, #MC_NOW_RFC]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_chash
+    mov x10, #mg_mk_chash_len
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x19, #RC_FILE_HASH]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_mtime
+    mov x10, #mg_mk_mtime_len
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x19, #RC_MTIME]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_size
+    mov x10, #mg_mk_size_len
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x19, #RC_SIZE_STR]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_fast
+    mov x10, #mg_mk_fast_len
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x19, #RC_FAST_WIT]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_rhashes
+    mov x10, #mg_mk_rhashes_len
+    stp x9, x10, [x0, #MKV_K]
+    ldr x9, [sp, #784]
+    ldr x10, [sp, #792]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_rver
+    mov x10, #mg_mk_rver_len
+    stp x9, x10, [x0, #MKV_K]
+    ADDR x9, mg_s_one
+    mov x10, #1
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_unimp
+    mov x10, #mg_mk_unimp_len
+    stp x9, x10, [x0, #MKV_K]
+    ADDR x9, mg_s_false
+    mov x10, #5
+    stp x9, x10, [x0, #MKV_V]
+    ldr x9, [x19, #RC_NEEDS_FLUSH]
+    cbz x9, 5f
+    add x0, sp, #360
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_nflush
+    mov x10, #mg_mk_nflush_len
+    stp x9, x10, [x0, #MKV_K]
+    ADDR x9, mg_s_true
+    mov x10, #4
+    stp x9, x10, [x0, #MKV_V]
+
+5:  // 8. Branch: Case A (applied_ids non-empty -> change_import) vs Case B (skip-only -> direct EH + metadata)
+    ldr x9, [sp, #(432 + MV_N)]
+    cbz x9, 7f
+
+    // ---- Case A: rows created or updated -> change_import! ----
+    // 8a. Build all_post_ids = MC_LEFT ids + MC_EPH_IDS + applied_ids (for child counters + non-applied dangling dep check)
+    ldr x21, [x20, #(MC_LEFT + MV_P)]
+    ldr x22, [x20, #((MC_LEFT + MV_P) + 8)]
+    mov x23, #0
+51: cmp x23, x22
+    b.hs 52f
+    add x0, sp, #504
+    ldr x1, [x21, x23, lsl #3]
+    bl mg_strvec_add_uniq
+    add x23, x23, #1
+    b 51b
+52: ldr x21, [x20, #(MC_EPH_IDS + MV_P)]
+    ldr x22, [x20, #((MC_EPH_IDS + MV_P) + 8)]
+    mov x23, #0
+53: cmp x23, x22
+    b.hs 54f
+    add x0, sp, #504
+    add x1, x21, x23, lsl #4
+    bl mg_strvec_add_uniq
+    add x23, x23, #1
+    b 53b
+54: ldp x21, x22, [sp, #(432 + MV_P)]
+    mov x23, #0
+55: cmp x23, x22
+    b.hs 56f
+    add x0, sp, #504
+    add x1, x21, x23, lsl #4
+    bl mg_strvec_add_uniq
+    add x23, x23, #1
+    b 55b
+
+56: // Record any pre-existing dangling deps on NON-applied DB issues so we can restore them if tb_links_prune drops them!
+    ldr x21, [x20, #(MC_LEFT + MV_P)]
+    ldr x22, [x20, #((MC_LEFT + MV_P) + 8)]
+    mov x23, #0
+561: cmp x23, x22
+    b.hs 57f
+    ldr x24, [x21, x23, lsl #3]     // db M_REC *
+    add x0, sp, #432
+    mov x1, x24
+    bl mg_strvec_has
+    cbnz x0, 569f                   // applied issue -> its orphans SHOULD be pruned
+    ldr w25, [x24, #I_NDEPS]
+    mov x26, #0
+562: cmp x26, x25
+    b.hs 569f
+    ldr x9, [x24, #I_DEPS]
+    mov x10, #DEP_SIZE
+    madd x27, x26, x10, x9
+    ldp x0, x1, [x27, #D_TARGET]
+    bl mg_starts_external
+    cbnz x0, 568f
+    add x0, sp, #504
+    add x1, x27, #D_TARGET
+    bl mg_strvec_has
+    cbnz x0, 568f
+    // Non-applied dangling dep! Save as IWL_SIZE in pre_nonapp_dangling
+    add x0, sp, #480
+    mov x1, #IWL_SIZE
+    bl mg_vec_push
+    mov x28, x0
+    ldp x0, x1, [x27, #D_ISSUE_ID]
+    stp x0, x1, [x28, #0]
+    ldp x0, x1, [x27, #D_TARGET]
+    stp x0, x1, [x28, #16]
+    ldp x0, x1, [x27, #D_TYPE]
+    stp x0, x1, [x28, #32]
+    ldr x0, [x27, #D_CREATED_SEC]
+    ldr w1, [x27, #D_CREATED_NS]
+    str x0, [sp, #800]
+    str w1, [sp, #808]
+    str wzr, [sp, #812]
+    add x0, sp, #800
+    add x1, x28, #48
+    bl mg_fmt_rfc_plus
+    ldp x0, x1, [x27, #D_CREATED_BY]
+    cbnz x0, 563f
+    ADDR x0, mg_s_import
+    mov x1, #6
+563: stp x0, x1, [x28, #64]
+    ldp x0, x1, [x27, #D_METADATA]
+    cbnz x0, 564f
+    ADDR x0, mg_s_empty_obj
+    mov x1, #2
+564: stp x0, x1, [x28, #80]
+    ldp x0, x1, [x27, #D_THREAD]
+    cbnz x0, 565f
+    ADDR x0, mg_s_dot
+    mov x1, #0
+565: stp x0, x1, [x28, #96]
+568: add x26, x26, #1
+    b 562b
+569: add x23, x23, #1
+    b 561b
+
+57: // Build child counters from all_post_ids (pass empty final_rows + all_post_ids as eph_ids!)
+    str xzr, [sp, #832]
+    str xzr, [sp, #840]
+    str xzr, [sp, #848]
+    add x0, sp, #832
+    add x1, sp, #504
+    add x2, sp, #336
+    bl mg_compute_child_counters
+
+    // Build ip_certs_merged = cert_vec U {existing export_hashes NOT in RC_TARGET_IDS}
+    ldp x21, x22, [sp, #(384 + MV_P)]
+    mov x23, #0
+58: cmp x23, x22
+    b.hs 585f
+    add x0, sp, #864
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    add x9, x21, x23, lsl #5
+    ldp x10, x11, [x9, #MKV_K]
+    stp x10, x11, [x0, #MKV_K]
+    ldp x10, x11, [x9, #MKV_V]
+    stp x10, x11, [x0, #MKV_V]
+    add x23, x23, #1
+    b 58b
+585: ldr x21, [sp, #(888 + MV_P)]
+    ldr x22, [sp, #((888 + MV_P) + 8)]
+    mov x23, #0
+586: cmp x23, x22
+    b.hs 59f
+    mov x9, #40
+    madd x24, x23, x9, x21          // existing EH entry (STR k, STR v, i64 rowid)
+    add x0, x19, #RC_TARGET_IDS
+    mov x1, x24
+    bl mg_strvec_has
+    cbnz x0, 588f                   // in plan -> governed by cert_vec / uncert_ids
+    add x0, sp, #864
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x24, #0]
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x24, #16]
+    stp x9, x10, [x0, #MKV_V]
+588: add x23, x23, #1
+    b 586b
+
+59: // Assemble IMPORT_PLAN and call change_import!
+    add x24, sp, #96
+    ldp x9, x10, [sp, #(312 + MV_P)]
+    stp x9, x10, [x24, #IP_ROWS]
+    ldr x9, [sp, #(864 + MV_P)]
+    ldr x10, [sp, #((864 + MV_P) + 8)]
+    stp x9, x10, [x24, #IP_CERTS]
+    stp xzr, xzr, [x24, #IP_BEFORE]
+    ldp x9, x10, [sp, #(360 + MV_P)]
+    stp x9, x10, [x24, #IP_BEHIND]
+    ldp x9, x10, [sp, #(336 + MV_P)]
+    stp x9, x10, [x24, #IP_COUNTERS]
+    mov x9, #1
+    str x9, [x24, #IP_ONLY_SKIPS]   // preserve DB-only export_hashes timestamps & drop only uncertified!
+    str xzr, [x24, #IP_PACKED]
+
+    add x0, sp, #208
+    mov x1, x24
+    bl SYM(change_import)
+    cbnz x0, .Lrad_nm
+
+    // Adjust orphan_dependencies_cleaned: restore any non-applied dangling deps pruned by tb_links_prune!
+    ldr x21, [sp, #(96 + IP_PRUNED)]
+    ldp x22, x23, [sp, #(480 + MV_P)]
+    mov x24, #0
+61: cmp x24, x23
+    b.hs 62f
+    mov x9, #IWL_SIZE
+    madd x2, x24, x9, x22
+    mov x0, x20
+    add x1, sp, #272
+    bl mg_reinsert_dep
+    cbnz x0, .Lrad_nm
+    cbz x21, 615f
+    sub x21, x21, #1
+615: add x24, x24, #1
+    b 61b
+62: str x21, [x19, #RC_ORPHANS]
+
+    // Count blocked_issues_cache and child_counters entries on post-apply pager view!
+    ldr x0, [x20, #MC_DB]
+    ldr x1, [x20, #MC_PAGER]
+    add x2, sp, #528
+    bl SYM(export_pager_view)
+    str xzr, [x19, #RC_BLOCKED_N]
+    add x0, sp, #528
+    ldr x9, [x20, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_BLOCKED]
+    ADDR x2, mg_count_rows_cb
+    add x3, x19, #RC_BLOCKED_N
+    bl SYM(tree_walk)
+    cbnz x0, .Lrad_nm
+    str xzr, [x19, #RC_CHILD_N]
+    add x0, sp, #528
+    ldr x9, [x20, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_CHILD_COUNTERS]
+    ADDR x2, mg_count_rows_cb
+    add x3, x19, #RC_CHILD_N
+    bl SYM(tree_walk)
+    cbnz x0, .Lrad_nm
+    b 8f
+
+7:  // ---- Case B: skip-only (applied_ids empty) -> direct export_hashes + metadata only! ----
+    mov x0, x20
+    add x1, sp, #304
+    add x2, sp, #384
+    add x3, sp, #408
+    bl mg_rec_eh_sync_skip_only
+    cbnz x0, .Lrad_nm
+    ldp x21, x22, [sp, #(360 + MV_P)]
+    mov x23, #0
+71: cmp x23, x22
+    b.hs 8f
+    add x24, x21, x23, lsl #5
+    add x0, sp, #208
+    add x1, x24, #MKV_K
+    add x2, x24, #MKV_V
+    bl SYM(change_metadata)
+    cbnz x0, .Lrad_nm
+    add x23, x23, #1
+    b 71b
+
+8:  // 9. Persist any close_metadata bypass records collected in cert_bypass_recs
+    ldp x21, x22, [sp, #(456 + MV_P)]
+    mov x23, #0
+81: cmp x23, x22
+    b.hs 85f
+    mov x0, x20
+    add x1, sp, #272
+    ldr x2, [x21, x23, lsl #3]
+    bl mg_insert_close_meta_bypass
+    cbnz x0, .Lrad_nm
+    add x23, x23, #1
+    b 81b
+
+85: // 10. Commit pager!
+    ldr x0, [x20, #MC_PAGER]
+    add x1, x20, #MC_SETUP
+    add x2, x20, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, .Lrad_io
+    mov x0, #0
+    b .Lrad_ret
+
+.Lrad_io:
+    add x1, sp, #800
+    bl SYM(error_os)
+    cbnz x0, .Lrad_io_fb
+    ldr x0, [sp, #800]
+    ldr x1, [sp, #808]
+    bl SYM(error_io)
+    b .Lrad_ret
+.Lrad_io_fb:
+    ADDR x0, mg_err_perm
+    mov x1, #mg_err_perm_len
+    bl SYM(error_io)
+    b .Lrad_ret
+
+.Lrad_nm:
+    mov x0, #NOT_MINE
+.Lrad_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #928
+    ret
+
+// mg_rec_setup_fallback(x0=M_CTX *mc, x1=REC_CTX *rc) -> 0 ok, >0 emitted error, or NOT_MINE
+// Handles standard ./.beads cases where setup_open_base conservatively returned NOT_MINE
+// (read-only beads.db in --dry-run, symlink issues.jsonl, unusable empty issue_prefix).
+.p2align 2
+mg_rec_setup_fallback:
+    sub sp, sp, #(112 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR cfg_raw, [sp, #64..79]: STR tmp, [sp, #112..]: STAT_STRUCT
+    mov x19, x0                     // mc
+    mov x20, x1                     // rc
+    // Only when no --db and no tracker-path env vars
+    mov w0, #OPT_DB
+    bl SYM(line_global)
+    cbnz x0, 9f
+    ADDR x0, mg_env_beads_dir
+    bl SYM(env_find)
+    cbnz x0, 9f
+    ADDR x0, mg_env_bd_db
+    bl SYM(env_find)
+    cbnz x0, 9f
+    ADDR x0, mg_env_bd_database
+    bl SYM(env_find)
+    cbnz x0, 9f
+    ADDR x0, mg_env_beads_db
+    bl SYM(env_find)
+    cbnz x0, 9f
+    ADDR x0, mg_env_beads_jsonl
+    bl SYM(env_find)
+    cbnz x0, 9f
+    ADDR x0, mg_env_beads_cache
+    bl SYM(env_find)
+    cbnz x0, 9f
+    // .beads must be a regular directory (not symlink), without redirect or metadata.json
+    mov x0, #AT_FDCWD
+    ADDR x1, mg_s_beads_dir
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    tbnz x0, #63, 9f
+    add x9, sp, #112
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #0040000
+    b.ne 9f
+    mov x0, #AT_FDCWD
+    ADDR x1, mg_s_beads_redir
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.ne 9f
+    mov x0, #AT_FDCWD
+    ADDR x1, mg_s_beads_meta
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.ne 9f
+
+    // Populate standard MC_SETUP paths
+    add x0, x19, #MC_SETUP
+    mov x1, #SU_SIZE
+    bl mg_memzero
+    ADDR x9, mg_s_beads_dir
+    mov x10, #6
+    stp x9, x10, [x19, #(MC_SETUP + SU_DIR)]
+    ADDR x9, mg_s_beads_jsonl
+    mov x10, #19
+    stp x9, x10, [x19, #(MC_SETUP + SU_JSONL)]
+    ADDR x9, mg_s_beads_db
+    mov x10, #15
+    stp x9, x10, [x19, #(MC_SETUP + SU_DB)]
+    ADDR x9, mg_s_bd
+    mov x10, #2
+    stp x9, x10, [x19, #(MC_SETUP + SU_PREFIX)]
+
+    // Probe .beads/beads.db (must be absent or regular file)
+    mov x0, #AT_FDCWD
+    ADDR x1, mg_s_beads_db
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 2f
+    tbnz x0, #63, 9f
+    add x9, sp, #112
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.ne 9f
+    // If live (!dry_run) and not --no-db, refuse read-only DB in fallback (let NOT_MINE handle write perm err)
+    cbz x20, 15f
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbnz x9, 15f
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 15f
+    add x9, sp, #112
+    MG_LOAD_MODE w10, x9
+    tst w10, #0200
+    b.eq 9f
+15: mov w9, #1
+    str w9, [x19, #(MC_SETUP + SU_HAS_DB)]
+
+2:  // Check .beads/issues.jsonl: if symlink/non-regular -> emit Path '<abs>' must be a regular file!
+    cbz x20, 3f
+    mov x0, #AT_FDCWD
+    ADDR x1, mg_s_beads_jsonl
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 3f
+    tbnz x0, #63, 9f
+    add x9, sp, #112
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.eq 25f
+    // Non-regular (e.g. symlink) issues.jsonl -> resolve canonical abs path and emit Config error!
+    add x0, x19, #MC_SETUP
+    add x1, x20, #RC_ABS_JSONL
+    bl SYM(jsonl_full_path)
+    cbnz x0, 9f
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_err_nreg1
+    ldp x0, x1, [x20, #RC_ABS_JSONL]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_err_nreg2
+    mov x0, x22
+    add x1, sp, #64
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_config)
+    b 10f
+25: mov w9, #1
+    str w9, [x19, #(MC_SETUP + SU_HAS_JSONL)]
+
+3:  // Check .beads/config.yaml: if present, check for unusable empty issue_prefix (`issue_prefix: ""`)
+    ADDR x0, mg_s_beads_cfg
+    add x1, sp, #48
+    bl SYM(file_map)
+    cmn x0, #AT_ENOENT
+    b.eq 8f
+    tbnz x0, #63, 9f
+    // Simple check: if config.yaml contains `issue_prefix: ""` (or `issue_prefix: ''`) -> SU_BAD_PREFIX = 1
+    ldp x21, x22, [sp, #48]
+    cmp x22, #16
+    b.lo 8f
+    mov x0, x21
+    mov x1, #13
+    ADDR x2, mg_s_ipfx_pat
+    mov x3, #13
+    bl mg_str_eq
+    cbz x0, 8f
+    add x9, x21, #13
+    sub x10, x22, #13
+    stp x9, x10, [sp, #64]
+    add x0, sp, #64
+    bl SYM(text_trim)
+    ldp x9, x10, [sp, #64]
+    cmp x10, #2
+    b.ne 8f
+    ldrb w11, [x9, #0]
+    ldrb w12, [x9, #1]
+    cmp w11, #'"'
+    b.ne 35f
+    cmp w12, #'"'
+    b.eq 36f
+35: cmp w11, #'\''
+    b.ne 8f
+    cmp w12, #'\''
+    b.ne 8f
+36: mov x9, #1
+    str x9, [x19, #(MC_SETUP + SU_BAD_PREFIX)]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT)
+    ret
+
+// mg_run_reconcile(x0=M_CTX *mc) -> exit status or NOT_MINE
+.p2align 2
+mg_run_reconcile:
+    sub sp, sp, #(224 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]:  STR tmp1
+    // [sp, #112..127]: STR tmp2
+    // [sp, #128..151]: seen_ids M_VEC of STR (24)
+    // [sp, #152..175]: seen_refs M_VEC of STR (24)
+    // [sp, #176..207]: sha256[32]
+    // [sp, #208..215]: POLICY * / ver_out
+    // [sp, #224..]:    STAT_STRUCT
+    mov x19, x0                     // mc
+    mov x9, #-1
+    str x9, [x19, #MC_BASE_LOCK_FD]
+    ADDR x9, mg_s_br
+    mov x10, #2
+    stp x9, x10, [x19, #MC_ACTOR]
+
+    mov x0, #RC_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // rc
+    str x19, [x20, #RC_MC]
+    ldr x9, [x19, #MC_OPTS]
+    lsr x9, x9, #SO_B_DRY_RUN
+    and x9, x9, #1
+    str x9, [x20, #RC_DRY_RUN]
+    add x0, sp, #128
+    mov x1, #48
+    bl mg_memzero
+
+    // 1. Discover tracker via setup_open_base (ignores routes.jsonl; validates policy.yaml via policy_load)
+    add x0, x19, #MC_SETUP
+    bl SYM(setup_open_base)
+    cbz x0, 105f
+    cmn x0, #1
+    b.ne .Lmrr_ret
+    mov x0, x19
+    mov x1, x20
+    bl mg_rec_setup_fallback
+    cbnz x0, .Lmrr_ret
+    // Fallback succeeded; skip setup_no_db/setup_retention_days (not populated by setup_open_base)
+    add x0, x19, #MC_SETUP
+    add x1, sp, #208
+    bl SYM(policy_load)
+    cbnz x0, .Lmrr_ret
+    b 115f
+105: add x0, x19, #MC_SETUP
+    add x1, sp, #208
+    bl SYM(policy_load)
+    cbnz x0, .Lmrr_ret
+    bl SYM(setup_no_db)
+    cbz x0, 11f
+    mov x9, #1
+    str x9, [x19, #MC_NO_DB]
+11: add x0, x19, #MC_RET_DAYS
+    bl SYM(setup_retention_days)
+    str x0, [x19, #MC_HAS_RET]
+
+115: // Resolve canonical absolute path of issues.jsonl
+    add x0, x19, #MC_SETUP
+    add x1, x20, #RC_ABS_JSONL
+    bl SYM(jsonl_full_path)
+    cbnz x0, .Lmrr_nm
+
+    // Determine is_alone (!no_db && !SU_HAS_DB)
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 12f
+    ldr w10, [x19, #(MC_SETUP + SU_HAS_DB)]
+    cbnz w10, 12f
+    mov x9, #1
+    str x9, [x20, #RC_IS_ALONE]
+    // Non-standard DB name when alone -> NOT_MINE
+    bl SYM(setup_db_place)
+    cbnz x0, .Lmrr_nm
+
+12: // Check FSQLITE_TRUSTED_UNIX_* env var (fetched_rec_shared)
+    bl mg_is_shared_env
+    cbz x0, 13f
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 125f
+    // Take + release HOLD_TWO (br's try_to_mend leaves lock files!)
+    add x0, x19, #MC_SETUP
+    mov x1, #HOLD_TWO
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    mov x0, x19
+    bl mg_release_locks
+125: // Emit database error: "unable to open database file: '<abs_db_path>'"
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_err_dbopen1
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    add x1, sp, #96
+    bl SYM(policy_canonical_path)
+    cbz x0, 126f
+    ldp x9, x10, [x19, #(MC_SETUP + SU_DB)]
+    stp x9, x10, [sp, #96]
+126: ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_err_dbopen2
+    mov x0, x22
+    add x1, sp, #112
+    bl SYM(out_taken)
+    // In non-JSON mode, prepend pending-merge warning on stderr matching br 0.7.6 (fetched_rec_shared)
+    ldr x9, [x19, #MC_IS_JSON]
+    cbnz x9, 127f
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_w_pend1
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_w_pend2
+    mov x0, x22
+    bl SYM(out_as_note)
+127: ldp x0, x1, [sp, #112]
+    bl SYM(error_database)
+    b .Lmrr_ret
+
+13: // Check unusable prefix when no_db or is_alone (fetched_rec_nodb_prefix_empty)
+    ldr x9, [x19, #MC_NO_DB]
+    ldr x10, [x20, #RC_IS_ALONE]
+    orr x9, x9, x10
+    cbz x9, 14f
+    ldr x9, [x19, #(MC_SETUP + SU_BAD_PREFIX)]
+    cbz x9, 14f
+    mov x0, x19
+    bl mg_rec_emit_unusable_prefix
+    b .Lmrr_ret
+
+14: // 2. Acquire locks and open/bootstrap DB according to (dry_run, no_db, is_alone, aged)
+    ldr x21, [x20, #RC_DRY_RUN]
+    ldr x22, [x19, #MC_NO_DB]
+    ldr x23, [x20, #RC_IS_ALONE]
+
+    // First stat issues.jsonl (non-following) to detect symlink / non-regular early (if not alone/live which locks first)
+    // Note: in live apply (!dry_run), locks are acquired BEFORE reading issues.jsonl!
+    cbnz x21, 2f
+
+    // ---- Live apply (!dry_run): take HOLD_TWO (or HOLD_TWO | HOLD_OPENERS_EX) ----
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    mov x9, #HOLD_TWO
+    cmp x22, #0
+    csel x1, x9, x1, ne
+    add x0, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lmrr_ret
+    cbnz x22, 24f                   // --no-db live -> from_file = 1
+    cbnz x23, 25f                   // alone live -> map JSONL, take HOLD_JSONL, bootstrap fresh DB!
+
+    // Existing DB in live mode: try db_open
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbz x0, 16f
+    // Not schema-19: map JSONL and check import_old_schema_safe!
+    b 26f
+16: // Schema-19 DB in live mode: check structural health (do NOT call write_ready's history_ready if history isn't needed? Actually write_ready checks sidecars + rows_check + trees_check!)
+    add x0, x19, #MC_SETUP
+    ldr x1, [x19, #MC_DB]
+    bl SYM(write_ready)
+    cbnz x0, .Lmrr_nm
+    b 3f
+
+2:  // ---- Dry run (--dry-run) ----
+    cbnz x22, 24f                   // --no-db dry-run -> no locks, from_file = 1
+    cbz x23, 21f
+    // Alone dry-run: take HOLD_TWO | HOLD_OPENERS_EX, then bootstrap fresh DB if JSONL present & valid!
+    add x0, x19, #MC_SETUP
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lmrr_ret
+    b 25f
+
+21: // Existing DB in dry-run: check nlink == 1 and regular file, try db_open read-only (no write locks!)
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_DB)]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lmrr_nm
+    add x9, sp, #224
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.ne .Lmrr_nm
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbz x0, 3f
+    // Not schema-19 in dry-run -> check aged schema!
+    b 26f
+
+24: // --no-db (dry-run or live)
+    mov x9, #1
+    str x9, [x20, #RC_FROM_FILE]
+    b 35f
+
+25: // Alone (missing DB, dry-run or live): check/map JSONL first!
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .Lmrr_miss_jsonl
+    tbnz x0, #63, .Lmrr_io
+    add x9, sp, #224
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.ne .Lmrr_nonreg_jsonl
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x19, #MC_JSONL_RAW
+    bl SYM(file_map)
+    tbnz x0, #63, .Lmrr_io
+    mov x9, #1
+    str x9, [x19, #MC_HAS_JSONL]
+    // Take HOLD_JSONL | HOLD_ADD and bootstrap fresh DB!
+    add x0, x19, #MC_SETUP
+    mov x1, #(HOLD_JSONL | HOLD_ADD)
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lmrr_ret
+    add x0, x19, #(MC_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(MC_SETUP + SU_DIR)]
+    add x2, x19, #MC_JSONL_RAW
+    add x3, sp, #96
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lmrr_nm
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x19, #MC_NOW
+    add x2, sp, #96
+    add x3, x19, #(MC_SETUP + SU_JSONL)
+    mov x4, x24
+    mov x5, x25
+    mov x6, #0
+    bl SYM(import_build_fresh)
+    cbz x0, 255f
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x20, #RC_ABS_JSONL
+    mov x2, #1
+    bl SYM(error_jsonl)
+    b .Lmrr_ret
+255: mov x0, x24
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, .Lmrr_io
+    mov x9, #1
+    str x9, [x20, #RC_FROM_FILE]
+    b 36f
+
+26: // Aged schema (< 19) probe! Map JSONL first
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .Lmrr_miss_jsonl
+    tbnz x0, #63, .Lmrr_nm
+    add x9, sp, #224
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.ne .Lmrr_nonreg_jsonl
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x19, #MC_JSONL_RAW
+    bl SYM(file_map)
+    tbnz x0, #63, .Lmrr_nm
+    mov x9, #1
+    str x9, [x19, #MC_HAS_JSONL]
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    add x1, x19, #MC_JSONL_RAW
+    add x2, sp, #208
+    bl SYM(import_old_schema_safe)
+    cbnz x0, .Lmrr_nm               // refused or corrupt -> NOT_MINE
+    mov x9, #1
+    str x9, [x20, #RC_FROM_FILE]
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbz x9, 266f
+    // Aged dry-run: emit exact read-only schema-mismatch warning via out_as_note, no DB write, no locks!
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_w_aged1
+    ldr w0, [sp, #208]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_w_aged2
+    ldr w0, [sp, #208]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_w_aged3
+    mov x0, x22
+    bl SYM(out_as_note)
+    b 36f
+266: // Aged live apply: take HOLD_JSONL | HOLD_ADD, back up pre-heal DB to .br_recovery, rebuild fresh schema-19 DB!
+    add x0, x19, #MC_SETUP
+    mov x1, #(HOLD_JSONL | HOLD_ADD)
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lmrr_ret
+    add x0, x19, #(MC_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(MC_SETUP + SU_DIR)]
+    add x2, x19, #MC_JSONL_RAW
+    add x3, sp, #96
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lmrr_nm
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x19, #MC_NOW
+    add x2, sp, #96
+    add x3, x19, #(MC_SETUP + SU_JSONL)
+    mov x4, x24
+    mov x5, x25
+    mov x6, #0
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lmrr_nm
+    // Save pre-heal DB bytes into <beads_dir>/.br_recovery/beads.db.schema-<old_ver>.bak
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    ldp x0, x1, [x19, #(MC_SETUP + SU_DIR)]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_s_brrec
+    mov x0, x22
+    add x1, sp, #112
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #112]
+    add x2, sp, #112
+    bl mg_str_dup
+    ldr x0, [sp, #112]
+    mov x1, #0777
+    bl SYM(sys_mkdir)
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    add x1, sp, #176
+    bl SYM(file_map)
+    tbnz x0, #63, 267f
+    ldr x22, [x21, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_s_bak_pfx
+    ldr w0, [sp, #208]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_s_bak_suf
+    mov x0, x22
+    add x1, sp, #112
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #112]
+    add x2, sp, #112
+    bl mg_str_dup
+    ldr x0, [sp, #112]
+    ldp x1, x2, [sp, #176]
+    bl SYM(file_put)
+267: mov x0, x24
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, .Lmrr_io
+    // Emit exact schema-heal notice to stderr matching br 0.7.6!
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_w_heal1
+    ldr w0, [sp, #208]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_w_heal2
+    ldr x0, [x19, #(MC_SETUP + SU_DIR)]
+    add x1, sp, #112
+    bl SYM(policy_canonical_path)
+    cbz x0, 268f
+    ldp x9, x10, [x19, #(MC_SETUP + SU_DIR)]
+    stp x9, x10, [sp, #112]
+268: ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_s_brrec
+    MG_PUT_C 10
+    mov x0, x22
+    bl SYM(out_as_note)
+    b 36f
+
+3:  // 3. Existing schema-19 DB: hydrate issues, count events, read stored jsonl_content_hash & pending merge!
+    mov x0, x19
+    ldr x1, [x19, #MC_DB]
+    add x2, x19, #MC_LEFT
+    add x3, x19, #MC_EPH_IDS
+    bl mg_hydrate_db
+    cbnz x0, .Lmrr_nm
+    ldr x0, [x19, #MC_DB]
+    ldr w1, [x0, #DB_ROOT_EVENTS]
+    ADDR x2, mg_count_rows_cb
+    add x3, x20, #RC_EV_BEFORE
+    bl SYM(tree_walk)
+    cbnz x0, .Lmrr_nm
+    ldr x9, [x20, #RC_EV_BEFORE]
+    str x9, [x20, #RC_EV_AFTER]
+    ldr x0, [x19, #MC_DB]
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    ADDR x2, mg_rc_meta_cb
+    mov x3, x20
+    bl SYM(tree_walk)
+    cbnz x0, .Lmrr_nm
+    // Check pending sync-merge metadata rows!
+    ldr x9, [x19, #MC_MP_V1_CNT]
+    ldr x10, [x19, #MC_MP_V2_CNT]
+    orr x9, x9, x10
+    cbz x9, 35f
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbz x9, .Lmrr_nm                // live reconcile with pending merge -> NOT_MINE (never mutate!)
+    mov x0, x19
+    bl mg_rc_emit_pending_warn
+    cbnz x0, .Lmrr_nm
+
+35: // 4. Stat & map issues.jsonl (if not already mapped by alone/aged!)
+    ldr x9, [x19, #MC_HAS_JSONL]
+    cbnz x9, 36f
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .Lmrr_miss_jsonl
+    tbnz x0, #63, .Lmrr_io
+    add x9, sp, #224
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.ne .Lmrr_nonreg_jsonl
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x19, #MC_JSONL_RAW
+    bl SYM(file_map)
+    tbnz x0, #63, .Lmrr_io
+    mov x9, #1
+    str x9, [x19, #MC_HAS_JSONL]
+
+36: // 5. Validate & parse issues.jsonl (BOM, UTF-8, conflict markers, JSON, dup id, dup external_ref)
+    ldp x21, x22, [x19, #MC_JSONL_RAW]
+    str x22, [x20, #RC_SIZE_U64]
+    // Check UTF-8
+    cbz x22, 4f
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_utf8)
+    cbz x0, .Lmrr_jsonl_err
+    // Check UTF-8 BOM (EF BB BF)
+    cmp x22, #3
+    b.lo 361f
+    ldrb w9, [x21, #0]
+    cmp w9, #0xEF
+    b.ne 361f
+    ldrb w9, [x21, #1]
+    cmp w9, #0xBB
+    b.ne 361f
+    ldrb w9, [x21, #2]
+    cmp w9, #0xBF
+    b.eq .Lmrr_jsonl_err
+361: // Check conflict markers
+    mov x0, x21
+    mov x1, x22
+    bl mg_has_conflict_markers
+    cbnz x0, .Lmrr_jsonl_err
+
+    // Line-by-line scan, parse, normalize, check dup id & dup external_ref
+    add x23, x21, x22               // end
+    mov x24, x21                    // cur
+37: cmp x24, x23
+    b.hs 4f
+    mov x25, x24                    // line start
+371: cmp x24, x23
+    b.hs 372f
+    ldrb w9, [x24]
+    cmp w9, #10
+    b.eq 3715f
+    add x24, x24, #1
+    b 371b
+3715: mov x26, x24                  // line end before \n
+    add x24, x24, #1
+    b 373f
+372: mov x26, x24
+373: sub x9, x26, x25
+    stp x25, x9, [sp, #96]
+    add x0, sp, #96
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #96]
+    cbz x1, 37b                     // skip blank line
+    // Parse line
+    add x2, sp, #112                // M_REC * out
+    bl mg_parse_merge_line
+    cbnz x0, .Lmrr_jsonl_err
+    ldr x27, [sp, #112]             // M_REC *rec
+    // Increment RC_REC_COUNT
+    ldr x9, [x20, #RC_REC_COUNT]
+    add x9, x9, #1
+    str x9, [x20, #RC_REC_COUNT]
+    // Check duplicate ID across ALL lines (even ephemeral)
+    add x0, sp, #128                // seen_ids
+    mov x1, x27
+    bl mg_strvec_add_uniq
+    cbz x0, .Lmrr_jsonl_err
+    // Normalize issue!
+    mov x0, x27
+    bl mg_normalize_for_reconcile
+    // Record raw line (id, trimmed_line) for jsonl_row_hashes
+    add x0, x20, #RC_RAW_LINES
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x27, #I_ID]
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [x0, #MKV_V]
+    // Ephemeral?
+    ldr w9, [x27, #I_BITS]
+    tst w9, #IB_WISP
+    b.eq 375f
+    ldr x9, [x20, #RC_EPH_SKIP]
+    add x9, x9, #1
+    str x9, [x20, #RC_EPH_SKIP]
+    b 37b
+375: // Non-ephemeral: check duplicate external_ref (after trim)
+    ldr x9, [x27, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 376f
+    add x0, sp, #152                // seen_refs
+    add x1, x27, #I_EXTERNAL_REF
+    bl mg_strvec_add_uniq
+    cbz x0, .Lmrr_jsonl_err
+376: // Append to RC_ACTIONS (RA_REC = x27, RA_CHASH = rec->MR_CHASH)
+    add x0, x20, #RC_ACTIONS
+    mov x1, #RA_SIZE
+    bl mg_vec_push
+    str x27, [x0, #RA_REC]
+    ldr x9, [x27, #MR_CHASH]
+    ldr x10, [x27, #(MR_CHASH + 8)]
+    stp x9, x10, [x0, #RA_CHASH]
+    b 37b
+
+4:  // 6. Compute source witness (jsonl_content_hash, mtime, size, fast_witness)
+    ldp x0, x1, [x19, #MC_JSONL_RAW]
+    add x2, sp, #176
+    bl SYM(jsonl_content_hash)
+    mov x0, #65
+    bl SYM(arena_alloc)
+    mov x21, x0
+    add x0, sp, #176
+    mov x1, x21
+    bl SYM(hex32)
+    strb wzr, [x21, #64]
+    mov x9, #64
+    stp x21, x9, [x20, #RC_FILE_HASH]
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x20, #RC_FILE_HASH
+    add x2, x20, #RC_MTIME
+    add x3, x20, #RC_SIZE_STR
+    add x4, x20, #RC_FAST_WIT
+    bl mg_stat_jsonl_meta
+    cbnz x0, .Lmrr_nm
+
+    // stored_hash_matches_jsonl & db_issue_count
+    ldr x9, [x20, #RC_FROM_FILE]
+    cbz x9, 41f
+    mov x9, #1
+    str x9, [x20, #RC_HASH_MATCH]
+    ldr x9, [x20, #RC_REC_COUNT]
+    ldr x10, [x20, #RC_EPH_SKIP]
+    sub x9, x9, x10
+    str x9, [x20, #RC_DB_COUNT]
+    b 42f
+41: add x0, x20, #RC_STORED_HASH
+    add x1, x20, #RC_FILE_HASH
+    bl mg_str_eq_s
+    str x0, [x20, #RC_HASH_MATCH]
+    ldr x9, [x19, #((MC_LEFT + MV_P) + 8)]
+    ldr x10, [x19, #((MC_EPH_IDS + MV_P) + 8)]
+    add x9, x9, x10
+    str x9, [x20, #RC_DB_COUNT]
+
+42: // 7. Classify each action in RC_ACTIONS against DB (detect_collision + determine_action)
+    ldr x21, [x20, #(RC_ACTIONS + MV_P)]
+    ldr x22, [x20, #(RC_ACTIONS + MV_N)]
+    mov x23, #0
+43: cmp x23, x22
+    b.hs 5f
+    mov x9, #RA_SIZE
+    madd x24, x23, x9, x21          // R_ACT *act
+    ldr x25, [x24, #RA_REC]         // M_REC *inc
+
+    // If from_file -> SkipTombstone if tombstone, else SkipEqual, with target_id = inc->I_ID
+    ldr x9, [x20, #RC_FROM_FILE]
+    cbz x9, 44f
+    ldp x9, x10, [x25, #I_ID]
+    stp x9, x10, [x24, #RA_TARGET_ID]
+    mov x0, x25
+    bl mg_is_tombstone
+    cbz x0, 435f
+    mov x9, #4
+    str x9, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_SKIP_TOMB]
+    add x9, x9, #1
+    str x9, [x20, #RC_SKIP_TOMB]
+    b 436f
+435: mov x9, #2
+    str x9, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_SKIP_EQ]
+    add x9, x9, #1
+    str x9, [x20, #RC_SKIP_EQ]
+436: add x0, x20, #RC_TARGET_IDS
+    add x1, x24, #RA_TARGET_ID
+    bl mg_strvec_add_uniq
+    b 49f
+
+44: // Match against MC_LEFT: Phase 1 external_ref -> Phase 2 id -> Phase 3 non-tombstone content_hash
+    mov x26, #0                     // matched db M_REC *
+    ldr x9, [x25, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 445f
+    ldr x27, [x19, #(MC_LEFT + MV_P)]
+    ldr x28, [x19, #((MC_LEFT + MV_P) + 8)]
+    mov x9, #0
+441: cmp x9, x28
+    b.hs 445f
+    str x9, [sp, #96]
+    ldr x0, [x27, x9, lsl #3]
+    add x0, x0, #I_EXTERNAL_REF
+    add x1, x25, #I_EXTERNAL_REF
+    bl mg_str_eq_s
+    ldr x9, [sp, #96]
+    cbnz x0, 442f
+    add x9, x9, #1
+    b 441b
+442: ldr x26, [x27, x9, lsl #3]
+    b 45f
+
+445: // Phase 2: ID match
+    add x0, x19, #MC_LEFT
+    mov x1, x25
+    bl mg_find_rec
+    mov x26, x0
+    cbnz x26, 45f
+
+    // Phase 3: content_hash match against NON-tombstone DB rows with non-empty MR_CHASH
+    ldr x27, [x19, #(MC_LEFT + MV_P)]
+    ldr x28, [x19, #((MC_LEFT + MV_P) + 8)]
+    mov x9, #0
+446: cmp x9, x28
+    b.hs 45f
+    ldr x0, [x27, x9, lsl #3]
+    str x9, [sp, #96]
+    str x0, [sp, #104]
+    bl mg_is_tombstone
+    cbnz x0, 448f
+    ldr x0, [sp, #104]
+    ldr x10, [x0, #(MR_CHASH + 8)]
+    cbz x10, 448f
+    add x0, x0, #MR_CHASH
+    add x1, x24, #RA_CHASH
+    bl mg_str_eq_s
+    cbnz x0, 447f
+448: ldr x9, [sp, #96]
+    add x9, x9, #1
+    b 446b
+447: ldr x26, [sp, #104]
+
+45: // Found x26 (or 0 for Create)
+    str x26, [x24, #RA_DB_REC]
+    cbnz x26, 46f
+    // Create!
+    ldp x9, x10, [x25, #I_ID]
+    stp x9, x10, [x24, #RA_TARGET_ID]
+    str xzr, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_CREATED]
+    add x9, x9, #1
+    str x9, [x20, #RC_CREATED]
+    add x0, x20, #RC_CREATED_IDS
+    mov x1, #16
+    bl mg_vec_push
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x0]
+    b 48f
+
+46: // Matched existing DB row x26 -> target_id = x26->I_ID
+    ldp x9, x10, [x26, #I_ID]
+    stp x9, x10, [x24, #RA_TARGET_ID]
+    // If incoming_id != target_id -> record collision rename!
+    mov x0, x25
+    add x1, x24, #RA_TARGET_ID
+    bl mg_str_eq_s
+    cbnz x0, 461f
+    add x0, x20, #RC_COLL_RENS
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x25, #I_ID]
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x0, #MKV_V]
+461: mov x0, x26
+    bl mg_is_tombstone
+    cbz x0, 462f
+    mov x9, #4                      // SkipTombstone
+    str x9, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_SKIP_TOMB]
+    add x9, x9, #1
+    str x9, [x20, #RC_SKIP_TOMB]
+    b 485f
+462: ldr x0, [x25, #I_UPDATED_SEC]
+    ldr w1, [x25, #I_UPDATED_NS]
+    ldr x2, [x26, #I_UPDATED_SEC]
+    ldr w3, [x26, #I_UPDATED_NS]
+    bl mg_date_cmp
+    cmp x0, #0
+    b.gt 465f
+    b.lt 464f
+    mov x9, #2                      // SkipEqual
+    str x9, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_SKIP_EQ]
+    add x9, x9, #1
+    str x9, [x20, #RC_SKIP_EQ]
+    b 485f
+464: mov x9, #3                     // SkipOlder
+    str x9, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_SKIP_OLD]
+    add x9, x9, #1
+    str x9, [x20, #RC_SKIP_OLD]
+    b 485f
+465: mov x9, #1                     // Update
+    str x9, [x24, #RA_KIND]
+    ldr x9, [x20, #RC_UPDATED]
+    add x9, x9, #1
+    str x9, [x20, #RC_UPDATED]
+    add x0, x20, #RC_UPDATED_IDS
+    mov x1, #16
+    bl mg_vec_push
+    ldp x9, x10, [x24, #RA_TARGET_ID]
+    stp x9, x10, [x0]
+
+48: // Sum planned relations for Create & Update!
+    ldr x9, [x20, #RC_REL_LBL]
+    ldr w10, [x25, #I_NLABELS]
+    add x9, x9, x10
+    str x9, [x20, #RC_REL_LBL]
+    ldr x9, [x20, #RC_REL_DEP]
+    ldr w10, [x25, #I_NDEPS]
+    add x9, x9, x10
+    str x9, [x20, #RC_REL_DEP]
+    ldr x9, [x20, #RC_REL_CMT]
+    ldr w10, [x25, #I_NCOMMENTS]
+    add x9, x9, x10
+    str x9, [x20, #RC_REL_CMT]
+
+485: add x0, x20, #RC_TARGET_IDS
+    add x1, x24, #RA_TARGET_ID
+    bl mg_strvec_add_uniq
+49: add x23, x23, #1
+    b 43b
+
+5:  // 8. Sort created_ids & updated_ids; compute db_only_ids (sorted non-ephemeral DB IDs not in RC_TARGET_IDS)
+    ldr x0, [x20, #(RC_CREATED_IDS + MV_P)]
+    ldr x1, [x20, #(RC_CREATED_IDS + MV_N)]
+    bl SYM(strs_sort)
+    ldr x0, [x20, #(RC_UPDATED_IDS + MV_P)]
+    ldr x1, [x20, #(RC_UPDATED_IDS + MV_N)]
+    bl SYM(strs_sort)
+    ldr x9, [x20, #RC_FROM_FILE]
+    cbnz x9, 6f
+    ldr x21, [x19, #(MC_LEFT + MV_P)]
+    ldr x22, [x19, #((MC_LEFT + MV_P) + 8)]
+    mov x23, #0
+51: cmp x23, x22
+    b.hs 52f
+    ldr x24, [x21, x23, lsl #3]
+    add x0, x20, #RC_TARGET_IDS
+    mov x1, x24
+    bl mg_strvec_has
+    cbnz x0, 515f
+    add x0, x20, #RC_DB_ONLY_IDS
+    mov x1, #16
+    bl mg_vec_push
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x0]
+    ldr x9, [x20, #RC_DB_ONLY]
+    add x9, x9, #1
+    str x9, [x20, #RC_DB_ONLY]
+515: add x23, x23, #1
+    b 51b
+52: ldr x0, [x20, #(RC_DB_ONLY_IDS + MV_P)]
+    ldr x1, [x20, #(RC_DB_ONLY_IDS + MV_N)]
+    bl SYM(strs_sort)
+
+6:  // 9. Apply if !dry_run
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbnz x9, 7f
+    ldr x9, [x20, #RC_FROM_FILE]
+    cbz x9, 65f
+    // from_file (no_db, alone, or aged already rebuilt):
+    ldr x9, [x20, #RC_SKIP_EQ]
+    ldr x10, [x20, #RC_SKIP_TOMB]
+    add x9, x9, x10
+    str x9, [x20, #RC_EXP_HASHES]
+    mov x9, #1
+    str x9, [x20, #RC_META_REP]
+    b 7f
+65: mov x0, x20
+    bl mg_rec_apply_to_db
+    cbnz x0, .Lmrr_ret
+
+7:  // 10. Release locks and emit output!
+    mov x0, x19
+    bl mg_release_locks
+    ldr x9, [x19, #MC_IS_JSON]
+    cbz x9, 71f
+    mov x0, x20
+    bl mg_rec_emit_json
+    mov x0, #0
+    b .Lmrr_done
+71: ldr x9, [x19, #MC_IS_QUIET]
+    cbnz x9, 72f
+    mov x0, x20
+    bl mg_rec_emit_text
+72: mov x0, #0
+    b .Lmrr_done
+
+.Lmrr_miss_jsonl:
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_err_miss
+    ldp x0, x1, [x20, #RC_ABS_JSONL]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmrr_ret
+
+.Lmrr_nonreg_jsonl:
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_err_nreg1
+    ldp x0, x1, [x20, #RC_ABS_JSONL]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_err_nreg2
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmrr_ret
+
+.Lmrr_jsonl_err:
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x20, #RC_ABS_JSONL
+    ldr x2, [x20, #RC_IS_ALONE]
+    bl SYM(error_jsonl)
+    b .Lmrr_ret
+
+.Lmrr_io:
+    add x1, sp, #96
+    bl SYM(error_os)
+    cbnz x0, .Lmrr_io_fb
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_io)
+    b .Lmrr_ret
+.Lmrr_io_fb:
+    ADDR x0, mg_err_perm
+    mov x1, #mg_err_perm_len
+    bl SYM(error_io)
+    b .Lmrr_ret
+
+.Lmrr_nm:
+    mov x0, #NOT_MINE
+.Lmrr_ret:
+    mov x21, x0
+    mov x0, x19
+    bl mg_release_locks
+    mov x0, x21
+.Lmrr_done:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(224 + STAT_STRUCT)
+    ret
+
+// ============================================================================
+// SECTION 8: sync --witness (chunked Merkle witness + base comparison & reuse plan)
+// ============================================================================
+
+// mg_wt_sha256_hex(x0=p, x1=n, x2=STR *hex_out): computes 64-byte lowercase hex SHA-256 in arena
+.p2align 2
+mg_wt_sha256_hex:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63]: sha256[32]
+    mov x19, x2
+    add x2, sp, #32
+    bl SYM(sha256)
+    mov x0, #65
+    bl SYM(arena_alloc)
+    mov x20, x0
+    add x0, sp, #32
+    mov x1, x20
+    bl SYM(hex32)
+    strb wzr, [x20, #64]
+    mov x9, #64
+    stp x20, x9, [x19]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// mg_wt_buf_field(x0=M_BUF*, x1=p, x2=n): u64le(n) || 0 || p[0..n] || 0
+.p2align 2
+mg_wt_buf_field:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x1, x21
+    bl mg_buf_u64_le
+    mov x0, x19
+    mov w1, #0
+    bl mg_buf_byte
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl mg_buf_append
+    mov x0, x19
+    mov w1, #0
+    bl mg_buf_byte
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_wt_buf_opt_field(x0=M_BUF*, x1=const STR *opt)
+.p2align 2
+mg_wt_buf_opt_field:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x20]
+    cbz x9, 1f
+    mov w1, #1
+    bl mg_buf_byte
+    mov x0, x19
+    ldp x1, x2, [x20]
+    bl mg_wt_buf_field
+    b 2f
+1:  mov w1, #0
+    bl mg_buf_byte
+2:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_wt_start_chunk_buf(x0=M_BUF*, x1=idx, x2=start_line)
+.p2align 2
+mg_wt_start_chunk_buf:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    str xzr, [x19, #MB_N]
+    ADDR x1, mg_wt_chunk_tag
+    mov x2, #26
+    bl mg_buf_append
+    mov x0, x19
+    mov x1, x20
+    bl mg_buf_u64_le
+    mov x0, x19
+    mov x1, x21
+    bl mg_buf_u64_le
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_wt_build(x0=const STR *data, x1=chunk_size, x2=W_WIT *out)
+.p2align 2
+mg_wt_build:
+    sub sp, sp, #208
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..119]:  cur_buf M_BUF (24)
+    // [sp, #120..143]: root_buf M_BUF (24)
+    // [sp, #144..159]: STR first_lh
+    // [sp, #160..175]: STR last_lh
+    // [sp, #176]:      cur_idx
+    // [sp, #184]:      cur_start
+    // [sp, #192]:      cur_lines
+    // [sp, #200]:      cur_bytes
+    mov x19, x2                     // W_WIT *out
+    mov x20, x1                     // chunk_size
+    ldp x21, x22, [x0]              // data.p, data.n
+    mov x0, x19
+    mov x1, #WW_SIZE
+    bl mg_memzero
+    str x20, [x19, #WW_CSIZE]
+    str x22, [x19, #WW_BYTES]
+    add x0, sp, #96
+    mov x1, #112
+    bl mg_memzero
+
+    add x0, sp, #96
+    mov x1, #0
+    mov x2, #0
+    bl mg_wt_start_chunk_buf
+
+    mov x23, #0                     // pos
+    mov x24, #0                     // line_count
+1:  cmp x23, x22
+    b.hs 4f
+    mov x25, x23                    // line_start
+2:  cmp x23, x22
+    b.hs 25f
+    ldrb w9, [x21, x23]
+    add x23, x23, #1
+    cmp w9, #10
+    b.ne 2b
+25: sub x26, x23, x25               // line_len (includes \n if present)
+    add x25, x21, x25               // line_ptr
+    // Chunk full? Flush it!
+    ldr x9, [sp, #192]
+    cmp x9, x20
+    b.ne 3f
+    add x0, x19, #WW_CHUNKS
+    mov x1, #WC_SIZE
+    bl mg_vec_push
+    mov x27, x0
+    ldr x9, [sp, #176]
+    ldr x10, [sp, #184]
+    stp x9, x10, [x27, #WC_INDEX]
+    ldr x9, [sp, #192]
+    ldr x10, [sp, #200]
+    stp x9, x10, [x27, #WC_LINES]
+    ldp x0, x1, [sp, #96]
+    add x2, x27, #WC_HASH
+    bl mg_wt_sha256_hex
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [x27, #WC_FIRST]
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [x27, #WC_LAST]
+    // Reset for next chunk
+    ldr x9, [x19, #(WW_CHUNKS + MV_N)]
+    str x9, [sp, #176]
+    str x24, [sp, #184]
+    stp xzr, xzr, [sp, #192]
+    stp xzr, xzr, [sp, #144]
+    stp xzr, xzr, [sp, #160]
+    add x0, sp, #96
+    mov x1, x9
+    mov x2, x24
+    bl mg_wt_start_chunk_buf
+
+3:  // Hash line -> last_lh (and first_lh if none)
+    mov x0, x25
+    mov x1, x26
+    add x2, sp, #160
+    bl mg_wt_sha256_hex
+    ldr x9, [sp, #144]
+    cbnz x9, 31f
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [sp, #144]
+31: add x0, sp, #96
+    ldr x1, [sp, #192]
+    bl mg_buf_u64_le
+    add x0, sp, #96
+    mov x1, x26
+    bl mg_buf_u64_le
+    add x0, sp, #96
+    mov x1, x25
+    mov x2, x26
+    bl mg_buf_append
+    ldr x9, [sp, #192]
+    add x9, x9, #1
+    str x9, [sp, #192]
+    ldr x9, [sp, #200]
+    add x9, x9, x26
+    str x9, [sp, #200]
+    add x24, x24, #1
+    b 1b
+
+4:  str x24, [x19, #WW_LINES]
+    // Flush trailing non-empty chunk
+    ldr x9, [sp, #192]
+    cbz x9, 5f
+    add x0, x19, #WW_CHUNKS
+    mov x1, #WC_SIZE
+    bl mg_vec_push
+    mov x27, x0
+    ldr x9, [sp, #176]
+    ldr x10, [sp, #184]
+    stp x9, x10, [x27, #WC_INDEX]
+    ldr x9, [sp, #192]
+    ldr x10, [sp, #200]
+    stp x9, x10, [x27, #WC_LINES]
+    ldp x0, x1, [sp, #96]
+    add x2, x27, #WC_HASH
+    bl mg_wt_sha256_hex
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [x27, #WC_FIRST]
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [x27, #WC_LAST]
+
+5:  // Compute root_hash
+    add x25, sp, #120               // root_buf
+    mov x0, x25
+    ADDR x1, mg_wt_root_tag
+    mov x2, #25
+    bl mg_buf_append
+    mov x0, x25
+    ADDR x1, mg_wt_schema
+    mov x2, #19
+    bl mg_wt_buf_field
+    mov x0, x25
+    ldr x1, [x19, #WW_CSIZE]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x19, #WW_LINES]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x19, #WW_BYTES]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x19, #(WW_CHUNKS + MV_N)]
+    bl mg_buf_u64_le
+    ldr x26, [x19, #(WW_CHUNKS + MV_P)]
+    ldr x27, [x19, #(WW_CHUNKS + MV_N)]
+    mov x28, #0
+6:  cmp x28, x27
+    b.hs 7f
+    mov x9, #WC_SIZE
+    madd x23, x28, x9, x26          // W_CHUNK *
+    mov x0, x25
+    ldr x1, [x23, #WC_INDEX]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x23, #WC_START]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x23, #WC_LINES]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x23, #WC_BYTES]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldp x1, x2, [x23, #WC_HASH]
+    bl mg_wt_buf_field
+    mov x0, x25
+    add x1, x23, #WC_FIRST
+    bl mg_wt_buf_opt_field
+    mov x0, x25
+    add x1, x23, #WC_LAST
+    bl mg_wt_buf_opt_field
+    add x28, x28, #1
+    b 6b
+7:  ldp x0, x1, [x25, #MB_P]
+    add x2, x19, #WW_ROOT
+    bl mg_wt_sha256_hex
+
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #208
+    ret
+
+// mg_wt_compare(x0=const W_WIT *base, x1=const W_WIT *cand, x2=max_par, x3=W_CMP *out)
+.p2align 2
+mg_wt_compare:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // base
+    mov x20, x1                     // cand
+    mov x21, x3                     // out (W_CMP *)
+    str x2, [x21, #WP_MAX_PAR]
+    mov x9, #-1
+    str x9, [x21, #WP_FIRST_CHG]
+
+    // root_hashes_match & drift_detected
+    add x0, x19, #WW_ROOT
+    add x1, x20, #WW_ROOT
+    bl mg_str_eq_s
+    str x0, [x21, #WP_ROOT_MATCH]
+    eor x0, x0, #1
+    str x0, [x21, #WP_DRIFT]
+
+    ldr x22, [x19, #(WW_CHUNKS + MV_N)] // base_n
+    ldr x23, [x20, #(WW_CHUNKS + MV_N)] // cand_n
+    cmp x22, x23
+    csel x24, x22, x23, lo          // comp = min(base_n, cand_n)
+    str x24, [x21, #WP_COMP_CHUNKS]
+
+    mov x25, #1                     // prefix_ok = 1
+    mov x26, #0                     // i = 0
+1:  cmp x26, x24
+    b.hs 2f
+    ldr x9, [x19, #(WW_CHUNKS + MV_P)]
+    ldr x10, [x20, #(WW_CHUNKS + MV_P)]
+    mov x11, #WC_SIZE
+    madd x27, x26, x11, x9          // bc
+    madd x28, x26, x11, x10         // cc
+    // Check index, start, lines, bytes, hash
+    ldr x9, [x27, #WC_START]
+    ldr x10, [x28, #WC_START]
+    cmp x9, x10
+    b.ne 15f
+    ldr x9, [x27, #WC_LINES]
+    ldr x10, [x28, #WC_LINES]
+    cmp x9, x10
+    b.ne 15f
+    ldr x9, [x27, #WC_BYTES]
+    ldr x10, [x28, #WC_BYTES]
+    cmp x9, x10
+    b.ne 15f
+    add x0, x27, #WC_HASH
+    add x1, x28, #WC_HASH
+    bl mg_str_eq_s
+    cbz x0, 15f
+    // Unchanged!
+    ldr x9, [x21, #WP_UNCHANGED]
+    add x9, x9, #1
+    str x9, [x21, #WP_UNCHANGED]
+    ldr x9, [x21, #WP_UNCH_BYTES]
+    ldr x10, [x28, #WC_BYTES]
+    add x9, x9, x10
+    str x9, [x21, #WP_UNCH_BYTES]
+    cbz x25, 12f
+    ldr x9, [x21, #WP_SAFE_PFX]
+    add x9, x9, #1
+    str x9, [x21, #WP_SAFE_PFX]
+12: add x0, x21, #WP_STEPS
+    mov x1, #WS_SIZE
+    bl mg_vec_push
+    str xzr, [x0, #WS_KIND]         // 0 = reuse_unchanged
+    str x26, [x0, #WS_BASE_IDX]
+    str x26, [x0, #WS_CAND_IDX]
+    ldr x9, [x28, #WC_START]
+    str x9, [x0, #WS_START]
+    ldr x9, [x28, #WC_LINES]
+    str x9, [x0, #WS_LINES]
+    ldr x9, [x28, #WC_BYTES]
+    str x9, [x0, #WS_BYTES]
+    b 19f
+15: // Changed!
+    mov x25, #0
+    ldr x9, [x21, #WP_FIRST_CHG]
+    tbz x9, #63, 151f
+    str x26, [x21, #WP_FIRST_CHG]
+151: ldr x9, [x21, #WP_CHANGED]
+    add x9, x9, #1
+    str x9, [x21, #WP_CHANGED]
+    ldr x9, [x21, #WP_CHGB_BYTES]
+    ldr x10, [x27, #WC_BYTES]
+    add x9, x9, x10
+    str x9, [x21, #WP_CHGB_BYTES]
+    ldr x9, [x21, #WP_CHGC_BYTES]
+    ldr x10, [x28, #WC_BYTES]
+    add x9, x9, x10
+    str x9, [x21, #WP_CHGC_BYTES]
+    add x0, x21, #WP_STEPS
+    mov x1, #WS_SIZE
+    bl mg_vec_push
+    mov x9, #1
+    str x9, [x0, #WS_KIND]          // 1 = rebuild_candidate
+    str x26, [x0, #WS_BASE_IDX]
+    str x26, [x0, #WS_CAND_IDX]
+    ldr x9, [x28, #WC_START]
+    str x9, [x0, #WS_START]
+    ldr x9, [x28, #WC_LINES]
+    str x9, [x0, #WS_LINES]
+    ldr x9, [x28, #WC_BYTES]
+    str x9, [x0, #WS_BYTES]
+19: add x26, x26, #1
+    b 1b
+
+2:  // Added candidate chunks [comp..cand_n)
+    mov x26, x24
+21: cmp x26, x23
+    b.hs 3f
+    ldr x10, [x20, #(WW_CHUNKS + MV_P)]
+    mov x11, #WC_SIZE
+    madd x28, x26, x11, x10
+    ldr x9, [x21, #WP_ADDED]
+    add x9, x9, #1
+    str x9, [x21, #WP_ADDED]
+    ldr x9, [x21, #WP_ADD_BYTES]
+    ldr x10, [x28, #WC_BYTES]
+    add x9, x9, x10
+    str x9, [x21, #WP_ADD_BYTES]
+    add x0, x21, #WP_STEPS
+    mov x1, #WS_SIZE
+    bl mg_vec_push
+    mov x9, #2
+    str x9, [x0, #WS_KIND]          // 2 = read_added
+    mov x9, #-1
+    str x9, [x0, #WS_BASE_IDX]
+    str x26, [x0, #WS_CAND_IDX]
+    ldr x9, [x28, #WC_START]
+    str x9, [x0, #WS_START]
+    ldr x9, [x28, #WC_LINES]
+    str x9, [x0, #WS_LINES]
+    ldr x9, [x28, #WC_BYTES]
+    str x9, [x0, #WS_BYTES]
+    add x26, x26, #1
+    b 21b
+
+3:  // Removed base chunks [comp..base_n)
+    mov x26, x24
+31: cmp x26, x22
+    b.hs 4f
+    ldr x9, [x19, #(WW_CHUNKS + MV_P)]
+    mov x11, #WC_SIZE
+    madd x27, x26, x11, x9
+    ldr x9, [x21, #WP_REMOVED]
+    add x9, x9, #1
+    str x9, [x21, #WP_REMOVED]
+    ldr x9, [x21, #WP_REM_BYTES]
+    ldr x10, [x27, #WC_BYTES]
+    add x9, x9, x10
+    str x9, [x21, #WP_REM_BYTES]
+    add x0, x21, #WP_STEPS
+    mov x1, #WS_SIZE
+    bl mg_vec_push
+    mov x9, #3
+    str x9, [x0, #WS_KIND]          // 3 = drop_removed
+    str x26, [x0, #WS_BASE_IDX]
+    mov x9, #-1
+    str x9, [x0, #WS_CAND_IDX]
+    ldr x9, [x27, #WC_START]
+    str x9, [x0, #WS_START]
+    ldr x9, [x27, #WC_LINES]
+    str x9, [x0, #WS_LINES]
+    ldr x9, [x27, #WC_BYTES]
+    str x9, [x0, #WS_BYTES]
+    add x26, x26, #1
+    b 31b
+
+4:  // first_changed_chunk_index = Some(comp) if none && (added > 0 || removed > 0)
+    ldr x9, [x21, #WP_FIRST_CHG]
+    tbz x9, #63, 45f
+    ldr x9, [x21, #WP_ADDED]
+    ldr x10, [x21, #WP_REMOVED]
+    orr x9, x9, x10
+    cbz x9, 45f
+    str x24, [x21, #WP_FIRST_CHG]
+
+45: // Batch counts
+    ldr x9, [x21, #WP_MAX_PAR]
+    cbnz x9, 46f
+    mov x9, #1
+46: // cand_batches = cand_n == 0 ? 0 : (cand_n - 1) / par + 1
+    mov x10, #0
+    cbz x23, 47f
+    sub x11, x23, #1
+    udiv x10, x11, x9
+    add x10, x10, #1
+47: str x10, [x21, #WP_CAND_BATCH]
+    ldr x12, [x21, #WP_REMOVED]
+    mov x13, #0
+    cbz x12, 48f
+    sub x11, x12, #1
+    udiv x13, x11, x9
+    add x13, x13, #1
+48: str x13, [x21, #WP_DROP_BATCH]
+    add x10, x10, x13
+    str x10, [x21, #WP_TOTAL_BATCH]
+
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// mg_wt_emit_opt_u64(x0=i64 val): prints "null" if <0 else u64
+.p2align 2
+mg_wt_emit_opt_u64:
+    tbnz x0, #63, 1f
+    b SYM(out_u64)
+1:  ADDR x0, mg_s_null_lit
+    mov x1, #4
+    b SYM(out_bytes)
+
+// mg_wt_emit_opt_str(x0=const STR *s): prints "null" if p==0 else out_quoted
+.p2align 2
+mg_wt_emit_opt_str:
+    ldp x0, x1, [x0]
+    cbz x0, 1f
+    b SYM(out_quoted)
+1:  ADDR x0, mg_s_null_lit
+    mov x1, #4
+    b SYM(out_bytes)
+
+// mg_wt_emit_step_json(x0=const W_STEP *st)
+.p2align 2
+mg_wt_emit_step_json:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    MG_PUT mg_wt_st_1
+    ldr x9, [x19, #WS_KIND]
+    cmp x9, #0
+    b.ne 1f
+    MG_PUT mg_wt_ak_0
+    b 4f
+1:  cmp x9, #1
+    b.ne 2f
+    MG_PUT mg_wt_ak_1
+    b 4f
+2:  cmp x9, #2
+    b.ne 3f
+    MG_PUT mg_wt_ak_2
+    b 4f
+3:  MG_PUT mg_wt_ak_3
+4:  MG_PUT mg_wt_st_2
+    ldr x0, [x19, #WS_BASE_IDX]
+    bl mg_wt_emit_opt_u64
+    MG_PUT mg_wt_st_3
+    ldr x0, [x19, #WS_CAND_IDX]
+    bl mg_wt_emit_opt_u64
+    MG_PUT mg_wt_st_4
+    ldr x0, [x19, #WS_START]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_st_5
+    ldr x0, [x19, #WS_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_st_6
+    ldr x0, [x19, #WS_BYTES]
+    bl SYM(out_u64)
+    mov w9, #'}'
+    strb w9, [sp, #32]
+    add x0, sp, #32
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_wt_emit_cmp_json(x0=const W_WIT *base, x1=const W_WIT *cand, x2=const W_CMP *wp)
+.p2align 2
+mg_wt_emit_cmp_json:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    MG_PUT mg_wt_cmp_1
+    ldr x0, [x21, #WP_ROOT_MATCH]
+    bl mg_rec_emit_bool
+    MG_PUT mg_wt_cmp_2
+    ldr x0, [x21, #WP_DRIFT]
+    bl mg_rec_emit_bool
+    MG_PUT mg_wt_cmp_3
+    ldr x0, [x19, #WW_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_4
+    ldr x0, [x20, #WW_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_5
+    ldr x0, [x19, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_6
+    ldr x0, [x20, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_7
+    ldr x0, [x19, #(WW_CHUNKS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_8
+    ldr x0, [x20, #(WW_CHUNKS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_9
+    ldr x0, [x21, #WP_COMP_CHUNKS]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_10
+    ldr x0, [x21, #WP_UNCHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_11
+    ldr x0, [x21, #WP_CHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_12
+    ldr x0, [x21, #WP_ADDED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_13
+    ldr x0, [x21, #WP_REMOVED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_14
+    ldr x0, [x21, #WP_UNCH_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_15
+    ldr x0, [x21, #WP_CHGB_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_16
+    ldr x0, [x21, #WP_CHGC_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_17
+    ldr x0, [x21, #WP_ADD_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_18
+    ldr x0, [x21, #WP_REM_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_19
+    ldr x0, [x21, #WP_SAFE_PFX]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_cmp_20
+    ldr x0, [x21, #WP_FIRST_CHG]
+    bl mg_wt_emit_opt_u64
+    mov w9, #'}'
+    strb w9, [sp, #48]
+    add x0, sp, #48
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_wt_emit_json(x0=const STR *jpath, x1=const W_WIT *cand, x2=const W_WIT *base_opt, x3=const W_CMP *wp)
+.p2align 2
+mg_wt_emit_json:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]: comma/brace scratch
+    mov x19, x0                     // jpath
+    mov x20, x1                     // cand
+    mov x21, x2                     // base
+    mov x22, x3                     // wp
+    mov w9, #','
+    strb w9, [sp, #96]
+    mov w9, #'}'
+    strb w9, [sp, #97]
+    mov w9, #']'
+    strb w9, [sp, #98]
+    mov w9, #10
+    strb w9, [sp, #99]
+
+    MG_PUT mg_wt_j_1
+    ldp x0, x1, [x19]
+    bl SYM(out_quoted)
+    MG_PUT mg_wt_j_2
+    ldr x0, [x20, #WW_CSIZE]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_3
+    ldr x0, [x20, #WW_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_4
+    ldr x0, [x20, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_5
+    ldp x0, x1, [x20, #WW_ROOT]
+    bl SYM(out_quoted)
+    MG_PUT mg_wt_j_6
+    // Chunks array
+    ldr x23, [x20, #(WW_CHUNKS + MV_P)]
+    ldr x24, [x20, #(WW_CHUNKS + MV_N)]
+    mov x25, #0
+1:  cmp x25, x24
+    b.hs 2f
+    cbz x25, 11f
+    add x0, sp, #96
+    mov x1, #1
+    bl SYM(out_bytes)
+11: mov x9, #WC_SIZE
+    madd x26, x25, x9, x23
+    MG_PUT mg_wt_j_c1
+    ldr x0, [x26, #WC_INDEX]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_c2
+    ldr x0, [x26, #WC_START]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_c3
+    ldr x0, [x26, #WC_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_c4
+    ldr x0, [x26, #WC_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_c5
+    ldp x0, x1, [x26, #WC_HASH]
+    bl SYM(out_quoted)
+    MG_PUT mg_wt_j_c6
+    add x0, x26, #WC_FIRST
+    bl mg_wt_emit_opt_str
+    MG_PUT mg_wt_j_c7
+    add x0, x26, #WC_LAST
+    bl mg_wt_emit_opt_str
+    add x0, sp, #97
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x25, x25, #1
+    b 1b
+2:  // Close witness.chunks and witness object: "]}"
+    add x0, sp, #98
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, sp, #97
+    mov x1, #1
+    bl SYM(out_bytes)
+
+    // Optional base_* blocks if WP_HAS_BASE == 1
+    ldr x9, [x22, #WP_HAS_BASE]
+    cbz x9, 9f
+    MG_PUT mg_wt_j_bp
+    ldp x0, x1, [x22, #WP_BASE_PATH]
+    bl SYM(out_quoted)
+    MG_PUT mg_wt_j_bc
+    mov x0, x21
+    mov x1, x20
+    mov x2, x22
+    bl mg_wt_emit_cmp_json
+    MG_PUT mg_wt_j_rp
+    mov x0, x21
+    mov x1, x20
+    mov x2, x22
+    bl mg_wt_emit_cmp_json
+    // Schedule
+    MG_PUT mg_wt_j_sc1
+    ldr x0, [x22, #(WP_STEPS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc2
+    ldr x0, [x20, #(WW_CHUNKS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc3
+    ldr x0, [x22, #WP_REMOVED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc4
+    ldr x0, [x22, #WP_UNCHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc5
+    ldr x0, [x22, #WP_CHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc6
+    ldr x0, [x22, #WP_ADDED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc7
+    ldr x0, [x20, #WW_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc8
+    ldr x0, [x20, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc9
+    ldr x0, [x22, #WP_UNCH_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc10
+    ldr x0, [x22, #WP_CHGC_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc11
+    ldr x0, [x22, #WP_ADD_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc12
+    ldr x0, [x22, #WP_REM_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc13
+    ldr x0, [x20, #(WW_CHUNKS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_sc14
+    // Actions array
+    ldr x23, [x22, #(WP_STEPS + MV_P)]
+    ldr x24, [x22, #(WP_STEPS + MV_N)]
+    mov x25, #0
+3:  cmp x25, x24
+    b.hs 4f
+    cbz x25, 31f
+    add x0, sp, #96
+    mov x1, #1
+    bl SYM(out_bytes)
+31: mov x9, #WS_SIZE
+    madd x0, x25, x9, x23
+    bl mg_wt_emit_step_json
+    add x25, x25, #1
+    b 3b
+
+4:  // Parallel work plan
+    MG_PUT mg_wt_j_pw1
+    ldr x0, [x22, #WP_MAX_PAR]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_pw2
+    ldr x0, [x22, #WP_TOTAL_BATCH]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_pw3
+    ldr x0, [x22, #WP_CAND_BATCH]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_pw4
+    ldr x0, [x22, #WP_DROP_BATCH]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_pw5
+    // Emit batches: first candidate_output steps [0..cand_n), then metadata_only_drop [cand_n..total_steps)
+    ldr x23, [x22, #(WP_STEPS + MV_P)]
+    ldr x24, [x22, #(WP_STEPS + MV_N)]
+    ldr x25, [x20, #(WW_CHUNKS + MV_N)] // cand_n
+    mov x26, #0                     // batch_idx
+    mov x27, #0                     // step_pos
+5:  cmp x27, x24
+    b.hs 6f
+    // Determine kind (0 if step_pos < cand_n, else 1) and batch end
+    cmp x27, x25
+    cset x9, hs                     // kind (0 or 1)
+    str x9, [sp, #104]
+    ldr x10, [x22, #WP_MAX_PAR]
+    cbnz x10, 51f
+    mov x10, #1
+51: add x28, x27, x10               // end = min(step_pos + par, kind==0 ? cand_n : total_steps)
+    mov x11, x25
+    cbz x9, 52f
+    mov x11, x24
+52: cmp x28, x11
+    csel x28, x11, x28, hi
+    cbz x26, 53f
+    add x0, sp, #96
+    mov x1, #1
+    bl SYM(out_bytes)
+53: // Compute sum of line_count and byte_count across [x27..x28)
+    mov x9, x27
+    mov x10, #0                     // sum_lines
+    mov x11, #0                     // sum_bytes
+54: cmp x9, x28
+    b.hs 55f
+    mov x12, #WS_SIZE
+    madd x13, x9, x12, x23
+    ldr x14, [x13, #WS_LINES]
+    add x10, x10, x14
+    ldr x14, [x13, #WS_BYTES]
+    add x11, x11, x14
+    add x9, x9, #1
+    b 54b
+55: str x10, [sp, #112]
+    str x11, [sp, #120]
+    MG_PUT mg_wt_bt_1
+    mov x0, x26
+    bl SYM(out_u64)
+    MG_PUT mg_wt_bt_2
+    ldr x9, [sp, #104]
+    cbnz x9, 551f
+    MG_PUT mg_wt_bt_k0
+    b 552f
+551: MG_PUT mg_wt_bt_k1
+552: MG_PUT mg_wt_bt_3
+    sub x0, x28, x27
+    bl SYM(out_u64)
+    MG_PUT mg_wt_bt_4
+    ldr x9, [sp, #104]
+    cbnz x9, 553f
+    mov x0, x27
+    bl SYM(out_u64)
+    MG_PUT mg_wt_bt_5
+    mov x0, x28
+    bl SYM(out_u64)
+    b 554f
+553: mov x0, #-1
+    bl mg_wt_emit_opt_u64
+    MG_PUT mg_wt_bt_5
+    mov x0, #-1
+    bl mg_wt_emit_opt_u64
+554: MG_PUT mg_wt_bt_6
+    ldr x0, [sp, #112]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_bt_7
+    ldr x0, [sp, #120]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_bt_8
+    mov x19, x27                    // reuse x19 safely (jpath already printed)
+56: cmp x19, x28
+    b.hs 57f
+    cmp x19, x27
+    b.eq 561f
+    add x0, sp, #96
+    mov x1, #1
+    bl SYM(out_bytes)
+561: mov x9, #WS_SIZE
+    madd x0, x19, x9, x23
+    bl mg_wt_emit_step_json
+    add x19, x19, #1
+    b 56b
+57: // Close batch actions & batch object: "]}"
+    add x0, sp, #98
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, sp, #97
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x27, x28
+    add x26, x26, #1
+    b 5b
+
+6:  // Reuse materialization
+    MG_PUT mg_wt_j_rm1
+    ldr x0, [x22, #WP_UNCHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm2
+    ldr x0, [x22, #WP_CHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm3
+    ldr x0, [x22, #WP_ADDED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm4
+    ldr x0, [x22, #WP_REMOVED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm5
+    ldr x0, [x20, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm6
+    ldr x0, [x22, #WP_UNCH_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm7
+    ldr x0, [x22, #WP_CHGC_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm8
+    ldr x0, [x22, #WP_ADD_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_j_rm9
+    ldr x0, [x22, #WP_REM_BYTES]
+    bl SYM(out_u64)
+    add x0, sp, #97
+    mov x1, #1
+    bl SYM(out_bytes)
+
+9:  // Final "}\n"
+    add x0, sp, #97
+    mov x1, #1
+    bl SYM(out_bytes)
+    add x0, sp, #99
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// mg_wt_emit_text(x0=const STR *jpath, x1=const W_WIT *cand, x2=const W_CMP *wp)
+.p2align 2
+mg_wt_emit_text:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov w9, #10
+    strb w9, [sp, #48]
+    MG_PUT mg_wt_t_1
+    ldp x0, x1, [x19]
+    bl SYM(out_bytes)
+    MG_PUT mg_wt_t_2
+    ldr x0, [x20, #WW_LINES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_3
+    ldr x0, [x20, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_4
+    ldr x0, [x20, #WW_CSIZE]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_5
+    ldr x0, [x20, #(WW_CHUNKS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_6
+    ldp x0, x1, [x20, #WW_ROOT]
+    bl SYM(out_bytes)
+    add x0, sp, #48
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x9, [x21, #WP_HAS_BASE]
+    cbz x9, 9f
+    MG_PUT mg_wt_t_b1
+    ldp x0, x1, [x21, #WP_BASE_PATH]
+    bl SYM(out_bytes)
+    MG_PUT mg_wt_t_b2
+    ldr x0, [x21, #WP_DRIFT]
+    bl mg_rec_emit_bool
+    MG_PUT mg_wt_t_b3
+    ldr x0, [x21, #WP_UNCHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b4
+    ldr x0, [x21, #WP_CHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b5
+    ldr x0, [x21, #WP_ADDED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b6
+    ldr x0, [x21, #WP_REMOVED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b7
+    ldr x0, [x21, #WP_SAFE_PFX]
+    bl SYM(out_u64)
+    ldr x9, [x21, #WP_FIRST_CHG]
+    tbnz x9, #63, 1f
+    MG_PUT mg_wt_t_bfc
+    ldr x0, [x21, #WP_FIRST_CHG]
+    bl SYM(out_u64)
+1:  MG_PUT mg_wt_t_b8
+    ldr x0, [x21, #(WP_STEPS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b9
+    ldr x0, [x21, #WP_TOTAL_BATCH]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b10
+    ldr x0, [x21, #WP_MAX_PAR]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b11
+    ldr x0, [x20, #WW_BYTES]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b12
+    ldr x0, [x21, #WP_UNCHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b13
+    ldr x0, [x21, #WP_CHANGED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b14
+    ldr x0, [x21, #WP_ADDED]
+    bl SYM(out_u64)
+    MG_PUT mg_wt_t_b15
+    ldr x0, [x21, #WP_REMOVED]
+    bl SYM(out_u64)
+    add x0, sp, #48
+    mov x1, #1
+    bl SYM(out_bytes)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_run_witness(x0=M_CTX *mc) -> exit status or NOT_MINE
+.p2align 2
+mg_run_witness:
+    sub sp, sp, #(448 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]:   STR abs_jsonl
+    // [sp, #80..95]:   STR abs_base
+    // [sp, #96..111]:  STR tmp
+    // [sp, #112..175]: W_WIT cand (64)
+    // [sp, #176..239]: W_WIT base (64)
+    // [sp, #240..447]: W_CMP wp (208)
+    // [sp, #448..]:    STAT_STRUCT
+    mov x19, x0                     // mc
+    add x0, sp, #64
+    mov x1, #384
+    bl mg_memzero
+
+    // Parse --witness-chunk-lines (default 1024) and --witness-parallelism (default 64)
+    mov x20, #1024                  // chunk_lines
+    ldr x0, [x19, #MC_LINE]
+    mov w1, #OPT_WITNESS_CHUNK_LINES
+    bl SYM(line_value)
+    cbz x0, 1f
+    add x1, sp, #96
+    bl SYM(natural_read)
+    cbnz x0, .Lmw_nm
+    ldr x20, [sp, #96]
+1:  mov x21, #64                    // max_par
+    ldr x0, [x19, #MC_LINE]
+    mov w1, #OPT_WITNESS_PARALLELISM
+    bl SYM(line_value)
+    cbz x0, 2f
+    add x1, sp, #96
+    bl SYM(natural_read)
+    cbnz x0, .Lmw_nm
+    ldr x21, [sp, #96]
+
+2:  // Discover tracker via setup_open_base (with standard .beads fallback for symlink/dir issues.jsonl)
+    add x0, x19, #MC_SETUP
+    bl SYM(setup_open_base)
+    cbz x0, 25f
+    cmn x0, #1
+    b.ne .Lmw_ret
+    // Minimal standard .beads fallback (no locks, read-only!)
+    mov x0, #RC_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    str x19, [x22, #RC_MC]
+    mov x9, #1
+    str x9, [x22, #RC_DRY_RUN]
+    mov x0, x19
+    mov x1, x22
+    bl mg_rec_setup_fallback
+    cbnz x0, .Lmw_ret
+
+25: // Canonical paths for issues.jsonl and beads.base.jsonl
+    add x0, x19, #MC_SETUP
+    add x1, sp, #64
+    bl SYM(jsonl_full_path)
+    cbnz x0, .Lmw_nm
+    ldr x0, [x19, #(MC_SETUP + SU_DIR)]
+    add x1, sp, #96
+    bl SYM(file_canon_dir)
+    cbnz x0, .Lmw_nm
+    ldp x0, x1, [sp, #96]
+    ADDR x2, mg_suf_base
+    bl mg_join_cstr
+    mov x22, x0
+    bl mg_c_len
+    stp x22, x0, [sp, #80]
+
+    // Stat issues.jsonl (lstat): absent -> JSONL file not found; non-regular -> Path '...' must be a regular file
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
+    add x2, sp, #448
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .Lmw_miss
+    tbnz x0, #63, .Lmw_io
+    add x9, sp, #448
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #MG_S_IFREG
+    b.ne .Lmw_nonreg
+
+    // Map issues.jsonl and reject conflict markers
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x19, #MC_JSONL_RAW
+    bl SYM(file_map)
+    tbnz x0, #63, .Lmw_io
+    ldp x0, x1, [x19, #MC_JSONL_RAW]
+    bl mg_has_conflict_markers
+    cbz x0, 3f
+    add x0, x19, #MC_JSONL_RAW
+    add x1, sp, #64
+    mov x2, #0
+    bl SYM(error_jsonl)
+    b .Lmw_ret
+
+3:  // Inspect beads.base.jsonl (lstat): absent -> ok; symlink -> must not be a symlink; non-reg -> must be a regular file
+    ldp x0, x1, [x19, #(MC_SETUP + SU_DIR)]
+    ADDR x2, mg_suf_base
+    bl mg_join_cstr
+    mov x22, x0
+    bl mg_c_len
+    stp x22, x0, [x19, #MC_BASE_PATH]
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #448
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 4f
+    tbnz x0, #63, .Lmw_io
+    add x9, sp, #448
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    mov w11, #MG_S_IFLNK
+    cmp w10, w11
+    b.eq .Lmw_bsym
+    cmp w10, #MG_S_IFREG
+    b.ne .Lmw_breg
+    // Map beads.base.jsonl and reject conflict markers!
+    mov x0, x22
+    add x1, x19, #MC_BASE_RAW
+    bl SYM(file_map)
+    tbnz x0, #63, .Lmw_io
+    ldp x0, x1, [x19, #MC_BASE_RAW]
+    bl mg_has_conflict_markers
+    cbz x0, 35f
+    add x0, x19, #MC_BASE_RAW
+    add x1, sp, #80
+    mov x2, #0
+    bl SYM(error_jsonl)
+    b .Lmw_ret
+35: mov x9, #1
+    str x9, [x19, #MC_HAS_BASE]
+
+4:  // Quiet non-JSON -> return 0 immediately (after validating issues.jsonl & base!)
+    ldr x9, [x19, #MC_IS_JSON]
+    cbnz x9, 5f
+    ldr x9, [x19, #MC_IS_QUIET]
+    cbnz x9, .Lmw_ok
+
+5:  // Build witness for issues.jsonl
+    add x0, x19, #MC_JSONL_RAW
+    mov x1, x20
+    add x2, sp, #112
+    bl mg_wt_build
+
+    // If base exists, build witness for base & compare!
+    ldr x9, [x19, #MC_HAS_BASE]
+    cbz x9, 6f
+    add x0, x19, #MC_BASE_RAW
+    mov x1, x20
+    add x2, sp, #176
+    bl mg_wt_build
+    mov x9, #1
+    str x9, [sp, #(240 + WP_HAS_BASE)]
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [sp, #(240 + WP_BASE_PATH)]
+    add x0, sp, #176
+    add x1, sp, #112
+    mov x2, x21
+    add x3, sp, #240
+    bl mg_wt_compare
+
+6:  // Emit JSON or text
+    ldr x9, [x19, #MC_IS_JSON]
+    cbz x9, 7f
+    add x0, sp, #64
+    add x1, sp, #112
+    add x2, sp, #176
+    add x3, sp, #240
+    bl mg_wt_emit_json
+    b .Lmw_ok
+7:  add x0, sp, #64
+    add x1, sp, #112
+    add x2, sp, #240
+    bl mg_wt_emit_text
+.Lmw_ok:
+    mov x0, #0
+    b .Lmw_ret
+
+.Lmw_miss:
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    MG_PUT mg_wt_err_miss
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmw_ret
+
+.Lmw_nonreg:
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    MG_PUT mg_rc_err_nreg1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    MG_PUT mg_rc_err_nreg2
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmw_ret
+
+.Lmw_bsym:
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    MG_PUT mg_wt_err_bsym1
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_bytes)
+    MG_PUT mg_wt_err_bsym2
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmw_ret
+
+.Lmw_breg:
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+    MG_PUT mg_wt_err_bsym1
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_bytes)
+    MG_PUT mg_wt_err_breg2
+    mov x0, x24
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmw_ret
+
+.Lmw_io:
+    add x1, sp, #96
+    bl SYM(error_os)
+    cbnz x0, .Lmw_io_fb
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_io)
+    b .Lmw_ret
+.Lmw_io_fb:
+    ADDR x0, mg_err_perm
+    mov x1, #mg_err_perm_len
+    bl SYM(error_io)
+    b .Lmw_ret
+
+.Lmw_nm:
+    mov x0, #NOT_MINE
+.Lmw_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(448 + STAT_STRUCT)
+    ret
+
+// ============================================================================
+// SECTION 9: sync --migrate-source-repo-path (--dry-run & --apply)
+// ============================================================================
+
+// mg_mig_parent_of_dir(x0=const STR *canon_beads_dir, x1=STR *out): strips final "/<name>" (e.g. "/.beads")
+.p2align 2
+mg_mig_parent_of_dir:
+    ldp x9, x10, [x0]
+    mov x11, x10
+1:  cbz x11, 2f
+    sub x11, x11, #1
+    ldrb w12, [x9, x11]
+    cmp w12, #'/'
+    b.ne 1b
+    cbnz x11, 3f
+    mov x11, #1                     // parent of "/.beads" is "/"
+3:  stp x9, x11, [x1]
+    ret
+2:  stp x9, x10, [x1]
+    ret
+
+// mg_mig_overwrite_col36_cb(x0=DB_ROW*, x1=ctx { M_CTX *mc; M_VEC *changed_ids; STR target_path }) -> 0 or NOT_MINE
+.p2align 2
+mg_mig_overwrite_col36_cb:
+    sub sp, sp, #1024
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR new_rec, [sp, #64]: ncols, [sp, #80..1015]: DB_VAL[39]
+    mov x19, x0                     // DB_ROW *
+    mov x20, x1                     // ctx
+    add x0, sp, #80
+    mov x1, #(ISSUE_COLS * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #80
+    mov x2, #ISSUE_COLS
+    add x3, sp, #64
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(80 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x0, [x20, #8]               // changed_ids M_VEC*
+    add x1, sp, #(80 + DV_PTR)
+    bl mg_strvec_has
+    cbz x0, 8f
+    // Check if col 36 already equals target_path
+    ldr x9, [sp, #(80 + 36 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1f
+    add x0, sp, #(80 + 36 * DV_SIZE + DV_PTR)
+    add x1, x20, #16
+    bl mg_str_eq_s
+    cbnz x0, 8f
+1:  // Overwrite col 36 with target_path and table_put in place! (source_repo_path has no index)
+    add x0, sp, #(80 + 36 * DV_SIZE)
+    ldp x1, x2, [x20, #16]
+    bl mg_dv_text
+    add x0, sp, #80
+    mov x1, #ISSUE_COLS
+    add x2, sp, #48
+    bl SYM(record_make)
+    ldr x21, [x20, #0]              // mc
+    ldr x0, [x21, #MC_PAGER]
+    ldr x9, [x21, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_ISSUES]
+    ldr x2, [x19, #DR_ROWID]
+    add x3, sp, #48
+    bl SYM(table_put)
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #1024
+    ret
+
+// mg_mig_emit_json(x0=MIG_CTX *mg)
+.p2align 2
+mg_mig_emit_json:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    MG_PUT mg_mg_j_1
+    ldr x9, [x19, #MG_APPLY]
+    cbnz x9, 1f
+    MG_PUT mg_mg_j_dry
+    b 2f
+1:  MG_PUT mg_mg_j_app
+2:  ldr x0, [x19, #MG_NO_OP]
+    bl mg_rec_emit_bool
+    MG_PUT mg_mg_j_2
+    ldp x0, x1, [x19, #MG_PLAN_SHA]
+    bl SYM(out_quoted)
+    MG_PUT mg_mg_j_3
+    ldp x0, x1, [x19, #MG_TARGET_PATH]
+    bl SYM(out_quoted)
+    MG_PUT mg_mg_j_4
+    ldp x0, x1, [x19, #MG_TARGET_SHA]
+    bl SYM(out_quoted)
+    MG_PUT mg_mg_j_5
+    ldr x0, [x19, #MG_SRC_RECS]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_6
+    ldr x0, [x19, #MG_DB_RECS]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_7
+    ldr x0, [x19, #MG_SRC_ONLY]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_8
+    ldr x0, [x19, #MG_SRC_NEWER]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_9
+    ldr x0, [x19, #MG_DB_NEWER]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_10
+    ldr x0, [x19, #MG_EQUAL]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_11
+    ldr x0, [x19, #MG_TOMBS]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_12
+    ldr x0, [x19, #MG_EPH_SKIP]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_13
+    ldr x0, [x19, #MG_PATHS_NORM]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_j_14
+    add x0, x19, #MG_CHANGED_IDS
+    mov x1, #-1
+    bl mg_rec_emit_id_array
+    MG_PUT mg_mg_j_15
+    ldr x0, [x19, #MG_JSONL_REWR]
+    bl mg_rec_emit_bool
+    MG_PUT mg_mg_j_16
+    ldr x9, [x19, #MG_RECEIPT_ID]
+    cbz x9, 3f
+    MG_PUT mg_mg_j_rid
+    ldp x0, x1, [x19, #MG_RECEIPT_ID]
+    bl SYM(out_quoted)
+3:  mov w9, #'}'
+    strb w9, [sp, #32]
+    mov w9, #10
+    strb w9, [sp, #33]
+    add x0, sp, #32
+    mov x1, #2
+    bl SYM(out_bytes)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_mig_emit_text(x0=MIG_CTX *mg)
+.p2align 2
+mg_mig_emit_text:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov w9, #10
+    strb w9, [sp, #32]
+    MG_PUT mg_mg_t_1
+    ldr x9, [x19, #MG_APPLY]
+    cbnz x9, 1f
+    MG_PUT mg_mg_t_plan
+    b 2f
+1:  MG_PUT mg_mg_t_comp
+2:  MG_PUT mg_mg_t_2
+    ldp x0, x1, [x19, #MG_PLAN_SHA]
+    bl SYM(out_bytes)
+    MG_PUT mg_mg_t_3
+    ldp x0, x1, [x19, #MG_TARGET_PATH]
+    bl SYM(out_bytes)
+    MG_PUT mg_mg_t_4
+    ldr x0, [x19, #MG_SRC_ONLY]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_t_5
+    ldr x0, [x19, #MG_SRC_NEWER]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_t_6
+    ldr x0, [x19, #MG_DB_NEWER]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_t_7
+    ldr x0, [x19, #MG_EQUAL]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_t_8
+    ldr x0, [x19, #MG_PATHS_NORM]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_t_9
+    ldr x0, [x19, #(MG_CHANGED_IDS + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_mg_t_10
+    ldr x0, [x19, #MG_JSONL_REWR]
+    bl mg_rec_emit_bool
+    MG_PUT mg_mg_t_11
+    ldr x9, [x19, #MG_NO_OP]
+    cbz x9, 3f
+    MG_PUT mg_mg_t_noop
+    b 9f
+3:  ldr x9, [x19, #MG_APPLY]
+    cbnz x9, 9f
+    MG_PUT mg_mg_t_app
+    ldp x0, x1, [x19, #MG_PLAN_SHA]
+    bl SYM(out_bytes)
+    add x0, sp, #32
+    mov x1, #1
+    bl SYM(out_bytes)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_mig_apply_mutation(x0=MIG_CTX *mg) -> 0 ok, >0 err, or NOT_MINE
+// Applies non-noop migration: DB upsert + overwrite col 36 + clear dirty + history + JSONL + base + commit!
+.p2align 2
+mg_mig_apply_mutation:
+    sub sp, sp, #896
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..207]:  IMPORT_PLAN (112)
+    // [sp, #208..271]: CHANGE (64)
+    // [sp, #272..303]: uint32_t eroots[8] (32)
+    // [sp, #304..327]: ip_rows M_VEC of IMPORT_ROW (24)
+    // [sp, #328..351]: ip_counters M_VEC of 32B (24)
+    // [sp, #352..375]: ip_before M_VEC of M_KV (24)
+    // [sp, #376..399]: ip_behind M_VEC of M_KV (24)
+    // [sp, #400..423]: post_rows M_VEC of M_REC * (24)
+    // [sp, #424..447]: post_eph M_VEC of STR (24)
+    // [sp, #448..703]: DB view (256)
+    // [sp, #704..735]: sha256[32]
+    // [sp, #736..751]: STR hex64
+    // [sp, #752..767]: STR mtime
+    // [sp, #768..783]: STR size_s
+    // [sp, #784..799]: STR fast_w
+    // [sp, #800..815]: STR key_tmp
+    // [sp, #816..847]: col36_ctx { M_CTX *mc; M_VEC *changed_ids; STR target_path } (32)
+    // [sp, #848..879]: scratch
+    mov x19, x0                     // mg
+    ldr x20, [x19, #MG_MC]          // mc
+    add x0, sp, #96
+    mov x1, #352
+    bl mg_memzero
+
+    // Populate MC_FINAL_ROWS = MG_FINAL_BY_ID (sorted) for validation & export
+    ldr x21, [x19, #(MG_FINAL_BY_ID + MV_P)]
+    ldr x22, [x19, #(MG_FINAL_BY_ID + MV_N)]
+    mov x23, #0
+1:  cmp x23, x22
+    b.hs 2f
+    add x0, x20, #MC_FINAL_ROWS
+    mov x1, #8
+    bl mg_vec_push
+    ldr x9, [x21, x23, lsl #3]
+    str x9, [x0]
+    add x23, x23, #1
+    b 1b
+2:  add x0, x20, #MC_FINAL_ROWS
+    bl mg_sort_recs
+
+    // Take base JSONL lock!
+    add x0, x20, #MC_SETUP
+    ADDR x1, mg_suf_base
+    bl mg_jsonl_lock_path
+    ldr x1, [x20, #MC_TIMEOUT_MS]
+    bl mg_lock_file_ex
+    tbnz x0, #63, .Lmam_nm
+    str x0, [x20, #MC_BASE_LOCK_FD]
+
+    // History check if old JSONL exists
+    ldr x9, [x20, #MC_HAS_JSONL]
+    cbz x9, 3f
+    add x0, x20, #MC_SETUP
+    bl SYM(history_ready)
+    cbnz x0, .Lmam_nm
+
+3:  // --no-db? Just export MC_FINAL_ROWS to issues.jsonl + beads.base.jsonl!
+    ldr x9, [x20, #MC_NO_DB]
+    cbz x9, 4f
+    mov x0, x20
+    add x1, x20, #MC_FINAL_ROWS
+    add x2, x20, #MC_FINAL_JSONL
+    add x3, x20, #MC_ROW_HASHES
+    bl mg_export_rows_to_jsonl
+    cbnz x0, .Lmam_nm
+    ldr x9, [x20, #MC_HAS_JSONL]
+    cbz x9, 31f
+    add x0, x20, #MC_SETUP
+    add x1, x20, #MC_JSONL_RAW
+    add x2, x20, #MC_NOW
+    bl SYM(history_keep)
+    tbnz x0, #63, .Lmam_io
+31: ldr x0, [x20, #(MC_SETUP + SU_JSONL)]
+    ldr x1, [x20, #MC_FINAL_JSONL]
+    ldr x2, [x20, #(MC_FINAL_JSONL + 8)]
+    bl SYM(file_put)
+    tbnz x0, #63, .Lmam_io
+    ldr x0, [x20, #MC_BASE_PATH]
+    ldr x1, [x20, #MC_FINAL_JSONL]
+    ldr x2, [x20, #(MC_FINAL_JSONL + 8)]
+    bl SYM(file_put)
+    tbnz x0, #63, .Lmam_io
+    add x0, x19, #MG_PLAN_SHA
+    ldp x0, x1, [x0]
+    add x2, x19, #MG_RECEIPT_ID
+    bl mg_wt_sha256_hex
+    mov x0, #0
+    b .Lmam_ret
+
+4:  // DB mode: open pager, build IMPORT_PLAN for MG_CHANGED, call change_import, then overwrite col 36!
+    ldr x0, [x20, #MC_DB]
+    mov w1, #1
+    ADDR x2, mg_extra_roots_cb
+    add x3, sp, #272
+    bl SYM(tree_walk)
+    cbnz x0, .Lmam_nm
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x20, #MC_PAGER]
+    mov x1, x0
+    ldr x0, [x20, #MC_DB]
+    bl SYM(pager_open)
+    cbnz x0, .Lmam_nm
+
+    // Export certificates across MC_FINAL_ROWS
+    ldr x21, [x20, #(MC_FINAL_ROWS + MV_P)]
+    ldr x22, [x20, #((MC_FINAL_ROWS + MV_P) + 8)]
+    mov x23, #0
+41: cmp x23, x22
+    b.hs 42f
+    ldr x24, [x21, x23, lsl #3]
+    mov x0, x24
+    mov x1, x20
+    bl mg_issue_is_exportable
+    cbz x0, 415f
+    add x0, x20, #MC_CERTS
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    mov x25, x0
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x25, #MKV_K]
+    mov x0, x24
+    add x1, x25, #MKV_V
+    bl mg_content_hash
+415: add x23, x23, #1
+    b 41b
+
+42: // Build ip_rows for MG_CHANGED
+    ldr x21, [x19, #(MG_CHANGED + MV_P)]
+    ldr x22, [x19, #(MG_CHANGED + MV_N)]
+    mov x23, #0
+43: cmp x23, x22
+    b.hs 48f
+    ldr x24, [x21, x23, lsl #3]     // M_REC *rec
+    // Ensure content_hash is computed & non-NULL (clear MF_FROM_FILE)
+    mov x0, x24
+    add x1, x24, #MR_CHASH
+    bl mg_content_hash
+    ldr x9, [x24, #MR_FLAGS]
+    bic x9, x9, #MF_FROM_FILE
+    str x9, [x24, #MR_FLAGS]
+
+    add x0, sp, #304
+    mov x1, #IW_SIZE
+    bl mg_vec_push
+    mov x25, x0                     // IMPORT_ROW *iw
+    add x0, x20, #MC_LEFT
+    mov x1, x24
+    bl mg_find_rec
+    cmp x0, #0
+    mov w9, #IW_NEW
+    mov w10, #IW_IN_PLACE
+    csel w9, w10, w9, ne
+    str w9, [x25, #IW_KIND]
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x25, #IW_ID]
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    str x0, [x25, #IW_VALS]
+    mov x2, x0
+    mov x0, x24
+    add x1, x20, #MC_NOW
+    bl mg_build_issue_vals
+    cbnz x0, .Lmam_nm
+    ldr w9, [x24, #I_NLABELS]
+    ldr x10, [x24, #I_LABELS]
+    stp x10, x9, [x25, #IW_LABELS]
+    // Dependencies
+    ldr w26, [x24, #I_NDEPS]
+    cbz w26, 45f
+    mov x9, #IWL_SIZE
+    mul x0, x26, x9
+    bl SYM(arena_alloc)
+    stp x0, x26, [x25, #IW_LINKS]
+    str x0, [sp, #848]
+    mov x27, #0
+44: cmp x27, x26
+    b.hs 45f
+    ldr x9, [x24, #I_DEPS]
+    mov x10, #DEP_SIZE
+    madd x28, x27, x10, x9
+    ldr x9, [sp, #848]
+    mov x10, #IWL_SIZE
+    madd x9, x27, x10, x9
+    str x9, [sp, #856]
+    ldp x0, x1, [x28, #D_ISSUE_ID]
+    stp x0, x1, [x9, #0]
+    ldp x0, x1, [x28, #D_TARGET]
+    stp x0, x1, [x9, #16]
+    ldp x0, x1, [x28, #D_TYPE]
+    stp x0, x1, [x9, #32]
+    ldr x0, [x28, #D_CREATED_SEC]
+    ldr w1, [x28, #D_CREATED_NS]
+    str x0, [sp, #800]
+    str w1, [sp, #808]
+    str wzr, [sp, #812]
+    add x0, sp, #800
+    add x1, x9, #48
+    bl mg_fmt_rfc_plus
+    ldr x9, [sp, #856]
+    ldp x0, x1, [x28, #D_CREATED_BY]
+    cbnz x0, 441f
+    ADDR x0, mg_s_import
+    mov x1, #6
+441: stp x0, x1, [x9, #64]
+    ldp x0, x1, [x28, #D_METADATA]
+    cbnz x0, 442f
+    ADDR x0, mg_s_empty_obj
+    mov x1, #2
+442: stp x0, x1, [x9, #80]
+    ldp x0, x1, [x28, #D_THREAD]
+    cbnz x0, 443f
+    ADDR x0, mg_s_dot
+    mov x1, #0
+443: stp x0, x1, [x9, #96]
+    add x27, x27, #1
+    b 44b
+45: // Comments
+    ldr w26, [x24, #I_NCOMMENTS]
+    cbz w26, 47f
+    mov x9, #IWC_SIZE
+    mul x0, x26, x9
+    bl SYM(arena_alloc)
+    stp x0, x26, [x25, #IW_CMTS]
+    str x0, [sp, #848]
+    mov x27, #0
+46: cmp x27, x26
+    b.hs 47f
+    ldr x9, [x24, #I_COMMENTS]
+    mov x10, #COMMENT_SIZE
+    madd x28, x27, x10, x9
+    ldr x9, [sp, #848]
+    mov x10, #IWC_SIZE
+    madd x9, x27, x10, x9
+    ldr x0, [x28, #C_GIVEN]
+    str x0, [x9, #IWC_NUMBER]
+    ldp x0, x1, [x28, #C_ISSUE_ID]
+    stp x0, x1, [x9, #(IWC_TEXTS + 0)]
+    ldp x0, x1, [x28, #C_AUTHOR]
+    stp x0, x1, [x9, #(IWC_TEXTS + 16)]
+    ldp x0, x1, [x28, #C_TEXT]
+    stp x0, x1, [x9, #(IWC_TEXTS + 32)]
+    ldr x0, [x28, #C_ORDER]
+    ldr w1, [x28, #(C_ORDER + 8)]
+    str x0, [sp, #800]
+    str w1, [sp, #808]
+    str wzr, [sp, #812]
+    add x0, sp, #800
+    add x1, x9, #(IWC_TEXTS + 48)
+    bl mg_fmt_rfc_plus
+    add x27, x27, #1
+    b 46b
+47: add x23, x23, #1
+    b 43b
+
+48: mov x0, x20
+    add x1, sp, #304
+    bl mg_assign_merge_comment_ids
+    cbnz x0, .Lmam_nm
+    add x0, x20, #MC_FINAL_ROWS
+    add x1, x20, #MC_EPH_IDS
+    add x2, sp, #328
+    bl mg_compute_child_counters
+
+    // ip_before (delete import_omitted_ids, purged_ids_pending_export, sync_merge_pending_v2)
+    add x0, sp, #352
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_omitted
+    mov x10, #mg_mk_omitted_len
+    stp x9, x10, [x0, #MKV_K]
+    stp xzr, xzr, [x0, #MKV_V]
+    add x0, sp, #352
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_purged
+    mov x10, #mg_mk_purged_len
+    stp x9, x10, [x0, #MKV_K]
+    stp xzr, xzr, [x0, #MKV_V]
+    add x0, sp, #352
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_mp2
+    mov x10, #mg_mk_mp2_len
+    stp x9, x10, [x0, #MKV_K]
+    stp xzr, xzr, [x0, #MKV_V]
+
+    // ip_behind
+    add x0, sp, #376
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_nflush
+    mov x10, #mg_mk_nflush_len
+    stp x9, x10, [x0, #MKV_K]
+    ADDR x9, mg_s_false
+    mov x10, #5
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #376
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_last_exp
+    mov x10, #mg_mk_last_exp_len
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x20, #MC_NOW_RFC]
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #376
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_rver
+    mov x10, #mg_mk_rver_len
+    stp x9, x10, [x0, #MKV_K]
+    ADDR x9, mg_s_one
+    mov x10, #1
+    stp x9, x10, [x0, #MKV_V]
+    add x0, sp, #376
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ADDR x9, mg_mk_unimp
+    mov x10, #mg_mk_unimp_len
+    stp x9, x10, [x0, #MKV_K]
+    ADDR x9, mg_s_false
+    mov x10, #5
+    stp x9, x10, [x0, #MKV_V]
+
+    add x24, sp, #96
+    ldp x9, x10, [sp, #(304 + MV_P)]
+    stp x9, x10, [x24, #IP_ROWS]
+    ldr x9, [x20, #(MC_CERTS + MV_P)]
+    ldr x10, [x20, #((MC_CERTS + MV_P) + 8)]
+    stp x9, x10, [x24, #IP_CERTS]
+    ldp x9, x10, [sp, #(352 + MV_P)]
+    stp x9, x10, [x24, #IP_BEFORE]
+    ldp x9, x10, [sp, #(376 + MV_P)]
+    stp x9, x10, [x24, #IP_BEHIND]
+    ldp x9, x10, [sp, #(328 + MV_P)]
+    stp x9, x10, [x24, #IP_COUNTERS]
+    str xzr, [x24, #IP_ONLY_SKIPS]
+    str xzr, [x24, #IP_PACKED]
+
+    add x25, sp, #208
+    ldr x9, [x20, #MC_PAGER]
+    ldr x10, [x20, #MC_DB]
+    stp x9, x10, [x25, #CH_PAGER]
+    add x9, x20, #MC_SETUP
+    str x9, [x25, #CH_SETUP]
+    ldp x9, x10, [x20, #MC_ACTOR]
+    stp x9, x10, [x25, #CH_ACTOR]
+    ldp x9, x10, [x20, #MC_NOW]
+    stp x9, x10, [x25, #CH_NOW]
+    str xzr, [x25, #CH_WISH]
+
+    mov x0, x25
+    mov x1, x24
+    bl SYM(change_import)
+    cbnz x0, .Lmam_nm
+
+    // If change_import pruned dangling deps, re-insert them (apply_sync_merge_atomically keeps them!)
+    ldr x9, [sp, #(96 + IP_PRUNED)]
+    cbz x9, 49f
+    ldp x21, x22, [sp, #(304 + MV_P)]
+    mov x23, #0
+481: cmp x23, x22
+    b.hs 49f
+    mov x9, #IW_SIZE
+    madd x24, x23, x9, x21
+    ldp x25, x26, [x24, #IW_LINKS]
+    mov x27, #0
+482: cmp x27, x26
+    b.hs 489f
+    mov x9, #IWL_SIZE
+    madd x28, x27, x9, x25
+    ldp x0, x1, [x28, #16]
+    bl mg_starts_external
+    cbnz x0, 488f
+    add x0, x20, #MC_FINAL_ROWS
+    add x1, x28, #16
+    bl mg_find_rec
+    cbnz x0, 488f
+    add x0, x20, #MC_EPH_IDS
+    add x1, x28, #16
+    bl mg_strvec_has
+    cbnz x0, 488f
+    mov x0, x20
+    add x1, sp, #272
+    mov x2, x28
+    bl mg_reinsert_dep
+    cbnz x0, .Lmam_nm
+488: add x27, x27, #1
+    b 482b
+489: add x23, x23, #1
+    b 481b
+
+49: // Overwrite col 36 (source_repo_path) to target_path for all MG_CHANGED_IDS!
+    ldr x0, [x20, #MC_DB]
+    ldr x1, [x20, #MC_PAGER]
+    add x2, sp, #448
+    bl SYM(export_pager_view)
+    str x20, [sp, #816]
+    add x9, x19, #MG_CHANGED_IDS
+    str x9, [sp, #824]
+    ldp x9, x10, [x19, #MG_TARGET_PATH]
+    str x9, [sp, #832]
+    str x10, [sp, #840]
+    add x0, sp, #448
+    ldr x9, [x20, #MC_DB]
+    ldr w1, [x9, #DB_ROOT_ISSUES]
+    ADDR x2, mg_mig_overwrite_col36_cb
+    add x3, sp, #816
+    bl SYM(tree_walk)
+    cbnz x0, .Lmam_nm
+
+    // Clear dirty_issues
+    mov x0, x20
+    bl mg_clear_dirty_issues
+    cbnz x0, .Lmam_nm
+
+    // Re-hydrate post-apply pager view & export final JSONL + base
+    ldr x0, [x20, #MC_DB]
+    ldr x1, [x20, #MC_PAGER]
+    add x2, sp, #448
+    bl SYM(export_pager_view)
+    mov x0, x20
+    add x1, sp, #448
+    add x2, sp, #400
+    add x3, sp, #424
+    bl mg_hydrate_db
+    cbnz x0, .Lmam_nm
+    mov x0, x20
+    add x1, sp, #400
+    add x2, x20, #MC_FINAL_JSONL
+    add x3, x20, #MC_ROW_HASHES
+    bl mg_export_rows_to_jsonl
+    cbnz x0, .Lmam_nm
+
+    // jsonl_content_hash & jsonl_row_hashes
+    ldr x0, [x20, #MC_FINAL_JSONL]
+    ldr x1, [x20, #(MC_FINAL_JSONL + 8)]
+    add x2, sp, #704
+    bl SYM(jsonl_content_hash)
+    mov x0, #65
+    bl SYM(arena_alloc)
+    mov x26, x0
+    add x0, sp, #704
+    mov x1, x26
+    bl SYM(hex32)
+    strb wzr, [x26, #64]
+    mov x9, #64
+    str x26, [sp, #736]
+    str x9, [sp, #744]
+    ADDR x9, mg_mk_chash
+    mov x10, #mg_mk_chash_len
+    str x9, [sp, #800]
+    str x10, [sp, #808]
+    add x0, sp, #208
+    add x1, sp, #800
+    add x2, sp, #736
+    bl SYM(change_metadata)
+    cbnz x0, .Lmam_nm
+    ADDR x9, mg_mk_rhashes
+    mov x10, #mg_mk_rhashes_len
+    str x9, [sp, #800]
+    str x10, [sp, #808]
+    add x0, sp, #208
+    add x1, sp, #800
+    add x2, x20, #MC_ROW_HASHES
+    bl SYM(change_metadata)
+    cbnz x0, .Lmam_nm
+
+    // Write history, issues.jsonl, beads.base.jsonl, stat metadata, commit pager!
+    ldr x9, [x20, #MC_HAS_JSONL]
+    cbz x9, 5f
+    add x0, x20, #MC_SETUP
+    add x1, x20, #MC_JSONL_RAW
+    add x2, x20, #MC_NOW
+    bl SYM(history_keep)
+    tbnz x0, #63, .Lmam_io
+5:  ldr x0, [x20, #(MC_SETUP + SU_JSONL)]
+    ldr x1, [x20, #MC_FINAL_JSONL]
+    ldr x2, [x20, #(MC_FINAL_JSONL + 8)]
+    bl SYM(file_put)
+    tbnz x0, #63, .Lmam_io
+    ldr x0, [x20, #MC_BASE_PATH]
+    ldr x1, [x20, #MC_FINAL_JSONL]
+    ldr x2, [x20, #(MC_FINAL_JSONL + 8)]
+    bl SYM(file_put)
+    tbnz x0, #63, .Lmam_io
+    ldr x0, [x20, #(MC_SETUP + SU_JSONL)]
+    add x1, sp, #736
+    add x2, sp, #752
+    add x3, sp, #768
+    add x4, sp, #784
+    bl mg_stat_jsonl_meta
+    cbnz x0, 6f
+    ADDR x9, mg_mk_mtime
+    mov x10, #mg_mk_mtime_len
+    str x9, [sp, #800]
+    str x10, [sp, #808]
+    add x0, sp, #208
+    add x1, sp, #800
+    add x2, sp, #752
+    bl SYM(change_metadata)
+    ADDR x9, mg_mk_size
+    mov x10, #mg_mk_size_len
+    str x9, [sp, #800]
+    str x10, [sp, #808]
+    add x0, sp, #208
+    add x1, sp, #800
+    add x2, sp, #768
+    bl SYM(change_metadata)
+    ADDR x9, mg_mk_fast
+    mov x10, #mg_mk_fast_len
+    str x9, [sp, #800]
+    str x10, [sp, #808]
+    add x0, sp, #208
+    add x1, sp, #800
+    add x2, sp, #784
+    bl SYM(change_metadata)
+6:  ldr x0, [x20, #MC_PAGER]
+    add x1, x20, #MC_SETUP
+    add x2, x20, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, .Lmam_io
+    ldp x0, x1, [x19, #MG_PLAN_SHA]
+    add x2, x19, #MG_RECEIPT_ID
+    bl mg_wt_sha256_hex
+    mov x0, #0
+    b .Lmam_ret
+
+.Lmam_io:
+    add x1, sp, #800
+    bl SYM(error_os)
+    cbnz x0, .Lmam_io_fb
+    ldr x0, [sp, #800]
+    ldr x1, [sp, #808]
+    bl SYM(error_io)
+    b .Lmam_ret
+.Lmam_io_fb:
+    ADDR x0, mg_err_perm
+    mov x1, #mg_err_perm_len
+    bl SYM(error_io)
+    b .Lmam_ret
+.Lmam_nm:
+    mov x0, #NOT_MINE
+.Lmam_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #896
+    ret
+
+// ============================================================================
+// SECTION 9b: Exact AdditiveDatabaseWitness & SourceRepoPathMigrationPlanDigest
+// ============================================================================
+
+// mg_out_ch(w0=byte): emits 1 byte to g_ctx out buffer
+.p2align 2
+mg_out_ch:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    strb w0, [sp, #16]
+    add x0, sp, #16
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_serde_opt_str(x0=key_p, x1=key_n, x2=const STR *field): if field->p != 0, emits key + out_quoted(field)
+.p2align 2
+mg_serde_opt_str:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x9, [x21]
+    cbz x9, 9f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(out_bytes)
+    ldp x0, x1, [x21]
+    bl SYM(out_quoted)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_serde_issue_json(x0=const M_REC *rec, x1=uint64_t flags):
+// Emits Issue JSON in exact serde_json::to_vec(&Issue) order to g_ctx out buffer.
+// flags bit 0: include source_repo_path; bit 1: include bypass audit fields.
+.p2align 2
+mg_serde_issue_json:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]: STR extra_bypass
+    mov x19, x0                     // rec
+    mov x20, x1                     // flags
+    MG_PUT mg_ij_id
+    ldp x0, x1, [x19, #I_ID]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_title
+    ldp x0, x1, [x19, #I_TITLE]
+    bl SYM(out_quoted)
+    ADDR x0, mg_ij_desc
+    mov x1, #mg_ij_desc_len
+    add x2, x19, #I_DESCRIPTION
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_design
+    mov x1, #mg_ij_design_len
+    add x2, x19, #I_DESIGN
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_acc
+    mov x1, #mg_ij_acc_len
+    add x2, x19, #I_ACCEPTANCE
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_prereq
+    mov x1, #mg_ij_prereq_len
+    add x2, x19, #I_PREREQUISITES
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_notes
+    mov x1, #mg_ij_notes_len
+    add x2, x19, #I_NOTES
+    bl mg_serde_opt_str
+    MG_PUT mg_ij_status
+    ldp x0, x1, [x19, #I_STATUS]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_prio
+    ldrsw x0, [x19, #I_PRIORITY]
+    bl SYM(out_i64)
+    MG_PUT mg_ij_type
+    ldp x0, x1, [x19, #I_TYPE]
+    bl SYM(out_quoted)
+    ADDR x0, mg_ij_assignee
+    mov x1, #mg_ij_assignee_len
+    add x2, x19, #I_ASSIGNEE
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_owner
+    mov x1, #mg_ij_owner_len
+    add x2, x19, #I_OWNER
+    bl mg_serde_opt_str
+    ldr w9, [x19, #I_BITS]
+    tst w9, #IB_MINUTES
+    b.eq 1f
+    MG_PUT mg_ij_est
+    ldr x0, [x19, #I_MINUTES]
+    bl SYM(out_i64)
+1:  MG_PUT mg_ij_cat
+    ldp x0, x1, [x19, #I_CREATED_AT]
+    bl SYM(out_quoted)
+    ADDR x0, mg_ij_cby
+    mov x1, #mg_ij_cby_len
+    add x2, x19, #I_CREATED_BY
+    bl mg_serde_opt_str
+    MG_PUT mg_ij_uat
+    ldp x0, x1, [x19, #I_UPDATED_AT]
+    bl SYM(out_quoted)
+    ADDR x0, mg_ij_clat
+    mov x1, #mg_ij_clat_len
+    add x2, x19, #I_CLOSED_AT
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_clrsn
+    mov x1, #mg_ij_clrsn_len
+    add x2, x19, #I_CLOSE_REASON
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_clses
+    mov x1, #mg_ij_clses_len
+    add x2, x19, #I_CLOSED_BY_SESSION
+    bl mg_serde_opt_str
+    // Optional close-policy bypass audit fields (if flags & 2)
+    tst x20, #2
+    b.eq 2f
+    ldr x9, [x19, #MR_BYPASS]
+    cbz x9, 2f
+    mov x0, x19
+    add x1, sp, #64
+    bl mg_format_bypass_extra
+    ldp x0, x1, [sp, #64]
+    cbz x1, 2f
+    bl SYM(out_bytes)
+2:  ADDR x0, mg_ij_due
+    mov x1, #mg_ij_due_len
+    add x2, x19, #I_DUE_AT
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_defer
+    mov x1, #mg_ij_defer_len
+    add x2, x19, #I_DEFER_UNTIL
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_extref
+    mov x1, #mg_ij_extref_len
+    add x2, x19, #I_EXTERNAL_REF
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_ssys
+    mov x1, #mg_ij_ssys_len
+    add x2, x19, #I_SOURCE_SYSTEM
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_srepo
+    mov x1, #mg_ij_srepo_len
+    add x2, x19, #I_SOURCE_REPO
+    bl mg_serde_opt_str
+    tst x20, #1
+    b.eq 3f
+    ADDR x0, mg_ij_srp
+    mov x1, #mg_ij_srp_len
+    add x2, x19, #I_SOURCE_REPO_PATH
+    bl mg_serde_opt_str
+3:  ADDR x0, mg_ij_actx
+    mov x1, #mg_ij_actx_len
+    add x2, x19, #I_AGENT_CONTEXT
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_delat
+    mov x1, #mg_ij_delat_len
+    add x2, x19, #I_DELETED_AT
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_delby
+    mov x1, #mg_ij_delby_len
+    add x2, x19, #I_DELETED_BY
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_delrsn
+    mov x1, #mg_ij_delrsn_len
+    add x2, x19, #I_DELETE_REASON
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_otype
+    mov x1, #mg_ij_otype_len
+    add x2, x19, #I_ORIGINAL_TYPE
+    bl mg_serde_opt_str
+    MG_PUT mg_ij_clvl
+    ldr x0, [x19, #I_COMPACTION]
+    bl SYM(out_i64)
+    ADDR x0, mg_ij_cmpat
+    mov x1, #mg_ij_cmpat_len
+    add x2, x19, #I_COMPACTED_AT
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_cmpcm
+    mov x1, #mg_ij_cmpcm_len
+    add x2, x19, #I_COMPACTED_AT_COMMIT
+    bl mg_serde_opt_str
+    ldr x9, [x19, #MR_ORIG_SIZE_SET]
+    cbz x9, 4f
+    MG_PUT mg_ij_osize
+    ldr x0, [x19, #I_ORIGINAL_SIZE]
+    bl SYM(out_i64)
+4:  ADDR x0, mg_ij_sender
+    mov x1, #mg_ij_sender_len
+    add x2, x19, #I_SENDER
+    bl mg_serde_opt_str
+    ldr w21, [x19, #I_BITS]
+    tst w21, #IB_WISP
+    b.eq 41f
+    MG_PUT mg_ij_eph
+41: tst w21, #IB_PINNED
+    b.eq 42f
+    MG_PUT mg_ij_pin
+42: tst w21, #IB_TEMPLATE
+    b.eq 43f
+    MG_PUT mg_ij_tmpl
+43: // labels
+    ldr w21, [x19, #I_NLABELS]
+    cbz w21, 5f
+    MG_PUT mg_ij_lbls
+    ldr x22, [x19, #I_LABELS]
+    mov x23, #0
+44: cmp x23, x21
+    b.hs 45f
+    cbz x23, 441f
+    MG_PUT_C ','
+441: add x9, x22, x23, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x23, x23, #1
+    b 44b
+45: MG_PUT_C ']'
+
+5:  // dependencies
+    ldr w21, [x19, #I_NDEPS]
+    cbz w21, 6f
+    MG_PUT mg_ij_deps
+    ldr x22, [x19, #I_DEPS]
+    mov x23, #0
+51: cmp x23, x21
+    b.hs 55f
+    cbz x23, 52f
+    MG_PUT_C ','
+52: mov x9, #DEP_SIZE
+    madd x24, x23, x9, x22
+    MG_PUT mg_ij_d_iid
+    ldp x0, x1, [x24, #D_ISSUE_ID]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_d_dep
+    ldp x0, x1, [x24, #D_TARGET]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_d_type
+    ldp x0, x1, [x24, #D_TYPE]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_d_cat
+    ldp x0, x1, [x24, #D_CREATED_AT]
+    bl SYM(out_quoted)
+    ADDR x0, mg_ij_d_cby
+    mov x1, #mg_ij_d_cby_len
+    add x2, x24, #D_CREATED_BY
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_d_meta
+    mov x1, #mg_ij_d_meta_len
+    add x2, x24, #D_METADATA
+    bl mg_serde_opt_str
+    ADDR x0, mg_ij_d_thr
+    mov x1, #mg_ij_d_thr_len
+    add x2, x24, #D_THREAD
+    bl mg_serde_opt_str
+    MG_PUT_C '}'
+    add x23, x23, #1
+    b 51b
+55: MG_PUT_C ']'
+
+6:  // comments
+    ldr w21, [x19, #I_NCOMMENTS]
+    cbz w21, 7f
+    MG_PUT mg_ij_cmts
+    ldr x22, [x19, #I_COMMENTS]
+    mov x23, #0
+61: cmp x23, x21
+    b.hs 65f
+    cbz x23, 62f
+    MG_PUT_C ','
+62: mov x9, #COMMENT_SIZE
+    madd x24, x23, x9, x22
+    MG_PUT mg_ij_c_id
+    ldr x0, [x24, #C_GIVEN]
+    bl SYM(out_i64)
+    MG_PUT mg_ij_c_iid
+    ldp x0, x1, [x24, #C_ISSUE_ID]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_c_auth
+    ldp x0, x1, [x24, #C_AUTHOR]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_c_text
+    ldp x0, x1, [x24, #C_TEXT]
+    bl SYM(out_quoted)
+    MG_PUT mg_ij_c_cat
+    ldp x0, x1, [x24, #C_CREATED_AT]
+    bl SYM(out_quoted)
+    MG_PUT_C '}'
+    add x23, x23, #1
+    b 61b
+65: MG_PUT_C ']'
+
+7:  MG_PUT_C '}'
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// mg_add_dep_cmp(x0=const DEP *a, x1=const DEP *b): 7-tuple compare matching canonicalize_additive_issue
+.p2align 2
+mg_add_dep_cmp:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, x19, #D_ISSUE_ID
+    add x1, x20, #D_ISSUE_ID
+    bl mg_str_cmp
+    cbnz x0, 9f
+    add x0, x19, #D_TARGET
+    add x1, x20, #D_TARGET
+    bl mg_str_cmp
+    cbnz x0, 9f
+    add x0, x19, #D_TYPE
+    add x1, x20, #D_TYPE
+    bl mg_str_cmp
+    cbnz x0, 9f
+    ldr x0, [x19, #D_CREATED_SEC]
+    ldr w1, [x19, #D_CREATED_NS]
+    ldr x2, [x20, #D_CREATED_SEC]
+    ldr w3, [x20, #D_CREATED_NS]
+    bl mg_date_cmp
+    cbnz x0, 9f
+    add x0, x19, #D_CREATED_BY
+    add x1, x20, #D_CREATED_BY
+    bl mg_str_cmp
+    cbnz x0, 9f
+    add x0, x19, #D_METADATA
+    add x1, x20, #D_METADATA
+    bl mg_str_cmp
+    cbnz x0, 9f
+    add x0, x19, #D_THREAD
+    add x1, x20, #D_THREAD
+    bl mg_str_cmp
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_add_cmt_cmp(x0=const COMMENT *a, x1=const COMMENT *b): (issue_id, created_at, id, author, text)
+.p2align 2
+mg_add_cmt_cmp:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, x19, #C_ISSUE_ID
+    add x1, x20, #C_ISSUE_ID
+    bl mg_str_cmp
+    cbnz x0, 9f
+    ldr x0, [x19, #C_ORDER]
+    ldr w1, [x19, #(C_ORDER + 8)]
+    ldr x2, [x20, #C_ORDER]
+    ldr w3, [x20, #(C_ORDER + 8)]
+    bl mg_date_cmp
+    cbnz x0, 9f
+    ldr x9, [x19, #C_GIVEN]
+    ldr x10, [x20, #C_GIVEN]
+    cmp x9, x10
+    b.lt 1f
+    b.gt 2f
+    add x0, x19, #C_AUTHOR
+    add x1, x20, #C_AUTHOR
+    bl mg_str_cmp
+    cbnz x0, 9f
+    add x0, x19, #C_TEXT
+    add x1, x20, #C_TEXT
+    bl mg_str_cmp
+    b 9f
+1:  mov x0, #-1
+    b 9f
+2:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_canonicalize_additive_rec(x0=M_REC *rec): matches canonicalize_additive_issue_for_storage
+.p2align 2
+mg_canonicalize_additive_rec:
+    sub sp, sp, #(80 + DEP_SIZE + COMMENT_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    // Clear content_hash & bypass audit fields
+    str xzr, [x19, #MR_CHASH]
+    str xzr, [x19, #(MR_CHASH + 8)]
+    str xzr, [x19, #MR_BYPASS]
+    str xzr, [x19, #MR_BY_REASON]
+    str xzr, [x19, #(MR_BY_REASON + 8)]
+    str xzr, [x19, #MR_BY_GATES]
+    str xzr, [x19, #(MR_BY_GATES + 8)]
+    // Defaults: source_repo=".", compaction_level=0, original_size=0
+    ldr x9, [x19, #I_SOURCE_REPO]
+    cbnz x9, 1f
+    ADDR x9, mg_s_dot
+    mov x10, #1
+    stp x9, x10, [x19, #I_SOURCE_REPO]
+1:  ldr x9, [x19, #MR_ORIG_SIZE_SET]
+    cbnz x9, 2f
+    mov x9, #1
+    str x9, [x19, #MR_ORIG_SIZE_SET]
+    str xzr, [x19, #I_ORIGINAL_SIZE]
+2:  // Sort labels
+    ldr w1, [x19, #I_NLABELS]
+    cmp w1, #2
+    b.lo 3f
+    ldr x0, [x19, #I_LABELS]
+    bl SYM(strs_sort)
+3:  // Fill dep defaults and sort deps
+    ldr x20, [x19, #I_DEPS]
+    ldr w21, [x19, #I_NDEPS]
+    mov x22, #0
+31: cmp x22, x21
+    b.hs 34f
+    mov x9, #DEP_SIZE
+    madd x23, x22, x9, x20
+    ldr x9, [x23, #D_CREATED_BY]
+    cbnz x9, 311f
+    ADDR x9, mg_s_import
+    mov x10, #6
+    stp x9, x10, [x23, #D_CREATED_BY]
+311: ldr x9, [x23, #D_METADATA]
+    cbnz x9, 312f
+    ADDR x9, mg_s_empty_obj
+    mov x10, #2
+    stp x9, x10, [x23, #D_METADATA]
+312: ldr x9, [x23, #D_THREAD]
+    cbnz x9, 313f
+    ADDR x9, mg_s_dot
+    stp x9, xzr, [x23, #D_THREAD]
+313: add x22, x22, #1
+    b 31b
+34: cmp w21, #2
+    b.lo 4f
+    mov x22, #1
+35: cmp x22, x21
+    b.hs 4f
+    mov x23, x22
+36: cbz x23, 38f
+    sub x24, x23, #1
+    mov x9, #DEP_SIZE
+    madd x0, x24, x9, x20
+    madd x1, x23, x9, x20
+    bl mg_add_dep_cmp
+    cmp x0, #0
+    b.le 38f
+    mov x9, #DEP_SIZE
+    add x0, sp, #80
+    madd x1, x24, x9, x20
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+    mov x9, #DEP_SIZE
+    madd x0, x24, x9, x20
+    madd x1, x23, x9, x20
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+    mov x9, #DEP_SIZE
+    madd x0, x23, x9, x20
+    add x1, sp, #80
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+    mov x23, x24
+    b 36b
+38: add x22, x22, #1
+    b 35b
+
+4:  // Sort comments by (issue_id, created_at, id, author, text)
+    ldr x20, [x19, #I_COMMENTS]
+    ldr w21, [x19, #I_NCOMMENTS]
+    cmp w21, #2
+    b.lo 9f
+    mov x22, #1
+41: cmp x22, x21
+    b.hs 9f
+    mov x23, x22
+42: cbz x23, 44f
+    sub x24, x23, #1
+    mov x9, #COMMENT_SIZE
+    madd x0, x24, x9, x20
+    madd x1, x23, x9, x20
+    bl mg_add_cmt_cmp
+    cmp x0, #0
+    b.le 44f
+    mov x9, #COMMENT_SIZE
+    add x0, sp, #80
+    madd x1, x24, x9, x20
+    mov x2, #COMMENT_SIZE
+    bl mg_memcpy
+    mov x9, #COMMENT_SIZE
+    madd x0, x24, x9, x20
+    madd x1, x23, x9, x20
+    mov x2, #COMMENT_SIZE
+    bl mg_memcpy
+    mov x9, #COMMENT_SIZE
+    madd x0, x23, x9, x20
+    add x1, sp, #80
+    mov x2, #COMMENT_SIZE
+    bl mg_memcpy
+    mov x23, x24
+    b 42b
+44: add x22, x22, #1
+    b 41b
+
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + DEP_SIZE + COMMENT_SIZE)
+    ret
+
+// mg_rawval_cmp(x0=const DB_VAL *a, x1=const DB_VAL *b) -> -1, 0, 1 (SQLite ORDER BY order)
+.p2align 2
+mg_rawval_cmp:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #DV_TYPE]
+    ldr x10, [x20, #DV_TYPE]
+    cmp x9, x10
+    b.lt 1f
+    b.gt 2f
+    cmp x9, #DB_VAL_NULL
+    b.eq 0f
+    cmp x9, #DB_VAL_INT
+    b.eq 3f
+    cmp x9, #DB_VAL_FLOAT
+    b.eq 4f
+    // TEXT or BLOB: byte-order compare
+    add x0, x19, #DV_PTR
+    add x1, x20, #DV_PTR
+    bl mg_str_cmp
+    b 9f
+3:  ldr x9, [x19, #DV_INT]
+    ldr x10, [x20, #DV_INT]
+    cmp x9, x10
+    b.lt 1f
+    b.gt 2f
+    b 0f
+4:  // IEEE-754 double total order via sign-magnitude flip (no FP regs!)
+    ldr x9, [x19, #DV_INT]
+    ldr x10, [x20, #DV_INT]
+    asr x11, x9, #63
+    lsr x11, x11, #1
+    eor x9, x9, x11
+    asr x12, x10, #63
+    lsr x12, x12, #1
+    eor x10, x10, x12
+    cmp x9, x10
+    b.lt 1f
+    b.gt 2f
+0:  mov x0, #0
+    b 9f
+1:  mov x0, #-1
+    b 9f
+2:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_rawrow_cmp(x0=const DB_VAL *a, x1=const DB_VAL *b, x2=uint64_t ncols) -> -1, 0, 1
+.p2align 2
+mg_rawrow_cmp:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #0
+1:  cmp x22, x21
+    b.hs 8f
+    mov x9, #DV_SIZE
+    madd x0, x22, x9, x19
+    madd x1, x22, x9, x20
+    bl mg_rawval_cmp
+    cbnz x0, 9f
+    add x22, x22, #1
+    b 1b
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_is_mutable_meta_key(x0=p, x1=n) -> 1 if key is in is_sync_merge_mutable_metadata_key, else 0
+.p2align 2
+mg_is_mutable_meta_key:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x2, mg_aw_mk_mp2
+    mov x3, #mg_aw_mk_mp2_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_chash
+    mov x3, #mg_mk_chash_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_mtime
+    mov x3, #mg_mk_mtime_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_size
+    mov x3, #mg_mk_size_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_fast
+    mov x3, #mg_mk_fast_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_rhashes
+    mov x3, #mg_mk_rhashes_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_aw_mk_rrv
+    mov x3, #mg_aw_mk_rrv_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_aw_mk_unimp
+    mov x3, #mg_aw_mk_unimp_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_last_exp
+    mov x3, #mg_mk_last_exp_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_mk_nflush
+    mov x3, #mg_mk_nflush_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, mg_aw_mk_purged
+    mov x3, #mg_aw_mk_purged_len
+    bl mg_str_eq
+    cbnz x0, 8f
+    mov x0, #0
+    b 9f
+8:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// RAW_TBL_CTX (40 bytes): { uint64_t ncols; uint64_t flags; M_VEC rows (24); }
+#define RT_NCOLS    0
+#define RT_FLAGS    8
+#define RT_ROWS     16
+#define RT_SIZE     40
+
+// mg_raw_row_cb(x0=const DB_ROW *, x1=RAW_TBL_CTX *) -> 0 or NOT_MINE
+.p2align 2
+mg_raw_row_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // DB_ROW *
+    mov x20, x1                     // RAW_TBL_CTX *
+    ldr x21, [x20, #RT_NCOLS]
+    mov x9, #DV_SIZE
+    mul x0, x21, x9
+    bl SYM(arena_alloc)
+    mov x22, x0                     // DB_VAL[ncols]
+    mov x0, x19
+    mov x1, x22
+    mov x2, x21
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    // flags bit 0: col0_is_rowid (if col0 == NULL, fill from DR_ROWID)
+    ldr x9, [x20, #RT_FLAGS]
+    tst x9, #1
+    b.eq 1f
+    ldr x10, [x22, #DV_TYPE]
+    cmp x10, #DB_VAL_NULL
+    b.ne 1f
+    mov x10, #DB_VAL_INT
+    str x10, [x22, #DV_TYPE]
+    ldr x10, [x19, #DR_ROWID]
+    str x10, [x22, #DV_INT]
+1:  // flags bit 1: filter_not_sqlite (skip if col1 TEXT starts with ci "sqlite" and len >= 7)
+    ldr x9, [x20, #RT_FLAGS]
+    tst x9, #2
+    b.eq 2f
+    ldr x10, [x22, #(DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 2f
+    ldr x10, [x22, #(DV_SIZE + DV_LEN)]
+    cmp x10, #7
+    b.lo 2f
+    ldr x0, [x22, #(DV_SIZE + DV_PTR)]
+    mov x1, #6
+    ADDR x2, mg_aw_t_sqlite
+    mov x3, #6
+    bl mg_ascii_ieq
+    cbnz x0, 8f
+2:  // flags bit 4: stable_metadata_only (skip if col0 TEXT is mutable metadata key)
+    ldr x9, [x20, #RT_FLAGS]
+    tst x9, #16
+    b.eq 3f
+    ldr x10, [x22, #DV_TYPE]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 3f
+    ldp x0, x1, [x22, #DV_PTR]
+    bl mg_is_mutable_meta_key
+    cbnz x0, 8f
+3:  // Duplicate TEXT / BLOB column payloads into arena (DB page buffers are transient!)
+    mov x23, #0
+31: cmp x23, x21
+    b.hs 4f
+    mov x9, #DV_SIZE
+    madd x10, x23, x9, x22
+    ldr x11, [x10, #DV_TYPE]
+    cmp x11, #DB_VAL_TEXT
+    b.eq 32f
+    cmp x11, #DB_VAL_BLOB
+    b.ne 33f
+32: ldp x0, x1, [x10, #DV_PTR]
+    add x2, x10, #DV_PTR
+    bl mg_str_dup
+33: add x23, x23, #1
+    b 31b
+4:  add x0, x20, #RT_ROWS
+    mov x1, #8
+    bl mg_vec_push
+    str x22, [x0]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_emit_raw_val_json(x0=const DB_VAL *v, x1=uint64_t plain):
+// Formats additive_sqlite_value_witness(v) as JSON string (or plain TEXT if plain != 0).
+.p2align 2
+mg_emit_raw_val_json:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR tmp
+    mov x19, x0                     // DB_VAL *
+    mov x20, x1                     // plain
+    ldr x21, [x19, #DV_TYPE]
+    cbz x20, 1f
+    // plain mode (dirty_issues): emit TEXT directly via out_quoted
+    ldp x0, x1, [x19, #DV_PTR]
+    bl SYM(out_quoted)
+    b 9f
+1:  cmp x21, #DB_VAL_NULL
+    b.ne 2f
+    ADDR x0, mg_aw_pfx_null
+    mov x1, #mg_aw_pfx_null_len
+    bl SYM(out_quoted)
+    b 9f
+2:  // Build witness string into g_ctx via out_taken, then out_quoted!
+    ADDR x22, SYM(g_ctx)
+    ldr x20, [x22, #CTX_OUT_LEN]    // save mark
+    cmp x21, #DB_VAL_INT
+    b.ne 3f
+    MG_PUT mg_aw_pfx_int
+    ldr x0, [x19, #DV_INT]
+    bl SYM(out_i64)
+    b 7f
+3:  cmp x21, #DB_VAL_FLOAT
+    b.ne 4f
+    MG_PUT mg_aw_pfx_real
+    // Emit 16 lowercase hex digits of DV_INT (big-endian bit order)
+    mov x0, #16
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x9, [x19, #DV_INT]
+    ADDR x10, mg_hex_digits
+    mov x11, #16
+31: sub x11, x11, #1
+    and x12, x9, #15
+    ldrb w13, [x10, x12]
+    strb w13, [x21, x11]
+    lsr x9, x9, #4
+    cbnz x11, 31b
+    mov x0, x21
+    mov x1, #16
+    bl SYM(out_bytes)
+    b 7f
+4:  cmp x21, #DB_VAL_TEXT
+    b.ne 5f
+    MG_PUT mg_aw_pfx_text
+    ldp x0, x1, [x19, #DV_PTR]
+    bl SYM(out_bytes)
+    b 7f
+5:  // BLOB: "blob:" + lowercase hex
+    MG_PUT mg_aw_pfx_blob
+    ldp x21, x22, [x19, #DV_PTR]
+    cbz x22, 7f
+    lsl x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x13, x0
+    ADDR x10, mg_hex_digits
+    mov x11, #0
+51: cmp x11, x22
+    b.hs 52f
+    ldrb w12, [x21, x11]
+    lsr w14, w12, #4
+    ldrb w15, [x10, x14]
+    lsl x16, x11, #1
+    strb w15, [x13, x16]
+    and w14, w12, #15
+    ldrb w15, [x10, x14]
+    add x16, x16, #1
+    strb w15, [x13, x16]
+    add x11, x11, #1
+    b 51b
+52: mov x0, x13
+    lsl x1, x22, #1
+    bl SYM(out_bytes)
+7:  mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_quoted)
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// mg_raw_table_witness_run(x0=DB *db, x1=uint32_t rootpage, x2=uint64_t ncols, x3=uint64_t flags, x4=RAW_WIT_OUT *out) -> 0 or NOT_MINE
+// RAW_WIT_OUT (24 bytes): { uint64_t count; STR sha_hex; }
+.p2align 2
+mg_raw_table_witness_run:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..135]:  RAW_TBL_CTX (40)
+    // [sp, #144..159]: STR json_tmp (16)
+    mov x19, x0                     // db
+    mov x20, x1                     // rootpage
+    mov x21, x2                     // ncols
+    mov x22, x3                     // flags
+    mov x23, x4                     // out { count, sha STR }
+    add x0, sp, #96
+    mov x1, #RT_SIZE
+    bl mg_memzero
+    str x21, [sp, #(96 + RT_NCOLS)]
+    str x22, [sp, #(96 + RT_FLAGS)]
+
+    cbz w20, 1f
+    mov x0, x19
+    mov w1, w20
+    ADDR x2, mg_raw_row_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+1:  ldp x24, x25, [sp, #(96 + RT_ROWS + MV_P)] // ptrs, n
+    str x25, [x23, #0]              // out->count = n
+    // Sort rows (if n >= 2)
+    cmp x25, #2
+    b.lo 3f
+    tst x22, #4
+    mov x9, #1
+    csel x26, x9, x21, ne           // sort_cols = (flags & 4) ? 1 : ncols
+    mov x27, #1
+21: cmp x27, x25
+    b.hs 3f
+    mov x28, x27
+22: cbz x28, 24f
+    sub x9, x28, #1
+    ldr x0, [x24, x9, lsl #3]
+    ldr x1, [x24, x28, lsl #3]
+    mov x2, x26
+    bl mg_rawrow_cmp
+    cmp x0, #0
+    b.le 24f
+    sub x9, x28, #1
+    ldr x10, [x24, x9, lsl #3]
+    ldr x11, [x24, x28, lsl #3]
+    str x11, [x24, x9, lsl #3]
+    str x10, [x24, x28, lsl #3]
+    mov x28, x9
+    b 22b
+24: add x27, x27, #1
+    b 21b
+
+3:  // Emit JSON array [[...], ...] into g_ctx, take, SHA-256 hex!
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]     // saved mark
+    MG_PUT_C '['
+    and x22, x22, #8                // plain = (flags & 8) != 0
+    mov x27, #0
+31: cmp x27, x25
+    b.hs 35f
+    cbz x27, 32f
+    MG_PUT_C ','
+32: MG_PUT_C '['
+    ldr x28, [x24, x27, lsl #3]     // DB_VAL *row
+    mov x20, #0                     // col idx
+33: cmp x20, x21
+    b.hs 34f
+    cbz x20, 331f
+    MG_PUT_C ','
+331: mov x9, #DV_SIZE
+    madd x0, x20, x9, x28
+    mov x1, x22
+    bl mg_emit_raw_val_json
+    add x20, x20, #1
+    b 33b
+34: MG_PUT_C ']'
+    add x27, x27, #1
+    b 31b
+35: MG_PUT_C ']'
+    mov x0, x26
+    add x1, sp, #144
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #144]
+    add x2, x23, #8
+    bl mg_wt_sha256_hex
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+// mg_master_roots_cb(x0=const DB_ROW *, x1=uint32_t *roots[15]): finds rootpage of all 15 witnessed tables
+// indices: 0=issues, 1=labels, 2=dependencies, 3=comments, 4=export_hashes, 5=events, 6=dirty_issues,
+//          7=metadata, 8=blocked_issues_cache, 9=child_counters, 10=config, 11=close_metadata,
+//          12=gate_results, 13=gate_result_history, 14=sqlite_sequence
+.p2align 2
+mg_master_roots_cb:
+    stp x29, x30, [sp, #-192]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..167]: DB_VAL[5] (120)
+    mov x19, x1                     // uint32_t *roots
+    add x1, sp, #48
+    mov x2, #(5 * DV_SIZE)
+    str x0, [sp, #176]
+    mov x0, x1
+    mov x1, x2
+    bl mg_memzero
+    ldr x0, [sp, #176]
+    add x1, sp, #48
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(48 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, mg_aw_t_table
+    mov x3, #mg_aw_t_table_len
+    bl mg_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(48 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(48 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldr x22, [sp, #(48 + 3 * DV_SIZE + DV_INT)] // rootpage
+    ldp x20, x21, [sp, #(48 + 1 * DV_SIZE + DV_PTR)]
+    // Match against the 15 table names
+.macro MG_MATCH_ROOT sym, off
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, \sym
+    mov x3, #\sym\()_len
+    bl mg_str_eq
+    cbz x0, 99f
+    str w22, [x19, #\off]
+    b 8f
+99:
+.endm
+    MG_MATCH_ROOT mg_aw_tbl_issues, 0
+    MG_MATCH_ROOT mg_aw_tbl_labels, 4
+    MG_MATCH_ROOT mg_aw_tbl_deps,   8
+    MG_MATCH_ROOT mg_aw_tbl_cmts,   12
+    MG_MATCH_ROOT mg_aw_tbl_eh,     16
+    MG_MATCH_ROOT mg_aw_tbl_ev,     20
+    MG_MATCH_ROOT mg_aw_tbl_dirty,  24
+    MG_MATCH_ROOT mg_aw_tbl_meta,   28
+    MG_MATCH_ROOT mg_aw_tbl_bcache, 32
+    MG_MATCH_ROOT mg_aw_tbl_ccnt,   36
+    MG_MATCH_ROOT mg_aw_tbl_cfg,    40
+    MG_MATCH_ROOT mg_aw_tbl_cmeta,  44
+    MG_MATCH_ROOT mg_aw_tbl_gres,   48
+    MG_MATCH_ROOT mg_aw_tbl_ghist,  52
+    MG_MATCH_ROOT mg_aw_tbl_seq,    56
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #192
+    ret
+
+// mg_ich_cb(x0=const DB_ROW *, x1=M_VEC * of M_KV { id, opt_content_hash }): collects col 0 & col 1 from issues
+.p2align 2
+mg_ich_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79]: DB_VAL[2] (48)
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    mov x0, x19
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    mov x20, x0
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    add x2, x20, #MKV_K
+    bl mg_str_dup
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x20, #MKV_V
+    bl mg_str_dup
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// mg_aw_meta_cb(x0=const DB_ROW *, x1=STR *four[4]): extracts stored_jsonl_{content_hash,mtime,size}, needs_flush
+.p2align 2
+mg_aw_meta_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79]: DB_VAL[2] (48)
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_chash
+    mov x3, #mg_mk_chash_len
+    bl mg_str_eq
+    cbz x0, 1f
+    ldr x9, [x19, #0]
+    cbnz x9, 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    mov x2, x19
+    bl mg_str_dup
+    b 8f
+1:  ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_mtime
+    mov x3, #mg_mk_mtime_len
+    bl mg_str_eq
+    cbz x0, 2f
+    ldr x9, [x19, #16]
+    cbnz x9, 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x19, #16
+    bl mg_str_dup
+    b 8f
+2:  ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_size
+    mov x3, #mg_mk_size_len
+    bl mg_str_eq
+    cbz x0, 3f
+    ldr x9, [x19, #32]
+    cbnz x9, 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x19, #32
+    bl mg_str_dup
+    b 8f
+3:  ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_nflush
+    mov x3, #mg_mk_nflush_len
+    bl mg_str_eq
+    cbz x0, 8f
+    ldr x9, [x19, #48]
+    cbnz x9, 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x19, #48
+    bl mg_str_dup
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// mg_capture_db_witness(x0=M_CTX *mc, x1=DB *db, x2=STR *json_out) -> 0 or NOT_MINE
+// Captures exact AdditiveDatabaseWitness JSON into json_out.
+.p2align 2
+mg_capture_db_witness:
+    sub sp, sp, #800
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..159]:  uint32_t roots[16] (64)
+    // [sp, #160..183]: M_VEC all_issues (24)
+    // [sp, #184..207]: M_VEC ich_vec (24)
+    // [sp, #208..271]: STR meta4[4] (64): chash, mtime, size, needs_flush
+    // [sp, #272..287]: STR sem_sha (16)
+    // [sp, #288..303]: STR ich_sha (16)
+    // [sp, #304..319]: STR tmp_json (16)
+    // [sp, #320..343]: rel_counts { lbls, deps, cmts } (24)
+    // [sp, #352..759]: RAW_WIT_OUT w[17] (17 * 24 = 408):
+    //   0=issues, 1=labels, 2=deps, 3=cmts, 4=eh, 5=ev, 6=dirty, 7=meta, 8=stable_meta,
+    //   9=bcache, 10=ccnt, 11=cfg, 12=cmeta, 13=gres, 14=ghist, 15=schema_cat, 16=seq
+    mov x19, x0                     // mc
+    mov x20, x1                     // db
+    mov x21, x2                     // json_out
+    add x0, sp, #96
+    mov x1, #688
+    bl mg_memzero
+
+    // 1. Discover rootpages of all 15 tables from sqlite_master (page 1)
+    mov x0, x20
+    mov w1, #1
+    ADDR x2, mg_master_roots_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, .Lcdw_nm
+
+    // 2. Hydrate ALL DB issues (HC_EPH=0 -> includes ephemeral!), canonicalize for storage, compute semantic sha & rel counts
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #160
+    mov x3, #0
+    bl mg_hydrate_db
+    cbnz x0, .Lcdw_nm
+    ldp x22, x23, [sp, #(160 + MV_P)] // ptrs, n
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    MG_PUT_C '{'
+    mov x25, #0                     // rel_lbls
+    mov x26, #0                     // rel_deps
+    mov x27, #0                     // rel_cmts
+    mov x28, #0                     // i
+1:  cmp x28, x23
+    b.hs 12f
+    ldr x0, [x22, x28, lsl #3]
+    bl mg_canonicalize_additive_rec
+    ldr x10, [x22, x28, lsl #3]
+    ldr w9, [x10, #I_NLABELS]
+    add x25, x25, x9
+    ldr w9, [x10, #I_NDEPS]
+    add x26, x26, x9
+    ldr w9, [x10, #I_NCOMMENTS]
+    add x27, x27, x9
+    cbz x28, 11f
+    MG_PUT_C ','
+11: ldr x10, [x22, x28, lsl #3]
+    ldp x0, x1, [x10, #I_ID]
+    bl SYM(out_quoted)
+    MG_PUT_C ':'
+    ldr x0, [x22, x28, lsl #3]
+    mov x1, #1                      // include source_repo_path, exclude bypass
+    bl mg_serde_issue_json
+    add x28, x28, #1
+    b 1b
+12: MG_PUT_C '}'
+    str x25, [sp, #320]
+    str x26, [sp, #328]
+    str x27, [sp, #336]
+    mov x0, x24
+    add x1, sp, #304
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #304]
+    add x2, sp, #272
+    bl mg_wt_sha256_hex
+
+    // 3. Collect issue content_hashes (BTreeMap<String, Option<String>>) sorted by id
+    ldr w1, [sp, #96]               // roots[0] = issues
+    cbz w1, 21f
+    mov x0, x20
+    ADDR x2, mg_ich_cb
+    add x3, sp, #184
+    bl SYM(tree_walk)
+    cbnz x0, .Lcdw_nm
+21: ldp x22, x23, [sp, #(184 + MV_P)] // M_KV*, n
+    cmp x23, #2
+    b.lo 24f
+    mov x24, #1
+22: cmp x24, x23
+    b.hs 24f
+    mov x25, x24
+23: cbz x25, 235f
+    sub x26, x25, #1
+    add x0, x22, x26, lsl #5
+    add x1, x22, x25, lsl #5
+    bl mg_str_cmp
+    cmp x0, #0
+    b.le 235f
+    add x9, x22, x26, lsl #5
+    add x10, x22, x25, lsl #5
+    ldp x11, x12, [x9]
+    ldp x13, x14, [x9, #16]
+    ldp x15, x16, [x10]
+    ldp x17, x0, [x10, #16]
+    stp x15, x16, [x9]
+    stp x17, x0, [x9, #16]
+    stp x11, x12, [x10]
+    stp x13, x14, [x10, #16]
+    mov x25, x26
+    b 23b
+235: add x24, x24, #1
+    b 22b
+24: ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    MG_PUT_C '{'
+    mov x25, #0
+25: cmp x25, x23
+    b.hs 26f
+    cbz x25, 251f
+    MG_PUT_C ','
+251: add x9, x22, x25, lsl #5
+    ldp x0, x1, [x9, #MKV_K]
+    bl SYM(out_quoted)
+    MG_PUT_C ':'
+    add x9, x22, x25, lsl #5
+    ldp x0, x1, [x9, #MKV_V]
+    cbz x0, 252f
+    bl SYM(out_quoted)
+    b 253f
+252: MG_PUT mg_s_null_lit
+253: add x25, x25, #1
+    b 25b
+26: MG_PUT_C '}'
+    mov x0, x24
+    add x1, sp, #304
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #304]
+    add x2, sp, #288
+    bl mg_wt_sha256_hex
+
+    // 4. Witness all 15 tables + stable_metadata + schema_catalog!
+    add x25, sp, #352               // w[0]
+.macro MG_WIT_TBL roff, ncols, flags, widx
+    mov x0, x20
+    ldr w1, [sp, #\roff]
+    mov x2, #\ncols
+    mov x3, #\flags
+    add x4, x25, #(\widx * 24)
+    bl mg_raw_table_witness_run
+    cbnz x0, .Lcdw_nm
+.endm
+    MG_WIT_TBL 96,  39, 4,  0
+    MG_WIT_TBL 100, 2,  0,  1
+    MG_WIT_TBL 104, 7,  0,  2
+    MG_WIT_TBL 108, 5,  1,  3
+    MG_WIT_TBL 112, 3,  0,  4
+    MG_WIT_TBL 116, 11, 1,  5
+    MG_WIT_TBL 120, 2,  8,  6
+    MG_WIT_TBL 124, 2,  0,  7
+    MG_WIT_TBL 124, 2,  16, 8
+    MG_WIT_TBL 128, 3,  0,  9
+    MG_WIT_TBL 132, 2,  0,  10
+    MG_WIT_TBL 136, 2,  0,  11
+    MG_WIT_TBL 140, 8,  0,  12
+    MG_WIT_TBL 144, 7,  0,  13
+    MG_WIT_TBL 148, 11, 1,  14
+    // w[15] = schema_catalog (sqlite_master page 1, 5 cols, filter_not_sqlite=2)
+    mov x0, x20
+    mov w1, #1
+    mov x2, #5
+    mov x3, #2
+    add x4, x25, #(15 * 24)
+    bl mg_raw_table_witness_run
+    cbnz x0, .Lcdw_nm
+    MG_WIT_TBL 152, 2,  0,  16
+
+    // 5. Read the 4 optional metadata keys
+    ldr w1, [sp, #124]
+    cbz w1, 3f
+    mov x0, x20
+    ADDR x2, mg_aw_meta_cb
+    add x3, sp, #208
+    bl SYM(tree_walk)
+    cbnz x0, .Lcdw_nm
+
+3:  // 6. Emit exact AdditiveDatabaseWitness JSON!
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    MG_PUT mg_aw_db1
+    ldr x0, [sp, #(160 + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db2
+    ldp x0, x1, [x25, #(0 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db3
+    ldp x0, x1, [sp, #272]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db4
+    ldr x0, [sp, #(184 + MV_N)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db5
+    ldp x0, x1, [sp, #288]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db6
+    ldr x0, [sp, #320]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db6b
+    ldr x0, [sp, #328]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db6c
+    ldr x0, [sp, #336]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db7
+    ldp x0, x1, [x25, #(1 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db8
+    ldp x0, x1, [x25, #(2 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db9
+    ldp x0, x1, [x25, #(3 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db10
+    ldr x0, [x25, #(4 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db11
+    ldp x0, x1, [x25, #(4 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db12
+    ldr x0, [x25, #(5 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db13
+    ldp x0, x1, [x25, #(5 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db14
+    ldr x0, [x25, #(6 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db15
+    ldp x0, x1, [x25, #(6 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db16
+    ldr x0, [x25, #(7 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db17
+    ldp x0, x1, [x25, #(7 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db18
+    ldr x0, [x25, #(8 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(8 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db19
+    ldr x0, [x25, #(9 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db20
+    ldp x0, x1, [x25, #(9 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db21
+    ldr x0, [x25, #(10 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db22
+    ldp x0, x1, [x25, #(10 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db23
+    ldr x0, [x25, #(11 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(11 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db24
+    ldr x0, [x25, #(12 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(12 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db25
+    ldr x0, [x25, #(13 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(13 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db26
+    ldr x0, [x25, #(14 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(14 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db27
+    ldr x0, [x25, #(15 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(15 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_db28
+    ldr x0, [x25, #(16 * 24)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_db_psha
+    ldp x0, x1, [x25, #(16 * 24 + 8)]
+    bl SYM(out_quoted)
+    MG_PUT_C '}'
+    // Optional metadata fields
+    ADDR x0, mg_aw_db29
+    mov x1, #mg_aw_db29_len
+    add x2, sp, #208
+    bl mg_serde_opt_str
+    ADDR x0, mg_aw_db30
+    mov x1, #mg_aw_db30_len
+    add x2, sp, #224
+    bl mg_serde_opt_str
+    ADDR x0, mg_aw_db31
+    mov x1, #mg_aw_db31_len
+    add x2, sp, #240
+    bl mg_serde_opt_str
+    ADDR x0, mg_aw_db32
+    mov x1, #mg_aw_db32_len
+    add x2, sp, #256
+    bl mg_serde_opt_str
+    MG_PUT_C '}'
+    mov x0, x24
+    mov x1, x21
+    bl SYM(out_taken)
+    mov x0, #0
+    b .Lcdw_ret
+.Lcdw_nm:
+    mov x0, #NOT_MINE
+.Lcdw_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #800
+    ret
+
+// mg_mig_build_exact_plan_sha(x0=MG_CTX *mg) -> 0 or NOT_MINE
+// In DB mode: builds exact beads_rust SourceRepoPathMigrationPlanDigest JSON & SHA-256 -> MG_PLAN_SHA.
+// In --no-db mode: builds deterministic --no-db plan_sha256.
+.p2align 2
+mg_mig_build_exact_plan_sha:
+    sub sp, sp, #(320 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]:   STR db_wit_json
+    // [sp, #96..111]:  STR src_raw_sha
+    // [sp, #112..127]: STR src_chash_hex
+    // [sp, #128..143]: STR src_mtime_rfc
+    // [sp, #144..175]: sha256[32]
+    // [sp, #176..191]: STR tmp_json
+    // [sp, #192..207]: STR kept_sha
+    // [sp, #208..223]: DATE tmp
+    // [sp, #224..247]: M_BUF nodb_buf
+    // [sp, #256..271]: STR src_before_json
+    // [sp, #272..287]: STR kept_wits_json
+    // [sp, #320..]:    STAT_STRUCT
+    mov x19, x0                     // mg
+    ldr x20, [x19, #MG_MC]          // mc
+    add x0, sp, #80
+    mov x1, #224
+    bl mg_memzero
+
+    ldr x9, [x20, #MC_DB]
+    cbz x9, .Lmbp_nodb
+
+    // 1. Capture exact AdditiveDatabaseWitness JSON
+    mov x0, x20
+    mov x1, x9
+    add x2, sp, #80
+    bl mg_capture_db_witness
+    cbnz x0, .Lmbp_nm
+
+    // 2. Build source_before JSON & source_before_content_sha256
+    ldr x9, [x20, #MC_HAS_JSONL]
+    cbz x9, 21f
+    ldp x0, x1, [x20, #MC_JSONL_RAW]
+    add x2, sp, #96
+    bl mg_wt_sha256_hex
+    ldp x0, x1, [x20, #MC_JSONL_RAW]
+    add x2, sp, #144
+    bl SYM(jsonl_content_hash)
+    mov x0, #65
+    bl SYM(arena_alloc)
+    mov x21, x0
+    add x0, sp, #144
+    mov x1, x21
+    bl SYM(hex32)
+    strb wzr, [x21, #64]
+    mov x9, #64
+    stp x21, x9, [sp, #112]
+    // fstat SU_JSONL for mtime, size, dev, ino
+    ldr x0, [x20, #(MC_SETUP + SU_JSONL)]
+    NUMBER w1, (O_RDONLY | O_CLOEXEC)
+    mov w2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, .Lmbp_nm
+    mov x21, x0
+    add x1, sp, #320
+    bl SYM(sys_fstat)
+    mov x22, x0
+    mov x0, x21
+    bl SYM(sys_close)
+    tbnz x22, #63, .Lmbp_nm
+    ldr x9, [sp, #(320 + STAT_MTIME_OFF)]
+    ldr x10, [sp, #(320 + STAT_MTIME_OFF + 8)]
+    str x9, [sp, #208]
+    str w10, [sp, #216]
+    str wzr, [sp, #220]
+    add x0, sp, #208
+    add x1, sp, #128
+    bl mg_fmt_rfc_plus
+    // Emit {"Present":{"raw_sha256":...,"mtime":...,"size":...,"identity":{"Unix":{"device_id":...,"inode":...}}}}
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    MG_PUT mg_aw_pres1
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_pres2
+    ldp x0, x1, [sp, #128]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_pres3
+    ldr x0, [sp, #(320 + STAT_SIZE_OFF)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pres4
+#ifdef OS_MAC
+    ldr w0, [sp, #320]
+#else
+    ldr x0, [sp, #320]
+#endif
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pres5
+    ldr x0, [sp, #(320 + STAT_INO_OFF)]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pres6
+    mov x0, x21
+    add x1, sp, #256
+    bl SYM(out_taken)
+    b 3f
+21: ADDR x9, mg_aw_missing
+    mov x10, #mg_aw_missing_len
+    stp x9, x10, [sp, #256]
+
+3:  // 3. Build changed_issue_witnesses array JSON
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ldp x22, x23, [x19, #(MG_CHANGED + MV_P)]
+    mov x24, #0
+31: cmp x24, x23
+    b.hs 35f
+    ldr x25, [x22, x24, lsl #3]     // M_REC *rec (already normalized with target_path)
+    // Ensure content_hash computed (matching normalize_issue_source_repo_path)
+    mov x0, x25
+    add x1, x25, #MR_CHASH
+    bl mg_content_hash
+    // Compute payload_sha256 = sha256(["beads-rust.sync-merge-kept-issue.v1",{"content_hash":"...","issue":{...}}])
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    MG_PUT mg_aw_kept1
+    ldr x0, [x25, #MR_CHASH]
+    ldr x1, [x25, #(MR_CHASH + 8)]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_kept2
+    mov x0, x25
+    mov x1, #3                      // include source_repo_path + bypass
+    bl mg_serde_issue_json
+    MG_PUT mg_aw_kept3
+    mov x0, x26
+    add x1, sp, #176
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #176]
+    add x2, sp, #192
+    bl mg_wt_sha256_hex
+    // Emit witness entry into outer array
+    cbz x24, 32f
+    MG_PUT_C ','
+32: MG_PUT mg_aw_ki1
+    ldp x0, x1, [x25, #I_ID]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_ki2
+    ldp x0, x1, [sp, #192]
+    bl SYM(out_quoted)
+    MG_PUT_C '}'
+    add x24, x24, #1
+    b 31b
+35: mov x0, x21
+    add x1, sp, #272
+    bl SYM(out_taken)
+
+    // 4. Emit full SourceRepoPathMigrationPlanDigest JSON & SHA-256 -> MG_PLAN_SHA!
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    MG_PUT mg_aw_pd1
+    ldp x0, x1, [x19, #MG_TARGET_PATH]
+    bl SYM(out_quoted)
+    MG_PUT mg_aw_pd2
+    ldp x0, x1, [sp, #256]
+    bl SYM(out_bytes)
+    MG_PUT mg_aw_pd3
+    ldp x0, x1, [sp, #112]
+    cbz x0, 41f
+    bl SYM(out_quoted)
+    b 42f
+41: MG_PUT mg_s_null_lit
+42: MG_PUT mg_aw_pd4
+    ldp x0, x1, [sp, #80]
+    bl SYM(out_bytes)
+    MG_PUT mg_aw_pd5
+    ldp x0, x1, [sp, #272]
+    bl SYM(out_bytes)
+    MG_PUT mg_aw_pd6
+    ldr x0, [x19, #MG_SRC_RECS]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd7
+    ldr x0, [x19, #MG_SRC_ONLY]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd8
+    ldr x0, [x19, #MG_SRC_NEWER]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd9
+    ldr x0, [x19, #MG_DB_NEWER]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd10
+    ldr x0, [x19, #MG_EQUAL]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd11
+    ldr x0, [x19, #MG_TOMBS]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd12
+    ldr x0, [x19, #MG_EPH_SKIP]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd13
+    ldr x0, [x19, #MG_PATHS_NORM]
+    bl SYM(out_u64)
+    MG_PUT mg_aw_pd14
+    ldr x0, [x19, #MG_JSONL_REWR]
+    bl mg_rec_emit_bool
+    MG_PUT_C '}'
+    mov x0, x21
+    add x1, sp, #176
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #176]
+    add x2, x19, #MG_PLAN_SHA
+    bl mg_wt_sha256_hex
+    mov x0, #0
+    b .Lmbp_ret
+
+.Lmbp_nodb:
+    add x25, sp, #224
+    mov x0, x25
+    ldp x1, x2, [x19, #MG_TARGET_SHA]
+    bl mg_buf_append
+    ldr x9, [x20, #MC_HAS_JSONL]
+    cbz x9, 51f
+    ldp x0, x1, [x20, #MC_JSONL_RAW]
+    add x2, sp, #96
+    bl mg_wt_sha256_hex
+    mov x0, x25
+    ldp x1, x2, [sp, #96]
+    bl mg_buf_append
+51: ldp x21, x22, [x19, #(MG_FINAL_BY_ID + MV_P)]
+    mov x23, #0
+52: cmp x23, x22
+    b.hs 53f
+    ldr x24, [x21, x23, lsl #3]
+    mov x0, x25
+    ldp x1, x2, [x24, #I_ID]
+    bl mg_buf_sized
+    mov x0, x25
+    add x1, x24, #MR_SIG
+    mov x2, #32
+    bl mg_buf_append
+    add x23, x23, #1
+    b 52b
+53: mov x0, x25
+    ldr x1, [x19, #MG_PATHS_NORM]
+    bl mg_buf_u64_le
+    mov x0, x25
+    ldr x1, [x19, #MG_JSONL_REWR]
+    bl mg_buf_u64_le
+    ldp x0, x1, [x25, #MB_P]
+    add x2, x19, #MG_PLAN_SHA
+    bl mg_wt_sha256_hex
+    mov x0, #0
+    b .Lmbp_ret
+
+.Lmbp_nm:
+    mov x0, #NOT_MINE
+.Lmbp_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(320 + STAT_STRUCT)
+    ret
+
+// mg_run_migrate(x0=M_CTX *mc) -> exit status or NOT_MINE
+.p2align 2
+mg_run_migrate:
+    sub sp, sp, #(256 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]:  STR tmp1
+    // [sp, #112..127]: STR tmp2
+    // [sp, #128..151]: ext_owners M_VEC of M_KV (24)
+    // [sp, #152..175]: plan_buf M_BUF (24)
+    // [sp, #176..191]: STR mtime_tmp
+    // [sp, #192..207]: STR size_tmp
+    // [sp, #208..223]: STR fast_tmp
+    // [sp, #224..239]: STR fhash_tmp
+    // [sp, #240..255]: POLICY * / scratch
+    // [sp, #256..]:    STAT_STRUCT
+    mov x19, x0                     // mc
+    mov x9, #-1
+    str x9, [x19, #MC_BASE_LOCK_FD]
+    ADDR x9, mg_s_br
+    mov x10, #2
+    stp x9, x10, [x19, #MC_ACTOR]
+
+    mov x0, #MG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // mg
+    str x19, [x20, #MG_MC]
+    ldr x9, [x19, #MC_OPTS]
+    lsr x9, x9, #SO_B_APPLY
+    and x9, x9, #1
+    str x9, [x20, #MG_APPLY]
+    add x0, sp, #96
+    mov x1, #160
+    bl mg_memzero
+
+    // Read --expect-plan-sha256 if present
+    ldr x0, [x19, #MC_LINE]
+    mov w1, #OPT_EXPECT_PLAN_SHA256
+    bl SYM(line_value)
+    cbz x0, 1f
+    mov x21, x0
+    bl mg_c_len
+    stp x21, x0, [x20, #MG_EXPECT_SHA]
+
+1:  // Discover tracker via setup_open_base + policy_load
+    add x0, x19, #MC_SETUP
+    bl SYM(setup_open_base)
+    cbnz x0, .Lmrg_ret
+    add x0, x19, #MC_SETUP
+    add x1, sp, #240
+    bl SYM(policy_load)
+    cbnz x0, .Lmrg_ret
+    bl SYM(setup_db_place)
+    cbnz x0, .Lmrg_nm
+    bl SYM(setup_no_db)
+    cbz x0, 11f
+    mov x9, #1
+    str x9, [x19, #MC_NO_DB]
+11: movz x9, #0x7530
+    str x9, [x19, #MC_TIMEOUT_MS]
+    add x0, x19, #MC_TIMEOUT_MS
+    bl SYM(setup_lock_timeout)
+
+    // Canonical target_path = parent of canonical SU_DIR, and target_path_sha256
+    ldr x0, [x19, #(MC_SETUP + SU_DIR)]
+    add x1, sp, #96
+    bl SYM(file_canon_dir)
+    cbnz x0, .Lmrg_nm
+    add x0, sp, #96
+    add x1, x20, #MG_TARGET_PATH
+    bl mg_mig_parent_of_dir
+    ldp x0, x1, [x20, #MG_TARGET_PATH]
+    add x2, x20, #MG_TARGET_SHA
+    bl mg_wt_sha256_hex
+    add x0, x19, #MC_SETUP
+    add x1, x20, #MG_ABS_JSONL
+    bl SYM(jsonl_full_path)
+    cbnz x0, .Lmrg_nm
+    ldp x0, x1, [x19, #(MC_SETUP + SU_DIR)]
+    ADDR x2, mg_suf_base
+    bl mg_join_cstr
+    mov x21, x0
+    bl mg_c_len
+    stp x21, x0, [x19, #MC_BASE_PATH]
+
+    // Acquire locks: --no-db takes HOLD_JSONL ONLY; DB mode takes HOLD_ALL_WRITE!
+    ldr x9, [x19, #MC_NO_DB]
+    mov x1, #HOLD_ALL_WRITE
+    mov x10, #HOLD_JSONL
+    cmp x9, #0
+    csel x1, x10, x1, ne
+    add x0, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lmrg_ret
+
+    // Map issues.jsonl (optional: missing JSONL -> empty source!)
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x19, #MC_JSONL_RAW
+    bl SYM(file_map)
+    cmn x0, #AT_ENOENT
+    b.eq 2f
+    tbnz x0, #63, .Lmrg_io
+    mov x9, #1
+    str x9, [x19, #MC_HAS_JSONL]
+
+2:  // Validate issues.jsonl: conflict markers, UTF-8, strict JSON per line!
+    ldr x9, [x19, #MC_HAS_JSONL]
+    cbz x9, 3f
+    ldp x21, x22, [x19, #MC_JSONL_RAW]
+    cbz x22, 3f
+    mov x0, x21
+    mov x1, x22
+    bl mg_has_conflict_markers
+    cbz x0, 21f
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x20, #MG_ABS_JSONL
+    mov x2, #0
+    bl SYM(error_jsonl)
+    b .Lmrg_ret
+
+21: // Parse all lines of issues.jsonl -> MG_SRC_RAW_RECS; count invalid lines!
+    add x23, x21, x22               // end
+    mov x24, x21                    // cur
+    mov x25, #0                     // line_no
+    mov x26, #0                     // invalid_count
+    mov x27, #0                     // first_bad_line
+22: cmp x24, x23
+    b.hs 26f
+    add x25, x25, #1
+    mov x28, x24                    // line start
+23: cmp x24, x23
+    b.hs 24f
+    ldrb w9, [x24]
+    cmp w9, #10
+    b.eq 235f
+    add x24, x24, #1
+    b 23b
+235: mov x9, x24
+    add x24, x24, #1
+    b 245f
+24: mov x9, x24
+245: sub x10, x9, x28
+    stp x28, x10, [sp, #96]
+    add x0, sp, #96
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #96]
+    cbz x1, 22b
+    add x2, sp, #112
+    bl mg_parse_merge_line
+    cbz x0, 25f
+    add x26, x26, #1
+    cbnz x27, 22b
+    mov x27, x25
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [sp, #176]         // save first bad trimmed line STR
+    b 22b
+25: add x0, x20, #MG_SRC_RAW_RECS
+    mov x1, #8
+    bl mg_vec_push
+    ldr x9, [sp, #112]
+    str x9, [x0]
+    b 22b
+
+26: cbz x26, 3f
+    // Emit "Cannot migrate source_repo_path: JSONL contains N invalid record(s): line L: <serde_reason>"
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_mg_err_inv1
+    mov x0, x26
+    bl SYM(out_u64)
+    MG_PUT mg_mg_err_inv2
+    MG_PUT mg_mg_err_line
+    mov x0, x27
+    bl SYM(out_u64)
+    MG_PUT mg_ra_err_col_sp
+    ldp x0, x1, [sp, #176]
+    bl mg_emit_json_syntax_reason
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmrg_ret
+
+3:  // Load DB (or hydrate left from normalized JSONL in --no-db, or bootstrap fresh DB if missing)
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 34f
+    ldr w9, [x19, #(MC_SETUP + SU_HAS_DB)]
+    cbnz w9, 32f
+    // Missing DB: bootstrap fresh DB from issues.jsonl (or empty)
+    ldr x9, [x19, #MC_HAS_JSONL]
+    cbz x9, 31f
+    add x0, x19, #(MC_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(MC_SETUP + SU_DIR)]
+    add x2, x19, #MC_JSONL_RAW
+    add x3, sp, #96
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lmrg_nm
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x19, #MC_NOW
+    add x2, sp, #96
+    add x3, x19, #(MC_SETUP + SU_JSONL)
+    mov x4, x21
+    mov x5, x22
+    mov x6, #0
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lmrg_nm
+    b 315f
+31: mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x0, x21
+    mov x1, x22
+    bl SYM(newdb_empty)
+    cbnz x0, .Lmrg_nm
+315: mov x0, x21
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, .Lmrg_io
+32: mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbnz x0, .Lmrg_nm
+    add x0, x19, #MC_SETUP
+    ldr x1, [x19, #MC_DB]
+    bl SYM(write_ready)
+    cbnz x0, .Lmrg_nm
+    mov x0, x19
+    ldr x1, [x19, #MC_DB]
+    add x2, x19, #MC_LEFT
+    add x3, x19, #MC_EPH_IDS
+    bl mg_hydrate_db
+    cbnz x0, .Lmrg_nm
+    b 4f
+
+34: // --no-db: left = cloned & normalized non-ephemeral MG_SRC_RAW_RECS
+    ldr x21, [x20, #(MG_SRC_RAW_RECS + MV_P)]
+    ldr x22, [x20, #(MG_SRC_RAW_RECS + MV_N)]
+    mov x23, #0
+35: cmp x23, x22
+    b.hs 4f
+    ldr x24, [x21, x23, lsl #3]
+    ldr w9, [x24, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne 36f
+    ldp x0, x1, [x24, #I_ID]
+    bl mg_has_wisp
+    cbnz x0, 36f
+    mov x0, x24
+    bl mg_clone_rec
+    mov x24, x0
+    bl mg_normalize_for_nodb
+    add x0, x19, #MC_LEFT
+    mov x1, #8
+    bl mg_vec_push
+    str x24, [x0]
+36: add x23, x23, #1
+    b 35b
+
+4:  // Build MG_FINAL_BY_ID = clone of MC_LEFT with source_repo_path normalized to target_path
+    ldr x21, [x19, #(MC_LEFT + MV_P)]
+    ldr x22, [x19, #((MC_LEFT + MV_P) + 8)]
+    str x22, [x20, #MG_DB_RECS]
+    mov x23, #0
+41: cmp x23, x22
+    b.hs 45f
+    ldr x24, [x21, x23, lsl #3]
+    mov x0, x24
+    bl mg_compute_sig
+    mov x0, x24
+    bl mg_clone_rec
+    mov x25, x0
+    // Check if source_repo_path != target_path
+    add x0, x25, #I_SOURCE_REPO_PATH
+    add x1, x20, #MG_TARGET_PATH
+    bl mg_str_eq_s
+    cbnz x0, 42f
+    add x0, x20, #MG_NORM_IDS
+    mov x1, x25
+    bl mg_strvec_add_uniq
+42: ldp x9, x10, [x20, #MG_TARGET_PATH]
+    stp x9, x10, [x25, #I_SOURCE_REPO_PATH]
+    add x0, x20, #MG_FINAL_BY_ID
+    mov x1, #8
+    bl mg_vec_push
+    str x25, [x0]
+    add x23, x23, #1
+    b 41b
+
+45: // Merge MG_SRC_RAW_RECS into MG_FINAL_BY_ID (exact beads_rust rules!)
+    ldr x21, [x20, #(MG_SRC_RAW_RECS + MV_P)]
+    ldr x22, [x20, #(MG_SRC_RAW_RECS + MV_N)]
+    str x22, [x20, #MG_SRC_RECS]
+    mov x27, #0                     // source_carries_legacy_paths = 0
+    mov x23, #0
+46: cmp x23, x22
+    b.hs 5f
+    ldr x24, [x21, x23, lsl #3]
+    // Skip ephemeral / -wisp-
+    ldr w9, [x24, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne 461f
+    ldp x0, x1, [x24, #I_ID]
+    bl mg_has_wisp
+    cbz x0, 462f
+461: ldr x9, [x20, #MG_EPH_SKIP]
+    add x9, x9, #1
+    str x9, [x20, #MG_EPH_SKIP]
+    b 49f
+462: mov x0, x24
+    bl mg_clone_rec
+    mov x24, x0
+    bl mg_compute_sig
+    ldr x28, [x24, #I_SOURCE_REPO_PATH] // carried_path = is_some()
+    cbz x28, 463f
+    mov x27, #1
+    add x0, x24, #I_SOURCE_REPO_PATH
+    add x1, x20, #MG_TARGET_PATH
+    bl mg_str_eq_s
+    cbnz x0, 463f
+    add x0, x20, #MG_NORM_IDS
+    mov x1, x24
+    bl mg_strvec_add_uniq
+463: ldp x9, x10, [x20, #MG_TARGET_PATH]
+    stp x9, x10, [x24, #I_SOURCE_REPO_PATH]
+    // Record in MG_NORM_SRC (replace slot if same id already seen)
+    ldr x25, [x20, #(MG_NORM_SRC + MV_P)]
+    ldr x26, [x20, #(MG_NORM_SRC + MV_N)]
+    mov x28, #0
+464: cmp x28, x26
+    b.hs 4645f
+    ldr x0, [x25, x28, lsl #3]
+    mov x1, x24
+    bl mg_str_eq_s
+    cbnz x0, 4644f
+    add x28, x28, #1
+    b 464b
+4644: str x24, [x25, x28, lsl #3]
+    b 465f
+4645: add x0, x20, #MG_NORM_SRC
+    mov x1, #8
+    bl mg_vec_push
+    str x24, [x0]
+
+465: // Look up incoming.id in MG_FINAL_BY_ID
+    add x0, x20, #MG_FINAL_BY_ID
+    mov x1, x24
+    bl mg_find_rec
+    mov x25, x0                     // existing or 0
+    cbnz x25, 47f
+    // Source-only -> insert!
+    ldr x9, [x20, #MG_SRC_ONLY]
+    add x9, x9, #1
+    str x9, [x20, #MG_SRC_ONLY]
+    add x0, x20, #MG_FINAL_BY_ID
+    mov x1, #8
+    bl mg_vec_push
+    str x24, [x0]
+    b 49f
+
+47: // Existing in DB: tombstone preserved!
+    mov x0, x25
+    bl mg_is_tombstone
+    cbz x0, 471f
+    ldr x9, [x20, #MG_TOMBS]
+    add x9, x9, #1
+    str x9, [x20, #MG_TOMBS]
+    b 49f
+471: ldr x0, [x24, #I_UPDATED_SEC]
+    ldr w1, [x24, #I_UPDATED_NS]
+    ldr x2, [x25, #I_UPDATED_SEC]
+    ldr w3, [x25, #I_UPDATED_NS]
+    bl mg_date_cmp
+    cmp x0, #0
+    b.gt 475f
+    b.lt 474f
+    // Equal timestamps: compare MR_SIG!
+    add x0, x25, #MR_SIG
+    add x1, x24, #MR_SIG
+    mov x2, #32
+    bl SYM(k_equal)
+    cbnz x0, 473f
+    // Divergent equal-timestamp payload -> SYNC_CONFLICT!
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_mg_err_div1
+    ldp x0, x1, [x24, #I_ID]
+    bl SYM(out_bytes)
+    MG_PUT mg_mg_err_div2
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_sync_conflict)
+    b .Lmrg_ret
+473: ldr x9, [x20, #MG_EQUAL]
+    add x9, x9, #1
+    str x9, [x20, #MG_EQUAL]
+    b 49f
+474: ldr x9, [x20, #MG_DB_NEWER]
+    add x9, x9, #1
+    str x9, [x20, #MG_DB_NEWER]
+    b 49f
+475: // Source newer -> replace existing in MG_FINAL_BY_ID!
+    ldr x9, [x20, #MG_SRC_NEWER]
+    add x9, x9, #1
+    str x9, [x20, #MG_SRC_NEWER]
+    // Find slot of x25 in MG_FINAL_BY_ID and replace pointer with x24
+    ldr x9, [x20, #(MG_FINAL_BY_ID + MV_P)]
+    ldr x10, [x20, #(MG_FINAL_BY_ID + MV_N)]
+    mov x11, #0
+476: cmp x11, x10
+    b.hs 49f
+    ldr x12, [x9, x11, lsl #3]
+    cmp x12, x25
+    b.ne 477f
+    str x24, [x9, x11, lsl #3]
+    b 49f
+477: add x11, x11, #1
+    b 476b
+
+49: add x23, x23, #1
+    b 46b
+
+5:  // Sort MG_FINAL_BY_ID and check duplicate external_ref across final projection!
+    add x0, x20, #MG_FINAL_BY_ID
+    bl mg_sort_recs
+    ldr x21, [x20, #(MG_FINAL_BY_ID + MV_P)]
+    ldr x22, [x20, #(MG_FINAL_BY_ID + MV_N)]
+    mov x23, #0
+51: cmp x23, x22
+    b.hs 55f
+    ldr x24, [x21, x23, lsl #3]
+    ldr x9, [x24, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 54f
+    add x0, sp, #128                // ext_owners (M_KV: key=ext_ref, val=issue_id)
+    add x1, x24, #I_EXTERNAL_REF
+    bl mg_kv_find
+    cbz x0, 53f
+    mov x25, x0                     // existing owner M_KV*
+    add x0, x25, #MKV_V
+    mov x1, x24
+    bl mg_str_eq_s
+    cbnz x0, 54f
+    // Duplicate external_ref -> SYNC_CONFLICT!
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_mg_err_dup1
+    ldp x0, x1, [x24, #I_EXTERNAL_REF]
+    bl SYM(out_quoted)
+    MG_PUT mg_mg_err_dup2
+    ldp x0, x1, [x25, #MKV_V]
+    bl SYM(out_bytes)
+    MG_PUT mg_mg_err_dup3
+    ldp x0, x1, [x24, #I_ID]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_sync_conflict)
+    b .Lmrg_ret
+53: add x0, sp, #128
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x24, #I_EXTERNAL_REF]
+    stp x9, x10, [x0, #MKV_K]
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x0, #MKV_V]
+54: add x23, x23, #1
+    b 51b
+
+55: // Compute jsonl_rewrite_required, changed_kept, paths_normalized, no_op
+    // jsonl_rewrite_required = source_carries_legacy_paths || norm_src.n != final.n || any final != norm_src[id]
+    mov x26, x27                    // carry flag
+    cbnz x26, 56f
+    ldr x9, [x20, #(MG_NORM_SRC + MV_N)]
+    cmp x9, x22
+    b.ne 555f
+    mov x23, #0
+551: cmp x23, x22
+    b.hs 56f
+    ldr x24, [x21, x23, lsl #3]
+    add x0, x20, #MG_NORM_SRC
+    mov x1, x24
+    bl mg_find_rec
+    cbz x0, 555f
+    add x0, x0, #MR_SIG
+    add x1, x24, #MR_SIG
+    mov x2, #32
+    bl SYM(k_equal)
+    cbz x0, 555f
+    add x23, x23, #1
+    b 551b
+555: mov x26, #1
+56: str x26, [x20, #MG_JSONL_REWR]
+
+    // changed_kept = final issues where not in MC_LEFT, or sig differs, or source_repo_path differs
+    mov x23, #0
+57: cmp x23, x22
+    b.hs 58f
+    ldr x24, [x21, x23, lsl #3]
+    add x0, x19, #MC_LEFT
+    mov x1, x24
+    bl mg_find_rec
+    cbz x0, 575f
+    mov x25, x0
+    add x0, x25, #MR_SIG
+    add x1, x24, #MR_SIG
+    mov x2, #32
+    bl SYM(k_equal)
+    cbz x0, 575f
+    add x0, x25, #I_SOURCE_REPO_PATH
+    add x1, x24, #I_SOURCE_REPO_PATH
+    bl mg_str_eq_s
+    cbnz x0, 579f
+575: add x0, x20, #MG_CHANGED
+    mov x1, #8
+    bl mg_vec_push
+    str x24, [x0]
+    add x0, x20, #MG_CHANGED_IDS
+    mov x1, #16
+    bl mg_vec_push
+    ldp x9, x10, [x24, #I_ID]
+    stp x9, x10, [x0]
+579: add x23, x23, #1
+    b 57b
+
+58: ldr x9, [x20, #(MG_NORM_IDS + MV_N)]
+    str x9, [x20, #MG_PATHS_NORM]
+    ldr x9, [x20, #(MG_CHANGED + MV_N)]
+    ldr x10, [x20, #MG_JSONL_REWR]
+    orr x9, x9, x10
+    cmp x9, #0
+    cset x9, eq
+    str x9, [x20, #MG_NO_OP]
+
+    // Build exact SourceRepoPathMigrationPlanDigest plan_sha256!
+    mov x0, x20
+    bl mg_mig_build_exact_plan_sha
+    cbnz x0, .Lmrg_nm
+
+6:  // If --apply: verify --expect-plan-sha256 matches plan_sha256, then apply (unless no_op)!
+    ldr x9, [x20, #MG_APPLY]
+    cbz x9, 7f
+    add x0, x20, #MG_EXPECT_SHA
+    add x1, x20, #MG_PLAN_SHA
+    bl mg_str_eq_s
+    cbnz x0, 65f
+    // Plan token mismatch -> SYNC_CONFLICT!
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_mg_err_chg1
+    ldp x0, x1, [x20, #MG_EXPECT_SHA]
+    bl SYM(out_bytes)
+    MG_PUT mg_mg_err_chg2
+    ldp x0, x1, [x20, #MG_PLAN_SHA]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_sync_conflict)
+    b .Lmrg_ret
+
+65: ldr x9, [x20, #MG_NO_OP]
+    cbnz x9, 7f
+    mov x0, x20
+    bl mg_mig_apply_mutation
+    cbnz x0, .Lmrg_ret
+
+7:  // Release locks & emit receipt!
+    mov x0, x19
+    bl mg_release_locks
+    ldr x9, [x19, #MC_IS_JSON]
+    cbz x9, 71f
+    mov x0, x20
+    bl mg_mig_emit_json
+    mov x0, #0
+    b .Lmrg_done
+71: ldr x9, [x19, #MC_IS_QUIET]
+    cbnz x9, 72f
+    mov x0, x20
+    bl mg_mig_emit_text
+72: mov x0, #0
+    b .Lmrg_done
+
+.Lmrg_io:
+    add x1, sp, #96
+    bl SYM(error_os)
+    cbnz x0, .Lmrg_io_fb
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_io)
+    b .Lmrg_ret
+.Lmrg_io_fb:
+    ADDR x0, mg_err_perm
+    mov x1, #mg_err_perm_len
+    bl SYM(error_io)
+    b .Lmrg_ret
+
+.Lmrg_nm:
+    mov x0, #NOT_MINE
+.Lmrg_ret:
+    mov x21, x0
+    mov x0, x19
+    bl mg_release_locks
+    mov x0, x21
+.Lmrg_done:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(256 + STAT_STRUCT)
+    ret
+
+// ============================================================================
+// SECTION 10: sync --reconcile-additive (exact pre-flight, lock & error paths)
+// ============================================================================
+
+// mg_emit_json_syntax_reason(x0=trimmed_p, x1=trimmed_n): emits serde_json syntax diagnostic into g_ctx
+.p2align 2
+mg_emit_json_syntax_reason:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    cbz x20, 1f
+    ldrb w9, [x19]
+    cmp w9, #'{'
+    b.ne 1f
+    // Inside '{': skip ASCII whitespace; check for EOF or non-string key
+    mov x21, #1
+2:  cmp x21, x20
+    b.hs 3f
+    ldrb w9, [x19, x21]
+    cmp w9, #' '
+    b.eq 25f
+    cmp w9, #9
+    b.eq 25f
+    cmp w9, #13
+    b.eq 25f
+    cmp w9, #'"'
+    b.eq 4f
+    cmp w9, #'}'
+    b.eq 4f
+    MG_PUT mg_ra_err_keystr
+    add x0, x21, #1
+    bl SYM(out_u64)
+    b 9f
+25: add x21, x21, #1
+    b 2b
+3:  MG_PUT mg_ra_err_eofobj
+    mov x0, x20
+    bl SYM(out_u64)
+    b 9f
+1:  MG_PUT mg_ra_err_expval
+    mov x0, #1
+    bl SYM(out_u64)
+    b 9f
+4:  ADDR x0, mg_mg_err_badrec
+    add x0, x0, #2                  // skip ": "
+    mov x1, #(mg_mg_err_badrec_len - 2)
+    bl SYM(out_bytes)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// mg_ra_emit_desc(x0=path_p, x1=path_n, x2=role_p, x3=role_n): emits "<role sha256=hex>"
+.p2align 2
+mg_ra_emit_desc:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]: STR sha_hex
+    mov x19, x2                     // role_p
+    mov x20, x3                     // role_n
+    add x2, sp, #32
+    bl mg_wt_sha256_hex
+    MG_PUT_C '<'
+    mov x0, x19
+    mov x1, x20
+    bl SYM(out_bytes)
+    MG_PUT mg_ra_sha_mid
+    ldp x0, x1, [sp, #32]
+    bl SYM(out_bytes)
+    MG_PUT_C '>'
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_ra_take_and_drop(x0=M_CTX *mc, x1=uint64_t hold_kind): if apply, takes lock then immediately releases
+.p2align 2
+mg_ra_take_and_drop:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    add x0, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    mov x0, x19
+    bl mg_release_locks
+    mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_run_rec_add(x0=M_CTX *mc) -> exit status or NOT_MINE (zero locks/writes before sure!)
+.p2align 2
+mg_run_rec_add:
+    sub sp, sp, #(288 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]:  STR canon_dir
+    // [sp, #112..127]: STR abs_db
+    // [sp, #128..143]: STR abs_jsonl
+    // [sp, #144..159]: STR tmp1
+    // [sp, #160..175]: STR tmp2 (also parsed M_REC* at 160)
+    // [sp, #176..199]: M_VEC seen_ids (24) of STR
+    // [sp, #200..215]: STR msg_out
+    // [sp, #216..223]: POLICY *
+    // [sp, #224..231]: is_apply (0/1)
+    // [sp, #288..]:    STAT_STRUCT
+    mov x19, x0                     // mc
+    mov x9, #-1
+    str x9, [x19, #MC_BASE_LOCK_FD]
+    add x0, sp, #96
+    mov x1, #192
+    bl mg_memzero
+    ldr x9, [x19, #MC_OPTS]
+    lsr x9, x9, #SO_B_APPLY
+    and x9, x9, #1
+    str x9, [sp, #224]
+
+    // 1. Discover workspace & standard DB place (read-only, zero locks!)
+    add x0, x19, #MC_SETUP
+    bl SYM(setup_open_base)
+    cbz x0, 1f
+    cmn x0, #1
+    b.ne .Lmra_ret
+    mov x0, x19
+    mov x1, #0
+    bl mg_rec_setup_fallback
+    cbnz x0, .Lmra_ret
+1:  add x0, x19, #MC_SETUP
+    add x1, sp, #216
+    bl SYM(policy_load)
+    cbnz x0, .Lmra_ret
+    bl SYM(setup_db_place)
+    cbnz x0, .Lmra_nm
+    movz x9, #0x7530
+    str x9, [x19, #MC_TIMEOUT_MS]
+    add x0, x19, #MC_TIMEOUT_MS
+    bl SYM(setup_lock_timeout)
+
+    // Canonical paths: abs_db = canon_dir + "/beads.db", abs_jsonl = canon_dir + "/issues.jsonl"
+    ldr x0, [x19, #(MC_SETUP + SU_DIR)]
+    add x1, sp, #96
+    bl SYM(file_canon_dir)
+    cbnz x0, .Lmra_nm
+    ldp x0, x1, [sp, #96]
+    ADDR x2, mg_suf_beads_db
+    bl mg_join_cstr
+    mov x20, x0
+    bl mg_c_len
+    stp x20, x0, [sp, #112]
+    ldp x0, x1, [sp, #96]
+    ADDR x2, mg_suf_issues_j
+    bl mg_join_cstr
+    mov x20, x0
+    bl mg_c_len
+    stp x20, x0, [sp, #128]
+
+    // 2. Inspect beads.db via sys_statat (lstat; note: --reconcile-additive ignores --no-db!)
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_DB)]
+    add x2, sp, #288
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .Lmra_db_enoent
+    tbnz x0, #63, .Lmra_nm
+    add x9, sp, #288
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    mov w11, #MG_S_IFLNK
+    cmp w10, w11
+    b.eq .Lmra_db_syml
+    mov w11, #MG_S_IFREG
+    cmp w10, w11
+    b.ne .Lmra_db_nonreg
+    // Empty file (size == 0) -> requires existing current-schema database!
+    ldr x9, [sp, #(288 + STAT_SIZE_OFF)]
+    cbz x9, .Lmra_db_schema
+    // Try db_open read-only to confirm valid current schema
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    mov x1, x20
+    bl SYM(db_open)
+    cbnz x0, .Lmra_db_schema
+    ldr w9, [x20, #DB_ROOT_ISSUES]
+    cbz w9, .Lmra_db_schema
+
+    // 3. Inspect issues.jsonl via sys_statat (lstat)
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
+    add x2, sp, #288
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq .Lmra_src_enoent
+    tbnz x0, #63, .Lmra_nm
+    add x9, sp, #288
+    MG_LOAD_MODE w10, x9
+    and w10, w10, #MG_S_IFMT
+    mov w11, #MG_S_IFLNK
+    cmp w10, w11
+    b.eq .Lmra_src_syml
+    mov w11, #MG_S_IFREG
+    cmp w10, w11
+    b.ne .Lmra_src_syml
+
+    // 4. Map & strictly parse issues.jsonl (check invalid JSON lines & duplicate issue IDs)
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, x19, #MC_JSONL_RAW
+    bl SYM(file_map)
+    tbnz x0, #63, .Lmra_nm
+    ldp x21, x22, [x19, #MC_JSONL_RAW]
+    add x23, x21, x22               // end
+    mov x24, x21                    // cur
+    mov x25, #0                     // line_no
+41: cmp x24, x23
+    b.hs .Lmra_nm                   // valid DB + valid JSONL -> full AdditiveReconcilePlan not yet ported!
+    add x25, x25, #1
+    mov x26, x24                    // line start
+42: cmp x24, x23
+    b.hs 43f
+    ldrb w9, [x24]
+    cmp w9, #10
+    b.eq 425f
+    add x24, x24, #1
+    b 42b
+425: mov x9, x24
+    add x24, x24, #1
+    b 435f
+43: mov x9, x24
+435: sub x10, x9, x26
+    stp x26, x10, [sp, #144]
+    add x0, sp, #144
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #144]
+    cbz x1, 41b
+    add x2, sp, #160
+    bl mg_parse_merge_line
+    cbnz x0, .Lmra_bad_json
+    // Check duplicate issue id in seen_ids
+    ldr x27, [sp, #160]             // M_REC *
+    add x0, sp, #176
+    mov x1, x27
+    bl mg_strvec_has
+    cbnz x0, .Lmra_dup_id
+    add x0, sp, #176
+    mov x1, #16
+    bl mg_vec_push
+    ldp x9, x10, [x27, #I_ID]
+    stp x9, x10, [x0]
+    b 41b
+
+.Lmra_db_enoent:
+    ldr x9, [sp, #224]
+    cbz x9, 51f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+51: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_insp
+    ldp x0, x1, [sp, #112]
+    ADDR x2, mg_ra_role_db
+    mov x3, #mg_ra_role_db_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_enoent
+    b .Lmra_emit_cfg
+
+.Lmra_db_syml:
+    ldr x9, [sp, #224]
+    cbz x9, 52f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+52: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_syml_db
+    ldp x0, x1, [sp, #112]
+    ADDR x2, mg_ra_role_db
+    mov x3, #mg_ra_role_db_len
+    bl mg_ra_emit_desc
+    b .Lmra_emit_cfg
+
+.Lmra_db_nonreg:
+    ldr x9, [sp, #224]
+    cbz x9, 53f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+53: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_reg_db
+    ldp x0, x1, [sp, #112]
+    ADDR x2, mg_ra_role_db
+    mov x3, #mg_ra_role_db_len
+    bl mg_ra_emit_desc
+    b .Lmra_emit_cfg
+
+.Lmra_db_schema:
+    ldr x9, [sp, #224]
+    cbz x9, 54f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+54: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_schema
+    ldp x0, x1, [sp, #112]
+    ADDR x2, mg_ra_role_db
+    mov x3, #mg_ra_role_db_len
+    bl mg_ra_emit_desc
+    b .Lmra_emit_cfg
+
+.Lmra_src_syml:
+    ldr x9, [sp, #224]
+    cbz x9, 55f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+55: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_pol1
+    ldp x0, x1, [sp, #128]
+    ADDR x2, mg_ra_role_src
+    mov x3, #mg_ra_role_src_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_pol2
+    b .Lmra_emit_cfg
+
+.Lmra_src_enoent:
+    ldr x9, [sp, #224]
+    cbz x9, 56f
+    mov x0, x19
+    mov x1, #HOLD_THREE
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_open
+    b 565f
+56: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_canon
+565: ldp x0, x1, [sp, #128]
+    ADDR x2, mg_ra_role_src
+    mov x3, #mg_ra_role_src_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_enoent
+    b .Lmra_emit_cfg
+
+.Lmra_bad_json:
+    ldr x9, [sp, #224]
+    cbz x9, 57f
+    mov x0, x19
+    mov x1, #HOLD_THREE
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+57: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_badj1
+    mov x0, x25
+    bl SYM(out_u64)
+    MG_PUT mg_ra_err_col_sp
+    ldp x0, x1, [sp, #144]
+    bl mg_emit_json_syntax_reason
+    b .Lmra_emit_cfg
+
+.Lmra_dup_id:
+    ldr x9, [sp, #224]
+    cbz x9, 58f
+    mov x0, x19
+    mov x1, #HOLD_THREE
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+58: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_dup1
+    ldp x0, x1, [x27, #I_ID]
+    bl SYM(out_bytes)
+    MG_PUT mg_ra_err_dup2
+    mov x0, x25
+    bl SYM(out_u64)
+
+.Lmra_emit_cfg:
+    mov x0, x22
+    add x1, sp, #200
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #200]
+    bl SYM(error_config)
+    b .Lmra_ret
+
+.Lmra_nm:
+    mov x0, #NOT_MINE
+.Lmra_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(288 + STAT_STRUCT)
+    ret
+
+// ============================================================================
 // ENTRYPOINT: int64_t cmd_sync_three(const LINE *line, uint64_t modes, uint64_t opts)
 // ============================================================================
 FN(cmd_sync_three)
@@ -10086,13 +19454,36 @@ FN(cmd_sync_three)
 
     // Dispatch by mode bit
     tbnz x21, #SM_B_MERGE, .Lcst_merge
-    // reconcile, reconcile-additive, witness, migrate: next steps
+    tbnz x21, #SM_B_RECONCILE, .Lcst_reconcile
+    tbnz x21, #SM_B_WITNESS, .Lcst_witness
+    tbnz x21, #SM_B_MIGRATE, .Lcst_migrate
+    tbnz x21, #SM_B_REC_ADD, .Lcst_rec_add
     mov x0, #NOT_MINE
     b .Lcst_ret
 
 .Lcst_merge:
     mov x0, x19
     bl mg_run_merge
+    b .Lcst_ret
+
+.Lcst_reconcile:
+    mov x0, x19
+    bl mg_run_reconcile
+    b .Lcst_ret
+
+.Lcst_witness:
+    mov x0, x19
+    bl mg_run_witness
+    b .Lcst_ret
+
+.Lcst_migrate:
+    mov x0, x19
+    bl mg_run_migrate
+    b .Lcst_ret
+
+.Lcst_rec_add:
+    mov x0, x19
+    bl mg_run_rec_add
 
 .Lcst_ret:
     ldp x21, x22, [sp, #32]
