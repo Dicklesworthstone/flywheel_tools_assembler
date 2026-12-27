@@ -3,9 +3,7 @@
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
-#include "line.h"
 #include "db.h"
-#include "page.h"
 
 // A list that grows: address, how many, room for how many
 #define V_P 0
@@ -568,12 +566,6 @@ FN(store_ready)
     cbnz x0, 8f
     ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 8f
-    // If --no-auto-import (CLI/env/config) or --allow-stale is set, br answers from the DB as-is without importing!
-    bl SYM(setup_no_auto_import)
-    cbnz x0, 8f
-    mov w0, #OPT_ALLOW_STALE
-    bl SYM(line_global)
-    cbnz x0, 8f
     add x0, x21, #M_UNIMPORTED
     ADDR x1, rw_true
     mov x2, #4
@@ -697,74 +689,39 @@ END(store_unchanged)
 
 // rw_db(x0 = SETUP *): the DB, open and allowed to answer, or 0
 rw_db:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
+    str x21, [sp, #32]
     mov x19, x0
     ldr x20, [x19, #SU_OPENED]
     cbnz x20, 8f
     mov x0, #SN_SIZE
     bl SYM(arena_alloc)
-    mov x22, x0                     // snap
-    str x19, [x22, #SN_SETUP]
+    mov x21, x0
+    str x19, [x21, #SN_SETUP]
     mov x0, x19
-    add x1, x22, #SN_BYTES
+    add x1, x21, #SN_BYTES
     bl rw_look
     ADDR x9, SYM(g_ctx)
-    str x22, [x9, #CTX_SNAP]
+    str x21, [x9, #CTX_SNAP]
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
     ldr x0, [x19, #SU_DB]
     mov x1, x21
     bl SYM(db_open)
-    cbnz x0, 1f
-    mov x0, x21
-    mov x1, x19
-    bl SYM(store_ready)
-    cbz x0, 7f
-1:  // DB needs auto-import (stale/unreceipted JSONL or <19 schema): check eligibility before touching disk!
-    ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 8f
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbnz x9, #1, 8f                 // F_NO_DB
-    bl SYM(setup_db_place)
-    cbnz x0, 8f                     // must be DB_PLACE_STANDARD (0)
-    bl SYM(setup_no_auto_import)
-    cbnz x0, 8f
-    mov w0, #OPT_ALLOW_STALE
-    bl SYM(line_global)
-    cbnz x0, 8f
-    // Attempt auto-import under locks (returns 0 iff DB committed or already current; else NOT_MINE/1)
-    mov x0, x19
-    mov x1, #0
-    mov x2, #IMPF_IS_AUTO
-    mov x3, #IMPO_DEFAULT
-    mov x4, #0
-    mov x5, #0
-    bl SYM(import_jsonl_to_db)
-    cbnz x0, 8f
-    // Re-snapshot CTX_SNAP AFTER our own commit so store_unchanged() checks only external writers!
-    mov x0, x19
-    add x1, x22, #SN_BYTES
-    bl rw_look
-    // Re-open freshly imported/upgraded DB!
-    ldr x0, [x19, #SU_DB]
-    mov x1, x21
-    bl SYM(db_open)
-    cbnz x0, 8f
+    cbnz x0, 8f                     // x20 is 0
     mov x0, x21
     mov x1, x19
     bl SYM(store_ready)
     cbnz x0, 8f
-7:  mov x20, x21
+    mov x20, x21
     str x20, [x19, #SU_OPENED]
 8:  mov x0, x20
-    ldp x21, x22, [sp, #32]
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #48
     ret
 
 // rw_issue_row(x0 = DB_ROW, x1 = W_*): one more ISSUE in the list

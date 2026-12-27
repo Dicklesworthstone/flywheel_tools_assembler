@@ -24,6 +24,7 @@ void *arena_alloc(uint64_t size);                                /* zeroed, alig
 void out_bytes(const void *p, uint64_t n);                       /* behind the answer */
 int64_t file_map(const char *path, STR *out);                    /* 0 or -errno */
 const char *env_find(const char *name);                          /* env_find("TMPDIR="): the value, or 0 */
+int64_t c_equal(const char *a, const char *b);                   /* 1 if they are the same text */
 
 /* line.S, setup.S: lane 1. Command IDs (CMD_*) and option slots (OPT_*) are in include/line.h. */
 typedef struct { const char *name; uint32_t takes_value; uint32_t slot; } OPTION;   /* "--limit" or "-n"; a 0 name ends a table */

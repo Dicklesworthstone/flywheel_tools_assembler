@@ -3890,7 +3890,7 @@ FN(cmd_comments)
     bl SYM(error_validation)
     b 10f
 0:  ldr x0, [x21]
-    ADDR x2, lit_list
+    ADDR x1, lit_list
     bl SYM(c_equal)
     cbz x0, 1f
     add x21, x21, #8

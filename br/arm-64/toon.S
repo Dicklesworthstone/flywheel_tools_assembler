@@ -1893,11 +1893,11 @@ FN(format_flags)
     mov x20, #0
     cbz x0, 2f
     mov x19, x0
-    ADDR x2, tn_toon_z
+    ADDR x1, tn_toon_z
     bl SYM(c_equal)
     cbnz x0, 3f
     mov x0, x19
-    ADDR x2, tn_csv_z
+    ADDR x1, tn_csv_z
     bl SYM(c_equal)
     cbz x0, 9f
     b 4f

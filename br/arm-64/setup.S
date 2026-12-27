@@ -7911,7 +7911,7 @@ FN(setup_open)
     cbnz w1, .su_probe_jsonl        // NO_COLOR non-empty disables color
 1:  ldr x0, [x20, #SC_ENV_TERM]
     cbz x0, .su_fail
-    ADDR x2, str_term_dumb
+    ADDR x1, str_term_dumb
     bl SYM(c_equal)
     cbz x0, .su_fail                // not exact "dumb" -> br emits ANSI colors -> NOT_MINE
 

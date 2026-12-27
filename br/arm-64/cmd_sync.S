@@ -2096,8 +2096,7 @@ sy_validate_mode_args:
 512: cmp x9, x24
     b.hs 514f
     ldr x0, [x23, x9, lsl #3]
-    ldr x2, [x23, x24, lsl #3]
-    // Preserve x9 across c_equal? c_equal is leaf (clobbers x0,x2,w3,w4) — still avoid relying on x9! Use stack [sp,#64]!
+    ldr x1, [x23, x24, lsl #3]
     str x9, [sp, #64]
     bl SYM(c_equal)
     ldr x9, [sp, #64]

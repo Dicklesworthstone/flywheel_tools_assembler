@@ -76,8 +76,8 @@ FN(br_main)
     cbz x21, 8f
     ldr x0, [x19, #CTX_ARGV]
     ldr x21, [x0, x21, lsl #3]      // the command word
-1:  ldr x2, [x20]
-    cbz x2, 8f
+1:  ldr x1, [x20]
+    cbz x1, 8f
     mov x0, x21
     bl SYM(c_equal)
     cbnz x0, 4f
@@ -137,10 +137,10 @@ FN(out_as_note)
     ret
 END(out_as_note)
 
-// c_equal(C string, -, C string)
+// int64_t c_equal(const char *a, const char *b): 1 if they are the same text
 FN(c_equal)
 1:  ldrb w3, [x0], #1
-    ldrb w4, [x2], #1
+    ldrb w4, [x1], #1
     cmp w3, w4
     b.ne 2f
     cbnz w3, 1b

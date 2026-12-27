@@ -2677,14 +2677,14 @@ dep_cmd_list:
     bl SYM(line_value)
     cbz x0, 2f
     mov x20, x0
-    ADDR x2, dp_lit_up
+    ADDR x1, dp_lit_up
     bl SYM(c_equal)
     cbz x0, 1f
     mov x9, #DIR_UP
     str x9, [sp, #96]
     b 2f
 1:  mov x0, x20
-    ADDR x2, dp_lit_both
+    ADDR x1, dp_lit_both
     bl SYM(c_equal)
     cbz x0, 2f
     mov x9, #DIR_BOTH
@@ -3366,14 +3366,14 @@ dep_cmd_tree:
     bl SYM(line_value)
     cbz x0, 2f
     mov x20, x0
-    ADDR x2, dp_lit_up
+    ADDR x1, dp_lit_up
     bl SYM(c_equal)
     cbz x0, 1f
     mov x9, #DIR_UP
     str x9, [sp, #96]
     b 2f
 1:  mov x0, x20
-    ADDR x2, dp_lit_both
+    ADDR x1, dp_lit_both
     bl SYM(c_equal)
     cbz x0, 2f
     mov x9, #DIR_BOTH
