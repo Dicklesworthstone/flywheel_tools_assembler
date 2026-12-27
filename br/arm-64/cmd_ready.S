@@ -298,6 +298,7 @@ cmd_common:
     cbnz w10, .Lcc_clock
     ldr w11, [x19, #RS_IS_QUIET]
     cbnz w11, .Lcc_clock
+    cbz w21, .Lcc_clock                 // ready: empty result prints plain ready_text even on TTY
     mov x0, #1
     bl SYM(sys_isatty)
     cbnz x0, .Lcc_not_mine
@@ -2527,6 +2528,9 @@ emit_ready_text:
     b .Lert_ok
 
 .Lert_nonempty:
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cbnz x0, .Lert_bad
     ADDR x0, t_ready_hdr
     mov x1, #t_ready_hdr_len
     bl SYM(out_bytes)

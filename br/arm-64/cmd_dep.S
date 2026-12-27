@@ -1010,16 +1010,29 @@ dp_decode_utf8_norm:
 // dp_emit_dep_type_err(x0 = raw.p, x1 = raw.n) -> br exit status (VALIDATION_FAILED, 4).
 .p2align 2
 dp_emit_dep_type_err:
-    stp x29, x30, [sp, #-112]!
+    mov x2, #0
+    b dp_emit_dep_type_err_wrapped
+
+// dp_emit_dep_type_err_wrapped(x0 = raw.p, x1 = raw.n, x2 = const STR *wrap_ctx_or_null) -> status 4.
+.p2align 2
+dp_emit_dep_type_err_wrapped:
+    sub sp, sp, #288
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..95]  = STR hint
-    // [sp, #96..111] = scratch
+    // [sp, #80..95]   = STR hint
+    // [sp, #96..111]  = scratch
+    // [sp, #112..119] = wrap_ctx ptr (const STR * or 0)
+    // [sp, #128..191] = STR jvals[4] (64B)
+    // [sp, #192..223] = const char *keys[4] (32B)
+    // [sp, #224..239] = STR ctx_json
+    // [sp, #240..287] = STR msg_parts[3] (48B)
     mov x19, x0                     // raw.p
     mov x20, x1                     // raw.n
+    str x2, [sp, #112]              // wrap_ctx
     bl dp_clear_toon
 
     // Build reason: "Unknown dependency type: '" + raw + "'. Allowed types: " + dp_dt_list (26 + 18 + 131 + 1 = 176)
@@ -1255,16 +1268,57 @@ dp_emit_dep_type_err:
     add x26, x26, #1
     stp x25, x26, [sp, #80]
 
-80: ADDR x0, dp_fld_type
+80: ldr x23, [sp, #112]             // wrap_ctx
+    cbnz x23, 85f
+    ADDR x0, dp_fld_type
     mov x1, x21
     mov x2, x22
     add x3, sp, #80
     bl SYM(error_validation_hint)
-    ldp x25, x26, [sp, #64]
+    b 89f
+85: ADDR x0, dp_fld_type
+    mov x1, #4
+    add x2, sp, #128
+    bl SYM(err_jtext)
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #144
+    bl SYM(err_jtext)
+    ldp x0, x1, [sp, #80]
+    add x2, sp, #160
+    bl SYM(err_jtext)
+    ldp x0, x1, [x23]
+    add x2, sp, #176
+    bl SYM(err_jtext)
+    ADDR x9, dw_k_field
+    ADDR x10, dw_k_reason
+    stp x9, x10, [sp, #192]
+    ADDR x9, dw_k_hint
+    ADDR x10, dw_k_wrap
+    stp x9, x10, [sp, #208]
+    add x0, sp, #192
+    add x1, sp, #128
+    mov x2, #4
+    add x3, sp, #224
+    bl SYM(err_ctx_object)
+    ldp x9, x10, [x23]
+    stp x9, x10, [sp, #240]
+    ADDR x9, dw_e_imp_valp
+    mov x10, #dw_e_imp_valp_len
+    stp x9, x10, [sp, #256]
+    stp x21, x22, [sp, #272]
+    ADDR x0, dw_ec_val
+    add x1, sp, #240
+    mov x2, #3
+    add x3, sp, #80
+    add x4, sp, #224
+    bl SYM(error_put)
+89: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp]
+    add sp, sp, #288
     ret
 
 // dp_check_env_word(x0 = "NAME=") -> 0 none/other, 1 json, 2 toon.
@@ -5835,10 +5889,2898 @@ dep_cmd_graph:
     ret
 
 // ============================================================================
+// Write subcommands: `br dep add`, `br dep remove`, `br dep import` (fta-fyk.5.3)
+// Rules: SPEC.md S18, S26.13-S26.17, S47.
+// ============================================================================
+
+// WRITE_CTX offsets (matching write.S)
+#define WC_SET          0
+#define WC_CHANGE       8
+#define WC_CH_PAGER     8
+#define WC_CH_DB        16
+#define WC_CH_SETUP     24
+#define WC_CH_ACTOR     32
+#define WC_CH_NOW       48
+#define WC_IS_NO_DB     72
+#define WC_HAS_WISP     80
+#define WC_CHANGED      88
+#define WC_NCHANGED     96
+#define WC_TOUCHED      104
+#define WC_SIZE         128
+
+#define IDR_FLAG_EXT    1
+
+// JSONV offsets (matching api.h / jsonv.S)
+#define JV_NULL         0
+#define JV_STR          5
+#define JV_ARRAY        6
+#define JV_OBJECT       7
+#define JV_KIND         0
+#define JV_A            8
+#define JV_B            16
+#define JV_SIZE         24
+#define JVKV_KEY        0
+#define JVKV_VAL        16
+#define JVKV_SIZE       40
+#define JVERR_MSG       0
+#define JVERR_LINE      16
+#define JVERR_COL       24
+#define JVERR_SIZE      32
+
+// Actions for dep add / dep remove
+#define ACT_ADDED       1
+#define ACT_EXISTS      2
+#define ACT_REMOVED     3
+#define ACT_NOT_FOUND   4
+
+// DA_CTX (for dep add / dep remove callback, 176 bytes)
+#define DA_RAW_ID       0      // const char *
+#define DA_RAW_TGT      8      // const char *
+#define DA_RAW_KIND     16     // const char * (0 if absent)
+#define DA_RAW_META     24     // const char * (0 if absent)
+#define DA_RES_ID       32     // STR (16)
+#define DA_RES_TGT      48     // STR (16)
+#define DA_RES_KIND     64     // STR (16)
+#define DA_ACTION       80     // u64 (ACT_*)
+#define DA_AFTER_PTR    88     // const ISSUE *[1]
+#define DA_ID_RES       96     // ID_RES (48)
+#define DA_SIZE         160
+
+// Parsed import edge (48 bytes)
+#define IE_SRC          0      // STR (16)
+#define IE_DST          16     // STR (16)
+#define IE_KIND         32     // STR (16)
+#define IE_SIZE         48
+
+// DI_CTX (for dep import callback, 64 bytes)
+#define DI_PATH         0      // const char *
+#define DI_PATH_N       8      // u64
+#define DI_IMPORTED     16     // u64
+#define DI_TOTAL        24     // u64
+#define DI_SIZE         32
+
+RODATA
+dw_fld_iid:      .asciz "issue_id"
+dw_fld_did:      .asciz "depends_on_id"
+dw_fld_meta:     .asciz "metadata"
+dw_fld_dtype:    .asciz "dep_type"
+dw_fld_jsonl:    .asciz "jsonl"
+dw_fld_path:     .asciz "path"
+
+dw_lit_blocks:   .asciz "blocks"
+dw_lit_unknown:  .ascii "unknown"
+dw_lit_id_k:     .ascii "id"
+dw_lit_iid_k:    .ascii "issue_id"
+dw_lit_did_k:    .ascii "depends_on_id"
+dw_lit_type_k:   .ascii "type"
+dw_lit_dtype_k:  .ascii "dep_type"
+dw_lit_deps_k:   .ascii "dependencies"
+
+TEXT_LIT dw_j_st_ok,     "{\"status\":\"ok\",\"issue_id\":"
+TEXT_LIT dw_j_st_ex,     "{\"status\":\"exists\",\"issue_id\":"
+TEXT_LIT dw_j_st_nf,     "{\"status\":\"not_found\",\"issue_id\":"
+TEXT_LIT dw_j_did,       ",\"depends_on_id\":"
+TEXT_LIT dw_j_type,      ",\"type\":"
+TEXT_LIT dw_j_act_add,   ",\"action\":\"added\"}\n"
+TEXT_LIT dw_j_act_ex,    ",\"action\":\"already_exists\"}\n"
+TEXT_LIT dw_j_act_rem,   ",\"action\":\"removed\"}\n"
+TEXT_LIT dw_j_act_nf,    ",\"action\":\"not_found\"}\n"
+
+TEXT_LIT dw_t_added,     "\xe2\x9c\x93 Added dependency: "
+TEXT_LIT dw_t_removed,   "\xe2\x9c\x93 Removed dependency: "
+TEXT_LIT dw_t_exists,    "Dependency already exists: "
+TEXT_LIT dw_t_warn_nf,   "Warning: Dependency not found: "
+TEXT_LIT dw_t_uni_arr,   " \xe2\x86\x92 "
+TEXT_LIT dw_t_rparen_nl, ")\n"
+
+TEXT_LIT dw_j_imp1,      "{\"status\":\"ok\",\"input_path\":"
+TEXT_LIT dw_j_imp2,      ",\"imported\":"
+TEXT_LIT dw_j_imp3,      ",\"skipped\":"
+TEXT_LIT dw_j_imp4,      ",\"total_edges\":"
+TEXT_LIT dw_j_imp5,      ",\"action\":\"imported\"}\n"
+TEXT_LIT dw_t_imp1,      "\xe2\x9c\x93 Imported "
+TEXT_LIT dw_t_imp2,      " dependencies from "
+TEXT_LIT dw_t_imp3,      " ("
+TEXT_LIT dw_t_imp4,      " skipped)\n"
+
+// Error message fragments
+TEXT_LIT dw_e_meta1,     "dependency metadata must be valid JSON for "
+TEXT_LIT dw_e_meta2,     " (type="
+TEXT_LIT dw_e_meta3,     "); found "
+TEXT_LIT dw_e_par_loc,   "parent-child dependencies must link local issues: "
+TEXT_LIT dw_e_tomb_add,  "cannot add dependency from tombstone issue: "
+TEXT_LIT dw_e_tomb_dep,  "cannot depend on tombstone issue: "
+TEXT_LIT dw_e_tomb_rem,  "cannot remove dependency from tombstone issue: "
+TEXT_LIT dw_e_par_has1,  "issue "
+TEXT_LIT dw_e_par_has2,  " already has parent "
+TEXT_LIT dw_e_par_has3,  "; clear or replace the existing parent before adding "
+TEXT_LIT dw_e_par_mul,   " has multiple imported parents: "
+TEXT_LIT dw_e_and,       " and "
+TEXT_LIT dw_e_cyc1,      "Adding dependency "
+TEXT_LIT dw_e_cyc2,      " would create a cycle"
+TEXT_LIT dw_e_mul_t1,    "multiple dependency types connect "
+TEXT_LIT dw_e_mul_t2,    " to "
+TEXT_LIT dw_e_mul_t3,    "; specify --type to remove one relationship"
+TEXT_LIT dw_e_imp_no1,   "dependency import file '"
+TEXT_LIT dw_e_imp_no2,   "' did not contain any dependency edges"
+TEXT_LIT dw_e_imp_ln,    "invalid dependency JSONL at line "
+TEXT_LIT dw_e_imp_dl,    "dependency JSONL line "
+TEXT_LIT dw_e_imp_emp,   " contains an empty issue id"
+TEXT_LIT dw_e_imp_noown, " has a dependencies array but no id or issue_id"
+TEXT_LIT dw_e_imp_badt,  " has an invalid type"
+TEXT_LIT dw_e_imp_valp,  ": Validation failed: type: "
+dw_k_field:     .asciz "field"
+dw_k_reason:    .asciz "reason"
+dw_k_hint:      .asciz "hint"
+dw_k_wrap:      .asciz "wrapper_context"
+dw_ec_val:      .asciz "VALIDATION_FAILED"
+TEXT_LIT dw_e_imp_shape, " must contain either issue_id + depends_on_id or an issue record with dependencies"
+
+TEXT
+
+// dw_cat(x0 = const STR *parts, x1 = nparts, x2 = STR *out): concatenates parts into arena.
+.p2align 2
+dw_cat:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #0                     // total_len
+    mov x9, #0
+1:  cmp x9, x20
+    b.hs 2f
+    add x10, x19, x9, lsl #4
+    ldr x11, [x10, #8]
+    add x22, x22, x11
+    add x9, x9, #1
+    b 1b
+2:  add x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x9, #0                      // out pos
+    mov x10, #0                     // part i
+3:  cmp x10, x20
+    b.hs 5f
+    add x11, x19, x10, lsl #4
+    ldp x12, x13, [x11]
+    mov x14, #0
+4:  cmp x14, x13
+    b.hs 45f
+    ldrb w15, [x12, x14]
+    strb w15, [x0, x9]
+    add x9, x9, #1
+    add x14, x14, #1
+    b 4b
+45: add x10, x10, #1
+    b 3b
+5:  strb wzr, [x0, x22]
+    stp x0, x22, [x21]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_u64_str(x0 = u64 val, x1 = STR *out): decimal ASCII in arena.
+.p2align 2
+dw_u64_str:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63] = reversed digits
+    mov x19, x0
+    mov x20, x1
+    mov x9, #0
+    mov x10, #10
+    cbnz x19, 1f
+    mov w11, #'0'
+    strb w11, [sp, #32]
+    mov x9, #1
+    b 2f
+1:  cbz x19, 2f
+    udiv x11, x19, x10
+    msub x12, x11, x10, x19
+    add w12, w12, #'0'
+    add x13, sp, #32
+    strb w12, [x13, x9]
+    add x9, x9, #1
+    mov x19, x11
+    b 1b
+2:  mov x19, x9                     // len
+    add x0, x19, #1
+    bl SYM(arena_alloc)
+    add x10, sp, #32
+    mov x11, #0
+3:  cmp x11, x19
+    b.hs 4f
+    sub x12, x19, #1
+    sub x12, x12, x11
+    ldrb w13, [x10, x12]
+    strb w13, [x0, x11]
+    add x11, x11, #1
+    b 3b
+4:  strb wzr, [x0, x19]
+    stp x0, x19, [x20]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_trim_utf8(x0 = p, x1 = n, x2 = STR *out): trims leading and trailing Unicode whitespace.
+.p2align 2
+dw_trim_utf8:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    add x20, x0, x1
+    mov x21, x2
+    cbz x1, 5f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x19, x0
+1:  cmp x19, x20
+    b.hs 5f
+    mov x22, #3
+2:  sub x9, x20, x19
+    cmp x9, x22
+    b.lo 3f
+    sub x0, x20, x22
+    mov x1, x20
+    bl SYM(white)
+    cmp x0, x22
+    b.ne 3f
+    sub x20, x20, x22
+    b 1b
+3:  sub x22, x22, #1
+    cbnz x22, 2b
+5:  sub x9, x20, x19
+    stp x19, x9, [x21]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dw_copy_issue(x0 = const ISSUE *src, x1 = ISSUE *dst). Leaf.
+.p2align 2
+dw_copy_issue:
+    mov x9, #0
+1:  add x10, x0, x9
+    ldp q0, q1, [x10]
+    add x11, x1, x9
+    stp q0, q1, [x11]
+    add x9, x9, #32
+    cmp x9, #ISSUE_SIZE
+    b.lo 1b
+    ret
+
+// dw_copy_dep(x0 = const DEP *src, x1 = DEP *dst). Leaf.
+.p2align 2
+dw_copy_dep:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    stp q0, q1, [x1]
+    stp q2, q3, [x1, #32]
+    ldp q0, q1, [x0, #64]
+    ldp q2, q3, [x0, #96]
+    stp q0, q1, [x1, #64]
+    stp q2, q3, [x1, #96]
+    ret
+
+// dw_load_full_issue(x0 = WRITE_CTX *wc, x1 = u64 idx, x2 = ISSUE *out) -> 0 or NOT_MINE.
+.p2align 2
+dw_load_full_issue:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // wc
+    mov x20, x1                     // idx
+    mov x21, x2                     // out
+    ldr x9, [x19, #WC_SET]
+    ldr x9, [x9, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x9, x20, x10, x9           // &set.issues[idx]
+    ldr x10, [x19, #WC_IS_NO_DB]
+    cbz x10, 1f
+    mov x0, x9
+    mov x1, x21
+    bl dw_copy_issue
+    mov x0, #0
+    b 9f
+1:  ldr x0, [x19, #WC_CH_SETUP]
+    ldp x1, x2, [x9, #I_ID]
+    mov x3, x21
+    bl SYM(issue_one)
+    cbz x0, 9f
+    mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dw_set_updated_now(x0 = ISSUE *iss, x1 = const DATE *now): updates I_UPDATED_AT/SEC/NS and clears I_RAW bit 13.
+.p2align 2
+dw_set_updated_now:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // iss
+    mov x20, x1                     // now
+    mov x0, x20
+    add x1, x19, #I_UPDATED_AT
+    bl SYM(write_date_str)
+    ldr x9, [x19, #I_RAW]
+    mov x10, #(1 << 13)             // I_UPDATED_AT / 16 = 208 / 16 = 13
+    bic x9, x9, x10
+    str x9, [x19, #I_RAW]
+    ldr x9, [x20]                   // sec
+    ldr w10, [x20, #8]              // ns
+    str x9, [x19, #I_UPDATED_SEC]
+    str w10, [x19, #I_UPDATED_NS]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_is_reached(x0 = const SET *set, x1 = u32 from, x2 = u32 goal) -> x0 = 1 if goal reachable from `from`
+// in blocking+parent-child graph within min(N, 500) hops, else 0 (exact match to dep.rt::is_reached).
+.p2align 2
+dw_is_reached:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]  = fwd_off
+    // [sp, #104] = fwd_dst
+    mov x19, x0                     // set
+    uxtw x20, w1                    // from
+    uxtw x21, w2                    // goal
+    cmp x20, x21
+    b.eq 80f                        // 0 hops!
+    ldp x22, x23, [x19, #S_ISSUES]  // issues, N
+    cbz x23, 90f
+
+    // Build all blocking+parent-child arcs
+    mov x9, x22
+    mov x10, x23
+    mov x24, #1
+1:  cbz x10, 2f
+    ldr w11, [x9, #I_NDEPS]
+    add x24, x24, x11
+    add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 1b
+2:  lsl x0, x24, #3
+    bl SYM(arena_alloc)
+    mov x24, x0                     // arcs
+    mov x25, #0                     // narcs
+    mov x26, #0                     // u = 0..N-1
+3:  cmp x26, x23
+    b.hs 6f
+    mov x9, #ISSUE_SIZE
+    madd x9, x26, x9, x22
+    ldr x27, [x9, #I_DEPS]
+    ldr w28, [x9, #I_NDEPS]
+4:  cbz w28, 5f
+    ldp x0, x1, [x27, #D_TYPE]
+    bl SYM(link_kind)
+    cbz x0, 45f
+    str x0, [sp, #96]
+    mov x0, x19
+    ldp x1, x2, [x27, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 45f
+    ldr x9, [sp, #96]
+    cmp x9, #2
+    csel x10, x0, x26, eq
+    csel x11, x26, x0, eq
+    add x12, x24, x25, lsl #3
+    stp w10, w11, [x12]
+    add x25, x25, #1
+45: add x27, x27, #DEP_SIZE
+    sub w28, w28, #1
+    b 4b
+5:  add x26, x26, #1
+    b 3b
+6:  cbz x25, 90f
+
+    mov x0, x24
+    mov x1, x25
+    mov x2, x23
+    add x3, sp, #96
+    add x4, sp, #104
+    bl dc_build_csr
+
+    // Level-synchronous BFS up to min(N, 500) hops
+    mov x0, x23
+    bl SYM(arena_alloc)
+    mov x24, x0                     // visited[N]
+    lsl x0, x23, #2
+    bl SYM(arena_alloc)
+    mov x25, x0                     // cur_q
+    lsl x0, x23, #2
+    bl SYM(arena_alloc)
+    mov x26, x0                     // next_q
+    mov w9, #1
+    strb w9, [x24, x20]
+    str w20, [x25]
+    mov x27, #1                     // cur_len
+    mov x28, #500
+    cmp x23, x28
+    csel x28, x23, x28, lo          // max_hops = min(N, 500)
+    ldr x11, [sp, #96]              // fwd_off
+    ldr x12, [sp, #104]             // fwd_dst
+7:  cbz x28, 90f
+    cbz x27, 90f
+    mov x9, #0                      // next_len
+    mov x10, #0                     // i = 0..cur_len-1
+8:  cmp x10, x27
+    b.hs 10f
+    ldr w13, [x25, x10, lsl #2]
+    add x14, x11, x13, lsl #2
+    ldp w15, w16, [x14]
+9:  cmp w15, w16
+    b.hs 95f
+    ldr w17, [x12, x15, lsl #2]
+    add w15, w15, #1
+    cmp w17, w21
+    b.eq 80f                        // reached goal!
+    ldrb w0, [x24, x17]
+    cbnz w0, 9b
+    mov w0, #1
+    strb w0, [x24, x17]
+    str w17, [x26, x9, lsl #2]
+    add x9, x9, #1
+    b 9b
+95: add x10, x10, #1
+    b 8b
+10: mov x13, x25
+    mov x25, x26
+    mov x26, x13
+    mov x27, x9
+    sub x28, x28, #1
+    b 7b
+
+80: mov x0, #1
+    b 99f
+90: mov x0, #0
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// dw_find_cycle_witness(x0 = const SET *set, x1 = const ARC *extra, x2 = nextra, x3 = STR *witness_out) -> 1 if cycle else 0.
+// Builds blocking+parent-child graph (existing + extra), finds lexicographically smallest cycle witness (matching links.rt).
+.p2align 2
+dw_find_cycle_witness:
+    sub sp, sp, #240
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]  = witness_out
+    // [sp, #104] = fwd_off
+    // [sp, #112] = fwd_dst
+    // [sp, #120] = rev_off
+    // [sp, #128] = rev_dst
+    // [sp, #136] = order[N]
+    // [sp, #144] = seen[N]
+    // [sp, #152] = bfs_buf (4*N*4B)
+    // [sp, #160] = dwc ptr
+    // [sp, #168] = narcs
+    // [sp, #176] = extra
+    // [sp, #184] = nextra
+    // [sp, #192] = best_path (u32 *)
+    // [sp, #200] = best_len
+    // [sp, #208] = cur_len (u32)
+    mov x19, x0                     // set
+    str x1, [sp, #176]
+    str x2, [sp, #184]
+    str x3, [sp, #96]
+    stp xzr, xzr, [x3]
+    str xzr, [sp, #192]
+    str xzr, [sp, #200]
+
+    ldp x20, x21, [x19, #S_ISSUES]  // issues, N
+    cbz x21, .dfcw_none
+
+    // Upper bound on arcs = sum(I_NDEPS) + nextra
+    mov x9, x20
+    mov x10, x21
+    ldr x22, [sp, #184]
+    add x22, x22, #1
+1:  cbz x10, 2f
+    ldr w11, [x9, #I_NDEPS]
+    add x22, x22, x11
+    add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 1b
+2:  lsl x0, x22, #3
+    bl SYM(arena_alloc)
+    mov x23, x0                     // fwd_arcs
+    lsl x0, x22, #3
+    bl SYM(arena_alloc)
+    mov x24, x0                     // rev_arcs
+    mov x25, #0                     // narcs
+
+    mov x26, #0
+3:  cmp x26, x21
+    b.hs 6f
+    mov x9, #ISSUE_SIZE
+    madd x9, x26, x9, x20
+    ldr x27, [x9, #I_DEPS]
+    ldr w28, [x9, #I_NDEPS]
+4:  cbz w28, 5f
+    ldp x0, x1, [x27, #D_TYPE]
+    bl SYM(link_kind)
+    cbz x0, 45f
+    str x0, [sp, #168]
+    mov x0, x19
+    ldp x1, x2, [x27, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 45f
+    ldr x9, [sp, #168]
+    cmp x9, #2
+    csel x10, x0, x26, eq
+    csel x11, x26, x0, eq
+    add x12, x23, x25, lsl #3
+    stp w10, w11, [x12]
+    add x12, x24, x25, lsl #3
+    stp w11, w10, [x12]
+    add x25, x25, #1
+45: add x27, x27, #DEP_SIZE
+    sub w28, w28, #1
+    b 4b
+5:  add x26, x26, #1
+    b 3b
+6:  // Append extra_arcs
+    ldr x9, [sp, #176]
+    ldr x10, [sp, #184]
+    mov x11, #0
+7:  cmp x11, x10
+    b.hs 8f
+    add x12, x9, x11, lsl #3
+    ldp w13, w14, [x12]
+    add x12, x23, x25, lsl #3
+    stp w13, w14, [x12]
+    add x12, x24, x25, lsl #3
+    stp w14, w13, [x12]
+    add x25, x25, #1
+    add x11, x11, #1
+    b 7b
+8:  str x25, [sp, #168]
+    cbz x25, .dfcw_none
+
+    mov x0, x23
+    mov x1, x25
+    mov x2, x21
+    add x3, sp, #104
+    add x4, sp, #112
+    bl dc_build_csr
+    mov x0, x24
+    mov x1, x25
+    mov x2, x21
+    add x3, sp, #120
+    add x4, sp, #128
+    bl dc_build_csr
+
+    // Sort node indices by ascending ID -> first cycle found in ascending start-ID order IS lexicographically smallest!
+    lsl x0, x21, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #136]
+    mov x9, #0
+9:  cmp x9, x21
+    b.hs 10f
+    str w9, [x0, x9, lsl #2]
+    add x9, x9, #1
+    b 9b
+10: mov x1, x21
+    ADDR x2, dp_cmp_issue_id
+    mov x3, x20
+    bl dp_mergesort
+
+    mov x0, x21
+    bl SYM(arena_alloc)
+    str x0, [sp, #144]              // seen
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    str x0, [sp, #152]              // bfs_q, ahead, scc, dfs_seen
+    mov x0, #DWC_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #160]
+
+    mov x22, #0                     // order idx
+    mov w23, #0                     // gen
+11: cmp x22, x21
+    b.hs .dfcw_none
+    ldr x9, [sp, #136]
+    ldr w24, [x9, x22, lsl #2]      // start
+    add x22, x22, #1
+    ldr x9, [sp, #144]
+    ldrb w10, [x9, x24]
+    cbnz w10, 11b
+
+    add w23, w23, #1
+    ldr x25, [sp, #152]             // bfs_q
+    add x26, x25, x21, lsl #2       // ahead
+    add x27, x26, x21, lsl #2       // scc
+    str w24, [x25]
+    str w23, [x26, x24, lsl #2]
+    mov x9, #0
+    mov x10, #1
+    ldr x11, [sp, #104]
+    ldr x12, [sp, #112]
+12: cmp x9, x10
+    b.hs 14f
+    ldr w13, [x25, x9, lsl #2]
+    add x9, x9, #1
+    add x14, x11, x13, lsl #2
+    ldp w15, w16, [x14]
+13: cmp w15, w16
+    b.hs 12b
+    ldr w17, [x12, x15, lsl #2]
+    add w15, w15, #1
+    ldr w0, [x26, x17, lsl #2]
+    cmp w0, w23
+    b.eq 13b
+    str w23, [x26, x17, lsl #2]
+    str w17, [x25, x10, lsl #2]
+    add x10, x10, #1
+    b 13b
+14: str w24, [x25]
+    str w23, [x27, x24, lsl #2]
+    ldr x28, [sp, #144]
+    mov w0, #1
+    strb w0, [x28, x24]
+    mov x9, #0
+    mov x10, #1
+    ldr x11, [sp, #120]
+    ldr x12, [sp, #128]
+15: cmp x9, x10
+    b.hs 17f
+    ldr w13, [x25, x9, lsl #2]
+    add x9, x9, #1
+    add x14, x11, x13, lsl #2
+    ldp w15, w16, [x14]
+16: cmp w15, w16
+    b.hs 15b
+    ldr w17, [x12, x15, lsl #2]
+    add w15, w15, #1
+    ldr w0, [x26, x17, lsl #2]
+    cmp w0, w23
+    b.ne 16b
+    ldr w0, [x27, x17, lsl #2]
+    cmp w0, w23
+    b.eq 16b
+    str w23, [x27, x17, lsl #2]
+    mov w0, #1
+    strb w0, [x28, x17]
+    str w17, [x25, x10, lsl #2]
+    add x10, x10, #1
+    b 16b
+17: cmp x10, #2
+    b.hs 19f
+    // Check self-loop on start
+    ldr x11, [sp, #104]
+    ldr x12, [sp, #112]
+    add x14, x11, x24, lsl #2
+    ldp w15, w16, [x14]
+18: cmp w15, w16
+    b.hs 11b
+    ldr w17, [x12, x15, lsl #2]
+    add w15, w15, #1
+    cmp w17, w24
+    b.ne 18b
+    // Self-loop witness [start, start]
+    mov x0, #8
+    bl SYM(arena_alloc)
+    stp w24, w24, [x0]
+    str x0, [sp, #192]
+    mov x9, #2
+    str x9, [sp, #200]
+    b 20f
+
+19: // Multi-node SCC -> find way starting at min-ID `start` (w24)
+    ldr x4, [sp, #160]
+    str x27, [x4, #DWC_MARKS]
+    str w23, [x4, #DWC_GEN]
+    ldr x9, [sp, #168]
+    str w9, [x4, #DWC_MARCS]
+    add x9, x27, x21, lsl #2
+    str x9, [x4, #DWC_DSEEN]
+    str w23, [x4, #DWC_DGEN]
+    add x9, sp, #208
+    str x9, [x4, #DWC_LENOUT]
+    mov w0, w24
+    mov x1, x19
+    ldr x2, [sp, #104]
+    ldr x3, [sp, #112]
+    bl dc_find_way
+    str x0, [sp, #192]
+    ldr w9, [sp, #208]
+    str x9, [sp, #200]
+
+20: // Format witness "id0 -> id1 -> ... -> id0" into witness_out
+    ldr x22, [sp, #192]             // path
+    ldr x23, [sp, #200]             // len
+    // Build STR parts[2*len - 1]
+    lsl x0, x23, #5
+    bl SYM(arena_alloc)
+    mov x24, x0                     // parts
+    mov x25, #0                     // nparts
+    mov x26, #0                     // i
+21: cmp x26, x23
+    b.hs 22f
+    cbz x26, 215f
+    add x9, x24, x25, lsl #4
+    ADDR x10, dp_arrow_r
+    mov x11, #dp_arrow_r_len
+    stp x10, x11, [x9]
+    add x25, x25, #1
+215:
+    ldr w9, [x22, x26, lsl #2]
+    mov x10, #ISSUE_SIZE
+    madd x10, x9, x10, x20
+    ldp x11, x12, [x10, #I_ID]
+    add x9, x24, x25, lsl #4
+    stp x11, x12, [x9]
+    add x25, x25, #1
+    add x26, x26, #1
+    b 21b
+22: mov x0, x24
+    mov x1, x25
+    ldr x2, [sp, #96]
+    bl dw_cat
+    mov x0, #1
+    b .dfcw_ret
+
+.dfcw_none:
+    mov x0, #0
+.dfcw_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #240
+    ret
+
+// ---- `br dep add` callback & command ----
+
+// dw_dep_add_cb(x0 = WRITE_CTX *wc, x1 = DA_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
+.p2align 2
+dw_dep_add_cb:
+    sub sp, sp, #304
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..119]  = JSONV (24B)
+    // [sp, #128..159] = JSONV_ERR (32B)
+    // [sp, #160..287] = STR parts[8] (128B)
+    // [sp, #288..303] = STR msg_out (16B)
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    ldr x21, [x19, #WC_SET]         // set
+    ldr x22, [x19, #WC_CH_SETUP]    // setup
+
+    // 1. Resolve issue ID
+    ldr x23, [x20, #DA_RAW_ID]
+    mov x0, x23
+    bl dp_c_len
+    mov x3, x0
+    mov x0, x21
+    add x1, x22, #SU_PREFIX
+    mov x2, x23
+    add x4, x20, #DA_ID_RES
+    bl SYM(id_resolve)
+    cbz x0, 1f
+    cmn x0, #1
+    b.eq .da_not_mine
+    add x1, x20, #DA_ID_RES
+    bl SYM(id_emit_error)
+    b .da_ret
+1:  ldr x23, [x20, #(DA_ID_RES + IDR_INDEX)] // id_idx
+    ldp x9, x10, [x20, #(DA_ID_RES + IDR_ID)]
+    stp x9, x10, [x20, #DA_RES_ID]
+
+    // 2. Resolve target ID (allows exact "external:...")
+    ldr x24, [x20, #DA_RAW_TGT]
+    mov x0, x24
+    bl dp_c_len
+    mov x3, x0
+    mov x0, x21
+    add x1, x22, #SU_PREFIX
+    mov x2, x24
+    add x4, x20, #DA_ID_RES
+    bl SYM(id_resolve_target)
+    cbz x0, 2f
+    cmn x0, #1
+    b.eq .da_not_mine
+    add x1, x20, #DA_ID_RES
+    bl SYM(id_emit_error)
+    b .da_ret
+2:  ldr x24, [x20, #(DA_ID_RES + IDR_INDEX)] // target_idx (-1 if external)
+    ldr x25, [x20, #(DA_ID_RES + IDR_FLAGS)]
+    and x25, x25, #IDR_FLAG_EXT     // is_ext_target
+    ldp x9, x10, [x20, #(DA_ID_RES + IDR_ID)]
+    stp x9, x10, [x20, #DA_RES_TGT]
+
+    // 3. Validate dependency type (default "blocks")
+    ldr x26, [x20, #DA_RAW_KIND]
+    cbnz x26, 25f
+    ADDR x26, dw_lit_blocks
+25: mov x0, x26
+    bl dp_c_len
+    mov x27, x0
+    mov x0, x26
+    mov x1, x27
+    bl dp_match_dep_type
+    tbz x0, #63, 3f
+    mov x0, x26
+    mov x1, x27
+    bl dp_emit_dep_type_err
+    b .da_ret
+3:  mov x26, x0                     // kind_idx (0..10; 1 = parent-child)
+    ADDR x9, dp_dt_table
+    add x10, x9, x26, lsl #4
+    ldp x11, x12, [x10]
+    stp x11, x12, [x20, #DA_RES_KIND]
+
+    // 4. Self-dependency check
+    cbnz x25, 4f
+    cmp x23, x24
+    b.ne 4f
+    ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(error_self_dependency)
+    b .da_ret
+
+4:  // 5. Metadata JSON validation (if provided and non-blank)
+    ldr x27, [x20, #DA_RAW_META]
+    cbz x27, 5f
+    mov x0, x27
+    bl dp_c_len
+    mov x28, x0
+    mov x0, x27
+    mov x1, x28
+    bl SYM(write_is_blank)
+    cbnz x0, 5f
+    mov x0, x27
+    mov x1, x28
+    add x2, sp, #96
+    add x3, sp, #128
+    bl SYM(jsonv_parse)
+    cbz x0, 5f
+    // Build exact error: "dependency metadata must be valid JSON for <id> -> <tgt> (type=<kind>); found <dbg>: <jerr.msg>"
+    mov x0, x27
+    mov x1, x28
+    add x2, sp, #288                // dbg
+    bl SYM(err_debug_quote)
+    ADDR x9, dw_e_meta1
+    mov x10, #dw_e_meta1_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [sp, #176]
+    ADDR x9, dp_arrow_r
+    mov x10, #dp_arrow_r_len
+    stp x9, x10, [sp, #192]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [sp, #208]
+    ADDR x9, dw_e_meta2
+    mov x10, #dw_e_meta2_len
+    stp x9, x10, [sp, #224]
+    ldp x9, x10, [x20, #DA_RES_KIND]
+    stp x9, x10, [sp, #240]
+    ADDR x9, dw_e_meta3
+    mov x10, #dw_e_meta3_len
+    stp x9, x10, [sp, #256]
+    // Concat first 7 parts -> tmp, then concat tmp + dbg + ": " + jerr.msg
+    add x0, sp, #160
+    mov x1, #7
+    add x2, sp, #96                 // tmp STR at sp+96
+    bl dw_cat
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [sp, #288]         // dbg
+    stp x9, x10, [sp, #176]
+    ADDR x9, dp_colon_sp
+    mov x10, #dp_colon_sp_len
+    stp x9, x10, [sp, #192]
+    ldp x9, x10, [sp, #(128 + JVERR_MSG)]
+    stp x9, x10, [sp, #208]
+    add x0, sp, #160
+    mov x1, #4
+    add x2, sp, #288
+    bl dw_cat
+    ADDR x0, dw_fld_meta
+    ldp x1, x2, [sp, #288]
+    bl SYM(error_validation)
+    b .da_ret
+
+5:  // 6. parent-child must link local issues
+    cmp x26, #1
+    b.ne 6f
+    cbz x25, 6f
+    ADDR x9, dw_e_par_loc
+    mov x10, #dw_e_par_loc_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [sp, #176]
+    add x0, sp, #160
+    mov x1, #2
+    add x2, sp, #288
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #288]
+    bl SYM(error_validation)
+    b .da_ret
+
+6:  // 7. Source tombstone check
+    ldr x27, [x21, #S_ISSUES]
+    mov x9, #ISSUE_SIZE
+    madd x28, x23, x9, x27          // &issues[id_idx]
+    ldp x0, x1, [x28, #I_STATUS]
+    ADDR x2, dp_lit_tombstone
+    mov x3, #9
+    bl dp_str_eq
+    cbz x0, 7f
+    ADDR x9, dw_e_tomb_add
+    mov x10, #dw_e_tomb_add_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [sp, #176]
+    add x0, sp, #160
+    mov x1, #2
+    add x2, sp, #288
+    bl dw_cat
+    ADDR x0, dw_fld_iid
+    ldp x1, x2, [sp, #288]
+    bl SYM(error_validation)
+    b .da_ret
+
+7:  // 8. Target tombstone check (local targets only)
+    cbnz x25, 8f
+    mov x9, #ISSUE_SIZE
+    madd x9, x24, x9, x27
+    ldp x0, x1, [x9, #I_STATUS]
+    ADDR x2, dp_lit_tombstone
+    mov x3, #9
+    bl dp_str_eq
+    cbz x0, 8f
+    ADDR x9, dw_e_tomb_dep
+    mov x10, #dw_e_tomb_dep_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [sp, #176]
+    add x0, sp, #160
+    mov x1, #2
+    add x2, sp, #288
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #288]
+    bl SYM(error_validation)
+    b .da_ret
+
+8:  // 9. Existing parent-child conflict (DISC-031: first existing local parent-child link)
+    cmp x26, #1
+    b.ne 9f
+    ldr x27, [x28, #I_DEPS]
+    ldr w9, [x28, #I_NDEPS]
+    str x9, [sp, #96]
+81: ldr x9, [sp, #96]
+    cbz x9, 9f
+    sub x9, x9, #1
+    str x9, [sp, #96]
+    ldp x0, x1, [x27, #D_TYPE]
+    ADDR x2, dp_dt_1
+    mov x3, #12
+    bl dp_str_eq_lower
+    cbz x0, 82f
+    mov x0, x21
+    ldp x1, x2, [x27, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 82f               // dangling parent doesn't count
+    // First valid parent found! If != target_str -> error; else stop checking
+    ldp x0, x1, [x27, #D_TARGET]
+    ldp x2, x3, [x20, #DA_RES_TGT]
+    bl dp_str_eq
+    cbnz x0, 9f
+    ADDR x9, dw_e_par_has1
+    mov x10, #dw_e_par_has1_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [sp, #176]
+    ADDR x9, dw_e_par_has2
+    mov x10, #dw_e_par_has2_len
+    stp x9, x10, [sp, #192]
+    ldp x9, x10, [x27, #D_TARGET]
+    stp x9, x10, [sp, #208]
+    ADDR x9, dw_e_par_has3
+    mov x10, #dw_e_par_has3_len
+    stp x9, x10, [sp, #224]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [sp, #240]
+    add x0, sp, #160
+    mov x1, #6
+    add x2, sp, #288
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #288]
+    bl SYM(error_validation)
+    b .da_ret
+82: add x27, x27, #DEP_SIZE
+    b 81b
+
+9:  // 10. Check already exists: (target_str, kind_str) in issues[id_idx].I_DEPS
+    ldr x27, [x28, #I_DEPS]
+    ldr w9, [x28, #I_NDEPS]
+    str x9, [sp, #96]
+91: ldr x9, [sp, #96]
+    cbz x9, 10f
+    sub x9, x9, #1
+    str x9, [sp, #96]
+    ldp x0, x1, [x27, #D_TARGET]
+    ldp x2, x3, [x20, #DA_RES_TGT]
+    bl dp_str_eq
+    cbz x0, 92f
+    ldp x0, x1, [x27, #D_TYPE]
+    ldp x2, x3, [x20, #DA_RES_KIND]
+    bl dp_str_eq
+    cbz x0, 92f
+    // Already exists -> NO-OP, still sets touched_id!
+    mov x9, #ACT_EXISTS
+    str x9, [x20, #DA_ACTION]
+    str xzr, [x19, #WC_NCHANGED]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [x19, #WC_TOUCHED]
+    mov x0, #0
+    b .da_ret
+92: add x27, x27, #DEP_SIZE
+    b 91b
+
+10: // 11. Cycle check (local blocking or parent-child only)
+    cbnz x25, 11f
+    ldp x0, x1, [x20, #DA_RES_KIND]
+    bl SYM(link_kind)
+    cbz x0, 11f
+    cmp x0, #2                      // parent-child: check id -> target; blocking: check target -> id
+    csel x1, x23, x24, eq
+    csel x2, x24, x23, eq
+    mov x0, x21
+    bl dw_is_reached
+    cbz x0, 11f
+    ADDR x9, dw_e_cyc1
+    mov x10, #dw_e_cyc1_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [sp, #176]
+    ADDR x9, dp_arrow_r
+    mov x10, #dp_arrow_r_len
+    stp x9, x10, [sp, #192]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [sp, #208]
+    ADDR x9, dw_e_cyc2
+    mov x10, #dw_e_cyc2_len
+    stp x9, x10, [sp, #224]
+    add x0, sp, #160
+    mov x1, #5
+    add x2, sp, #288
+    bl dw_cat
+    ldp x0, x1, [sp, #288]
+    bl SYM(error_dependency_cycle)
+    b .da_ret
+
+11: // 12. Apply mutation: hydrate full before, copy -> after, append new DEP, update I_UPDATED_AT
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0                     // before
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x27, x0                     // after
+    mov x0, x19
+    mov x1, x23
+    mov x2, x26
+    bl dw_load_full_issue
+    cbnz x0, .da_not_mine
+    mov x0, x26
+    mov x1, x27
+    bl dw_copy_issue
+
+    // Allocate new deps[ndeps + 1]
+    ldr w28, [x26, #I_NDEPS]
+    add x0, x28, #1
+    lsl x0, x0, #7                  // DEP_SIZE = 128
+    bl SYM(arena_alloc)
+    mov x24, x0                     // new_deps
+    ldr x25, [x26, #I_DEPS]
+    mov x9, #0
+12: cmp x9, x28
+    b.hs 13f
+    add x0, x25, x9, lsl #7
+    add x1, x24, x9, lsl #7
+    bl dw_copy_dep
+    add x9, x9, #1
+    b 12b
+13: add x25, x24, x28, lsl #7       // &new_deps[ndeps]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [x25, #D_ISSUE_ID]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [x25, #D_TARGET]
+    ldp x9, x10, [x20, #DA_RES_KIND]
+    stp x9, x10, [x25, #D_TYPE]
+    add x0, x19, #WC_CH_NOW
+    add x1, x25, #D_CREATED_AT
+    bl SYM(write_date_str)
+    ldp x9, x10, [x19, #WC_CH_ACTOR]
+    stp x9, x10, [x25, #D_CREATED_BY]
+    // Metadata (raw string if provided, else {0,0})
+    stp xzr, xzr, [x25, #D_METADATA]
+    ldr x9, [x20, #DA_RAW_META]
+    cbz x9, 14f
+    mov x0, x9
+    bl dp_c_len
+    ldr x9, [x20, #DA_RAW_META]
+    stp x9, x0, [x25, #D_METADATA]
+14: stp xzr, xzr, [x25, #D_THREAD]
+    ldr x9, [x19, #WC_CH_NOW]
+    ldr w10, [x19, #(WC_CH_NOW + 8)]
+    str x9, [x25, #D_CREATED_SEC]
+    str w10, [x25, #D_CREATED_NS]
+
+    str x24, [x27, #I_DEPS]
+    add w28, w28, #1
+    str w28, [x27, #I_NDEPS]
+    mov x0, x27
+    add x1, x19, #WC_CH_NOW
+    bl dw_set_updated_now
+
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 15f
+    add x0, x19, #WC_CHANGE
+    mov x1, x26
+    mov x2, x27
+    bl SYM(change_issue)
+    cbnz x0, .da_not_mine
+
+15: str x27, [x20, #DA_AFTER_PTR]
+    add x9, x20, #DA_AFTER_PTR
+    str x9, [x19, #WC_CHANGED]
+    mov x9, #1
+    str x9, [x19, #WC_NCHANGED]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [x19, #WC_TOUCHED]
+    mov x9, #ACT_ADDED
+    str x9, [x20, #DA_ACTION]
+    mov x0, #0
+    b .da_ret
+
+.da_not_mine:
+    mov x0, #NOT_MINE
+.da_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #304
+    ret
+
+// dep_cmd_add(void) -> exit status or NOT_MINE.
+.p2align 2
+dep_cmd_add:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    bl dp_has_rust_log
+    cbnz x0, .dca_not_mine
+
+    mov x0, #DW_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x0, #CMD_DEP_ADD
+    add x1, x19, #DW_LINE
+    bl SYM(line_command)
+    cbnz x0, .dca_not_mine
+    ldr w9, [x19, #(DW_LINE + L_NWORDS)]
+    cmp w9, #2
+    b.ne .dca_not_mine
+
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    and x21, x9, #F_JSON
+    mov x22, #0
+    cbnz x21, 1f
+    tst x9, #F_QUIET
+    cset x22, ne
+    cbnz x22, 1f
+    bl dp_is_rich
+    cbnz x0, .dca_not_mine
+1:  add x0, x19, #DW_SETUP
+    bl SYM(setup_open)
+    cbnz x0, .dca_not_mine
+
+    mov x0, #DA_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // DA_CTX
+    ldr x9, [x19, #(DW_LINE + L_WORDS)]
+    ldp x10, x11, [x9]
+    str x10, [x20, #DA_RAW_ID]
+    str x11, [x20, #DA_RAW_TGT]
+    add x0, x19, #DW_LINE
+    mov w1, #OPT_TYPE
+    bl SYM(line_value)
+    str x0, [x20, #DA_RAW_KIND]
+    add x0, x19, #DW_LINE
+    mov w1, #OPT_METADATA
+    bl SYM(line_value)
+    str x0, [x20, #DA_RAW_META]
+
+    add x0, x19, #DW_SETUP
+    mov x1, #0
+    ADDR x2, dw_dep_add_cb
+    mov x3, x20
+    bl SYM(write_run)
+    cbnz x0, .dca_ret
+
+    // Step 5: render output
+    cbnz x22, .dca_ok               // quiet non-JSON prints nothing
+    ldr x23, [x20, #DA_ACTION]
+    cbz x21, 20f
+    // JSON (or TOON via main.S::toon_finish)
+    cmp x23, #ACT_EXISTS
+    b.eq 10f
+    DPUT dw_j_st_ok
+    b 11f
+10: DPUT dw_j_st_ex
+11: ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(out_quoted)
+    DPUT dw_j_did
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    bl SYM(out_quoted)
+    DPUT dw_j_type
+    ldp x0, x1, [x20, #DA_RES_KIND]
+    bl SYM(out_quoted)
+    cmp x23, #ACT_EXISTS
+    b.eq 12f
+    DPUT dw_j_act_add
+    b .dca_ok
+12: DPUT dw_j_act_ex
+    b .dca_ok
+
+20: // Plain text
+    cmp x23, #ACT_EXISTS
+    b.eq 22f
+    DPUT dw_t_added
+    ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(out_bytes)
+    DPUT dp_arrow_r
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    bl SYM(out_bytes)
+    DPUT dl_t_lparen
+    ldp x0, x1, [x20, #DA_RES_KIND]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_rparen_nl
+    b .dca_ok
+22: DPUT dw_t_exists
+    ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(out_bytes)
+    DPUT dw_t_uni_arr
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    bl SYM(out_bytes)
+    DPUT dp_nl
+.dca_ok:
+    mov x0, #0
+    b .dca_ret
+.dca_not_mine:
+    mov x0, #NOT_MINE
+.dca_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ---- `br dep remove` callback & command ----
+
+// dw_dep_remove_cb(x0 = WRITE_CTX *wc, x1 = DA_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
+.p2align 2
+dw_dep_remove_cb:
+    sub sp, sp, #240
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..207]  = STR parts[7] (112B)
+    // [sp, #208..223] = STR msg_out
+    // [sp, #224..239] = scratch
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    ldr x21, [x19, #WC_SET]
+    ldr x22, [x19, #WC_CH_SETUP]
+
+    // 1. Resolve issue ID
+    ldr x23, [x20, #DA_RAW_ID]
+    mov x0, x23
+    bl dp_c_len
+    mov x3, x0
+    mov x0, x21
+    add x1, x22, #SU_PREFIX
+    mov x2, x23
+    add x4, x20, #DA_ID_RES
+    bl SYM(id_resolve)
+    cbz x0, 1f
+    cmn x0, #1
+    b.eq .dr_not_mine
+    add x1, x20, #DA_ID_RES
+    bl SYM(id_emit_error)
+    b .dr_ret
+1:  ldr x23, [x20, #(DA_ID_RES + IDR_INDEX)]
+    ldp x9, x10, [x20, #(DA_ID_RES + IDR_ID)]
+    stp x9, x10, [x20, #DA_RES_ID]
+
+    // 2. Resolve target ID (external allowed, tombstone allowed)
+    ldr x24, [x20, #DA_RAW_TGT]
+    mov x0, x24
+    bl dp_c_len
+    mov x3, x0
+    mov x0, x21
+    add x1, x22, #SU_PREFIX
+    mov x2, x24
+    add x4, x20, #DA_ID_RES
+    bl SYM(id_resolve_target)
+    cbz x0, 2f
+    cmn x0, #1
+    b.eq .dr_not_mine
+    add x1, x20, #DA_ID_RES
+    bl SYM(id_emit_error)
+    b .dr_ret
+2:  ldp x9, x10, [x20, #(DA_ID_RES + IDR_ID)]
+    stp x9, x10, [x20, #DA_RES_TGT]
+
+    ldr x9, [x21, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x28, x23, x10, x9          // &issues[id_idx]
+
+    // 3. Validate --type FIRST if provided (shell/src/lib.rt:3428): exact match in deps wins, else must be known type
+    ldr x25, [x20, #DA_RAW_KIND]
+    cbz x25, 4f
+    mov x0, x25
+    bl dp_c_len
+    mov x26, x0                     // raw_kind_len
+    // Check if exact (target_str, raw_kind) exists on issues[id_idx]
+    ldr x27, [x28, #I_DEPS]
+    ldr w9, [x28, #I_NDEPS]
+    str x9, [sp, #224]
+31: ldr x9, [sp, #224]
+    cbz x9, 33f
+    sub x9, x9, #1
+    str x9, [sp, #224]
+    ldp x0, x1, [x27, #D_TARGET]
+    ldp x2, x3, [x20, #DA_RES_TGT]
+    bl dp_str_eq
+    cbz x0, 32f
+    ldp x0, x1, [x27, #D_TYPE]
+    mov x2, x25
+    mov x3, x26
+    bl dp_str_eq
+    cbz x0, 32f
+    stp x25, x26, [x20, #DA_RES_KIND]
+    b 4f
+32: add x27, x27, #DEP_SIZE
+    b 31b
+33: mov x0, x25
+    mov x1, x26
+    bl dp_match_dep_type
+    tbz x0, #63, 34f
+    mov x0, x25
+    mov x1, x26
+    bl dp_emit_dep_type_err
+    b .dr_ret
+34: ADDR x9, dp_dt_table
+    add x10, x9, x0, lsl #4
+    ldp x11, x12, [x10]
+    stp x11, x12, [x20, #DA_RES_KIND]
+
+4:  // 4. Source tombstone check
+    ldp x0, x1, [x28, #I_STATUS]
+    ADDR x2, dp_lit_tombstone
+    mov x3, #9
+    bl dp_str_eq
+    cbz x0, 5f
+    ADDR x9, dw_e_tomb_rem
+    mov x10, #dw_e_tomb_rem_len
+    stp x9, x10, [sp, #96]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [sp, #112]
+    add x0, sp, #96
+    mov x1, #2
+    add x2, sp, #208
+    bl dw_cat
+    ADDR x0, dw_fld_iid
+    ldp x1, x2, [sp, #208]
+    bl SYM(error_validation)
+    b .dr_ret
+
+5:  // 5. If --type omitted, find distinct kinds to target_str (0 -> unknown/not_found; >1 -> error; 1 -> that kind)
+    cbnz x25, 7f
+    stp xzr, xzr, [x20, #DA_RES_KIND]
+    mov x24, #0                     // distinct_count
+    ldr x27, [x28, #I_DEPS]
+    ldr w9, [x28, #I_NDEPS]
+    str x9, [sp, #224]
+51: ldr x9, [sp, #224]
+    cbz x9, 55f
+    sub x9, x9, #1
+    str x9, [sp, #224]
+    ldp x0, x1, [x27, #D_TARGET]
+    ldp x2, x3, [x20, #DA_RES_TGT]
+    bl dp_str_eq
+    cbz x0, 54f
+    cbnz x24, 52f
+    ldp x9, x10, [x27, #D_TYPE]
+    stp x9, x10, [x20, #DA_RES_KIND]
+    mov x24, #1
+    b 54f
+52: ldp x0, x1, [x27, #D_TYPE]
+    ldp x2, x3, [x20, #DA_RES_KIND]
+    bl dp_str_eq
+    cbnz x0, 54f
+    // >1 distinct dependency types -> error_validation("dep_type", ...)
+    ADDR x9, dw_e_mul_t1
+    mov x10, #dw_e_mul_t1_len
+    stp x9, x10, [sp, #96]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [sp, #112]
+    ADDR x9, dw_e_mul_t2
+    mov x10, #dw_e_mul_t2_len
+    stp x9, x10, [sp, #128]
+    ldp x9, x10, [x20, #DA_RES_TGT]
+    stp x9, x10, [sp, #144]
+    ADDR x9, dw_e_mul_t3
+    mov x10, #dw_e_mul_t3_len
+    stp x9, x10, [sp, #160]
+    add x0, sp, #96
+    mov x1, #5
+    add x2, sp, #208
+    bl dw_cat
+    ADDR x0, dw_fld_dtype
+    ldp x1, x2, [sp, #208]
+    bl SYM(error_validation)
+    b .dr_ret
+54: add x27, x27, #DEP_SIZE
+    b 51b
+55: cbnz x24, 7f
+    ADDR x9, dw_lit_unknown
+    mov x10, #7
+    stp x9, x10, [x20, #DA_RES_KIND]
+    b .dr_not_found
+
+7:  // 6. Check if (target_str, eff_kind) exists on issues[id_idx]
+    mov x24, #0                     // found_flag
+    ldr x27, [x28, #I_DEPS]
+    ldr w9, [x28, #I_NDEPS]
+    str x9, [sp, #224]
+71: ldr x9, [sp, #224]
+    cbz x9, 75f
+    sub x9, x9, #1
+    str x9, [sp, #224]
+    ldp x0, x1, [x27, #D_TARGET]
+    ldp x2, x3, [x20, #DA_RES_TGT]
+    bl dp_str_eq
+    cbz x0, 72f
+    ldp x0, x1, [x27, #D_TYPE]
+    ldp x2, x3, [x20, #DA_RES_KIND]
+    bl dp_str_eq
+    cbz x0, 72f
+    mov x24, #1
+    b 75f
+72: add x27, x27, #DEP_SIZE
+    b 71b
+75: cbnz x24, 8f
+
+.dr_not_found:
+    mov x9, #ACT_NOT_FOUND
+    str x9, [x20, #DA_ACTION]
+    str xzr, [x19, #WC_NCHANGED]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [x19, #WC_TOUCHED]
+    mov x0, #0
+    b .dr_ret
+
+8:  // 7. Apply removal: load full before, copy -> after, filter out (target_str, eff_kind)
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0                     // before
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x27, x0                     // after
+    mov x0, x19
+    mov x1, x23
+    mov x2, x26
+    bl dw_load_full_issue
+    cbnz x0, .dr_not_mine
+    mov x0, x26
+    mov x1, x27
+    bl dw_copy_issue
+
+    ldr w28, [x26, #I_NDEPS]
+    lsl x0, x28, #7
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    mov x24, x0                     // new_deps
+    mov x25, #0                     // kept
+    mov x23, #0                     // i (reuse x23)
+81: cmp x23, x28
+    b.hs 84f
+    ldr x9, [x26, #I_DEPS]
+    add x9, x9, x23, lsl #7
+    str x9, [sp, #224]
+    ldp x0, x1, [x9, #D_TARGET]
+    ldp x2, x3, [x20, #DA_RES_TGT]
+    bl dp_str_eq
+    cbz x0, 82f
+    ldr x9, [sp, #224]
+    ldp x0, x1, [x9, #D_TYPE]
+    ldp x2, x3, [x20, #DA_RES_KIND]
+    bl dp_str_eq
+    cbnz x0, 83f                    // drop!
+82: ldr x0, [sp, #224]
+    add x1, x24, x25, lsl #7
+    bl dw_copy_dep
+    add x25, x25, #1
+83: add x23, x23, #1
+    b 81b
+84: str x24, [x27, #I_DEPS]
+    str w25, [x27, #I_NDEPS]
+    mov x0, x27
+    add x1, x19, #WC_CH_NOW
+    bl dw_set_updated_now
+
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 85f
+    add x0, x19, #WC_CHANGE
+    mov x1, x26
+    mov x2, x27
+    bl SYM(change_issue)
+    cbnz x0, .dr_not_mine
+
+85: str x27, [x20, #DA_AFTER_PTR]
+    add x9, x20, #DA_AFTER_PTR
+    str x9, [x19, #WC_CHANGED]
+    mov x9, #1
+    str x9, [x19, #WC_NCHANGED]
+    ldp x9, x10, [x20, #DA_RES_ID]
+    stp x9, x10, [x19, #WC_TOUCHED]
+    mov x9, #ACT_REMOVED
+    str x9, [x20, #DA_ACTION]
+    mov x0, #0
+    b .dr_ret
+
+.dr_not_mine:
+    mov x0, #NOT_MINE
+.dr_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #240
+    ret
+
+// dep_cmd_remove(void) -> exit status or NOT_MINE.
+.p2align 2
+dep_cmd_remove:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    bl dp_has_rust_log
+    cbnz x0, .dcr_not_mine
+
+    mov x0, #DW_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x0, #CMD_DEP_REMOVE
+    add x1, x19, #DW_LINE
+    bl SYM(line_command)
+    cbnz x0, .dcr_not_mine
+    ldr w9, [x19, #(DW_LINE + L_NWORDS)]
+    cmp w9, #2
+    b.ne .dcr_not_mine
+
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    and x21, x9, #F_JSON
+    mov x22, #0
+    cbnz x21, 1f
+    tst x9, #F_QUIET
+    cset x22, ne
+    cbnz x22, 1f
+    bl dp_is_rich
+    cbnz x0, .dcr_not_mine
+1:  add x0, x19, #DW_SETUP
+    bl SYM(setup_open)
+    cbnz x0, .dcr_not_mine
+
+    mov x0, #DA_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldr x9, [x19, #(DW_LINE + L_WORDS)]
+    ldp x10, x11, [x9]
+    str x10, [x20, #DA_RAW_ID]
+    str x11, [x20, #DA_RAW_TGT]
+    add x0, x19, #DW_LINE
+    mov w1, #OPT_TYPE
+    bl SYM(line_value)
+    str x0, [x20, #DA_RAW_KIND]
+
+    add x0, x19, #DW_SETUP
+    mov x1, #0
+    ADDR x2, dw_dep_remove_cb
+    mov x3, x20
+    bl SYM(write_run)
+    cbnz x0, .dcr_ret
+
+    cbnz x22, .dcr_ok
+    ldr x23, [x20, #DA_ACTION]
+    cbz x21, 20f
+    cmp x23, #ACT_NOT_FOUND
+    b.eq 10f
+    DPUT dw_j_st_ok
+    b 11f
+10: DPUT dw_j_st_nf
+11: ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(out_quoted)
+    DPUT dw_j_did
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    bl SYM(out_quoted)
+    DPUT dw_j_type
+    ldp x0, x1, [x20, #DA_RES_KIND]
+    bl SYM(out_quoted)
+    cmp x23, #ACT_NOT_FOUND
+    b.eq 12f
+    DPUT dw_j_act_rem
+    b .dcr_ok
+12: DPUT dw_j_act_nf
+    b .dcr_ok
+
+20: cmp x23, #ACT_NOT_FOUND
+    b.eq 22f
+    DPUT dw_t_removed
+    ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(out_bytes)
+    DPUT dp_arrow_r
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    bl SYM(out_bytes)
+    DPUT dl_t_lparen
+    ldp x0, x1, [x20, #DA_RES_KIND]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_rparen_nl
+    b .dcr_ok
+22: // Not found in plain text: stdout empty, warning on stderr via out_as_note(0)
+    DPUT dw_t_warn_nf
+    ldp x0, x1, [x20, #DA_RES_ID]
+    bl SYM(out_bytes)
+    DPUT dw_t_uni_arr
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    bl SYM(out_bytes)
+    DPUT dp_nl
+    mov x0, #0
+    bl SYM(out_as_note)
+.dcr_ok:
+    mov x0, #0
+    b .dcr_ret
+.dcr_not_mine:
+    mov x0, #NOT_MINE
+.dcr_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ---- `br dep import` callback & command ----
+
+// di_push_edge(x0 = IE **arr, x1 = u64 *len, x2 = u64 *cap, x3 = const IE *edge)
+.p2align 2
+di_push_edge:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // arr_ptr
+    mov x20, x1                     // len_ptr
+    mov x21, x2                     // cap_ptr
+    mov x22, x3                     // edge
+    ldr x9, [x20]
+    ldr x10, [x21]
+    cmp x9, x10
+    b.lo 1f
+    mov x11, #32
+    lsl x12, x10, #1
+    cmp x10, #0
+    csel x11, x12, x11, ne
+    str x11, [x21]
+    mov x12, #IE_SIZE
+    ldr x0, [x19]
+    mul x1, x10, x12
+    mul x2, x11, x12
+    cbz x10, 05f
+    bl dt_grow_buf
+    b 06f
+05: mov x0, x2
+    bl SYM(arena_alloc)
+06: str x0, [x19]
+1:  ldr x9, [x20]
+    add x10, x9, #1
+    str x10, [x20]
+    ldr x11, [x19]
+    mov x12, #IE_SIZE
+    madd x11, x9, x12, x11
+    ldp q0, q1, [x22]
+    ldr q2, [x22, #32]
+    stp q0, q1, [x11]
+    str q2, [x11, #32]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// di_build_edge(x0 = const STR *src, x1 = const STR *dst, x2 = const STR *kind_opt, x3 = line_no, x4 = IE *out)
+// Returns 0 ok, NOT_MINE (invalid type -> with_context), or emitted br error status (empty id).
+.p2align 2
+di_build_edge:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79]   = STR trimmed_kind
+    // [sp, #80..127]  = STR parts[3]
+    // [sp, #128..143] = STR num
+    // [sp, #144..159] = STR msg
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3                     // line_no
+    mov x23, x4                     // out IE
+
+    ldp x0, x1, [x19]
+    add x2, x23, #IE_SRC
+    bl dw_trim_utf8
+    ldp x0, x1, [x20]
+    add x2, x23, #IE_DST
+    bl dw_trim_utf8
+
+    ldr x9, [x23, #(IE_SRC + 8)]
+    cbz x9, 50f
+    ldr x9, [x23, #(IE_DST + 8)]
+    cbz x9, 50f
+
+    cbz x21, 1f
+    ldr x9, [x21]
+    cbz x9, 1f
+    ldp x0, x1, [x21]
+    add x2, sp, #64
+    bl dw_trim_utf8
+    ldp x0, x1, [sp, #64]
+    bl dp_match_dep_type
+    tbz x0, #63, 05f
+    ldp x0, x1, [sp, #64]
+    mov x2, x22
+    bl di_emit_bad_type_err
+    b 99f
+05: ADDR x9, dp_dt_table
+    add x10, x9, x0, lsl #4
+    ldp x11, x12, [x10]
+    stp x11, x12, [x23, #IE_KIND]
+    b 80f
+1:  ADDR x9, dw_lit_blocks
+    mov x10, #6
+    stp x9, x10, [x23, #IE_KIND]
+80: mov x0, #0
+    b 99f
+50: // Empty issue id -> VALIDATION_FAILED ("jsonl", "dependency JSONL line N contains an empty issue id")
+    mov x0, x22
+    add x1, sp, #128
+    bl dw_u64_str
+    ADDR x9, dw_e_imp_dl
+    mov x10, #dw_e_imp_dl_len
+    stp x9, x10, [sp, #80]
+    ldp x9, x10, [sp, #128]
+    stp x9, x10, [sp, #96]
+    ADDR x9, dw_e_imp_emp
+    mov x10, #dw_e_imp_emp_len
+    stp x9, x10, [sp, #112]
+    add x0, sp, #80
+    mov x1, #3
+    add x2, sp, #144
+    bl dw_cat
+    ADDR x0, dw_fld_jsonl
+    ldp x1, x2, [sp, #144]
+    bl SYM(error_validation)
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+
+// di_emit_bad_type_err(x0 = kind.p, x1 = kind.n, x2 = line_no) -> exit status 4
+// Emits VALIDATION_FAILED with wrapper_context "dependency JSONL line N has an invalid type" (S26 / links.rt).
+.p2align 2
+di_emit_bad_type_err:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]  = STR num
+    // [sp, #48..63]  = STR wrap
+    // [sp, #64..111] = STR parts[3] (48B)
+    mov x19, x0                     // kind.p
+    mov x20, x1                     // kind.n
+    mov x0, x2                      // line_no
+    add x1, sp, #32
+    bl dw_u64_str
+    ADDR x9, dw_e_imp_dl
+    mov x10, #dw_e_imp_dl_len
+    stp x9, x10, [sp, #64]
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [sp, #80]
+    ADDR x9, dw_e_imp_badt
+    mov x10, #dw_e_imp_badt_len
+    stp x9, x10, [sp, #96]
+    add x0, sp, #64
+    mov x1, #3
+    add x2, sp, #48                 // wrap
+    bl dw_cat
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #48
+    bl dp_emit_dep_type_err_wrapped
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// di_opt_str_field(x0 = const JSONV *obj, x1 = key.p, x2 = key.n, x3 = STR *out) -> 0 ok (out.p=0 if absent/null), NOT_MINE if wrong JSON type.
+.p2align 2
+di_opt_str_field:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x3
+    stp xzr, xzr, [x19]
+    bl SYM(jsonv_get)
+    cbz x0, 8f
+    ldr x9, [x0, #JV_KIND]
+    cmp x9, #JV_NULL
+    b.eq 8f
+    cmp x9, #JV_STR
+    b.ne 9f
+    ldp x9, x10, [x0, #JV_A]
+    // Ensure non-null ptr even for empty string "" so callers distinguish present "" from absent/null!
+    cbnz x9, 1f
+    ADDR x9, dw_lit_blocks          // any valid non-null ptr with len=0
+1:  stp x9, x10, [x19]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_dep_import_cb(x0 = WRITE_CTX *wc, x1 = DI_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
+.p2align 2
+dw_dep_import_cb:
+    sub sp, sp, #464
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR edges_file
+    // [sp, #112..135] = JSONV root (24B)
+    // [sp, #144..175] = JSONV_ERR (32B)
+    // [sp, #176]      = edges_arr (IE *)
+    // [sp, #184]      = edges_len
+    // [sp, #192]      = edges_cap
+    // [sp, #200]      = uniq_arr (IE *)
+    // [sp, #208]      = uniq_len
+    // [sp, #216]      = uniq_cap
+    // [sp, #224..239] = STR id_opt
+    // [sp, #240..255] = STR iid_opt
+    // [sp, #256..271] = STR did_opt
+    // [sp, #272..287] = STR type_opt
+    // [sp, #288..335] = IE tmp_edge (48B)
+    // [sp, #336..431] = STR parts[6] (96B)
+    // [sp, #432..447] = STR msg / num / witness
+    // [sp, #448..463] = line_no / scratch
+    mov x19, x0                     // wc
+    mov x20, x1                     // ctx
+    ldr x21, [x19, #WC_SET]
+
+    // 1. Read edges file via file_map
+    ldr x0, [x20, #DI_PATH]
+    add x1, sp, #96
+    bl SYM(file_map)
+    cbz x0, 1f
+    // Emit IO error (e.g. ENOENT)
+    add x1, sp, #432
+    bl SYM(error_os)
+    cbnz x0, .di_not_mine
+    ldp x0, x1, [sp, #432]
+    bl SYM(error_io)
+    b .di_ret
+
+1:  // Validate UTF-8
+    ldp x0, x1, [sp, #96]
+    bl SYM(k_utf8)
+    cbz x0, .di_not_mine
+
+    str xzr, [sp, #176]
+    str xzr, [sp, #184]
+    str xzr, [sp, #192]
+    str xzr, [sp, #200]
+    str xzr, [sp, #208]
+    str xzr, [sp, #216]
+
+    // 2. Parse lines
+    ldp x22, x23, [sp, #96]         // cur, len
+    add x23, x22, x23               // file_end
+    mov x24, #0                     // line_no
+.di_line_loop:
+    cmp x22, x23
+    b.hs .di_parsed
+    add x24, x24, #1
+    mov x0, x22
+    sub x1, x23, x22
+    bl SYM(k_line)
+    mov x25, x0                     // line_len
+    add x26, x22, x25               // next_cur
+    cmp x26, x23
+    b.hs 2f
+    add x26, x26, #1                // skip '\n'
+2:  // Strip trailing '\r'
+    cbz x25, 25f
+    sub x9, x25, #1
+    ldrb w10, [x22, x9]
+    cmp w10, #'\r'
+    b.ne 25f
+    sub x25, x25, #1
+25: mov x0, x22
+    mov x1, x25
+    bl SYM(write_is_blank)
+    cbnz x0, .di_line_next
+
+    // Parse JSON line
+    mov x0, x22
+    mov x1, x25
+    add x2, sp, #112
+    add x3, sp, #144
+    bl SYM(jsonv_parse)
+    cbz x0, 3f
+    // JSON syntax error -> VALIDATION_FAILED("jsonl", "invalid dependency JSONL at line N: <jerr.msg>")
+    mov x0, x24
+    add x1, sp, #432
+    bl dw_u64_str
+    ADDR x9, dw_e_imp_ln
+    mov x10, #dw_e_imp_ln_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [sp, #432]
+    stp x9, x10, [sp, #352]
+    ADDR x9, dp_colon_sp
+    mov x10, #dp_colon_sp_len
+    stp x9, x10, [sp, #368]
+    ldp x9, x10, [sp, #(144 + JVERR_MSG)]
+    stp x9, x10, [sp, #384]
+    add x0, sp, #336
+    mov x1, #4
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_jsonl
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+3:  // Must be JSON object
+    ldr x9, [sp, #(112 + JV_KIND)]
+    cmp x9, #JV_OBJECT
+    b.ne .di_not_mine
+    // Refuse if BOTH "type" and "dep_type" appear in the same object (duplicate alias error)
+    add x0, sp, #112
+    ADDR x1, dw_lit_type_k
+    mov x2, #4
+    bl SYM(jsonv_get)
+    mov x27, x0
+    add x0, sp, #112
+    ADDR x1, dw_lit_dtype_k
+    mov x2, #8
+    bl SYM(jsonv_get)
+    cbz x27, 31f
+    cbnz x0, .di_not_mine
+31: // Extract id, issue_id, depends_on_id, type/dep_type
+    add x0, sp, #112
+    ADDR x1, dw_lit_id_k
+    mov x2, #2
+    add x3, sp, #224
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    add x0, sp, #112
+    ADDR x1, dw_lit_iid_k
+    mov x2, #8
+    add x3, sp, #240
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    add x0, sp, #112
+    ADDR x1, dw_lit_did_k
+    mov x2, #13
+    add x3, sp, #256
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    cbz x27, 32f
+    add x0, sp, #112
+    ADDR x1, dw_lit_type_k
+    mov x2, #4
+    add x3, sp, #272
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    b 33f
+32: add x0, sp, #112
+    ADDR x1, dw_lit_dtype_k
+    mov x2, #8
+    add x3, sp, #272
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+
+33: mov x28, #0                     // line_edges_added
+    // Top-level flat edge if issue_id && depends_on_id both present
+    ldr x9, [sp, #240]
+    cbz x9, 34f
+    ldr x9, [sp, #256]
+    cbz x9, 34f
+    add x0, sp, #240
+    add x1, sp, #256
+    add x2, sp, #272
+    mov x3, x24
+    add x4, sp, #288
+    bl di_build_edge
+    cbnz x0, .di_ret
+    add x0, sp, #176
+    add x1, sp, #184
+    add x2, sp, #192
+    add x3, sp, #288
+    bl di_push_edge
+    add x28, x28, #1
+
+34: // Nested dependencies array if present
+    add x0, sp, #112
+    ADDR x1, dw_lit_deps_k
+    mov x2, #12
+    bl SYM(jsonv_get)
+    cbz x0, 38f
+    ldr x9, [x0, #JV_KIND]
+    cmp x9, #JV_ARRAY
+    b.ne .di_not_mine               // e.g. null dependencies array -> NOT_MINE
+    ldp x27, x25, [x0, #JV_A]       // elem_arr, elem_cnt
+    cbz x25, 38f
+    // Determine parent_owner: id_opt else iid_opt, else error
+    ldr x9, [sp, #224]
+    cbnz x9, 35f
+    ldr x9, [sp, #240]
+    cbnz x9, 345f
+    // No owner -> VALIDATION_FAILED("issue_id", "dependency JSONL line N has a dependencies array but no id or issue_id")
+    mov x0, x24
+    add x1, sp, #432
+    bl dw_u64_str
+    ADDR x9, dw_e_imp_dl
+    mov x10, #dw_e_imp_dl_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [sp, #432]
+    stp x9, x10, [sp, #352]
+    ADDR x9, dw_e_imp_noown
+    mov x10, #dw_e_imp_noown_len
+    stp x9, x10, [sp, #368]
+    add x0, sp, #336
+    mov x1, #3
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_iid
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+345:
+    add x9, sp, #240
+    str x9, [sp, #448]              // owner_str_ptr
+    b 355f
+35: add x9, sp, #224
+    str x9, [sp, #448]
+355:
+    str x25, [sp, #456]             // remaining elems
+36: ldr x9, [sp, #456]
+    cbz x9, 38f
+    sub x9, x9, #1
+    str x9, [sp, #456]
+    ldr x10, [x27, #JV_KIND]
+    cmp x10, #JV_OBJECT
+    b.ne .di_not_mine
+    // Check both type & dep_type
+    mov x0, x27
+    ADDR x1, dw_lit_type_k
+    mov x2, #4
+    bl SYM(jsonv_get)
+    mov x25, x0
+    mov x0, x27
+    ADDR x1, dw_lit_dtype_k
+    mov x2, #8
+    bl SYM(jsonv_get)
+    cbz x25, 361f
+    cbnz x0, .di_not_mine
+361:
+    // Extract nested issue_id (opt), depends_on_id (required non-null str), type/dep_type (opt)
+    mov x0, x27
+    ADDR x1, dw_lit_iid_k
+    mov x2, #8
+    add x3, sp, #336                // n_iid
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    mov x0, x27
+    ADDR x1, dw_lit_did_k
+    mov x2, #13
+    add x3, sp, #352                // n_did
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    ldr x9, [sp, #352]
+    cbz x9, .di_not_mine            // missing/null depends_on_id -> NOT_MINE
+    cbz x25, 362f
+    mov x0, x27
+    ADDR x1, dw_lit_type_k
+    mov x2, #4
+    add x3, sp, #368                // n_type
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+    b 363f
+362:
+    mov x0, x27
+    ADDR x1, dw_lit_dtype_k
+    mov x2, #8
+    add x3, sp, #368
+    bl di_opt_str_field
+    cbnz x0, .di_not_mine
+363:
+    ldr x0, [sp, #336]
+    add x9, sp, #336
+    ldr x10, [sp, #448]             // parent_owner ptr
+    cmp x0, #0
+    csel x0, x9, x10, ne
+    add x1, sp, #352
+    add x2, sp, #368
+    mov x3, x24
+    add x4, sp, #288
+    bl di_build_edge
+    cbnz x0, .di_ret
+    add x0, sp, #176
+    add x1, sp, #184
+    add x2, sp, #192
+    add x3, sp, #288
+    bl di_push_edge
+    add x28, x28, #1
+    add x27, x27, #JV_SIZE
+    b 36b
+
+38: // If 0 edges on this line AND id is absent -> error!
+    cbnz x28, .di_line_next
+    ldr x9, [sp, #224]
+    cbnz x9, .di_line_next
+    mov x0, x24
+    add x1, sp, #432
+    bl dw_u64_str
+    ADDR x9, dw_e_imp_dl
+    mov x10, #dw_e_imp_dl_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [sp, #432]
+    stp x9, x10, [sp, #352]
+    ADDR x9, dw_e_imp_shape
+    mov x10, #dw_e_imp_shape_len
+    stp x9, x10, [sp, #368]
+    add x0, sp, #336
+    mov x1, #3
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_jsonl
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+.di_line_next:
+    mov x22, x26
+    b .di_line_loop
+
+.di_parsed:
+    // 3. Require >= 1 edge
+    ldr x22, [sp, #176]             // edges_arr
+    ldr x23, [sp, #184]             // total_edges
+    str x23, [x20, #DI_TOTAL]
+    cbnz x23, 40f
+    ADDR x9, dw_e_imp_no1
+    mov x10, #dw_e_imp_no1_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x20, #DI_PATH]
+    stp x9, x10, [sp, #352]
+    ADDR x9, dw_e_imp_no2
+    mov x10, #dw_e_imp_no2_len
+    stp x9, x10, [sp, #368]
+    add x0, sp, #336
+    mov x1, #3
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_path
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+40: // 4. Validate every edge, deduplicate into uniq_arr, check parent conflicts
+    // Also collect proposed_parents[total_edges] as pairs { STR src, STR dst } (32B each)
+    lsl x0, x23, #5
+    bl SYM(arena_alloc)
+    str x0, [sp, #448]              // prop_parents
+    str xzr, [sp, #456]             // nprop_parents
+
+    mov x24, #0                     // i = 0..total_edges-1
+41: cmp x24, x23
+    b.hs 50f
+    mov x9, #IE_SIZE
+    madd x25, x24, x9, x22          // &edges[i]
+    // Self-dep
+    ldp x0, x1, [x25, #IE_SRC]
+    ldp x2, x3, [x25, #IE_DST]
+    bl dp_str_eq
+    cbz x0, 411f
+    ldp x0, x1, [x25, #IE_SRC]
+    bl SYM(error_self_dependency)
+    b .di_ret
+411:
+    // parent-child must link local issues
+    ldp x0, x1, [x25, #IE_KIND]
+    ADDR x2, dp_dt_1
+    mov x3, #12
+    bl dp_str_eq
+    mov x26, x0                     // is_parent_child
+    cbz x26, 413f
+    ldp x0, x1, [x25, #IE_SRC]
+    bl SYM(id_is_external)
+    cbz x0, 412f
+    ADDR x9, dw_e_par_loc
+    mov x10, #dw_e_par_loc_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x25, #IE_SRC]
+    stp x9, x10, [sp, #352]
+    add x0, sp, #336
+    mov x1, #2
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_iid
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+412:
+    ldp x0, x1, [x25, #IE_DST]
+    bl SYM(id_is_external)
+    cbz x0, 413f
+    ADDR x9, dw_e_par_loc
+    mov x10, #dw_e_par_loc_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x25, #IE_DST]
+    stp x9, x10, [sp, #352]
+    add x0, sp, #336
+    mov x1, #2
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+413:
+    // Source exact lookup in set
+    mov x0, x21
+    ldp x1, x2, [x25, #IE_SRC]
+    bl SYM(set_find)
+    tbz x0, #63, 414f
+    ldp x0, x1, [x25, #IE_SRC]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(error_not_found)
+    b .di_ret
+414:
+    mov x27, x0                     // src_idx
+    ldr x9, [x21, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x28, x27, x10, x9          // &issues[src_idx]
+    ldp x0, x1, [x28, #I_STATUS]
+    ADDR x2, dp_lit_tombstone
+    mov x3, #9
+    bl dp_str_eq
+    cbz x0, 415f
+    ADDR x9, dw_e_tomb_add
+    mov x10, #dw_e_tomb_add_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x25, #IE_SRC]
+    stp x9, x10, [sp, #352]
+    add x0, sp, #336
+    mov x1, #2
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_iid
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+415:
+    // Target lookup (unless exact external:)
+    ldp x0, x1, [x25, #IE_DST]
+    bl SYM(id_is_external)
+    cbnz x0, 42f
+    mov x0, x21
+    ldp x1, x2, [x25, #IE_DST]
+    bl SYM(set_find)
+    tbz x0, #63, 416f
+    ldp x0, x1, [x25, #IE_DST]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(error_not_found)
+    b .di_ret
+416:
+    ldr x9, [x21, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x9, x0, x10, x9
+    ldp x0, x1, [x9, #I_STATUS]
+    ADDR x2, dp_lit_tombstone
+    mov x3, #9
+    bl dp_str_eq
+    cbz x0, 42f
+    ADDR x9, dw_e_tomb_dep
+    mov x10, #dw_e_tomb_dep_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x25, #IE_DST]
+    stp x9, x10, [sp, #352]
+    add x0, sp, #336
+    mov x1, #2
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+42: // Skip if already on issues[src_idx]
+    ldr x9, [x28, #I_DEPS]
+    ldr w10, [x28, #I_NDEPS]
+    str x9, [sp, #112]
+    str x10, [sp, #120]
+421:
+    ldr x10, [sp, #120]
+    cbz x10, 43f
+    sub x10, x10, #1
+    str x10, [sp, #120]
+    ldr x9, [sp, #112]
+    add x11, x9, #DEP_SIZE
+    str x11, [sp, #112]
+    ldp x0, x1, [x9, #D_TARGET]
+    ldp x2, x3, [x25, #IE_DST]
+    bl dp_str_eq
+    cbz x0, 421b
+    ldr x9, [sp, #112]
+    sub x9, x9, #DEP_SIZE
+    ldp x0, x1, [x9, #D_TYPE]
+    ldp x2, x3, [x25, #IE_KIND]
+    bl dp_str_eq
+    cbnz x0, 49f                    // already exists -> skip!
+    b 421b
+
+43: // Parent conflict checks if is_parent_child
+    cbz x26, 46f
+    // Check proposed_parents
+    ldr x9, [sp, #448]
+    ldr x10, [sp, #456]
+    str x9, [sp, #112]
+    str x10, [sp, #120]
+431:
+    ldr x10, [sp, #120]
+    cbz x10, 435f
+    sub x10, x10, #1
+    str x10, [sp, #120]
+    ldr x9, [sp, #112]
+    add x11, x9, #32
+    str x11, [sp, #112]
+    ldp x0, x1, [x9]                // prop src
+    ldp x2, x3, [x25, #IE_SRC]
+    bl dp_str_eq
+    cbz x0, 431b
+    ldr x9, [sp, #112]
+    sub x9, x9, #32
+    ldp x0, x1, [x9, #16]           // prop prev dst
+    ldp x2, x3, [x25, #IE_DST]
+    bl dp_str_eq
+    cbnz x0, 44f                    // same parent repeated in file -> ok
+    // Different imported parents -> error!
+    ldr x11, [sp, #112]
+    sub x11, x11, #32
+    ADDR x9, dw_e_par_has1
+    mov x10, #dw_e_par_has1_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x25, #IE_SRC]
+    stp x9, x10, [sp, #352]
+    ADDR x9, dw_e_par_mul
+    mov x10, #dw_e_par_mul_len
+    stp x9, x10, [sp, #368]
+    ldp x9, x10, [x11, #16]
+    stp x9, x10, [sp, #384]
+    ADDR x9, dw_e_and
+    mov x10, #dw_e_and_len
+    stp x9, x10, [sp, #400]
+    ldp x9, x10, [x25, #IE_DST]
+    stp x9, x10, [sp, #416]
+    add x0, sp, #336
+    mov x1, #6
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+435:
+    // Record proposed parent
+    ldr x9, [sp, #448]
+    ldr x10, [sp, #456]
+    add x11, x9, x10, lsl #5
+    ldp x12, x13, [x25, #IE_SRC]
+    stp x12, x13, [x11]
+    ldp x12, x13, [x25, #IE_DST]
+    stp x12, x13, [x11, #16]
+    add x10, x10, #1
+    str x10, [sp, #456]
+
+44: // Check existing parent on issues[src_idx]
+    ldr x9, [x28, #I_DEPS]
+    ldr w10, [x28, #I_NDEPS]
+    str x9, [sp, #112]
+    str x10, [sp, #120]
+441:
+    ldr x10, [sp, #120]
+    cbz x10, 46f
+    sub x10, x10, #1
+    str x10, [sp, #120]
+    ldr x9, [sp, #112]
+    add x11, x9, #DEP_SIZE
+    str x11, [sp, #112]
+    ldp x0, x1, [x9, #D_TYPE]
+    ADDR x2, dp_dt_1
+    mov x3, #12
+    bl dp_str_eq_lower
+    cbz x0, 441b
+    ldr x9, [sp, #112]
+    sub x9, x9, #DEP_SIZE
+    mov x0, x21
+    ldp x1, x2, [x9, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 441b
+    ldr x9, [sp, #112]
+    sub x9, x9, #DEP_SIZE
+    ldp x0, x1, [x9, #D_TARGET]
+    ldp x2, x3, [x25, #IE_DST]
+    bl dp_str_eq
+    cbnz x0, 46f
+    ldr x11, [sp, #112]
+    sub x11, x11, #DEP_SIZE
+    ADDR x9, dw_e_par_has1
+    mov x10, #dw_e_par_has1_len
+    stp x9, x10, [sp, #336]
+    ldp x9, x10, [x25, #IE_SRC]
+    stp x9, x10, [sp, #352]
+    ADDR x9, dw_e_par_has2
+    mov x10, #dw_e_par_has2_len
+    stp x9, x10, [sp, #368]
+    ldp x9, x10, [x11, #D_TARGET]
+    stp x9, x10, [sp, #384]
+    ADDR x9, dw_e_par_has3
+    mov x10, #dw_e_par_has3_len
+    stp x9, x10, [sp, #400]
+    ldp x9, x10, [x25, #IE_DST]
+    stp x9, x10, [sp, #416]
+    add x0, sp, #336
+    mov x1, #6
+    add x2, sp, #432
+    bl dw_cat
+    ADDR x0, dw_fld_did
+    ldp x1, x2, [sp, #432]
+    bl SYM(error_validation)
+    b .di_ret
+
+46: // Dedup against uniq_arr
+    ldr x9, [sp, #200]
+    ldr x10, [sp, #208]
+    str x9, [sp, #112]
+    str x10, [sp, #120]
+461:
+    ldr x10, [sp, #120]
+    cbz x10, 47f
+    sub x10, x10, #1
+    str x10, [sp, #120]
+    ldr x9, [sp, #112]
+    add x11, x9, #IE_SIZE
+    str x11, [sp, #112]
+    ldp x0, x1, [x9, #IE_SRC]
+    ldp x2, x3, [x25, #IE_SRC]
+    bl dp_str_eq
+    cbz x0, 461b
+    ldr x9, [sp, #112]
+    sub x9, x9, #IE_SIZE
+    ldp x0, x1, [x9, #IE_DST]
+    ldp x2, x3, [x25, #IE_DST]
+    bl dp_str_eq
+    cbz x0, 461b
+    ldr x9, [sp, #112]
+    sub x9, x9, #IE_SIZE
+    ldp x0, x1, [x9, #IE_KIND]
+    ldp x2, x3, [x25, #IE_KIND]
+    bl dp_str_eq
+    cbnz x0, 49f                    // dup in file -> skip!
+    b 461b
+47: add x0, sp, #200
+    add x1, sp, #208
+    add x2, sp, #216
+    mov x3, x25
+    bl di_push_edge
+49: add x24, x24, #1
+    b 41b
+
+50: // 5. Cycle check on combined graph (existing + unique_new) — ALWAYS runs even if uniq_len == 0!
+    ldr x22, [sp, #200]             // uniq_arr
+    ldr x23, [sp, #208]             // uniq_len
+    str x23, [x20, #DI_IMPORTED]
+    add x0, x23, #1
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    mov x24, x0                     // extra_arcs
+    mov x25, #0                     // nextra
+    mov x26, #0                     // i
+51: cmp x26, x23
+    b.hs 52f
+    mov x9, #IE_SIZE
+    madd x27, x26, x9, x22
+    ldp x0, x1, [x27, #IE_DST]
+    bl SYM(id_is_external)
+    cbnz x0, 515f
+    ldp x0, x1, [x27, #IE_KIND]
+    bl SYM(link_kind)
+    cbz x0, 515f
+    mov x28, x0
+    mov x0, x21
+    ldp x1, x2, [x27, #IE_SRC]
+    bl SYM(set_find)
+    str x0, [sp, #112]
+    mov x0, x21
+    ldp x1, x2, [x27, #IE_DST]
+    bl SYM(set_find)
+    ldr x9, [sp, #112]              // src_idx
+    cmp x28, #2
+    csel x10, x0, x9, eq            // from
+    csel x11, x9, x0, eq            // to
+    add x12, x24, x25, lsl #3
+    stp w10, w11, [x12]
+    add x25, x25, #1
+515:
+    add x26, x26, #1
+    b 51b
+52: mov x0, x21
+    mov x1, x24
+    mov x2, x25
+    add x3, sp, #432
+    bl dw_find_cycle_witness
+    cbz x0, 55f
+    ldp x0, x1, [sp, #432]
+    bl SYM(error_dependency_cycle)
+    b .di_ret
+
+55: // 6. If uniq_len == 0 -> NO-OP (no last-touched!)
+    cbnz x23, 60f
+    str xzr, [x19, #WC_NCHANGED]
+    stp xzr, xzr, [x19, #WC_TOUCHED]
+    mov x0, #0
+    b .di_ret
+
+60: // 7. Mutate issues in exact uniq_arr (edges.jsonl) order so DB `events` rows match br 0.7.6
+    ldr x24, [x21, #S_COUNT]
+    lsl x0, x24, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #448]              // cur_arr: ISSUE *[N] (zeroed)
+    lsl x0, x24, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #456]              // touched_idx: u64[N]
+    str xzr, [sp, #128]             // ntouched = 0
+    stp xzr, xzr, [x19, #WC_TOUCHED]
+
+    mov x25, #0                     // j = 0..uniq_len-1
+61: cmp x25, x23
+    b.hs 68f
+    mov x9, #IE_SIZE
+    madd x26, x25, x9, x22          // &uniq[j]
+    mov x0, x21
+    ldp x1, x2, [x26, #IE_SRC]
+    bl SYM(set_find)
+    tbnz x0, #63, .di_not_mine
+    mov x27, x0                     // src_idx
+
+    ldr x9, [sp, #448]              // cur_arr
+    ldr x28, [x9, x27, lsl #3]      // before = cur_arr[src_idx]
+    cbnz x28, 62f
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    mov x0, x19
+    mov x1, x27
+    mov x2, x28
+    bl dw_load_full_issue
+    cbnz x0, .di_not_mine
+    ldr x9, [sp, #456]              // touched_idx
+    ldr x10, [sp, #128]             // ntouched
+    str x27, [x9, x10, lsl #3]
+    add x10, x10, #1
+    str x10, [sp, #128]
+
+62: str x28, [sp, #112]             // save before
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #120]              // save after
+    mov x1, x0
+    mov x0, x28
+    bl dw_copy_issue
+
+    ldr x9, [sp, #112]              // before
+    ldr w24, [x9, #I_NDEPS]         // old_ndeps
+    add x0, x24, #1
+    lsl x0, x0, #7
+    bl SYM(arena_alloc)
+    mov x28, x0                     // new_deps
+    str x24, [sp, #136]             // save old_ndeps
+    mov x24, #0                     // k = 0..old_ndeps-1
+64: ldr x9, [sp, #136]
+    cmp x24, x9
+    b.hs 65f
+    ldr x10, [sp, #112]
+    ldr x10, [x10, #I_DEPS]
+    add x0, x10, x24, lsl #7
+    add x1, x28, x24, lsl #7
+    bl dw_copy_dep
+    add x24, x24, #1
+    b 64b
+
+65: // Append new DEP for &uniq[j] at new_deps[old_ndeps]
+    ldr x24, [sp, #136]             // old_ndeps
+    add x11, x28, x24, lsl #7       // dst DEP *
+    str x11, [sp, #144]             // save dst DEP *
+    ldp x9, x10, [x26, #IE_SRC]
+    stp x9, x10, [x11, #D_ISSUE_ID]
+    ldp x9, x10, [x26, #IE_DST]
+    stp x9, x10, [x11, #D_TARGET]
+    ldp x9, x10, [x26, #IE_KIND]
+    stp x9, x10, [x11, #D_TYPE]
+    add x0, x19, #WC_CH_NOW
+    add x1, x11, #D_CREATED_AT
+    bl SYM(write_date_str)
+    ldr x11, [sp, #144]
+    ldp x9, x10, [x19, #WC_CH_ACTOR]
+    stp x9, x10, [x11, #D_CREATED_BY]
+    stp xzr, xzr, [x11, #D_METADATA]
+    stp xzr, xzr, [x11, #D_THREAD]
+    ldr x9, [x19, #WC_CH_NOW]
+    ldr w10, [x19, #(WC_CH_NOW + 8)]
+    str x9, [x11, #D_CREATED_SEC]
+    str w10, [x11, #D_CREATED_NS]
+
+    ldr x12, [sp, #120]             // after
+    str x28, [x12, #I_DEPS]
+    add x24, x24, #1
+    str w24, [x12, #I_NDEPS]
+    mov x0, x12
+    add x1, x19, #WC_CH_NOW
+    bl dw_set_updated_now
+
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 66f
+    add x0, x19, #WC_CHANGE
+    ldr x1, [sp, #112]              // before
+    ldr x2, [sp, #120]              // after
+    bl SYM(change_issue)
+    cbnz x0, .di_not_mine
+
+66: ldr x9, [sp, #448]              // cur_arr
+    ldr x10, [sp, #120]             // after
+    str x10, [x9, x27, lsl #3]      // cur_arr[src_idx] = after
+    add x25, x25, #1
+    b 61b
+
+68: // Build WC_CHANGED[0..ntouched-1] from cur_arr[touched_idx[k]]
+    ldr x24, [sp, #128]             // ntouched
+    lsl x0, x24, #3
+    bl SYM(arena_alloc)
+    str x0, [x19, #WC_CHANGED]
+    str x24, [x19, #WC_NCHANGED]
+    ldr x9, [sp, #448]              // cur_arr
+    ldr x10, [sp, #456]             // touched_idx
+    mov x11, #0
+69: cmp x11, x24
+    b.hs 70f
+    ldr x12, [x10, x11, lsl #3]     // src_idx
+    ldr x13, [x9, x12, lsl #3]      // final ISSUE *
+    str x13, [x0, x11, lsl #3]
+    add x11, x11, #1
+    b 69b
+
+70: mov x0, #0
+    b .di_ret
+.di_not_mine:
+    mov x0, #NOT_MINE
+.di_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #464
+    ret
+
+// dep_cmd_import(void) -> exit status or NOT_MINE.
+.p2align 2
+dep_cmd_import:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    bl dp_has_rust_log
+    cbnz x0, .dci_not_mine
+
+    mov x0, #DW_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x0, #CMD_DEP_IMPORT
+    add x1, x19, #DW_LINE
+    bl SYM(line_command)
+    cbnz x0, .dci_not_mine
+    ldr w9, [x19, #(DW_LINE + L_NWORDS)]
+    cmp w9, #1
+    b.ne .dci_not_mine
+
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    and x21, x9, #F_JSON
+    mov x22, #0
+    cbnz x21, 1f
+    tst x9, #F_QUIET
+    cset x22, ne
+    cbnz x22, 1f
+    bl dp_is_rich
+    cbnz x0, .dci_not_mine
+1:  add x0, x19, #DW_SETUP
+    bl SYM(setup_open)
+    cbnz x0, .dci_not_mine
+
+    mov x0, #DI_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldr x9, [x19, #(DW_LINE + L_WORDS)]
+    ldr x0, [x9]
+    str x0, [x20, #DI_PATH]
+    bl dp_c_len
+    str x0, [x20, #DI_PATH_N]
+
+    add x0, x19, #DW_SETUP
+    mov x1, #0
+    ADDR x2, dw_dep_import_cb
+    mov x3, x20
+    bl SYM(write_run)
+    cbnz x0, .dci_ret
+
+    cbnz x22, .dci_ok
+    ldr x23, [x20, #DI_IMPORTED]
+    ldr x24, [x20, #DI_TOTAL]
+    sub x9, x24, x23                // skipped
+    cbz x21, 20f
+    // JSON
+    DPUT dw_j_imp1
+    ldp x0, x1, [x20, #DI_PATH]
+    bl SYM(out_quoted)
+    DPUT dw_j_imp2
+    mov x0, x23
+    bl SYM(out_u64)
+    DPUT dw_j_imp3
+    sub x0, x24, x23
+    bl SYM(out_u64)
+    DPUT dw_j_imp4
+    mov x0, x24
+    bl SYM(out_u64)
+    DPUT dw_j_imp5
+    b .dci_ok
+20: // Plain text
+    DPUT dw_t_imp1
+    mov x0, x23
+    bl SYM(out_u64)
+    DPUT dw_t_imp2
+    ldp x0, x1, [x20, #DI_PATH]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_imp3
+    sub x0, x24, x23
+    bl SYM(out_u64)
+    DPUT dw_t_imp4
+.dci_ok:
+    mov x0, #0
+    b .dci_ret
+.dci_not_mine:
+    mov x0, #NOT_MINE
+.dci_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ============================================================================
 // Public entry points
 // ============================================================================
 
-// int64_t cmd_dep(void): dispatches `br dep {cycles,list,tree,...}`.
+// int64_t cmd_dep(void): dispatches `br dep {cycles,list,tree,add,remove,import}`.
 FN(cmd_dep)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -5849,6 +8791,12 @@ FN(cmd_dep)
     b.eq 2f
     cmp x0, #CMD_DEP_TREE
     b.eq 3f
+    cmp x0, #CMD_DEP_ADD
+    b.eq 4f
+    cmp x0, #CMD_DEP_REMOVE
+    b.eq 5f
+    cmp x0, #CMD_DEP_IMPORT
+    b.eq 6f
     mov x0, #NOT_MINE
     b 9f
 1:  bl dep_cmd_cycles
@@ -5856,6 +8804,12 @@ FN(cmd_dep)
 2:  bl dep_cmd_list
     b 9f
 3:  bl dep_cmd_tree
+    b 9f
+4:  bl dep_cmd_add
+    b 9f
+5:  bl dep_cmd_remove
+    b 9f
+6:  bl dep_cmd_import
 9:  ldp x29, x30, [sp], #16
     ret
 END(cmd_dep)

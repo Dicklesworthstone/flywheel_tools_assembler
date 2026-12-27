@@ -27,7 +27,12 @@ const char *env_find(const char *name);                          /* env_find("TM
 
 /* line.S, setup.S: lane 1. Command IDs (CMD_*) and option slots (OPT_*) are in include/line.h. */
 typedef struct { const char *name; uint32_t takes_value; uint32_t slot; } OPTION;   /* "--limit" or "-n"; a 0 name ends a table */
-int64_t line_read(void);                                         /* parses CLI as clap 4.6.7: 0 ok (sets CTX_FLAGS/CTX_CMD), 2 usage error (stderr in CTX_NOTE, CTX_CMD=0), or NOT_MINE (help) */
+int64_t line_read(void);                                         /* parses CLI as clap 4.6.7: 0 ok (sets CTX_FLAGS/CTX_CMD), 1 help (the page is the answer), 2 usage error (stderr in CTX_NOTE, CTX_CMD=0), or NOT_MINE */
+/* help.S, unpack.S */
+int64_t help_page(uint64_t cmd, uint64_t is_short);               /* the page as the answer: 1, or NOT_MINE */
+int64_t help_sub_page(const char *usage);                        /* `br dep help help`: 1 */
+void help_text(uint64_t cmd, uint64_t is_short, STR *out);       /* the page as it is, without values of the environment */
+void unpack(const uint8_t *from, uint8_t *to, uint64_t want);    /* an LZ4 block of ours: at least `want` bytes. `to` has room for all and 16 more */
 int64_t line_options(const OPTION *table, uint64_t skip, LINE *out);   /* legacy: words and options against a handler's own table */
 int64_t line_cmd_id(void);                                       /* resolved CMD_* (0..101) from line_read(), or NOT_MINE */
 int64_t line_command(uint64_t cmd, LINE *out);                   /* fills LINE (words + global and command options in CLI order) for CMD_* or CMD_ANY; updates CTX_FLAGS. 0 or NOT_MINE */
@@ -35,7 +40,10 @@ const char *line_value(const LINE *line, uint32_t slot);         /* asks for a v
 uint64_t line_flag(const LINE *line, uint32_t slot);             /* asks for a flag: how many times `slot` appeared (0 if absent, 1 for a flag, N for repeated/-v) */
 uint64_t line_values(const LINE *line, uint32_t slot, const char ***out); /* asks for a list of values: arena array of C strings in CLI order into *out; returns count */
 const char *line_global(uint32_t slot);                          /* last value of a global option (OPT_DB..OPT_NO_COLOR) from line_read(), "" for a flag, or 0 */
-int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files */
+int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files (with policy compat guard) */
+int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without blanket policy.yaml / routes.jsonl refusal; call policy_load / routes_load after */
+int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
+int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command follows routes.jsonl / mayor/town.json, else 0 */
 #define YAML_NULL   0
 #define YAML_BOOL   1
 #define YAML_SCALAR 2
@@ -45,6 +53,7 @@ typedef struct YAML_NODE { uint64_t kind; uint64_t data; uint64_t len; uint64_t 
 typedef struct YAML_ENTRY { STR key; uint64_t is_str; uint64_t pad; YAML_NODE val; } YAML_ENTRY;
 typedef struct YAML_KV { STR key; STR val; } YAML_KV;
 int64_t yaml_parse(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 (serde_norway 0.9.42 subset) parser; 0 or -1 */
+int64_t yaml_parse_policy(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 parser keeping dup/non-str map keys for policy.yaml BTreeMaps; 0 or -1 */
 uint64_t yaml_flatten(const YAML_NODE *doc, YAML_KV **out);      /* flattens Map/Scalar/Bool to dot-joined keys (as br's flatten_yaml) */
 int64_t yaml_is_int128_rejected(const uint8_t *p, uint64_t n);   /* 1 if 65..128-bit integer rejected by serde_norway, else 0 */
 int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br normalizes a non-empty issue_prefix from p[0..n], else 0 */
@@ -65,6 +74,195 @@ int64_t setup_prefix_unusable(void);                             /* 1 if merged 
 int64_t setup_has_configured_prefix(void);                       /* 1 if any config file or BD_ISSUE_PREFIX/BD_PREFIX sets a prefix */
 int64_t setup_db_place(void);                                    /* DB_PLACE_STANDARD, DB_PLACE_NAMED, or DB_PLACE_EXTERNAL */
 int64_t setup_has_cli_db(void);                                  /* 1 if --db was given on the command line */
+
+/* policy.S: lane 1. Project policy (.beads/policy.yaml) and cross-project routing (routes.jsonl, mayor/town.json).
+ * Rules: DISC-025, S41, S95, S99, S100 (slice 81), S101 (slice 82). Every exported function takes <= 5 arguments. */
+typedef struct POLICY POLICY;                                    /* opaque arena-allocated parsed policy */
+typedef struct ROUTES ROUTES;                                    /* opaque arena-allocated loaded routes (local + town) */
+
+typedef struct {
+    STR      name;              /* bare gate name, or "min_reviewers" when is_min_rev != 0 */
+    uint64_t is_min_rev;        /* 1 for {min_reviewers: N}, 0 for bare gate name */
+    uint64_t min_rev;           /* N when is_min_rev != 0 */
+} POLICY_GATE_SPEC;             /* 32 bytes */
+
+typedef struct {
+    STR               from_status; /* trimmed from-status */
+    STR               to_status;   /* trimmed to-status */
+    POLICY_GATE_SPEC *specs;       /* merged deduplicated specs for the concrete issue */
+    uint64_t          nspecs;
+} POLICY_GATE_TRANS;            /* 48 bytes */
+
+typedef struct {
+    STR      gate;              /* recorded gate name */
+    STR      provider;          /* recorded provider name */
+    uint64_t passed;            /* 1 pass, 0 fail */
+} POLICY_GATE_VERDICT;          /* 40 bytes */
+
+typedef struct {
+    STR        name;            /* status or group name as written in policy.yaml */
+    uint64_t   is_group;        /* 0 = status, 1 = group */
+    const STR *statuses;        /* member statuses (lowercased trimmed) */
+    uint64_t   nstatuses;
+    int64_t    soft;            /* -1 if unset, else >= 1 */
+    int64_t    hard;            /* -1 if unset, else >= 1 */
+} POLICY_CAP_RULE;              /* 56 bytes */
+
+typedef struct {
+    POLICY_CAP_RULE *rules;     /* repository status rules (key order), then group rules (key order) */
+    uint64_t         nrules;
+    const STR       *providers; /* authorized exemption providers */
+    uint64_t         nproviders;
+    STR              counting_mode; /* "all", "leaf_work", "roots", "weighted" */
+    uint64_t         active;    /* 1 if any capacity rule/scope/admission configured */
+    uint64_t         has_acting_scopes; /* 1 if actor/harness/session scope configured */
+    uint64_t         has_other_scopes;  /* 1 if repository/assignee/subtree scope configured */
+    uint64_t         require_expiry;    /* 1 if exemptions.require_expiry: true */
+    int64_t          max_ttl_sec;       /* -1 if unset, else max_ttl_seconds */
+} POLICY_CAP_INFO;              /* 88 bytes */
+
+typedef struct {
+    STR issue_id;
+    STR from_status;            /* p == 0 for initial creation */
+    STR to_status;
+    STR issue_type;             /* p == 0 -> default "task" */
+    STR current_assignee;       /* p == 0 if none */
+    STR prospective_assignee;   /* p == 0 if none */
+} POLICY_CAP_MOVE;              /* 96 bytes */
+
+typedef struct {
+    STR issue_id;
+    STR actor;                  /* p == 0 if none */
+    STR harness;                /* p == 0 if none */
+    STR session;                /* p == 0 if none */
+} POLICY_CAP_OCC;               /* 64 bytes */
+
+typedef struct {
+    STR      issue_id;
+    STR      kind;              /* "status" or "group" */
+    STR      name;              /* status or group name */
+    STR      provider;
+    int64_t  expires_sec;       /* INT64_MIN if no expiry, else UTC seconds since 1970 */
+    uint64_t ended;             /* 1 if revoked/ended, else 0 */
+} POLICY_CAP_EXEMPT;            /* 80 bytes */
+
+typedef struct {
+    const SET               *set;       /* current tracker issues (for status, type, assignee, parent-child) */
+    const POLICY_CAP_MOVE   *moves;
+    uint64_t                 nmoves;
+    const POLICY_CAP_OCC    *occ;       /* capacity_occupancy rows (may be 0) */
+    uint64_t                 nocc;
+    const POLICY_CAP_EXEMPT *exempts;   /* capacity_exemptions rows (may be 0) */
+    uint64_t                 nexempts;
+    STR                      actor;     /* acting actor (may be empty) */
+    STR                      harness;   /* acting harness (p == 0 if none) */
+    STR                      session;   /* acting session (BR_SESSION, p == 0 if none) */
+    int64_t                  now_sec;   /* current UTC seconds since 1970 */
+} POLICY_CAP_CTX;               /* 112 bytes */
+
+typedef struct {
+    STR      issue_id;
+    STR      from_status;       /* p == 0 for <initial> */
+    STR      to_status;
+    STR      capacity_kind;     /* "status", "group", "admission_status", "admission_group" */
+    STR      capacity_name;
+    STR      scope;             /* "repository", "actor", "assignee", "harness", "session", "subtree" */
+    STR      scope_key;         /* p == 0 for repository */
+    STR      counting_mode;     /* "all", "leaf_work", "roots", "weighted" */
+    int64_t  agg_excluded;      /* -1 if none */
+    int64_t  exempt;            /* -1 if none */
+    uint64_t current;
+    uint64_t prospective;
+    int64_t  soft_limit;        /* -1 if none */
+    int64_t  hard_limit;        /* -1 if none */
+    STR      policy_path;
+    STR      warning_text;      /* formatted soft-limit warning display text */
+    STR      warning_json;      /* formatted compact JSON CapEvidence object */
+} POLICY_CAP_WARN;              /* 224 bytes */
+
+typedef struct {
+    STR        id;
+    STR        from_status;     /* normalized br status */
+    STR        to_status;       /* normalized br status */
+    STR        issue_type;      /* issue_type after change (empty -> "task") */
+    STR        acceptance;      /* acceptance_criteria after change */
+    STR        prerequisites;   /* prerequisites after change */
+    STR        description;     /* for close_policy AC scan */
+    STR        design;          /* for close_policy AC scan */
+    STR        notes;           /* for close_policy AC scan */
+    const STR *labels;          /* labels after change */
+    uint64_t   nlabels;
+    uint64_t   priority;        /* priority after change */
+    STR        comment;         /* --transition-comment (or "Reopened: <reason>"), p == 0 if none */
+    uint64_t   has_comment_flag;/* 1 if --transition-comment was passed explicitly (even if blank) */
+} POLICY_MOVE_CTX;              /* 192 bytes */
+
+typedef struct {
+    const POLICY_MOVE_CTX *move;
+    STR                    reason;      /* --reason (p == 0 if absent) */
+    STR                    close_actor; /* actor closing the issue */
+    STR                    in_progress_actor; /* last actor who set in_progress (p == 0 if none) */
+    const STR             *deferred_dependents; /* IDs of deferred issues blocked by this issue */
+    uint64_t               ndef_deps;
+} POLICY_CLOSE_CTX;             /* 72 bytes */
+
+typedef struct {
+    STR       beads_dir;        /* resolved canonical target .beads/_beads path (NUL-terminated) */
+    uint64_t  is_local;         /* 1 if same tracker as local SU_DIR */
+    uint64_t *indices;          /* original indices into caller's ids[] */
+    uint64_t  count;
+} ROUTE_GROUP;                  /* 40 bytes */
+
+#define PMF_CHECK_GRAPH         1   /* also check S100 workflow.transitions + class_transitions */
+#define PMF_HAS_DB_GATE_HISTORY 2   /* DB holds gate_result_history rows for this issue (returns NOT_MINE if a gate fails) */
+#define PMF_CHECK_SAME_COMMENT  4   /* reject --transition-comment on same-status update (S101.4) */
+
+/* Loading, warnings, paths & Unicode lowercasing */
+int64_t  policy_canonical_path(const char *path, STR *out);      /* canonical absolute path (NUL-terminated in arena); 0 or NOT_MINE */
+void     policy_uni_lower(const uint8_t *p, uint64_t n, STR *out); /* exact Rust Unicode 17.0 str::to_lowercase() into arena */
+void     policy_norm_status(const uint8_t *p, uint64_t n, STR *out); /* br Status::from_str: uni_lower + "inprogress" -> "in_progress" */
+int64_t  policy_load(const SETUP *setup, POLICY **out);          /* loads/validates policy.yaml; 0 ok (+ warns unknown keys once), 1..8 emitted error, or NOT_MINE */
+int64_t  policy_load_quiet(const SETUP *setup, POLICY **out);    /* loads/validates without emitting errors/warnings; 0 ok, 1 invalid, or NOT_MINE */
+int64_t  policy_setup_compat(const SETUP *setup);                /* internal: setup_open compatibility guard for legacy unaware commands */
+void     policy_warn_unknown(const POLICY *pol);                 /* emits GH #515 unknown-key stderr warning to CTX_NOTE (at most once per process) */
+uint64_t policy_unknown_keys(const POLICY *pol, const STR **out);/* sorted deduped unknown key paths (for doctor) */
+
+/* Status groups & workflow statuses (lanes 3, 5, 6: list, ready, coordination, scheduler, all writes) */
+uint64_t policy_is_strict(const POLICY *pol);                    /* 1 if workflow.strict: true */
+uint64_t policy_statuses(const POLICY *pol, const STR **out);    /* configured workflow.statuses */
+uint64_t policy_allows_status(const POLICY *pol, const uint8_t *st, uint64_t n); /* 1 if !strict || empty || declared (Unicode ci) */
+uint64_t policy_status_declared(const POLICY *pol, const uint8_t *st, uint64_t n); /* 1 if declared in workflow.statuses (Unicode ci) */
+int64_t  policy_validate_status(const POLICY *pol, const uint8_t *st, uint64_t n); /* 0 ok, or emits VALIDATION_FAILED("status") -> 4 */
+int64_t  policy_ready_statuses(const POLICY *pol, const STR **out, uint64_t *count_out, uint64_t *is_default_out); /* 0 ok (default ["open"]), or VALIDATION_FAILED -> 4 */
+
+/* Allowed moves, transitions & entry routes (S100: update, create, q, close, reopen, defer, undefer, epic) */
+int64_t  policy_check_transition(const POLICY *pol, const STR *from, const STR *to, const STR *issue_type); /* 0 ok, or VALIDATION_FAILED("status") -> 4 */
+int64_t  policy_check_initial(const POLICY *pol, const STR *to, const STR *labels, uint64_t nlabels, int64_t has_related); /* 0 ok, or VALIDATION_FAILED -> 4 */
+
+/* Required fields & workflow gates (S95.2/S95.3/S101: update, close, reopen, defer, undefer, epic, gate list/report) */
+uint64_t policy_has_gates(const POLICY *pol);                    /* 1 if workflow.gates non-empty */
+uint64_t policy_has_required_fields(const POLICY *pol);          /* 1 if workflow.required_fields non-empty */
+uint64_t policy_gate_rules_for_status(const POLICY *pol, const POLICY_MOVE_CTX *ctx, POLICY_GATE_TRANS **out); /* gate list gated_transitions */
+uint64_t policy_required_gates(const POLICY *pol, const POLICY_MOVE_CTX *ctx, POLICY_GATE_SPEC **out); /* merged specs for from -> to */
+uint64_t policy_gate_spec_satisfied(const POLICY_GATE_SPEC *spec, const POLICY_GATE_VERDICT *verdicts, uint64_t nverdicts); /* 1 or 0 */
+int64_t  policy_check_move(const POLICY *pol, const POLICY_MOVE_CTX *ctx, uint64_t flags, STR **bypassed_out, uint64_t *nbypassed_out); /* 0 ok, 4 POLICY_VIOLATION/VALIDATION, or NOT_MINE */
+
+/* Close policy (S41.10, S101.7, S101.8: close) */
+uint64_t policy_allow_bypass(const POLICY *pol);                 /* 1 if allow_bypass (default 1), 0 if false */
+uint64_t policy_is_capturing(const POLICY *pol);                 /* 1 if close_policy.attribution.tier == "capture" */
+uint64_t policy_is_close_recorded(const POLICY *pol);            /* 1 if br writes close_metadata row */
+uint64_t policy_has_close_regex(const POLICY *pol);              /* 1 if require_close_reason.enabled && regex != null */
+int64_t  policy_check_close(const POLICY *pol, const POLICY_CLOSE_CTX *ctx, STR **bypassed_out, uint64_t *nbypassed_out); /* 0 ok, 4 POLICY_VIOLATION, or NOT_MINE */
+
+/* Workflow capacity (S95.5, S99.2: update, close, create, coordination, capacity) */
+uint64_t policy_has_capacity(const POLICY *pol);                 /* 1 if workflow.capacity active */
+void     policy_capacity_info(const POLICY *pol, POLICY_CAP_INFO *out); /* rules/providers/scopes for coordination & capacity */
+int64_t  policy_check_capacity(const POLICY *pol, const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN **warns_out, uint64_t *nwarns_out); /* 0 ok (+ warns), 4 WORKFLOW_CAPACITY_EXCEEDED, or NOT_MINE */
+
+/* Cross-project routing (routes.jsonl, mayor/town.json) */
+int64_t  routes_load(const SETUP *setup, ROUTES **out);          /* loads/validates local + town routes.jsonl; 0 ok, 7/8 emitted error, or NOT_MINE */
+int64_t  routes_resolve_one(const ROUTES *routes, const STR *id, STR *target_beads_dir, uint64_t *is_local_out); /* 0 ok, 7 Redirect target not found, or NOT_MINE */
+int64_t  routes_group_ids(const ROUTES *routes, const STR *ids, uint64_t nids, ROUTE_GROUP **groups_out, uint64_t *ngroups_out); /* 0 ok, 7 err, or NOT_MINE */
 
 /* kern.S, text.S: lane 2 */
 uint64_t k_plain(const uint8_t *p, uint64_t n);                  /* how many bytes from the start are no quote, backslash or control */

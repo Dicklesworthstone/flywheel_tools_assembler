@@ -4,11 +4,12 @@
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
+#include "line.h"
 
-#define OPT_FORMAT  1
-#define OPT_WRAP    2
-#define OPT_NO_WRAP 3
-#define OPT_STATS   4
+#define SH_OPT_FORMAT  1
+#define SH_OPT_WRAP    2
+#define SH_OPT_NO_WRAP 3
+#define SH_OPT_STATS   4
 
 #define MODE_TEXT   0
 #define MODE_JSON   1
@@ -197,13 +198,19 @@ RELRO
 .p2align 3
 show_opts:
     .quad opt_format
-    .long 1, OPT_FORMAT
+    .long 1, SH_OPT_FORMAT
     .quad opt_wrap
-    .long 0, OPT_WRAP
+    .long 0, SH_OPT_WRAP
     .quad opt_no_wrap
-    .long 0, OPT_NO_WRAP
+    .long 0, SH_OPT_NO_WRAP
     .quad opt_stats
-    .long 0, OPT_STATS
+    .long 0, SH_OPT_STATS
+    .quad 0
+    .long 0, 0
+
+cmt_opts:
+    .quad opt_wrap
+    .long 0, SH_OPT_WRAP
     .quad 0
     .long 0, 0
 
@@ -3351,12 +3358,13 @@ sh_term_is_dumb_ci:
 9:  mov x0, #0
     ret
 
-// sh_text_color_mode(): 0 = plain text, 1 = colored plain text (@TERM=DUMB on TTY), 2 = rich TTY (NOT_MINE)
+// sh_text_color_mode(): 0 = plain text, 1 = colored plain text (@TERM=DUMB on TTY), 2 = rich TTY / forced color (NOT_MINE)
+// Must be called after setup_open so setup_display_color() reflects config/env.
 .p2align 2
 sh_text_color_mode:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_COLOR
@@ -3369,25 +3377,61 @@ sh_text_color_mode:
 1:  ADDR x0, env_term
     bl sh_env_find
     mov x19, x0                     // term or 0
-    cbz x19, 2f
+    cbz x19, 15f
     ADDR x1, str_dumb
     bl sh_c_eq
     cbnz x0, 80f                    // exact lowercase "dumb" -> plain text
-2:  mov x0, #1
+15: bl SYM(setup_display_color)
+    mov x20, x0                     // -1 unset, 0 false, 1 true
+    cbz x20, 80f                    // display.color: false -> plain text even on TTY
+    mov x0, #1
     bl SYM(sys_isatty)
-    cbz x0, 80f                     // non-TTY -> plain text
-    // TTY with color enabled: if TERM is case-insensitively "dumb" (e.g. "DUMB") -> mode 1 (colored plain)!
+    cbnz x0, 2f
+    // Non-TTY: forced color (display.color: true) -> NOT_MINE; otherwise plain text
+    cmp x20, #1
+    b.eq 82f
+    b 80f
+2:  // TTY with color enabled: if TERM is case-insensitively "dumb" (e.g. "DUMB") -> mode 1 (colored plain)!
     cbz x19, 82f
     mov x0, x19
     bl sh_term_is_dumb_ci
     cbnz x0, 81f
-82: mov x0, #2                      // rich panel TTY
+82: mov x0, #2                      // rich panel TTY / forced color
     b 99f
 81: mov x0, #1
     b 99f
 80: mov x0, #0
-99: ldr x19, [sp, #16]
+99: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
+    ret
+
+// sh_comments_is_plain(): 0 if comments uses plain text (!tty || F_NO_COLOR || NO_COLOR non-empty || TERM ci=="dumb"), else NOT_MINE.
+// Matches shell/src/panels.rt::tty_info(flags.no_color) (comments does NOT check display.color).
+.p2align 2
+sh_comments_is_plain:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cbz x0, 80f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_COLOR
+    b.ne 80f
+    ADDR x0, env_nocolor
+    bl sh_env_find
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 80f
+1:  ADDR x0, env_term
+    bl sh_env_find
+    cbz x0, 95f
+    bl sh_term_is_dumb_ci
+    cbnz x0, 80f
+95: mov x0, #NOT_MINE
+    b 99f
+80: mov x0, #0
+99: ldp x29, x30, [sp], #16
     ret
 
 // sh_text_setup(SW *, uint64_t no_wrap): checks plain/colored-plain eligibility, width, and fallback owner. 0 or NOT_MINE
@@ -3400,9 +3444,7 @@ sh_text_setup:
     mov x19, x0
     mov x21, x1                     // no_wrap
     bl sh_text_color_mode
-    cmp x0, #2
-    b.eq 9f
-    str w0, [x19, #SW_COLORED]
+    str w0, [x19, #SW_COLORED]      // 0 = plain, 1 = colored plain (@TERM=DUMB), 2 = rich TTY (defer NOT_MINE until found issue)
     cbnz x21, 1f
     bl sh_parse_columns
     str x0, [x19, #SW_WIDTH]
@@ -3442,13 +3484,13 @@ sh_parse_opts:
 1:  cbz w20, 10f
     ldp x9, x10, [x21], #16
     sub w20, w20, #1
-    cmp x9, #OPT_FORMAT
+    cmp x9, #SH_OPT_FORMAT
     b.eq 2f
-    cmp x9, #OPT_WRAP
+    cmp x9, #SH_OPT_WRAP
     b.eq 5f
-    cmp x9, #OPT_NO_WRAP
+    cmp x9, #SH_OPT_NO_WRAP
     b.eq 6f
-    cmp x9, #OPT_STATS
+    cmp x9, #SH_OPT_STATS
     b.eq 7f
     b 9f
 2:  tbnz w22, #0, 9f                // duplicate --format
@@ -3668,19 +3710,19 @@ FN(cmd_show)
     mov x0, #SW_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
-    mov x0, x19
-    bl sh_check_inherit
-    cbnz x0, 9f
     ADDR x0, show_opts
     mov x1, #0
     add x2, x19, #SW_LINE
     bl SYM(line_options)
     cbnz x0, 9f
-    mov x0, x19
-    bl sh_parse_opts
-    cbnz x0, 9f
     add x0, x19, #SW_SETUP
     bl SYM(setup_open)
+    cbnz x0, 9f
+    mov x0, x19
+    bl sh_check_inherit
+    cbnz x0, 9f
+    mov x0, x19
+    bl sh_parse_opts
     cbnz x0, 9f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
@@ -3773,7 +3815,10 @@ FN(cmd_show)
     bl sh_json_one
     cbnz x0, 9f
     b 5f
-4:  ADDR x23, lit_nl
+4:  ldr w9, [x19, #SW_COLORED]
+    cmp w9, #2
+    b.eq 9f
+    ADDR x23, lit_nl
     ldr w9, [x19, #SW_INHERIT]
     cbz w9, 45f
     mov x0, x19
@@ -3802,19 +3847,23 @@ FN(cmd_show)
     ret
 END(cmd_show)
 
-// int64_t cmd_comments(void): `br comments ID`, and `br comments list ID` (S5.10, S21.5). `comments add` is a write.
+// int64_t cmd_comments(void): `br comments ID` and `br comments list ID` (S5.10, S21.5).
+// Note: `comments add` returns NOT_MINE until cmd_comments.S/write.S fixes corrupt-DB WRONGs (add_db_head_free_both, add_db_page_issues_active).
 FN(cmd_comments)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     str x23, [sp, #48]
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 9f
     bl sh_has_rust_log
     cbnz x0, 9f
     mov x0, #SW_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
-    mov x0, #0                      // no options but the global ones
+    ADDR x0, cmt_opts               // --wrap plus global options
     mov x1, #0
     add x2, x19, #SW_LINE
     bl SYM(line_options)
@@ -3848,10 +3897,6 @@ FN(cmd_comments)
     sub w20, w20, #1
 1:  cmp w20, #1
     b.ne 9f
-    ldr x0, [x21]
-    ADDR x2, lit_add
-    bl SYM(c_equal)
-    cbnz x0, 9f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     and w20, w9, #F_JSON
@@ -3859,11 +3904,6 @@ FN(cmd_comments)
     cbnz w20, 2f
     tst x9, #F_QUIET
     cset w23, ne
-    cbnz w23, 2f
-    mov x0, x19
-    mov x1, #0
-    bl sh_text_setup
-    cbnz x0, 9f
 2:  add x0, x19, #SW_SETUP
     bl SYM(setup_open)
     cbnz x0, 9f
@@ -3901,8 +3941,10 @@ FN(cmd_comments)
     b 8f
 4:  SAY lit_no_list
     b 8f
-    // Text
-5:  ldr w20, [x22, #I_NCOMMENTS]
+    // Text (check plain vs rich TTY only after ID resolved so TTY errors emit natively via errors.S)
+5:  bl sh_comments_is_plain
+    cbnz x0, 9f
+    ldr w20, [x22, #I_NCOMMENTS]
     ldr x21, [x22, #I_COMMENTS]
     cbnz w20, 6f
     SAY lit_no_comments
@@ -7022,7 +7064,10 @@ sh_run_no_db:
 22: SAY lit_rbrack_nl
     b 80f
 
-30: // Plain text
+30: // Plain text (defer rich-TTY NOT_MINE until all IDs resolved so TTY errors emit natively)
+    ldr w9, [x19, #SW_COLORED]
+    cmp w9, #2
+    b.eq 95f
     mov x26, #0
 31: cmp x26, x24
     b.hs 80f
@@ -7062,45 +7107,18 @@ sh_run_no_db:
 // Inherited Context (S41.8: BR_INHERITED_CONTEXT, JSON + Text + cycle note)
 // ============================================================================
 
-// sh_check_inherit(x0 = SW *): parses BR_INHERITED_CONTEXT env var into SW_INHERIT (0 or 1). Returns 0 or NOT_MINE.
+// sh_check_inherit(x0 = SW *): queries setup_inherited_enabled() (BR_INHERITED_CONTEXT or config.yaml) into SW_INHERIT.
 .p2align 2
 sh_check_inherit:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
+    str x19, [sp, #16]
     mov x19, x0
-    ADDR x0, env_inh
-    bl sh_env_find
-    cbz x0, 80f
-    add x1, sp, #32                 // trimmed STR
-    add x2, sp, #48                 // lowered STR
-    bl sh_trim_ascii_lower
-    cmn x0, #1
-    b.eq 95f
-    ldp x20, x9, [sp, #48]
-    cbz x9, 80f
-    mov x0, x20
-    mov x1, x9
-    ADDR x2, str_zero_c
-    bl sh_str_eq_c
-    cbnz x0, 80f
-    ldp x0, x1, [sp, #48]
-    ADDR x2, str_false_c
-    bl sh_str_eq_c
-    cbnz x0, 80f
-    ldp x0, x1, [sp, #48]
-    ADDR x2, str_no_c
-    bl sh_str_eq_c
-    cbnz x0, 80f
-    mov w9, #1
-    str w9, [x19, #SW_INHERIT]
-    b 81f
-80: str wzr, [x19, #SW_INHERIT]
-81: mov x0, #0
-    b 99f
-95: mov x0, #NOT_MINE
-99: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    bl SYM(setup_inherited_enabled)
+    str w0, [x19, #SW_INHERIT]
+    mov x0, #0
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // sh_note_inh_cycle(x0 = id_p, x1 = id_n): appends "br: inheritance: detected cycle in parent chain at <id>; stopping ancestor traversal\n" to CTX_NOTE

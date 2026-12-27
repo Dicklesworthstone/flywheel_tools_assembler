@@ -2728,19 +2728,19 @@ l_err_missing_subcmd:
     ldp x29, x30, [sp], #96
     ret
 
-// l_err_display_help(x0 = cmd_id) -> 2. Emits short help text from line_errhelp_pool into CTX_NOTE. Leaf!
+// l_err_display_help(x0 = cmd_id) -> 2. The command's short help page into CTX_NOTE.
 l_err_display_help:
-    ADDR x9, line_ucmds
-    add x9, x9, x0, lsl #5
-    ldr w10, [x9, #UCR_HELP_ERR_OFF]
-    ldr w11, [x9, #UCR_HELP_ERR_LEN]
-    ADDR x12, line_errhelp_pool
-    add x10, x12, x10
-    ADDR x13, SYM(g_ctx)
-    stp x10, x11, [x13, #CTX_NOTE]
-    stp xzr, xzr, [x13, #CTX_OUT_PTR]
-    str xzr, [x13, #CTX_CMD]
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x1, #1
+    ADDR x2, SYM(g_ctx)
+    add x2, x2, #CTX_NOTE
+    bl SYM(help_text)
+    ADDR x9, SYM(g_ctx)
+    stp xzr, xzr, [x9, #CTX_OUT_PTR]
+    str xzr, [x9, #CTX_CMD]
     mov x0, #2
+    ldp x29, x30, [sp], #16
     ret
 
 // l_err_dup_arg(x0 = cmd_id, w1 = slot) -> 2
@@ -3129,7 +3129,7 @@ l_err_invalid_utf8:
 
 // ---- High-level error orchestrators called from line_read ----
 
-// l_err_help_sub_walk(x0 = cur_cmd_id, x1 = const char **rem, x2 = nrem) -> 2 if invalid, NOT_MINE if valid help!
+// l_err_help_sub_walk(x0 = cur_cmd_id, x1 = const char **rem, x2 = nrem) -> 2 if invalid, else the page is the answer: 1, or NOT_MINE
 l_err_help_sub_walk:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -3181,8 +3181,17 @@ l_err_help_sub_walk:
     mov x0, x19
     bl l_err_unrecognized_subcmd
     b 9f
-8:  // All words valid -> valid help request (fta-fyk.1.2)
-    mov x0, #NOT_MINE
+8:  // All words valid: the page
+    tbz w22, #31, 85f
+    mov x0, x19
+    mov x1, #0
+    bl SYM(help_page)
+    b 9f
+85: ADDR x9, line_help_sub_usage    // `br dep help help`
+    ldrh w10, [x9, x22, lsl #1]
+    ADDR x0, line_ustrpool
+    add x0, x0, x10
+    bl SYM(help_sub_page)
 9:  ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -4781,18 +4790,12 @@ FN(line_read)
     ADDR x1, str_help
     bl l_streq
     cbz x0, 15f
-    // Walk remaining words under `help`: if unrecognized, emit clap status-2 error; if valid, return NOT_MINE (fta-fyk.1.2)
+    // Walk remaining words under `help`: if unrecognized, emit clap status-2 error; if valid, the page is the answer
     ldr x0, [x24, #FR_CMD_ID]
     add x1, x22, x23, lsl #3        // &argv[i]
     sub x2, x21, x23                // argc - i
     bl l_err_help_sub_walk
-    cmn x0, #1
-    b.ne .lr_ret                    // status 2 error already in CTX_NOTE!
-    mov x9, #GLS_HELP
-    str x9, [x19, #GL_STATUS]
-    mov x9, #CMD_HELP
-    str x9, [x19, #GL_CMD_ID]
-    b .lr_fail                      // valid help -> fta-fyk.1.2 handles output
+    b .lr_ret
 
 15: ldr x0, [x24, #FR_CMD_ID]
     mov x1, x25
@@ -4895,11 +4898,10 @@ FN(line_read)
     ldrh w10, [x26, #OR_SLOT]
     cmp w10, #OPT_VERSION
     b.eq .lr_ret_version
-    mov x9, #GLS_HELP
-    str x9, [x19, #GL_STATUS]
-    mov x9, #CMD_HELP
-    str x9, [x19, #GL_CMD_ID]
-    b .lr_fail
+    ldr x0, [x24, #FR_CMD_ID]
+    mov x1, #0
+    bl SYM(help_page)
+    b .lr_ret
 24: mov x0, x24
     mov x1, x26
     mov x2, #0
@@ -4958,11 +4960,10 @@ FN(line_read)
     ldrh w10, [x26, #OR_SLOT]
     cmp w10, #OPT_VERSION
     b.eq .lr_ret_version
-    mov x9, #GLS_HELP_SHORT
-    str x9, [x19, #GL_STATUS]
-    mov x9, #CMD_HELP_SHORT
-    str x9, [x19, #GL_CMD_ID]
-    b .lr_fail
+    ldr x0, [x24, #FR_CMD_ID]
+    mov x1, #1
+    bl SYM(help_page)
+    b .lr_ret
 32: cmp w9, #TAKES_COUNT
     b.hi 34f
     // Flag or Count
@@ -5888,8 +5889,6 @@ line_ustrpool:
     LINE_USTRPOOL
 
 .p2align 2
-line_errhelp_pool:
-    LINE_ERRHELP_POOL
 
 .p2align 3
 line_ucmds:

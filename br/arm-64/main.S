@@ -66,7 +66,10 @@ FN(br_main)
     cmn x0, #1
     b.eq 8f
     mov x20, x0
-    cbnz x0, 2f                     // wrong use: the message is in the note, and no command runs
+    cmp x0, #1
+    b.hi 2f                         // wrong use: the message is in the note, and no command runs
+    mov x20, #0
+    b.eq 5f                         // help: the answer is there already
     // each handler in the table: name, function
     ADDR x20, handlers
     ldr x21, [x19, #CTX_CMD]
@@ -89,7 +92,7 @@ FN(br_main)
     cbnz x0, 8f
     bl SYM(toon_finish)             // --format toon, for all commands
     cbnz x0, 8f
-    ldp x1, x2, [x19, #CTX_OUT_PTR]
+5:  ldp x1, x2, [x19, #CTX_OUT_PTR]
     mov x0, #1
     bl SYM(write_all)
 2:  ldp x1, x2, [x19, #CTX_NOTE]

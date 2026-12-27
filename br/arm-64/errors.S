@@ -3,6 +3,7 @@
 // Mirrors beads_rattle/shell/src/brerror.rt and jsonlerr.rt (S9, S63..S67).
 #include "asm.h"
 #include "layout.h"
+#include "line.h"
 #include "sysdef.h"
 
 RODATA
@@ -66,6 +67,11 @@ e_opt_format:      .asciz "--format"
 e_opt_format_eq:   .asciz "--format="
 e_opt_no_color:    .asciz "--no-color"
 e_opt_dashes:      .asciz "--"
+// Commands that have their own --format option (lib.rt::error_json, line 2317)
+e_fmt_cmds:
+    .byte CMD_READY, CMD_BLOCKED, CMD_SHOW, CMD_LIST, CMD_SEARCH
+    .byte CMD_COORDINATION_STATUS, CMD_CAPABILITIES, CMD_ROBOT_DOCS_GUIDE
+    .byte CMD_SCHEDULER, CMD_STATS, CMD_SCHEMA, CMD_DEP_LIST, CMD_QUERY_RUN, 0
 
 // ---- Formatting literals
 TEXT_LIT e_j_open,      "{\n  \"error\": {\n    \"code\": "
@@ -672,42 +678,50 @@ FN(error_retryable)
     LEAVE 16
 END(error_retryable)
 
-// e_parse_fmt_word(x0 = const char *val) -> 1 json/toon, 0 text/plain/csv, -1 unknown/null
+// e_parse_fmt_word(x0 = const char *val) -> 1 json/toon, 0 text/plain/csv, -1 unknown/null/non-UTF-8
+// Matches toon.rt::parse_env (valid UTF-8, Unicode-whitespace trimmed, ASCII lowercased).
 e_parse_fmt_word:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
     cbz x0, 9f
     mov x19, x0
     bl e_c_len
     mov x20, x0
-    // Trim leading ASCII whitespace (9..13, 32)
-1:  cbz x20, 9f
-    ldrb w9, [x19]
-    cmp w9, #32
-    b.eq 2f
-    sub w10, w9, #9
-    cmp w10, #4
+    mov x0, x19
+    mov x1, x20
+    bl SYM(k_utf8)
+    cbz x0, 9f
+    add x20, x19, x20               // end
+    mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x19, x0                     // start after leading Unicode whitespace
+    // Trim trailing Unicode whitespace (up to 3 UTF-8 bytes per char, as toon.S::tn_env_word)
+1:  sub x9, x20, x19
+    cbz x9, 9f
+    mov x21, #1
+2:  sub x9, x20, x19
+    cmp x21, x9
     b.hi 3f
-2:  add x19, x19, #1
-    sub x20, x20, #1
+    sub x0, x20, x21
+    mov x1, x20
+    bl SYM(white)
+    cmp x0, x21
+    b.eq 21f
+    add x21, x21, #1
+    cmp x21, #3
+    b.ls 2b
+    b 3f
+21: sub x20, x20, x21
     b 1b
-    // Trim trailing ASCII whitespace
-3:  cbz x20, 9f
-    sub x9, x20, #1
-    ldrb w10, [x19, x9]
-    cmp w10, #32
-    b.eq 4f
-    sub w11, w10, #9
-    cmp w11, #4
-    b.hi 5f
-4:  sub x20, x20, #1
-    b 3b
-5:  // Length must be 3..5 for json/toon/text/plain/csv
+3:  sub x20, x20, x19               // trimmed len
+    cbz x20, 9f
     cmp x20, #5
     b.hi 9f
-    // Copy lowercased to [sp, #32..40]
-    add x9, sp, #32
+    // Copy ASCII-lowercased to [sp, #48..55]
+    add x9, sp, #48
     mov x10, #0
 6:  cmp x10, x20
     b.hs 7f
@@ -720,23 +734,23 @@ e_parse_fmt_word:
     add x10, x10, #1
     b 6b
 7:  strb wzr, [x9, x20]
-    add x0, sp, #32
+    add x0, sp, #48
     ADDR x1, e_str_json
     bl e_c_eq
     cbnz x0, 81f
-    add x0, sp, #32
+    add x0, sp, #48
     ADDR x1, e_str_toon
     bl e_c_eq
     cbnz x0, 81f
-    add x0, sp, #32
+    add x0, sp, #48
     ADDR x1, e_str_text
     bl e_c_eq
     cbnz x0, 80f
-    add x0, sp, #32
+    add x0, sp, #48
     ADDR x1, e_str_plain
     bl e_c_eq
     cbnz x0, 80f
-    add x0, sp, #32
+    add x0, sp, #48
     ADDR x1, e_str_csv
     bl e_c_eq
     cbnz x0, 80f
@@ -745,16 +759,66 @@ e_parse_fmt_word:
 80: mov x0, #0
     b 10f
 81: mov x0, #1
-10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
-// uint64_t error_is_json(void): line_read + format_flags already settled --format, BR_OUTPUT_FORMAT, TOON_DEFAULT_FORMAT into F_JSON.
+// uint64_t error_is_json(void): exact beads_rattle/shell/src/lib.rt::error_json (br src/main.rs:2025).
+// 1. --json or --robot -> 1
+// 2. If command is one of the 13 commands with its own --format and --format was given -> 1 iff "json" or "toon" (beats env!)
+// 3. Else BR_OUTPUT_FORMAT -> TOON_DEFAULT_FORMAT (even with -q): 1 iff json or toon.
 FN(error_is_json)
-    ADDR x9, SYM(g_ctx)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    bl SYM(line_cmd_id)
+    mov x19, x0
+    tbnz x19, #63, 70f              // line_read() not run (unit test): fall back to CTX_FLAGS
+    mov w0, #OPT_JSON
+    bl SYM(line_global)
+    cbnz x0, 81f
+    mov w0, #OPT_ROBOT
+    bl SYM(line_global)
+    cbnz x0, 81f
+    ADDR x9, e_fmt_cmds
+1:  ldrb w10, [x9], #1
+    cbz w10, 20f
+    cmp w10, w19
+    b.ne 1b
+    mov w0, #OPT_FORMAT
+    bl SYM(line_global)
+    cbz x0, 20f
+    mov x20, x0
+    ADDR x1, e_str_json
+    bl e_c_eq
+    cbnz x0, 81f
+    mov x0, x20
+    ADDR x1, e_str_toon
+    bl e_c_eq
+    cbnz x0, 81f
+    b 80f
+20: ADDR x0, e_env_br_out_fmt
+    bl SYM(env_find)
+    bl e_parse_fmt_word
+    cmn x0, #1
+    b.ne 90f
+    ADDR x0, e_env_toon_def
+    bl SYM(env_find)
+    bl e_parse_fmt_word
+    cmp x0, #1
+    cset x0, eq
+    b 90f
+70: ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_JSON
     cset x0, ne
+    b 90f
+80: mov x0, #0
+    b 90f
+81: mov x0, #1
+90: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 END(error_is_json)
 
