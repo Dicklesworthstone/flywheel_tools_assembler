@@ -944,8 +944,9 @@ get_issue_str:
     mov x1, x4
     b SYM(json_unescape)
 
-// classify_dep_type(const uint8_t *p, uint64_t n) -> 1=blocking, 2=parent-child, 0=other.
+// uint64_t link_kind(const uint8_t *p, uint64_t n) -> 1=blocking, 2=parent-child, 0=other.
 // ASCII case-insensitive, '_' treated as '-'.
+FN(link_kind)
 classify_dep_type:
     cmp x1, #6
     b.eq .Lcdt_blocks
@@ -993,6 +994,7 @@ classify_dep_type:
     ret
 5:  mov x0, #0
     ret
+END(link_kind)
 
 // is_external_exact(const uint8_t *p, uint64_t n) -> 1 if starts with "external:", else 0.
 is_external_exact:

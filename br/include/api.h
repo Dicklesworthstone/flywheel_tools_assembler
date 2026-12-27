@@ -57,6 +57,7 @@ void out_as_note(uint64_t from);                                 /* what was put
 void out_clean(const uint8_t *p, uint64_t n, uint64_t has_lines);  /* control characters as escapes; with has_lines not \t and \n */
 void out_status_icon(const uint8_t *p, uint64_t n);
 int64_t issue_text(const ISSUE *issue, uint64_t offset, STR *out); /* a text of it, without the escapes of a line; 0 or NOT_MINE */
+uint64_t link_kind(const uint8_t *p, uint64_t n);                 /* a DEP's type: 1 blocks, 2 is parent-child, 0 does nothing */
 int64_t natural_read(const char *digits, uint64_t *out);         /* 0 or NOT_MINE */
 int64_t priorities_read(const char *word, uint32_t *bits);       /* adds those of "0-1,P3"; 0 or NOT_MINE */
 KEY *keys_sorted(KEY *keys, uint64_t count, const ISSUE *issues);
