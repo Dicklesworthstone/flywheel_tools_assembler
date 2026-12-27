@@ -407,6 +407,8 @@ int64_t sys_fsync(int64_t fd);                                   /* on macOS dow
 int64_t sys_ftruncate(int64_t fd, uint64_t size);
 int64_t sys_pread(int64_t fd, void *p, uint64_t n, uint64_t at);
 int64_t sys_pwrite(int64_t fd, const void *p, uint64_t n, uint64_t at);
+int64_t sys_realpath(const char *path, char out[1024]);          /* macOS only: 0 or -errno */
+int64_t sys_getcwd(char *p, uint64_t cap);                       /* Linux only: length with the NUL, or -errno */
 int64_t sys_flock(int64_t fd, uint64_t how);                     /* LOCK_*. With LOCK_NB: -EWOULDBLOCK if somebody has it */
 int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   /* fcntl(F_SETLK) on bytes, as SQLite does: F_RDLCK, F_WRLCK, F_UNLCK. Doesn't wait. On macOS it and a flock of the same file see each other */
 int64_t sys_readlink(const char *path, char *p, uint64_t cap);
@@ -655,5 +657,16 @@ int64_t change_all(CHANGE *change, uint64_t days, ISSUES *out);   /* all issues 
 int64_t change_done_all(CHANGE *change, const uint8_t file_hash[32], const STR *new_file, const ISSUES *all);
 
 uint64_t policy_status_stage(const POLICY *pol, const STR *status); /* policy.S: how far on a status is, for the rollup. 0 for one that isn't in the list */
+
+/* canon.S, engine.S, and what cmd_where.S has for cmd_info.S too */
+int64_t path_real(const char *path, STR *out);                   /* std::fs::canonicalize. 0 and the path, a NUL behind it; 1 if `br` gets an error; NOT_MINE */
+void engine_look(const STR *beads, const STR *db, const STR *lease, void *out, uint64_t own);   /* what the engine has left beside a database: an ENGINE (engine.h). lease: one that counts as there, or 0. own: what engine_is_own said, or 1 */
+int64_t engine_is_own(const STR *db);                            /* 1 if the engine's record beside this database names this very file, 0 if engine_own has to write it anew, NOT_MINE */
+int64_t engine_own(const STR *db);                               /* does that, as the engine at its next opening. 0 or NOT_MINE */
+int64_t lease_path(const STR *real, STR *out);                   /* the lease of a database whose path has no links in it. 0 or NOT_MINE */
+int64_t where_places(const SETUP *setup, STR out[5]);            /* the folder, how it was found or 0, (the prefix: nothing), the database, the JSONL file. 0 or NOT_MINE */
+uint64_t where_setting(const char *key, STR *out);               /* 1 if the settings have more than blanks there, and that, trimmed */
+uint64_t id_prefix(const uint8_t *id, uint64_t n);               /* how long its prefix is, or 0 if it is no id */
+int64_t db_unmerged(const DB *db);                               /* 0, or NOT_MINE if a merge is half done */
 
 #endif

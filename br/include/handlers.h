@@ -3,6 +3,8 @@
 HANDLER(version_flag, "--version", cmd_version_flag)
 HANDLER(version_short, "-V", cmd_version_flag)
 HANDLER(version, "version", cmd_version)
+HANDLER(where, "where", cmd_where)
+HANDLER(info, "info", cmd_info)
 HANDLER(ready, "ready", cmd_ready)
 HANDLER(blocked, "blocked", cmd_blocked)
 HANDLER(show, "show", cmd_show)

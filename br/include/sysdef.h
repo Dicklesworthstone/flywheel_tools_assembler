@@ -22,6 +22,7 @@
 #define E_EXIST 17
 #define E_NODEV 19
 #define E_NOTDIR 20
+#define E_INVAL 22
 #define SIG_KILL 9
 #define SIG_PIPE 13
 #define WAIT_NOHANG 1
@@ -102,6 +103,7 @@
 #define NR_clone 220
 #define NR_wait4 260
 #define NR_geteuid 175
+#define NR_getcwd 17
 #define NR_fcntl 25
 #define NR_ioctl 29
 #define NR_flock 32
@@ -160,6 +162,7 @@
 #define NR_getpid 39
 #define NR_execve 59
 #define NR_fcntl 72
+#define NR_getcwd 79
 #define NR_flock 73
 #define NR_fsync 74
 #define NR_ftruncate 77

@@ -154,6 +154,20 @@ END(sys_flock)
 FN(sys_readlink)
     CALL_LIBC _readlink
 END(sys_readlink)
+// sys_realpath(path, 1024 bytes): 0 or -errno
+FN(sys_realpath)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl _realpath$DARWIN_EXTSN
+    cbz x0, 1f
+    mov x0, #0
+    b 2f
+1:  bl ___error
+    ldrsw x0, [x0]
+    neg x0, x0
+2:  ldp x29, x30, [sp], #16
+    ret
+END(sys_realpath)
 FN(sys_getpid)
     CALL_LIBC32 _getpid
 END(sys_getpid)
@@ -453,6 +467,9 @@ END(sys_pwrite)
 FN(sys_flock)
     CALL_KERNEL NR_flock
 END(sys_flock)
+FN(sys_getcwd)
+    CALL_KERNEL NR_getcwd
+END(sys_getcwd)
 FN(sys_getpid)
     CALL_KERNEL NR_getpid
 END(sys_getpid)
