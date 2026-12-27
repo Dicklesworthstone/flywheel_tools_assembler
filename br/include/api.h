@@ -674,4 +674,11 @@ uint64_t where_setting(const char *key, STR *out);               /* 1 if the set
 uint64_t id_prefix(const uint8_t *id, uint64_t n);               /* how long its prefix is, or 0 if it is no id */
 int64_t db_unmerged(const DB *db);                               /* 0, or NOT_MINE if a merge is half done */
 
+/* held.S: the locks that br holds while a command reads, and another run for a read that somebody's commit came into. main.S calls the first three */
+void read_begin(void);
+int64_t read_again(int64_t status);                              /* behind the command: -2 if it has to run once more, else a status or NOT_MINE */
+int64_t read_settle(int64_t status);                             /* once a read has its answer: takes the locks. -> a status, NOT_MINE, or -2: run it once more */
+void read_watch(SETUP *setup);                                   /* a command that reads the database without rows_open says so before its first read */
+void read_release(void);                                         /* hold_take calls it */
+
 #endif

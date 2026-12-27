@@ -70,11 +70,6 @@
 #define OPT_DETAILED         14
 #define OPT_FORMAT           15    // format_flags (toon.S) has read it
 
-// 253402300799 = 9999-12-31T23:59:59Z (0x3afff4417f)
-#define MAX_VALID_SEC_LO  0x417f
-#define MAX_VALID_SEC_MID 0xfff4
-#define MAX_VALID_SEC_HI  0x003a
-
 RODATA
 rd_s_wisp:      .ascii "-wisp-"
 lit_list_open:  .ascii "["
@@ -299,22 +294,12 @@ cmd_common:
     cbnz w11, .Lcc_clock
 
 .Lcc_clock:
-    // Ready needs clock; reject outside [0, 253402300799] or last ms (SQLite f64 rounding)
+    // Ready needs the clock, as the database rounds it: close to its end a second is the next one
     cbnz w21, .Lcc_opts
-    ldr x9, [x20, #CTX_NOW_SEC]
-    tbnz x9, #63, .Lcc_not_mine
-    movz x10, #MAX_VALID_SEC_LO
-    movk x10, #MAX_VALID_SEC_MID, lsl #16
-    movk x10, #MAX_VALID_SEC_HI, lsl #32
-    cmp x9, x10
-    b.gt .Lcc_not_mine
-    ldr x11, [x20, #CTX_NOW_NSEC]
-    // 999000000 = 0x3b8b87c0
-    movz x12, #0x87c0
-    movk x12, #0x3b8b, lsl #16
-    cmp x11, x12
-    b.hs .Lcc_not_mine
-    str x9, [x19, #RS_NOW_SEC]
+    mov x0, #0
+    add x1, x19, #RS_NOW_SEC
+    bl SYM(date_database_second)
+    cbnz x0, .Lcc_not_mine
 
 .Lcc_opts:
     // Neither ready nor blocked accepts positional words

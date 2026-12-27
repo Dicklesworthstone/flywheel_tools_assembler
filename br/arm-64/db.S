@@ -1658,6 +1658,40 @@ FN(index_seek)
 END(index_seek)
 
 // ============================================================================
+// Internal helper: L_take(x0=fd, x1=n): the first n bytes of the file, in new memory, and closes it. Their address, or NOT_MINE if it is shorter
+//   x19 fd  x20 n  x21 the memory  x22 how many are there
+// ============================================================================
+L_take:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, x1
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x22, #0
+1:  mov x0, x19
+    add x1, x21, x22
+    sub x2, x20, x22
+    bl SYM(sys_read)
+    cmp x0, #0
+    b.le 2f
+    add x22, x22, x0
+    cmp x22, x20
+    b.lo 1b
+2:  mov x0, x19
+    bl SYM(sys_close)
+    cmp x22, x20
+    mov x9, #NOT_MINE
+    csel x0, x21, x9, eq
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ============================================================================
 // Internal helper: L_open_reg(x0=path, w1=oflags, x2=uint16_t *out_mode, x3=int64_t *out_size)
 // Opens path with oflags; stats it; verifies S_IFREG; returns fd >= 0, -AT_ENOENT (-2), or NOT_MINE (-1)
 // ============================================================================
@@ -2216,38 +2250,8 @@ FN(db_open_image)
     bic w1, w1, w3
     cbnz w1, 9f
 
-35: // 6. Open & map -wal (optional)
-    add x0, x22, x21
-    ADDR x1, L_suf_wal
-    mov x2, #L_suf_wal_len
-    bl L_memcpy
-    mov x0, x22
-    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #98
-    add x3, sp, #104
-    bl L_open_reg
-    cmn x0, #AT_ENOENT
-    b.eq 36f
-    tbnz x0, #63, 9f
-    mov x23, x0
-    ldr x24, [sp, #104]
-    cbz x24, 351f
-    mov x0, x24
-    mov x1, #PROT_READ
-    mov x2, #MAP_PRIVATE
-    mov x3, x23
-    bl SYM(sys_mmap)
-    mov x25, x0
-    mov x0, x23
-    bl SYM(sys_close)
-    tbnz x25, #63, 9f
-    stp x25, x24, [x20, #DB_WAL]
-    b 36f
-351:
-    mov x0, x23
-    bl SYM(sys_close)
-
-36: // 7. Open & map -shm (optional; if present, must be O_RDWR and >= 32768 bytes)
+35: // 6. Open & read -shm (optional; if present, must be O_RDWR and >= 32768 bytes). This one and the -wal aren't mapped: a checkpoint by
+    // somebody else makes them shorter, and then the bytes behind the new end of a map are a SIGBUS
     add x0, x22, x21
     ADDR x1, L_suf_shm
     mov x2, #L_suf_shm_len
@@ -2258,27 +2262,66 @@ FN(db_open_image)
     add x3, sp, #104
     bl L_open_reg
     cmn x0, #AT_ENOENT
-    b.eq 40f
+    b.eq 36f
     tbnz x0, #63, 9f
     mov x23, x0
     ldr x24, [sp, #104]
     cmp x24, #SHM_MIN_SZ
     b.lo 361f
-    mov x0, x24
-    mov x1, #PROT_READ
-    mov x2, #MAP_PRIVATE
-    mov x3, x23
-    bl SYM(sys_mmap)
-    mov x25, x0
     mov x0, x23
-    bl SYM(sys_close)
-    tbnz x25, #63, 9f
+    mov x1, x24
+    bl L_take
+    tbnz x0, #63, 9f
+    mov x25, x0
     stp x25, x24, [x20, #DB_SHM]
-    b 40f
+    b 36f
 361:
     mov x0, x23
     bl SYM(sys_close)
     b 9f
+
+36: // 7. Open & read -wal (optional): as many frames as the index says, since the file often is much longer
+    add x0, x22, x21
+    ADDR x1, L_suf_wal
+    mov x2, #L_suf_wal_len
+    bl L_memcpy
+    mov x0, x22
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    add x2, sp, #98
+    add x3, sp, #104
+    bl L_open_reg
+    cmn x0, #AT_ENOENT
+    b.eq 40f
+    tbnz x0, #63, 9f
+    mov x23, x0
+    ldr x24, [sp, #104]
+    cbz x24, 351f
+    mov x1, #64                     // and never so few that it looks like a header alone
+    ldr x9, [x20, #DB_SHM]
+    cbz x9, 352f
+    ldr w10, [x9, #16]              // how many frames
+    ldrh w11, [x9, #14]             // the size of a page, 1 for 65536
+    mov x12, #65536
+    cmp w11, #1
+    csel x11, x12, x11, eq
+    add x11, x11, #24
+    mul x10, x10, x11
+    add x10, x10, #WAL_HDR_SZ
+    cmp x10, x1
+    csel x1, x10, x1, hi
+352:
+    cmp x24, x1
+    csel x24, x1, x24, hi
+    mov x0, x23
+    mov x1, x24
+    bl L_take
+    tbnz x0, #63, 9f
+    mov x25, x0
+    stp x25, x24, [x20, #DB_WAL]
+    b 40f
+351:
+    mov x0, x23
+    bl SYM(sys_close)
 
 40: // 8. Validate main SQLite 100-byte header
     ldp x0, x1, [x20, #DB_MAIN]

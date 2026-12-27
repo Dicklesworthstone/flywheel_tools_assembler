@@ -2120,6 +2120,7 @@ FN(hold_take)
     mov x19, x0                     // setup
     mov x20, x1                     // kind
     mov x21, x2                     // out (HOLD *)
+    bl SYM(read_release)            // or it would wait for this process itself
     cbz x19, .Lht_notmine
     cbz x21, .Lht_notmine
 

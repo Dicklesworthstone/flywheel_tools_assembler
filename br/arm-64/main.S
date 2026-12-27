@@ -133,19 +133,31 @@ FN(br_main)
     cbnz x0, 4f
     add x20, x20, #16
     b 1b
-4:  bl quiet_log
-    ldr x1, [x20, #8]
+4:  mov x21, x20
+    bl quiet_log
+    bl SYM(read_begin)
+41: ldr x1, [x21, #8]
     blr x1
+    bl SYM(read_again)              // a commit came between two pages
+    cmn x0, #2                      // READ_AGAIN
+    b.eq 41b
     cmn x0, #1
     b.eq 8f
     mov x20, x0
-    bl SYM(store_unchanged)         // a commit came between two pages: to be read again, with br's locks
-    cbnz x0, 8f
 45: bl SYM(toon_finish)             // --format toon, for all commands
     cbnz x0, 8f
     mov x0, x20
     bl SYM(sync_settle)
     cbnz x0, 8f
+    cbz x21, 46f
+    mov x0, x20
+    bl SYM(read_settle)             // the locks that `br` reads with
+    cmn x0, #2
+    b.eq 41b
+    cmn x0, #1
+    b.eq 8f
+    mov x20, x0
+46:
     bl SYM(pending_settle)          // the database that an import before the command made
     cbnz x0, 8f
 5:  ADDR x9, SYM(g_notice)
@@ -178,6 +190,7 @@ FN(br_main)
     ldr x20, [x9, #FT_STATUS]
     ldp x0, x1, [x9, #FT_OUT]
     bl SYM(out_bytes)
+    mov x21, #0
     b 45b
 85: mov x0, #2
     ADDR x1, not_ported

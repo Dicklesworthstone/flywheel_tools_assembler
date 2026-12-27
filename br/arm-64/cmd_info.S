@@ -186,7 +186,9 @@ FN(cmd_info)
     cbnz x10, 9f
     str x21, [x9, #CTX_FLAGS]       // an error is never TOON
     b 2f
-1:  mov x0, x19
+1:  add x0, x19, #IN_SETUP
+    bl SYM(read_watch)
+    mov x0, x19
     bl in_files
     cbnz x0, 9f
     mov x0, x19

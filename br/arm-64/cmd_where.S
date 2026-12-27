@@ -111,6 +111,8 @@ FN(cmd_where)
     add x0, x19, #WH_SETUP
     bl SYM(setup_open)
     cbnz x0, 9f
+    add x0, x19, #WH_SETUP
+    bl SYM(read_watch)
     mov x0, x19
     bl wh_places
     cbnz x0, 9f
