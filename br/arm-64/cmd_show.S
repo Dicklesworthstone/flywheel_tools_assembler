@@ -6,6 +6,7 @@
 #include "sysdef.h"
 #include "line.h"
 #include "cards.h"
+#include "hold.h"
 #include "page.h"
 
 #define SH_OPT_FORMAT  1
@@ -1152,25 +1153,31 @@ sh_resolve_one:
     ldp x10, x11, [x28, #I_ID]      // cand.p, cand.n
     mov x12, #0
     cmp x11, x24
-    cset x13, eq                    // eq_len
+    cset x13, eq                    // eq_ci
+    mov x0, x13                     // exact_same (byte-equal to norm already tried at Step 2)
 23: cmp x12, x11
     b.hs 24f
     ldrb w14, [x10, x12]
     tbnz w14, #7, 95f               // non-ASCII ID in set -> NOT_MINE
     cbz x13, 235f
-    sub w15, w14, #'A'
-    cmp w15, #25
-    b.hi 232f
-    add w14, w14, #32
-232:
     ldrb w15, [x23, x12]
+    cmp w14, w15
+    b.eq 235f
+    mov x0, #0                      // differs from exact norm
+    sub w1, w14, #'A'
+    cmp w1, #25
+    b.hi 233f
+    add w14, w14, #32
+233:
     cmp w14, w15
     b.eq 235f
     mov x13, #0
 235:
     add x12, x12, #1
     b 23b
-24: cbnz x13, 75f                   // exact case-insensitive match at x28!
+24: cbz x13, 29f
+    cbnz x0, 29f                    // exact norm already failed issue_one -> fall through to partial matching!
+    b 75f                           // case-different exact match at x28!
 29: add x27, x27, #1
     b 22b
 
@@ -1384,11 +1391,18 @@ sh_resolve_one:
     ldp x1, x2, [x28, #I_ID]
     mov x3, x21
     bl SYM(issue_one)
-    cbnz x0, 95f
+    cmn x0, #1
+    b.eq 95f
+    cbnz x0, 76f
     ldr w9, [x21, #I_BITS]
     tbnz w9, #2, 95f
     mov x0, #0
     b 99f
+76: // Matched via table scan but unaddressable via table_seek -> report NotFound (triggers divergence check)
+    ldr x9, [sp, #120]              // err_trimmed ptr
+    ldp x10, x11, [x28, #I_ID]
+    stp x10, x11, [x9]
+    b 80f
 
 80: mov x0, #1                      // not found
     b 99f
@@ -1656,7 +1670,7 @@ sh_rollup_collect:
 
 
 // sh_ties(SETUP *su, const DEP *deps, uint64_t count, uint64_t is_out, TIES *out): 0 or NOT_MINE. A link to an issue that isn't there
-// counts for nothing, unless it leads outside.
+// is shown as missing.
 .p2align 2
 sh_ties:
     stp x29, x30, [sp, #-96]!
@@ -1695,14 +1709,23 @@ sh_ties:
     cbz x0, 3f
     cmn x0, #1
     b.eq 9f
-    cbz x22, 6f                     // there is none
+    // SQL LEFT JOIN issues i ON ... scans issues table, so fallback to unindexed scan on NotFound
+    ldp x1, x2, [x26]
+    mov x0, x19
+    mov x3, x25
+    mov x4, #1
+    bl SYM(row_one_unindexed)
+    cbz x0, 3f
+    cmn x0, #1
+    b.eq 9f
+    cbz x22, 28f                    // there is none
     ldp x0, x9, [x26]
     cmp x9, #9
-    b.lo 6f
+    b.lo 28f
     ADDR x1, str_external
     mov x2, #9
     bl SYM(k_equal)
-    cbz x0, 6f
+    cbz x0, 28f
     ldp x9, x10, [x26]
     stp x9, x10, [x24, #TI_ID]
     // Its title: an hourglass, and what stands behind external: if that has a colon, else all of it
@@ -1747,6 +1770,25 @@ sh_ties:
     mov w10, #1
     str w9, [x24, #TI_PRIO]
     str w10, [x24, #TI_EXT]
+    b 29f
+28: ldp x0, x1, [x26]               // an issue that isn't there
+    stp x0, x1, [x24, #TI_ID]
+    add x2, x24, #TI_TITLE
+    bl nd_format_missing_title
+    ADDR x9, str_tombstone
+    mov x10, #9
+    stp x9, x10, [x24, #TI_STATUS]
+    mov w9, #2
+    str w9, [x24, #TI_PRIO]
+    mov w9, #1                      // without a date, as those outside
+    str w9, [x24, #TI_EXT]
+    cbz x22, 5f
+29: ldp x0, x1, [x20, #D_TYPE]
+    ADDR x2, str_parent_ch
+    bl sh_str_eq_c
+    cbz x0, 5f
+    ldp x9, x10, [x24, #TI_ID]
+    stp x9, x10, [x23, #TS_PARENT]
     b 5f
 3:  ldr q0, [x25, #I_ID]
     str q0, [x24, #TI_ID]
@@ -2437,31 +2479,18 @@ sh_check_jsonl_divergence:
     mov x3, x24
     bl sh_jsonl_has_id
     cbz x0, 9f
-    // Is low in SW_ALL (non-wisp)?
-    ldp x26, x9, [x19, #(SW_ALL + S_ISSUES)]
-    str x9, [sp, #96]
-5:  ldr x9, [sp, #96]
-    cbz x9, 10f                     // NOT in SW_ALL -> DIVERGENCE!
-    sub x9, x9, #1
-    str x9, [sp, #96]
-    ldp x10, x11, [x26, #I_ID]
-    cmp x11, x24
-    b.ne 7f
-    mov x12, #0
-6:  cmp x12, x11
-    b.hs 9f                         // Present in SW_ALL -> no divergence for this word
-    ldrb w13, [x10, x12]
-    sub w14, w13, #'A'
-    cmp w14, #25
-    b.hi 61f
-    add w13, w13, #32
-61: ldrb w14, [x25, x12]
-    cmp w13, w14
-    b.ne 7f
-    add x12, x12, #1
-    b 6b
-7:  add x26, x26, #ISSUE_SIZE
-    b 5b
+    // Is low addressable via SQLite table_seek (issue_brief == 0)?
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x3, x0
+    add x0, x19, #SW_SETUP
+    mov x1, x25
+    mov x2, x24
+    bl SYM(issue_brief)
+    cbz x0, 9f                      // addressable in SQLite -> no divergence
+    cmn x0, #1
+    b.eq 80f                        // corruption -> leave to error path
+    b 10f                           // exists in JSONL, unaddressable in SQLite -> SYNC_CONFLICT!
 9:  add x22, x22, #1
     b 2b
 10: // Emit SYNC_CONFLICT: msg_div1 + raw_word + msg_div2
@@ -2913,7 +2942,7 @@ sh_text_head:
     bl sh_out_prio_col
     SAY lit_dot_sep
     ldp x21, x22, [x20, #I_STATUS]  // in capitals
-    cbz x22, 9f
+    cbz x22, 15f
 1:  ldrb w9, [x21], #1
     cmp w9, #' '
     b.lo 9f
@@ -2929,7 +2958,7 @@ sh_text_head:
     bl SYM(out_bytes)
     subs x22, x22, #1
     b.ne 1b
-    SAY lit_rbrack_n
+15: SAY lit_rbrack_n
     // Owner and type
     SAY lit_owner
     mov x0, x20
@@ -3530,10 +3559,18 @@ FN(cmd_show)
     add x2, x19, #SW_LINE
     bl SYM(line_options)
     cbnz x0, 9f
-    add x0, x19, #SW_SETUP
+    ldr w20, [x19, #(SW_LINE + L_NWORDS)]
+    cbz w20, 01f
+    mov x0, x19
+    ldr x1, [x19, #(SW_LINE + L_WORDS)]
+    mov w2, w20
+    bl sh_open_routed
+    cbnz x0, 10f
+    b 02f
+01: add x0, x19, #SW_SETUP
     bl SYM(setup_open)
     cbnz x0, 9f
-    mov x0, x19
+02: mov x0, x19
     bl sh_check_inherit
     cbnz x0, 9f
     mov x0, x19
@@ -3612,12 +3649,14 @@ FN(cmd_show)
     add x0, x19, #SW_SETUP
     bl sh_try_jsonl_err
     b 10f
-27: // Check Database/JSONL divergence across all requested IDs before reporting ISSUE_NOT_FOUND
+27: // Check Database/JSONL divergence only on ISSUE_NOT_FOUND (rc == 1), never on AMBIGUOUS_ID (2) or INVALID_ID (3)
+    cmp x22, #1
+    b.ne 275f
     mov x0, x19
     ldp x1, x2, [sp, #64]
     bl sh_check_jsonl_divergence
     cbnz x0, 10f
-    mov x0, x22
+275: mov x0, x22
     mov x1, x19
     bl sh_emit_resolve_err
     b 10f
@@ -3793,19 +3832,19 @@ FN(cmd_comments)
     b.ne 1f
     bl SYM(cmd_comments_add)
     b 10f
-1:  bl sh_has_rust_log
+1:  mov x23, x0                     // CMD_COMMENTS or CMD_COMMENTS_LIST
+    bl sh_has_rust_log
     cbnz x0, 9f
     mov x0, #SW_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
-    ADDR x0, cmt_opts               // --wrap plus global options
-    mov x1, #0
-    add x2, x19, #SW_LINE
-    bl SYM(line_options)
+    mov x0, x23
+    add x1, x19, #SW_LINE
+    bl SYM(line_command)
     cbnz x0, 9f
     ldr w20, [x19, #(SW_LINE + L_NWORDS)]
     ldr x21, [x19, #(SW_LINE + L_WORDS)]
-    cbnz w20, 0f
+    cbnz w20, 11f
     // `br comments` with no ID -> after setup & DB check, VALIDATION_FAILED: id: missing issue id
     add x0, x19, #SW_SETUP
     bl SYM(setup_open)
@@ -3822,13 +3861,7 @@ FN(cmd_comments)
     mov x2, #msg_missing_id_len
     bl SYM(error_validation)
     b 10f
-0:  ldr x0, [x21]
-    ADDR x1, lit_list
-    bl SYM(c_equal)
-    cbz x0, 1f
-    add x21, x21, #8
-    sub w20, w20, #1
-1:  cmp w20, #1
+11: cmp w20, #1
     b.ne 9f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
@@ -3841,9 +3874,14 @@ FN(cmd_comments)
     bl SYM(arena_alloc)
     mov x22, x0
     mov x0, x19
+    mov x1, x21
+    mov x2, #1
+    bl sh_open_routed
+    cbnz x0, 10f
+    mov x0, x19
     ldr x1, [x21]
     mov x2, x22
-    bl sh_asked
+    bl sh_asked_more
     cbnz x0, 10f
     cbnz w23, 8f                    // quiet non-JSON prints nothing on success
     cbz w20, 5f
@@ -3860,8 +3898,11 @@ FN(cmd_comments)
 5:  bl SYM(rich_mode)               // display.color doesn't count here
     tbnz x0, #63, 9f
     cbz x0, 51f
+    add x0, x19, #SW_LINE
+    mov w1, #OPT_WRAP
+    bl SYM(line_flag)
+    mov x1, x0
     mov x0, x22
-    ldr w1, [x19, #(SW_LINE + L_NOPTIONS)]   // --wrap is the only one that there is
     bl SYM(comments_view)
     b 10f
 51:
@@ -6026,6 +6067,11 @@ nd_format_ext_title:
     ldp x29, x30, [sp], #64
     ret
 
+// title_missing: nd_format_missing_title for others
+FN(title_missing)
+    b nd_format_missing_title
+END(title_missing)
+
 // nd_format_missing_title(x0 = id_p, x1 = id_n, x2 = STR *out): "[missing issue: <id>]"
 .p2align 2
 nd_format_missing_title:
@@ -6588,7 +6634,7 @@ nd_text_one:
     bl sh_out_prio_col
     SAY lit_dot_sep
     ldp x21, x22, [x20, #NDR_STATUS]
-    cbz x22, 95f
+    cbz x22, 15f
 1:  ldrb w9, [x21], #1
     cmp w9, #' '
     b.lo 95f
@@ -6604,7 +6650,7 @@ nd_text_one:
     bl SYM(out_bytes)
     subs x22, x22, #1
     b.ne 1b
-    SAY lit_rbrack_n
+15: SAY lit_rbrack_n
 
     // Owner (honoring Some("")!) & Type
     SAY lit_owner
@@ -6862,6 +6908,86 @@ nd_text_one:
     ldp x29, x30, [sp], #96
     ret
 
+// nd_panel_one(x0 = SW *, x1 = rows, x2 = nrows, x3 = target_idx) -> 0 or NOT_MINE
+// Renders one `--no-db` issue as a rich TTY panel via sh_panel -> show_view.
+.p2align 2
+nd_panel_one:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // sw
+    mov x21, x1                     // rows
+    mov x22, x2                     // nrows
+    mov x23, x3                     // target_idx
+    mov x9, #NDR_SIZE
+    madd x20, x23, x9, x21          // row*
+
+    // Build outgoing & incoming ties; --no-db has no rollup
+    mov x0, x21
+    mov x1, x22
+    mov x2, x23
+    mov x3, #1
+    add x4, x19, #SW_OUT
+    bl nd_build_ties
+    mov x0, x21
+    mov x1, x22
+    mov x2, x23
+    mov x3, #0
+    add x4, x19, #SW_IN
+    bl nd_build_ties
+    stp xzr, xzr, [x19, #SW_COUNTS]
+
+    // Build zeroed ISSUE in arena; fields 0..223 (ID..UPDATED_AT) share identical offsets in ND_ROW & ISSUE
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x24, x0                     // ISSUE*
+    mov x9, #0
+1:  cmp x9, #224
+    b.hs 2f
+    ldr x10, [x20, x9]
+    str x10, [x24, x9]
+    add x9, x9, #8
+    b 1b
+2:  ldr w9, [x20, #NDR_PRIO]
+    str w9, [x24, #I_PRIORITY]
+    ldr x9, [x20, #NDR_LABELS_P]
+    str x9, [x24, #I_LABELS]
+    ldr x9, [x20, #NDR_NLABELS]
+    str w9, [x24, #I_NLABELS]
+
+    // Copy comments (raw JSONL order) into COMMENT[]
+    ldr x22, [x20, #NDR_NCMTS]
+    cbz x22, 4f
+    mov x9, #COMMENT_SIZE
+    mul x0, x22, x9
+    bl SYM(arena_alloc)
+    str x0, [x24, #I_COMMENTS]
+    str w22, [x24, #I_NCOMMENTS]
+    ldr x21, [x20, #NDR_CMTS_P]     // src NDC*
+    mov x23, x0                     // dst COMMENT*
+3:  cbz x22, 4f
+    ldp x9, x10, [x21, #NDC_AUTHOR]
+    stp x9, x10, [x23, #C_AUTHOR]
+    ldp x9, x10, [x21, #NDC_TEXT]
+    stp x9, x10, [x23, #C_TEXT]
+    ldp x9, x10, [x21, #NDC_DATE_STR]
+    stp x9, x10, [x23, #C_CREATED_AT]
+    add x21, x21, #NDC_SIZE
+    add x23, x23, #COMMENT_SIZE
+    sub x22, x22, #1
+    b 3b
+
+4:  mov x0, x19
+    mov x1, x24
+    bl sh_panel
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // sh_run_no_db(x0 = SW *): complete `br show --no-db` handler. Returns exit status or NOT_MINE.
 .p2align 2
 sh_run_no_db:
@@ -7043,10 +7169,7 @@ sh_run_no_db:
 22: SAY lit_rbrack_nl
     b 80f
 
-30: // Plain text (defer rich-TTY NOT_MINE until all IDs resolved so TTY errors emit natively)
-    ldr w9, [x19, #SW_COLORED]
-    cmp w9, #2
-    b.eq 95f
+30: // Plain text or rich TTY panel
     mov x26, #0
 31: cmp x26, x24
     b.hs 80f
@@ -7062,12 +7185,24 @@ sh_run_no_db:
     bl nd_emit_inh_text
     cbnz x0, 95f
 316:
+    ldr w9, [x19, #SW_COLORED]
+    cmp w9, #2
+    b.ne 317f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    ldr x3, [x25, x26, lsl #3]
+    bl nd_panel_one
+    cbnz x0, 95f
+    b 318f
+317:
     mov x0, x19
     mov x1, x20
     mov x2, x21
     ldr x3, [x25, x26, lsl #3]
     bl nd_text_one
     cbnz x0, 95f
+318:
     add x26, x26, #1
     b 31b
 
@@ -7982,5 +8117,298 @@ nd_emit_inh_text:
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #160
     ret
+
+// sh_open_routed(x0 = SW *sw, x1 = const char *const *words, x2 = uint64_t nwords):
+// Opens local tracker via setup_open_fault, validates policy.yaml (unless show --no-db),
+// and follows routes.jsonl / mayor/town.json for prefixed IDs when all requested IDs resolve
+// to a single workspace (local or external). For an external route, settles local pending DB
+// first, opens target .beads via setup_open_dir, checks its policy.yaml, and touches HOLD_TWO
+// when target DB already exists or --no-db (matching acquire_routed_workspace_write_lock).
+// Returns 0 ok, >0 emitted br error status, or NOT_MINE.
+.p2align 2
+sh_open_routed:
+    sub sp, sp, #(192 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..103]  = POLICY *
+    // [sp, #104..111] = ROUTES *
+    // [sp, #112..127] = w_str STR
+    // [sp, #128..143] = tdir STR
+    // [sp, #144..151] = is_local
+    // [sp, #160..175] = first_tdir STR
+    // [sp, #176..183] = first_is_local
+    // [sp, #192..]    = HOLD (H_SIZE)
+    mov x19, x0                     // sw
+    mov x20, x1                     // words
+    mov x21, x2                     // nwords
+
+    // 1. Open local tracker (emits setup faults via fault_keep)
+    add x0, x19, #SW_SETUP
+    bl SYM(setup_open_fault)
+    cbnz x0, .sor_nm
+
+    // 2. Validate local policy.yaml unless show --no-db
+    bl SYM(line_cmd_id)
+    mov x22, x0                     // cmd_id
+    cmp x22, #CMD_SHOW
+    b.ne 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 2f
+1:  add x0, x19, #SW_SETUP
+    add x1, sp, #96
+    bl SYM(policy_load_quiet)
+    cbz x0, 15f
+    cmp x0, #1
+    b.ne .sor_nm
+    add x0, x19, #SW_SETUP
+    bl SYM(policy_setup_compat)     // emits policy fault via fault_keep
+    b .sor_nm
+15: ldr x0, [sp, #96]
+    bl SYM(policy_warn_unknown)
+
+2:  // 3. Check if any requested word contains '-' (otherwise routing::extract_prefix is None)
+    mov x23, #0                     // i
+    mov x24, #0                     // has_dash
+3:  cmp x23, x21
+    b.hs 4f
+    ldr x9, [x20, x23, lsl #3]
+31: ldrb w10, [x9], #1
+    cbz w10, 32f
+    cmp w10, #'-'
+    b.ne 31b
+    mov x24, #1
+    b 4f
+32: add x23, x23, #1
+    b 3b
+4:  cbz x24, .sor_ok
+
+    // 4. Load routes (local + town)
+    add x0, x19, #SW_SETUP
+    add x1, sp, #104
+    bl SYM(routes_load)
+    cbnz x0, .sor_ret
+
+    // 5. Resolve each word; require all words to share one target workspace
+    ldr x25, [sp, #104]             // rt
+    mov x23, #0
+5:  cmp x23, x21
+    b.hs 6f
+    ldr x26, [x20, x23, lsl #3]     // C str word
+    mov x9, #0
+51: ldrb w10, [x26, x9]
+    cbz w10, 52f
+    add x9, x9, #1
+    b 51b
+52: stp x26, x9, [sp, #112]
+    mov x0, x25
+    add x1, sp, #112
+    add x2, sp, #128
+    add x3, sp, #144
+    bl SYM(routes_resolve_one)
+    cbnz x0, .sor_ret
+    cbnz x23, 53f
+    ldp x9, x10, [sp, #128]
+    stp x9, x10, [sp, #160]         // first_tdir
+    ldr x9, [sp, #144]
+    str x9, [sp, #176]              // first_is_local
+    b 54f
+53: ldr x9, [sp, #144]
+    ldr x10, [sp, #176]
+    cmp x9, x10
+    b.ne .sor_nm
+    ldp x0, x1, [sp, #128]
+    ldp x2, x3, [sp, #160]
+    cmp x1, x3
+    b.ne .sor_nm
+    mov x2, x1
+    ldr x1, [sp, #160]
+    bl SYM(k_equal)
+    cbz x0, .sor_nm
+54: add x23, x23, #1
+    b 5b
+
+6:  ldr x9, [sp, #176]              // first_is_local
+    cbnz x9, .sor_ok
+
+    // 6. External route: settle local pending DB first (matches br main.rs opening local storage first)
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_FLAGS]       // ctx_flags
+    tbnz x26, #1, 7f                // F_NO_DB -> no pending DB
+    bl SYM(pending_settle)
+    cbnz x0, .sor_nm
+
+7:  // Open target external .beads directory into sw->SW_SETUP
+    add x0, x19, #SW_SETUP
+    ldr x1, [sp, #160]              // first_tdir.p (NUL-terminated)
+    bl SYM(setup_open_dir)
+    cbnz x0, .sor_nm
+
+    // Validate target policy.yaml unless show --no-db
+    cmp x22, #CMD_SHOW
+    b.ne 71f
+    tbnz x26, #1, 72f
+71: add x0, x19, #SW_SETUP
+    add x1, sp, #96
+    bl SYM(policy_load_quiet)
+    cbnz x0, .sor_nm
+    ldr x0, [sp, #96]
+    bl SYM(policy_warn_unknown)
+
+72: // Match acquire_routed_workspace_write_lock when pending_settle won't run on target
+    tbnz x26, #1, 73f
+    ldr w9, [x19, #(SW_SETUP + SU_HAS_DB)]
+    cbz w9, .sor_ok                 // pending_settle for target DB will take HOLD_THREE
+73: add x0, x19, #SW_SETUP
+    mov x1, #HOLD_TWO
+    add x2, sp, #192
+    bl SYM(hold_take)
+    cbnz x0, .sor_nm
+    add x0, sp, #192
+    bl SYM(hold_drop)
+
+.sor_ok:
+    mov x0, #0
+    b .sor_ret
+.sor_nm:
+    mov x0, #NOT_MINE
+.sor_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(192 + H_SIZE)
+    ret
+
+// int64_t show_can_collect_inherited(SETUP *su, const STR *id):
+// Pre-lock check before writes: returns 0 if issue_one and sh_collect_inh_db succeed (or issue absent),
+// or NOT_MINE if either would refuse. Preserves CTX_NOTE so cycle warnings are not duplicated.
+FN(show_can_collect_inherited)
+    sub sp, sp, #208
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..191] = INH_BLK blks[2] (128B)
+    mov x19, x0                     // su
+    mov x20, x1                     // id STR*
+    ADDR x9, SYM(g_ctx)
+    ldp x23, x24, [x9, #CTX_NOTE]   // save CTX_NOTE
+    mov x0, #SW_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x9, #0
+1:  add x13, x19, x9
+    ldp x10, x11, [x13]
+    add x12, x21, #SW_SETUP
+    add x12, x12, x9
+    stp x10, x11, [x12]
+    add x9, x9, #16
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    add x0, x21, #SW_SETUP
+    ldp x1, x2, [x20]
+    mov x3, x22
+    bl SYM(issue_one)
+    tbnz x0, #63, 8f                // NOT_MINE
+    cbnz x0, 7f                     // issue not found -> ok (no inherited blocks)
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #64
+    bl sh_collect_inh_db
+    tbnz x0, #63, 8f                // NOT_MINE
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ADDR x9, SYM(g_ctx)
+    stp x23, x24, [x9, #CTX_NOTE]   // restore CTX_NOTE
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #208
+    ret
+END(show_can_collect_inherited)
+
+// int64_t show_emit_inherited_text(SETUP *su, const STR *id):
+// Collects inherited context blocks for `id` from `su` (DB or --no-db via issue_one)
+// and if non-empty, outputs "\n" followed by render_text(&blocks). Returns 0 ok or NOT_MINE.
+FN(show_emit_inherited_text)
+    sub sp, sp, #(192 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..175] = INH_BLK blks[2] (128B)
+    // [sp, #192..]   = STAT_STRUCT
+    mov x19, x0                     // su
+    mov x20, x1                     // id STR*
+    mov x0, #SW_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // fresh SW* (SW_SEEN_INH == 0)
+    // Copy SETUP (128B) into SW_SETUP
+    mov x9, #0
+1:  add x13, x19, x9
+    ldp x10, x11, [x13]
+    add x12, x21, #SW_SETUP
+    add x12, x12, x9
+    stp x10, x11, [x12]
+    add x9, x9, #16
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    // If !F_NO_DB and SU_HAS_DB == 0, check if DB now exists on disk (created during write)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 2f
+    ldr w9, [x21, #(SW_SETUP + SU_HAS_DB)]
+    cbnz w9, 2f
+    ldr x0, [x21, #(SW_SETUP + SU_DB)]
+    cbz x0, 2f
+    add x1, sp, #192
+    bl SYM(sys_stat)
+    tbnz x0, #63, 2f
+    mov w9, #1
+    str w9, [x21, #(SW_SETUP + SU_HAS_DB)]
+2:  mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0                     // child ISSUE*
+    add x0, x21, #SW_SETUP
+    ldp x1, x2, [x20]
+    mov x3, x22
+    bl SYM(issue_one)
+    tbnz x0, #63, 8f                // NOT_MINE
+    cbnz x0, 9f
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #48
+    bl sh_collect_inh_db
+    tbnz x0, #63, 8f                // NOT_MINE
+    cbz x0, 9f
+    mov x22, x0                     // cnt (1..2)
+    SAY lit_nl
+    mov x0, x21
+    add x1, sp, #48
+    mov x2, x22
+    bl sh_emit_inh_text_blks
+9:  mov x0, #0
+    b 10f
+8:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(192 + STAT_STRUCT)
+    ret
+END(show_emit_inherited_text)
 
 NOTE_STACK

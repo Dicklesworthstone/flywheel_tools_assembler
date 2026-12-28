@@ -615,7 +615,17 @@ FN(show_view)
     cbz x9, 1f
     ldp x0, x1, [sp, #AT(CA_TEXT)]
     bl cd_marked
+    cbz x0, 101f
+    mov x0, x19
+    ldp x1, x2, [sp, #AT(CA_TEXT)]
+    mov x3, #1
+    cmp x24, #1
+    csel x3, x24, x3, hs
+    ldr x4, [x21, #CD_WRAPS]
+    bl SYM(md_description)
     cbnz x0, 98f
+    b 1f
+101:
     SAID cd_plain_text
 1:  LINES I_PREREQUISITES, CA_TEXT
     cbz x9, 2f

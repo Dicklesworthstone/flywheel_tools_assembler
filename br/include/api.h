@@ -48,7 +48,9 @@ uint64_t line_values(const LINE *line, uint32_t slot, const char ***out); /* ask
 void text_lossy(const char *p, uint64_t n, STR *out);            /* bytes as String::from_utf8_lossy shows them */
 const char *line_global(uint32_t slot);                          /* last value of a global option (OPT_DB..OPT_NO_COLOR) from line_read(), "" for a flag, or 0 */
 int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files (with policy compat guard) */
-int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without blanket policy.yaml / routes.jsonl refusal; call policy_load / routes_load after */
+int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without fault emission or policy.yaml / routes.jsonl refusal */
+int64_t setup_open_fault(SETUP *out);                            /* same as setup_open with fault emission, without policy_setup_compat (for route-aware commands) */
+int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an explicit routed .beads directory (clears CLI/env db overrides, no policy_setup_compat) */
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
 int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
@@ -485,6 +487,7 @@ typedef struct {
     uint64_t sets_title;                             /* 1 if --title was there: br tells of it if it is the same, too */
     uint64_t is_written;                             /* 1 once this transaction has written: br then finds an issue's labels in their order, and not in that of the rows */
     STR comment;                                     /* --transition-comment: its event stands behind that of the status */
+    uint64_t sets_status;                            /* 1 if --status was there: br rebuilds blocked cache even if unchanged */
 } WISH;
 typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; WISH *wish; } CHANGE;   /* wish: 0, but for `update` */
 int64_t commit_export(CHANGE *change, HOLD *hold, const STR *file, const uint8_t hash[32]);   /* a write with an export: puts issues.jsonl into its place, and then the database with the rows about that file (jsonl_mtime, jsonl_size, jsonl_fast_witness). hash: jsonl_content_hash. 0 or -errno */
@@ -505,16 +508,20 @@ int64_t export_line_extra(const ISSUE *issue, const STR *extra);
 int64_t export_line_db(const ISSUE *issue, const DB *db);
 int64_t export_file_db(const STR *old, const ISSUE *const *changed, uint64_t count, const DB *db, STR *out);
 int64_t export_file_db_certified(const STR *old, const ISSUE *const *changed, uint64_t count, const DB *db, STR *out);
+int64_t export_strip_removed(const STR *old, const STR *removed, uint64_t rcnt, const DB *db, STR *out_or_conflict);
 int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count, STR *out);   /* the old file with these lines anew, in br's order */
 
 /* write.S: lane 6. What all write commands share */
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
+int64_t config_sure(const DB *db, SETUP *setup);                 /* rows.S: 0, or NOT_MINE where a key is twice in `config` or the prefix has two keys. For those that open the database without store_ready */
+int64_t config_once(const DB *db, SETUP *setup); /* 0, or NOT_MINE where a key stands in `config` twice: for who has no use for the prefix */
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
 int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold); /* like write_ready, plus settled-DB corrupt-cert KEEP_REBUILT recovery for update */
 int64_t write_ready_import(SETUP *setup, const DB *db, uint64_t has_links); /* Use::Import variant for auto-import */
 typedef struct { const ISSUE *const *p; uint64_t n; } ISSUES;
 int64_t write_dirty(SETUP *setup, const ISSUE *const *changed, uint64_t count, ISSUES *out);   /* under the locks, with a database: `changed`, and behind them the issues that waited for an export before. 0 or NOT_MINE */
 int64_t write_makes_db(SETUP *setup);                            /* setup_open calls it. Before the locks: makes the database of issues.jsonl, or takes over a file that has changed, as br does. 0 or NOT_MINE */
+int64_t write_af_note(const SETUP *setup, const STR *err);       /* formats AUTO_FLUSH_FAILED warning for `err` and appends to CTX_NOTE; 0 or NOT_MINE */
 int64_t write_make_empty_db(SETUP *setup);                       /* creates empty cookie-61 schema-19 DB under HOLD_TWO|HOLD_OPENERS_EX (+ .sync.lock if write); 0 or -1 */
 void    write_prep_orphan_rebuild(const SETUP *setup);           /* sets g_keep = KEEP_REBUILT when !SU_HAS_DB && SU_HAS_JSONL and orphan sidecars exist */
 int64_t write_stage_rebuilt_db(const SETUP *setup, const char *dst_path); /* builds schema-19 DB from issues.jsonl into dst_path (0600); 0 or -1 */
@@ -551,6 +558,7 @@ int64_t error_database_locked(const uint8_t *path, uint64_t n);
 int64_t error_write_lock_timeout(const char *role, const uint8_t *path, uint64_t path_n, int64_t timeout_ms, uint64_t retryable);
 int64_t error_schema_mismatch(int64_t expected, int64_t found);
 int64_t error_sync_conflict(const uint8_t *msg, uint64_t n);
+int64_t error_sync_conflict_wrapped(const uint8_t *wrap, uint64_t wrap_n, const uint8_t *msg, uint64_t msg_n);
 int64_t error_io(const uint8_t *msg, uint64_t n);
 int64_t error_json(const uint8_t *msg, uint64_t n);
 int64_t error_yaml(const uint8_t *msg, uint64_t n);
@@ -607,6 +615,7 @@ typedef struct COL COL;
 typedef struct TABLE TABLE;
 int64_t rich_mode(void);                                         /* 0 plain text, 1 panels without colors, 2 panels with colors, or NOT_MINE */
 int64_t rich_width(void);                                        /* the terminal's columns, 0 and up, 80 if nobody knows, or NOT_MINE. Ask before anything is written */
+uint64_t style_link(const uint8_t *url, uint64_t n);             /* registers an OSC-8 hyperlink url and returns its style bits (bits 24..39) */
 void out_styled(uint64_t style, const uint8_t *p, uint64_t n);
 void out_spaces(uint64_t n);
 TXT *txt_new(uint64_t base);                                     /* an empty text, with a style under all of it */
@@ -622,6 +631,7 @@ void txt_append(TXT *t, TXT *from, uint64_t start, uint64_t end);    /* bytes st
 TXT *txt_wrap(TXT *t, uint64_t width);                           /* broken into lines, with \n between them */
 uint64_t txt_out(TXT *t, uint64_t start, uint64_t end, uint64_t width);   /* prints that part, at most so many columns of it. Returns how many */
 void txt_print(TXT *t);
+int64_t md_description(TXT *out, const uint8_t *p, uint64_t n, uint64_t width, uint64_t wraps); /* markdown.S: Markdown as rich_rust draws it. 0 or NOT_MINE */
 int64_t panel_out(TXT *body, TXT *title, uint64_t border);       /* as wide as the terminal. title may be 0. 0 or NOT_MINE */
 TABLE *table_new(TXT *title, const COL *cols, uint64_t ncols);   /* title may be 0 */
 void table_cell(TABLE *tb, TXT *cell);                           /* the next cell, row by row. Its base is the cell's style */
@@ -691,6 +701,8 @@ int64_t export_all(const DB *view, const ISSUES *all, STR *out);
 int64_t export_old_ids(const STR *old, STR **ids_out, uint64_t *count_out);
 int64_t change_all(CHANGE *change, uint64_t days, ISSUES *out);   /* all issues that stand in the file, sorted by id: no wisps, no tombstones older than so many days */
 int64_t change_done_all(CHANGE *change, const uint8_t file_hash[32], const STR *new_file, const ISSUES *all);
+int64_t change_touch(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* change_issue where `br` writes only updated_at: the stored content_hash stays */
+int64_t change_hashes(CHANGE *change, const ISSUES *exported);     /* behind change_done, where all is exported: the stored content_hash of each into export_hashes */
 
 uint64_t policy_status_stage(const POLICY *pol, const STR *status); /* policy.S: how far on a status is, for the rollup. 0 for one that isn't in the list */
 
@@ -722,10 +734,14 @@ int64_t limits_read(SETUP *setup, const SET *set, STR *rows);         /* the row
 void limits_json(const POLICY_CAP_WARN *rows, uint64_t n);
 void limits_text(const POLICY_CAP_WARN *rows, uint64_t n);
 void limits_panel(TXT *into, const POLICY_CAP_WARN *rows, uint64_t n);
+int64_t rows_owned(const DB *db);                                    /* limits.S: 0 if each row that belongs to an issue has one, or NOT_MINE. `br` looks after each import, and stops */
+void title_missing(const uint8_t *id, uint64_t n, STR *out);         /* cmd_show.S: "[missing issue: ID]" */
 int64_t table_rows(SETUP *setup, const uint8_t *name, uint64_t n, int64_t (*row)(DB_ROW *, void *), void *context);   /* each row of a table, by its rowid. 0, or what `row` gave that isn't 0 */
 
 int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
 int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues);   /* one ISSUE for each word. As issue_asked */
+int64_t show_can_collect_inherited(SETUP *su, const STR *id);    /* pre-lock check: 0 if inherited blocks for id can be collected, NOT_MINE if issue_one/sh_collect_inh_db would refuse */
+int64_t show_emit_inherited_text(SETUP *su, const STR *id);      /* collects inherited context for id and prints leading newline + text blocks; 0 ok, NOT_MINE on refusal */
 
 /* cmd_lint.S, cmd_orphans.S, cmd_vcs.S, sha1.S */
 int64_t cmd_lint(void);
@@ -739,6 +755,7 @@ int64_t read_again(int64_t status);                              /* behind the c
 int64_t read_settle(int64_t status);                             /* once a read has its answer: takes the locks. -> a status, NOT_MINE, or -2: run it once more */
 void read_watch(SETUP *setup);                                   /* a command that reads the database without rows_open says so before its first read */
 void read_release(SETUP *setup);                                 /* hold_take calls it: its locks are for this tracker */
+uint64_t read_has_write_lock(void);                              /* non-zero if held.S currently holds HOLD_WRITE */
 void clock_anew(void);                                           /* hold_take calls it: the time that this command writes down is now, but for --now */
 void run_keep(void *place, uint64_t n);                          /* what stands in this BSS_SYM outlasts another run of the command. n: a multiple of 8 */
 int64_t command_again(void);                                     /* main.S, for a command that ends with NOT_MINE behind read_again: -2 if it has to run once more, NOT_MINE, or a status */
@@ -753,6 +770,8 @@ int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   
 int64_t damage_import_page_err_any(const DB *db);                /* like damage_import_page_err, for both read-only and write under locks */
 int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B-tree page error under HOLD_TWO (non-LATE roots + CMD_Q) */
 int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
+int64_t damage_comment_add_seek_miss_err(SETUP *setup, const uint8_t *id_p, uint64_t id_n, uint32_t root, int64_t rowid, uint64_t succ_pg);
+int64_t row_one_unindexed(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out, uint64_t is_brief);
 int64_t merge_warn_pending_ro(const DB *db);                     /* emit sync_merge_pending warning once for read-only command; 0 or NOT_MINE */
 int64_t damage_is_phantom_empty(const DB *db, uint32_t root);    /* 1 if the engine takes this page's kind for an empty table */
 int64_t damage_is_zero_page(const DB *db, uint32_t root);

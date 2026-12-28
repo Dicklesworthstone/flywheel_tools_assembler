@@ -30,8 +30,9 @@
 #define WW_HAS_JSONL 240    // u64: 1 if issues.jsonl exists under locks
 #define WW_EX_OUT    248    // u64: WEX out bits (0=db_write, 1=export, 2=af_failed, 3=af_need_hist)
 #define WW_WARN      256    // STR: pre-formatted AUTO_FLUSH_FAILED stderr line
-#define WW_HOLD      272    // HOLD (H_SIZE = 128 bytes)
-#define WW_SIZE      (272 + H_SIZE)
+#define WW_HAS_WISP  272    // u64: 1 if issues.jsonl has lines dropped on import (wisps)
+#define WW_HOLD      288    // HOLD (H_SIZE = 128 bytes)
+#define WW_SIZE      (288 + H_SIZE)
 
 // Shared DB export call block for w_db_export (128 bytes)
 #define WX_CHANGE    0      // CHANGE *
@@ -88,6 +89,7 @@ TEXT_LIT w_empty_sha,   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991
 w_pfx_db_dash:  .ascii "beads.db-"
 w_pfx_openers:  .ascii ".br-db-openers-"
 w_cert_magic:   .ascii "FSQLCERT\004\000"
+TEXT_LIT w_s_eacces, "I/O error: Permission denied (os error 13)"
 w_suf_wal:      .asciz "-wal"
 w_suf_shm:      .asciz "-shm"
 w_suf_journal:  .asciz "-journal"
@@ -760,17 +762,48 @@ FN(write_ready_settled)
     bl w_db_ready
     cbz x0, 9f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
-    b.ne 8f
+    b.ne 7f
     mov x0, x19
     mov x1, x20
     mov x2, #0
     bl w_handle_settled_cert
     b 9f
+7:  cmn x0, #3                      // W_CERT_HEAD_EACCES?
+    b.ne 75f
+    bl w_emit_cert_head_eacces
+    b 9f
+75: cmn x0, #4                      // W_BAD_FORMAT_VER?
+    b.ne 8f
+    mov x0, x19
+    mov x1, #1                      // DMG_LOCKED
+    bl SYM(damage_open_failed)
 8:  mov x0, #NOT_MINE
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 END(write_ready_settled)
+
+// w_emit_cert_head_eacces() -> NOT_MINE (emits br's exact DATABASE_ERROR Permission denied + fault_keep under HOLD_TWO).
+.p2align 2
+w_emit_cert_head_eacces:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    ldr x19, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_s_eacces
+    mov x1, #w_s_eacces_len
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, x19
+    bl SYM(fault_keep)
+9:  mov x0, #NOT_MINE
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
 
 FN(write_ready_import)
     stp x29, x30, [sp, #-16]!
@@ -875,11 +908,11 @@ w_db_ready:
     ldrb w11, [x9, #18]
     ldrb w12, [x9, #19]
     cmp w11, w12
-    b.ne 95f
+    b.ne 94f
     cmp w11, #1
     b.eq 1f
     cmp w11, #2
-    b.ne 95f
+    b.ne 94f
 
 1:  mov x0, x20
     bl SYM(rows_check)
@@ -1051,6 +1084,8 @@ w_db_ready:
     NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
+    cmn x0, #E_ACCES
+    b.eq 93f
     tbnz x0, #63, 95f
     mov x24, x0
     add x1, sp, #112
@@ -1095,6 +1130,10 @@ w_db_ready:
     ldr x9, [sp, #104]
     cbz x9, 99f
     mov x0, #-2                     // W_CERT_SETTLED_BAD
+    b 99f
+93: mov x0, #-3                     // W_CERT_HEAD_EACCES
+    b 99f
+94: mov x0, #-4                     // W_BAD_FORMAT_VER
     b 99f
 95: mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
@@ -2231,9 +2270,11 @@ w_check_orphans_ok:
     cmp x22, #2
     b.eq 9f
     cbnz w21, 7f
-    // without one, `br` takes a -wal-cert that is a link, and a -wal-cert-head that is a dead one
+    // without one, `br` takes a -shm symlink (dead or writable reg), a -wal-cert symlink, and a dead -wal-cert-head symlink
     cmp w12, #0120000               // S_IFLNK
     b.ne 9f
+    cmp x22, #1                     // -shm
+    b.eq 25f
     cmp x22, #3
     b.eq 7f
     cmp x22, #4
@@ -2244,6 +2285,25 @@ w_check_orphans_ok:
     cmn x0, #E_NOENT
     b.eq 7f
     b 9f
+25: ldr x0, [sp, #48]
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    tbnz x0, #63, 9f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #0170000
+    cmp w11, #0100000               // S_IFREG
+    b.ne 9f
+    and w11, w10, #0600
+    cmp w11, #0600
+    b.ne 9f
+    b 7f
 3:  ldr x12, [x9, #STAT_SIZE_OFF]
     cbnz x22, 4f
     // -wal: nlink==1 && size<=32
@@ -2350,11 +2410,13 @@ FN(write_makes_db)
 #else
     ldr w10, [x9, #STAT_MODE_OFF]
 #endif
+    mov w11, w10
     and w10, w10, #0170000
     cmp w10, #0100000
     b.ne 05f
     ldr x10, [x9, #STAT_SIZE_OFF]
     cbnz x10, 05f
+    tbz w11, #7, 9f                 // nobody may write it: br says so, instead of making the tables
     // Verify -wal, -shm, -journal are ALL absent (-E_NOENT)
     ldp x0, x1, [x19, #SU_DB]
     ADDR x2, w_suf_wal
@@ -2387,16 +2449,13 @@ FN(write_makes_db)
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY?
     b.ne 02f
-    bl SYM(line_cmd_id)
-    cmp x0, #CMD_LIST
-    b.ne 05f
-    mov x0, x19
+    mov x0, x19                     // br warns, lets issues.jsonl alone, and answers from the empty tables that it makes there
     bl SYM(wal_emit_empty_schema_warn)
     b 25f
 02: cmp x0, #1                      // RF_DISP_REFUSE (mutating command)?
     b.ne 05f
     ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 05f
+    cbz w9, 25f
     ldr x9, [x19, #SU_BAD_PREFIX]
     cbnz x9, 05f
     bl SYM(setup_prefix_unusable)
@@ -2420,24 +2479,10 @@ FN(write_makes_db)
     mov x0, x19
     bl w_check_orphans_ok
     cbnz x0, 9f
-2:  // If issues.jsonl is absent, create an empty pending schema-19 DB (matching br open_storage_with_cli)
+2:  // If issues.jsonl is absent (or a dangling symlink in DB mode), create an empty pending schema-19 DB
+    // (matching br open_storage_with_cli).
     ldr w9, [x19, #SU_HAS_JSONL]
     cbnz w9, 3f
-    bl SYM(line_cmd_id)
-    cmp x0, #CMD_LIST
-    b.eq 25f
-    cmp x0, #CMD_COMMENTS_ADD
-    b.eq 25f
-    cmp x0, #CMD_COORDINATION_STATUS
-    b.eq 25f
-    cmp x0, #CMD_QUERY_SAVE
-    b.eq 25f
-    cmp x0, #CMD_QUERY_DELETE
-    b.eq 25f
-    cmp x0, #CMD_CREATE
-    b.eq 25f
-    cmp x0, #CMD_Q
-    b.ne 9f
 25: mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     mov x20, x0                     // PAGER *
@@ -3144,26 +3189,33 @@ w_is_ephemeral_db:
     ldp x29, x30, [sp], #112
     ret
 
-// w_collect_dirty(x0 = SETUP *setup, x1 = const ISSUE *const *changed, x2 = uint64_t count, x3 = ISSUES *out)
+// w_collect_dirty(x0 = SETUP *setup, x1 = const ISSUE *const *changed, x2 = uint64_t count, x3 = ISSUES *out, x4 = STR_LIST *removed_out)
 // Like write_dirty, but does NOT reject whole-file hash mismatch so export_certify_incremental can emit AUTO_FLUSH_FAILED,
-// and skips ephemeral/-wisp- issues (so all-wisp dirty sets yield out->count == 0 -> FlushOutcome::NoChange).
+// skips ephemeral/-wisp- issues from out, and records skipped ephemeral/-wisp- IDs into *removed_out (if non-null)
+// so SQL-flipped ephemeral issues previously in issues.jsonl are removed on incremental auto-flush.
 .p2align 2
 w_collect_dirty:
-    stp x29, x30, [sp, #-144]!
+    stp x29, x30, [sp, #-176]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96..119] = { STR *ids, count, room }
+    // [sp, #96..119]  = { STR *ids, count, room }
+    // [sp, #120]      = removed_out (STR_LIST *)
+    // [sp, #128..143] = { STR *rem_ids, u64 rem_cnt }
     mov x19, x0                     // setup
     mov x20, x1                     // changed
     mov x21, x2                     // count
     mov x22, x3                     // out
+    str x4, [sp, #120]
     stp xzr, xzr, [x22]
-    stp xzr, xzr, [sp, #96]
+    cbz x4, 0f
+    stp xzr, xzr, [x4]
+0:  stp xzr, xzr, [sp, #96]
     str xzr, [sp, #112]
+    stp xzr, xzr, [sp, #128]
     ldr x0, [x19, #SU_OPENED]
     cbz x0, 98f
     ldr w1, [x0, #DB_ROOT_DIRTY]
@@ -3178,18 +3230,32 @@ w_collect_dirty:
     lsl x0, x0, #3
     bl SYM(arena_alloc)
     mov x25, x0                     // merged ptrs
-    mov x26, #0                     // merged count
+    ldr x9, [sp, #120]
+    cbz x9, 01f
+    add x0, x21, x24
+    lsl x0, x0, #4
+    bl SYM(arena_alloc)
+    str x0, [sp, #128]              // rem_ids
+01: mov x26, #0                     // merged count
     mov x27, #0                     // i over changed[0..count-1]
 1:  cmp x27, x21
     b.hs 3f
     ldr x28, [x20, x27, lsl #3]
     ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, 15f                // IB_WISP -> skip
+    tbnz w9, #2, 14f                // IB_WISP -> record & skip
     ldp x0, x1, [x28, #I_ID]
     bl SYM(id_is_wisp)
-    cbnz x0, 15f                    // -wisp- -> skip
+    cbnz x0, 14f                    // -wisp- -> record & skip
     str x28, [x25, x26, lsl #3]
     add x26, x26, #1
+    b 15f
+14: ldp x9, x10, [sp, #128]         // rem_ids, rem_cnt
+    cbz x9, 15f
+    ldp x11, x12, [x28, #I_ID]
+    add x13, x9, x10, lsl #4
+    stp x11, x12, [x13]
+    add x10, x10, #1
+    str x10, [sp, #136]
 15: add x27, x27, #1
     b 1b
 3:  cbz x24, 7f
@@ -3207,7 +3273,7 @@ w_collect_dirty:
     b 6f                            // already handled via changed[]
 5:  ldp x0, x1, [x23]
     bl SYM(id_is_wisp)
-    cbnz x0, 6f                     // prior dirty -wisp- -> skip
+    cbnz x0, 58f                    // prior dirty -wisp- -> record & skip
     mov x0, #ISSUE_SIZE
     bl SYM(arena_alloc)
     mov x28, x0
@@ -3221,16 +3287,28 @@ w_collect_dirty:
     mov x1, x23
     bl w_is_ephemeral_db
     cmp x0, #1
-    b.eq 6f                         // prior dirty ephemeral -> skip
+    b.eq 58f                        // prior dirty ephemeral -> record & skip
     b 98f                           // hard-deleted or unexpected -> NOT_MINE
 55: ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, 6f                 // IB_WISP -> skip
+    tbnz w9, #2, 58f                // IB_WISP -> record & skip
     str x28, [x25, x26, lsl #3]
     add x26, x26, #1
+    b 6f
+58: ldp x9, x10, [sp, #128]
+    cbz x9, 6f
+    ldp x11, x12, [x23]
+    add x13, x9, x10, lsl #4
+    stp x11, x12, [x13]
+    add x10, x10, #1
+    str x10, [sp, #136]
 6:  add x23, x23, #16
     sub x24, x24, #1
     b 3b
 7:  stp x25, x26, [x22]
+    ldr x9, [sp, #120]
+    cbz x9, 97f
+    ldp x10, x11, [sp, #128]
+    stp x10, x11, [x9]
 97: mov x0, #0
     b 99f
 98: mov x0, #NOT_MINE
@@ -3239,7 +3317,7 @@ w_collect_dirty:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp], #176
     ret
 
 // w_append_note(x0 = const STR *extra): appends extra bytes to g_ctx.CTX_NOTE (preserving any prior note).
@@ -3726,6 +3804,21 @@ w_fmt_sync_err:
     ldp x29, x30, [sp], #96
     ret
 
+// int64_t write_af_note(const SETUP *setup, const STR *err):
+// Formats AUTO_FLUSH_FAILED warning for `err` and appends to CTX_NOTE. 0 or NOT_MINE.
+FN(write_af_note)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x2, sp, #16                 // STR warn
+    bl w_format_af_warning
+    cbnz x0, 9f
+    add x0, sp, #16
+    bl w_append_note
+    mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+END(write_af_note)
+
 // w_af_fail(x0 = WEX *wx, x1 = const STR *err, x2 = uint64_t af_flags) -> 0 or NOT_MINE.
 // af_flags: bit 3 (8) = af_need_hist, bit 4 (16) = af_need_jsonl_lock.
 // Prepares AUTO_FLUSH_FAILED: formats warning bytes, runs change_done(ch, 0) if nchanged > 0
@@ -3909,10 +4002,46 @@ w_db_export:
     ldr x1, [x19, #WX_CHANGED]
     ldr x2, [x19, #WX_NCHANGED]
     add x3, sp, #176                // ISSUES list
+    add x4, sp, #392                // STR_LIST removed (skipped wisp/ephemeral dirty IDs)
     bl w_collect_dirty
     cbnz x0, .wde_fail
 
-    // All dirty issues are wisps/ephemeral -> FlushOutcome::NoChange (clear dirty_issues, take JSONL lock, keep JSONL & metadata)
+    // Check if any skipped wisp/ephemeral dirty ID was previously in issues.jsonl / jsonl_row_hashes
+    str xzr, [sp, #424]             // strip_rc (0=none, 2=stripped unimp=0, 3=stripped unimp=1)
+    stp xzr, xzr, [sp, #408]        // stripped STR
+    ldp x1, x2, [sp, #392]          // removed.p, removed.cnt
+    cbz x2, 205f
+    add x0, x19, #WX_OLD
+    mov x3, x23                     // view
+    add x4, sp, #408                // out_or_conflict
+    bl SYM(export_strip_removed)
+    tbnz x0, #63, .wde_fail
+    cmp x0, #1
+    b.ne 204f
+    // Conflict on removed wisp/ephemeral issue -> AUTO_FLUSH_FAILED
+    add x0, sp, #408
+    add x1, sp, #352
+    bl w_fmt_row_conflict_err
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock
+    bl w_af_fail
+    b .wde_ret
+204: str x0, [sp, #424]
+    cmp x0, #2
+    b.lo 205f
+    // At least one ephemeral/wisp line was stripped from old JSONL!
+    ldr x9, [sp, #184]              // exportable changed count
+    cbnz x9, 21f
+    // Only removals: WX_NEW = stripped, unimp = (strip_rc & 1) | 2
+    ldp x9, x10, [sp, #408]
+    stp x9, x10, [x19, #WX_NEW]
+    and x9, x0, #1
+    orr x9, x9, #2
+    str x9, [sp, #384]
+    b 23f
+
+205: // All dirty issues are wisps/ephemeral (and absent from old JSONL) -> FlushOutcome::NoChange
     ldr x9, [sp, #184]
     cbnz x9, 21f
     ldr x9, [sp, #(96 + WM_UNIMP)]
@@ -3946,16 +4075,27 @@ w_db_export:
 
 22: cmp x0, #2
     cset x9, eq
-    orr x9, x9, #2                  // bit 0 = unimported flag, bit 1 = exact v0.7.6 incremental receipts
+    ldr x10, [sp, #424]
+    cmp x10, #2
+    b.lo 221f
+    and x11, x10, #1
+    orr x9, x9, x11
+221: orr x9, x9, #2                 // bit 0 = unimported flag, bit 1 = exact v0.7.6 incremental receipts
     str x9, [sp, #384]
 
     add x0, x19, #WX_OLD
-    ldp x1, x2, [sp, #176]
+    cmp x10, #2
+    b.lo 222f
+    add x0, sp, #408                // use stripped old JSONL
+222: ldp x1, x2, [sp, #176]
     mov x3, x23                     // view
     add x4, x19, #WX_NEW
     bl SYM(export_file_db_certified)
     cbnz x0, .wde_fail
     // No line changed -> br leaves file and skips history_keep/last_export_time (refuse for now)
+    ldr x9, [sp, #424]
+    cmp x9, #2
+    b.hs 23f
     ldp x9, x10, [x19, #WX_OLD]
     ldp x11, x12, [x19, #WX_NEW]
     cmp x9, x11
@@ -4224,15 +4364,16 @@ w_db_export:
 // Returns 0 on success, NOT_MINE if anything before step 4 isn't ported yet (nothing touched on disk),
 // or br's error status if an error was emitted.
 FN(write_one)
-    stp x29, x30, [sp, #-112]!
+    stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96]  = is_no_db (0 or 1)
-    // [sp, #104] = idx (in SET for --no-db)
+    // [sp, #96]       = is_no_db (0 or 1)
+    // [sp, #104]      = idx (in SET for --no-db)
+    // [sp, #112..127] = ISSUES all (for --no-db wisp refusal)
     mov x19, x0                     // setup
     mov x20, x1                     // issue
     mov x21, x2                     // change callback
@@ -4245,13 +4386,7 @@ FN(write_one)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .wo_not_mine
-1:  mov w0, #OPT_VERBOSE
-    bl SYM(line_global)
-    cbnz x0, .wo_not_mine
-    mov w0, #OPT_DB
-    bl SYM(line_global)
-    cbnz x0, .wo_not_mine
-    mov w0, #OPT_PORT_JSONL
+1:  mov w0, #OPT_PORT_JSONL
     bl SYM(line_global)
     cbnz x0, .wo_not_mine
 
@@ -4378,7 +4513,8 @@ FN(write_one)
     bl w_count_nonblank_lines
     ldr x9, [x23, #(WW_SET + S_COUNT)]
     cmp x0, x9
-    b.ne .wo_drop_not_mine          // wisp present in --no-db -> refuse (S12.11)
+    cset x10, ne
+    str x10, [x23, #WW_HAS_WISP]
     add x9, x23, #WW_SET
     str x9, [x19, #SU_CACHE]
 
@@ -4424,13 +4560,24 @@ FN(write_one)
     bl w_db_ready
     cbz x0, 16f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
-    b.ne 165f
+    b.ne 162f
+    str x25, [x19, #SU_OPENED]
     mov x0, x19
     add x1, x23, #WW_HOLD
     add x2, x23, #WW_TARGET
     bl w_handle_settled_cert
     cbnz x0, .wo_drop_not_mine
     b 16f
+162: cmn x0, #3                     // W_CERT_HEAD_EACCES?
+    b.ne 164f
+    bl w_emit_cert_head_eacces
+    b .wo_drop_not_mine
+164: cmn x0, #4                     // W_BAD_FORMAT_VER?
+    b.ne 165f
+    mov x0, x19
+    mov x1, #1                      // DMG_LOCKED
+    bl SYM(damage_open_failed)
+    b .wo_drop_not_mine
 165: bl SYM(line_cmd_id)
     mov x1, x0
     mov x0, x25
@@ -4445,8 +4592,50 @@ FN(write_one)
     ldp x1, x2, [x23, #WW_TARGET]
     mov x3, x20
     bl SYM(issue_one)
-    cbnz x0, .wo_drop_not_mine
-
+    cbz x0, 17f
+    cmp x0, #1
+    b.eq 166f
+    // NOT_MINE from issue_one: check table_seek successor-page miss on CMD_COMMENTS_ADD -> wrapped SYNC_CONFLICT
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne .wo_drop_not_mine
+    mov x0, x25
+    ldr w1, [x25, #DB_ROOT_ISSUES]
+    // Use WW_EMPTY (16B, unused in DB mode) as scratch for (rowid, succ_pg)
+    add x2, x23, #WW_EMPTY
+    add x3, x23, #(WW_EMPTY + 8)
+    bl SYM(db_get_seek_miss)
+    cbz x0, .wo_drop_not_mine
+    mov x0, x19
+    mov x1, #(HOLD_JSONL | HOLD_ADD)
+    add x2, x23, #WW_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .wo_drop_rc
+    mov x0, x19
+    ldp x1, x2, [x23, #WW_TARGET]
+    ldr w3, [x25, #DB_ROOT_ISSUES]
+    ldp x4, x5, [x23, #WW_EMPTY]
+    bl SYM(damage_comment_add_seek_miss_err)
+    b .wo_drop_rc
+166: // issue_one returned 1 (NotFound in table_seek):
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 167f
+    mov x0, x19
+    ldp x1, x2, [x23, #WW_TARGET]
+    mov x3, x20
+    mov x4, #0                      // full issue (labels, deps, comments)
+    bl SYM(row_one_unindexed)
+    cbz x0, 17f
+    b .wo_drop_not_mine
+167: cmp x0, #CMD_UPDATE
+    b.ne .wo_drop_not_mine
+    ldp x0, x1, [x23, #WW_TARGET]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(error_not_found)
+    b .wo_drop_rc
+17:
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     mov x26, x0                     // PAGER *pager
@@ -4468,7 +4657,39 @@ FN(write_one)
     ldr x24, [sp, #96]              // is_no_db
     cbz x24, .wo_export_db
 
-    // --no-db export (S12.11): filter dangling deps (S12.8.1) and export all issues sorted by id
+    // --no-db export (S12.11): if wisps were dropped on import, run export safety check (history_keep + CONFIG_ERROR)
+    ldr x9, [x23, #WW_HAS_WISP]
+    cbz x9, 19f
+    ldr x25, [x23, #(WW_SET + S_COUNT)]
+    lsl x0, x25, #3
+    bl SYM(arena_alloc)
+    mov x26, x0
+    ldr x27, [x23, #(WW_SET + S_ISSUES)]
+    ldr x28, [sp, #104]
+    mov x24, #0
+18: cmp x24, x25
+    b.hs 185f
+    cmp x24, x28
+    b.ne 181f
+    str x20, [x26, x24, lsl #3]
+    b 182f
+181: mov x9, #ISSUE_SIZE
+    madd x1, x24, x9, x27
+    str x1, [x26, x24, lsl #3]
+182: add x24, x24, #1
+    b 18b
+185: stp x26, x25, [sp, #112]
+    mov x0, x19
+    add x1, x23, #WW_OLD
+    add x2, x23, #(WW_CHANGE + CH_NOW)
+    add x3, x23, #WW_HOLD
+    add x4, sp, #112
+    bl w_nodb_wisp_fail_core
+    cmn x0, #1
+    b.eq .wo_drop_not_mine
+    b .wo_ret
+
+19: // --no-db export (S12.11): filter dangling deps (S12.8.1) and export all issues sorted by id
     add x0, x23, #WW_SET
     mov x1, x20
     bl w_filter_deps
@@ -4531,7 +4752,7 @@ FN(write_one)
     // ---- Step 4: commit to disk (NO NOT_MINE once disk is touched) ----
 .wo_step4:
     ldr x24, [sp, #96]              // is_no_db
-    cbnz x24, 29f
+    cbnz x24, 285f
     ldr x9, [x23, #WW_EX_OUT]
     mov x1, #0
     tbz x9, #0, 26f                 // !did_db_write
@@ -4563,6 +4784,7 @@ FN(write_one)
 28: ldr x9, [x23, #WW_EX_OUT]
     tbnz x9, #2, 30f                // af_failed -> commit DB first, then optional history_keep + warning
     tbz x9, #1, 30f                 // !did_export -> skip history_keep
+285:
     ldr x9, [x23, #WW_HAS_JSONL]
     cbz x9, 30f                     // no existing file -> no history copy
     bl SYM(setup_history_enabled)
@@ -4675,7 +4897,7 @@ FN(write_one)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp], #128
     ret
 END(write_one)
 
@@ -5068,12 +5290,13 @@ w_nodb_export:
     ldp x29, x30, [sp], #64
     ret
 
-// w_nodb_wisp_fail(x0 = WR *wr) -> br CONFIG_ERROR exit status (7), history_failed status, or NOT_MINE.
+// w_nodb_wisp_fail_core(x0 = SETUP *setup, x1 = const STR *old, x2 = const DATE *now, x3 = HOLD *hold, x4 = const ISSUES *all)
+// -> br CONFIG_ERROR exit status (7), history_failed status, or NOT_MINE.
 // Matches br --no-db export safety check when disk issues.jsonl contains wisp/ephemeral issues dropped on import:
-// creates .br_history backup (if enabled), leaves issues.jsonl & last-touched untouched, emits CONFIG_ERROR (exit 7).
+// creates .br_history backup (if enabled), leaves issues.jsonl & last-touched untouched, drops hold, emits CONFIG_ERROR (exit 7).
 .p2align 2
-w_nodb_wisp_fail:
-    stp x29, x30, [sp, #-160]!
+w_nodb_wisp_fail_core:
+    stp x29, x30, [sp, #-176]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -5081,15 +5304,15 @@ w_nodb_wisp_fail:
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
     // [sp, #96..111]  = { STR *old_ids, u64 old_cnt }
-    // [sp, #112..127] = { const ISSUE **all_ptrs, u64 all_cnt }
-    // [sp, #128..143] = { STR *missing, u64 miss_cnt }
+    // [sp, #112..127] = { SETUP *setup, const STR *old }
+    // [sp, #128..143] = { const DATE *now, HOLD *hold }
     // [sp, #144..159] = STR err_str
-    mov x19, x0                     // wr
-    ldr x9, [x19, #WR_HAS_JSONL]
-    cbz x9, 95f
+    stp x0, x1, [sp, #112]
+    stp x2, x3, [sp, #128]
+    ldp x22, x23, [x4]              // all_ptrs, all_cnt
 
     // 1. Collect all unique IDs from raw disk issues.jsonl (including wisps)
-    add x0, x19, #WR_OLD
+    mov x0, x1
     add x1, sp, #96
     add x2, sp, #104
     bl SYM(export_old_ids)
@@ -5097,14 +5320,7 @@ w_nodb_wisp_fail:
     ldp x20, x21, [sp, #96]         // old_ids, old_cnt
     cbz x21, 95f
 
-    // 2. Collect post-command non-wisp DB issues
-    mov x0, x19
-    add x1, sp, #112
-    add x2, sp, #120
-    bl w_nodb_collect
-    ldp x22, x23, [sp, #112]        // all_ptrs, all_cnt
-
-    // 3. missing = (old_ids \ all_ptrs) \ w_purged_ids
+    // 2. missing = (old_ids \ all_ptrs) \ w_purged_ids
     lsl x0, x21, #4
     bl SYM(arena_alloc)
     mov x24, x0                     // missing[]
@@ -5142,7 +5358,7 @@ w_nodb_wisp_fail:
 
 4:  cbz x25, 95f                    // no missing IDs -> conservative NOT_MINE
 
-    // 4. Format exact br Check 1 (db_cnt==0) or Check 2 (db_cnt>0) message BEFORE touching disk
+    // 3. Format exact br Check 1 (db_cnt==0) or Check 2 (db_cnt>0) message BEFORE touching disk
     cbnz x23, 5f
     mov x0, x21                     // old_cnt (lines)
     add x1, sp, #144
@@ -5162,12 +5378,11 @@ w_nodb_wisp_fail:
     add x26, x26, #21
     sub x27, x27, #21
 
-    // 5. Point of no return: create .br_history backup (if enabled), then emit CONFIG_ERROR (exit 7)
+    // 4. Point of no return: create .br_history backup (if enabled), then emit CONFIG_ERROR (exit 7)
     bl SYM(setup_history_enabled)
     cbz x0, 7f
-    ldr x0, [x19, #(WR_WC + WC_CHANGE + CH_SETUP)]
-    add x1, x19, #WR_OLD
-    add x2, x19, #(WR_WC + WC_CHANGE + CH_NOW)
+    ldp x0, x1, [sp, #112]          // setup, old
+    ldr x2, [sp, #128]              // now
     bl SYM(history_keep)
     cbz x0, 7f
     // history_keep failed
@@ -5178,9 +5393,9 @@ w_nodb_wisp_fail:
     ldr x10, [x9, #CTX_FLAGS]
     bic x10, x10, #F_TOON
     str x10, [x9, #CTX_FLAGS]
-    add x0, x19, #WR_HOLD
+    ldr x0, [sp, #136]              // hold
     bl SYM(hold_drop)
-    ldr x0, [x19, #(WR_WC + WC_CHANGE + CH_SETUP)]
+    ldr x0, [sp, #112]              // setup
     mov x1, x28
     bl SYM(history_failed)
     b 99f
@@ -5191,7 +5406,7 @@ w_nodb_wisp_fail:
     ldr x10, [x9, #CTX_FLAGS]
     bic x10, x10, #F_TOON
     str x10, [x9, #CTX_FLAGS]
-    add x0, x19, #WR_HOLD
+    ldr x0, [sp, #136]              // hold
     bl SYM(hold_drop)
     mov x0, x26
     mov x1, x27
@@ -5204,7 +5419,33 @@ w_nodb_wisp_fail:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #160
+    ldp x29, x30, [sp], #176
+    ret
+
+// w_nodb_wisp_fail(x0 = WR *wr) -> br CONFIG_ERROR exit status (7), history_failed status, or NOT_MINE.
+.p2align 2
+w_nodb_wisp_fail:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = ISSUES all
+    mov x19, x0
+    ldr x9, [x19, #WR_HAS_JSONL]
+    cbz x9, 95f
+    mov x0, x19
+    add x1, sp, #32
+    add x2, sp, #40
+    bl w_nodb_collect
+    ldr x0, [x19, #(WR_WC + WC_CHANGE + CH_SETUP)]
+    add x1, x19, #WR_OLD
+    add x2, x19, #(WR_WC + WC_CHANGE + CH_NOW)
+    add x3, x19, #WR_HOLD
+    add x4, sp, #32
+    bl w_nodb_wisp_fail_core
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // int64_t write_run(SETUP *setup, uint64_t flags, int64_t (*cb)(WRITE_CTX *wc, void *more), void *more)
@@ -5234,12 +5475,7 @@ FN(write_run)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .wr_not_mine
-1:  mov w0, #OPT_VERBOSE
-    bl SYM(line_global)
-    cbnz x0, .wr_not_mine
-    mov w0, #OPT_DB
-    bl SYM(line_global)
-    cbnz x0, .wr_not_mine
+1:
     mov w0, #OPT_PORT_JSONL
     bl SYM(line_global)
     cbnz x0, .wr_not_mine
@@ -5412,13 +5648,24 @@ FN(write_run)
     bl w_db_ready
     cbz x0, 18f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
-    b.ne 185f
+    b.ne 182f
+    str x25, [x19, #SU_OPENED]
     mov x0, x19
     add x1, x23, #WR_HOLD
     mov x2, #0
     bl w_handle_settled_cert
     cbnz x0, .wr_drop_not_mine
     b 18f
+182: cmn x0, #3                     // W_CERT_HEAD_EACCES?
+    b.ne 184f
+    bl w_emit_cert_head_eacces
+    b .wr_drop_not_mine
+184: cmn x0, #4                     // W_BAD_FORMAT_VER?
+    b.ne 185f
+    mov x0, x19
+    mov x1, #1                      // DMG_LOCKED
+    bl SYM(damage_open_failed)
+    b .wr_drop_not_mine
 185: bl SYM(line_cmd_id)
     mov x1, x0
     mov x0, x25

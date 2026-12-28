@@ -8,6 +8,7 @@
 #include "line.h"
 #include "db.h"
 #include "hold.h"
+#include "panel.h"
 
 #define CL_MOST_TEXT     10485760
 #define CL_MOST_TOUCHED  4096
@@ -80,6 +81,7 @@
 #define CLF_HAS_TCMT     (1 << 9)
 #define CLF_BYPASS       (1 << 10)
 #define CLF_BYPASS_RSN   (1 << 11)   // non-blank --bypass-reason
+#define CLF_IS_RICH      (1 << 12)   // rich TTY output mode
 
 #define CLB_IS_REOPEN    0
 #define CLB_IS_JSON      1
@@ -93,6 +95,7 @@
 #define CLB_HAS_TCMT     9
 #define CLB_BYPASS       10
 #define CLB_BYPASS_RSN   11
+#define CLB_IS_RICH      12
 
 // CL_CTX (allocated in arena; keep fields < 504 bytes for ldp/stp immediates)
 #define CCX_FLAGS        0       // u64 (CLF_*)
@@ -305,6 +308,20 @@ TEXT_LIT cl_t_nl,           "\n"
 TEXT_LIT cl_t_unblk1,       "\nUnblocked "
 TEXT_LIT cl_t_unblk2,       " issue(s):\n"
 TEXT_LIT cl_t_indent2,      "  "
+TEXT_LIT cl_t_closed_body,  "Closed "
+TEXT_LIT cl_t_unblk1_rich,  "Unblocked "
+TEXT_LIT cl_r_warn_icon,    "\xe2\x9a\xa0"
+TEXT_LIT cl_r_space,        " "
+TEXT_LIT cl_r_skip_pfx,     "Skipped "
+TEXT_LIT cl_r_chk,          "\xe2\x9c\x93 "
+TEXT_LIT cl_r_reopened,     "Reopened "
+TEXT_LIT cl_r_rparen,       ")"
+TEXT_LIT cl_r_status_lbl,   "  Status: "
+TEXT_LIT cl_r_arrow,        " \xe2\x86\x92 "
+TEXT_LIT cl_r_skip_icon,    "\xe2\x8a\x98 "
+TEXT_LIT cl_r_none,         "No issues to reopen.\n"
+TEXT_LIT cl_r_title_one,    "Issue Reopened"
+TEXT_LIT cl_r_title_many,   "Reopen Results"
 TEXT_LIT cl_lit_plus00,     "+00:00"
 
 TEXT
@@ -2347,9 +2364,15 @@ cl_emit_closed_human_rows:
 1:  cmp x22, x21
     b.hs 9f
     ldr x23, [x20, x22, lsl #3]
-    CPUT cl_t_closed
-    ldp x0, x1, [x23, #I_ID]
-    bl SYM(out_bytes)
+    ldr x9, [x19, #CCX_FLAGS]
+    tbz x9, #CLB_IS_RICH, 11f
+    bl SYM(out_success)
+    CPUT cl_t_closed_body
+    b 12f
+11: CPUT cl_t_closed
+12: ldp x0, x1, [x23, #I_ID]
+    mov x2, #0
+    bl SYM(out_clean)
     CPUT cl_sk_colsp
     ldp x0, x1, [x23, #I_TITLE]
     mov x2, #0
@@ -2429,6 +2452,73 @@ cl_emit_skip_warnings:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// cl_emit_skip_warnings_rich(x0 = const CL_SKIP *skips, x1 = count): ctx.warning("Skipped ID: WHY") on stdout
+.p2align 2
+cl_emit_skip_warnings_rich:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79] = STR scratch
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+1:  cmp x21, x20
+    b.hs 9f
+    add x22, x19, x21, lsl #5
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x23, x0
+    mov x1, #ST_WARNING
+    ADDR x2, cl_r_warn_icon
+    mov x3, #cl_r_warn_icon_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_r_space
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_WARNING
+    bl SYM(txt_open)
+    mov x0, x23
+    ADDR x1, cl_r_skip_pfx
+    mov x2, #cl_r_skip_pfx_len
+    bl SYM(txt_put)
+    ldp x9, x10, [x22, #CS_ID]
+    stp x9, x10, [sp, #64]
+    add x0, sp, #64
+    bl SYM(text_clean)
+    mov x0, x23
+    ldp x1, x2, [sp, #64]
+    bl SYM(txt_put)
+    mov x0, x23
+    ADDR x1, cl_sk_colsp
+    mov x2, #cl_sk_colsp_len
+    bl SYM(txt_put)
+    ldp x9, x10, [x22, #CS_WHY]
+    stp x9, x10, [sp, #64]
+    add x0, sp, #64
+    bl SYM(text_clean)
+    mov x0, x23
+    ldp x1, x2, [sp, #64]
+    bl SYM(txt_put)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x23
+    bl SYM(txt_print)
+    add x21, x21, #1
+    b 1b
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
     ret
 
 // ============================================================================
@@ -4246,11 +4336,26 @@ cl_close_cb:
     bl cl_memcpy
     b 53f
 
-52: // Human mode: emit "Warning: Skipped ..." to CTX_NOTE unless -q
+52: // Human mode: emit skip warnings (stdout in rich mode, CTX_NOTE in plain mode) unless -q
     tbnz x26, #CLB_IS_QUIET, 53f
+    tbnz x26, #CLB_IS_RICH, 521f
     ldr x0, [x20, #CCX_SKIPS]
     ldr x1, [x20, #CCX_NSKIPS]
     bl cl_emit_skip_warnings
+    b 53f
+521:
+    ADDR x27, SYM(g_ctx)
+    str xzr, [x27, #CTX_OUT_LEN]
+    ldr x0, [x20, #CCX_SKIPS]
+    ldr x1, [x20, #CCX_NSKIPS]
+    bl cl_emit_skip_warnings_rich
+    ldr x28, [x27, #CTX_OUT_LEN]
+    mov x0, x28
+    bl SYM(arena_alloc)
+    stp x0, x28, [sp, #240]
+    ldr x1, [x27, #CTX_OUT_PTR]
+    mov x2, x28
+    bl cl_memcpy
 
 53: ldp x0, x1, [sp, #224]          // reason
     bl SYM(error_nothing_to_do)
@@ -4732,15 +4837,7 @@ FN(cmd_close)
     bl SYM(line_command)
     cbnz x0, .cc_not_mine
 
-    // Reject unported globals: -v, --db, --jsonl
-    mov x0, x20
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cc_not_mine
-    mov x0, x20
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cc_not_mine
+    // Reject unported globals: -v, --jsonl
     mov x0, x20
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
@@ -4826,11 +4923,14 @@ FN(cmd_close)
 
 12: str x22, [x19, #CCX_FLAGS]
 
-    // Refuse rich TTY for plain text output (neither --json/--toon nor -q)
+    // Determine rich TTY mode before touching disk
     tst x22, #(CLF_IS_JSON | CLF_IS_TOON | CLF_IS_QUIET)
     b.ne 13f
-    bl cl_is_rich
-    cbnz x0, .cc_not_mine
+    bl SYM(rich_mode)
+    tbnz x0, #63, .cc_not_mine
+    cbz x0, 13f
+    orr x22, x22, #CLF_IS_RICH
+    str x22, [x19, #CCX_FLAGS]
 
 13: // Open setup (allows policy.yaml via cl_open_setup while preserving all CTX_FAULT diagnostics)
     mov x0, x19
@@ -4975,7 +5075,14 @@ FN(cmd_close)
     tbz x22, #CLB_NEXT, 39f
     ldr x24, [x19, #CCX_NFREED]
     cbz x24, 39f
+    tbz x22, #CLB_IS_RICH, 341f
+    CPUT cl_t_nl
+    bl SYM(out_info)
+    CPUT cl_t_unblk1_rich
+    b 342f
+341:
     CPUT cl_t_unblk1
+342:
     mov x0, x24
     bl SYM(out_u64)
     CPUT cl_t_unblk2
@@ -4986,7 +5093,8 @@ FN(cmd_close)
     ldr x20, [x23, x21, lsl #3]
     CPUT cl_t_indent2
     ldp x0, x1, [x20, #I_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     CPUT cl_sk_colsp
     ldp x0, x1, [x20, #I_TITLE]
     mov x2, #0
@@ -5040,7 +5148,11 @@ FN(cmd_close)
     str xzr, [x23, #CTX_OUT_LEN]
     mov x0, x19
     bl cl_emit_closed_human_rows
-    ldr x24, [x23, #CTX_OUT_LEN]
+    tbz x22, #CLB_IS_RICH, 43f
+    ldr x0, [x19, #CCX_SKIPS]
+    ldr x1, [x19, #CCX_NSKIPS]
+    bl cl_emit_skip_warnings_rich
+43: ldr x24, [x23, #CTX_OUT_LEN]
     mov x0, x24
     bl SYM(arena_alloc)
     stp x0, x24, [sp, #80]
@@ -5048,6 +5160,7 @@ FN(cmd_close)
     mov x2, x24
     bl cl_memcpy
     str xzr, [x23, #CTX_OUT_LEN]
+    tbnz x22, #CLB_IS_RICH, 45f
     ldr x0, [x19, #CCX_SKIPS]
     ldr x1, [x19, #CCX_NSKIPS]
     bl cl_emit_skip_warnings
@@ -5516,14 +5629,6 @@ FN(cmd_reopen)
 
     // Reject unported globals
     mov x0, x20
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cr_not_mine
-    mov x0, x20
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cr_not_mine
-    mov x0, x20
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .cr_not_mine
@@ -5563,11 +5668,16 @@ FN(cmd_reopen)
 
 6:  str x22, [x19, #CCX_FLAGS]
 
-    // Rich TTY check (S19.5: -q does NOT suppress output, wait: lib.rt line 6105 checks !json && !toon && !env_toon && !quiet && tty.is_rich!)
+    // Determine rich TTY mode and terminal width before touching disk (-q uses plain text)
     tst x22, #(CLF_IS_JSON | CLF_IS_TOON | CLF_IS_QUIET)
     b.ne 7f
-    bl cl_is_rich
-    cbnz x0, .cr_not_mine
+    bl SYM(rich_mode)
+    tbnz x0, #63, .cr_not_mine
+    cbz x0, 7f
+    bl SYM(rich_width)
+    tbnz x0, #63, .cr_not_mine
+    orr x22, x22, #CLF_IS_RICH
+    str x22, [x19, #CCX_FLAGS]
 
 7:  mov x0, x19
     bl cl_open_setup
@@ -5663,7 +5773,11 @@ FN(cmd_reopen)
     b .cr_ret
 
 .cr_emit_human:
-    // "✓ Reopened ID: TITLE[ (REASON)]\n" then "⊘ Skipped ID: REASON\n"
+    tbz x22, #CLB_IS_RICH, 29f
+    mov x0, x19
+    bl cl_emit_reopen_rich
+    b 39f
+29: // "✓ Reopened ID: TITLE[ (REASON)]\n" then "⊘ Skipped ID: REASON\n"
     ldr x23, [x19, #CCX_DONE_ISS]
     ldr x24, [x19, #CCX_NDONE]
     mov x21, #0
@@ -5672,7 +5786,8 @@ FN(cmd_reopen)
     ldr x20, [x23, x21, lsl #3]
     CPUT cl_t_reopened
     ldp x0, x1, [x20, #I_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     CPUT cl_sk_colsp
     ldp x0, x1, [x20, #I_TITLE]
     mov x2, #0
@@ -5696,7 +5811,8 @@ FN(cmd_reopen)
     add x20, x23, x21, lsl #5
     CPUT cl_t_skipped
     ldp x0, x1, [x20, #CS_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     CPUT cl_sk_colsp
     ldp x0, x1, [x20, #CS_WHY]
     mov x2, #0
@@ -5716,5 +5832,184 @@ FN(cmd_reopen)
     ldp x29, x30, [sp], #112
     ret
 END(cmd_reopen)
+
+// cl_emit_reopen_rich(x0 = CL_CTX *ctx): render_reopen_rich (reopen.rs:433)
+.p2align 2
+cl_emit_reopen_rich:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80..95] = STR scratch
+    mov x19, x0
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+
+    ldr x21, [x19, #CCX_NDONE]
+    ldr x22, [x19, #CCX_NSKIPS]
+    orr x9, x21, x22
+    cbnz x9, 1f
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_r_none
+    mov x3, #cl_r_none_len
+    bl SYM(txt_add)
+    b 5f
+
+1:  ldr x23, [x19, #CCX_DONE_ISS]
+    mov x24, #0
+2:  cmp x24, x21
+    b.hs 3f
+    ldr x25, [x23, x24, lsl #3]
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, cl_r_chk
+    mov x3, #cl_r_chk_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, cl_r_reopened
+    mov x3, #cl_r_reopened_len
+    bl SYM(txt_add)
+    ldp x9, x10, [x25, #I_ID]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_clean)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    ldp x2, x3, [sp, #80]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_sk_colsp
+    mov x3, #cl_sk_colsp_len
+    bl SYM(txt_add)
+    ldp x9, x10, [x25, #I_TITLE]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_clean)
+    mov x0, x20
+    ldp x1, x2, [sp, #80]
+    bl SYM(txt_put)
+    ldr x9, [x19, #CCX_FLAGS]
+    tbz x9, #CLB_HAS_REASON, 21f
+    mov x0, x20
+    mov x1, #ST_DIM
+    bl SYM(txt_open)
+    mov x0, x20
+    ADDR x1, cl_t_lparen
+    mov x2, #cl_t_lparen_len
+    bl SYM(txt_put)
+    ldp x9, x10, [x19, #CCX_REASON]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_clean)
+    mov x0, x20
+    ldp x1, x2, [sp, #80]
+    bl SYM(txt_put)
+    mov x0, x20
+    ADDR x1, cl_r_rparen
+    mov x2, #cl_r_rparen_len
+    bl SYM(txt_put)
+21: mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, cl_r_status_lbl
+    mov x3, #cl_r_status_lbl_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_ERROR
+    ADDR x2, cl_s_closed
+    mov x3, #6
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_r_arrow
+    mov x3, #cl_r_arrow_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, cl_s_open
+    mov x3, #4
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    add x24, x24, #1
+    b 2b
+
+3:  ldr x23, [x19, #CCX_SKIPS]
+    mov x24, #0
+4:  cmp x24, x22
+    b.hs 5f
+    add x25, x23, x24, lsl #5
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, cl_r_skip_icon
+    mov x3, #cl_r_skip_icon_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, cl_r_skip_pfx
+    mov x3, #cl_r_skip_pfx_len
+    bl SYM(txt_add)
+    ldp x9, x10, [x25, #CS_ID]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_clean)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    ldp x2, x3, [sp, #80]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_sk_colsp
+    mov x3, #cl_sk_colsp_len
+    bl SYM(txt_add)
+    ldp x9, x10, [x25, #CS_WHY]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_clean)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ldp x2, x3, [sp, #80]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    add x24, x24, #1
+    b 4b
+
+5:  ADDR x1, cl_r_title_many
+    mov x2, #cl_r_title_many_len
+    cmp x21, #1
+    b.ne 6f
+    cbnz x22, 6f
+    ADDR x1, cl_r_title_one
+    mov x2, #cl_r_title_one_len
+6:  mov x0, #ST_BOLD
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
 
 NOTE_STACK

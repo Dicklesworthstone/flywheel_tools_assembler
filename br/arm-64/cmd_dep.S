@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "line.h"
+#include "panel.h"
 
 // ID_RES offsets (matching ids.S)
 #define IDR_ID         0
@@ -2575,6 +2576,64 @@ dl_emit_json_row:
     ldp x29, x30, [sp], #80
     ret
 
+// dl_room_for_missing(): if the issue at x23 has links to issues that aren't there, x20 and x23 lead to a copy of all issues with room
+// for as many more behind them, and x22 is the first of these. 0, or NOT_MINE. It is dep_cmd_list's own, and has its registers:
+//   x19 DW  x20 issues  x21 how many  x22 the root's index  x23 the root
+.p2align 2
+dl_room_for_missing:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x26, x27, [sp, #16]
+    str x28, [sp, #32]
+    ldr x9, [x19, #(DW_SET + S_FROM_DB)]
+    cbz x9, 8f
+    ldr x26, [x23, #I_DEPS]
+    ldr w27, [x23, #I_NDEPS]
+    mov x28, #0                     // missing, and outside: << 32
+1:  cbz w27, 3f
+    add x0, x19, #DW_SET
+    ldp x1, x2, [x26, #D_TARGET]
+    bl SYM(set_find)
+    tbz x0, #63, 2f
+    ldp x0, x1, [x26, #D_TARGET]
+    bl SYM(id_is_external)
+    mov x9, #1
+    lsl x10, x9, #32
+    cmp x0, #0
+    csel x9, x9, x10, eq
+    add x28, x28, x9
+2:  add x26, x26, #DEP_SIZE
+    sub w27, w27, #1
+    b 1b
+3:  mov w9, w28
+    cbz w9, 8f
+    lsr x9, x28, #32
+    cbnz x9, 9f                     // both: their order isn't done here
+    add x0, x21, x28
+    mov x9, #ISSUE_SIZE
+    mul x0, x0, x9
+    bl SYM(arena_alloc)
+    mov x9, #ISSUE_SIZE
+    mul x9, x21, x9
+    mov x10, x20
+    mov x11, x0
+4:  cbz x9, 5f
+    ldr q0, [x10], #16
+    str q0, [x11], #16
+    sub x9, x9, #16
+    b 4b
+5:  mov x20, x0
+    mov x9, #ISSUE_SIZE
+    madd x23, x22, x9, x20
+    mov x22, x21
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x28, [sp, #32]
+    ldp x26, x27, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // dep_cmd_list(void) -> exit status or NOT_MINE.
 .p2align 2
 dep_cmd_list:
@@ -2741,6 +2800,9 @@ dep_cmd_list:
     ldr x9, [sp, #96]
     cmp x9, #DIR_UP
     b.eq 15f
+    bl dl_room_for_missing
+    cbnz x0, .dcl_not_mine
+    str x20, [sp, #(176 + DLC_ISSUES)]
     ldr x26, [x23, #I_DEPS]
     ldr w27, [x23, #I_NDEPS]
 10: cbz w27, 15f
@@ -2768,8 +2830,37 @@ dep_cmd_list:
     b 14f
 12: ldp x0, x1, [x26, #D_TARGET]
     bl SYM(id_is_external)
-    cbz x0, 14f
-    // External down tie
+    cbnz x0, 13f
+    ldr x9, [x19, #(DW_SET + S_FROM_DB)]
+    cbz x9, 14f
+    mov x9, #ISSUE_SIZE             // missing: the next of the made-up ones
+    madd x28, x22, x9, x20
+    add x22, x22, #1
+    ldp x0, x1, [x26, #D_TARGET]
+    stp x0, x1, [x28, #I_ID]
+    add x2, x28, #I_TITLE
+    bl SYM(title_missing)
+    ADDR x9, dp_lit_tombstone
+    mov x10, #9
+    add x11, x28, #I_STATUS
+    stp x9, x10, [x11]
+    mov w9, #2
+    str w9, [x28, #I_PRIORITY]
+    mov x9, #0x8000000000000000     // without a date: behind all others
+    str x9, [x28, #I_CREATED_SEC]
+    sub x9, x22, #1
+    mov x10, #DR_SIZE
+    madd x10, x25, x10, x24
+    ldp x11, x12, [x26, #D_TYPE]
+    stp x11, x12, [x10, #DR_KIND]
+    stp xzr, xzr, [x10, #DR_EXT]
+    str x9, [x10, #DR_PEER]
+    mov w11, #1
+    str w11, [x10, #DR_DOWN]
+    str wzr, [x10, #DR_IS_EXT]
+    add x25, x25, #1
+    b 14f
+13: // External down tie
     mov x9, #DR_SIZE
     madd x10, x25, x9, x24
     ldp x11, x12, [x26, #D_TYPE]
@@ -3258,10 +3349,7 @@ dt_get_neighbors:
     str w0, [x27, x28, lsl #2]
     add x28, x28, #1
     b 14f
-11: ldp x0, x1, [x25, #D_TARGET]
-    bl SYM(id_is_external)
-    cbz x0, 14f
-    mov x0, x22
+11: mov x0, x22                     // outside, or missing
     ldr x1, [x19, #DTC_NLOCAL]
     ldr x2, [x19, #DTC_MTOTAL]
     ldp x3, x4, [x25, #D_TARGET]
@@ -3574,7 +3662,36 @@ dep_cmd_tree:
 14: cbz w27, 17f
     ldp x0, x1, [x26, #D_TARGET]
     bl SYM(id_is_external)
-    cbz x0, 16f
+    cbnz x0, 145f
+    ldr x9, [x19, #(DW_SET + S_FROM_DB)]
+    cbz x9, 16f
+    add x0, x19, #DW_SET
+    ldp x1, x2, [x26, #D_TARGET]
+    bl SYM(set_find)
+    tbz x0, #63, 16f
+    mov x0, x23                     // an issue that isn't there
+    mov x1, x21
+    mov x2, x24
+    ldp x3, x4, [x26, #D_TARGET]
+    bl dt_find_ext
+    tbz x0, #63, 16f
+    add x28, x23, x24, lsl #6
+    ldp x0, x1, [x26, #D_TARGET]
+    stp x0, x1, [x28, #TI_ID]
+    add x2, x28, #TI_TITLE
+    bl SYM(title_missing)
+    ADDR x9, dp_lit_deleted
+    mov x10, #7
+    stp x9, x10, [x28, #TI_STATUS]
+    mov w9, #2
+    str w9, [x28, #TI_PRIO]
+    mov w9, #5
+    str w9, [x28, #TI_RANK]
+    mov w9, #1
+    str w9, [x28, #TI_IS_EXT]
+    add x24, x24, #1
+    b 16f
+145:
     mov x0, x23
     mov x1, x21
     mov x2, x24
@@ -4114,11 +4231,19 @@ TEXT_LIT dw_j_act_rem,   ",\"action\":\"removed\"}\n"
 TEXT_LIT dw_j_act_nf,    ",\"action\":\"not_found\"}\n"
 
 TEXT_LIT dw_t_added,     "\xe2\x9c\x93 Added dependency: "
+TEXT_LIT dw_t_added_r,   "Added dependency: "
 TEXT_LIT dw_t_removed,   "\xe2\x9c\x93 Removed dependency: "
+TEXT_LIT dw_t_removed_r, "Removed dependency: "
 TEXT_LIT dw_t_exists,    "Dependency already exists: "
 TEXT_LIT dw_t_warn_nf,   "Warning: Dependency not found: "
+TEXT_LIT dw_t_warn_sym,  "\xe2\x9a\xa0"
+TEXT_LIT dw_t_nf_msg,    "Dependency not found: "
 TEXT_LIT dw_t_uni_arr,   " \xe2\x86\x92 "
 TEXT_LIT dw_t_rparen_nl, ")\n"
+TEXT_LIT dw_t_now_blk,   " now blocks "
+TEXT_LIT dw_t_is_par,    " is parent of "
+TEXT_LIT dw_t_waits,     " waits for "
+TEXT_LIT dw_t_rel_pfx,   "  Relationship: "
 
 TEXT_LIT dw_j_imp1,      "{\"status\":\"ok\",\"input_path\":"
 TEXT_LIT dw_j_imp2,      ",\"imported\":"
@@ -4126,6 +4251,7 @@ TEXT_LIT dw_j_imp3,      ",\"skipped\":"
 TEXT_LIT dw_j_imp4,      ",\"total_edges\":"
 TEXT_LIT dw_j_imp5,      ",\"action\":\"imported\"}\n"
 TEXT_LIT dw_t_imp1,      "\xe2\x9c\x93 Imported "
+TEXT_LIT dw_t_imp1_r,    "Imported "
 TEXT_LIT dw_t_imp2,      " dependencies from "
 TEXT_LIT dw_t_imp3,      " ("
 TEXT_LIT dw_t_imp4,      " skipped)\n"
@@ -5201,7 +5327,7 @@ dw_dep_add_cb:
     add x0, x19, #WC_CHANGE
     mov x1, x26
     mov x2, x27
-    bl SYM(change_issue)
+    bl SYM(change_touch)
     cbnz x0, .da_not_mine
 
 15: str x27, [x20, #DA_AFTER_PTR]
@@ -5254,12 +5380,15 @@ dep_cmd_add:
     ldr x9, [x9, #CTX_FLAGS]
     and x21, x9, #F_JSON
     mov x22, #0
+    mov x24, #0
     cbnz x21, 1f
     tst x9, #F_QUIET
     cset x22, ne
     cbnz x22, 1f
-    bl dp_is_rich
-    cbnz x0, .dca_not_mine
+    bl SYM(rich_mode)
+    cmp x0, #0
+    b.lt .dca_not_mine
+    mov x24, x0
 1:  add x0, x19, #DW_SETUP
     bl SYM(setup_open)
     cbnz x0, .dca_not_mine
@@ -5312,27 +5441,98 @@ dep_cmd_add:
 12: DPUT dw_j_act_ex
     b .dca_ok
 
-20: // Plain text
+20: // Plain or rich text
     cmp x23, #ACT_EXISTS
     b.eq 22f
+    cbnz x24, 24f
     DPUT dw_t_added
     ldp x0, x1, [x20, #DA_RES_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_arrow_r
     ldp x0, x1, [x20, #DA_RES_TGT]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dl_t_lparen
     ldp x0, x1, [x20, #DA_RES_KIND]
     mov x2, #0
     bl SYM(out_clean)
     DPUT dw_t_rparen_nl
     b .dca_ok
-22: DPUT dw_t_exists
+22: cbz x24, 23f
+    bl SYM(out_info)
+23: DPUT dw_t_exists
     ldp x0, x1, [x20, #DA_RES_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dw_t_uni_arr
     ldp x0, x1, [x20, #DA_RES_TGT]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dp_nl
+    b .dca_ok
+24: // Rich mode added
+    bl SYM(out_success)
+    DPUT dw_t_added_r
+    ldp x0, x1, [x20, #DA_RES_ID]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_uni_arr
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dp_nl
+    // Relationship detail line
+    ldp x0, x2, [x20, #DA_RES_KIND]
+    cmp x2, #6
+    b.ne 25f
+    ADDR x1, dp_dt_0                // "blocks"
+    bl SYM(k_equal)
+    cbz x0, 27f
+    DPUT dp_two_sp
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_now_blk
+    ldp x0, x1, [x20, #DA_RES_ID]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dp_nl
+    b .dca_ok
+25: cmp x2, #12
+    b.ne 26f
+    ADDR x1, dp_dt_1                // "parent-child"
+    bl SYM(k_equal)
+    cbz x0, 27f
+    DPUT dp_two_sp
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_is_par
+    ldp x0, x1, [x20, #DA_RES_ID]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dp_nl
+    b .dca_ok
+26: cmp x2, #9
+    b.ne 27f
+    ADDR x1, dp_dt_3                // "waits-for"
+    bl SYM(k_equal)
+    cbz x0, 27f
+    DPUT dp_two_sp
+    ldp x0, x1, [x20, #DA_RES_ID]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_waits
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dp_nl
+    b .dca_ok
+27: DPUT dw_t_rel_pfx
+    ldp x0, x1, [x20, #DA_RES_KIND]
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_nl
 .dca_ok:
     mov x0, #0
@@ -5610,7 +5810,7 @@ dw_dep_remove_cb:
     add x0, x19, #WC_CHANGE
     mov x1, x26
     mov x2, x27
-    bl SYM(change_issue)
+    bl SYM(change_touch)
     cbnz x0, .dr_not_mine
 
 85: str x27, [x20, #DA_AFTER_PTR]
@@ -5663,12 +5863,15 @@ dep_cmd_remove:
     ldr x9, [x9, #CTX_FLAGS]
     and x21, x9, #F_JSON
     mov x22, #0
+    mov x24, #0
     cbnz x21, 1f
     tst x9, #F_QUIET
     cset x22, ne
     cbnz x22, 1f
-    bl dp_is_rich
-    cbnz x0, .dcr_not_mine
+    bl SYM(rich_mode)
+    cmp x0, #0
+    b.lt .dcr_not_mine
+    mov x24, x0
 1:  add x0, x19, #DW_SETUP
     bl SYM(setup_open)
     cbnz x0, .dcr_not_mine
@@ -5717,28 +5920,84 @@ dep_cmd_remove:
 
 20: cmp x23, #ACT_NOT_FOUND
     b.eq 22f
+    cbnz x24, 21f
     DPUT dw_t_removed
     ldp x0, x1, [x20, #DA_RES_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_arrow_r
     ldp x0, x1, [x20, #DA_RES_TGT]
-    bl SYM(out_bytes)
-    DPUT dl_t_lparen
+    mov x2, #0
+    bl SYM(out_clean)
+    b 25f
+21: bl SYM(out_success)
+    DPUT dw_t_removed_r
+    ldp x0, x1, [x20, #DA_RES_ID]
+    mov x2, #0
+    bl SYM(out_clean)
+    DPUT dw_t_uni_arr
+    ldp x0, x1, [x20, #DA_RES_TGT]
+    mov x2, #0
+    bl SYM(out_clean)
+25: DPUT dl_t_lparen
     ldp x0, x1, [x20, #DA_RES_KIND]
     mov x2, #0
     bl SYM(out_clean)
     DPUT dw_t_rparen_nl
     b .dcr_ok
-22: // Not found in plain text: stdout empty, warning on stderr via out_as_note(0)
+22: cbnz x24, 24f
+    // Not found in plain text: stdout empty, warning on stderr via out_as_note(0)
     DPUT dw_t_warn_nf
     ldp x0, x1, [x20, #DA_RES_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dw_t_uni_arr
     ldp x0, x1, [x20, #DA_RES_TGT]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_nl
     mov x0, #0
     bl SYM(out_as_note)
+    b .dcr_ok
+24: // Not found in rich mode: warning on stdout
+    add x0, x20, #DA_RES_ID
+    bl SYM(text_clean)
+    add x0, x20, #DA_RES_TGT
+    bl SYM(text_clean)
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x23, x0
+    mov x1, #ST_WARNING
+    ADDR x2, dw_t_warn_sym
+    mov x3, #dw_t_warn_sym_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, dp_sp
+    mov x3, #dp_sp_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_WARNING
+    ADDR x2, dw_t_nf_msg
+    mov x3, #dw_t_nf_msg_len
+    bl SYM(txt_add)
+    mov x0, x23
+    ldp x1, x2, [x20, #DA_RES_ID]
+    bl SYM(txt_put)
+    mov x0, x23
+    ADDR x1, dw_t_uni_arr
+    mov x2, #dw_t_uni_arr_len
+    bl SYM(txt_put)
+    mov x0, x23
+    ldp x1, x2, [x20, #DA_RES_TGT]
+    bl SYM(txt_put)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, dp_nl
+    mov x3, #dp_nl_len
+    bl SYM(txt_add)
+    mov x0, x23
+    bl SYM(txt_print)
 .dcr_ok:
     mov x0, #0
     b .dcr_ret
@@ -6767,7 +7026,7 @@ dw_dep_import_cb:
     add x0, x19, #WC_CHANGE
     ldr x1, [sp, #112]              // before
     ldr x2, [sp, #120]              // after
-    bl SYM(change_issue)
+    bl SYM(change_touch)
     cbnz x0, .di_not_mine
 
 66: ldr x9, [sp, #448]              // cur_arr
@@ -6810,11 +7069,12 @@ dw_dep_import_cb:
 // dep_cmd_import(void) -> exit status or NOT_MINE.
 .p2align 2
 dep_cmd_import:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
     bl dp_has_rust_log
     cbnz x0, .dci_not_mine
 
@@ -6833,12 +7093,15 @@ dep_cmd_import:
     ldr x9, [x9, #CTX_FLAGS]
     and x21, x9, #F_JSON
     mov x22, #0
+    mov x25, #0
     cbnz x21, 1f
     tst x9, #F_QUIET
     cset x22, ne
     cbnz x22, 1f
-    bl dp_is_rich
-    cbnz x0, .dci_not_mine
+    bl SYM(rich_mode)
+    cmp x0, #0
+    b.lt .dci_not_mine
+    mov x25, x0
 1:  add x0, x19, #DW_SETUP
     bl SYM(setup_open)
     cbnz x0, .dci_not_mine
@@ -6879,9 +7142,13 @@ dep_cmd_import:
     bl SYM(out_u64)
     DPUT dw_j_imp5
     b .dci_ok
-20: // Plain text
+20: // Plain or rich text
+    cbnz x25, 21f
     DPUT dw_t_imp1
-    mov x0, x23
+    b 22f
+21: bl SYM(out_success)
+    DPUT dw_t_imp1_r
+22: mov x0, x23
     bl SYM(out_u64)
     DPUT dw_t_imp2
     ldp x0, x1, [x20, #DI_PATH]
@@ -6897,10 +7164,11 @@ dep_cmd_import:
 .dci_not_mine:
     mov x0, #NOT_MINE
 .dci_ret:
+    ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // ============================================================================

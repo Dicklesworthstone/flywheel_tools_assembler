@@ -11311,6 +11311,10 @@ mg_run_merge:
     mov x1, x20
     bl SYM(db_open)
     cbnz x0, .Lmm_nm
+    mov x0, x20
+    add x1, x19, #MC_SETUP
+    bl SYM(config_sure)
+    cbnz x0, .Lmm_nm
     // Check pending merge receipt metadata BEFORE write_ready!
     mov x0, x20
     ldr w1, [x20, #DB_ROOT_METADATA]
@@ -11512,7 +11516,7 @@ mg_run_merge:
     mov x21, x0
     mov x0, x20
     mov x1, x21
-    bl SYM(newdb_empty)
+    bl SYM(newdb_fresh)
     cbnz x0, .Lmm_nm
 355: mov x0, x20
     add x1, x19, #MC_SETUP
@@ -11698,7 +11702,17 @@ mg_run_merge:
     b.eq 7f
     cmp x9, #2
     b.eq 7f
-    ADDR x0, mg_err_miss_base
+    ldr x10, [x19, #(MC_LEFT + MV_N)]
+    ldr x9, [x19, #(MC_LEFT + MV_P)]        // `br` compares the stored content_hash, too, which a line never has. Without any the two may be equal
+    ldr x11, [x19, #(MC_RIGHT + MV_N)]
+    cmp x10, x11
+    b.ne 63f
+621: cbz x10, .Lmm_nm
+    ldr x11, [x9], #8
+    ldr x11, [x11, #MR_CHASH]
+    sub x10, x10, #1
+    cbz x11, 621b
+63: ADDR x0, mg_err_miss_base
     mov x1, #mg_err_miss_base_len
     bl SYM(error_sync_conflict)
     b .Lmm_ret
@@ -14274,7 +14288,63 @@ mg_run_reconcile:
     bl mg_rec_emit_unusable_prefix
     b .Lmrr_ret
 
-14: // 2. Acquire locks and open/bootstrap DB according to (dry_run, no_db, is_alone, aged)
+14: // Without issues.jsonl br has opened its database all the same before it says so, and made it. So it does in a file of 0 bytes
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 142f
+    ldr x9, [x20, #RC_IS_ALONE]
+    ldr w10, [x19, #(MC_SETUP + SU_HAS_JSONL)]
+    cbz w10, 1410f
+    cbnz x9, 142f
+1410:
+    cbnz x9, 1415f
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(MC_SETUP + SU_DB)]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    tbnz x0, #63, 142f
+    ldr x9, [sp, #(224 + STAT_SIZE_OFF)]
+    cbnz x9, 142f
+    ldr w10, [x19, #(MC_SETUP + SU_HAS_JSONL)]
+    cbz w10, 1415f
+    // the file is there, too: br reconciles it into its new, empty tables, also with --dry-run
+    bl SYM(open_refused_disposition)
+    cmp x0, #2
+    b.ne 1411f
+    add x0, x19, #MC_SETUP
+    bl SYM(wal_emit_empty_schema_warn)
+1411: add x0, x19, #MC_SETUP
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lmrr_ret
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0
+    mov x0, x24
+    bl SYM(newdb_fresh)
+    cbnz x0, .Lmrr_nm
+    mov x0, x24
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, .Lmrr_io
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbnz x0, .Lmrr_nm
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbnz x9, 3f
+    b 16f
+1415: add x0, x19, #MC_SETUP
+    bl SYM(write_makes_db)
+    cbnz x0, .Lmrr_nm
+142: // 2. Acquire locks and open/bootstrap DB according to (dry_run, no_db, is_alone, aged)
     ldr x21, [x20, #RC_DRY_RUN]
     ldr x22, [x19, #MC_NO_DB]
     ldr x23, [x20, #RC_IS_ALONE]
@@ -14422,9 +14492,7 @@ mg_run_reconcile:
     ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
     add x2, sp, #224
     bl SYM(sys_statat)
-    cmn x0, #AT_ENOENT
-    b.eq .Lmrr_miss_jsonl
-    tbnz x0, #63, .Lmrr_nm
+    tbnz x0, #63, .Lmrr_nm          // without the file `br` speaks of the schema, or upgrades it, before it misses the file
     add x9, sp, #224
     MG_LOAD_MODE w10, x9
     and w10, w10, #MG_S_IFMT
@@ -14547,6 +14615,10 @@ mg_run_reconcile:
     b 36f
 
 3:  // 3. Existing schema-19 DB: hydrate issues, count events, read stored jsonl_content_hash & pending merge!
+    ldr x0, [x19, #MC_DB]
+    add x1, x19, #MC_SETUP
+    bl SYM(config_sure)
+    cbnz x0, .Lmrr_nm
     mov x0, x19
     ldr x1, [x19, #MC_DB]
     add x2, x19, #MC_LEFT
@@ -14578,7 +14650,13 @@ mg_run_reconcile:
     bl mg_rc_emit_pending_warn
     cbnz x0, .Lmrr_nm
 
-35: // 4. Stat & map issues.jsonl (if not already mapped by alone/aged!)
+35: ldr x9, [x20, #RC_DRY_RUN]
+    cbnz x9, 351f
+    ldr x0, [x19, #MC_DB]           // `br` looks behind the change whether each row has its issue, and stops with 4
+    cbz x0, 351f                    // --no-db
+    bl SYM(rows_owned)
+    cbnz x0, .Lmrr_nm
+351: // 4. Stat & map issues.jsonl (if not already mapped by alone/aged!)
     ldr x9, [x19, #MC_HAS_JSONL]
     cbnz x9, 36f
     mov x0, #AT_FDCWD
@@ -19157,6 +19235,12 @@ mg_run_migrate:
     // Missing DB: bootstrap fresh DB from issues.jsonl (or empty)
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 31f
+    ldp x9, x10, [x19, #MC_JSONL_RAW]
+    stp x9, x10, [sp, #96]
+    add x0, sp, #96
+    bl SYM(text_trim)
+    ldr x9, [sp, #104]
+    cbz x9, 31f                     // no line in it: br has nothing to import, as without a file
     add x0, x19, #(MC_SETUP + SU_PREFIX)
     ldr x1, [x19, #(MC_SETUP + SU_DIR)]
     add x2, x19, #MC_JSONL_RAW
@@ -19187,7 +19271,7 @@ mg_run_migrate:
     mov x22, x0
     mov x0, x21
     mov x1, x22
-    bl SYM(newdb_empty)
+    bl SYM(newdb_fresh)
     cbnz x0, .Lmrg_nm
 315: mov x0, x21
     add x1, x19, #MC_SETUP
@@ -19200,6 +19284,10 @@ mg_run_migrate:
     mov x1, x0
     ldr x0, [x19, #(MC_SETUP + SU_DB)]
     bl SYM(db_open)
+    cbnz x0, .Lmrg_nm
+    ldr x0, [x19, #MC_DB]
+    add x1, x19, #MC_SETUP
+    bl SYM(config_sure)
     cbnz x0, .Lmrg_nm
     add x0, x19, #MC_SETUP
     ldr x1, [x19, #MC_DB]

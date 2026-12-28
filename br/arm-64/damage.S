@@ -226,6 +226,13 @@ TEXT_LIT dmg_s_ar1,          "Automatic database recovery refused because unflus
 TEXT_LIT dmg_s_ar2,          "); unflushed tombstones, dirty issues, and their relationships could not be read\nThe database was not replaced. Keep the current database family at '"
 TEXT_LIT dmg_s_ar3,          "' and any previously retained recovery files in '"
 TEXT_LIT dmg_s_ar4,          "'. Run `br doctor` to inspect the damage, then use `br doctor --repair` for explicit best-effort repair and review its preservation warnings. A repair can only preserve state it can read; retained files are not proof that unreadable changes can be recovered."
+TEXT_LIT dmg_s_smiss1,       "Database error: database disk image is malformed: table rowid seek on root "
+TEXT_LIT dmg_s_smiss2,       " missed scan-visible rowid "
+TEXT_LIT dmg_s_smiss3,       " on successor page "
+TEXT_LIT dmg_s_car1,         "automatic database recovery failed after comment add write for issue '"
+TEXT_LIT dmg_s_car2,         "'; original write error: "
+TEXT_LIT dmg_s_art1,         "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the tombstone issue IDs could not be read before the rebuild ("
+TEXT_LIT dmg_s_art2,         "); preservation of unflushed local state could not be established\nThe database was not replaced. Keep the current database family at '"
 TEXT_LIT dmg_s_ver_w,        "Database error: database disk image is malformed: database header has incompatible file-format versions: write="
 TEXT_LIT dmg_s_ver_r,        ", read="
 TEXT_LIT dmg_s_fl1,          "Database error: database disk image is malformed: freelist trunk "
@@ -4328,7 +4335,7 @@ dmg_emit_pending_refusal:
     bl SYM(error_sync_conflict)
 55: cmn x0, #1
     b.eq .depr_none
-    ldr x1, [sp, #96]
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
     mov x0, #0
     b .depr_ret
@@ -4508,7 +4515,7 @@ dmg_emit_auto_recovery_open_err:
     bl SYM(error_sync_conflict)
 55: cmn x0, #1
     b.eq 99f
-    ldr x1, [sp, #112]
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
 
 99: ldp x23, x24, [sp, #48]
@@ -5875,7 +5882,7 @@ FN(damage_btree_page_err)
     bl SYM(error_database)
     cmn x0, #1
     b.eq .dbpe_ret
-    mov x1, x22
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
 
 .dbpe_ret:
@@ -5982,7 +5989,7 @@ dmg_check_triggers:
     bl SYM(error_config)
     cmn x0, #1
     b.eq .dct_none
-    ldr x1, [sp, #80]
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
     mov x0, #0
     b .dct_ret
@@ -6052,7 +6059,37 @@ dmg_page_tree_err_any:
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .dpte_ret
-1:  mov x0, #8192
+1:  // Check if tree_seek recorded a scan-visible successor-page corruption on (db, root)
+    ldr x9, [sp, #152]
+    cbnz x9, 15f
+    mov x0, x19
+    mov w1, w20
+    add x2, sp, #112                // int64_t rowid
+    add x3, sp, #120                // uint64_t succ_pg
+    bl SYM(db_get_seek_miss)
+    cbz x0, 15f
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_smiss1
+    mov x1, #dmg_s_smiss1_len
+    bl SYM(out_bytes)
+    uxtw x0, w20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_smiss2
+    mov x1, #dmg_s_smiss2_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #112]
+    bl SYM(out_i64)
+    ADDR x0, dmg_s_smiss3
+    mov x1, #dmg_s_smiss3_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #120]
+    bl SYM(out_u64)
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(out_taken)
+    b .dpte_emit
+15: mov x0, #8192
     bl SYM(arena_alloc)
     str x0, [sp, #136]
     stp xzr, xzr, [sp, #112]
@@ -6211,7 +6248,7 @@ dmg_page_tree_err_any:
     bl SYM(error_database)
     cmn x0, #1
     b.eq .dpte_ret
-    mov x1, x22
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
 
 .dpte_ret:
@@ -6597,7 +6634,7 @@ FN(damage_openread_err)
     bl SYM(error_database)
     cmn x0, #1
     b.eq 9f
-    mov x1, x20
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
 9:  mov x0, #NOT_MINE
     ldp x19, x20, [sp, #16]
@@ -6626,12 +6663,130 @@ FN(damage_seq_full_err)
     bl SYM(error_database)
     cmn x0, #1
     b.eq 9f
-    mov x1, x19
+    mov x1, #0                      // error_put_retry resets CTX_OUT_LEN = 0 before emitting
     bl SYM(fault_keep)
 9:  mov x0, #NOT_MINE
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 END(damage_seq_full_err)
+
+// int64_t damage_comment_add_seek_miss_err(SETUP *setup, const uint8_t *id_p, uint64_t id_n, uint32_t root, int64_t rowid, uint64_t succ_pg):
+// Emits br's exact wrapped SYNC_CONFLICT for comment add tombstone recovery refusal on table rowid seek miss.
+// Returns exit status (6) or NOT_MINE.
+FN(damage_comment_add_seek_miss_err)
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]   = STR canon_dir
+    // [sp, #96..111]  = STR canon_db
+    // [sp, #112..127] = STR inner
+    // [sp, #128..143] = STR wrap
+    // [sp, #144..159] = STR msg
+    mov x19, x0                     // setup
+    mov x20, x1                     // id_p
+    mov x21, x2                     // id_n
+    mov w22, w3                     // root
+    mov x23, x4                     // rowid
+    mov x24, x5                     // succ_pg
+
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 9f
+1:  mov x0, x19
+    add x1, sp, #80
+    add x2, sp, #96
+    bl dmg_canon_db_path
+
+    ADDR x25, SYM(g_ctx)
+    // 1. inner = "Database error: database disk image is malformed: table rowid seek on root <root> missed scan-visible rowid <rowid> on successor page <succ_pg>"
+    ldr x26, [x25, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_smiss1
+    mov x1, #dmg_s_smiss1_len
+    bl SYM(out_bytes)
+    uxtw x0, w22
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_smiss2
+    mov x1, #dmg_s_smiss2_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    bl SYM(out_i64)
+    ADDR x0, dmg_s_smiss3
+    mov x1, #dmg_s_smiss3_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    bl SYM(out_u64)
+    mov x0, x26
+    add x1, sp, #112
+    bl SYM(out_taken)
+
+    // 2. wrap = "automatic database recovery failed after comment add write for issue '<id>'; original write error: <inner>"
+    ldr x26, [x25, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_car1
+    mov x1, #dmg_s_car1_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    mov x1, x21
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_car2
+    mov x1, #dmg_s_car2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    mov x0, x26
+    add x1, sp, #128
+    bl SYM(out_taken)
+
+    // 3. msg = dmg_s_art1 + inner + dmg_s_art2 + canon_db + dmg_s_ar3 + canon_rec + dmg_s_ar4
+    ldr x26, [x25, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_art1
+    mov x1, #dmg_s_art1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_art2
+    mov x1, #dmg_s_art2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ar3
+    mov x1, #dmg_s_ar3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]
+    cbz x1, 2f
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_rec_dir
+    mov x1, #dmg_s_rec_dir_len
+    bl SYM(out_bytes)
+    b 3f
+2:  ADDR x0, dmg_s_rec_rel
+    mov x1, #dmg_s_rec_rel_len
+    bl SYM(out_bytes)
+3:  ADDR x0, dmg_s_ar4
+    mov x1, #dmg_s_ar4_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    add x1, sp, #144
+    bl SYM(out_taken)
+
+    ldp x0, x1, [sp, #128]          // wrap
+    ldp x2, x3, [sp, #144]          // msg
+    bl SYM(error_sync_conflict_wrapped)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+END(damage_comment_add_seek_miss_err)
 
 NOTE_STACK

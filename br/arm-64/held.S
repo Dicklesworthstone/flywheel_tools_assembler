@@ -677,3 +677,11 @@ FN(read_release)
     b SYM(hold_drop)
 1:  ret
 END(read_release)
+
+// uint64_t read_has_write_lock(void): non-zero if g_held currently holds HOLD_WRITE (across he_anew retries).
+FN(read_has_write_lock)
+    ADDR x9, SYM(g_held)
+    ldr x0, [x9, #HE_HELD]
+    and x0, x0, #HOLD_WRITE
+    ret
+END(read_has_write_lock)

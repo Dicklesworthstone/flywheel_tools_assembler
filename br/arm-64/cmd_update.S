@@ -27,8 +27,19 @@
 #define WH_TITLE   56    // u64
 #define WH_WRITTEN 64    // u64
 #define WH_COMMENT 72    // STR
+#define WH_STATUS  88    // u64
 #define WH_SIZE    96
 #define CH_SIZE  64
+
+// WRITE_CTX offsets (matching write.S)
+#define WC_SET          0      // SET * (re-read under locks)
+#define WC_CHANGE       8      // CHANGE (64 bytes)
+#define WC_IS_NO_DB     72     // u64
+#define WC_HAS_WISP     80     // u64
+#define WC_CHANGED      88     // const ISSUE **
+#define WC_NCHANGED     96     // u64
+#define WC_TOUCHED      104    // STR (16 bytes)
+#define WC_NO_FLUSH     120    // u64
 
 // ID_RES struct offsets (matching ids.S)
 #define IDR_ID       0
@@ -8169,6 +8180,8 @@ u_wish:
     str x9, [x0, #WH_SETS]
     ubfx x9, x11, #UB_TITLE, #1
     str x9, [x0, #WH_TITLE]
+    ubfx x9, x11, #UB_STATUS, #1
+    str x9, [x0, #WH_STATUS]
     tbz x11, #UB_TRANS_CMT, 1f
     ldr x9, [x19, #UC_EXT]
     ldp x9, x10, [x9, #UE_TCMT_TRIM]
@@ -8176,6 +8189,13 @@ u_wish:
 1:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+
+// u_change(x0 = CHANGE *, x1 = before, x2 = after, x3 = 1 if a column of the issue was set): labels and parents alone only touch it
+.p2align 2
+u_change:
+    cbz x3, 1f
+    b SYM(change_issue)
+1:  b SYM(change_touch)
 
 // u_wish_labels(x0 = CHANGE *, x1 = const ISSUE *after, x2 = 1 if a column of the issue was set): change_labels, if there is something to do.
 .p2align 2
@@ -8353,7 +8373,8 @@ u_write_one_cb:
     mov x0, x20                     // CHANGE *
     ldr x1, [x23, #UT_BEFORE]       // const ISSUE *before
     mov x2, x19                     // const ISSUE *after
-    bl SYM(change_issue)
+    ldr x3, [x23, #UT_HAS_SET]
+    bl u_change
     cbnz x0, .uwoc_ret
     mov x0, x20
     mov x1, x19
@@ -8436,6 +8457,277 @@ u_write_one_cb:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #288
+    ret
+
+// u_write_run_cb(x0 = WRITE_CTX *wc, x1 = void *more [U_CTX *]):
+// Called by write.S::write_run under locks for multi-ID, no-op, policy, --no-auto-flush, and validation-error updates.
+.p2align 2
+u_write_run_cb:
+    sub sp, sp, #304
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = DATE whole_now (16)
+    // [sp, #112..207] = COMMENT cmt (96)
+    // [sp, #208..215] = uint64_t new_cmt_id (8)
+    // [sp, #224..287] = STR attr4[4] (64)
+    mov x20, x0                     // wc
+    mov x19, x1                     // ctx
+    ldr x21, [x19, #UC_HAS]
+    ldr x22, [x20, #(WC_CHANGE + CH_SETUP)]
+    ldr x23, [x20, #WC_SET]
+
+    // Sync UC_NOW, UC_NOW_STR, UE_WHOLE_NOW_STR, UC_ACTOR, UC_SET, UE_DB
+    ldr x9, [x20, #(WC_CHANGE + CH_NOW)]
+    ldr x10, [x20, #(WC_CHANGE + CH_NOW + 8)]
+    str x9, [x19, #UC_NOW]
+    str x10, [x19, #(UC_NOW + 8)]
+    add x0, x20, #(WC_CHANGE + CH_NOW)
+    add x1, x19, #UC_NOW_STR
+    bl SYM(write_date_str)
+    ldr x9, [x19, #UC_NOW]
+    str x9, [sp, #96]
+    str xzr, [sp, #104]
+    ldr x24, [x19, #UC_EXT]
+    add x0, sp, #96
+    add x1, x24, #UE_WHOLE_NOW_STR
+    bl SYM(write_date_str)
+    ldp x9, x10, [x20, #(WC_CHANGE + CH_ACTOR)]
+    stp x9, x10, [x19, #UC_ACTOR]
+    str x23, [x19, #UC_SET]
+    ldr x9, [x20, #(WC_CHANGE + CH_DB)]
+    str x9, [x24, #UE_DB]
+
+    // Load blocked_issues_cache in DB mode
+    str xzr, [x19, #UC_HAS_WAITS]
+    ldr x9, [x20, #WC_IS_NO_DB]
+    cbnz x9, 1f
+    mov x0, x22
+    add x1, x19, #UC_WAITS
+    add x2, x19, #UC_NWAITS
+    bl SYM(store_waits)
+    cbnz x0, 1f
+    mov x9, #1
+    str x9, [x19, #UC_HAS_WAITS]
+
+1:  // Full validation & planning under locks (emit_errors = 1)
+    mov x0, x19
+    mov x1, #1
+    bl u_validate_and_plan
+    cbnz x0, .uwrc_ret
+
+    // Apply mutations in memory for every target
+    ldr x25, [x19, #UC_NTARGETS]
+    ldr x26, [x19, #UC_TARGETS]
+    mov x27, #0
+2:  cmp x27, x25
+    b.hs 4f
+    mov x9, #UT_SIZE
+    madd x28, x27, x9, x26          // tgt
+    ldr x12, [x28, #UT_SET_IDX]
+    ldr x9, [x23, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x24, x12, x10, x9          // iss in SET
+    ldr x9, [x20, #WC_IS_NO_DB]
+    cbnz x9, 3f
+    ldr x9, [x28, #UT_IS_WRITTEN]
+    cbz x9, 3f
+    mov x0, x22                     // su
+    ldp x1, x2, [x28, #UT_ID]
+    mov x3, x24                     // ISSUE *out (with comments)
+    bl SYM(issue_one)
+    cbnz x0, .uwrc_not_mine
+3:  mov x0, x19
+    mov x1, x28
+    mov x2, x24
+    bl u_apply_target
+    add x27, x27, #1
+    b 2b
+
+4:  // Always record last target for last-touched (both no-op and mutating)
+    sub x9, x25, #1
+    mov x10, #UT_SIZE
+    madd x28, x9, x10, x26
+    ldp x9, x10, [x28, #UT_ID]
+    stp x9, x10, [x20, #WC_TOUCHED]
+
+    ldr x9, [x19, #UC_NCHANGED]
+    cbnz x9, 5f
+    str xzr, [x20, #WC_CHANGED]
+    str xzr, [x20, #WC_NCHANGED]
+    b .uwrc_ok
+
+5:  ldr x9, [x20, #WC_IS_NO_DB]
+    cbz x9, 10f
+
+    // ---- --no-db mutating path ----
+    tbz x21, #UB_TRANS_CMT, 7f
+    ldr x24, [x19, #UC_EXT]
+    ldr x9, [x24, #UE_MAX_CMT_ID]
+    add x9, x9, #1
+    str x9, [x24, #UE_NEXT_CMT_ID]
+    mov x27, #0
+6:  cmp x27, x25
+    b.hs 7f
+    mov x9, #UT_SIZE
+    madd x28, x27, x9, x26
+    ldr x9, [x28, #UT_IS_WRITTEN]
+    cbz x9, 65f
+    ldr x9, [x24, #UE_NEXT_CMT_ID]
+    str x9, [sp, #(112 + C_NUMBER)]
+    add x9, x9, #1
+    str x9, [x24, #UE_NEXT_CMT_ID]
+    ldp x9, x10, [x28, #UT_ID]
+    stp x9, x10, [sp, #(112 + C_ISSUE_ID)]
+    ldp x9, x10, [x19, #UC_ACTOR]
+    stp x9, x10, [sp, #(112 + C_AUTHOR)]
+    ldp x9, x10, [x24, #UE_TCMT_TRIM]
+    stp x9, x10, [sp, #(112 + C_TEXT)]
+    ldp x9, x10, [x24, #UE_WHOLE_NOW_STR]
+    stp x9, x10, [sp, #(112 + C_CREATED_AT)]
+    ldr x9, [x19, #UC_NOW]
+    str x9, [sp, #(112 + C_ORDER)]
+    str xzr, [sp, #(112 + C_ORDER + 8)]
+    ldr x12, [x28, #UT_SET_IDX]
+    ldr x9, [x23, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x0, x12, x10, x9
+    add x1, sp, #112
+    bl u_append_comment
+65: add x27, x27, #1
+    b 6b
+
+7:  lsl x0, x25, #3
+    bl SYM(arena_alloc)
+    mov x27, x0                     // changed_ptrs
+    mov x28, #0                     // nchg
+    mov x24, #0                     // ti
+8:  cmp x24, x25
+    b.hs 9f
+    mov x9, #UT_SIZE
+    madd x10, x24, x9, x26
+    ldr x11, [x10, #UT_IS_WRITTEN]
+    cbz x11, 85f
+    ldr x12, [x10, #UT_SET_IDX]
+    ldr x9, [x23, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x12, x12, x11, x9          // mutated iss (with comments)
+    str x12, [x27, x28, lsl #3]
+    add x28, x28, #1
+85: add x24, x24, #1
+    b 8b
+9:  str x27, [x20, #WC_CHANGED]
+    str x28, [x20, #WC_NCHANGED]
+    b .uwrc_ok
+
+10: // ---- DB mutating path ----
+    mov x0, x19
+    bl u_wish
+    str x0, [x20, #(WC_CHANGE + CH_WISH)]
+    ldr x9, [x19, #UC_IS_BULK_LBL]
+    cbnz x9, 11f
+    ldr x0, [x19, #UC_VALS]
+    add x0, x0, #UV_LINE
+    mov x1, #3
+    add x2, sp, #224
+    bl SYM(change_resolve_attr)
+    add x0, sp, #224
+    bl SYM(change_set_attribution)
+    b 12f
+11: mov x0, #0
+    bl SYM(change_set_attribution)
+12: lsl x0, x25, #3
+    bl SYM(arena_alloc)
+    mov x27, x0                     // changed_ptrs
+    mov x28, #0                     // nchg
+    mov x23, #0                     // ti
+13: cmp x23, x25
+    b.hs 16f
+    mov x9, #UT_SIZE
+    madd x10, x23, x9, x26
+    ldr x11, [x10, #UT_IS_WRITTEN]
+    cbz x11, 15f
+    ldr x2, [x10, #UT_AFTER]
+    str x2, [x27, x28, lsl #3]
+    add x28, x28, #1
+    add x0, x20, #WC_CHANGE
+    ldr x1, [x10, #UT_BEFORE]
+    ldr x3, [x10, #UT_HAS_SET]
+    bl u_change
+    cbnz x0, .uwrc_clear_ret
+    mov x9, #UT_SIZE
+    madd x10, x23, x9, x26
+    add x0, x20, #WC_CHANGE
+    ldr x1, [x10, #UT_AFTER]
+    ldr x2, [x10, #UT_HAS_SET]
+    ldr x3, [x19, #UC_IS_BULK_LBL]
+    cbnz x3, 14f
+    bl u_wish_labels
+    cbnz x0, .uwrc_clear_ret
+14: tbz x21, #UB_TRANS_CMT, 15f
+    mov x9, #UT_SIZE
+    madd x10, x23, x9, x26
+    ldr x24, [x19, #UC_EXT]
+    str xzr, [sp, #(112 + C_NUMBER)]
+    ldp x9, x11, [x10, #UT_ID]
+    stp x9, x11, [sp, #(112 + C_ISSUE_ID)]
+    ldp x9, x11, [x19, #UC_ACTOR]
+    stp x9, x11, [sp, #(112 + C_AUTHOR)]
+    ldp x9, x11, [x24, #UE_TCMT_TRIM]
+    stp x9, x11, [sp, #(112 + C_TEXT)]
+    ldp x9, x11, [x24, #UE_WHOLE_NOW_STR]
+    stp x9, x11, [sp, #(112 + C_CREATED_AT)]
+    ldr x9, [x19, #UC_NOW]
+    str x9, [sp, #(112 + C_ORDER)]
+    str xzr, [sp, #(112 + C_ORDER + 8)]
+    add x0, x20, #WC_CHANGE
+    ldr x1, [x10, #UT_AFTER]
+    add x2, sp, #112
+    add x3, sp, #208
+    bl SYM(change_comment)
+    cbnz x0, .uwrc_clear_ret
+    ldr x9, [sp, #208]
+    str x9, [sp, #(112 + C_NUMBER)]
+    mov x9, #UT_SIZE
+    madd x10, x23, x9, x26
+    ldr x0, [x10, #UT_AFTER]
+    add x1, sp, #112
+    bl u_append_comment
+15: add x23, x23, #1
+    b 13b
+
+16: mov x0, #0
+    bl SYM(change_set_attribution)
+    mov x0, x19
+    add x1, x20, #WC_CHANGE
+    bl u_wish_rest
+    cbnz x0, .uwrc_ret
+    str x27, [x20, #WC_CHANGED]
+    str x28, [x20, #WC_NCHANGED]
+
+.uwrc_ok:
+    mov x0, #0
+    b .uwrc_ret
+.uwrc_not_mine:
+    mov x0, #NOT_MINE
+    b .uwrc_ret
+.uwrc_clear_ret:
+    mov x19, x0
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    mov x0, x19
+.uwrc_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #304
     ret
 
 // ---- Helpers for u_exec_txn (multi-ID, no-op, --no-auto-flush, under-lock errors) ----
@@ -8853,6 +9145,16 @@ u_exec_txn:
     bl SYM(tree_walk)
     tbnz x0, #63, .uet_drop_not_mine
     cbnz x0, .uet_commit_db
+    // Also trigger auto-flush when issues.jsonl is absent/dead-link and DB has issues (pending_export_state)
+    ldr w9, [x22, #SU_HAS_JSONL]
+    cbnz w9, 27f
+    ldr x0, [x22, #SU_OPENED]
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    ADDR x2, u_has_row_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    tbnz x0, #63, .uet_drop_not_mine
+    cbnz x0, .uet_commit_db
 27:
     // ---- No-op path: nothing written to DB/JSONL/history; only last-touched updated ----
     sub x9, x25, #1
@@ -8948,8 +9250,30 @@ u_exec_txn:
     b .uet_finish_touch
 
 .uet_commit_db:
-    // Acquire HOLD_JSONL before flush (unless --no-auto-flush)
+    // Auto-flush prep (unless --no-auto-flush):
+    //   [sp, #464] = af_mode: 0 = normal (existing JSONL), 1 = absent JSONL (full export anew), 2 = dead link / bad JSONL lock (AUTO_FLUSH_FAILED)
+    //   [sp, #448..463] = af_err STR when af_mode == 2
+    str xzr, [sp, #464]
     tbnz x20, #UB_NO_FLUSH, 40f
+    mov x0, x22
+    add x1, sp, #448
+    bl SYM(file_check_jsonl_lock_err)
+    cbz x0, 39f
+    mov x9, #2                      // af_mode = 2 (AUTO_FLUSH_FAILED: commit DB, no HOLD_JSONL, emit warning)
+    str x9, [sp, #464]
+    b 40f
+39: ldr w9, [x22, #SU_HAS_JSONL]
+    cbnz w9, 395f
+    mov x9, #1                      // af_mode = 1 (absent JSONL: take HOLD_JSONL, full export creates file anew)
+    str x9, [sp, #464]
+    mov x0, x22
+    mov x1, #(HOLD_ADD | HOLD_JSONL)
+    add x2, sp, #96
+    bl SYM(hold_take)
+    cbnz x0, .uet_drop_rc
+    stp xzr, xzr, [x19, #UC_OLD_JSONL]
+    b 40f
+395:
     mov x0, x22
     mov x1, #(HOLD_ADD | HOLD_JSONL)
     add x2, sp, #96
@@ -9003,7 +9327,8 @@ u_exec_txn:
     add x28, x28, #1
     add x0, sp, #224                // CHANGE *
     ldr x1, [x10, #UT_BEFORE]
-    bl SYM(change_issue)
+    ldr x3, [x10, #UT_HAS_SET]
+    bl u_change
     cbnz x0, .uet_drop_rc
     mov x9, #UT_SIZE
     madd x10, x23, x9, x26
@@ -9059,12 +9384,84 @@ u_exec_txn:
     cbnz x0, .uet_drop_rc
 455:
     str xzr, [sp, #344]             // skip_file_write = 0
-    tbz x20, #UB_NO_FLUSH, 46f
+    tbz x20, #UB_NO_FLUSH, 456f
     add x0, sp, #224                // no export: only the cache of what is blocked
     mov x1, #0
     bl SYM(change_done)
     cbnz x0, .uet_drop_rc
     b 48f
+456:
+    ldr x9, [sp, #464]              // af_mode
+    cbz x9, 46f
+    cmp x9, #2
+    b.eq 458f
+    // af_mode == 1: absent issues.jsonl -> full export from live pager view, skip history_keep, write file anew
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0                     // DB *view
+    ldr x0, [sp, #(224 + CH_DB)]
+    ldr x1, [sp, #(224 + CH_PAGER)]
+    mov x2, x28
+    bl SYM(export_pager_view)
+    str xzr, [sp, #336]
+    add x0, sp, #336
+    bl SYM(setup_retention_days)
+    ldr x1, [sp, #336]
+    cmp x0, #0
+    csel x1, x1, xzr, ne            // days (0 if unset)
+    add x0, sp, #224                // CHANGE *
+    add x2, sp, #320                // ISSUES all
+    bl SYM(change_all)
+    cbnz x0, .uet_drop_rc
+    mov x0, x28                     // view
+    add x1, sp, #320                // all
+    add x2, x19, #UC_NEW_JSONL
+    bl SYM(export_all)
+    cbnz x0, .uet_drop_rc
+    ldp x0, x1, [x19, #UC_NEW_JSONL]
+    add x2, sp, #288
+    bl SYM(jsonl_content_hash)
+    add x0, sp, #224
+    add x1, sp, #288
+    add x2, x19, #UC_NEW_JSONL
+    add x3, sp, #320
+    bl SYM(change_done_all)
+    cbnz x0, .uet_drop_rc
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(sync_lock)
+    cbnz x0, .uet_drop_not_mine
+    add x0, sp, #224
+    add x1, sp, #96
+    add x2, x19, #UC_NEW_JSONL
+    add x3, sp, #288
+    bl SYM(commit_export)
+    cbnz x0, .uet_commit_err
+    b .uet_finish_touch
+
+458: // af_mode == 2: dangling JSONL symlink / bad JSONL lock -> commit DB (if nchanged > 0), sync_lock, emit AUTO_FLUSH_FAILED
+    ldr x9, [x19, #UC_NCHANGED]
+    cbz x9, 459f
+    add x0, sp, #224
+    mov x1, #0
+    bl SYM(change_done)
+    cbnz x0, .uet_drop_rc
+459: mov x0, x22
+    add x1, sp, #96
+    bl SYM(sync_lock)
+    cbnz x0, .uet_drop_not_mine
+    ldr x9, [x19, #UC_NCHANGED]
+    cbz x9, 4595f
+    ldr x0, [sp, #(224 + CH_PAGER)]
+    mov x1, x22
+    add x2, sp, #96
+    bl SYM(pager_commit)
+    cbnz x0, .uet_commit_err
+4595: mov x0, x22
+    add x1, sp, #448
+    bl SYM(write_af_note)
+    b .uet_finish_touch
+
 46: // Flush path: export_file + jsonl_content_hash + change_done
     mov x0, x22
     mov x1, x27
@@ -9884,7 +10281,7 @@ u_emit_output:
 19: ldr x26, [x19, #UC_IS_ASKED]
     mov x23, #0
 20: cmp x23, x21
-    b.hs .ueo_ok
+    b.hs .ueo_inh
     mov x9, #UT_SIZE
     madd x24, x23, x9, x22
     ldr x25, [x24, #UT_BEFORE]
@@ -10076,6 +10473,48 @@ u_emit_output:
 29: add x23, x23, #1
     b 20b
 
+.ueo_inh:
+    // beads_rust#297: emit inherited context for any target transitioning into in_progress
+    cbz x26, .ueo_ok                // only Summary items
+    tbnz x20, #UB_IS_QUIET, .ueo_ok
+    bl SYM(setup_inherited_enabled)
+    cbz x0, .ueo_ok
+    mov x23, #0
+30: cmp x23, x21
+    b.hs .ueo_ok
+    mov x9, #UT_SIZE
+    madd x24, x23, x9, x22
+    ldr x25, [x24, #UT_BEFORE]
+    ldr x27, [x24, #UT_AFTER]
+    mov x0, x25
+    mov x1, #I_STATUS
+    add x2, sp, #96
+    bl SYM(issue_text)
+    cbnz x0, 31f
+    mov x0, x27
+    mov x1, #I_STATUS
+    add x2, sp, #112
+    bl SYM(issue_text)
+    cbnz x0, 31f
+    // Check new status == "in_progress"
+    ldp x0, x1, [sp, #112]
+    ADDR x2, u_lit_in_progress
+    mov x3, #11
+    bl u_str_eq
+    cbz x0, 31f
+    // Check old status != new status (actual transition into in_progress)
+    ldp x0, x1, [sp, #96]
+    ldp x2, x3, [sp, #112]
+    bl u_str_eq
+    cbnz x0, 31f
+    ldr x0, [x19, #UC_VALS]
+    add x0, x0, #UV_SETUP
+    add x1, x24, #UT_ID
+    bl SYM(show_emit_inherited_text)
+    cbnz x0, .ueo_not_mine
+31: add x23, x23, #1
+    b 30b
+
 .ueo_ok:
     mov x0, #0
     b .ueo_ret
@@ -10134,16 +10573,8 @@ FN(cmd_update)
     bl SYM(line_command)
     cbnz x0, .cu_not_mine
 
-    // Reject unported globals: -v/--verbose, --db, --jsonl
+    // Reject an unported global: --jsonl
     add x21, x20, #UV_LINE          // LINE *line
-    mov x0, x21
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cu_not_mine
-    mov x0, x21
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cu_not_mine
     mov x0, x21
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
@@ -10648,19 +11079,12 @@ FN(cmd_update)
     orr x22, x22, #UH_NO_FLUSH
 32: str x22, [x19, #UC_HAS]
 
-    // Guard: unusable prefix, inherited context (policy.yaml now enforced in u_exec_txn)
+    // Guard: unusable prefix (policy.yaml enforced in u_exec_txn; inherited context emitted in u_emit_output)
     bl SYM(setup_prefix_unusable)
-    cbnz x0, .cu_not_mine
-    tbz x22, #UB_IS_START, 33f
-    tbnz x22, #UB_IS_JSON, 33f
-    tbnz x22, #UB_IS_QUIET, 33f
-    bl SYM(setup_inherited_enabled)
     cbnz x0, .cu_not_mine
 
 33: // Storage mode preconditions (no disk touched before this)
     tbnz x22, #UB_NO_DB, 34f
-    ldr w9, [x23, #SU_HAS_JSONL]
-    cbz w9, .cu_not_mine
     b 35f
 34: ldr w9, [x23, #SU_HAS_JSONL]
     cbz w9, .cu_not_mine
@@ -10851,7 +11275,13 @@ FN(cmd_update)
     add x27, x27, #1
     b 440b
 
-45: // ---- Step 1 pre-lock probe: choose write_one (single-ID mutating) vs u_exec_txn ----
+45: // Pre-lock check: when inherited_context is active and a target may transition into in_progress,
+    // verify before touching locks/disk that inherited blocks can be collected for every target.
+    mov x0, x19
+    bl u_precheck_inherited
+    cbnz x0, .cu_not_mine
+
+    // ---- Step 1 pre-lock probe: choose write_one (single-ID mutating) vs u_exec_txn ----
     // If pre-lock error already pending -> go straight to u_exec_txn
     ldr x9, [x19, #UC_PRE_ERR_KIND]
     cbnz x9, .cu_via_txn
@@ -10960,16 +11390,56 @@ FN(cmd_update)
     ldr w9, [x27, #I_UPDATED_NS]
     ldr w10, [x19, #(UC_NOW + 8)]
     cmp w9, w10
-    b.eq .cu_via_txn
+    b.eq .cu_via_nochange
     b .cu_ret
 
 .cu_via_txn:
-    // If --no-db and SU_HAS_DB != 0, refuse in u_exec_txn cleanly for now (waits on write.S::write_many)
-    tbnz x22, #UB_NO_DB, 48f
-    b 49f
-48: ldr w9, [x23, #SU_HAS_DB]
-    cbnz w9, .cu_not_mine
-49: mov x0, x19
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbnz x9, .cu_via_step0
+    str xzr, [x19, #UC_NCHANGED]
+    mov x0, x23                     // SETUP *
+    ubfx x1, x22, #UB_NO_FLUSH, #1  // WRF_NO_EXPORT if UB_NO_FLUSH
+    ADDR x2, u_write_run_cb
+    mov x3, x19                     // U_CTX *
+    bl SYM(write_run)
+    cbz x0, .cu_emit
+    cmn x0, #1
+    b.ne .cu_ret
+    // DB FlushOutcome::NoChange fallback when every written target already had updated_at == now
+    tbnz x22, #UB_NO_DB, .cu_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .cu_ret
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, .cu_ret
+    ldr x9, [x19, #UC_NCHANGED]
+    cbz x9, .cu_ret
+    ldr x24, [x19, #UC_NTARGETS]
+    ldr x25, [x19, #UC_TARGETS]
+    mov x26, #0
+481: cmp x26, x24
+    b.hs .cu_via_nochange
+    mov x9, #UT_SIZE
+    madd x27, x26, x9, x25
+    ldr x9, [x27, #UT_IS_WRITTEN]
+    cbz x9, 482f
+    ldr x28, [x27, #UT_BEFORE]
+    cbz x28, .cu_ret
+    ldr x9, [x28, #I_UPDATED_SEC]
+    ldr x10, [x19, #UC_NOW]
+    cmp x9, x10
+    b.ne .cu_ret
+    ldr w9, [x28, #I_UPDATED_NS]
+    ldr w10, [x19, #(UC_NOW + 8)]
+    cmp w9, w10
+    b.ne .cu_ret
+482: add x26, x26, #1
+    b 481b
+
+.cu_via_step0:
+.cu_via_nochange:
+    mov x0, x19
     bl u_exec_txn
     cbnz x0, .cu_ret
 
@@ -10990,5 +11460,90 @@ FN(cmd_update)
     add sp, sp, #208
     ret
 END(cmd_update)
+
+// u_precheck_inherited(x0 = U_CTX *ctx) -> 0 if safe to proceed, NOT_MINE if inherited context collection could refuse.
+// Runs before any lock or write. Only active when !JSON && !QUIET && UB_IS_START && setup_inherited_enabled().
+.p2align 2
+u_precheck_inherited:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]   = STR file_map buf
+    // [sp, #96..143]  = ID_RES (48B)
+    mov x19, x0                     // ctx
+    ldr x20, [x19, #UC_HAS]
+    tbnz x20, #UB_IS_JSON, 80f
+    tbnz x20, #UB_IS_QUIET, 80f
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbnz x9, 80f
+    // Active if UB_IS_START or UB_CLAIM or normalized UV_STATUS == "in_progress"
+    tbnz x20, #UB_IS_START, 10f
+    tbnz x20, #UB_CLAIM, 10f
+    tbz x20, #UB_STATUS, 80f
+    ldr x21, [x19, #UC_VALS]
+    ldp x0, x1, [x21, #UV_STATUS]
+    add x2, sp, #80
+    bl SYM(policy_norm_status)
+    ldp x0, x1, [sp, #80]
+    ADDR x2, u_lit_in_progress
+    mov x3, #11
+    bl u_str_eq
+    cbz x0, 80f
+10: bl SYM(setup_inherited_enabled)
+    cbz x0, 80f
+    // If --parent is also changing the parent chain simultaneously, refuse before writing
+    tbnz x20, #UB_PARENT, 90f
+    ldr x21, [x19, #UC_VALS]
+    add x22, x21, #UV_SETUP         // SETUP *su
+    mov x0, #SET_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0                     // SET *set
+    tbz x20, #UB_NO_DB, 1f
+    ldr x0, [x22, #SU_JSONL]
+    add x1, sp, #80
+    bl SYM(file_map)
+    tbnz x0, #63, 80f
+    add x0, sp, #80
+    mov x1, x23
+    bl SYM(jsonl_read)
+    cbnz x0, 90f                    // unread, so nobody knows whether the text can be collected behind the write
+    b 2f
+1:  mov x0, x22
+    mov x1, x23
+    bl SYM(issue_all)
+    cbnz x0, 90f
+2:  ldr x24, [x19, #UC_NRAW_IDS]
+    ldr x25, [x19, #UC_RAW_IDS]
+    mov x26, #0
+3:  cmp x26, x24
+    b.hs 80f
+    add x9, x25, x26, lsl #4
+    ldp x2, x3, [x9]                // raw_id.p, raw_id.n
+    mov x0, x23                     // set
+    add x1, x22, #SU_PREFIX         // prefix STR*
+    add x4, sp, #96                 // ID_RES *
+    bl SYM(id_resolve)
+    tbnz x0, #63, 90f               // NOT_MINE
+    cbnz x0, 4f                     // not found / ambiguous -> update will error without writing
+    mov x0, x22
+    add x1, sp, #(96 + IDR_ID)
+    bl SYM(show_can_collect_inherited)
+    cbnz x0, 90f
+4:  add x26, x26, #1
+    b 3b
+80: mov x0, #0
+    b 99f
+90: mov x0, #NOT_MINE
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
 
 NOTE_STACK

@@ -76,6 +76,7 @@ or_yes: .asciz "yes"
 or_y: .asciz "y"
 or_field: .asciz "fix"
 TEXT_LIT or_fix_text, "--fix is interactive and requires human text output; omit --json/--robot/TOON/--quiet"
+TEXT_LIT or_no_such, " not found or not a .beads directory: "
 or_io: .asciz "IO_ERROR"
 TEXT_LIT or_not_utf8, "stream did not contain valid UTF-8"
 TEXT_LIT or_git_quoted, "\"git\""
@@ -1373,9 +1374,24 @@ FN(cmd_orphans)
     cmp x0, #NOT_MINE
     b.ne 99f
     bl or_no_tracker
-    cbz x0, 98f
+    cbz x0, 22f
     cbnz x20, 20f
     b 10f
+22: cbz x20, 98f                    // a --db that names no tracker is an error of the search, and br looks at --fix before it searches
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, 98f
+    ldp x0, x1, [x9, #FT_NOTE]
+    cbnz x1, 23f
+    ldp x0, x1, [x9, #FT_OUT]
+    cbz x1, 98f
+23: ADDR x2, or_no_such
+    mov x3, #or_no_such_len
+    bl SYM(k_has)
+    cbz x0, 98f
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
+    b 20f
 
 3:  cbz x20, 4f                     // main.rs opens the database for a write before the command looks at its options
     bl SYM(setup_no_db)

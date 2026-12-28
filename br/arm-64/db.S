@@ -42,6 +42,9 @@
 #define SC_SIZE        96
 #define SC_ROW         (5 * DV_SIZE)
 
+// Last table_seek successor-page corruption witness: [0]=db, [8]=root, [16]=rowid, [24]=succ_pg
+BSS_SYM(db_seek_miss, 32, 3)
+
 TEXT
 
 // ============================================================================
@@ -1278,6 +1281,7 @@ L_tree_walk_impl:
     cbz x1, 9f
     cbnz w24, 32f
     // Table interior (0x05): x0 = separator rowid
+    cbnz x21, 31f                   // full table scans (cb != 0) do not enforce separator order
     ldr w12, [sp, #120]             // root_pgno
     cmp w12, #1
     b.eq 10b                        // matches store.rt: skip sep check on root 1
@@ -1332,7 +1336,8 @@ L_tree_walk_impl:
     bl L_varint                     // x0 = rowid, x1 = p2
     ldp x10, x12, [sp], #16
     cbz x1, 9f
-    // Enforce strictly increasing signed rowid
+    // Enforce strictly increasing signed rowid only when cb == 0 (rows_check order audit)
+    cbnz x21, 21f
     cbz x27, 21f
     cmp x0, x28
     b.le 9f
@@ -1382,26 +1387,238 @@ L_tree_walk_impl:
     ret
 
 // ============================================================================
-// tree_seek(const DB *db, uint32_t root, int64_t rowid, DB_ROW *out) -> 0 (found), 1 (not found), NOT_MINE (-1)
-// Binary search in a table B-tree (0x05/0x0d).
+// int64_t db_get_seek_miss(const DB *db, uint32_t root, int64_t *rowid_out, uint64_t *succ_out) -> 1 if recorded, else 0
 // ============================================================================
-FN(tree_seek)
-    stp x29, x30, [sp, #-96]!
+FN(db_get_seek_miss)
+    ADDR x9, SYM(db_seek_miss)
+    ldr x10, [x9, #0]
+    cmp x10, x0
+    b.ne 9f
+    ldr x10, [x9, #8]
+    uxtw x11, w1
+    cmp x10, x11
+    b.ne 9f
+    ldp x10, x11, [x9, #16]
+    cbz x2, 1f
+    str x10, [x2]
+1:  cbz x3, 2f
+    str x11, [x3]
+2:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+END(db_get_seek_miss)
+
+// Helper: L_leaf_cell_rowid(x0=page, x1=usable, w2=ptr_start, w3=idx) -> x0=rowid, x1=p2 (0 err), x2=plen
+.p2align 2
+L_leaf_cell_rowid:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // page
+    add x20, x0, x1                 // end = page + usable
+    add w9, w2, w3, lsl #1
+    ldrh w10, [x19, x9]
+    rev16 w10, w10
+    uxth w10, w10                   // ptr
+    add x0, x19, x10
+    mov x1, x20
+    bl L_varint                     // x0 = plen, x1 = p1
+    cbz x1, 9f
+    mov x21, x0                     // save plen
+    mov x0, x1
+    mov x1, x20
+    bl L_varint                     // x0 = rowid, x1 = p2
+    cbz x1, 9f
+    mov x2, x21
+    b 10f
+9:  mov x1, #0
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// Helper: L_leftmost_leaf_rowid(x0=db, w1=start_pgno, x2=uint64_t *pg_out, x3=int64_t *rid_out)
+// Returns 1 if non-empty leaf found, 0 if subtree is empty, -1 on corruption/cycle.
+.p2align 2
+L_leftmost_leaf_rowid:
+    sub sp, sp, #2176
+    stp x29, x30, [sp, #0]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    // [sp, #96]: step_limit, [sp, #104]: steps
+    // [sp, #128..2175]: stack[64] * 32
+    mov x19, x0                     // db
+    mov w20, w1                     // start_pgno
+    mov x21, x2                     // pg_out
+    mov x22, x3                     // rid_out
+    add x23, sp, #128               // stack base
+    mov x24, #0                     // depth
+    mov x9, #4096
+    str x9, [sp, #96]
+    str xzr, [sp, #104]
+    // Push start_pgno
+    mov x0, x19
+    mov w1, w20
+    mov w2, #0
+    bl L_check_page_hdr
+    cbz x0, 9f
+    str x0, [x23, #BF_PAGE]
+    str w20, [x23, #BF_PGNO]
+    str w1, [x23, #BF_KIND]
+    str w2, [x23, #BF_CELLS]
+    str w3, [x23, #BF_PSTART]
+    str wzr, [x23, #BF_IDX]
+    mov x24, #1
+
+1:  cbz x24, 7f
+    ldr x9, [sp, #104]
+    add x9, x9, #1
+    str x9, [sp, #104]
+    ldr x10, [sp, #96]
+    cmp x9, x10
+    b.hi 9f
+    sub x5, x24, #1
+    add x25, x23, x5, lsl #5        // top frame
+    ldr w6, [x25, #BF_KIND]
+    cmp w6, #0x0d
+    b.ne 2f
+    // Leaf: pop and check cells > 0
+    sub x24, x24, #1
+    ldr w7, [x25, #BF_CELLS]
+    cbz w7, 1b
+    ldr x0, [x25, #BF_PAGE]
+    ldr x1, [x19, #DB_USABLE]
+    ldr w2, [x25, #BF_PSTART]
+    mov w3, #0
+    bl L_leaf_cell_rowid
+    cbz x1, 9f
+    ldr w9, [x25, #BF_PGNO]
+    str x9, [x21]
+    str x0, [x22]
+    mov x0, #1
+    b 8f
+
+2:  // Interior: pop if idx > cells
+    ldr w7, [x25, #BF_IDX]
+    ldr w8, [x25, #BF_CELLS]
+    cmp w7, w8
+    b.ls 3f
+    sub x24, x24, #1
+    b 1b
+3:  add w9, w7, #1
+    str w9, [x25, #BF_IDX]
+    ldr x10, [x25, #BF_PAGE]
+    ldr x11, [x19, #DB_USABLE]
+    cmp w7, w8
+    b.hs 4f
+    ldr w12, [x25, #BF_PSTART]
+    add w12, w12, w7, lsl #1
+    ldrh w13, [x10, x12]
+    rev16 w13, w13
+    uxth w13, w13
+    add x14, x13, #4
+    cmp x14, x11
+    b.hi 9f
+    ldr w26, [x10, x13]
+    rev w26, w26
+    b 5f
+4:  ldr w12, [x25, #BF_PGNO]
+    cmp w12, #1
+    mov w13, #100
+    csel w13, w13, wzr, eq
+    add w13, w13, #8
+    ldr w26, [x10, x13]
+    rev w26, w26
+5:  cmp x24, #MAX_DEPTH
+    b.hs 9f
+    // Cycle check against active stack
+    mov x5, #0
+51: cmp x5, x24
+    b.hs 52f
+    add x6, x23, x5, lsl #5
+    ldr w9, [x6, #BF_PGNO]
+    cmp w9, w26
+    b.eq 9f
+    add x5, x5, #1
+    b 51b
+52: mov x0, x19
+    mov w1, w26
+    mov w2, #0
+    bl L_check_page_hdr
+    cbz x0, 9f
+    add x5, x23, x24, lsl #5
+    str x0, [x5, #BF_PAGE]
+    str w26, [x5, #BF_PGNO]
+    str w1, [x5, #BF_KIND]
+    str w2, [x5, #BF_CELLS]
+    str w3, [x5, #BF_PSTART]
+    str wzr, [x5, #BF_IDX]
+    add x24, x24, #1
+    b 1b
+
+7:  mov x0, #0
+    b 8f
+9:  mov x0, #NOT_MINE
+8:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #2176
+    ret
+
+// ============================================================================
+// tree_seek(const DB *db, uint32_t root, int64_t rowid, DB_ROW *out) -> 0 (found), 1 (not found), NOT_MINE (-1)
+// Exact fsqlite-btree-0.4.10 table_seek: interior binary search, search_integer_key_table_leaf
+// (first/last bounds, dense fast path, 3 interpolation probes, fallback binary search), and
+// right-edge successor-page scan-visible rowid check (records db_seek_miss on corruption).
+// ============================================================================
+FN(tree_seek)
+    sub sp, sp, #2208
+    stp x29, x30, [sp, #0]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // Locals [sp, #96..159]:
+    //   [sp, #96]  = root_pgno (u32), [sp, #100] = depth (u32)
+    //   [sp, #104] = lo_rowid (i64)
+    //   [sp, #112] = hi_rowid (i64)
+    //   [sp, #120] = probe (u64)
+    //   [sp, #128] = succ_pg (u64)
+    //   [sp, #136] = succ_rid (i64)
+    //   [sp, #160..2207] = interior ancestor stack (64 * 32)
+    ADDR x9, SYM(db_seek_miss)
+    str xzr, [x9]                   // clear stale seek miss
     mov x19, x0                     // db
     mov w20, w1                     // cur_pgno
     mov x21, x2                     // target rowid
     mov x22, x3                     // DB_ROW *out
-    mov w23, #0                     // depth
+    str w1, [sp, #96]               // root_pgno
+    mov w23, #0                     // depth = 0
 1:  cmp w23, #MAX_DEPTH
     b.hs 9f
-    add w23, w23, #1
-    mov x0, x19
+    // Cycle guard against ancestor stack
+    add x6, sp, #160
+    mov w5, #0
+2:  cmp w5, w23
+    b.hs 3f
+    add x7, x6, x5, lsl #5
+    ldr w8, [x7, #BF_PGNO]
+    cmp w8, w20
+    b.eq 9f
+    add w5, w5, #1
+    b 2b
+3:  mov x0, x19
     mov w1, w20
     mov w2, #0                      // table only
     bl L_check_page_hdr
@@ -1438,7 +1655,18 @@ FN(tree_seek)
     b 10b
 11: add w28, w10, #1                // lo = mid + 1
     b 10b
-12: cmp w28, w25
+12: // Record interior ancestor frame at stack[depth++]
+    add x6, sp, #160
+    add x6, x6, x23, lsl #5
+    str x24, [x6, #BF_PAGE]
+    str w20, [x6, #BF_PGNO]
+    mov w11, #0x05
+    str w11, [x6, #BF_KIND]
+    str w25, [x6, #BF_CELLS]
+    str w26, [x6, #BF_PSTART]
+    str w28, [x6, #BF_IDX]
+    add w23, w23, #1
+    cmp w28, w25
     b.hs 13f
     add w11, w26, w28, lsl #1
     ldrh w12, [x24, x11]
@@ -1458,42 +1686,139 @@ FN(tree_seek)
     rev w20, w20                    // right_child
     b 1b
 
-20: // ---- Leaf table page (0x0d): binary search for cell_rowid == rowid ----
-    mov w28, #0                     // lo
-    mov w9, w25                     // hi = cells
-21: cmp w28, w9
-    b.hs 26f                        // not found
-    add w10, w28, w9
-    lsr w10, w10, #1                // mid
-    add w11, w26, w10, lsl #1
-    ldrh w12, [x24, x11]
-    rev16 w12, w12
-    uxth w12, w12                   // ptr
-    add x0, x24, x12
-    add x1, x24, x27
-    stp x9, x10, [sp, #-16]!
-    bl L_varint                     // x0 = plen, x1 = p1
-    ldp x9, x10, [sp], #16
+20: // ---- Leaf table page (0x0d): exact fsqlite search_integer_key_table_leaf ----
+    str w23, [sp, #100]             // save interior ancestor depth
+    cbz w25, 261f                   // empty leaf: insert_idx = 0 >= 0 (at_eof!)
+    // Check cell[0] (first_rowid)
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    mov w3, #0
+    bl L_leaf_cell_rowid
     cbz x1, 9f
-    mov x12, x0                     // save plen
-    mov x0, x1
-    add x1, x24, x27
-    stp x9, x10, [sp, #-16]!
-    stp x12, xzr, [sp, #-16]!
-    bl L_varint                     // x0 = cell_rowid, x1 = p2
-    ldp x12, xzr, [sp], #16
-    ldp x9, x10, [sp], #16
+    cmp x21, x0
+    b.eq 25f
+    b.lt 260f                       // target < first_rowid -> Err(0), !at_eof
+    str x0, [sp, #104]              // lo_rowid = first_rowid
+    // Check cell[cells - 1] (last_rowid)
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    sub w3, w25, #1
+    bl L_leaf_cell_rowid
+    cbz x1, 9f
+    cmp x21, x0
+    b.eq 25f
+    b.gt 261f                       // target > last_rowid -> Err(cells), at_eof!
+    str x0, [sp, #112]              // hi_rowid = last_rowid
+    // Dense fast path: first_rowid + (cells - 1) == last_rowid
+    ldr x9, [sp, #104]
+    sub x10, x0, x9                 // last - first (unsigned, > 0 since first < target < last)
+    sub w11, w25, #1
+    uxtw x11, w11
+    cmp x10, x11
+    b.ne 202f
+    sub x12, x21, x9                // offset = target - first (< cells)
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    mov w3, w12
+    bl L_leaf_cell_rowid
+    cbz x1, 9f
+    cmp x0, x21
+    b.eq 25f
+202: // Interpolation search (up to 3 probes)
+    mov w28, #0                     // lo
+    mov w23, w25                    // hi = cells
+    str xzr, [sp, #120]             // probe = 0
+203: ldr x9, [sp, #120]
+    cmp x9, #3
+    b.hs 21f
+    add x9, x9, #1
+    str x9, [sp, #120]
+    sub w9, w23, w28                // window_len = hi - lo
+    cbz w9, 26f
+    ldr x10, [sp, #104]             // lo_rowid
+    ldr x11, [sp, #112]             // hi_rowid
+    cmp x11, x10
+    b.le 21f                        // non-increasing bounds -> fallback binary search
+    sub w12, w9, #1                 // max_off
+    cmp x21, x10
+    b.gt 204f
+    mov w15, #0
+    b 206f
+204: cmp x21, x11
+    b.lt 205f
+    mov w15, w12
+    b 206f
+205: sub x13, x21, x10              // num = target - lo_rowid
+    sub x14, x11, x10               // denom = hi_rowid - lo_rowid
+    uxtw x9, w9
+    lsr x15, x13, #48
+    cbz x15, 2055f
+    lsr x13, x13, #16
+    lsr x14, x14, #16
+2055: mul x15, x13, x9
+    udiv x15, x15, x14
+    uxtw x12, w12
+    cmp x15, x12
+    csel w15, w12, w15, hi
+206: add w20, w28, w15              // probe_idx (w20 is free on leaf!)
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    mov w3, w20
+    bl L_leaf_cell_rowid
+    cbz x1, 9f
+    cmp x0, x21
+    b.eq 25f
+    b.gt 207f
+    add w28, w20, #1                // lo = probe_idx + 1
+    cmp w28, w23
+    b.hs 26f
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    mov w3, w28
+    bl L_leaf_cell_rowid
+    cbz x1, 9f
+    str x0, [sp, #104]              // lo_rowid = leaf_rowid(lo)
+    b 203b
+207: mov w23, w20                   // hi = probe_idx
+    cmp w28, w23
+    b.hs 26f
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    sub w3, w23, #1
+    bl L_leaf_cell_rowid
+    cbz x1, 9f
+    str x0, [sp, #112]              // hi_rowid = leaf_rowid(hi - 1)
+    b 203b
+
+21: // Fallback binary search over [lo=w28, hi=w23)
+    cmp w28, w23
+    b.hs 26f
+    sub w20, w23, w28
+    lsr w20, w20, #1
+    add w20, w28, w20               // mid
+    mov x0, x24
+    mov x1, x27
+    mov w2, w26
+    mov w3, w20
+    bl L_leaf_cell_rowid
     cbz x1, 9f
     cmp x0, x21
     b.eq 25f
     b.lt 22f
-    mov w9, w10                     // hi = mid
+    mov w23, w20                    // hi = mid
     b 21b
-22: add w28, w10, #1                // lo = mid + 1
+22: add w28, w20, #1                // lo = mid + 1
     b 21b
-25: // Found! Extract payload into *out
-    mov x3, x12                     // total
-    sub x2, x1, x24                 // at
+
+25: // Found! x1 = p2, x2 = plen. Extract payload into *out
+    mov x3, x2                      // total = plen
+    sub x2, x1, x24                 // at = p2 - page
     mov x0, x19
     mov x1, x24
     mov w4, #0
@@ -1503,7 +1828,65 @@ FN(tree_seek)
     str x21, [x22, #DR_ROWID]
     mov x0, #0
     b 8f
-26: mov x0, #1
+
+26: // NotFound at insert_idx = w28: check right-edge at_eof (insert_idx >= cells)
+    cmp w28, w25
+    b.lo 260f
+261: // at_eof: walk interior ancestor stack to check successor leaf's first rowid
+    ldr w23, [sp, #100]             // ancestor depth
+    add x24, sp, #160               // stack base
+262: cbz w23, 260f
+    sub w23, w23, #1
+    add x25, x24, x23, lsl #5       // parent frame
+    ldr w26, [x25, #BF_IDX]         // child_idx
+    ldr w28, [x25, #BF_CELLS]       // cell_count
+    cmp w26, w28
+    b.hs 262b                       // already at right_child, pop up
+    add w26, w26, #1                // next_idx = child_idx + 1
+263: cmp w26, w28
+    b.hi 262b
+    ldr x10, [x25, #BF_PAGE]
+    cmp w26, w28
+    b.hs 264f
+    ldr w12, [x25, #BF_PSTART]
+    add w12, w12, w26, lsl #1
+    ldrh w13, [x10, x12]
+    rev16 w13, w13
+    uxth w13, w13
+    add x14, x13, #4
+    cmp x14, x27
+    b.hi 9f
+    ldr w1, [x10, x13]
+    rev w1, w1                      // left_child(next_idx)
+    b 265f
+264: ldr w12, [x25, #BF_PGNO]
+    cmp w12, #1
+    mov w13, #100
+    csel w13, w13, wzr, eq
+    add w13, w13, #8
+    ldr w1, [x10, x13]
+    rev w1, w1                      // right_child
+265: mov x0, x19
+    add x2, sp, #128                // &succ_pg
+    add x3, sp, #136                // &succ_rid
+    bl L_leftmost_leaf_rowid
+    tbnz x0, #63, 9f
+    cbnz x0, 266f
+    add w26, w26, #1
+    b 263b
+266: // Found first successor leaf: if its first rowid == target_rowid -> DatabaseCorrupt!
+    ldr x9, [sp, #136]
+    cmp x9, x21
+    b.ne 260f
+    ADDR x10, SYM(db_seek_miss)
+    str x19, [x10, #0]
+    ldr w11, [sp, #96]
+    uxtw x11, w11
+    str x11, [x10, #8]
+    ldr x12, [sp, #128]
+    stp x21, x12, [x10, #16]
+    b 9f
+260: mov x0, #1
     b 8f
 9:  mov x0, #NOT_MINE
 8:  ldp x27, x28, [sp, #80]
@@ -1511,7 +1894,8 @@ FN(tree_seek)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp, #0]
+    add sp, sp, #2208
     ret
 END(tree_seek)
 
@@ -2888,20 +3272,42 @@ L_meta_row_cb:
     ldp x29, x30, [sp], #80
     ret
 
+// L_noop_cb(const DB_ROW *, void *) -> 0: structural walk without enforcing key order
+.p2align 2
+L_noop_cb:
+    mov x0, #0
+    ret
+
 // int64_t rows_check(const DB *db): before a write: 0 if the rows of each table that `br` reads then stand in their order, and the index of
 // metadata's keys has each of them, else NOT_MINE
 FN(rows_check)
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
     mov x19, x0
+    bl SYM(line_cmd_id)
+    mov x21, x0                     // cmd_id
     ADDR x20, L_checked_roots
 1:  ldrh w9, [x20], #2
     cbz w9, 2f
     ldr w1, [x19, x9]
     cbz w1, 1b
-    mov x0, x19
-    mov x2, #0
+    mov x2, #0                      // default: enforce strict rowid/separator order
+    cmp w9, #DB_ROOT_DEPS
+    b.ne 12f
+    cmp x21, #CMD_COMMENTS_ADD
+    b.ne 14f
+    ADDR x2, L_noop_cb              // comments add tolerates out-of-order dependencies (structural check only)
+    b 14f
+12: cmp w9, #DB_ROOT_ISSUES
+    b.ne 14f
+    cmp x21, #CMD_COMMENTS_ADD
+    b.eq 13f
+    cmp x21, #CMD_UPDATE
+    b.ne 14f
+13: ADDR x2, L_noop_cb              // comments add / update handle out-of-order issues via exact table_seek
+14: mov x0, x19
     mov x3, #0
     bl SYM(tree_walk)
     cbnz x0, 9f
@@ -2916,8 +3322,9 @@ FN(rows_check)
     bl SYM(tree_walk)
     b 9f
 8:  mov x0, #NOT_MINE
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 END(rows_check)
 

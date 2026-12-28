@@ -5249,8 +5249,10 @@ FN(line_cmd_id)
     ADDR x9, SYM(g_line)
     ldr x10, [x9, #GL_STATUS]
     cmp x10, #GLS_OK
+    b.eq 0f
+    cmp x10, #GLS_VERSION
     b.ne 1f
-    ldr x0, [x9, #GL_CMD_ID]
+0:  ldr x0, [x9, #GL_CMD_ID]
     ret
 1:  mov x0, #NOT_MINE
     ret

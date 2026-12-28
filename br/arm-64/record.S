@@ -107,7 +107,11 @@ FN(out_fields)
     ldr w0, [x19, #I_PRIORITY]
     bl SYM(out_u64)
     b 6f
-22: bl rec_name
+22: ldr x0, [x19, x22]
+    mov x9, #(1 << 63)
+    cmp x0, x9
+    b.eq 6f
+    bl rec_name
     ldr x0, [x19, x22]
     bl SYM(out_i64)
     b 6f

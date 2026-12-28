@@ -4120,19 +4120,7 @@ FN(cmd_config_set)
 
     add x19, sp, #CS_LINE
     mov x0, x19
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .ccs_not_mine
-    mov x0, x19
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .ccs_not_mine
-    mov x0, x19
     mov w1, #OPT_PORT_JSONL
-    bl SYM(line_value)
-    cbnz x0, .ccs_not_mine
-    mov x0, x19
-    mov w1, #OPT_ALLOW_STALE
     bl SYM(line_value)
     cbnz x0, .ccs_not_mine
 
@@ -4765,19 +4753,7 @@ FN(cmd_config_delete)
 
     add x20, x19, #CD_LINE
     mov x0, x20
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .ccd_not_mine
-    mov x0, x20
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .ccd_not_mine
-    mov x0, x20
     mov w1, #OPT_PORT_JSONL
-    bl SYM(line_value)
-    cbnz x0, .ccd_not_mine
-    mov x0, x20
-    mov w1, #OPT_ALLOW_STALE
     bl SYM(line_value)
     cbnz x0, .ccd_not_mine
 
@@ -5428,19 +5404,7 @@ cmd_config_edit:
     ldr w9, [sp, #(32 + L_NWORDS)]
     cbnz w9, .cce_not_mine
     add x0, sp, #32
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cce_not_mine
-    add x0, sp, #32
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cce_not_mine
-    add x0, sp, #32
     mov w1, #OPT_PORT_JSONL
-    bl SYM(line_value)
-    cbnz x0, .cce_not_mine
-    add x0, sp, #32
-    mov w1, #OPT_ALLOW_STALE
     bl SYM(line_value)
     cbnz x0, .cce_not_mine
 

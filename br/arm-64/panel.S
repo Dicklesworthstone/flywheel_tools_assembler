@@ -7,6 +7,9 @@
 
 BSS_SYM(pn_colored, 8, 3)          // 1: styles are printed (rich_mode sets it)
 BSS_SYM(pn_width, 8, 3)            // the terminal's columns + 1, or 0 while nobody asked
+BSS_SYM(pn_links, 8, 3)            // STR[] of registered OSC-8 hyperlink URLs
+BSS_SYM(pn_nlinks, 8, 3)           // count of registered links
+BSS_SYM(pn_lcap, 8, 3)             // capacity of pn_links
 
 #define BORDER ST_MUTED            /* of every table of br */
 
@@ -28,6 +31,9 @@ pn_side:   .ascii "\342\224\202"                            // │
 pn_dots:   .ascii "..."
 pn_newline: .ascii "\n"
 pn_off:    .ascii "\033[0m"
+pn_osc_open:  .ascii "\033]8;;"
+pn_osc_st:    .ascii "\033\\"
+pn_osc_close: .ascii "\033]8;;\033\\"
 pn_env_no_color:  .asciz "NO_COLOR="
 pn_env_term:      .asciz "TERM="
 pn_env_colorterm: .asciz "COLORTERM="
@@ -240,15 +246,100 @@ END(rich_width)
 
 // ---------------------------------------------------------------- output
 
+// uint64_t style_link(const uint8_t *url, uint64_t n): where a link leads (it may be empty), as a style: its number << 24, or 0 if there are too many.
+FN(style_link)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // url
+    mov x20, x1                     // n
+    ADDR x9, SYM(pn_nlinks)
+    ldr x21, [x9]
+    mov x10, #0xffff
+    cmp x21, x10
+    b.hs 7f
+    ADDR x9, SYM(pn_lcap)
+    ldr x10, [x9]
+    cmp x21, x10
+    b.lo 2f
+    lsl x22, x10, #1
+    mov x11, #16
+    cmp x22, x11
+    csel x22, x11, x22, lo          // new cap
+    lsl x0, x22, #4
+    bl SYM(arena_alloc)
+    mov x12, x0                     // new table
+    ADDR x9, SYM(pn_links)
+    ldr x13, [x9]
+    cbz x13, 1f
+    mov x14, #0
+0:  cmp x14, x21
+    b.hs 1f
+    add x15, x13, x14, lsl #4
+    ldp x0, x1, [x15]
+    add x15, x12, x14, lsl #4
+    stp x0, x1, [x15]
+    add x14, x14, #1
+    b 0b
+1:  ADDR x9, SYM(pn_links)
+    str x12, [x9]
+    ADDR x9, SYM(pn_lcap)
+    str x22, [x9]
+2:  // Copy url into arena
+    mov x0, x20
+    bl SYM(arena_alloc)
+    mov x12, x0
+    mov x13, #0
+3:  cmp x13, x20
+    b.hs 4f
+    ldrb w14, [x19, x13]
+    strb w14, [x12, x13]
+    add x13, x13, #1
+    b 3b
+4:  ADDR x9, SYM(pn_links)
+    ldr x13, [x9]
+    add x13, x13, x21, lsl #4
+    stp x12, x20, [x13]
+    add x21, x21, #1
+    ADDR x9, SYM(pn_nlinks)
+    str x21, [x9]
+    lsl x0, x21, #24
+    b 9f
+7:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(style_link)
+
 // pn_begin(style): the escape that begins a style, where colors are printed (style.rs render_ansi)
 pn_begin:
     ADDR x9, SYM(pn_colored)
     ldr x9, [x9]
     cbz x9, 8f
     cbz x0, 8f
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
-    add x9, sp, #16
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ubfx x20, x19, #24, #16         // optional OSC-8 link index (1-based)
+    cbz x20, 10f
+    ADDR x0, pn_osc_open
+    mov x1, #5
+    bl SYM(out_bytes)
+    ADDR x9, SYM(pn_links)
+    ldr x9, [x9]
+    sub x20, x20, #1
+    add x9, x9, x20, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, pn_osc_st
+    mov x1, #2
+    bl SYM(out_bytes)
+10: and x0, x19, #0xffffff
+    cbz x0, 9f
+    add x9, sp, #32
     mov w10, #27
     strb w10, [x9], #1
     mov w10, #'['
@@ -262,22 +353,69 @@ pn_begin:
     add w1, w1, #1
     cmp w1, #'5'
     b.ne 1b
-    lsr x0, x0, #4                  // the color: two digits
-    cbz x0, 3f
-    mov x3, #10
-    udiv x4, x0, x3
-    msub x10, x4, x3, x0
-    add w4, w4, #'0'
-    add w10, w10, #'0'
-    strb w4, [x9], #1
+    tbz x0, #0, 25f                 // bit 4: 9 strikethrough
+    mov w10, #'9'
     strb w10, [x9], #1
     strb w2, [x9], #1
-3:  mov w10, #'m'
+25: ubfx x3, x19, #8, #8            // fg SGR (0..255)
+    cbz x3, 3f
+    mov x4, #100
+    udiv x5, x3, x4
+    cbz x5, 26f
+    msub x3, x5, x4, x3
+    add w5, w5, #'0'
+    strb w5, [x9], #1
+    mov x4, #10
+    udiv x5, x3, x4
+    msub x6, x5, x4, x3
+    add w5, w5, #'0'
+    add w6, w6, #'0'
+    strb w5, [x9], #1
+    strb w6, [x9], #1
+    strb w2, [x9], #1
+    b 3f
+26: mov x4, #10
+    udiv x5, x3, x4
+    msub x6, x5, x4, x3
+    cbz x5, 27f
+    add w5, w5, #'0'
+    strb w5, [x9], #1
+27: add w6, w6, #'0'
+    strb w6, [x9], #1
+    strb w2, [x9], #1
+3:  ubfx x3, x19, #16, #8           // bg SGR (0..255)
+    cbz x3, 4f
+    mov x4, #100
+    udiv x5, x3, x4
+    cbz x5, 36f
+    msub x3, x5, x4, x3
+    add w5, w5, #'0'
+    strb w5, [x9], #1
+    mov x4, #10
+    udiv x5, x3, x4
+    msub x6, x5, x4, x3
+    add w5, w5, #'0'
+    add w6, w6, #'0'
+    strb w5, [x9], #1
+    strb w6, [x9], #1
+    strb w2, [x9], #1
+    b 4f
+36: mov x4, #10
+    udiv x5, x3, x4
+    msub x6, x5, x4, x3
+    cbz x5, 37f
+    add w5, w5, #'0'
+    strb w5, [x9], #1
+37: add w6, w6, #'0'
+    strb w6, [x9], #1
+    strb w2, [x9], #1
+4:  mov w10, #'m'
     sturb w10, [x9, #-1]
-    add x0, sp, #16
+    add x0, sp, #32
     sub x1, x9, x0
     bl SYM(out_bytes)
-    ldp x29, x30, [sp], #48
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
 8:  ret
 
 // pn_end(style): the escape that ends it
@@ -286,9 +424,22 @@ pn_end:
     ldr x9, [x9]
     cbz x9, 8f
     cbz x0, 8f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    and x9, x19, #0xffffff
+    cbz x9, 1f
     ADDR x0, pn_off
     mov x1, #4
-    b SYM(out_bytes)
+    bl SYM(out_bytes)
+1:  ubfx x9, x19, #24, #16
+    cbz x9, 2f
+    ADDR x0, pn_osc_close
+    mov x1, #7
+    bl SYM(out_bytes)
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
 8:  ret
 
 // void out_styled(uint64_t style, const uint8_t *p, uint64_t n): one segment. An empty one has its escapes too
@@ -697,12 +848,21 @@ pn_piece_end:
 1:  ldr x10, [x3, #PC_STYLE]
     cmn x10, #1
     csel x10, xzr, x10, eq
-    and x1, x9, #15                 // the attributes of both, and the color of the upper one if it has one
+    and x1, x9, #31                 // attributes (bits 0..4) of both; fg/bg/link of upper if set
     orr x1, x1, x10
-    and x9, x9, #0xff00
-    cmp x10, #256
-    csel x9, x9, xzr, lo
-    orr x1, x1, x9
+    tst x10, #0xff00
+    and x11, x9, #0xff00
+    csel x11, x11, xzr, eq
+    orr x1, x1, x11
+    tst x10, #0xff0000
+    and x11, x9, #0xff0000
+    csel x11, x11, xzr, eq
+    orr x1, x1, x11
+    ubfx x12, x10, #24, #16
+    ubfx x11, x9, #24, #16
+    cmp x12, #0
+    csel x11, x11, xzr, eq
+    orr x1, x1, x11, lsl #24
     ret
 
 // void txt_append(TXT *t, TXT *from, uint64_t start, uint64_t end): a part of another text, with its styles (append_text, slice)

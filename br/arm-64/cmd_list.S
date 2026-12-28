@@ -1646,40 +1646,43 @@ ls_validate_filters:
     tst x20, #F_JSON
     b.eq 31f
     // Structured (JSON/TOON): is_default_visible_structured_scan allows any limit >= 96 with offset == 0
+    mov x0, x19
+    bl ls_only_shown
+    cbz x0, 305f                    // a filter
+    ldr x9, [x19, #LS_FIELDS]
+    cbnz x9, 304f
+    cmp x0, #1
+    b.ne 304f                       // one label
     ldr x10, [x19, #LS_OFFSET]
     cbnz x10, 305f
-    tst w9, #(LF_ALL | LF_UNASSIGNED | LF_REVERSE)
-    b.ne 305f
-    ldr x11, [x19, #(LS_RAW_STATES + 8)]
-    cbnz x11, 305f
-    ldr x11, [x19, #(LS_KINDS + 8)]
-    cbnz x11, 305f
-    ldr x11, [x19, #(LS_RAW_PRIOS + 8)]
-    cbnz x11, 305f
-    ldr x11, [x19, #LS_ASSIGNEE]
-    cbnz x11, 305f
-    ldr x11, [x19, #LS_TITLE_CONTAINS]
-    cbnz x11, 305f
-    ldr x11, [x19, #(LS_LABELS + 8)]
-    cbnz x11, 305f
-    ldr x11, [x19, #(LS_ANY + 8)]
-    cbnz x11, 305f
-    ldr x11, [x19, #(LS_NOT + 8)]
-    cbnz x11, 305f
-    ldr x11, [x19, #LS_RAW_SORT]
-    cbnz x11, 305f
-    ldr x11, [x19, #LS_FIELDS]
-    cbnz x11, 305f
     ldr x11, [x19, #LS_LIMIT]
     cmp x11, #96
     b.hs 35f
+    b 305f
+304: mov x0, x19
+    bl ls_too_much_room
+    cbnz x0, 99f
 305: // Non-default structured: fails iff limit >= 2^63 || offset >= 2^63
     ldr x10, [x19, #LS_LIMIT]
     tbnz x10, #63, 32f
     ldr x10, [x19, #LS_OFFSET]
     tbnz x10, #63, 32f
     b 35f
-31: // Text / CSV (and non-client search): fails iff limit >= 2^63 - 1 || offset >= 2^63
+31: // Text / CSV: `list` asks for one more than the limit, and the largest one of all becomes 0, no limit
+    ldr w9, [x19, #LS_IS_SEARCH]
+    cbnz w9, 312f
+    ldr x10, [x19, #LS_LIMIT]
+    cmn x10, #1
+    b.ne 311f
+    str xzr, [x19, #LS_LIMIT]
+    b 312f
+311: mov x0, x19
+    bl ls_only_shown
+    cbz x0, 312f
+    mov x0, x19
+    bl ls_too_much_room
+    cbnz x0, 99f
+312: // fails iff limit >= 2^63 - 1 || offset >= 2^63
     ldr x10, [x19, #LS_LIMIT]
     mov x11, #0x7fffffffffffffff
     cmp x10, x11
@@ -2299,7 +2302,8 @@ ls_choose:
     ldp x29, x30, [sp], #64
     ret
 
-// ls_count_ties(LS *): for each issue, its links to issues that there are or that lead outside, and the links of others to it (S4.9)
+// ls_count_ties(LS *): for each issue, its links to issues that there are or that lead outside (in a database, all), and the links of others
+// to it (S4.9)
 ls_count_ties:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -2328,7 +2332,9 @@ ls_count_ties:
     add w9, w9, #1
     str w9, [x23, x0, lsl #2]
     b 4f
-3:  ldp x0, x9, [x24, #D_TARGET]
+3:  ldr x9, [x19, #(LS_SET + S_FROM_DB)]
+    cbnz x9, 4f                     // `br` counts the rows
+    ldp x0, x9, [x24, #D_TARGET]
     cmp x9, #9
     b.lo 41f
     ADDR x1, ls_external
@@ -3750,14 +3756,15 @@ ls_ask:
     ret
 
 // ls_mark(LS *) -> x0 = 0 or NOT_MINE, x1 = hidden_closed_count (S23.9 count_sift_hidden): populates LS_MARKS (S4.11).
-//   x20 the issue  x21 how many are left  x22 its mark  x23 the field  x24 hidden closed count  x25 skip_hidden
+// Evaluates id/title/description first so SQL OR short-circuits before opening `comments` when every candidate matches.
+//   x20 the issue  x21 how many are left  x22 its mark  x23 the field  x24 hidden closed count  x25 skip_hidden  x26 need_comments
 ls_mark:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    str x25, [sp, #64]
+    stp x25, x26, [sp, #64]
     mov x19, x0
     ldr w9, [x19, #LS_FLAGS]
     mov w10, #(LF_ALL | LF_ASKS_ALL | LF_ANY_TERMINAL | LF_OVERDUE)
@@ -3769,15 +3776,8 @@ ls_mark:
     mov x22, x0
     str x22, [x19, #LS_MARKS]
     mov x24, #0
-    add x0, x19, #LS_SETUP
-    add x1, x19, #LS_SET
-    add x2, x19, #LS_PART
-    mov x3, x22
-    bl SYM(issue_said)
-    cbnz x0, 9f
-1:  cbz x21, 8f
-    ldrb w9, [x22]
-    cbnz w9, 5f
+    mov x26, #0                     // 1 if any candidate issue missed id/title/description and needs comments
+1:  cbz x21, 7f
     ldp x0, x1, [x20, #I_ID]
     add x2, x19, #LS_PART
     bl SYM(text_has)
@@ -3793,9 +3793,28 @@ ls_mark:
     bl SYM(text_has)
     cbnz x0, 4f
     cmp x23, #I_DESCRIPTION
-    b.eq 6f
+    b.eq 3f
     mov x23, #I_DESCRIPTION
     b 2b
+3:  // Missed id/title/description: check if SQL would evaluate comments for this issue
+    cbnz x26, 6f
+    mov x0, x19
+    mov x1, x20
+    bl ls_is_shown
+    tbnz x0, #63, 9f
+    cbnz x0, 35f
+    cbnz w25, 6f
+    ldp x0, x1, [x20, #I_STATUS]
+    ADDR x2, ls_closed
+    bl ls_is
+    cbz x0, 6f
+    mov x0, x19
+    mov x1, x20
+    bl ls_matches_common
+    tbnz x0, #63, 9f
+    cbz x0, 6f
+35: mov x26, #1
+    b 6f
 4:  strb w0, [x22]
 5:  cbnz w25, 6f
     ldp x0, x1, [x20, #I_STATUS]
@@ -3811,11 +3830,45 @@ ls_mark:
     add x22, x22, #1
     sub x21, x21, #1
     b 1b
+7:  cbz x26, 8f
+    // At least one candidate missed id/title/description: scan comments via issue_said
+    ldp x20, x21, [x19, #(LS_SET + S_ISSUES)]
+    add x0, x21, #1
+    bl SYM(arena_alloc)
+    mov x23, x0                     // comment marks
+    add x0, x19, #LS_SETUP
+    add x1, x19, #LS_SET
+    add x2, x19, #LS_PART
+    mov x3, x23
+    bl SYM(issue_said)
+    cbnz x0, 9f
+    ldr x22, [x19, #LS_MARKS]
+71: cbz x21, 8f
+    ldrb w9, [x23]
+    cbz w9, 75f
+    ldrb w10, [x22]
+    cbnz w10, 75f
+    strb w9, [x22]
+    cbnz w25, 75f
+    ldp x0, x1, [x20, #I_STATUS]
+    ADDR x2, ls_closed
+    bl ls_is
+    cbz x0, 75f
+    mov x0, x19
+    mov x1, x20
+    bl ls_matches_common
+    tbnz x0, #63, 9f
+    add x24, x24, x0
+75: add x20, x20, #ISSUE_SIZE
+    add x22, x22, #1
+    add x23, x23, #1
+    sub x21, x21, #1
+    b 71b
 8:  mov x0, #0
     mov x1, x24
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldr x25, [sp, #64]
+10: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -4201,5 +4254,47 @@ FN(read_failed)
     ldp x29, x30, [sp], #64
     ret
 END(read_failed)
+
+TEXT
+// What `br` calls the default view: 1 if no filter and no order is asked for, 2 if one --label is all that is, else 0
+ls_only_shown:
+    ldr w9, [x0, #LS_FLAGS]
+    tst w9, #(LF_ALL | LF_UNASSIGNED | LF_REVERSE)
+    b.ne 8f
+    ldr x9, [x0, #(LS_RAW_STATES + 8)]
+    ldr x10, [x0, #(LS_KINDS + 8)]
+    orr x9, x9, x10
+    ldr x10, [x0, #(LS_RAW_PRIOS + 8)]
+    orr x9, x9, x10
+    ldr x10, [x0, #LS_ASSIGNEE]
+    orr x9, x9, x10
+    ldr x10, [x0, #LS_TITLE_CONTAINS]
+    orr x9, x9, x10
+    ldr x10, [x0, #(LS_ANY + 8)]
+    orr x9, x9, x10
+    ldr x10, [x0, #(LS_NOT + 8)]
+    orr x9, x9, x10
+    ldr x10, [x0, #LS_RAW_SORT]
+    orr x9, x9, x10
+    cbnz x9, 8f
+    ldr x9, [x0, #(LS_LABELS + 8)]
+    cmp x9, #1
+    b.hi 8f
+    add x0, x9, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// `br` makes room for as many issues as the limit says, 840 bytes each, before it reads one, and dies if it can't have it.
+// 0, or NOT_MINE where no process has that much. Below that it depends on the machine.
+ls_too_much_room:
+    ldr x9, [x0, #LS_LIMIT]
+    mov x10, #0x20000000
+    lsl x10, x10, #8                // 2^37 rows are 2^46.7 bytes
+    cmp x9, x10
+    mov x0, #0
+    b.lo 1f
+    mov x0, #NOT_MINE
+1:  ret
 
 NOTE_STACK

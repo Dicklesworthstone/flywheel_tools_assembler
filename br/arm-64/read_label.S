@@ -555,10 +555,6 @@ FN(cmd_label_list)
     cmp w22, #1
     b.hi .Lcll_nm
     add x0, x19, #LR_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .Lcll_nm
-    add x0, x19, #LR_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .Lcll_nm
@@ -883,10 +879,6 @@ FN(cmd_label_list_all)
 
     ldr w9, [x19, #(LR_LINE + L_NWORDS)]
     cbnz w9, .Lcla_nm
-    add x0, x19, #LR_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .Lcla_nm
     add x0, x19, #LR_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)

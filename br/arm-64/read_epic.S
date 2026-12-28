@@ -959,10 +959,6 @@ FN(cmd_epic_status)
     ldr w9, [x19, #(ES_LINE + L_NWORDS)]
     cbnz w9, .Lces_nm
     add x0, x19, #ES_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .Lces_nm
-    add x0, x19, #ES_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .Lces_nm
@@ -1010,7 +1006,10 @@ FN(cmd_epic_status)
     bl SYM(read_failed)
     b .Lces_ret
 
-1:  mov x0, x19
+1:  add x0, x19, #ES_SETUP          // it loads the whole configuration
+    bl SYM(config_refused)
+    cbnz x0, .Lces_ret
+    mov x0, x19
     bl es_collect
     cbnz x0, .Lces_nm
 

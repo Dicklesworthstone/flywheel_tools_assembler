@@ -1643,19 +1643,7 @@ FN(cmd_epic_close_eligible)
 
     add x20, x19, #EC_LINE
     mov x0, x20
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cec_not_mine
-    mov x0, x20
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cec_not_mine
-    mov x0, x20
     mov w1, #OPT_PORT_JSONL
-    bl SYM(line_value)
-    cbnz x0, .cec_not_mine
-    mov x0, x20
-    mov w1, #OPT_ALLOW_STALE
     bl SYM(line_value)
     cbnz x0, .cec_not_mine
 

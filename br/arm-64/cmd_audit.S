@@ -1575,10 +1575,6 @@ au_enter:
     // Reject unported globals
     add x21, x20, #AU_LINE
     mov x0, x21
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .ae_not_mine
-    mov x0, x21
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .ae_not_mine

@@ -161,6 +161,7 @@ const uint8_t *db_page(const DB *db, uint64_t pgno);
 int64_t tree_walk(const DB *db, uint32_t root, db_row_cb cb, void *ctx);
 int64_t db_old_schema(DB *db);   /* 0 if each row of an older schema is a known one, else NOT_MINE */
 int64_t tree_seek(const DB *db, uint32_t root, int64_t rowid, DB_ROW *out);
+int64_t db_get_seek_miss(const DB *db, uint32_t root, int64_t *rowid_out, uint64_t *succ_out);
 int64_t index_seek(const DB *db, uint32_t root, const uint8_t *key, uint64_t key_len, db_row_cb cb, void *ctx);
 int64_t record_column(const DB_ROW *row, uint64_t col, DB_VAL *out);
 int64_t record_decode(const DB_ROW *row, DB_VAL *vals, uint64_t max_cols, uint64_t *out_ncols);

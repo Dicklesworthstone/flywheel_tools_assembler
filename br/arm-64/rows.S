@@ -226,8 +226,12 @@ FN(row_issue)
     cbz w24, 8f
     ldr x25, [x21, #DV_TYPE]
     cbnz x25, 4f
-    tbnz w24, #0, 8f                // NULL
-    b 9f
+    tbz w24, #0, 9f                 // NULL
+    cmp x23, #I_ORIGINAL_SIZE
+    b.ne 8f
+    mov x9, #(1 << 63)
+    str x9, [x19, #I_ORIGINAL_SIZE]
+    b 8f
 4:  cmp w24, #IS_FLAG
     b.eq 7f
     cmp w24, #IS_NUMBER
@@ -574,6 +578,8 @@ rw_reads_config:
     b.eq 8f
     cmp x0, #CMD_COMMENTS_LIST
     b.eq 8f
+    cmp x0, #CMD_EPIC_STATUS
+    b.eq 8f
     cmp x0, #CMD_LIST
     b.eq 1f
     cmp x0, #CMD_SEARCH
@@ -806,7 +812,9 @@ FN(store_ready)
     b.eq 81f
     ldr x9, [sp, #SR_DUP]           // writes rebuild DB when config has duplicate keys
     cbnz x9, 9f
-    b 85f
+    ldr x9, [x20, #SU_BAD_PREFIX]
+    cbz x9, 85f
+    b 83f
 81: ldr x9, [sp, #SR_DUP]           // stats/other read commands rebuild DB on duplicate config keys
     cbz x9, 82f
     bl SYM(line_cmd_id)
@@ -830,7 +838,7 @@ FN(store_ready)
     cbz x9, 85f
     bl rw_reads_config
     cbz x0, 85f
-    ADDR x9, SYM(rw_pfx_multi)
+83: ADDR x9, SYM(rw_pfx_multi)
     ldr x9, [x9]
     cbnz x9, 9f                     // two keys for it, and which one `br` takes is chance. Else the command says it (config_refused)
 85: mov x0, #0
@@ -1364,6 +1372,8 @@ rw_label_mode:
     mov x19, x0
     cmp x19, #CMD_DEP
     b.eq .rlm_skip
+    cmp x19, #CMD_DEP_CYCLES
+    b.eq .rlm_skip
     cmp x19, #CMD_LIST
     b.eq 1f
     cmp x19, #CMD_READY
@@ -1722,6 +1732,8 @@ FN(rows_set)
     mov x0, #SET_SIZE
     bl SYM(arena_alloc)
     mov x20, x0
+    mov x9, #1
+    str x9, [x20, #S_FROM_DB]
     add x21, sp, #96
     stp x19, x20, [x21, #W_DB]
     mov x0, x21
@@ -2108,6 +2120,8 @@ rw_one_label:
     ret
 
 // rw_one_link(x0 = DB_ROW, x1 = RO_*): an entry of an index of `dependencies` by one id
+// On TableSeek::NotFound (e.g. odd_number): for writes skips missing row (matching get_dependencies_full_for_issues);
+// for read-only (show) returns 1 so caller falls back to full scan of `dependencies` (matching SQL LEFT JOIN).
 rw_one_link:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -2122,6 +2136,8 @@ rw_one_link:
     ldr x2, [sp, #40]
     add x3, sp, #48
     bl SYM(tree_seek)
+    cmp x0, #1
+    b.eq 7f                         // TableSeek::NotFound (e.g. odd_number)
     cbnz x0, 9f
     add x0, x20, #RO_LIST
     mov x1, #DEP_SIZE
@@ -2136,11 +2152,51 @@ rw_one_link:
     ldp x1, x2, [x20, #RO_ID]
     bl rw_is
     cbz x0, 9f
-    mov x0, #0
+    b 8f
+7:  bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY -> signal caller to scan DB_ROOT_DEPS
+    b.ne 8f
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// rw_scan_link(x0 = DB_ROW, x1 = RO_*): table scan of `dependencies` filtering by RO_WHICH == RO_ID.
+rw_scan_link:
+    stp x29, x30, [sp, #-(48 + DEP_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    add x1, sp, #48
+    bl rw_link
+    cbnz x0, 9f
+    ldr x9, [x20, #RO_WHICH]
+    add x0, sp, #48
+    add x0, x0, x9
+    ldp x1, x2, [x20, #RO_ID]
+    bl rw_is
+    cbz x0, 8f
+    add x0, x20, #RO_LIST
+    mov x1, #DEP_SIZE
+    bl rw_room
+    add x9, sp, #48
+    ldp q0, q1, [x9, #0]
+    ldp q2, q3, [x9, #32]
+    stp q0, q1, [x0, #0]
+    stp q2, q3, [x0, #32]
+    ldp q0, q1, [x9, #64]
+    ldp q2, q3, [x9, #96]
+    stp q0, q1, [x0, #64]
+    stp q2, q3, [x0, #96]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + DEP_SIZE)
     ret
 
 // rw_one_comment(x0 = DB_ROW, x1 = RO_*): an entry of the index of `comments` by the issue. A comment's number is its row's.
@@ -2336,6 +2392,8 @@ FN(row_one)
     add x3, sp, #64
     bl SYM(tree_seek)
     cbz x0, 12f
+    cmp x0, #1
+    b.eq 7f                         // TableSeek::NotFound -> issue not addressable via table_seek
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_ISSUES]
     mov x2, #0
@@ -2351,6 +2409,32 @@ FN(row_one)
     bl rw_is
     cbz x0, 9f
     cbnz x21, 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl rw_load_rels
+    b 10f
+7:  mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(96 + RO_SIZE)
+    ret
+END(row_one)
+
+// rw_load_rels(x0 = DB *, x1 = ISSUE *, x2 = RO *) -> 0 or NOT_MINE.
+// Loads labels, dependencies, and comments for *ISSUE using RO_ID.
+rw_load_rels:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x22, [sp, #32]
+    mov x19, x0                     // db
+    mov x20, x1                     // out ISSUE
+    mov x22, x2                     // RO *
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY
     b.ne 125f
@@ -2428,6 +2512,19 @@ FN(row_one)
     ADDR x2, rw_one_link
     bl rw_seek
     cbz x0, 146f
+    cmp x0, #1
+    b.ne 1455f
+    // Read-only TableSeek::NotFound on dependencies (e.g. odd_number): scan DB_ROOT_DEPS (matching SQL LEFT JOIN)
+    stp xzr, xzr, [x22, #RO_LIST]
+    str xzr, [x22, #(RO_LIST + V_CAP)]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_DEPS]
+    ADDR x2, rw_scan_link
+    mov x3, x22
+    bl SYM(tree_walk)
+    cbz x0, 146f
+    b 9f
+1455:
     // For comments add (Use::Add): if idx_dependencies_issue is damaged and dependencies table is empty, tolerate it
     bl SYM(line_cmd_id)
     cmp x0, #CMD_COMMENTS_ADD
@@ -2491,17 +2588,95 @@ FN(row_one)
     str w1, [x20, #I_NCOMMENTS]
     ADDR x2, rw_cmp_comment
     bl SYM(comments_sort)
-    b 8f
-7:  mov x0, #1
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// rw_find_id_cb(x0 = const DB_ROW *row, x1 = { STR id (16), uint64_t found (8), DB_ROW out (24) } *ctx)
+rw_find_id_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL col 0
+    mov x19, x0                     // row
+    mov x20, x1                     // ctx
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + DV_PTR)
+    ldp x1, x2, [x20, #0]
+    bl rw_is
+    cbz x0, 8f
+    mov x9, #1
+    str x9, [x20, #16]
+    ldp x9, x10, [x19, #0]
+    ldr x11, [x19, #16]
+    stp x9, x10, [x20, #24]
+    str x11, [x20, #40]
+    mov x0, #1                      // stop tree_walk
     b 10f
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t row_one_unindexed(SETUP *su, const uint8_t *id, uint64_t n, ISSUE *out, uint64_t is_brief):
+// Table-scan fallback for when tree_seek(DB_ROOT_ISSUES, rowid) returns 1 (NotFound on out-of-order leaf).
+// Returns 0 (found into *out), 1 (not found or no DB open), or NOT_MINE.
+FN(row_one_unindexed)
+    stp x29, x30, [sp, #-(96 + RO_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..95]: ctx = { STR id (16), found (8), DB_ROW (24) } = 48 bytes
+    mov x20, x3                     // out
+    mov x21, x4                     // is_brief
+    add x22, sp, #96                // RO_*
+    stp x1, x2, [x22, #RO_ID]
+    ldr x19, [x0, #SU_OPENED]
+    cbz x19, 70f                    // no DB open -> 1 (not found)
+    str x19, [x22, #RO_DB]
+    stp x1, x2, [sp, #48]
+    str xzr, [sp, #64]              // found = 0
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    ADDR x2, rw_find_id_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    tbnz x0, #63, 90f
+    ldr x9, [sp, #64]
+    cbz x9, 70f
+    mov x0, x19
+    add x1, sp, #72                 // DB_ROW
+    mov x2, x20
+    bl SYM(row_issue)
+    cbnz x0, 90f
+    cbnz x21, 80f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl rw_load_rels
+    b 100f
+70: mov x0, #1
+    b 100f
+80: mov x0, #0
+    b 100f
+90: mov x0, #NOT_MINE
+100: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(96 + RO_SIZE)
     ret
-END(row_one)
+END(row_one_unindexed)
 
 // rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the ASKED of a part, and a byte for each issue): 1 in the issue's if the comment has the part
 rw_said_row:
@@ -2556,16 +2731,24 @@ FN(rows_said)
     cbz x0, 9f
     mov x19, x0
     str x19, [sp, #32]
-    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
-    mov w2, #1
-    bl SYM(root_check)
-    cbnz x0, 9f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     ADDR x2, rw_said_row
     add x3, sp, #32
     bl SYM(tree_walk)
-    b 10f
+    cbz x0, 10f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    bl SYM(damage_is_zero_page)
+    cbz x0, 1f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    bl SYM(damage_openread_err)
+    b 9f
+1:  mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    mov x2, #0
+    bl SYM(damage_page_tree_err)
 9:  mov x0, #NOT_MINE
 10: ldr x19, [sp, #16]
     ldp x29, x30, [sp], #64
@@ -2612,7 +2795,17 @@ FN(row_dependents)
     ADDR x2, rw_one_link
     bl rw_seek
     cbz x0, 11f
+    cmp x0, #1
+    b.ne 105f
+    stp xzr, xzr, [x21, #RO_LIST]
+    str xzr, [x21, #(RO_LIST + V_CAP)]
     ldr x0, [x21, #RO_DB]
+    ldr w1, [x0, #DB_ROOT_DEPS]
+    ADDR x2, rw_scan_link
+    mov x3, x21
+    bl SYM(tree_walk)
+    cbz x0, 11f
+105: ldr x0, [x21, #RO_DB]
     ldr w1, [x0, #DB_ROOT_IDX_DEPS_TARGET]
     mov x2, #1
     bl SYM(damage_page_tree_err)
@@ -2938,5 +3131,65 @@ rwl_nonfilt_1:
     .byte 6
     .ascii "--sort"
     .byte 0
+
+TEXT
+// config_sure(x0 = DB *, x1 = SETUP *) -> 0, or NOT_MINE where a key stands in `config` twice, or the prefix under two keys: a command
+// that writes makes such a database again in `br`, or takes one of the two by chance. For those that open the database without store_ready.
+FN(config_sure)
+    mov x2, #1
+    b rw_config_sure
+END(config_sure)
+
+// config_once(x0 = DB *, x1 = SETUP *) -> 0, or NOT_MINE where a key stands in `config` twice: for a command that has no use for the prefix
+FN(config_once)
+    mov x2, #0
+    b rw_config_sure
+END(config_once)
+
+.p2align 2
+rw_config_sure:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    str x2, [sp, #72]
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = has_dup, [sp, #40] = SU_BAD_PREFIX, [sp, #48] = rw_pfx_key, [sp, #64] = rw_pfx_multi
+    mov x19, x0
+    mov x20, x1
+    ldr w9, [x19, #DB_ROOT_CONFIG]
+    cbz w9, 1f
+    ldr x9, [x20, #SU_BAD_PREFIX]
+    str x9, [sp, #40]
+    ADDR x9, SYM(rw_pfx_key)
+    ldp x10, x11, [x9]
+    stp x10, x11, [sp, #48]
+    ADDR x9, SYM(rw_pfx_multi)
+    ldr x9, [x9]
+    str x9, [sp, #64]
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #32
+    bl rw_settings
+    ADDR x9, SYM(rw_pfx_multi)
+    ldr x10, [x9]
+    ldr x11, [sp, #64]
+    str x11, [x9]
+    ADDR x9, SYM(rw_pfx_key)
+    ldp x11, x12, [sp, #48]
+    stp x11, x12, [x9]
+    ldr x11, [sp, #40]
+    str x11, [x20, #SU_BAD_PREFIX]
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    ldr x11, [sp, #72]
+    cmp x11, #0
+    csel x10, x10, xzr, ne
+    orr x9, x9, x10
+    cbnz x9, 9f
+1:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
 
 NOTE_STACK

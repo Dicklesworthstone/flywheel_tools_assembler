@@ -177,6 +177,7 @@
 #define S_HASH 16          /* open addressing, u32 index + 1, by id; 0 is empty */
 #define S_HASH_MASK 24
 #define S_DUP_CMTS 32      /* uint64_t, only from jsonl_read: comments that were there twice */
+#define S_FROM_DB 40       /* uint64_t: 1 if it is of the database, where a link may lead to an issue that isn't there. An import drops such links */
 #define SET_SIZE 64
 
 /* RUN: a program that br starts too, for run_program (spawn.S) */

@@ -215,10 +215,15 @@ hp_show:
     cbz x23, 7b
     mov x0, x23
     bl hp_length
-    mov x1, x0
+    mov x20, x0
     mov x0, x23
+    mov x1, x20
     bl SYM(k_utf8)
-    cbz x0, 40f
+    cbnz x0, 11f
+    mov x0, x23
+    mov x1, x20
+    bl hp_lossy_cstr
+    mov x23, x0
 11: mov x20, x23                    // the value, line by line
 12: ldrb w9, [x20]
     cbz w9, 13f
@@ -254,6 +259,134 @@ hp_show:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// hp_lossy_cstr(x0 = const char *src, x1 = len) -> x0 = NUL-terminated arena UTF-8 string (Rust/WHATWG from_utf8_lossy).
+.p2align 2
+hp_lossy_cstr:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // cur
+    add x20, x0, x1                 // end
+    add x9, x1, x1, lsl #1          // len * 3
+    add x0, x9, #1
+    bl SYM(arena_alloc)
+    mov x21, x0                     // base
+    mov x22, x0                     // out
+1:  cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    tbnz w9, #7, 2f
+    strb w9, [x22], #1
+    add x19, x19, #1
+    b 1b
+2:  cmp w9, #0xC2
+    b.lo 81f
+    cmp w9, #0xDF
+    b.hi 3f
+    // 2-byte sequence
+    add x13, x19, #1
+    cmp x13, x20
+    b.hs 81f
+    ldrb w10, [x19, #1]
+    and w14, w10, #0xC0
+    cmp w14, #0x80
+    b.ne 81f
+    strb w9, [x22], #1
+    strb w10, [x22], #1
+    add x19, x19, #2
+    b 1b
+3:  cmp w9, #0xEF
+    b.hi 4f
+    // 3-byte sequence
+    add x13, x19, #1
+    cmp x13, x20
+    b.hs 81f
+    ldrb w10, [x19, #1]
+    mov w14, #0x80
+    mov w15, #0xBF
+    cmp w9, #0xE0
+    b.ne 31f
+    mov w14, #0xA0
+    b 32f
+31: cmp w9, #0xED
+    b.ne 32f
+    mov w15, #0x9F
+32: cmp w10, w14
+    b.lo 81f
+    cmp w10, w15
+    b.hi 81f
+    add x13, x19, #2
+    cmp x13, x20
+    b.hs 82f
+    ldrb w11, [x19, #2]
+    and w14, w11, #0xC0
+    cmp w14, #0x80
+    b.ne 82f
+    strb w9, [x22], #1
+    strb w10, [x22], #1
+    strb w11, [x22], #1
+    add x19, x19, #3
+    b 1b
+4:  cmp w9, #0xF4
+    b.hi 81f
+    // 4-byte sequence
+    add x13, x19, #1
+    cmp x13, x20
+    b.hs 81f
+    ldrb w10, [x19, #1]
+    mov w14, #0x80
+    mov w15, #0xBF
+    cmp w9, #0xF0
+    b.ne 41f
+    mov w14, #0x90
+    b 42f
+41: cmp w9, #0xF4
+    b.ne 42f
+    mov w15, #0x8F
+42: cmp w10, w14
+    b.lo 81f
+    cmp w10, w15
+    b.hi 81f
+    add x13, x19, #2
+    cmp x13, x20
+    b.hs 82f
+    ldrb w11, [x19, #2]
+    and w14, w11, #0xC0
+    cmp w14, #0x80
+    b.ne 82f
+    add x13, x19, #3
+    cmp x13, x20
+    b.hs 83f
+    ldrb w12, [x19, #3]
+    and w14, w12, #0xC0
+    cmp w14, #0x80
+    b.ne 83f
+    strb w9, [x22], #1
+    strb w10, [x22], #1
+    strb w11, [x22], #1
+    strb w12, [x22], #1
+    add x19, x19, #4
+    b 1b
+81: add x19, x19, #1
+    b 85f
+82: add x19, x19, #2
+    b 85f
+83: add x19, x19, #3
+85: mov w9, #0xEF
+    strb w9, [x22], #1
+    mov w9, #0xBF
+    strb w9, [x22], #1
+    mov w9, #0xBD
+    strb w9, [x22], #1
+    b 1b
+9:  strb wzr, [x22]
+    mov x0, x21
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // hp_value_of(x0 "NAME=]"): the variable's value, or 0 without one

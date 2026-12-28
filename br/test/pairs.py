@@ -52,11 +52,12 @@ ISSUES = [
     {"id": "zz-3", "title": "Closed", "status": "closed", "priority": 3, "issue_type": "task", "created_at": "2025-03-01T12:00:00Z",
      "created_by": "ann", "updated_at": "2025-03-05T10:00:00Z", "closed_at": "2025-03-05T10:00:00Z", "close_reason": "done", **COMMON}]
 TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitignore")
-ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
+ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)")     # a process and its time in the name of a file, a file's age
-HASH = re.compile(r'("(?:content_hash|plan_sha256)":")[0-9a-f]{64}')          # over this run's dates, and over the inode of the file
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)")     # a process and its time in the name of a file, a file's age, a run of doctor
+HASH = re.compile(r'("(?:content_hash|plan_sha256)":"|\bplan_sha256=|--expect-plan-sha256 )[0-9a-f]{64}')          # over this run's dates, and over the inode of the file
+VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
 WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--mode", "--git")
@@ -71,9 +72,17 @@ def tables_of(file, mask):
     """every table's rows, and what SQLite says of the file"""
     if not file.exists():
         return None
-    con = sqlite3.connect(file)
-    sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
-    out = {"(integrity)": sound, "(schema)": sorted(map(str, con.execute("select type, name, tbl_name, sql from sqlite_master")))}
+    con, alone = sqlite3.connect(file), {}
+    try:
+        sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
+    except sqlite3.OperationalError as error:                                   # a dead link beside it, say: read the file alone, and tell of it
+        wal = file.with_name(file.name + "-wal")
+        if "unable to open" not in str(error) or not os.access(file, os.R_OK) or wal.is_file() and wal.stat().st_size > 32:
+            raise
+        con.close()
+        con, alone = sqlite3.connect(f"{file.resolve().as_uri()}?immutable=1", uri=True), {"(opened)": ["alone"]}
+        sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
+    out = {**alone, "(integrity)": sound, "(schema)": sorted(map(str, con.execute("select type, name, tbl_name, sql from sqlite_master")))}
     for (name,) in con.execute("select name from sqlite_master where type='table' order by name").fetchall():
         if name != "sqlite_stat1":
             out[name] = [tuple(mask(v) for v in row) for row in con.execute(f'select rowid, * from "{name}"')]
@@ -101,13 +110,15 @@ def text_of(file, mask):
 def new_ids(left, given):
     """id -> the name that it is shown by, for the issues with an id that nobody gave"""
     titles = {}
-    for line in (left["issues.jsonl"] or "").splitlines():
+    others = [v for name, v in left["more"].items() if name.endswith("issues.jsonl")]
+    for line in "\n".join([left["issues.jsonl"] or "", *others]).splitlines():
         try:
             issue = json.loads(line)
             titles[issue["id"]] = str(issue.get("title"))
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
-    titles |= {row[1]: row[3] for row in (left["db"] or {}).get("issues", [])}
+    for db in (left["db"] or {}, *(v for v in left["more"].values() if isinstance(v, dict))):
+        titles |= {row[1]: row[3] for row in db.get("issues", [])}
     made = sorted((title, id) for id, title in titles.items() if re.search(r"-[0-9a-z]{3,}$", str(id)) and id not in given)
     return {id: f"NEW{n}of{len(id)}" for n, (_, id) in enumerate(made, 1)}
 
@@ -250,18 +261,23 @@ def compare(port, words, base):
         said[side] = []
         for run in runs:
             done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)
-            said[side].append((done.returncode, mask(done.stdout), mask(done.stderr)))
+            said[side].append((done.returncode, mask(done.stdout), LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
         beads = place / ".beads"
         read = lambda f: text_of(beads / f, mask)
         left[side] = {"files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
-                      **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask)}
+                      **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask), "more": {}}
+        for p in sorted(place.rglob("*")):                                      # other databases, and the trackers in other folders
+            name = str(p.relative_to(place))
+            if ".git/" in name or p.parent == beads and p.suffix != ".db" or name == ".beads/beads.db" or ENGINE.search(name) or not p.is_file():
+                continue
+            left[side]["more"][STAMP.sub("PID", name)] = tables_of(p, mask) if p.suffix == ".db" else mask(p.read_bytes().decode(errors="replace"))
         (base / "at").rename(base / side)
         if names := new_ids(left[side], repr((text, later, words))):
             said[side], left[side] = renamed(said[side], names), renamed(left[side], names)
             left[side]["issues.jsonl"] = "\n".join(sorted((left[side]["issues.jsonl"] or "").splitlines()))
-            for name in (*UNORDERED, "export_hashes"):
-                if left[side]["db"]:
-                    left[side]["db"][name] = sorted(left[side]["db"][name])
+            for db in (left[side]["db"] or {}, *(v for v in left[side]["more"].values() if isinstance(v, dict))):
+                db |= {name: sorted(db[name]) for name in (*UNORDERED, "export_hashes") if name in db}
+            left[side]["more"] = {name: "\n".join(sorted(v.splitlines())) if name.endswith("issues.jsonl") else v for name, v in left[side]["more"].items()}
     out = []
     for run, a, b in zip(runs, said["br"], said["port"]):
         if a != b:
@@ -270,6 +286,15 @@ def compare(port, words, base):
         a, b = left["br"][what], left["port"][what]
         if a != b:
             out += [what, *apart(a, b)]
+    a, b = left["br"]["more"], left["port"]["more"]
+    for name in sorted(set(a) | set(b)):
+        if name not in a or name not in b:
+            out.append(f"only {'br' if name in a else 'the port'} has {name}")
+        elif isinstance(a[name], dict) and isinstance(b[name], dict):
+            out += [f"{name}, table {t}: {len(a[name].get(t) or [])} and {len(b[name].get(t) or [])} rows" for t in sorted(set(a[name]) | set(b[name]))
+                    if (sorted if t in UNORDERED else list)(a[name].get(t) or []) != (sorted if t in UNORDERED else list)(b[name].get(t) or [])]
+        elif a[name] != b[name]:
+            out += [name, *apart(a[name], b[name])]
     a, b = left["br"]["db"], left["port"]["db"]
     if (a is None) != (b is None):
         out.append(f"only {'the port' if a is None else 'br'} has a database")

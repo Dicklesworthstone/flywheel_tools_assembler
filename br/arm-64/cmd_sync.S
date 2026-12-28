@@ -9,6 +9,7 @@
 #include "db.h"
 #include "page.h"
 #include "hold.h"
+#include "panel.h"
 
 #define SY_S_IFMT        0170000
 #define SY_S_IFIFO       0010000
@@ -50,6 +51,7 @@
 #define SO_B_HAS_RSID    21
 #define SO_B_HAS_EPSHA   22
 #define SO_B_HAS_JLOCK   23
+#define SO_B_IS_RICH     24
 
 // Standing / metadata flag bits in ST_FLAGS
 #define SF_B_NEEDS_FLUSH 0
@@ -503,6 +505,47 @@ TEXT_LIT sy_st_v_drift1,    "COVERAGE DRIFT \xe2\x80\x94 JSONL has "
 TEXT_LIT sy_st_v_drift2,    " unique ids but the database holds "
 TEXT_LIT sy_st_v_drift3,    " exportable issues\n  Recover: `br sync --reconcile --dry-run` (lossless preview) or `br sync --import-only --rebuild` (JSONL-authoritative)\n"
 
+// Rich flush panel fragments (sync.rs::render_flush_result_rich)
+TEXT_LIT sy_rf_title,       "Flush (Export)"
+TEXT_LIT sy_rf_chk,         "\xe2\x9c\x93 "
+TEXT_LIT sy_rf_done,        "Export Complete"
+TEXT_LIT sy_rf_nl2,         "\n\n"
+TEXT_LIT sy_rf_dir,         "Direction     "
+TEXT_LIT sy_rf_dir_v,       "SQLite \xe2\x86\x92 JSONL"
+TEXT_LIT sy_rf_iss,         "Issues        "
+TEXT_LIT sy_rf_dep,         "Dependencies  "
+TEXT_LIT sy_rf_lbl,         "Labels        "
+TEXT_LIT sy_rf_cmt,         "Comments      "
+TEXT_LIT sy_rf_clr,         "Dirty cleared "
+TEXT_LIT sy_rf_hash,        "Content hash  "
+TEXT_LIT sy_rf_man,         "Manifest      "
+TEXT_LIT sy_rf_ellip,       "\xe2\x80\xa6"
+
+// Rich status panel fragments (sync.rs::render_status_rich)
+TEXT_LIT sy_rs_title,       "Sync Status"
+TEXT_LIT sy_rs_ic_dn,       "\xe2\xac\x87"
+TEXT_LIT sy_rs_ic_up,       "\xe2\xac\x86"
+TEXT_LIT sy_rs_ic_x,        "\xe2\x9c\x97"
+TEXT_LIT sy_rs_ic_ok,       "\xe2\x9c\x93"
+TEXT_LIT sy_rs_st_jnew,     "JSONL is newer (import recommended)"
+TEXT_LIT sy_rs_st_dnew,     "Database is newer (export recommended)"
+TEXT_LIT sy_rs_st_drift,    "Coverage drift: DB and JSONL hold different issue sets (see `br sync --reconcile --dry-run`)"
+TEXT_LIT sy_rs_st_ok,       "In sync"
+TEXT_LIT sy_rs_dirty,       "Dirty issues: "
+TEXT_LIT sy_rs_zero,        "0"
+TEXT_LIT sy_rs_vcs,         "VCS status:   "
+TEXT_LIT sy_rs_notpr,       "not probed"
+TEXT_LIT sy_rs_run,         " (run "
+TEXT_LIT sy_rs_cmd,         "br vcs-status --json"
+TEXT_LIT sy_rs_rpnl,        ")\n"
+TEXT_LIT sy_rs_jex,         "JSONL exists: "
+TEXT_LIT sy_rs_yes,         "yes"
+TEXT_LIT sy_rs_no,          "no"
+TEXT_LIT sy_rs_lexp,        "Last export:  "
+TEXT_LIT sy_rs_limp,        "Last import:  "
+TEXT_LIT sy_rs_hash,        "Content hash: "
+TEXT_LIT sy_rs_sp,          " "
+
 TEXT
 
 .macro SY_PUT lit
@@ -811,34 +854,32 @@ sy_env_fmt_kind:
     ldp x29, x30, [sp], #48
     ret
 
-// sy_is_rich_tty(x0=no_color) -> 1 if rich TTY panel would be drawn on stdout, else 0.
-sy_is_rich_tty:
+// sy_check_rich_tty(x0=SYNC_CTX *sc) -> 0 ok (sets SO_B_IS_RICH in SY_OPTS if rich), or NOT_MINE.
+// Must be called BEFORE any lock/write!
+sy_check_rich_tty:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
-    cbnz x0, 8f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbz x0, 8f
-    ADDR x0, sy_env_no_color
-    bl SYM(env_find)
-    cbz x0, 1f
-    ldrb w9, [x0]
-    cbnz w9, 8f
-1:  ADDR x0, sy_env_term
-    bl SYM(env_find)
-    cbz x0, 7f
     mov x19, x0
-    bl sy_c_len
-    mov x1, x0
-    mov x0, x19
-    ADDR x2, sy_s_dumb
-    bl sy_str_eq_lower_c
-    cbnz x0, 8f
-7:  mov x0, #1
-    b 9f
+    ldr x9, [x19, #SY_OPTS]
+    tbnz x9, #SO_B_IS_JSON, 8f
+    tbnz x9, #SO_B_IS_QUIET, 8f
+    tbnz x9, #SO_B_ENV_TOON, 8f
+    tbnz x9, #SO_B_NO_COLOR, 8f
+    bl SYM(rich_mode)
+    cmp x0, #0
+    b.lt 9f
+    cbz x0, 8f
+    bl SYM(rich_width)
+    cmp x0, #0
+    b.lt 9f
+    ldr x9, [x19, #SY_OPTS]
+    orr x9, x9, #(1 << SO_B_IS_RICH)
+    str x9, [x19, #SY_OPTS]
 8:  mov x0, #0
-9:  ldr x19, [sp, #16]
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -3233,13 +3274,20 @@ sy_issue_count_cb:
     ldp x29, x30, [sp], #80
     ret
 
-// sy_read_db_meta(x0=DB *db, x1=SY_META_REC *m) -> 0 ok, NOT_MINE on bad table/index
+// sy_read_db_meta(x0=DB *db, x1=SY_META_REC *m) -> 0 ok, NOT_MINE on bad table/index (strict dirty_issues)
 sy_read_db_meta:
+    mov x2, #0
+    b sy_read_db_meta_ex
+
+// sy_read_db_meta_ex(x0=DB *db, x1=SY_META_REC *m, x2=allow_dirty_idx) -> 0 ok, NOT_MINE on bad table/index
+sy_read_db_meta_ex:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
     mov x19, x0                     // db
     mov x20, x1                     // m
+    mov x21, x2                     // allow_dirty_idx
     // Check critical roots exist and are valid B-trees
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_SEQUENCE]
@@ -3263,14 +3311,23 @@ sy_read_db_meta:
     tbz x9, #SF_B_REC_VER_1, 1f
     orr x9, x9, #(1 << SF_B_RECEIPTED)
     str x9, [x20, #SM_FLAGS]
-1:  // Walk dirty_issues
+1:  // Walk dirty_issues (for sync --status, SELECT COUNT(*) uses sqlite_autoindex_dirty_issues_1 if table root is corrupt)
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_DIRTY]
     ADDR x2, sy_dirty_walk_cb
     mov x3, x20
     bl SYM(tree_walk)
+    cbz x0, 15f
+    cbz x21, 9f
+    stp xzr, xzr, [x20, #SM_DIRTY_CNT]
+    str xzr, [x20, #SM_DIRTY_CAP]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_DIRTY_AUTO]
+    ADDR x2, sy_dirty_walk_cb
+    mov x3, x20
+    bl SYM(tree_walk)
     cbnz x0, 9f
-    // Walk close_metadata (optional)
+15: // Walk close_metadata (optional)
     ldr w1, [x19, #DB_ROOT_CLOSE_META]
     cbz w1, 8f
     mov x0, x19
@@ -3281,7 +3338,8 @@ sy_read_db_meta:
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x19, x20, [sp, #16]
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
 
@@ -3791,6 +3849,39 @@ sy_eh_stale_cb:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #112
+    ret
+
+// sy_exported_hashes(x0 = SYNC_CTX *sc, x1 = CHANGE *) -> 0 or NOT_MINE: the hash of each issue in this export, as change_hashes writes it.
+sy_exported_hashes:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = ISSUES
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x19, #SY_META]
+    ldr x22, [x21, #SM_EXP_ISSUES]
+    lsl x0, x22, #3
+    add x0, x0, #8
+    bl SYM(arena_alloc)
+    stp x0, x22, [sp, #48]
+    ldr x10, [x21, #SM_EXP_ORDER]
+    ldr x11, [x19, #SY_SET]
+    ldr x11, [x11, #S_ISSUES]
+    mov x12, #ISSUE_SIZE
+1:  cbz x22, 2f
+    ldr w9, [x10], #4
+    madd x9, x9, x12, x11
+    str x9, [x0], #8
+    sub x22, x22, #1
+    b 1b
+2:  mov x0, x20
+    add x1, sp, #48
+    bl SYM(change_hashes)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // sy_reconcile_export_hashes(x0=SYNC_CTX *sc) -> 0 ok, NOT_MINE err.
@@ -4392,6 +4483,7 @@ sy_emit_flush_output:
     b .Lfo_done
 
 .Lfo_txt_exp:
+    tbnz x9, #SO_B_IS_RICH, .Lfo_rich
     // If policy != "strict", print "Export completed with policy: <policy>\n"
     ldp x0, x1, [x19, #SY_POLICY_CANON]
     ADDR x2, sy_s_strict
@@ -4466,6 +4558,12 @@ sy_emit_flush_output:
     bl SYM(out_bytes)
     b .Lfo_done
 
+.Lfo_rich:
+    mov x0, x19
+    mov x1, x21
+    bl sy_emit_flush_rich
+    b .Lfo_done
+
 .Lfo_json:
     // Clear F_TOON defensively (sync never outputs TOON)
     ADDR x10, SYM(g_ctx)
@@ -4514,6 +4612,194 @@ sy_emit_flush_output:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// sy_emit_flush_rich(x0=SYNC_CTX *sc, x1=const STR *manifest_abs [or 0]) -> 0
+// Matches sync.rs::render_flush_result_rich.
+sy_emit_flush_rich:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // sc
+    mov x20, x1                     // manifest_abs
+    ldr x21, [x19, #SY_META]        // m
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x22, x0                     // body TXT*
+
+    mov x0, x22
+    mov x1, #ST_SUCCESS
+    ADDR x2, sy_rf_chk
+    mov x3, #sy_rf_chk_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_SUCCESS
+    ADDR x2, sy_rf_done
+    mov x3, #sy_rf_done_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rf_nl2
+    mov x3, #sy_rf_nl2_len
+    bl SYM(txt_add)
+
+    // Direction
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_dir
+    mov x3, #sy_rf_dir_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_INFO
+    ADDR x2, sy_rf_dir_v
+    mov x3, #sy_rf_dir_v_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    // Issues
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_iss
+    mov x3, #sy_rf_iss_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_ACCENT
+    bl SYM(txt_open)
+    mov x0, x22
+    ldr x1, [x21, #SM_EXP_ISSUES]
+    bl SYM(txt_number)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    // Dependencies
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_dep
+    mov x3, #sy_rf_dep_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x22
+    ldr x1, [x21, #SM_EXP_DEPS]
+    bl SYM(txt_number)
+    mov x0, x22
+    ADDR x1, sy_s_nl
+    mov x2, #1
+    bl SYM(txt_put)
+
+    // Labels
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_lbl
+    mov x3, #sy_rf_lbl_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x22
+    ldr x1, [x21, #SM_EXP_LABELS]
+    bl SYM(txt_number)
+    mov x0, x22
+    ADDR x1, sy_s_nl
+    mov x2, #1
+    bl SYM(txt_put)
+
+    // Comments
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_cmt
+    mov x3, #sy_rf_cmt_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x22
+    ldr x1, [x21, #SM_EXP_COMMENTS]
+    bl SYM(txt_number)
+    mov x0, x22
+    ADDR x1, sy_s_nl
+    mov x2, #1
+    bl SYM(txt_put)
+
+    // Dirty cleared (only if > 0)
+    ldr x9, [x21, #SM_EXP_DIRTY]
+    cbz x9, 1f
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_clr
+    mov x3, #sy_rf_clr_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_SUCCESS
+    bl SYM(txt_open)
+    mov x0, x22
+    ldr x1, [x21, #SM_EXP_DIRTY]
+    bl SYM(txt_number)
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+1:  // Content hash (always 64 hex bytes -> first 12 + "…")
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_hash
+    mov x3, #sy_rf_hash_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_MUTED
+    add x2, x21, #SM_EXP_HASH_HEX
+    mov x3, #12
+    bl SYM(txt_add)
+    mov x0, x22
+    ADDR x1, sy_rf_ellip
+    mov x2, #sy_rf_ellip_len
+    bl SYM(txt_put)
+
+    // Manifest path (if present)
+    cbz x20, 2f
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_man
+    mov x3, #sy_rf_man_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_MUTED
+    ldp x2, x3, [x20]
+    bl SYM(txt_add)
+
+2:  mov x0, #ST_NONE
+    ADDR x1, sy_rf_title
+    mov x2, #sy_rf_title_len
+    bl SYM(txt_of)
+    mov x1, x0
+    mov x0, x22
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+    mov x0, #0
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // sy_emit_io_err(x0=neg_errno) -> br exit status (NEVER NOT_MINE; used in Step 4 after writes began!)
@@ -6194,6 +6480,10 @@ sy_check_db_write_health:
     mov x1, #1                      // is_flush = 1
     bl sy_check_db_trees
     cbnz x0, 95f
+    mov x0, x24
+    add x1, x19, #SY_SETUP
+    bl SYM(config_once)
+    cbnz x0, 9f
     str x24, [x19, #SY_DB]
     str x24, [x19, #(SY_SETUP + SU_OPENED)]
     mov x0, x24
@@ -6899,6 +7189,10 @@ sy_run_flush_only:
     mov x0, x19
     bl sy_check_db_write_health
     cbnz x0, .Lf_notmine
+    // Check rich TTY mode & width BEFORE acquiring any locks!
+    mov x0, x19
+    bl sy_check_rich_tty
+    cbnz x0, .Lf_notmine
 
     // If !no_db && !SU_HAS_DB (absent DB): pre-validate before taking locks!
     ldr x21, [x19, #SY_OPTS]
@@ -6963,14 +7257,8 @@ sy_run_flush_only:
     str xzr, [x9, #CTX_OUT_LEN]
     stp xzr, xzr, [x9, #CTX_NOTE]
     b .Lf_notmine
-125: // Absent DB + absent JSONL: verify not rich TTY before locking
-126: tbnz x21, #SO_B_IS_JSON, 13f
-    tbnz x21, #SO_B_IS_QUIET, 13f
-    tbnz x21, #SO_B_ENV_TOON, 13f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
-    cbnz x0, .Lf_notmine
-
+125: // Absent DB + absent JSONL
+126:
 13: // Acquire HOLD_TWO (.write.lock + .br-db-write-*.lock)
     add x0, x19, #SY_SETUP
     mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
@@ -7136,12 +7424,6 @@ sy_run_flush_only:
 .Lf_empty_export:
     // Absent DB + absent JSONL, OR 0-byte DB + (--force or absent JSONL):
     // Export 0 issues (""), update empty DB metadata, commit everything in Step 4!
-    tbnz x21, #SO_B_IS_JSON, 275f
-    tbnz x21, #SO_B_IS_QUIET, 275f
-    tbnz x21, #SO_B_ENV_TOON, 275f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
-    cbnz x0, .Lf_notmine
 275: // Check dangling .manifest.json symlink BEFORE writing anything
     tbz x21, #SO_B_MANIFEST, 2751f
     add x0, x19, #SY_SETUP
@@ -7297,17 +7579,11 @@ sy_run_flush_only:
     b .Lf_ret
 
 .Lf_rebuild_force:
-    // Check rich TTY block and dangling .manifest.json symlink BEFORE any writes
+    // Check dangling .manifest.json symlink BEFORE any writes
     ldr x21, [x19, #SY_OPTS]
-    tbz x21, #SO_B_MANIFEST, 284f
+    tbz x21, #SO_B_MANIFEST, 285f
     add x0, x19, #SY_SETUP
     bl sy_manifest_dangling
-    cbnz x0, .Lf_notmine
-284: tbnz x21, #SO_B_IS_JSON, 285f
-    tbnz x21, #SO_B_IS_QUIET, 285f
-    tbnz x21, #SO_B_ENV_TOON, 285f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
     cbnz x0, .Lf_notmine
 285: // Build canonical sorted export SY_NEW_JSONL in memory
     mov x0, x19
@@ -7433,14 +7709,6 @@ sy_run_flush_only:
 .Lf_nodb:
     tbnz x21, #SO_B_HAS_JSONL, .Lf_nodb_has_file
     // --no-db and missing issues.jsonl: export empty tracker (0 issues), no .br_history!
-    // Check rich TTY block
-    tbz x21, #SO_B_IS_JSON, 301f
-    b 302f
-301: tbnz x21, #SO_B_IS_QUIET, 302f
-    tbnz x21, #SO_B_ENV_TOON, 302f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
-    cbnz x0, .Lf_notmine
 302:
     tbz x21, #SO_B_MANIFEST, 3021f
     add x0, x19, #SY_SETUP
@@ -7519,18 +7787,11 @@ sy_run_flush_only:
     b .Lf_ret
 
 .Lf_nodb_force:
-    // Check dangling .manifest.json symlink & rich TTY block BEFORE any writes
+    // Check dangling .manifest.json symlink BEFORE any writes
     ldr x21, [x19, #SY_OPTS]
-    tbz x21, #SO_B_MANIFEST, 320f
+    tbz x21, #SO_B_MANIFEST, 322f
     add x0, x19, #SY_SETUP
     bl sy_manifest_dangling
-    cbnz x0, .Lf_notmine
-320: tbz x21, #SO_B_IS_JSON, 321f
-    b 322f
-321: tbnz x21, #SO_B_IS_QUIET, 322f
-    tbnz x21, #SO_B_ENV_TOON, 322f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
     cbnz x0, .Lf_notmine
 322: // Re-export sorted issues from SET in memory FIRST!
     mov x0, x19
@@ -7830,15 +8091,7 @@ sy_run_flush_only:
 
 // ---- Active export path (must_export == 1) ----
 .Lf_export_guards:
-    // Check rich TTY block before mutating anything
     ldr x21, [x19, #SY_OPTS]
-    tbnz x21, #SO_B_IS_JSON, 50f
-    tbnz x21, #SO_B_IS_QUIET, 50f
-    tbnz x21, #SO_B_ENV_TOON, 50f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
-    cbnz x0, .Lf_notmine
-
 50: tbnz x21, #SO_B_FORCE, .Lf_do_export
     tbz x21, #SO_B_HAS_JSONL, .Lf_do_export
     // !force && has_jsonl: pre-backup conflict checks (dbwrite.rt:2178-2260)
@@ -8021,6 +8274,10 @@ sy_run_flush_only:
     // Reconcile export_hashes (drops any expired tombstones not in SY_NEW_JSONL!)
     mov x0, x19
     bl sy_reconcile_export_hashes
+    cbnz x0, .Lf_notmine
+    mov x0, x19
+    add x1, sp, #96
+    bl sy_exported_hashes
     cbnz x0, .Lf_notmine
 
     // Check dangling .manifest.json symlink BEFORE Step 4 writes!
@@ -8626,6 +8883,7 @@ sy_emit_status_words:
     bic x10, x10, x11
     str x10, [x9, #CTX_FLAGS]
     tbnz x22, #SO_B_IS_QUIET, 9f
+    tbnz x22, #SO_B_IS_RICH, 8f
 
     SY_PUT sy_st_a
     ldr x0, [x20, #SM_DIRTY_CNT]
@@ -8675,9 +8933,278 @@ sy_emit_status_words:
     b 9f
 33: SY_PUT sy_st_v_sync
 9:  mov x0, #0
-    ldp x21, x22, [sp, #32]
+    b 10f
+8:  mov x0, x19
+    bl sy_emit_status_rich
+10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// sy_emit_status_rich(x0=SYNC_CTX *sc) -> 0 or NOT_MINE
+// Matches sync.rs::render_status_rich.
+sy_emit_status_rich:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // sc
+    ldr x20, [x19, #SY_META]        // m
+    ldr x21, [x20, #SM_FLAGS]
+    ldr x22, [x19, #SY_OPTS]
+
+    // Guard non-ASCII byte 12 boundary in SM_STORED_HASH (if len > 12)
+    ldp x9, x10, [x20, #SM_STORED_HASH]
+    cbz x9, 1f
+    cmp x10, #12
+    b.ls 1f
+    ldrb w11, [x9, #12]
+    and w11, w11, #0xC0
+    cmp w11, #0x80
+    b.eq 99f                        // NOT_MINE (mid-UTF-8 cut)
+
+1:  mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x23, x0                     // body TXT*
+
+    // State icon, text, style
+    tbnz x21, #SF_B_JSONL_NEWER, 11f
+    tbnz x21, #SF_B_DB_NEWER, 12f
+    tbz x21, #SF_B_HAS_COV, 13f
+    ldr x9, [x20, #SM_OUTGOING_CNT]
+    ldr x10, [x20, #SM_JSONL_IDS]
+    cmp x9, x10
+    b.eq 13f
+    // Coverage drift
+    mov x24, #ST_ERROR
+    ADDR x2, sy_rs_ic_x
+    mov x3, #sy_rs_ic_x_len
+    mov x0, x23
+    mov x1, x24
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rs_sp
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, sy_rs_st_drift
+    mov x3, #sy_rs_st_drift_len
+    bl SYM(txt_add)
+    b 20f
+11: // JSONL newer
+    mov x24, #ST_INFO
+    ADDR x2, sy_rs_ic_dn
+    mov x3, #sy_rs_ic_dn_len
+    mov x0, x23
+    mov x1, x24
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rs_sp
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, sy_rs_st_jnew
+    mov x3, #sy_rs_st_jnew_len
+    bl SYM(txt_add)
+    b 20f
+12: // DB newer
+    mov x24, #ST_WARNING
+    ADDR x2, sy_rs_ic_up
+    mov x3, #sy_rs_ic_up_len
+    mov x0, x23
+    mov x1, x24
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rs_sp
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, sy_rs_st_dnew
+    mov x3, #sy_rs_st_dnew_len
+    bl SYM(txt_add)
+    b 20f
+13: // In sync
+    mov x24, #ST_SUCCESS
+    ADDR x2, sy_rs_ic_ok
+    mov x3, #sy_rs_ic_ok_len
+    mov x0, x23
+    mov x1, x24
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rs_sp
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, x24
+    ADDR x2, sy_rs_st_ok
+    mov x3, #sy_rs_st_ok_len
+    bl SYM(txt_add)
+
+20: mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rf_nl2
+    mov x3, #sy_rf_nl2_len
+    bl SYM(txt_add)
+
+    // Dirty issues
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, sy_rs_dirty
+    mov x3, #sy_rs_dirty_len
+    bl SYM(txt_add)
+    ldr x9, [x20, #SM_DIRTY_CNT]
+    cbz x9, 21f
+    mov x0, x23
+    mov x1, #ST_WARNING
+    bl SYM(txt_open)
+    mov x0, x23
+    ldr x1, [x20, #SM_DIRTY_CNT]
+    bl SYM(txt_number)
+    b 22f
+21: mov x0, x23
+    mov x1, #ST_SUCCESS
+    ADDR x2, sy_rs_zero
+    mov x3, #1
+    bl SYM(txt_add)
+22: mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    // VCS status
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, sy_rs_vcs
+    mov x3, #sy_rs_vcs_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_MUTED
+    ADDR x2, sy_rs_notpr
+    mov x3, #sy_rs_notpr_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rs_run
+    mov x3, #sy_rs_run_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_ACCENT
+    ADDR x2, sy_rs_cmd
+    mov x3, #sy_rs_cmd_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_rs_rpnl
+    mov x3, #sy_rs_rpnl_len
+    bl SYM(txt_add)
+
+    // JSONL exists
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, sy_rs_jex
+    mov x3, #sy_rs_jex_len
+    bl SYM(txt_add)
+    tbz x22, #SO_B_HAS_JSONL, 23f
+    mov x0, x23
+    mov x1, #ST_SUCCESS
+    ADDR x2, sy_rs_yes
+    mov x3, #sy_rs_yes_len
+    bl SYM(txt_add)
+    b 24f
+23: mov x0, x23
+    mov x1, #ST_MUTED
+    ADDR x2, sy_rs_no
+    mov x3, #sy_rs_no_len
+    bl SYM(txt_add)
+24: mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    // Last export
+    ldp x9, x10, [x20, #SM_LAST_EXPORT]
+    cbz x9, 25f
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, sy_rs_lexp
+    mov x3, #sy_rs_lexp_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_MUTED
+    ldp x2, x3, [x20, #SM_LAST_EXPORT]
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+25: // Last import
+    ldp x9, x10, [x20, #SM_LAST_IMPORT]
+    cbz x9, 26f
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, sy_rs_limp
+    mov x3, #sy_rs_limp_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_MUTED
+    ldp x2, x3, [x20, #SM_LAST_IMPORT]
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+26: // Content hash (truncated to 12 + "…", NO trailing newline)
+    ldp x9, x10, [x20, #SM_STORED_HASH]
+    cbz x9, 28f
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, sy_rs_hash
+    mov x3, #sy_rs_hash_len
+    bl SYM(txt_add)
+    ldp x2, x3, [x20, #SM_STORED_HASH]
+    cmp x3, #12
+    b.ls 27f
+    mov x0, x23
+    mov x1, #ST_MUTED
+    mov x3, #12
+    bl SYM(txt_add)
+    mov x0, x23
+    ADDR x1, sy_rf_ellip
+    mov x2, #sy_rf_ellip_len
+    bl SYM(txt_put)
+    b 28f
+27: mov x0, x23
+    mov x1, #ST_MUTED
+    bl SYM(txt_add)
+
+28: mov x0, #ST_NONE
+    ADDR x1, sy_rs_title
+    mov x2, #sy_rs_title_len
+    bl SYM(txt_of)
+    mov x1, x0
+    mov x0, x23
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+    b 98f
+99: mov x0, #NOT_MINE
+98: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // sy_run_status(x0=SYNC_CTX *sc) -> exit status or NOT_MINE
@@ -8703,14 +9230,11 @@ sy_run_status:
     ldr x9, [x19, #SY_OPTS]
     orr x9, x9, #(1 << SO_B_NO_DB)
     str x9, [x19, #SY_OPTS]
-1:  // Check rich TTY panel: if !is_json && !env_toon && !is_quiet && is_rich_tty -> NOT_MINE!
-    ldr x21, [x19, #SY_OPTS]
-    tbnz x21, #SO_B_IS_JSON, 2f
-    tbnz x21, #SO_B_IS_QUIET, 2f
-    tbnz x21, #SO_B_ENV_TOON, 2f
-    ubfx x0, x21, #SO_B_NO_COLOR, #1
-    bl sy_is_rich_tty
+1:  // Check rich TTY mode & width before proceeding
+    mov x0, x19
+    bl sy_check_rich_tty
     cbnz x0, .Ls_notmine
+    ldr x21, [x19, #SY_OPTS]
 
 2:  // Map issues.jsonl if present
     ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
@@ -8750,10 +9274,23 @@ sy_run_status:
     add x0, x19, #SY_SETUP
     mov x1, #0
     bl SYM(damage_open_failed)
+    ldr x0, [x19, #SY_DB]
+    ldr w1, [x0, #DB_ROOT_IDX_METADATA_KEY]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    ldr x0, [x19, #SY_DB]
+    ldr w1, [x0, #DB_ROOT_IDX_DIRTY_AUTO]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
+    ldr x0, [x19, #SY_DB]
+    ldr w1, [x0, #DB_ROOT_IDX_DIRTY_MARKED]
+    mov x2, #1
+    bl SYM(damage_page_tree_err)
     b .Ls_notmine
 306: ldr x0, [x19, #SY_DB]
     mov x1, x20
-    bl sy_read_db_meta
+    mov x2, #1                      // allow covering sqlite_autoindex_dirty_issues_1 for dirty_count
+    bl sy_read_db_meta_ex
     cbz x0, 307f
     add x0, x19, #SY_SETUP
     mov x1, #0

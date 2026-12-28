@@ -1004,12 +1004,7 @@ FN(cmd_query)
     cbz x0, 21f
     ldrb w9, [x0]
     cbnz w9, .cq_not_mine
-21: mov w0, #OPT_VERBOSE
-    bl SYM(line_global)
-    cbnz x0, .cq_not_mine
-    mov w0, #OPT_DB
-    bl SYM(line_global)
-    cbnz x0, .cq_not_mine
+21:
     mov w0, #OPT_PORT_JSONL
     bl SYM(line_global)
     cbnz x0, .cq_not_mine
@@ -1188,9 +1183,6 @@ FN(cmd_query)
     cbz w9, .cq_drop_not_mine
     bl SYM(setup_no_auto_import)
     cbnz x0, .cq_drop_not_mine
-    mov w0, #OPT_ALLOW_STALE
-    bl SYM(line_global)
-    cbnz x0, .cq_drop_not_mine
     ldr x0, [x19, #(CQ_SETUP + SU_JSONL)]
     add x1, sp, #96
     bl SYM(file_map)
@@ -1206,23 +1198,9 @@ FN(cmd_query)
     cmn x0, #1
     b.ne .cq_drop_err_ret           // e.g. qtext_qsave_err_bad_jsonl_db!
 
-    // Valid newer JSONL -> auto-import under existing hold, then re-open DB
-    add x0, x19, #CQ_SETUP
-    add x1, x19, #CQ_HOLD
-    mov x2, #IMPF_IS_AUTO
-    mov x3, #IMPO_DEFAULT
-    mov x4, #0
-    mov x5, #0
-    bl SYM(import_jsonl_to_db)
-    cbnz x0, .cq_drop_not_mine
-    ldr x0, [x19, #(CQ_SETUP + SU_DB)]
-    add x1, x19, #CQ_DB
-    bl SYM(db_open)
-    cbnz x0, .cq_drop_not_mine
-    add x0, x19, #CQ_DB
-    add x1, x19, #CQ_SETUP
-    bl SYM(store_ready)
-    cbnz x0, .cq_drop_not_mine
+    // The file is good. A newer one was taken over before the locks, and where it changed since then, command_again begins anew:
+    // what is left is something in the database that isn't done here
+    b .cq_drop_not_mine
 
 .cq_db_ready:
     ldr x9, [x19, #(CQ_SETUP + SU_BAD_PREFIX)]

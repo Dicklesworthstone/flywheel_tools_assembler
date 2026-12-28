@@ -3304,10 +3304,20 @@ FN(table_put)
     mov w20, w0
     b 1b
 
-20: // ---- Leaf table page (0x0d): find pos & found ----
+20: // ---- Leaf table page (0x0d): find pos & found (matches fsqlite search_integer_key_table_leaf) ----
     mov w9, #0                      // pos = 0
     mov w10, #0                     // found = 0
     cbz w27, 30f
+    // Check cell[0] first (matches fsqlite: if target <= first_rowid, lands at 0)
+    ldr x0, [x19, #PG_USABLE]
+    mov x1, x25
+    mov w2, w28
+    mov w3, #0
+    bl L_bt_table_leaf_rowid
+    cbz x1, 99f
+    cmp x21, x0
+    b.lt 201f                       // target < cell[0] -> insert at 0
+    b.eq 202f                       // target == cell[0] -> replace 0!
     // Fast append check: compare with last cell (ncells - 1)
     ldr x0, [x19, #PG_USABLE]
     mov x1, x25
@@ -3318,9 +3328,9 @@ FN(table_put)
     cmp x21, x0
     b.gt 21f                        // strictly after last -> append!
     b.eq 22f                        // equal to last -> replace last!
-    // Binary search [0, ncells - 1)
-    mov w9, #0                      // lo
-    sub w11, w27, #1                // hi = ncells - 1 (already know rowid < cell[ncells-1])
+    // Binary search [1, ncells - 1)
+    mov w9, #1                      // lo
+    sub w11, w27, #1                // hi = ncells - 1 (already know cell[0] < rowid < cell[ncells-1])
 23: cmp w9, w11
     b.hs 30f
     add w12, w9, w11
@@ -3343,6 +3353,12 @@ FN(table_put)
 25: add w9, w12, #1
     b 23b
 24: mov w9, w12
+    mov w10, #1
+    b 30f
+201: mov w9, #0
+    mov w10, #0
+    b 30f
+202: mov w9, #0
     mov w10, #1
     b 30f
 21: mov w9, w27                     // pos = ncells

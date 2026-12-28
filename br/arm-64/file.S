@@ -5089,9 +5089,28 @@ f_history_make:
     mov x9, #1
     str x9, [sp, #320]
     b 5f
-4:  // Absolute / external path
+4:  // Absolute / external path: canonicalize parent dir + "/" + jbase to match br's
+    // normalize_db_override_path / absolute_or_current_dir_join in BackupMetadata.
     stp x22, x23, [sp, #112]
     str xzr, [sp, #320]
+    ldp x24, x25, [sp, #160]        // jparent.p, jparent.n (not NUL-terminated if > 1)
+    cbz x25, 5f
+    add x0, x25, #1
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x1, x24
+    mov x2, x25
+    bl f_copy_n
+    strb wzr, [x26, x25]
+    mov x0, x26
+    add x1, sp, #160                // canon_parent STR
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 5f
+    ldr x1, [sp, #176]              // jbase (NUL-terminated suffix of SU_JSONL)
+    cbz x1, 5f
+    add x0, sp, #160
+    add x2, sp, #112
+    bl f_join_c
 
 5:  // 4. SHA-256 of old
     ldp x0, x1, [x20]
@@ -8865,22 +8884,41 @@ FN(file_setup_fault)
     orr x10, x10, x26
     orr x10, x10, x27
     cbz x10, .Lfsf_none
-    // ready/blocked without --no-db and without FSF_FIXED_RO: oracle.py injected --no-db for br (DISC-022),
-    // while live br 0.7.6 without --no-db fails on ro .beads / symlink .write.lock / symlink beads.db.
-    // Stay NOT_MINE so we never disagree with live br or goldens.json.
-    tbnz x21, #1, 155f
-    tbnz x22, #7, 155f
-    cmp x20, #CMD_READY
-    b.eq .Lfsf_none
-    cmp x20, #CMD_BLOCKED
-    b.eq .Lfsf_none
-155:
 
-    // ---- Branch D: FSF_DEAD_JSONL (bit 6 = 64: sync --flush-only with dangling issues.jsonl symlink)
+    // ---- Branch D: FSF_DEAD_JSONL (bit 6 = 64: sync --flush-only or --no-db write with dangling issues.jsonl symlink)
     tbz x22, #6, .Lfsf_s
-    cbz x25, .Lfsf_none             // only sync --flush-only
-    tbnz x21, #1, .Lfsf_none
+    cbnz x25, 160f                  // sync --flush-only
+    tbz x21, #1, .Lfsf_none         // non-sync: only F_NO_DB writes
+    ldr x9, [sp, #392]              // is_mut
+    cbz x9, .Lfsf_none
+    b 161f
+160: tbnz x21, #1, .Lfsf_none       // sync --flush-only without --no-db
+    ldr x9, [sp, #320]              // db_exists
+    cbnz x9, 161f
+    tbnz x22, #3, 161f              // FSF_DIR_UNWRITABLE -> let 161f emit exact lock open error
     ldr x0, [sp, #176]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbnz x0, .Lfsf_fail_ws
+    ldr x0, [sp, #192]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbnz x0, .Lfsf_fail_db
+    ldr x0, [sp, #224]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbz x0, 1605f
+    mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    add x2, sp, #400
+    mov x3, #0
+    bl f_hold_take_impl
+    b .Lfsf_from_hold_rc
+1605: mov x0, x19
+    bl SYM(write_make_empty_db)
+    cbnz x0, .Lfsf_none
+    b 162f
+161: ldr x0, [sp, #176]
     mov x1, #0
     bl f_probe_lock_ro
     cbnz x0, .Lfsf_fail_ws
@@ -8896,7 +8934,7 @@ FN(file_setup_fault)
     cbnz x0, .Lfsf_from_hold_rc
     add x0, sp, #400
     bl SYM(hold_drop)
-    add x0, sp, #144                // jl_cpar
+162: add x0, sp, #144               // jl_cpar
     ldr x1, [sp, #160]              // jl_base
     add x2, sp, #256
     bl f_join_c
@@ -8984,17 +9022,9 @@ FN(file_setup_fault)
 .Lfsf_sh_nodb:
     // db_exists == 0:
     // - F_NO_DB: use beads_mem_<pid>_7.db; acquire+drop HOLD_TWO iff is_mut != 0; zero locks on read.
-    // - !F_NO_DB:
-    //   - CMD_READY / CMD_BLOCKED: stay NOT_MINE (oracle.py adds --no-db for ready/blocked so
-    //     errors-goldens.json expects beads_mem, whereas live br without --no-db uses beads.db).
-    //   - All other reads & writes: acquire+drop HOLD_THREE (if has_jsonl) else HOLD_TWO,
-    //     then emit unable_open(canon_db).
+    // - !F_NO_DB: all reads & writes acquire+drop HOLD_THREE (if has_jsonl) else HOLD_TWO,
+    //   then emit unable_open(canon_db).
     tbnz x21, #1, 001f
-    cbnz x24, 002f
-    cmp x20, #CMD_READY
-    b.eq .Lfsf_none
-    cmp x20, #CMD_BLOCKED
-    b.eq .Lfsf_none
 002: mov x1, #HOLD_TWO
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 0025f
@@ -9502,12 +9532,20 @@ FN(file_setup_fault)
 
 .Lfsf_b2_reg:
 .Lfsf_b2_hidden:
-    // 2b. check_hidden_err when !F_NO_DB && !is_status_sync (sync --status follows -wal symlinks per lib.rt:7012;
-    //     non-regular/symlink beads.db on sync --status was already handled in 2a DB_LEAF_UNSAFE above!)
+    // 2b. check_hidden_err when !F_NO_DB && !observational_startup:
+    //     sync --status and fixed read-only fast-open (FSF_AFTER_MAKES_DB + FSF_FIXED_RO + !FSF_FAST_OPEN_DIS + !is_mut + reg DB)
+    //     follow -wal symlinks (br main.rs:124 skips schema_migration symlink checks under observational_startup).
     tbnz x21, #1, 20f
     ldr x9, [sp, #384]              // is_status_sync
     cbnz x9, 20f
-    add x0, sp, #336
+    cmp w23, #S_IFREG
+    b.ne 19f
+    ldr x9, [sp, #392]              // is_mut
+    cbnz x9, 19f
+    tbz x22, #4, 19f                // FSF_AFTER_MAKES_DB
+    tbz x22, #7, 19f                // FSF_FIXED_RO
+    tbz x22, #0, 20f                // !FSF_FAST_OPEN_DIS -> observational_startup!
+19: add x0, sp, #336
     mov x1, #1                      // db_exists = 1
     mov x2, #1                      // check_main = 1
     add x3, sp, #272
@@ -10704,53 +10742,101 @@ FN(file_quarantine_orphans)
 END(file_quarantine_orphans)
 
 // int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg):
-// Checks .br-jsonl-write-<hash>.lock without modifying disk.
-// Returns 1 with out_msg = "Configuration error: <lock error>" if unsafe/unwritable, else 0.
+// Checks JSONL authority leaf (non-reg/symlink) then .br-jsonl-write-<hash>.lock without modifying disk.
+// Matches beads_rust v0.7.6 blocking_jsonl_family_write_lock_with_timeout (src/sync/mod.rs:1655).
+// Returns 1 with out_msg = "Configuration error: <lock/leaf error>" if unsafe/unwritable, else 0.
 FN(file_check_jsonl_lock_err)
-    stp x29, x30, [sp, #-144]!
+    sub sp, sp, #(160 + STAT_STRUCT)
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..47]:  canon_beads STR
-    // [sp, #48..63]:  jl_cpar STR
-    // [sp, #64..79]:  jl_base STR
-    // [sp, #80..95]:  jl_lock STR
-    // [sp, #96..111]: err_body STR
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]:  canon_beads STR
+    // [sp, #64..79]:  jl_cpar STR
+    // [sp, #80..95]:  jl_base STR
+    // [sp, #96..111]: jl_lock / full_jsonl STR
+    // [sp, #112..127]: err_body / desc STR
+    // [sp, #128..143]: body_out STR
+    // [sp, #160..]:   STAT_STRUCT
     mov x19, x0                     // su
     mov x20, x1                     // out_msg
     cbz x19, 8f
     ldr x0, [x19, #SU_DIR]
     cbz x0, 8f
-    add x1, sp, #32
+    add x1, sp, #48
     bl SYM(file_canon_dir)
     tbnz x0, #63, 8f
     add x0, x19, #SU_JSONL
     mov x1, x19
-    add x2, sp, #32
-    add x3, sp, #48
-    add x4, sp, #64
+    add x2, sp, #48
+    add x3, sp, #64
+    add x4, sp, #80
     bl f_canon_parent_and_base
     tbnz x0, #63, 8f
+    // 1. Check JSONL authority leaf first (lstat(SU_JSONL): symlink or non-regular file -> Refusing unsafe JSONL authority leaf ...)
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_JSONL]
+    add x2, sp, #160
+    bl SYM(sys_statat)
+    tbnz x0, #63, 2f
+    add x9, sp, #160
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.eq 2f
+    add x0, sp, #64                 // jl_cpar
+    ldr x1, [sp, #80]               // jl_base
+    add x2, sp, #96                 // full_jsonl STR
+    bl f_join_c
+    ldp x0, x1, [sp, #96]
+    ADDR x2, f_desc_jsonl_auth
+    add x3, sp, #112                // desc STR
+    bl f_path_descriptor
+    ldr x9, [sp, #120]              // desc.n
+    add x0, x9, #(f_jl_uns_1_len + f_jl_uns_2_len + 2)
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ADDR x1, f_jl_uns_1
+    mov x2, #f_jl_uns_1_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #112]
+    bl f_copy_n
+    ADDR x1, f_jl_uns_2
+    mov x2, #f_jl_uns_2_len
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x1, x0, x21
+    stp x21, x1, [sp, #128]
+    ADDR x0, f_pfx_cfg_s
+    add x1, sp, #128
+    mov x2, x20
+    bl f_cat_pfx
+    mov x0, #1
+    b 9f
+2:  // 2. Check .br-jsonl-write-<hash>.lock
     mov x0, #1                      // jsonl-write authority
-    add x1, sp, #48
-    add x2, sp, #64
-    add x3, sp, #80
+    add x1, sp, #64
+    add x2, sp, #80
+    add x3, sp, #96
     bl f_authority_path
-    add x0, sp, #80
+    add x0, sp, #96
     ADDR x1, f_role_jsonl
     ADDR x2, f_desc_jsonl_auth
     mov x3, #1                      // has_path_word = 1
-    add x4, sp, #96
+    add x4, sp, #112
     bl f_check_lock_err_msg
     cbz x0, 8f
     ADDR x0, f_pfx_cfg_s
-    add x1, sp, #96
+    add x1, sp, #112
     mov x2, x20
     bl f_cat_pfx
     mov x0, #1
     b 9f
 8:  mov x0, #0
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(160 + STAT_STRUCT)
     ret
 END(file_check_jsonl_lock_err)
 

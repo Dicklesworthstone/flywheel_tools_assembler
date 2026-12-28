@@ -1372,13 +1372,24 @@ c_commit:
 51: cmn x0, #E_NOENT
     b.ne .Lpc_unlink_new
 
-52: // 5b. -shm
+52: // 5b. -shm (preserve orphaned symlink when creating fresh DB without JSONL, matching br quarantine_orphaned_sidecars)
     ldr x0, [sp, #200]
     add x0, x0, x23
     ADDR x1, c_suf_shm
     bl c_copy_c
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #200]
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    tbnz x0, #63, 53f
+    add x9, sp, #240
+    C_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #0120000               // S_IFLNK: leave symlink in place (with JSONL, KEEP_REBUILT already moved it to .br_recovery)
+    b.eq 53f
     ldr x0, [sp, #200]
     bl SYM(sys_unlink)
+53:
 
     // 5c. -journal (preserve dangling symlink matching br)
     ldr x0, [sp, #200]

@@ -1116,6 +1116,10 @@ FN(export_line_extra)
     tst w9, #IB_MINUTES
     b.eq .Lel_fld_next
 .Lel_fld_num:
+    ldr x0, [x19, x22]
+    mov x9, #(1 << 63)
+    cmp x0, x9
+    b.eq .Lel_fld_next
     bl ex_name
     ldr x0, [x19, x22]
     bl SYM(out_i64)
@@ -4341,5 +4345,442 @@ FN(export_certify_incremental)
     add sp, sp, #304
     ret
 END(export_certify_incremental)
+
+// ES_REC (96 bytes): one scanned JSONL line for export_strip_removed (ES_ID at offset 0 for ex_cmp_str)
+#define ES_ID        0      // STR (16)
+#define ES_LINE      16     // STR (16)
+#define ES_HEX       32     // uint8_t[64]
+#define ES_SIZE      96
+
+// ex_rcpt_find(x0 = JSONV_KV **ptrs, x1 = uint64_t cnt, x2 = const STR *id, x3 = STR *val_out) -> 1 found, 0 absent
+.p2align 2
+ex_rcpt_find:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // ptrs
+    mov x20, x1                     // hi
+    mov x21, x2                     // id
+    mov x22, x3                     // val_out
+    mov x23, #0                     // lo
+1:  cmp x23, x20
+    b.hs 8f
+    add x24, x23, x20
+    lsr x24, x24, #1
+    ldr x0, [x19, x24, lsl #3]      // &kv->key (offset 0)
+    mov x1, x21
+    bl SYM(k_compare)
+    cbz x0, 2f
+    tbz x0, #63, 3f
+    add x23, x24, #1
+    b 1b
+3:  mov x20, x24
+    b 1b
+2:  cbz x22, 4f
+    ldr x9, [x19, x24, lsl #3]
+    ldp x10, x11, [x9, #24]
+    stp x10, x11, [x22]
+4:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t export_strip_removed(const STR *old, const STR *removed, uint64_t rcnt, const DB *db, STR *out_or_conflict)
+// Certifies removed[] (dirty ephemeral/wisp IDs) against metadata['jsonl_row_hashes'] and removes matching
+// lines from old (returning sorted stripped JSONL).
+// Returns: 0 = none of removed[] in old or baseline (no-op); 1 = conflict (*out_or_conflict = id);
+//          2 = >=1 line removed & unimported=0; 3 = >=1 line removed & unimported=1; NOT_MINE on error.
+FN(export_strip_removed)
+    sub sp, sp, #320
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = old
+    // [sp, #104]      = removed
+    // [sp, #112]      = rcnt
+    // [sp, #120]      = db
+    // [sp, #128]      = out_or_conflict
+    // [sp, #136..151] = { JSONV_KV **rcpts, u64 rcpt_cnt }
+    // [sp, #152]      = ES_REC *recs
+    // [sp, #160]      = ES_REC **kept_ptrs
+    // [sp, #168]      = uint64_t kept_cnt
+    // [sp, #176]      = uint32_t *cur_hash
+    // [sp, #184]      = uint64_t cur_mask
+    // [sp, #192]      = uint8_t *seen_rem
+    // [sp, #200]      = uint64_t removed_in_old
+    // [sp, #208]      = uint64_t removed_in_base
+    // [sp, #216..231] = STR tmp_id
+    // [sp, #232]      = uint64_t tmp_flags
+    // [sp, #240..255] = STR tmp_val
+    // [sp, #256..287] = uint8_t sha32[32]
+    // [sp, #288]      = uint64_t seen_cnt
+
+    cbz x3, .Lsr_fail
+    cbz x4, .Lsr_fail
+    stp xzr, xzr, [x4]
+    cbz x2, .Lsr_none
+    cbz x1, .Lsr_fail
+    str x0, [sp, #96]
+    str x1, [sp, #104]
+    str x2, [sp, #112]
+    str x3, [sp, #120]
+    str x4, [sp, #128]
+    stp xzr, xzr, [sp, #136]
+    stp xzr, xzr, [sp, #152]
+    stp xzr, xzr, [sp, #168]
+    stp xzr, xzr, [sp, #184]
+    stp xzr, xzr, [sp, #200]
+    str xzr, [sp, #288]
+
+    // 1. Load baseline receipts
+    mov x0, x3
+    add x1, sp, #136
+    bl ex_receipts_json
+    cbnz x0, .Lsr_fail
+
+    // Allocate seen_rem[rcnt] (arena_alloc returns zeroed memory)
+    ldr x0, [sp, #112]
+    bl SYM(arena_alloc)
+    str x0, [sp, #192]
+
+    // 2. Check old file
+    ldr x9, [sp, #96]
+    cbz x9, .Lsr_chk_missing
+    ldp x19, x20, [x9]              // old->p, old->n
+    cbz x20, .Lsr_chk_missing
+    cbz x19, .Lsr_fail
+    mov x0, x19
+    mov x1, x20
+    bl SYM(k_utf8)
+    cbz x0, .Lsr_fail
+
+    // Count non-empty lines
+    add x21, x19, x20
+    mov x22, x19
+    mov x23, #0
+.Lsr_c1:
+    cmp x22, x21
+    b.hs .Lsr_c2
+    mov x0, x22
+    sub x1, x21, x22
+    bl SYM(k_line)
+    cbz x0, .Lsr_c1a
+    add x23, x23, #1
+.Lsr_c1a:
+    add x22, x22, x0
+    cmp x22, x21
+    b.hs .Lsr_c2
+    add x22, x22, #1
+    b .Lsr_c1
+.Lsr_c2:
+    cbz x23, .Lsr_chk_missing
+    mov x9, #(1 << 24)
+    cmp x23, x9
+    b.hi .Lsr_fail
+
+    mov x9, #ES_SIZE
+    mul x0, x23, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #152]              // recs
+    lsl x0, x23, #3
+    bl SYM(arena_alloc)
+    str x0, [sp, #160]              // kept_ptrs
+    lsl x9, x23, #1
+    mov x24, #16
+.Lsr_p2:
+    cmp x24, x9
+    b.hs .Lsr_p2d
+    lsl x24, x24, #1
+    b .Lsr_p2
+.Lsr_p2d:
+    sub x9, x24, #1
+    str x9, [sp, #184]              // cur_mask
+    lsl x0, x24, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #176]              // cur_hash
+
+    // 3. Scan every non-blank line
+    mov x22, x19                    // cur
+.Lsr_sl:
+    cmp x22, x21
+    b.hs .Lsr_chk_missing
+    mov x0, x22
+    sub x1, x21, x22
+    bl SYM(k_line)
+    add x23, x22, x0                // raw_end
+    mov x24, x23                    // next_cur
+    cmp x24, x21
+    b.hs 1f
+    add x24, x24, #1
+1:  mov x0, x22
+    mov x1, x23
+    bl ex_is_conflict
+    cbnz x0, .Lsr_fail
+    mov x0, x22
+    mov x1, x23
+    bl SYM(skip_white)
+    cmp x0, x23
+    b.hs .Lsr_sl_next
+    mov x0, x22
+    mov x1, x23
+    bl ex_trim_ascii
+    mov x26, x0                     // trim_start
+    mov x27, x1                     // trim_end
+    mov x0, x26
+    mov x1, x27
+    add x2, sp, #216
+    add x3, sp, #232
+    bl ex_scan_line
+    cbnz x0, .Lsr_fail
+
+    // Dup check via cur_hash
+    ldp x0, x1, [sp, #216]
+    bl SYM(k_hash)
+    ldr x28, [sp, #184]             // cur_mask
+    and x20, x0, x28
+    ldr x19, [sp, #176]             // cur_hash
+.Lsr_hl:
+    ldr w9, [x19, x20, lsl #2]
+    cbz w9, .Lsr_hs
+    sub x9, x9, #1
+    ldr x10, [sp, #152]
+    mov x11, #ES_SIZE
+    madd x10, x9, x11, x10
+    ldp x0, x11, [x10, #ES_ID]
+    ldp x1, x12, [sp, #216]
+    cmp x11, x12
+    b.ne .Lsr_hn
+    mov x2, x11
+    bl SYM(k_equal)
+    cbnz x0, .Lsr_fail
+.Lsr_hn:
+    add x20, x20, #1
+    and x20, x20, x28
+    b .Lsr_hl
+.Lsr_hs:
+    ldr x25, [sp, #288]             // seen_cnt
+    add w9, w25, #1
+    str w9, [x19, x20, lsl #2]
+    ldr x10, [sp, #152]
+    mov x11, #ES_SIZE
+    madd x28, x25, x11, x10         // ES_REC *rec
+    add x25, x25, #1
+    str x25, [sp, #288]
+    ldp x9, x10, [sp, #216]
+    stp x9, x10, [x28, #ES_ID]
+    sub x9, x27, x26
+    stp x26, x9, [x28, #ES_LINE]
+    mov x0, x26
+    mov x1, x9
+    add x2, sp, #256
+    bl SYM(sha256)
+    add x0, sp, #256
+    add x1, x28, #ES_HEX
+    bl SYM(hex32)
+
+    // Check if rec->ES_ID matches any removed[0..rcnt-1]
+    ldr x19, [sp, #104]             // removed
+    ldr x20, [sp, #112]             // rcnt
+    mov x25, #0                     // j
+.Lsr_rm_l:
+    cmp x25, x20
+    b.hs .Lsr_keep
+    add x9, x19, x25, lsl #4
+    ldp x0, x10, [x9]
+    ldp x1, x11, [x28, #ES_ID]
+    cmp x10, x11
+    b.ne .Lsr_rm_n
+    mov x2, x10
+    bl SYM(k_equal)
+    cbnz x0, .Lsr_rm_hit
+.Lsr_rm_n:
+    add x25, x25, #1
+    b .Lsr_rm_l
+
+.Lsr_rm_hit:
+    // Mark seen_rem[j] = 1 and certify current line sha256 == baseline[id]
+    ldr x9, [sp, #192]
+    mov w10, #1
+    strb w10, [x9, x25]
+    ldp x0, x1, [sp, #136]          // rcpts, rcpt_cnt
+    add x2, x28, #ES_ID
+    add x3, sp, #240
+    bl ex_rcpt_find
+    cbz x0, .Lsr_conflict_rec
+    ldp x1, x9, [sp, #240]
+    cmp x9, #64
+    b.ne .Lsr_conflict_rec
+    add x0, x28, #ES_HEX
+    mov x2, #64
+    bl SYM(k_equal)
+    cbz x0, .Lsr_conflict_rec
+    ldr x9, [sp, #200]
+    add x9, x9, #1
+    str x9, [sp, #200]
+    ldr x9, [sp, #208]
+    add x9, x9, #1
+    str x9, [sp, #208]
+    b .Lsr_sl_next
+
+.Lsr_keep:
+    ldr x9, [sp, #160]              // kept_ptrs
+    ldr x10, [sp, #168]             // kept_cnt
+    str x28, [x9, x10, lsl #3]
+    add x10, x10, #1
+    str x10, [sp, #168]
+
+.Lsr_sl_next:
+    mov x22, x24
+    b .Lsr_sl
+
+.Lsr_conflict_rec:
+    add x19, x28, #ES_ID
+.Lsr_conflict_str:
+    ldp x25, x26, [x19]
+    mov x0, x26
+    bl SYM(arena_alloc)
+    mov x27, x0
+    mov x1, x25
+    mov x2, x26
+    bl ex_memcpy
+    ldr x9, [sp, #128]
+    stp x27, x26, [x9]
+    mov x0, #1
+    b .Lsr_ret
+
+    // 4. Verify no unseen removed[j] still exists in baseline (absent from current, present in baseline -> conflict)
+.Lsr_chk_missing:
+    ldr x19, [sp, #104]             // removed
+    ldr x20, [sp, #112]             // rcnt
+    ldr x21, [sp, #192]             // seen_rem
+    mov x22, #0
+.Lsr_cm_l:
+    cmp x22, x20
+    b.hs .Lsr_after_cm
+    ldrb w9, [x21, x22]
+    cbnz w9, .Lsr_cm_n
+    ldp x0, x1, [sp, #136]
+    add x2, x19, x22, lsl #4
+    mov x3, #0
+    bl ex_rcpt_find
+    cbz x0, .Lsr_cm_n
+    add x19, x19, x22, lsl #4
+    b .Lsr_conflict_str
+.Lsr_cm_n:
+    add x22, x22, #1
+    b .Lsr_cm_l
+
+.Lsr_after_cm:
+    ldr x9, [sp, #200]              // removed_in_old
+    cbz x9, .Lsr_none
+
+    // 5. Sort kept_ptrs by ID
+    ldr x19, [sp, #160]             // kept_ptrs
+    ldr x20, [sp, #168]             // kept_cnt
+    cmp x20, #1
+    b.ls .Lsr_unimp
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, ex_cmp_str
+    bl ex_mergesort
+
+    // 6. Compute source_has_unimported_changes (0 or 1 in x28)
+.Lsr_unimp:
+    mov x28, #1                     // default unimported=1
+    ldr x9, [sp, #144]              // rcpt_cnt
+    ldr x10, [sp, #208]             // removed_in_base
+    sub x9, x9, x10
+    cmp x20, x9
+    b.ne .Lsr_join
+    mov x21, #0
+.Lsr_ui_l:
+    cmp x21, x20
+    b.hs .Lsr_ui_clean
+    ldr x22, [x19, x21, lsl #3]     // ES_REC *rec
+    ldp x0, x1, [sp, #136]
+    add x2, x22, #ES_ID
+    add x3, sp, #240
+    bl ex_rcpt_find
+    cbz x0, .Lsr_join
+    ldp x1, x9, [sp, #240]
+    cmp x9, #64
+    b.ne .Lsr_join
+    add x0, x22, #ES_HEX
+    mov x2, #64
+    bl SYM(k_equal)
+    cbz x0, .Lsr_join
+    add x21, x21, #1
+    b .Lsr_ui_l
+.Lsr_ui_clean:
+    mov x28, #0
+
+    // 7. Join kept_ptrs[0..kept_cnt-1] into *out_or_conflict
+.Lsr_join:
+    cbz x20, .Lsr_join_empty
+    mov x21, #0                     // i
+    mov x22, #0                     // total_len
+.Lsr_jl1:
+    cmp x21, x20
+    b.hs .Lsr_jalloc
+    ldr x23, [x19, x21, lsl #3]
+    ldr x9, [x23, #(ES_LINE + 8)]
+    add x22, x22, x9
+    add x22, x22, #1                // '\n'
+    add x21, x21, #1
+    b .Lsr_jl1
+.Lsr_jalloc:
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x24, x0                     // dst_start
+    mov x25, x0                     // cur
+    mov x21, #0
+.Lsr_jl2:
+    cmp x21, x20
+    b.hs .Lsr_jdone
+    ldr x23, [x19, x21, lsl #3]
+    ldp x1, x2, [x23, #ES_LINE]
+    mov x0, x25
+    add x25, x25, x2
+    bl ex_memcpy
+    mov w9, #'\n'
+    strb w9, [x25], #1
+    add x21, x21, #1
+    b .Lsr_jl2
+.Lsr_jdone:
+    ldr x9, [sp, #128]
+    stp x24, x22, [x9]
+    orr x0, x28, #2                 // 2 or 3
+    b .Lsr_ret
+.Lsr_join_empty:
+    ldr x9, [sp, #128]
+    stp xzr, xzr, [x9]
+    orr x0, x28, #2                 // 2 or 3
+    b .Lsr_ret
+
+.Lsr_none:
+    mov x0, #0
+    b .Lsr_ret
+.Lsr_fail:
+    mov x0, #NOT_MINE
+.Lsr_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #320
+    ret
+END(export_strip_removed)
 
 NOTE_STACK

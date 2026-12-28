@@ -635,6 +635,27 @@ check_priorities:
     b.eq 1f
     ldr x9, [x19, #RS_EXT]
     cbnz x9, 1f
+    ldr x9, [x19, #(RS_SET + S_FROM_DB)]
+    cbnz x9, 12f
+    ldr x11, [x19, #(RS_SET + S_COUNT)]     // `br` has just made its rows from the file: also for done ones
+    ldr x13, [x19, #RS_MARKS]
+    ldr x14, [x19, #RS_IS_EPIC]
+    ldr x15, [x19, #RS_HAS_OPEN_CHILD]
+    mov x9, #0
+11: cmp x9, x11
+    b.hs 8f
+    ldrb w10, [x14, x9]
+    ldrb w12, [x15, x9]
+    and w10, w10, w12
+    ldrb w12, [x13, x9]
+    orr w10, w10, w12
+    add x9, x9, #1
+    cbz w10, 11b
+    add x2, x19, #RS_PRIO_MASK
+    bl SYM(priority_filter)
+    cbnz x0, 9f
+    b 13f
+12:
     ldr x9, [x19, #RS_WAIT_OF]
     cbz x9, 1f
     ldr x9, [x19, #RS_NWAITS]
@@ -642,7 +663,7 @@ check_priorities:
 1:  add x2, x19, #RS_PRIO_MASK
     bl SYM(priority_filter)
     cbnz x0, 2f
-    ldr w9, [x19, #RS_PRIO_MASK]    // nothing asked for: any for `ready`, and none for `blocked`
+13: ldr w9, [x19, #RS_PRIO_MASK]    // nothing asked for: any for `ready`, and none for `blocked`
     ldr w10, [x19, #RS_IS_BLOCKED]
     orr w10, w9, w10
     cmp w10, #0

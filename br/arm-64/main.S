@@ -120,7 +120,12 @@ FN(br_main)
     b.hi 2f                         // wrong use: the message is in the note, and no command runs
     mov x20, #0
     b.eq 5f                         // help: the answer is there already
-    // each handler in the table: name, function
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_VERSION_FLAG
+    b.ne 10f
+    bl SYM(cmd_version_flag)
+    b 5f
+10: // each handler in the table: name, function
     ADDR x20, handlers
     ldr x21, [x19, #CTX_CMD]
     cbz x21, 8f

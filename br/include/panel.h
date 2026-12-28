@@ -9,7 +9,9 @@
 #define ST_DIM 2
 #define ST_ITALIC 4
 #define ST_UNDERLINE 8
+#define ST_STRIKE 16
 #define ST_COLOR(code, attributes) ((code) << 8 | (attributes))
+#define ST_BG(code) ((code) << 16)
 
 #define ST_NONE 0
 #define ST_SUCCESS ST_COLOR(32, ST_BOLD)

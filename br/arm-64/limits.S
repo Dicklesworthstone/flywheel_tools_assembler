@@ -790,4 +790,123 @@ FN(limits_panel)
     ret
 END(limits_panel)
 
+// ---- Rows that belong to an issue
+
+// each table that `br` looks at (find_post_import_fk_violation): the length of its name, the column with the id, the name
+RODATA
+lm_owned:
+    .byte 12, 0
+    .ascii "dependencies"
+    .byte 6, 0
+    .ascii "labels"
+    .byte 8, 1
+    .ascii "comments"
+    .byte 6, 1
+    .ascii "events"
+    .byte 12, 0
+    .ascii "dirty_issues"
+    .byte 13, 0
+    .ascii "export_hashes"
+    .byte 20, 0
+    .ascii "blocked_issues_cache"
+    .byte 14, 0
+    .ascii "child_counters"
+    .byte 14, 0
+    .ascii "close_metadata"
+    .byte 19, 1
+    .ascii "gate_result_history"
+    .byte 12, 0
+    .ascii "gate_results"
+    .byte 0, 0
+TEXT
+
+// lm_owned_found(DB_ROW *, u64 *): the index has it
+.p2align 2
+lm_owned_found:
+    mov x9, #1
+    str x9, [x1]
+    mov x0, #0
+    ret
+
+// lm_owned_row(DB_ROW *, OW *): 0 if there is the issue that this row belongs to, else NOT_MINE
+#define OW_DB 0
+#define OW_COLUMN 8
+#define OW_LAST 16          // STR: the id of the row before, which was found
+.p2align 2
+lm_owned_row:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR id, [sp, #48] = found
+    mov x20, x1
+    ldr x1, [x20, #OW_COLUMN]
+    add x2, sp, #32
+    bl SYM(row_text)
+    cmp x0, #0
+    b.le 9f
+    ldp x0, x2, [sp, #32]
+    ldp x1, x9, [x20, #OW_LAST]
+    cmp x2, x9
+    b.ne 1f
+    cbz x2, 1f
+    bl SYM(k_equal)
+    cbnz x0, 8f
+1:  str xzr, [sp, #48]
+    ldr x0, [x20, #OW_DB]
+    ldr w1, [x0, #DB_ROOT_IDX_ISSUES_ID]
+    ldp x2, x3, [sp, #32]
+    ADDR x4, lm_owned_found
+    add x5, sp, #48
+    bl SYM(index_seek)
+    cbnz x0, 9f
+    ldr x9, [sp, #48]
+    cbz x9, 9f
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [x20, #OW_LAST]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t rows_owned(const DB *db): 0 if each row that belongs to an issue has one, or NOT_MINE
+//   x19 DB  x20 the next table's name
+FN(rows_owned)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR name, u64 the table's first page. [sp, #56] = OW
+    mov x19, x0
+    ADDR x20, lm_owned
+1:  ldrb w9, [x20]
+    cbz w9, 8f
+    ldrb w10, [x20, #1]
+    add x11, x20, #2
+    add x20, x11, x9
+    stp x11, x9, [sp, #32]
+    str xzr, [sp, #48]
+    stp x19, x10, [sp, #56]
+    stp xzr, xzr, [sp, #72]
+    mov x0, x19
+    mov w1, #1                      // sqlite_master
+    ADDR x2, lm_table_row
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr w1, [sp, #48]
+    cbz w1, 1b
+    mov x0, x19
+    ADDR x2, lm_owned_row
+    add x3, sp, #56
+    bl SYM(tree_walk)
+    cbz x0, 1b
+9:  mov x0, #NOT_MINE
+    b 10f
+8:  mov x0, #0
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(rows_owned)
+
 NOTE_STACK

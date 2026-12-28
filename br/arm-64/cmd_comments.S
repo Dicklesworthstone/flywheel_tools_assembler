@@ -5,6 +5,8 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "line.h"
+#include "panel.h"
+#include "db.h"
 
 #define CA_MOST_TEXT 10485760
 
@@ -40,7 +42,8 @@
 #define CA_ERR_MSG   952    // STR (16) (use ldr/str, >= 504)
 #define CA_IO_ERR    968    // i64 (neg errno for CF_IO)
 #define CA_ERR_IS_F  976    // u64 (1 if --file disk, 0 if stdin "-")
-#define CA_SIZE      992
+#define CA_RICH      984    // u64 (0 plain, 1 rich no color, 2 rich color)
+#define CA_SIZE      1008
 
 #define CF_NO_TEXT   1
 #define CF_BLANK     2
@@ -75,6 +78,9 @@ TEXT_LIT ca_j_cat,      ",\"created_at\":"
 TEXT_LIT ca_j_end,      "}\n"
 TEXT_LIT ca_t_added,    "Comment added to "
 TEXT_LIT ca_t_nl,       "\n"
+TEXT_LIT ca_r_chk,      "\xe2\x9c\x93 "
+TEXT_LIT ca_r_added,    "Added comment to "
+TEXT_LIT ca_r_just_now, " \xe2\x80\xa2 just now"
 TEXT_LIT ca_unknown,    "unknown"
 ca_f_text:       .asciz "text"
 ca_f_file:       .asciz "file"
@@ -168,10 +174,19 @@ ca_resolve_id:
     mov x2, x24
     mov x3, x21
     bl SYM(issue_one)
+    cbz x0, 3f
     cmn x0, #1
-    b.eq .cr_fail
-    cbnz x0, 20f
-    mov x0, #0
+    b.ne 20f
+    // If tree_seek hit successor-page miss on DB_ROOT_ISSUES, fall through to issue_all (write_one handles under locks)
+    ldr x0, [x19, #SU_OPENED]
+    cbz x0, .cr_fail
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(db_get_seek_miss)
+    cbz x0, .cr_fail
+    b 20f
+3:  mov x0, #0
     b .cr_ret
 
 20: // Full resolution via issue_all + id_resolve (ids.S: padded, prefixless, case-insensitive, unique partial)
@@ -192,8 +207,30 @@ ca_resolve_id:
     ldp x1, x2, [sp, #(80 + IDR_ID)]
     mov x3, x21
     bl SYM(issue_one)
-    cbnz x0, .cr_fail
-    ldr w9, [x21, #I_BITS]
+    cbz x0, 25f
+    cmp x0, #1
+    b.eq 22f                        // unaddressable in table_seek (e.g. wide_low/rows_turned): br's R/W pre-txn id_exists succeeds!
+    ldr x0, [x19, #SU_OPENED]
+    cbz x0, .cr_fail
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(db_get_seek_miss)
+    cbz x0, .cr_fail
+22: // Copy matched issue from all_set[IDR_INDEX] into *out (write_one re-checks via tree_seek under locks)
+    ldr x9, [sp, #(80 + IDR_INDEX)]
+    ldr x10, [x22, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x9, x9, x11, x10
+    mov x10, #0
+23: add x11, x9, x10
+    ldp q0, q1, [x11]
+    add x11, x21, x10
+    stp q0, q1, [x11]
+    add x10, x10, #32
+    cmp x10, #ISSUE_SIZE
+    b.lo 23b
+25: ldr w9, [x21, #I_BITS]
     tbnz w9, #2, .cr_fail
     ldp x0, x1, [x21, #I_ID]
     bl SYM(id_is_wisp)
@@ -813,6 +850,8 @@ ca_apply:
     str xzr, [x22, #(C_ORDER + 8)]  // ns = 0
 
     // Determine comment ID (and write DB rows if ch->pager != 0)
+    // [sp, #136] = skip_updated_at (1 if change_comment saw table_seek NotFound and updated 0 rows of issues)
+    str xzr, [sp, #136]
     ldr x9, [x20, #CH_PAGER]
     cbz x9, .cap_nodb_id
 
@@ -821,7 +860,8 @@ ca_apply:
     mov x2, x22                     // const COMMENT *
     add x3, sp, #128                // uint64_t *id
     bl SYM(change_comment)
-    cbnz x0, .cap_ret
+    tbnz x0, #63, .cap_ret
+    str x0, [sp, #136]              // 0 = normal, 1 = issues row not updated -> preserve updated_at
     ldr x23, [sp, #128]             // new_id
     b .cap_append
 
@@ -882,7 +922,9 @@ ca_apply:
     str x26, [x19, #I_COMMENTS]
     str w25, [x19, #I_NCOMMENTS]
 
-    // Update issue updated_at (STR + numeric sec/ns + clear I_RAW bit 13 = I_UPDATED_AT/16)
+    // Update issue updated_at unless change_comment updated 0 rows of issues (table_seek NotFound)
+    ldr x9, [sp, #136]
+    cbnz x9, 12f
     ldp x9, x10, [sp, #96]
     stp x9, x10, [x19, #I_UPDATED_AT]
     ldr x9, [x20, #CH_NOW]
@@ -894,7 +936,7 @@ ca_apply:
     ldr x10, [x19, #I_RAW]
     bic x10, x10, x9
     str x10, [x19, #I_RAW]
-
+12:
     // Save results in ctx for Step 5 answer
     str x23, [x21, #CA_NEW_ID]
     ldp x9, x10, [sp, #112]
@@ -945,14 +987,6 @@ FN(cmd_comments_add)
 
     // Reject options not yet handled by write_one
     add x0, x19, #CA_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .ca_not_mine
-    add x0, x19, #CA_LINE
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .ca_not_mine
-    add x0, x19, #CA_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .ca_not_mine
@@ -965,14 +999,14 @@ FN(cmd_comments_add)
     str w11, [x19, #CA_IS_QUIET]
 
     // --no-auto-import and --allow-stale are handled cleanly by rows.S + write.S::w_db_export.
-2:  // If plain text output (neither --json nor -q) and stdout is a TTY -> rich panel (NOT_MINE)
+2:  // Determine rich TTY mode before touching disk
     ldr w10, [x19, #CA_IS_JSON]
     cbnz w10, 3f
     ldr w11, [x19, #CA_IS_QUIET]
     cbnz w11, 3f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .ca_not_mine
+    bl SYM(rich_mode)
+    tbnz x0, #63, .ca_not_mine
+    str x0, [x19, #CA_RICH]
 
 3:  // Must have at least 1 positional word (the issue ID)
     ldr w21, [x19, #(CA_LINE + L_NWORDS)]
@@ -1143,17 +1177,23 @@ FN(cmd_comments_add)
     mov x0, #0
     b .ca_ret
 
-40: // Plain text (unless -q)
+40: // Plain or rich text (unless -q)
     ldr w9, [x19, #CA_IS_QUIET]
     cbnz w9, 45f
+    ldr x9, [x19, #CA_RICH]
+    cbnz x9, 42f
     ADDR x0, ca_t_added
     mov x1, #ca_t_added_len
     bl SYM(out_bytes)
     ldp x0, x1, [x19, #CA_OUT_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, ca_t_nl
     mov x1, #ca_t_nl_len
     bl SYM(out_bytes)
+    b 45f
+42: mov x0, x19
+    bl ca_emit_rich
 45: mov x0, #0
     b .ca_ret
 
@@ -1166,5 +1206,82 @@ FN(cmd_comments_add)
     ldp x29, x30, [sp], #64
     ret
 END(cmd_comments_add)
+
+// ca_emit_rich(x0 = CA_CTX *): render_comment_added_rich (comments.rs:368)
+.p2align 2
+ca_emit_rich:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR scratch
+    mov x19, x0
+
+    mov x0, #ST_SUCCESS
+    ADDR x1, ca_r_chk
+    mov x2, #ca_r_chk_len
+    bl SYM(out_styled)
+    mov x0, #ST_SUCCESS
+    ADDR x1, ca_r_added
+    mov x2, #ca_r_added_len
+    bl SYM(out_styled)
+
+    ldp x9, x10, [x19, #CA_OUT_ID]
+    stp x9, x10, [sp, #32]
+    add x0, sp, #32
+    bl SYM(text_clean)
+    mov x0, #ST_SECTION
+    ldp x1, x2, [sp, #32]
+    bl SYM(out_styled)
+
+    ADDR x0, ca_t_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+
+    ldp x9, x10, [x19, #CA_AUTHOR]
+    stp x9, x10, [sp, #32]
+    add x0, sp, #32
+    bl SYM(text_clean)
+    ldr x20, [sp, #40]              // cleaned author len
+    add x0, x20, #1
+    bl SYM(arena_alloc)
+    mov w9, #'@'
+    strb w9, [x0]
+    ldr x10, [sp, #32]
+    mov x11, #0
+1:  cmp x11, x20
+    b.hs 2f
+    ldrb w12, [x10, x11]
+    add x13, x11, #1
+    strb w12, [x0, x13]
+    add x11, x11, #1
+    b 1b
+2:  mov x1, x0
+    add x2, x20, #1
+    mov x0, #ST_GREEN
+    bl SYM(out_styled)
+
+    mov x0, #ST_MUTED
+    ADDR x1, ca_r_just_now
+    mov x2, #ca_r_just_now_len
+    bl SYM(out_styled)
+
+    ADDR x0, ca_t_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+
+    ldp x0, x1, [x19, #CA_TEXT]
+3:  cbz x1, 4f
+    add x9, x0, x1
+    ldurb w10, [x9, #-1]
+    cmp w10, #'\n'
+    b.ne 4f
+    sub x1, x1, #1
+    b 3b
+4:  mov x2, #1
+    bl SYM(out_clean)
+
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
 
 NOTE_STACK

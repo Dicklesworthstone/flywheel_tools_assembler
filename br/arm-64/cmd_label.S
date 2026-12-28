@@ -1333,7 +1333,7 @@ lbl_change_cb:
     add x0, x19, #WC_CHANGE
     ldr x1, [x26, #UQ_BEFORE]
     ldr x2, [x26, #UQ_AFTER]
-    bl SYM(change_issue)
+    bl SYM(change_touch)
     cbnz x0, .lcc_not_mine
 47: add x25, x25, #1
     b 46b
@@ -2328,7 +2328,7 @@ lbl_rename_cb:
     add x0, x19, #WC_CHANGE
     ldr x1, [x26, #LRI_BEFORE]
     mov x2, x27
-    bl SYM(change_issue)
+    bl SYM(change_touch)
     cbnz x0, .lrc_not_mine
 
     // 9b. Drop old 3 label index entries for (issue_id, old_name, rowid)

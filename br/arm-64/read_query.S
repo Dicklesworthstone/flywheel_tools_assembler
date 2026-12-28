@@ -1598,10 +1598,6 @@ FN(cmd_query_list)
     ldr w9, [x19, #(RQ_LINE + L_NWORDS)]
     cbnz w9, .Lcql_nm
     add x0, x19, #RQ_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .Lcql_nm
-    add x0, x19, #RQ_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .Lcql_nm
@@ -2138,10 +2134,6 @@ FN(cmd_query_run)
     ldr w9, [x19, #(RQ_LINE + L_NWORDS)]
     cmp w9, #1
     b.ne .Lcqr_nm
-    add x0, x19, #RQ_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .Lcqr_nm
     add x0, x19, #RQ_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)

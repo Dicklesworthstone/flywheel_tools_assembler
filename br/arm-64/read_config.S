@@ -2279,7 +2279,13 @@ rc_probe_db:
     cbnz w20, 02f
     ldr x9, [x19, #(RC_SETUP + SU_DB + 8)]
     cbz x9, 02f
-    add x0, x19, #RC_SETUP
+    ldr x0, [x19, #RC_EFF_DB]
+    add x1, sp, #32
+    bl SYM(sys_stat)
+    cbnz x0, 01f
+    ldr x9, [sp, #(32 + STAT_SIZE_OFF)]
+    cbz x9, 02f                     // br locks nothing for a file of 0 bytes
+01: add x0, x19, #RC_SETUP
     bl SYM(read_watch)
 02: // Open via heal_open_any_schema (supports v12/v18/v19/v20 without upgrading!)
     ldr x0, [x19, #RC_EFF_DB]

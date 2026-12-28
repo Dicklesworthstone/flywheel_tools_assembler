@@ -17148,7 +17148,7 @@ RODATA
 p_readers:
     .byte CMD_LIST, CMD_SEARCH, CMD_SHOW, CMD_BLOCKED, CMD_READY, CMD_COMMENTS, CMD_COMMENTS_LIST, CMD_DEP_LIST, CMD_DEP_TREE, CMD_DEP_CYCLES
     .byte CMD_GRAPH, CMD_COUNT, CMD_STALE, CMD_STATS, CMD_STATUS, CMD_LINT, CMD_ORPHANS, CMD_CHANGELOG, CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY, CMD_CAPACITY_EXEMPTIONS
-    .byte CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_QUERY_LIST, CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_QUERY_DELETE, CMD_SYNC, 0xff
+    .byte CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_RENAME, CMD_QUERY_LIST, CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_QUERY_DELETE, CMD_SYNC, 0xff
 p_cap_hint: .asciz "Drain the named queue before admitting fresh work; inspect it with `br list --status <status>`."
 p_ce_adm_dup1: .asciz "capacity admission rule name '"
 p_ce_adm_empty: .asciz "capacity admission rule name cannot be empty"

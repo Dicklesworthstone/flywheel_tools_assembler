@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "line.h"
+#include "panel.h"
 
 // WRITE_CTX offsets (matching write.S)
 #define WC_SET          0       // SET *
@@ -70,6 +71,8 @@
 #define DL_PRECHECK     344     // u64 (1 during pre-lock read-only capability check)
 #define DL_LABELS_REM   352     // u64
 #define DL_EVENTS_REM   360     // u64
+#define DL_IS_RICH      368     // u64 (0 plain, 1 rich TTY)
+#define DL_SET          376     // SET * (arena copy of WC_SET for rich titles)
 #define DL_SIZE         384
 
 RODATA
@@ -131,6 +134,33 @@ TEXT_LIT dl_t_pdry_hdr2,    " tombstone(s):\n"
 TEXT_LIT dl_t_p_none,       "\xe2\x9c\x93 No tombstones to purge.\n"
 TEXT_LIT dl_t_p_hdr1,       "\xe2\x9c\x93 Purged "
 TEXT_LIT dl_t_p_hdr2,       " tombstone(s)\n"
+TEXT_LIT dl_t_p_none_body,  "No tombstones to purge.\n"
+TEXT_LIT dl_t_p_hdr1_body,  "Purged "
+// Rich panel literals
+TEXT_LIT dl_r_nl2,          "\n\n"
+TEXT_LIT dl_r_prev_hdr,     "The following issues depend on issues being deleted:\n\n"
+TEXT_LIT dl_r_prev_bul,     "  \xe2\x80\xa2 "
+TEXT_LIT dl_r_prev_ext,     " additional issue(s) transitively affected by --cascade:\n\n"
+TEXT_LIT dl_r_arrow,        "  \xe2\x86\xb3 "
+TEXT_LIT dl_r_prev_hint,    "Use --force to orphan these dependents, or --cascade to delete them recursively.\n"
+TEXT_LIT dl_r_prev_c1,      "--cascade would delete "
+TEXT_LIT dl_r_prev_c2,      " total dependent(s).\n"
+TEXT_LIT dl_r_prev_no,      "No changes made (preview mode)."
+TEXT_LIT dl_r_prev_title,   "\xe2\x9a\xa0 Blocked by Dependents"
+TEXT_LIT dl_r_dry_hdr1,     "Would delete "
+TEXT_LIT dl_r_dry_hdr2,     " issue(s):\n\n"
+TEXT_LIT dl_r_dry_x,        "  \xe2\x9c\x97 "
+TEXT_LIT dl_r_dry_c1,       "Would cascade delete "
+TEXT_LIT dl_r_dry_c2,       " dependent(s):\n\n"
+TEXT_LIT dl_r_dry_o1,       "Would orphan "
+TEXT_LIT dl_r_warn_bul,     "  \xe2\x9a\xa0 "
+TEXT_LIT dl_r_dry_title,    "\xf0\x9f\x93\x8b Dry Run Preview"
+TEXT_LIT dl_r_res_hdr1,     "Deleted "
+TEXT_LIT dl_r_res_chk,      "  \xe2\x9c\x93 "
+TEXT_LIT dl_r_res_d1,       "Removed "
+TEXT_LIT dl_r_res_d2,       " dependency link(s)"
+TEXT_LIT dl_r_res_o1,       "Orphaned "
+TEXT_LIT dl_r_res_title,    "\xf0\x9f\x97\x91 Delete Complete"
 dl_lit_routes_suf:          .ascii "/routes.jsonl"
 
 .macro LPUT lit
@@ -690,10 +720,14 @@ dl_clear_last_touched:
 // SECTION 2: Graph helpers (direct_deps, full_cascade, valid bond checks)
 // ============================================================================
 
-// dl_is_valid_target(x0 = const SET *set, x1 = p, x2 = n) -> x0 = 1 if in set or external:, else 0.
+// dl_is_valid_target(x0 = const SET *set, x1 = p, x2 = n) -> x0 = 1 if in set or external: (in a database, any), else 0.
 .p2align 2
 dl_is_valid_target:
-    stp x29, x30, [sp, #-32]!
+    ldr x9, [x0, #S_FROM_DB]
+    cbz x9, 1f
+    mov x0, #1
+    ret
+1:  stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x1
@@ -713,7 +747,7 @@ dl_is_valid_target:
 
 // dl_direct_deps_mark(x0 = const SET *set, x1 = const uint8_t *in_targets, x2 = uint8_t *mark_out):
 // Sets mark_out[i] = 1 for every non-target issue i that directly depends on in_targets
-// (blocking edge i -> target, OR parent-child edge target -> i; S29.11 / Deleting.antt).
+// (blocking edge i -> target, OR parent-child edge target -> i; S29.11 / Deleting.antt). 0, or NOT_MINE.
 .p2align 2
 dl_direct_deps_mark:
     stp x29, x30, [sp, #-96]!
@@ -769,18 +803,27 @@ dl_direct_deps_mark:
     mov x0, x19
     ldp x1, x2, [x27, #D_TARGET]
     bl SYM(set_find)
-    tbnz x0, #63, 7f
+    tbnz x0, #63, 65f
     ldrb w9, [x20, x0]
     cbnz w9, 7f
     mov w9, #1
     strb w9, [x21, x0]
+    b 7f
+65: ldr x9, [x19, #S_FROM_DB]       // a parent outside, or one that isn't there: `br` counts it, too, and a mark has no place for it
+    cbnz x9, 66f
+    ldp x0, x1, [x27, #D_TARGET]
+    bl SYM(id_is_external)
+    cbz x0, 7f
+66: mov x0, #NOT_MINE
+    b 95f
 7:  add x27, x27, #DEP_SIZE
     sub w28, w28, #1
     b 4b
 8:  add x24, x24, #1
     b 3b
 
-9:  ldp x27, x28, [sp, #80]
+9:  mov x0, #0
+95: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -1234,6 +1277,24 @@ dl_write_cb:
     mov x20, x1                     // ctx
     str xzr, [x20, #DL_LABELS_REM]
     str xzr, [x20, #DL_EVENTS_REM]
+    cbz x19, 01f                    // the look at the arguments alone (WRF_ARGS) has no WRITE_CTX
+    ldr x9, [x20, #DL_PRECHECK]
+    cbnz x9, 01f
+    ldr x9, [x19, #WC_SET]
+    cbz x9, 01f
+    mov x0, #SET_SIZE
+    bl SYM(arena_alloc)
+    ldr x9, [x19, #WC_SET]
+    ldp x10, x11, [x9, #0]
+    stp x10, x11, [x0, #0]
+    ldp x10, x11, [x9, #16]
+    stp x10, x11, [x0, #16]
+    ldp x10, x11, [x9, #32]
+    stp x10, x11, [x0, #32]
+    ldp x10, x11, [x9, #48]
+    stp x10, x11, [x0, #48]
+    str x0, [x20, #DL_SET]
+01:
 
     // ---- 0. Load & validate .beads/policy.yaml (before ID resolution, emitting GH #515 warnings) ----
     cbz x19, 05f                    // WRF_ARGS
@@ -1490,6 +1551,7 @@ dl_write_cb:
     ldr x1, [sp, #200]
     ldr x2, [sp, #208]
     bl dl_direct_deps_mark
+    cbnz x0, .dlc_not_mine
     mov x0, x22
     ldr x1, [sp, #208]
     add x2, x20, #DL_BLOCKED
@@ -1520,6 +1582,7 @@ dl_write_cb:
     mov x1, x26                     // in_all
     mov x2, x24                     // tmp_mark
     bl dl_direct_deps_mark
+    cbnz x0, .dlc_not_mine
     ldr x27, [sp, #224]             // in_extra
     mov x28, #0                     // added = 0
     mov x9, #0
@@ -2243,13 +2306,18 @@ FN(cmd_delete)
     bl dl_open_setup
     cbnz x0, .cdel_not_mine
 
-    // Refuse rich TTY panels (panel.S not in HEAD)
+    // Determine rich TTY mode and terminal width before touching disk
     ldr x9, [x19, #DL_IS_JSON]
     ldr x10, [x19, #DL_IS_QUIET]
     orr x9, x9, x10
     cbnz x9, 4f
-    bl dl_is_rich_tty
-    cbnz x0, .cdel_not_mine
+    bl SYM(rich_mode)
+    tbnz x0, #63, .cdel_not_mine
+    cbz x0, 4f
+    bl SYM(rich_width)
+    tbnz x0, #63, .cdel_not_mine
+    mov x9, #1
+    str x9, [x19, #DL_IS_RICH]
 
 4:  mov x0, x19
     bl dl_precheck
@@ -2356,7 +2424,7 @@ FN(cmd_delete)
     LPUT dl_j_arr_end
     b .cdel_ok
 
-40: // ==== Plain text output ====
+40: // ==== Human (plain or rich) output ====
     cmp x20, #DL_MODE_PREVIEW
     b.eq 50f
     cmp x20, #DL_MODE_DRY
@@ -2368,8 +2436,13 @@ FN(cmd_delete)
     cmp x20, #DL_MODE_PURGE
     b.eq 76f
 
-    // DL_MODE_SOFT or DL_MODE_HARD: result_text
-    LPUT dl_t_res_hdr1
+    // DL_MODE_SOFT or DL_MODE_HARD: result_text or rich panel
+    ldr x9, [x19, #DL_IS_RICH]
+    cbz x9, 41f
+    mov x0, x19
+    bl dl_emit_result_rich
+    b .cdel_ok
+41: LPUT dl_t_res_hdr1
     ldr x0, [x19, #DL_NFINAL]
     bl SYM(out_u64)
     LPUT dl_t_res_hdr2
@@ -2393,8 +2466,13 @@ FN(cmd_delete)
     bl dl_out_bullets
     b .cdel_ok
 
-50: // Preview text
-    LPUT dl_t_prev_hdr
+50: // Preview text or rich panel
+    ldr x9, [x19, #DL_IS_RICH]
+    cbz x9, 51f
+    mov x0, x19
+    bl dl_emit_preview_rich
+    b .cdel_ok
+51: LPUT dl_t_prev_hdr
     ldr x0, [x19, #DL_BLOCKED]
     ldr x1, [x19, #DL_NBLOCKED]
     bl dl_out_bullets
@@ -2419,7 +2497,8 @@ FN(cmd_delete)
     LPUT dl_t_bullet
     add x9, x23, x24, lsl #4
     ldp x0, x1, [x9]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     LPUT dl_t_nl
 53: add x24, x24, #1
     b 52b
@@ -2429,7 +2508,13 @@ FN(cmd_delete)
     LPUT dl_t_prev_foot2
     b .cdel_ok
 
-60: // Dry-run text (explicit IDs)
+60: // Dry-run text (explicit IDs) or rich panel
+    ldr x9, [x19, #DL_IS_RICH]
+    cbz x9, 605f
+    mov x0, x19
+    bl dl_emit_dry_rich
+    b .cdel_ok
+605:
     LPUT dl_t_dry_hdr1
     ldr x0, [x19, #DL_NIDS]
     bl SYM(out_u64)
@@ -2443,7 +2528,8 @@ FN(cmd_delete)
     LPUT dl_t_bullet
     add x9, x21, x24, lsl #4
     ldp x0, x1, [x9]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     LPUT dl_t_colsp
     add x9, x23, x24, lsl #4
     ldp x0, x1, [x9]
@@ -2477,6 +2563,10 @@ FN(cmd_delete)
 70: // Purge dry-run text
     ldr x21, [x19, #DL_NFINAL]
     cbnz x21, 71f
+    ldr x9, [x19, #DL_IS_RICH]
+    cbz x9, 705f
+    bl SYM(out_info)
+705:
     LPUT dl_t_pdry_none
     b .cdel_ok
 71: LPUT dl_t_pdry_hdr1
@@ -2489,10 +2579,25 @@ FN(cmd_delete)
     b .cdel_ok
 
 75: // Purge empty text
+    ldr x9, [x19, #DL_IS_RICH]
+    cbz x9, 755f
+    bl SYM(out_success)
+    LPUT dl_t_p_none_body
+    b .cdel_ok
+755:
     LPUT dl_t_p_none
     b .cdel_ok
 
 76: // Purge non-empty text
+    ldr x9, [x19, #DL_IS_RICH]
+    cbz x9, 765f
+    bl SYM(out_success)
+    LPUT dl_t_p_hdr1_body
+    ldr x0, [x19, #DL_NFINAL]
+    bl SYM(out_u64)
+    LPUT dl_t_p_hdr2
+    b .cdel_ok
+765:
     LPUT dl_t_p_hdr1
     ldr x0, [x19, #DL_NFINAL]
     bl SYM(out_u64)
@@ -2513,5 +2618,474 @@ FN(cmd_delete)
     ldp x29, x30, [sp], #64
     ret
 END(cmd_delete)
+
+// dl_add_id_title(x0 = TXT *t, x1 = SET *set, x2 = const STR *id, x3 = show_title):
+// Appends styled ID (ST_SECTION), optional ": " (ST_DIM) + cleaned title (PC_PLAIN), and "\n".
+.p2align 2
+dl_add_id_title:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR scratch (id)
+    // [sp, #64..79] = STR title
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+
+    ldp x9, x10, [x21]
+    stp x9, x10, [sp, #48]
+    add x0, sp, #48
+    bl SYM(text_clean)
+    mov x0, x19
+    mov x1, #ST_SECTION
+    ldp x2, x3, [sp, #48]
+    bl SYM(txt_add)
+
+    cbz x22, 5f
+    cbz x20, 5f
+    mov x0, x20
+    ldp x1, x2, [x21]
+    bl SYM(set_find)
+    tbnz x0, #63, 5f
+    ldr x9, [x20, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x0, x0, x10, x9
+    mov x1, #I_TITLE
+    add x2, sp, #64
+    bl SYM(issue_text)
+    cbnz x0, 5f
+    add x0, sp, #64
+    bl SYM(text_clean)
+    mov x0, x19
+    mov x1, #ST_DIM
+    ADDR x2, dl_t_colsp
+    mov x3, #dl_t_colsp_len
+    bl SYM(txt_add)
+    mov x0, x19
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #64]
+    bl SYM(txt_add)
+
+5:  mov x0, x19
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dl_emit_preview_rich(x0 = DL_CTX *ctx): render_dependents_warning_rich (delete.rs:931)
+.p2align 2
+dl_emit_preview_rich:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    ldr x25, [x19, #DL_SET]
+
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_prev_hdr
+    mov x3, #dl_r_prev_hdr_len
+    bl SYM(txt_add)
+
+    ldr x21, [x19, #DL_BLOCKED]
+    ldr x22, [x19, #DL_NBLOCKED]
+    mov x23, #0
+1:  cmp x23, x22
+    b.hs 2f
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_prev_bul
+    mov x3, #dl_r_prev_bul_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x25
+    add x2, x21, x23, lsl #4
+    mov x3, #1
+    bl dl_add_id_title
+    add x23, x23, #1
+    b 1b
+
+2:  ldr x24, [x19, #DL_NCASC]
+    cmp x24, x22
+    b.ls 5f
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_WARNING
+    bl SYM(txt_open)
+    mov x0, x20
+    sub x1, x24, x22
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, dl_r_prev_ext
+    mov x2, #dl_r_prev_ext_len
+    bl SYM(txt_put)
+    ldr x21, [x19, #DL_CASC]
+    mov x23, #0
+3:  cmp x23, x24
+    b.hs 5f
+    ldr x0, [x19, #DL_BLOCKED]
+    mov x1, x22
+    add x9, x21, x23, lsl #4
+    ldp x2, x3, [x9]
+    bl dl_strs_has
+    cbnz x0, 4f
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_arrow
+    mov x3, #dl_r_arrow_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x25
+    add x2, x21, x23, lsl #4
+    mov x3, #1
+    bl dl_add_id_title
+4:  add x23, x23, #1
+    b 3b
+
+5:  mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_prev_hint
+    mov x3, #dl_r_prev_hint_len
+    bl SYM(txt_add)
+    cbz x24, 6f
+    mov x0, x20
+    mov x1, #ST_DIM
+    bl SYM(txt_open)
+    mov x0, x20
+    ADDR x1, dl_r_prev_c1
+    mov x2, #dl_r_prev_c1_len
+    bl SYM(txt_put)
+    mov x0, x20
+    mov x1, x24
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, dl_r_prev_c2
+    mov x2, #dl_r_prev_c2_len
+    bl SYM(txt_put)
+6:  mov x0, x20
+    mov x1, #ST_MUTED
+    ADDR x2, dl_r_prev_no
+    mov x3, #dl_r_prev_no_len
+    bl SYM(txt_add)
+
+    mov x0, #ST_WARNING
+    ADDR x1, dl_r_prev_title
+    mov x2, #dl_r_prev_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dl_emit_dry_rich(x0 = DL_CTX *ctx): render_dry_run_rich (delete.rs:1027)
+.p2align 2
+dl_emit_dry_rich:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ldr x24, [x19, #DL_SET]
+
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_dry_hdr1
+    mov x3, #dl_r_dry_hdr1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #DL_NIDS]
+    bl SYM(txt_number)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_dry_hdr2
+    mov x3, #dl_r_dry_hdr2_len
+    bl SYM(txt_add)
+
+    ldr x21, [x19, #DL_IDS]
+    ldr x22, [x19, #DL_NIDS]
+    mov x23, #0
+1:  cmp x23, x22
+    b.hs 2f
+    mov x0, x20
+    mov x1, #ST_ERROR
+    ADDR x2, dl_r_dry_x
+    mov x3, #dl_r_dry_x_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x24
+    add x2, x21, x23, lsl #4
+    mov x3, #1
+    bl dl_add_id_title
+    add x23, x23, #1
+    b 1b
+
+2:  ldr x9, [x19, #DL_CASCADE]
+    cbz x9, 4f
+    ldr x22, [x19, #DL_NCASC]
+    cbz x22, 4f
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_dry_c1
+    mov x3, #dl_r_dry_c1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    bl SYM(txt_open)
+    mov x0, x20
+    mov x1, x22
+    bl SYM(txt_number)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_dry_c2
+    mov x3, #dl_r_dry_c2_len
+    bl SYM(txt_add)
+    ldr x21, [x19, #DL_CASC]
+    mov x23, #0
+3:  cmp x23, x22
+    b.hs 4f
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_arrow
+    mov x3, #dl_r_arrow_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x24
+    add x2, x21, x23, lsl #4
+    mov x3, #1
+    bl dl_add_id_title
+    add x23, x23, #1
+    b 3b
+
+4:  ldr x22, [x19, #DL_NORPHANS]
+    cbz x22, 6f
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_dry_o1
+    mov x3, #dl_r_dry_o1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    bl SYM(txt_open)
+    mov x0, x20
+    mov x1, x22
+    bl SYM(txt_number)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_dry_c2
+    mov x3, #dl_r_dry_c2_len
+    bl SYM(txt_add)
+    ldr x21, [x19, #DL_ORPHANS]
+    mov x23, #0
+5:  cmp x23, x22
+    b.hs 6f
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_warn_bul
+    mov x3, #dl_r_warn_bul_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x24
+    add x2, x21, x23, lsl #4
+    mov x3, #1
+    bl dl_add_id_title
+    add x23, x23, #1
+    b 5b
+
+6:  mov x0, #ST_INFO
+    ADDR x1, dl_r_dry_title
+    mov x2, #dl_r_dry_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dl_emit_result_rich(x0 = DL_CTX *ctx): render_delete_result_rich (delete.rs:1116)
+.p2align 2
+dl_emit_result_rich:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    ldr x24, [x19, #DL_SET]
+    ldr x9, [x19, #DL_MODE]
+    cmp x9, #DL_MODE_SOFT
+    cset x25, eq                    // soft delete shows titles; hard delete purged rows from storage
+
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, dl_r_res_hdr1
+    mov x3, #dl_r_res_hdr1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #DL_NFINAL]
+    bl SYM(txt_number)
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, dl_r_dry_hdr2
+    mov x3, #dl_r_dry_hdr2_len
+    bl SYM(txt_add)
+
+    ldr x21, [x19, #DL_FINAL]
+    ldr x22, [x19, #DL_NFINAL]
+    mov x23, #0
+1:  cmp x23, x22
+    b.hs 2f
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, dl_r_res_chk
+    mov x3, #dl_r_res_chk_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x24
+    add x2, x21, x23, lsl #4
+    mov x3, x25
+    bl dl_add_id_title
+    add x23, x23, #1
+    b 1b
+
+2:  ldr x22, [x19, #DL_DEPS_REM]
+    cbz x22, 3f
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_res_d1
+    mov x3, #dl_r_res_d1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    bl SYM(txt_open)
+    mov x0, x20
+    mov x1, x22
+    bl SYM(txt_number)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, dl_r_res_d2
+    mov x3, #dl_r_res_d2_len
+    bl SYM(txt_add)
+
+3:  ldr x22, [x19, #DL_NORPHANS]
+    cbz x22, 5f
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, dl_r_nl2
+    mov x3, #2
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_res_o1
+    mov x3, #dl_r_res_o1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    bl SYM(txt_open)
+    mov x0, x20
+    mov x1, x22
+    bl SYM(txt_number)
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_dry_hdr2
+    mov x3, #dl_r_dry_hdr2_len
+    bl SYM(txt_add)
+    ldr x21, [x19, #DL_ORPHANS]
+    mov x23, #0
+4:  cmp x23, x22
+    b.hs 5f
+    mov x0, x20
+    mov x1, #ST_WARNING
+    ADDR x2, dl_r_warn_bul
+    mov x3, #dl_r_warn_bul_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x24
+    add x2, x21, x23, lsl #4
+    mov x3, #1
+    bl dl_add_id_title
+    add x23, x23, #1
+    b 4b
+
+5:  mov x0, #ST_SUCCESS
+    ADDR x1, dl_r_res_title
+    mov x2, #dl_r_res_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
 
 NOTE_STACK

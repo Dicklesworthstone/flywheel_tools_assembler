@@ -85,6 +85,7 @@ BSS_SYM(g_wal_ro_lenient, 8, 3)     // 1 once a read-only open relied on ignored
 BSS_SYM(g_wal_opened_ok, 8, 3)      // 1 once wal_load succeeded in this process (later opens may hold HOLD_TWO)
 BSS_SYM(g_wal_import_probe, 8, 3)   // 1 if direct db_open_image() probe (import_locks) ran before commit open
 BSS_SYM(g_wal_mend, WMEND_SIZE, 3)  // deferred loose-sidecar chmod state for wal_settle()
+BSS_SYM(g_wal_cur, 24, 3)           // active wal_load context: [0]=pbuf, [8]=plen, [16]=call_mode
 
 RODATA
 w_env_rust_log:  .asciz "RUST_LOG="
@@ -101,6 +102,7 @@ TEXT_LIT w_suf_chead,   "-wal-cert-head\0"
 TEXT_LIT w_suf_jsonl,   "/issues.jsonl\0"
 TEXT_LIT w_suf_recdir,  "/.br_recovery\0"
 TEXT_LIT w_suf_trunc,   ".truncated-wal\0"
+TEXT_LIT w_suf_wlock,   "/.write.lock\0"
 w_str_dot:       .asciz "."
 w_str_slash:     .asciz "/"
 w_cert_magic:    .ascii "FSQLCERT\004\000"
@@ -164,6 +166,7 @@ TEXT_LIT w_s_pf_ver2,     " is unsupported"
 TEXT_LIT w_s_pf_ps1,      "Refusing schema preflight because WAL page size "
 TEXT_LIT w_s_pf_ps2,      " is invalid"
 TEXT_LIT w_s_pf_csum,     "Refusing schema preflight because the WAL header checksum is invalid"
+TEXT_LIT w_s_pf_wal_nr,   "Refusing schema preflight because the WAL path is not a regular file"
 TEXT_LIT w_s_wal_ver1,    "Database error: WAL file is corrupt: unsupported WAL format version: "
 TEXT_LIT w_s_wal_ver2,    " (expected 3007000)"
 TEXT_LIT w_s_wal_ps1,     "Database error: WAL file is corrupt: WAL page size "
@@ -959,6 +962,8 @@ w_quarantine_torn:
     mov x20, x1                     // pbuf
     mov x21, x2                     // plen
     // Only quarantine on schema-19 DBs (keeps aged-DB rebuild & imp_notice_old untouched)
+    bl w_concurrent_busy
+    cbnz x0, .Lqt_nm
     ldr x9, [x19, #DB_MAIN]
     ldr w10, [x9, #60]
     rev w10, w10
@@ -1268,8 +1273,81 @@ w_quarantine_torn:
 // Step 3: Exact WAL / SHM / preflight refusal helpers (calling refuse.S & errors.S)
 // ============================================================================
 
-// w_can_fault() -> disposition (1=REFUSE, 2=READONLY), or 0 if RUST_LOG is non-empty, command is doctor/sync --merge,
-// or command is a read-only command that does not fail on DB open in br v0.7.6 (e.g. config list/get, where, info, history list/diff).
+// w_concurrent_busy() -> 1 if wal_load is unlocked and either the database moved since store_look
+// or another writer currently holds <parent>/.write.lock (without creating any file or setting rt_changed).
+// Returning 1 suppresses fault emission so held.S::command_again waits for HOLD_TWO and retries cleanly.
+.p2align 2
+w_concurrent_busy:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ADDR x9, SYM(g_wal_cur)
+    ldp x19, x20, [x9, #0]          // pbuf, plen
+    ldr x10, [x9, #16]              // call_mode
+    cbz x19, 8f
+    tbnz x10, #5, 8f                // WM_ALREADY_LOCKED -> this process holds locks
+    bl SYM(read_has_write_lock)
+    cbnz x0, 8f                     // held.S already holds HOLD_WRITE across retry
+    bl SYM(store_unchanged)
+    cbnz x0, 7f                     // DB/-wal/-shm moved since store_look -> concurrent commit!
+    // Check non-blocking LOCK_SH on <parent>/.write.lock (O_RDONLY: never creates file, never sets rt_changed)
+    mov x21, x20
+1:  cbz x21, 2f
+    sub x21, x21, #1
+    ldrb w9, [x19, x21]
+    cmp w9, #'/'
+    b.ne 1b
+    // parent = (x21 == 0) ? "/" (1) : pbuf[0..x21]
+    cbnz x21, 3f
+    mov x0, #16
+    bl SYM(arena_alloc)
+    mov w9, #'/'
+    strb w9, [x0]
+    mov x21, #1
+    b 4f
+2:  mov x0, #16
+    bl SYM(arena_alloc)
+    mov w9, #'.'
+    strb w9, [x0]
+    mov x21, #1
+    b 4f
+3:  add x0, x21, #16
+    bl SYM(arena_alloc)
+    mov x1, x19
+    mov x2, x21
+    mov x19, x0
+    bl w_memcpy
+    mov x0, x19
+4:  mov x19, x0                     // path buf
+    add x0, x19, x21
+    ADDR x1, w_suf_wlock
+    mov x2, #w_suf_wlock_len
+    bl w_memcpy
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x19, x0                     // fd
+    mov x1, #(LOCK_SH | LOCK_NB)
+    bl SYM(sys_flock)
+    cmp x0, #0
+    cset x20, ne                    // 1 if writer holds .write.lock
+    mov x0, x19
+    bl SYM(sys_close)
+    mov x0, x20
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// w_can_fault() -> disposition (1=REFUSE, 2=READONLY), or 0 if RUST_LOG is non-empty, concurrent writer is active,
+// command is doctor/sync --merge, or command is a read-only command that does not fail on DB open in br v0.7.6.
 .p2align 2
 w_can_fault:
     stp x29, x30, [sp, #-32]!
@@ -1280,7 +1358,9 @@ w_can_fault:
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, 8f
-1:  bl SYM(open_refused_disposition)
+1:  bl w_concurrent_busy
+    cbnz x0, 8f
+    bl SYM(open_refused_disposition)
     cmp x0, #RF_DISP_READONLY
     b.ne 9f
     mov x19, x0
@@ -2988,7 +3068,15 @@ w_diagnose_cert_commit:
     // Corrupt suffix at at=x24! rest = x26 = p + at, rem = x25 = n - at
     sub x25, x23, x24
     add x26, x22, x24
-    cmp x25, #152
+    cbnz x24, 205f
+    cmp x25, #8
+    b.hs 205f
+    ADDR x9, w_s_cert_garb
+    mov x10, #w_s_cert_garb_len
+    stp x9, x10, [x21]
+    mov x0, #1
+    b .Ldcc_ret
+205: cmp x25, #152
     b.lo .Ldcc_c_bound
     mov x0, x22
     sub x1, x23, #4
@@ -3626,6 +3714,7 @@ w_check_certs_on_ok:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(112 + STAT_STRUCT)
     ret
+
 
 // void wal_emit_empty_schema_warn(SETUP *setup):
 // Emits sync_merge_pending_unknown warning on read-only open of a 0-byte empty database.
@@ -4291,6 +4380,9 @@ FN(wal_load)
     // 0. Determine caller mode (no-db, sync --status, is_fixed, read_only, can_recover_private, already_locked)
     bl w_call_mode
     str x0, [sp, #120]
+    ADDR x9, SYM(g_wal_cur)
+    stp x20, x21, [x9, #0]
+    str x0, [x9, #16]
 
     // Guard 1: main DB header invalid or < 100 bytes (DB_PAGE_SIZE == 0) -> diagnose WAL/SHM/header refusals only!
     ldr x9, [x19, #DB_PAGE_SIZE]
@@ -4478,7 +4570,41 @@ FN(wal_load)
     bl w_memcpy
     mov x0, x20
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #100
+    ldr x9, [sp, #120]              // call_mode: observational_startup (sync --status or fixed read-only) follows -wal symlinks iff -shm exists
+    tbnz x9, #0, 405f               // WM_NO_DB -> keep O_NOFOLLOW
+    tbnz x9, #1, 404f               // WM_IS_STATUS -> observational_startup
+    and x10, x9, #(WM_IS_FIXED | WM_READ_ONLY)
+    cmp x10, #(WM_IS_FIXED | WM_READ_ONLY)
+    b.ne 405f
+404: // br sqlite.rs::missing_read_only_wal_index: if -shm is absent, StableSchemaSource::open_optional rejects non-regular/symlink -wal!
+    ldr w9, [sp, #172]
+    tbnz w9, #1, 4045f              // has_shm == 1 -> follow -wal symlink
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #192
+    bl SYM(sys_statat)
+    tbnz x0, #63, 4042f             // ENOENT -> absent WAL
+    add x9, sp, #192
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #W_S_IFREG
+    b.eq 4042f
+    ADDR x9, w_s_pf_wal_nr
+    mov x10, #w_s_pf_wal_nr_len
+    stp x9, x10, [sp, #152]
+    ldr x0, [sp, #136]
+    ldr x1, [sp, #144]
+    ldr x2, [sp, #120]
+    mov x3, #REFUSE_KIND_CONFLICT
+    add x4, sp, #152
+    bl w_emit_refused
+    b .Lwl_nm
+4042: mov x0, x20
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    b 405f
+4045: mov x0, x20
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+405: add x2, sp, #100
     add x3, sp, #112
     mov x4, #0
     bl w_open_reg
@@ -4595,7 +4721,14 @@ FN(wal_load)
 43: // Header disagreed with -shm: re-open and read full -wal for diagnosis/recovery
     mov x0, x20
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
-    add x2, sp, #100
+    ldr x9, [sp, #120]
+    tbnz x9, #0, 435f
+    tbnz x9, #1, 434f
+    and x10, x9, #(WM_IS_FIXED | WM_READ_ONLY)
+    cmp x10, #(WM_IS_FIXED | WM_READ_ONLY)
+    b.ne 435f
+434: NUMBER w1, (O_RDONLY | O_NONBLOCK)
+435: add x2, sp, #100
     add x3, sp, #112
     mov x4, #0
     bl w_open_reg
@@ -5281,6 +5414,8 @@ FN(wal_load)
 .Lwl_nm:
     mov x0, #NOT_MINE
 .Lwl_ret:
+    ADDR x9, SYM(g_wal_cur)
+    str xzr, [x9]
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]

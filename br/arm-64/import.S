@@ -6362,6 +6362,36 @@ imp_add_issue_deps:
     ldp x29, x30, [sp], #144
     ret
 
+// imp_cookie_61(x0 = PAGER *, x1 = DB *) -> 0 or NOT_MINE: a schema changed 61 times, and the witness of that, where br makes the tables
+// without an import
+.p2align 2
+imp_cookie_61:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x2, imp_mk_witness
+    mov x3, #imp_mk_witness_len
+    ADDR x4, imp_mv_witness61
+    mov x5, #imp_mv_witness61_len
+    bl SYM(newdb_set_metadata)
+    cbnz x0, 9f
+    mov x0, x19
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 9f
+    mov w9, #(IMP_SCHEMA_COOK - 1)
+    str w9, [x20, #DB_SCHEMA_COOKIE]
+    rev w9, w9
+    str w9, [x0, #40]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // int64_t import_build_fresh(const STR *jsonl, const DATE *now, const STR *prefix, const STR *jsonl_path,
 //                            PAGER *pager_out, DB *db_out, IMPORT_RESULT *res_out) -> 0 or NOT_MINE.
 // Builds a complete schema-19 SQLite database bottom-up directly from issues.jsonl!
@@ -11911,6 +11941,10 @@ FN(import_jsonl_to_db)
     b .Lijd_drop_nm
 
 .Lijd_sync_v19:
+    add x0, sp, #IJD_OLD_DB
+    mov x1, x19
+    bl SYM(config_sure)
+    cbnz x0, .Lijd_drop_nm
     // Explicit sync --import-only on schema-19 DB: check current shortcut if !force && !rebuild!
     tst x21, #(IMPF_FORCE | IMPF_REBUILD)
     b.ne .Lijd_do_merge
@@ -12033,12 +12067,22 @@ FN(import_jsonl_to_db)
     mov x10, #(IMPF_RENAME_PREFIX | IMPF_DEFER)
     tst x21, x10
     b.ne .Lijd_fresh_empty
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 101f
+    tbnz x21, #3, 100f              // IMPF_IS_AUTO
+    tst x21, #IMPF_REBUILD
+    b.eq .Lijd_fresh_empty
+    b 101f
+100: stp xzr, xzr, [x25, #48]       // into a file of 0 bytes `br` puts empty tables first, without a prefix, and imports into those
+    b 102f
+101:
     add x0, x19, #SU_PREFIX         // `br` stores the prefix in a database that it makes
     ldr x1, [x19, #SU_DIR]
     add x2, sp, #IJD_JSONL
     add x3, x25, #48
     bl SYM(newdb_bootstrap_prefix)
     cbnz x0, .Lijd_drop_nm
+102:
     add x0, sp, #IJD_JSONL
     add x1, sp, #IJD_NOW
     add x2, x25, #48
@@ -12048,7 +12092,15 @@ FN(import_jsonl_to_db)
     ldr x6, [x25, #24]
     bl SYM(import_build_fresh)
     cbnz x0, .Lijd_drop_nm
-    tbnz x21, #3, .Lijd_commit      // IMPF_IS_AUTO -> no recovery flag needed
+    tbz x21, #3, 103f               // IMPF_IS_AUTO -> no recovery flag needed
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .Lijd_commit
+    add x0, sp, #IJD_PAGER
+    add x1, sp, #IJD_NEW_DB
+    bl imp_cookie_61
+    cbnz x0, .Lijd_drop_nm
+    b .Lijd_commit
+103:
     ldr x24, [x25, #24]
     cbz x24, .Lijd_commit
     ldr x9, [x24, #IR_FLAGS]
@@ -12073,9 +12125,19 @@ FN(import_jsonl_to_db)
     bl SYM(newdb_bootstrap_prefix)
     cbnz x0, .Lijd_drop_nm
     b 13f
-12: tbz x21, #2, 1f                 // and by a forced import with IMPF_RENAME_PREFIX
-    tst x21, #(IMPF_FORCE | IMPF_REBUILD)
+12: tst x21, #(IMPF_FORCE | IMPF_REBUILD)
     b.eq 1f
+    tbnz x21, #2, 121f              // and by a forced import with IMPF_RENAME_PREFIX, or into a file of 0 bytes
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 1f
+    add x0, x19, #SU_PREFIX
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
+    b 13f
+121:
     ldp x9, x10, [x19, #SU_PREFIX]
     stp x9, x10, [x25, #48]
     cbnz x10, 13f
@@ -12754,19 +12816,15 @@ imp_emit_result:
     ADDR x0, imp_txt_missing
     mov x1, #imp_txt_missing_len
     bl SYM(out_bytes)
-    ldr x0, [x22, #SU_DIR]
+    mov x0, x22
     add x1, sp, #64
-    bl SYM(file_canon_dir)
-    tbz x0, #63, 6f
-    ldp x0, x1, [x22, #SU_JSONL]
-    bl SYM(out_bytes)
-    b 7f
+    bl SYM(jsonl_full_path)
+    cbz x0, 6f
+    ldp x9, x10, [x22, #SU_JSONL]
+    stp x9, x10, [sp, #64]
 6:  ldp x0, x1, [sp, #64]
     bl SYM(out_bytes)
-    ADDR x0, imp_txt_slash_jsonl
-    mov x1, #imp_txt_slash_jsonl_len
-    bl SYM(out_bytes)
-7:  ADDR x0, imp_s_nl
+    ADDR x0, imp_s_nl
     mov x1, #1
     bl SYM(out_bytes)
     b .Ler_done
@@ -13481,7 +13539,12 @@ FN(cmd_sync_import)
     mov x2, x21
     bl imp_salvage_run
     b 23f
-22: mov x0, x20                     // setup
+22: ldr w9, [x20, #SU_HAS_JSONL]
+    cbnz w9, 225f
+    mov x0, x20                     // nothing to import: br has opened its database all the same, and made it
+    bl SYM(write_makes_db)
+    cbnz x0, .Lcsi_nm
+225: mov x0, x20                    // setup
     mov x1, #0                      // hold_or_null
     ldr x2, [x22, #16]              // imp_flags
     mov x3, x27                     // orphan_mode
@@ -13871,6 +13934,7 @@ TEXT_LIT imp_col_3, ") is a different issue than local "
 TEXT_LIT imp_col_4, "), and the JSONL does not contain the local one. Importing would discard one of them; run `br sync --merge` to keep both."
 TEXT_LIT imp_mk_witness, "runtime_schema_witness_v1"
 TEXT_LIT imp_mv_witness, "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-62"
+TEXT_LIT imp_mv_witness61, "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-61"
 TEXT_LIT imp_mk_blk_st,  "blocked_cache_state"
 TEXT_LIT imp_mk_omit,    "import_omitted_ids"
 TEXT_LIT imp_mk_chash,   "jsonl_content_hash"
@@ -14031,7 +14095,6 @@ imp_om_skip:         .ascii "skip"
 imp_om_allow:        .ascii "allow"
 TEXT_LIT imp_txt_current,    "JSONL is current (hash unchanged since last import)\n"
 TEXT_LIT imp_txt_missing,    "No JSONL file found at "
-TEXT_LIT imp_txt_slash_jsonl,"/issues.jsonl"
 TEXT_LIT imp_txt_rec1,       "Imported from JSONL (via automatic recovery):\n  Created: "
 TEXT_LIT imp_txt_head1,      "Imported from JSONL:\n  Processed: "
 TEXT_LIT imp_txt_head2,      " issues\n  Created: "

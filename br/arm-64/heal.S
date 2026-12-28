@@ -1286,7 +1286,13 @@ hl_classify_cmd:
     b.eq .Lhcc_ro
     cmp x20, #CMD_QUERY_RUN
     b.eq .Lhcc_ro
-    cmp x20, #CMD_LABEL_LIST
+    cmp x20, #CMD_ORPHANS
+    b.ne 12f
+    mov x0, x20                     // orphans is one without --fix
+    bl SYM(setup_cmd_is_write)
+    cbz x0, .Lhcc_ro
+    b .Lhcc_chk_wr
+12: cmp x20, #CMD_LABEL_LIST
     b.ne .Lhcc_chk_wr
     // label list is RO_FAST only when issue arg is absent (0 positional words)
     // Preserve g_ctx[CTX_FLAGS] across line_command()!
@@ -10293,8 +10299,10 @@ FN(heal_startup)
     cbz x9, 22f
     mov x0, x21
     bl hl_repair_loose_ns
-22: // If HCF_RO_FAST: emit sync_merge_pending_unknown warning into g_notice!
-    tbz x22, #1, 23f
+22: // each command that changes nothing says first that it could not look for a pending merge
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // reads only
+    b.ne 23f
     mov x0, x21
     bl hl_emit_pm_unknown_notice
 23: ADDR x0, hl_no_upg_ctx

@@ -28,7 +28,14 @@
 #define IN_LEASE (IN_CONFIG_LAST + 8)  // STR: the lease that `br` would have made
 #define IN_RENEW (IN_LEASE + 16)       // u64: 1 if the engine's record has to be written anew
 #define IN_DATABASE (IN_RENEW + 16)
-#define IN_SIZE (IN_DATABASE + DB_SIZE)
+#define IN_HAS_PROJ (IN_DATABASE + DB_SIZE)
+#define IN_BC_STATE (IN_HAS_PROJ + 8)       // STR: blocked_cache_state
+#define IN_PROJ_FLAGS (IN_BC_STATE + 16)    // bit 0: stale, bit 1: blocked mismatch, bit 2: ready mismatch
+#define IN_PROJ_DEPS (IN_PROJ_FLAGS + 8)
+#define IN_PROJ_CBLK (IN_PROJ_DEPS + 8)
+#define IN_PROJ_CHILD (IN_PROJ_CBLK + 8)
+#define IN_PROJ_OUT (IN_PROJ_CHILD + 8)     // uint64_t[8] from projection_counts
+#define IN_SIZE (IN_PROJ_OUT + 64)
 
 // A row of `config`
 #define CF_KEY 0
@@ -99,6 +106,31 @@ TEXT_LIT in_j_quote, "\""
 TEXT_LIT in_j_samples, ",\"sample_issue_ids\":["
 TEXT_LIT in_j_bracket, "]"
 TEXT_LIT in_j_found, ",\"detected_prefix\":"
+TEXT_LIT in_j_proj, ",\"projections\":{\"schema_version\":\"br.graph-projections.v1\",\"blocked_cache_state\":"
+TEXT_LIT in_j_p_stale, ",\"blocked_cache_stale\":"
+TEXT_LIT in_j_p_parity, ",\"parity_status\":"
+TEXT_LIT in_j_p_rparity, ",\"ready_parity_status\":"
+TEXT_LIT in_j_p_rebuild, ",\"rebuild_needed\":"
+TEXT_LIT in_j_p_reasons, ",\"rebuild_reasons\":["
+TEXT_LIT in_j_p_issues, ",\"issue_rows\":"
+TEXT_LIT in_j_p_deps, ",\"dependency_rows\":"
+TEXT_LIT in_j_p_cblk, ",\"cached_blocked_rows\":"
+TEXT_LIT in_j_p_dblk, ",\"direct_blocked_rows\":"
+TEXT_LIT in_j_p_cmiss, ",\"cached_missing_rows\":"
+TEXT_LIT in_j_p_cextra, ",\"cached_extra_rows\":"
+TEXT_LIT in_j_p_cmism, ",\"cached_mismatched_rows\":"
+TEXT_LIT in_j_p_crdy, ",\"cached_ready_rows\":"
+TEXT_LIT in_j_p_drdy, ",\"direct_ready_rows\":"
+TEXT_LIT in_j_p_rmiss, ",\"cached_ready_missing_rows\":"
+TEXT_LIT in_j_p_rextra, ",\"cached_ready_extra_rows\":"
+TEXT_LIT in_j_p_child, ",\"child_counter_rows\":"
+TEXT_LIT in_j_true, "true"
+TEXT_LIT in_j_false, "false"
+TEXT_LIT in_j_matches, "\"matches\""
+TEXT_LIT in_j_mismatch, "\"mismatch\""
+TEXT_LIT in_j_r_stale, "\"blocked_cache_marked_stale\""
+TEXT_LIT in_j_r_bmism, "\"blocked_cache_content_mismatch\""
+TEXT_LIT in_j_r_rmism, "\"ready_projection_content_mismatch\""
 
 TEXT_LIT in_l_dir, "Beads Database Information\nBeads dir: "
 TEXT_LIT in_l_db, "\nDatabase: "
@@ -121,6 +153,31 @@ TEXT_LIT in_l_tables, "\n  Tables: "
 TEXT_LIT in_tables, "blocked_issues_cache, capacity_exemption_history, capacity_exemptions, capacity_occupancy, child_counters, close_metadata, comments, config, dependencies, dirty_issues, events, export_hashes, gate_result_history, gate_results, issues, labels, metadata"
 TEXT_LIT in_l_found, "\n  Detected prefix: "
 TEXT_LIT in_l_samples, "\n  Sample IDs: "
+TEXT_LIT in_l_proj, "\nGraph projections:\n  Blocked cache: "
+TEXT_LIT in_l_p_reb, "\n  Rebuild needed: "
+TEXT_LIT in_l_p_cp, "\n  Cache parity: "
+TEXT_LIT in_l_p_rp, "\n  Ready parity: "
+TEXT_LIT in_l_p_cblk, "\n  Cached blocked rows: "
+TEXT_LIT in_l_p_dblk, "\n  Direct blocked rows: "
+TEXT_LIT in_l_p_cmiss, "\n  Missing cache rows: "
+TEXT_LIT in_l_p_cextra, "\n  Extra cache rows: "
+TEXT_LIT in_l_p_cmism, "\n  Mismatched cache rows: "
+TEXT_LIT in_l_p_crdy, "\n  Cached ready rows: "
+TEXT_LIT in_l_p_drdy, "\n  Direct ready rows: "
+TEXT_LIT in_l_p_rmiss, "\n  Missing ready rows: "
+TEXT_LIT in_l_p_rextra, "\n  Extra ready rows: "
+TEXT_LIT in_l_p_child, "\n  Child counter rows: "
+TEXT_LIT in_l_p_reasons, "\n  Rebuild reasons: "
+TEXT_LIT in_w_yes, "yes"
+TEXT_LIT in_w_no, "no"
+TEXT_LIT in_w_matches, "matches"
+TEXT_LIT in_w_mismatch, "mismatch"
+TEXT_LIT in_w_r_stale, "blocked_cache_marked_stale"
+TEXT_LIT in_w_r_bmism, "blocked_cache_content_mismatch"
+TEXT_LIT in_w_r_rmism, "ready_projection_content_mismatch"
+TEXT_LIT in_w_bc_key, "blocked_cache_state"
+TEXT_LIT in_w_fresh, "fresh"
+TEXT_LIT in_w_stale, "stale"
 
 TEXT_LIT in_p_title, "Project Information"
 TEXT_LIT in_p_dir, "Location    "
@@ -140,6 +197,24 @@ TEXT_LIT in_p_nineteen, "19\n"
 TEXT_LIT in_p_tables, "  Tables    "
 TEXT_LIT in_p_found, "  Prefix    "
 TEXT_LIT in_p_samples, "  Samples   "
+TEXT_LIT in_pp_head, "Graph projections\n"
+TEXT_LIT in_pp_blocked, "  Blocked  "
+TEXT_LIT in_pp_rebuild, "  Rebuild  "
+TEXT_LIT in_pp_parity, "  Parity   "
+TEXT_LIT in_pp_ready, "  Ready    "
+TEXT_LIT in_pp_cached, "  Cached   "
+TEXT_LIT in_pp_direct, "  Direct   "
+TEXT_LIT in_pp_children, "  Children "
+TEXT_LIT in_pp_needed, "needed\n"
+TEXT_LIT in_pp_not_needed, "not needed\n"
+TEXT_LIT in_pp_matches_nl, "matches\n"
+TEXT_LIT in_pp_mismatch_nl, "mismatch\n"
+TEXT_LIT in_pp_matches_par, "matches parity\n"
+TEXT_LIT in_pp_mismatch_par, "mismatch parity\n"
+TEXT_LIT in_pp_blk_rows, " blocked rows\n"
+TEXT_LIT in_pp_c_rows, " cached rows\n"
+TEXT_LIT in_pp_r_rows, " ready rows\n"
+TEXT_LIT in_pp_ch_rows, " counter rows\n"
 
 TEXT_LIT in_status, "status"
 TEXT_LIT in_tombstone, "tombstone"
@@ -456,6 +531,10 @@ in_open:
     add x0, x19, #IN_DATABASE       // `br` warns of a merge that is half done, and then goes on
     bl SYM(db_unmerged)
     cbnz x0, 9f
+    add x0, x19, #IN_DATABASE
+    add x1, x19, #IN_SETUP
+    bl SYM(config_sure)
+    cbnz x0, 9f
 1:  mov x0, #0
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
@@ -470,10 +549,6 @@ in_rows:
     mov x19, x0
     ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbz w9, 8f
-    add x0, x19, #IN_LINE
-    mov w1, #OPT_PROJECTIONS
-    bl SYM(line_flag)
-    cbnz x0, 7f
     str xzr, [x19, #IN_COUNT]
     add x0, x19, #IN_DATABASE
     ldr w1, [x0, #DB_ROOT_ISSUES]
@@ -486,6 +561,13 @@ in_rows:
     ADDR x2, in_config_row
     mov x3, x19
     bl SYM(tree_walk)
+    cbnz x0, 7f
+    add x0, x19, #IN_LINE
+    mov w1, #OPT_PROJECTIONS
+    bl SYM(line_flag)
+    cbz x0, 8f
+    mov x0, x19
+    bl in_proj_load
     cbnz x0, 7f
     b 8f
 7:  mov x0, #NOT_MINE
@@ -590,6 +672,145 @@ in_config_row:
 8:  mov x0, #NOT_MINE
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// in_count_row(row, u64 *count) -> 0
+.p2align 2
+in_count_row:
+    ldr x9, [x1]
+    add x9, x9, #1
+    str x9, [x1]
+    mov x0, #0
+    ret
+
+// in_meta_bc_row(row, IN): records the latest rowid value of metadata key "blocked_cache_state"
+.p2align 2
+in_meta_bc_row:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32], [sp, #56] = DB_VAL
+    mov x20, x0
+    mov x19, x1
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #32]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f
+    ldr x10, [sp, #(32 + DV_LEN)]
+    mov x11, #in_w_bc_key_len
+    cmp x10, x11
+    b.ne 7f
+    ldr x0, [sp, #(32 + DV_PTR)]
+    ADDR x1, in_w_bc_key
+    mov x2, #in_w_bc_key_len
+    bl SYM(k_equal)
+    cbz x0, 7f
+    mov x0, x20
+    mov x1, #1
+    add x2, sp, #56
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #56]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1f
+    ldp x9, x10, [sp, #(56 + DV_PTR)]
+    cbz x10, 1f
+    str x9, [x19, #IN_BC_STATE]
+    str x10, [x19, #(IN_BC_STATE + 8)]
+    b 7f
+1:  str xzr, [x19, #IN_BC_STATE]
+    str xzr, [x19, #(IN_BC_STATE + 8)]
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// in_proj_load(IN) -> 0 or NOT_MINE: gathers graph projection health (--projections)
+.p2align 2
+in_proj_load:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #(IN_DATABASE + DB_ROOT_METADATA)]
+    cbz w9, 8f
+    ldr w10, [x19, #(IN_DATABASE + DB_ROOT_DEPS)]
+    cbz w10, 8f
+    ldr w11, [x19, #(IN_DATABASE + DB_ROOT_BLOCKED)]
+    cbz w11, 8f
+    ldr w12, [x19, #(IN_DATABASE + DB_ROOT_CHILD_COUNTERS)]
+    cbz w12, 8f
+    add x0, x19, #IN_DATABASE
+    mov w1, w9
+    ADDR x2, in_meta_bc_row
+    mov x3, x19
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldr x9, [x19, #(IN_BC_STATE + 8)]
+    cbnz x9, 1f
+    ADDR x9, in_w_fresh
+    mov x10, #in_w_fresh_len
+    str x9, [x19, #IN_BC_STATE]
+    str x10, [x19, #(IN_BC_STATE + 8)]
+1:  add x0, x19, #IN_DATABASE
+    ldr w1, [x0, #DB_ROOT_DEPS]
+    ADDR x2, in_count_row
+    add x3, x19, #IN_PROJ_DEPS
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    add x0, x19, #IN_DATABASE
+    ldr w1, [x0, #DB_ROOT_BLOCKED]
+    ADDR x2, in_count_row
+    add x3, x19, #IN_PROJ_CBLK
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    add x0, x19, #IN_DATABASE
+    ldr w1, [x0, #DB_ROOT_CHILD_COUNTERS]
+    ADDR x2, in_count_row
+    add x3, x19, #IN_PROJ_CHILD
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldr x0, [x19, #(IN_SETUP + SU_DB)]
+    add x1, x19, #IN_PROJ_OUT
+    bl SYM(projection_counts)
+    cbnz x0, 8f
+    // Compute IN_PROJ_FLAGS: bit0=stale, bit1=blocked_mismatch, bit2=ready_mismatch
+    mov x9, #0
+    ldr x0, [x19, #IN_BC_STATE]
+    ldr x10, [x19, #(IN_BC_STATE + 8)]
+    mov x11, #in_w_stale_len
+    cmp x10, x11
+    b.ne 2f
+    ADDR x1, in_w_stale
+    mov x2, #in_w_stale_len
+    bl SYM(k_equal)
+    mov x9, x0
+2:  add x10, x19, #IN_PROJ_OUT
+    ldr x11, [x10, #8]
+    ldr x12, [x10, #16]
+    ldr x13, [x10, #24]
+    orr x11, x11, x12
+    orr x11, x11, x13
+    cbz x11, 3f
+    orr x9, x9, #2
+3:  ldr x11, [x10, #48]
+    ldr x12, [x10, #56]
+    orr x11, x11, x12
+    cbz x11, 4f
+    orr x9, x9, #4
+4:  str x9, [x19, #IN_PROJ_FLAGS]
+    mov x9, #1
+    str x9, [x19, #IN_HAS_PROJ]
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // in_config_get(IN, key, n) -> 1 if `config` has more than blanks under this name, and that, trimmed, in IN_FOUND
@@ -1079,7 +1300,7 @@ in_json:
     add x0, x19, #IN_LINE
     mov w1, #OPT_SCHEMA
     bl SYM(line_flag)
-    cbz x0, 7f
+    cbz x0, 65f
     SAY in_j_schema
     ldr w0, [x19, #(IN_DATABASE + DB_USER_VERSION)]
     bl SYM(out_u64)
@@ -1107,6 +1328,10 @@ in_json:
     SAY in_j_found
     QUOTE IN_FOUND
 63: SAY in_j_close
+65: ldr x9, [x19, #IN_HAS_PROJ]
+    cbz x9, 7f
+    mov x0, x19
+    bl in_proj_json
 7:  ldr x9, [x19, #IN_DB_SIZE]
     tbnz x9, #63, 71f
     SAY in_j_db_size
@@ -1122,6 +1347,98 @@ in_json:
 72: SAY in_j_end
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
+    ret
+
+// in_proj_json(IN): emits ,"projections":{...}
+.p2align 2
+in_proj_json:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldr x20, [x19, #IN_PROJ_FLAGS]
+    SAY in_j_proj
+    ldr x0, [x19, #IN_BC_STATE]
+    ldr x1, [x19, #(IN_BC_STATE + 8)]
+    bl SYM(out_quoted)
+    SAY in_j_p_stale
+    tbz x20, #0, 1f
+    SAY in_j_true
+    b 2f
+1:  SAY in_j_false
+2:  SAY in_j_p_parity
+    tst x20, #6
+    b.ne 3f
+    SAY in_j_matches
+    b 4f
+3:  SAY in_j_mismatch
+4:  SAY in_j_p_rparity
+    tbz x20, #2, 5f
+    SAY in_j_mismatch
+    b 6f
+5:  SAY in_j_matches
+6:  SAY in_j_p_rebuild
+    tst x20, #7
+    b.ne 7f
+    SAY in_j_false
+    b 12f
+7:  SAY in_j_true
+    SAY in_j_p_reasons
+    mov x21, #0
+    tbz x20, #0, 8f
+    SAY in_j_r_stale
+    mov x21, #1
+8:  tbz x20, #1, 9f
+    cbz x21, 81f
+    SAY in_comma
+81: SAY in_j_r_bmism
+    mov x21, #1
+9:  tbz x20, #2, 10f
+    cbz x21, 91f
+    SAY in_comma
+91: SAY in_j_r_rmism
+10: SAY in_j_bracket
+12: SAY in_j_p_issues
+    ldr x0, [x19, #IN_COUNT]
+    bl SYM(out_u64)
+    SAY in_j_p_deps
+    ldr x0, [x19, #IN_PROJ_DEPS]
+    bl SYM(out_u64)
+    SAY in_j_p_cblk
+    ldr x0, [x19, #IN_PROJ_CBLK]
+    bl SYM(out_u64)
+    SAY in_j_p_dblk
+    ldr x0, [x19, #(IN_PROJ_OUT + 0)]
+    bl SYM(out_u64)
+    SAY in_j_p_cmiss
+    ldr x0, [x19, #(IN_PROJ_OUT + 8)]
+    bl SYM(out_u64)
+    SAY in_j_p_cextra
+    ldr x0, [x19, #(IN_PROJ_OUT + 16)]
+    bl SYM(out_u64)
+    SAY in_j_p_cmism
+    ldr x0, [x19, #(IN_PROJ_OUT + 24)]
+    bl SYM(out_u64)
+    SAY in_j_p_crdy
+    ldr x0, [x19, #(IN_PROJ_OUT + 32)]
+    bl SYM(out_u64)
+    SAY in_j_p_drdy
+    ldr x0, [x19, #(IN_PROJ_OUT + 40)]
+    bl SYM(out_u64)
+    SAY in_j_p_rmiss
+    ldr x0, [x19, #(IN_PROJ_OUT + 48)]
+    bl SYM(out_u64)
+    SAY in_j_p_rextra
+    ldr x0, [x19, #(IN_PROJ_OUT + 56)]
+    bl SYM(out_u64)
+    SAY in_j_p_child
+    ldr x0, [x19, #IN_PROJ_CHILD]
+    bl SYM(out_u64)
+    SAY in_j_close
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // ---- Text
@@ -1278,7 +1595,7 @@ in_plain:
     add x0, x19, #IN_LINE
     mov w1, #OPT_SCHEMA
     bl SYM(line_flag)
-    cbz x0, 9f
+    cbz x0, 8f
     SAY in_l_schema
     ldr w0, [x19, #(IN_DATABASE + DB_USER_VERSION)]
     bl SYM(out_u64)
@@ -1297,9 +1614,96 @@ in_plain:
     ldp x0, x1, [sp, #48]
     bl SYM(out_bytes)
 72: SAY in_new_line
+8:  ldr x9, [x19, #IN_HAS_PROJ]
+    cbz x9, 9f
+    mov x0, x19
+    bl in_proj_plain
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// in_proj_plain(IN): plain text Graph projections section
+.p2align 2
+in_proj_plain:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldr x20, [x19, #IN_PROJ_FLAGS]
+    SAY in_l_proj
+    ldr x0, [x19, #IN_BC_STATE]
+    ldr x1, [x19, #(IN_BC_STATE + 8)]
+    mov x2, #0
+    bl SYM(out_clean)
+    SAY in_l_p_reb
+    tst x20, #7
+    b.ne 1f
+    SAY in_w_no
+    b 2f
+1:  SAY in_w_yes
+2:  SAY in_l_p_cp
+    tst x20, #6
+    b.ne 3f
+    SAY in_w_matches
+    b 4f
+3:  SAY in_w_mismatch
+4:  SAY in_l_p_rp
+    tbz x20, #2, 5f
+    SAY in_w_mismatch
+    b 6f
+5:  SAY in_w_matches
+6:  SAY in_l_p_cblk
+    ldr x0, [x19, #IN_PROJ_CBLK]
+    bl SYM(out_u64)
+    SAY in_l_p_dblk
+    ldr x0, [x19, #(IN_PROJ_OUT + 0)]
+    bl SYM(out_u64)
+    SAY in_l_p_cmiss
+    ldr x0, [x19, #(IN_PROJ_OUT + 8)]
+    bl SYM(out_u64)
+    SAY in_l_p_cextra
+    ldr x0, [x19, #(IN_PROJ_OUT + 16)]
+    bl SYM(out_u64)
+    SAY in_l_p_cmism
+    ldr x0, [x19, #(IN_PROJ_OUT + 24)]
+    bl SYM(out_u64)
+    SAY in_l_p_crdy
+    ldr x0, [x19, #(IN_PROJ_OUT + 32)]
+    bl SYM(out_u64)
+    SAY in_l_p_drdy
+    ldr x0, [x19, #(IN_PROJ_OUT + 40)]
+    bl SYM(out_u64)
+    SAY in_l_p_rmiss
+    ldr x0, [x19, #(IN_PROJ_OUT + 48)]
+    bl SYM(out_u64)
+    SAY in_l_p_rextra
+    ldr x0, [x19, #(IN_PROJ_OUT + 56)]
+    bl SYM(out_u64)
+    SAY in_l_p_child
+    ldr x0, [x19, #IN_PROJ_CHILD]
+    bl SYM(out_u64)
+    tst x20, #7
+    b.eq 10f
+    SAY in_l_p_reasons
+    mov x21, #0
+    tbz x20, #0, 7f
+    SAY in_w_r_stale
+    mov x21, #1
+7:  tbz x20, #1, 8f
+    cbz x21, 71f
+    SAY in_list
+71: SAY in_w_r_bmism
+    mov x21, #1
+8:  tbz x20, #2, 10f
+    cbz x21, 81f
+    SAY in_list
+81: SAY in_w_r_rmism
+10: SAY in_new_line
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // in_piece(TXT, style, STR *): the text made clean, and a new line without a style
@@ -1407,7 +1811,7 @@ in_panel:
     add x0, x19, #IN_LINE
     mov w1, #OPT_SCHEMA
     bl SYM(line_flag)
-    cbz x0, 6f
+    cbz x0, 55f
     PIECE PC_PLAIN, in_new_line
     PIECE ST_SECTION, in_p_schema
     PIECE ST_DIM, in_p_version
@@ -1429,7 +1833,7 @@ in_panel:
     add x2, x19, #IN_FOUND
     bl in_piece
 5:  ldr x9, [x19, #IN_NIDS]
-    cbz x9, 6f
+    cbz x9, 55f
     PIECE ST_DIM, in_p_samples
     mov x0, x19
     add x1, sp, #32
@@ -1439,6 +1843,11 @@ in_panel:
     ldp x2, x3, [sp, #32]
     bl SYM(txt_add)
     PIECE PC_PLAIN, in_new_line
+55: ldr x9, [x19, #IN_HAS_PROJ]
+    cbz x9, 6f
+    mov x0, x19
+    mov x1, x20
+    bl in_proj_panel
 6:  mov x0, #ST_BOLD
     ADDR x1, in_p_title
     mov x2, #in_p_title_len
@@ -1447,6 +1856,100 @@ in_panel:
     mov x0, x20
     mov x2, #ST_NONE
     bl SYM(panel_out)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// in_proj_panel(IN, TXT): rich panel Graph projections section
+.p2align 2
+in_proj_panel:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x19, #IN_PROJ_FLAGS]
+    PIECE PC_PLAIN, in_new_line
+    PIECE ST_SECTION, in_pp_head
+    PIECE ST_DIM, in_pp_blocked
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    add x2, x19, #IN_BC_STATE
+    bl in_piece
+    PIECE ST_DIM, in_pp_rebuild
+    tst x21, #7
+    b.ne 1f
+    PIECE PC_PLAIN, in_pp_not_needed
+    b 2f
+1:  PIECE PC_PLAIN, in_pp_needed
+2:  PIECE ST_DIM, in_pp_parity
+    tst x21, #6
+    b.ne 3f
+    PIECE PC_PLAIN, in_pp_matches_nl
+    b 4f
+3:  PIECE PC_PLAIN, in_pp_mismatch_nl
+4:  PIECE ST_DIM, in_pp_ready
+    tbz x21, #2, 5f
+    PIECE PC_PLAIN, in_pp_mismatch_par
+    b 6f
+5:  PIECE PC_PLAIN, in_pp_matches_par
+6:  PIECE ST_DIM, in_pp_cached
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #IN_PROJ_CBLK]
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, in_pp_blk_rows
+    mov x2, #in_pp_blk_rows_len
+    bl SYM(txt_put)
+    PIECE ST_DIM, in_pp_direct
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #(IN_PROJ_OUT + 0)]
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, in_pp_blk_rows
+    mov x2, #in_pp_blk_rows_len
+    bl SYM(txt_put)
+    PIECE ST_DIM, in_pp_ready
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #(IN_PROJ_OUT + 32)]
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, in_pp_c_rows
+    mov x2, #in_pp_c_rows_len
+    bl SYM(txt_put)
+    PIECE ST_DIM, in_pp_direct
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #(IN_PROJ_OUT + 40)]
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, in_pp_r_rows
+    mov x2, #in_pp_r_rows_len
+    bl SYM(txt_put)
+    PIECE ST_DIM, in_pp_children
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr x1, [x19, #IN_PROJ_CHILD]
+    bl SYM(txt_number)
+    mov x0, x20
+    ADDR x1, in_pp_ch_rows
+    mov x2, #in_pp_ch_rows_len
+    bl SYM(txt_put)
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret

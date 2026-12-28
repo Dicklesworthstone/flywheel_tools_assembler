@@ -168,7 +168,9 @@ e_k_expected:           .asciz "expected"
 e_k_found:              .asciz "found"
 
 TEXT_LIT e_m_sc,        "Sync conflict: "
+TEXT_LIT e_m_sc_wrap,   ": Sync conflict: "
 e_k_message:            .asciz "message"
+e_k_wrapper_context:    .asciz "wrapper_context"
 
 TEXT_LIT e_m_io,        "I/O error: "
 TEXT_LIT e_m_json,      "JSON error: "
@@ -2704,6 +2706,54 @@ FN(error_sync_conflict)
     ldp x29, x30, [sp], #96
     ret
 END(error_sync_conflict)
+
+// int64_t error_sync_conflict_wrapped(const uint8_t *wrap, uint64_t wrap_n, const uint8_t *msg, uint64_t msg_n)
+// Emits SYNC_CONFLICT with message "<wrap>: Sync conflict: <msg>" and context {"message": msg, "wrapper_context": wrap}.
+FN(error_sync_conflict_wrapped)
+    stp x29, x30, [sp, #-192]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79]   = jvals[2] (32B)
+    // [sp, #80..95]   = keys[2] (16B)
+    // [sp, #96..111]  = ctx STR (16B)
+    // [sp, #112..159] = parts[3] (48B)
+    mov x19, x0                     // wrap.p
+    mov x20, x1                     // wrap.n
+    mov x21, x2                     // msg.p
+    mov x22, x3                     // msg.n
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #48                 // jvals[0] = jtext(msg)
+    bl SYM(err_jtext)
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #64                 // jvals[1] = jtext(wrap)
+    bl SYM(err_jtext)
+    ADDR x9, e_k_message
+    ADDR x10, e_k_wrapper_context
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    add x1, sp, #48
+    mov x2, #2
+    add x3, sp, #96                 // ctx STR
+    bl SYM(err_ctx_object)
+    stp x19, x20, [sp, #112]        // parts[0] = wrap
+    ADDR x9, e_m_sc_wrap
+    mov x10, #e_m_sc_wrap_len
+    stp x9, x10, [sp, #128]         // parts[1] = ": Sync conflict: "
+    stp x21, x22, [sp, #144]        // parts[2] = msg
+    ADDR x0, ec_SYNC_CONFLICT
+    add x1, sp, #112
+    mov x2, #3
+    mov x3, #0
+    add x4, sp, #96
+    bl SYM(error_put)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #192
+    ret
+END(error_sync_conflict_wrapped)
 
 // int64_t error_io(const uint8_t *msg, uint64_t n)
 FN(error_io)

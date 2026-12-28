@@ -1725,10 +1725,6 @@ FN(cmd_gate_list)
     // Reject unported globals & require exactly 1 positional ID
     add x22, x19, #GC_LINE
     mov x0, x22
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .Lcgl_nm
-    mov x0, x22
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .Lcgl_nm

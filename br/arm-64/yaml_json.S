@@ -631,6 +631,87 @@ yj_has_flow_punct:
 9:  mov x0, #0
     ret
 
+// yj_has_plain_colon(x0 = p, x1 = n, x2 = in_flow) -> 1 if plain scalar contains forbidden ':', else 0. Leaf.
+// Linear scan (no quote/bracket skipping): ':' at EOF or followed by space/tab is always forbidden;
+// in flow context (in_flow != 0), ':' followed by , [ ] { } is also forbidden.
+.p2align 2
+yj_has_plain_colon:
+    mov x3, #0
+1:  cmp x3, x1
+    b.hs 9f
+    ldrb w4, [x0, x3]
+    cmp w4, #':'
+    b.ne 4f
+    add x5, x3, #1
+    cmp x5, x1
+    b.hs 8f
+    ldrb w6, [x0, x5]
+    cmp w6, #' '
+    b.eq 8f
+    cmp w6, #'\t'
+    b.eq 8f
+    cbz x2, 4f
+    cmp w6, #','
+    b.eq 8f
+    cmp w6, #'['
+    b.eq 8f
+    cmp w6, #']'
+    b.eq 8f
+    cmp w6, #'{'
+    b.eq 8f
+    cmp w6, #'}'
+    b.eq 8f
+4:  add x3, x3, #1
+    b 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// yj_plain_first_ok(x0 = p, x1 = n, x2 = in_flow) -> 1 if valid YAML 1.2 ns-plain-first, else 0. Leaf.
+.p2align 2
+yj_plain_first_ok:
+    cbz x1, 9f
+    ldrb w3, [x0]
+    cmp w3, #'-'
+    b.eq 1f
+    cmp w3, #'?'
+    b.eq 1f
+    cmp w3, #':'
+    b.eq 1f
+    // Non (-/?/:) indicator chars (,[]{}#&*!|>'"%@`) are never valid at index 0
+    ADDR x4, yj_ind_chars
+    mov x5, #0
+0:  ldrb w6, [x4, x5]
+    cbz w6, 8f
+    cmp w6, w3
+    b.eq 9f
+    add x5, x5, #1
+    b 0b
+1:  // '-', '?', ':' are valid at index 0 iff followed by a non-space (and in flow, non-flow-punct) char
+    cmp x1, #2
+    b.lo 9f
+    ldrb w4, [x0, #1]
+    cmp w4, #' '
+    b.eq 9f
+    cmp w4, #'\t'
+    b.eq 9f
+    cbz x2, 8f
+    cmp w4, #','
+    b.eq 9f
+    cmp w4, #'['
+    b.eq 9f
+    cmp w4, #']'
+    b.eq 9f
+    cmp w4, #'{'
+    b.eq 9f
+    cmp w4, #'}'
+    b.eq 9f
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
 // yj_is_printable(x0 = p, x1 = n) -> 1 if printable UTF-8 YAML, else 0.
 .p2align 2
 yj_is_printable:
@@ -801,7 +882,34 @@ yj_strip_comment_info:
 // yj_find_colon(x0 = p, x1 = n) -> index of block mapping ':' outside quotes/brackets, or -1. Leaf.
 .p2align 2
 yj_find_colon:
-    mov w2, #0                      // in_single
+    cbz x1, 9f
+    ldrb w7, [x0]
+    cmp w7, #'"'
+    b.eq 0f
+    cmp w7, #'\''
+    b.eq 0f
+    cmp w7, #'['
+    b.eq 0f
+    cmp w7, #'{'
+    b.eq 0f
+    // Plain block key: brackets/braces/quotes are ordinary characters (YAML 1.2 ns-plain-char in block-key)
+    mov x6, #0
+01: cmp x6, x1
+    b.hs 9f
+    ldrb w7, [x0, x6]
+    cmp w7, #':'
+    b.ne 02f
+    add x8, x6, #1
+    cmp x8, x1
+    b.hs 8f
+    ldrb w9, [x0, x8]
+    cmp w9, #' '
+    b.eq 8f
+    cmp w9, #'\t'
+    b.eq 8f
+02: add x6, x6, #1
+    b 01b
+0:  mov w2, #0                      // in_single
     mov w3, #0                      // in_double
     mov x4, #0                      // bracket
     mov x5, #0                      // brace
@@ -1187,15 +1295,17 @@ yj_norm_number:
     ldp x29, x30, [sp], #128
     ret
 
-// yj_plain_scalar(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, -1 err.
+// yj_plain_scalar(x0 = p, x1 = n, x2 = STR *out, x3 = in_flow) -> 0 ok, -1 err.
 .p2align 2
 yj_plain_scalar:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..71] = YJV buf (24B)
+    str x23, [sp, #48]
+    // [sp, #64..87] = YJV buf (24B)
     mov x21, x2                     // out
+    mov x23, x3                     // in_flow
     bl yj_trim_sp
     mov x19, x0
     mov x20, x1
@@ -1209,29 +1319,24 @@ yj_plain_scalar:
     mov x1, x20
     bl SYM(yaml_is_int128_rejected)
     cbnz x0, .yps_err
-    // Indicator check (except '-' followed by digit or '.')
+    // First-byte indicator check (YAML 1.2 ns-plain-first)
     ldrb w22, [x19]                 // first
-    mov w0, w22
-    bl yj_is_indicator
-    cbz x0, 2f
-    cmp w22, #'-'
-    b.ne .yps_err
-    cmp x20, #2
-    b.lo .yps_err
-    ldrb w9, [x19, #1]
-    cmp w9, #'.'
-    b.eq 2f
-    sub w9, w9, #'0'
-    cmp w9, #10
-    b.hs .yps_err
-2:  mov x0, x19
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl yj_plain_first_ok
+    cbz x0, .yps_err
+    // Flow punctuation (, [ ] { }) forbidden only inside flow containers (in_flow != 0)
+    cbz x23, 2f
+    mov x0, x19
     mov x1, x20
     bl yj_has_flow_punct
     cbnz x0, .yps_err
-    mov x0, x19
+2:  mov x0, x19
     mov x1, x20
-    bl yj_find_colon
-    tbz x0, #63, .yps_err
+    mov x2, x23
+    bl yj_has_plain_colon
+    cbnz x0, .yps_err
 
     // null / Null / NULL / ~
     cmp x20, #1
@@ -1333,45 +1438,52 @@ yj_plain_scalar:
     b.ne 35f
     mov x10, #0                     // val
     mov x11, #2                     // i
+    mov x13, #0                     // overflowed
 31: cmp x11, x20
-    b.hs 33f
+    b.hs 32f
     ldrb w0, [x19, x11]
     bl yj_hex_val
-    tbnz x0, #63, .yps_err
+    tbnz x0, #63, 5f                // non-hex char (e.g. 0x[0], 0xZZ) -> plain string
     lsr x12, x10, #60
-    cbnz x12, .yps_err              // overflow u64
-    lsl x10, x10, #4
+    cbz x12, 315f
+    mov x13, #1
+315: lsl x10, x10, #4
     orr x10, x10, x0
     add x11, x11, #1
     b 31b
+32: cbnz x13, .yps_err              // pure hex literal exceeding u64 -> err
+    b 33f
 35: cmp w9, #'o'
     b.ne 4f
     mov x10, #0
     mov x11, #2
+    mov x13, #0
 36: cmp x11, x20
-    b.hs 33f
+    b.hs 37f
     ldrb w9, [x19, x11]
     sub w9, w9, #'0'
     cmp w9, #8
-    b.hs .yps_err
+    b.hs 5f                         // non-octal char (e.g. 0o88) -> plain string
     lsr x12, x10, #61
-    cbnz x12, .yps_err
-    lsl x10, x10, #3
+    cbz x12, 365f
+    mov x13, #1
+365: lsl x10, x10, #3
     uxtw x9, w9
     orr x10, x10, x9
     add x11, x11, #1
     b 36b
-33: add x9, sp, #48
+37: cbnz x13, .yps_err
+33: add x9, sp, #64
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
-    add x0, sp, #48
+    add x0, sp, #64
     mov x1, x10
     bl yj_buf_push_u64
-    ldp x9, x10, [sp, #48]
+    ldp x9, x10, [sp, #64]
     stp x9, x10, [x21]
     b .yps_ok
 
-4:  // Number-like start (+, -, ., 0..9)
+4:  // Number-like start (+, -, ., 0..9): valid YAML 1.2 number or fall through to plain string
     cmp w22, #'+'
     b.eq 41f
     cmp w22, #'-'
@@ -1386,30 +1498,16 @@ yj_plain_scalar:
     mov x2, x21
     bl yj_norm_number
     cbnz x0, .yps_ok
-    // Leading-zero decimal digits like 010 are strings in YAML 1.2
-    cmp w22, #'0'
-    b.ne .yps_err
-    cmp x20, #2
-    b.lo .yps_err
-    mov x9, #0
-42: cmp x9, x20
-    b.hs 5f
-    ldrb w10, [x19, x9]
-    sub w10, w10, #'0'
-    cmp w10, #10
-    b.hs .yps_err
-    add x9, x9, #1
-    b 42b
 
 5:  // Plain string -> JSON quoted
-    add x9, sp, #48
+    add x9, sp, #64
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
-    add x0, sp, #48
+    add x0, sp, #64
     mov x1, x19
     mov x2, x20
     bl yj_buf_push_quoted
-    ldp x9, x10, [sp, #48]
+    ldp x9, x10, [sp, #64]
     stp x9, x10, [x21]
     b .yps_ok
 
@@ -1433,21 +1531,24 @@ yj_plain_scalar:
 .yps_err:
     mov x0, #-1
 .yps_ret:
+    ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #112
     ret
 
-// yj_key_to_json(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, -1 err.
+// yj_key_to_json(x0 = p, x1 = n, x2 = STR *out, x3 = in_flow) -> 0 ok, -1 err.
 .p2align 2
 yj_key_to_json:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..71] = YJV buf (24B)
-    // [sp, #72..87] = STR raw
+    str x23, [sp, #48]
+    // [sp, #64..87] = YJV buf (24B)
+    // [sp, #88..103] = STR raw
     mov x21, x2
+    mov x23, x3
     bl yj_trim_sp
     mov x19, x0
     mov x20, x1
@@ -1468,17 +1569,17 @@ yj_key_to_json:
     mov x0, x19
     mov x1, x20
     mov x2, #0
-    add x3, sp, #72
+    add x3, sp, #88
     bl yj_take_squote
     cmp x0, x20
     b.ne 9f
-    add x9, sp, #48
+    add x9, sp, #64
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
-    add x0, sp, #48
-    ldp x1, x2, [sp, #72]
+    add x0, sp, #64
+    ldp x1, x2, [sp, #88]
     bl yj_buf_push_quoted
-    ldp x9, x10, [sp, #48]
+    ldp x9, x10, [sp, #64]
     stp x9, x10, [x21]
     b 8f
 2:  // Literal "<<" merge key -> "\"<<\"" (matches serde_yml::Value)
@@ -1490,12 +1591,20 @@ yj_key_to_json:
     ldrb w9, [x19, #1]
     cmp w9, #'<'
     b.eq 7f
-3:  mov w0, w22
-    bl yj_is_indicator
-    cbnz x0, 9f
+3:  mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl yj_plain_first_ok
+    cbz x0, 9f
+    cbz x23, 31f
     mov x0, x19
     mov x1, x20
     bl yj_has_flow_punct
+    cbnz x0, 9f
+31: mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl yj_has_plain_colon
     cbnz x0, 9f
     // Refuse typed keys (numbers / null / true / false)
     cmp w22, #'+'
@@ -1527,21 +1636,22 @@ yj_key_to_json:
     mov x3, #5
     bl yj_memeq_ci
     cbnz x0, 9f
-7:  add x9, sp, #48
+7:  add x9, sp, #64
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
-    add x0, sp, #48
+    add x0, sp, #64
     mov x1, x19
     mov x2, x20
     bl yj_buf_push_quoted
-    ldp x9, x10, [sp, #48]
+    ldp x9, x10, [sp, #64]
     stp x9, x10, [x21]
 8:  mov x0, #0
     b 10f
 9:  mov x0, #-1
-10: ldp x21, x22, [sp, #32]
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #112
     ret
 
 // yj_split_anchor(x0 = p, x1 = n, w2 = unclosed, x3 = STR *out_name, x4 = STR *out_rest) -> 0 ok, -1 err.
@@ -1644,9 +1754,9 @@ yj_parse_flow_val:
     mov x19, x0                     // ctx
     mov x20, x1                     // p
     mov x21, x2                     // n
-    mov x22, x4                     // depth
+    mov x22, x4                     // depth (low 32) | (in_flow << 32)
     str x5, [sp, #176]              // out*
-    cmp x22, #YJ_MAX_DEPTH
+    cmp w22, #YJ_MAX_DEPTH
     b.hi .yfv_err
     mov x0, x20
     mov x1, x21
@@ -1785,6 +1895,9 @@ yj_parse_flow_val:
     mov x2, x21
     mov x3, x25
     add x4, x22, #1
+    mov x9, #1
+    lsl x9, x9, #32
+    orr x4, x4, x9                  // in_flow = 1 inside [...]
     add x5, sp, #160
     bl yj_parse_flow_val
     tbnz x0, #63, .yfv_err
@@ -1904,6 +2017,7 @@ yj_parse_flow_val:
 524: add x0, x20, x25
     sub x1, x27, x25
     add x2, sp, #144
+    mov x3, #1                      // in_flow = 1 inside {...}
     bl yj_key_to_json
     cbnz x0, .yfv_err
     mov x25, x27
@@ -1956,6 +2070,9 @@ yj_parse_flow_val:
     mov x1, x20
     mov x2, x21
     add x4, x22, #1
+    mov x9, #1
+    lsl x9, x9, #32
+    orr x4, x4, x9                  // in_flow = 1 inside {...}
     add x5, sp, #160
     bl yj_parse_flow_val
     tbnz x0, #63, .yfv_err
@@ -2003,7 +2120,8 @@ yj_parse_flow_val:
     mov x0, x25
     b .yfv_ret
 
-6:  // Plain scalar up to ',', ']', '}'
+6:  // Plain scalar: in block context runs to end of line; in flow context stops at ',', ']', '}'
+    tbz x22, #32, 615f
     mov x25, x23
 61: cmp x25, x21
     b.hs 62f
@@ -2016,11 +2134,13 @@ yj_parse_flow_val:
     b.eq 62f
     add x25, x25, #1
     b 61b
+615: mov x25, x21
 62: add x0, x20, x23
     sub x1, x25, x23
     bl yj_trim_sp
     cbz x1, .yfv_err
     ldr x2, [sp, #176]
+    lsr x3, x22, #32
     bl yj_plain_scalar
     cbnz x0, .yfv_err
     mov x0, x25
@@ -3144,27 +3264,15 @@ yj_parse_val_after_hdr:
     b.lo .yvah_err
 36: ldr x9, [sp, #232]
     cbz x9, 38f
-    // Continued plain scalar -> validate indicator/flow/colon and quote as JSON string
-    mov w0, w26
-    bl yj_is_indicator
-    cbz x0, 365f
-    cmp w26, #'-'
-    b.ne .yvah_err
-    ldp x9, x10, [sp, #176]
-    cmp x10, #2
-    b.lo .yvah_err
-    ldrb w11, [x9, #1]
-    cmp w11, #'.'
-    b.eq 365f
-    sub w11, w11, #'0'
-    cmp w11, #10
-    b.hs .yvah_err
-365: ldp x0, x1, [sp, #176]
-    bl yj_has_flow_punct
-    cbnz x0, .yvah_err
+    // Continued block plain scalar -> validate first byte & colon rule (brackets allowed in block context)
     ldp x0, x1, [sp, #176]
-    bl yj_find_colon
-    tbz x0, #63, .yvah_err
+    mov x2, #0
+    bl yj_plain_first_ok
+    cbz x0, .yvah_err
+    ldp x0, x1, [sp, #176]
+    mov x2, #0
+    bl yj_has_plain_colon
+    cbnz x0, .yvah_err
     add x9, sp, #200
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
@@ -3321,6 +3429,7 @@ yj_parse_block_map:
     mov x0, x23
     mov x1, x28
     add x2, sp, #144                // key_json
+    mov x3, #0                      // in_flow = 0 (block mapping key)
     bl yj_key_to_json
     cbnz x0, .ybm_err
     // Duplicate key check

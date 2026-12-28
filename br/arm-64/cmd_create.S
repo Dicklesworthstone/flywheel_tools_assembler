@@ -10,6 +10,7 @@
 #include "line.h"
 #include "db.h"
 #include "hold.h"
+#include "panel.h"
 
 #define C_MOST_TEXT 10485760
 
@@ -126,6 +127,7 @@
 #define CB_HAS_CFG_PRIO     27
 #define CB_HAS_CFG_TYPE     28
 #define CB_HAS_DB_PREFIX    29
+#define CB_IS_RICH          30
 
 // C_DEP: parsed/resolved dependency (48 bytes)
 #define CD_KIND         0       // STR (16)
@@ -512,6 +514,11 @@ TEXT_LIT c_t_md_cr1,        "\xe2\x9c\x93 Created "
 TEXT_LIT c_t_md_from,       " issues from "
 TEXT_LIT c_t_md_colon_nl,   ":\n"
 TEXT_LIT c_t_md_indent,     "  "
+TEXT_LIT c_t_created_body,  "Created "
+TEXT_LIT c_qr_chk,          "\xe2\x9c\x93 "
+TEXT_LIT c_qr_qopen,        "  \""
+TEXT_LIT c_qr_qclose,       "\""
+TEXT_LIT c_qr_title,        "Quick Create"
 TEXT_LIT c_j_empty_arr,     "[]\n"
 TEXT_LIT c_j_rbrack_nl,     "]\n"
 
@@ -3802,6 +3809,10 @@ c_emit_dry_human:
     mov x19, x0
     ldr x20, [x19, #CC_VALS]
 
+    ldr x9, [x19, #CC_FLAGS]
+    tbz x9, #CB_IS_RICH, 100f
+    bl SYM(out_info)
+100:
     ADDR x0, c_t_dry_hdr
     mov x1, #c_t_dry_hdr_len
     bl SYM(out_bytes)
@@ -8713,14 +8724,6 @@ FN(cmd_create)
 
     // Refuse global options not handled by write_run
     add x0, x19, #CC_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cc_nm
-    add x0, x19, #CC_LINE
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cc_nm
-    add x0, x19, #CC_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .cc_nm
@@ -8762,13 +8765,15 @@ FN(cmd_create)
     orr x22, x22, #(1 << CB_IS_EPHEMERAL)
 46: str x22, [x19, #CC_FLAGS]
 
-    // Refuse TTY rich mode when plain text output would be printed
+    // Determine rich TTY mode before touching disk
     tbnz x22, #CB_IS_JSON, 5f
     tbnz x22, #CB_IS_QUIET, 5f
     tbnz x22, #CB_IS_SILENT, 5f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .cc_nm
+    bl SYM(rich_mode)
+    tbnz x0, #63, .cc_nm
+    cbz x0, 5f
+    orr x22, x22, #(1 << CB_IS_RICH)
+    str x22, [x19, #CC_FLAGS]
 
 5:  // Title: positional word[0] or --title
     ldr w9, [x19, #(CC_LINE + L_NWORDS)]
@@ -9024,11 +9029,20 @@ FN(cmd_create)
     bl c_emit_dry_human
     mov x0, #0
     b .cc_ret
-83: ADDR x0, c_t_created
+83: tbz x22, #CB_IS_RICH, 831f
+    bl SYM(out_success)
+    ADDR x0, c_t_created_body
+    mov x1, #c_t_created_body_len
+    bl SYM(out_bytes)
+    b 832f
+831:
+    ADDR x0, c_t_created
     mov x1, #c_t_created_len
     bl SYM(out_bytes)
+832:
     ldp x0, x1, [x20, #CV_OUT_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, c_t_colsp
     mov x1, #2
     bl SYM(out_bytes)
@@ -9112,10 +9126,19 @@ FN(cmd_create)
 95: // Human text mode (silent if -q)
     tbnz x22, #CB_IS_QUIET, 98f
     tbz x22, #CB_IS_DRY, 951f
+    tbz x22, #CB_IS_RICH, 950f
+    bl SYM(out_info)
+950:
     ADDR x0, c_t_md_dry1
     mov x1, #c_t_md_dry1_len
     b 952f
 951:
+    tbz x22, #CB_IS_RICH, 9515f
+    bl SYM(out_success)
+    ADDR x0, c_t_created_body
+    mov x1, #c_t_created_body_len
+    b 952f
+9515:
     ADDR x0, c_t_md_cr1
     mov x1, #c_t_md_cr1_len
 952:
@@ -9200,14 +9223,6 @@ FN(cmd_q)
     cbnz x0, .cq_nm
 
     add x0, x19, #CC_LINE
-    mov w1, #OPT_VERBOSE
-    bl SYM(line_value)
-    cbnz x0, .cq_nm
-    add x0, x19, #CC_LINE
-    mov w1, #OPT_DB
-    bl SYM(line_value)
-    cbnz x0, .cq_nm
-    add x0, x19, #CC_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .cq_nm
@@ -9223,12 +9238,16 @@ FN(cmd_q)
     orr x22, x22, #(1 << CB_IS_QUIET)
 23: str x22, [x19, #CC_FLAGS]
 
-    // Refuse TTY rich mode when plain text output would be printed
+    // Determine rich TTY mode and terminal width before touching disk
     tbnz x22, #CB_IS_JSON, 3f
     tbnz x22, #CB_IS_QUIET, 3f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .cq_nm
+    bl SYM(rich_mode)
+    tbnz x0, #63, .cq_nm
+    cbz x0, 3f
+    bl SYM(rich_width)
+    tbnz x0, #63, .cq_nm
+    orr x22, x22, #(1 << CB_IS_RICH)
+    str x22, [x19, #CC_FLAGS]
 
 3:  // Join positional words[0..nwords) with ' ' and Unicode-trim (Quickly.antt)
     ldr w23, [x19, #(CC_LINE + L_NWORDS)]
@@ -9414,11 +9433,15 @@ FN(cmd_q)
     b .cq_ret
 
 50: tbnz x22, #CB_IS_QUIET, 55f
+    tbnz x22, #CB_IS_RICH, 52f
     ldp x0, x1, [x20, #CV_OUT_ID]
     bl SYM(out_bytes)
     ADDR x0, c_t_nl
     mov x1, #1
     bl SYM(out_bytes)
+    b 55f
+52: mov x0, x19
+    bl c_emit_q_rich
 55: mov x0, #0
     b .cq_ret
 
@@ -9431,5 +9454,84 @@ FN(cmd_q)
     ldp x29, x30, [sp], #80
     ret
 END(cmd_q)
+
+// c_emit_q_rich(x0 = C_CTX *cc): render_quick_created_rich (q.rs:247)
+.p2align 2
+c_emit_q_rich:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..63] = STR scratch
+    mov x19, x0
+    ldr x20, [x19, #CC_VALS]
+
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x21, x0
+
+    mov x0, x21
+    mov x1, #ST_SUCCESS
+    ADDR x2, c_qr_chk
+    mov x3, #c_qr_chk_len
+    bl SYM(txt_add)
+
+    mov x0, x21
+    mov x1, #ST_SUCCESS
+    ADDR x2, c_t_created_body
+    mov x3, #c_t_created_body_len
+    bl SYM(txt_add)
+
+    mov x0, x21
+    mov x1, #ST_BOLD
+    ldp x2, x3, [x20, #CV_OUT_ID]
+    bl SYM(txt_add)
+
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, c_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, c_qr_qopen
+    mov x3, #c_qr_qopen_len
+    bl SYM(txt_add)
+
+    ldp x9, x10, [x20, #CV_TITLE]
+    stp x9, x10, [sp, #48]
+    add x0, sp, #48
+    bl SYM(text_clean)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #48]
+    bl SYM(txt_add)
+
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, c_qr_qclose
+    mov x3, #c_qr_qclose_len
+    bl SYM(txt_add)
+
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, c_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+
+    mov x0, #ST_BOLD
+    ADDR x1, c_qr_title
+    mov x2, #c_qr_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x21
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
 
 NOTE_STACK

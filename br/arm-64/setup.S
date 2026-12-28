@@ -146,6 +146,8 @@
 #define SC_DB_RAW_N             408
 #define SC_ONLY_PATHS           416     // u8: 1 for setup_settings
 #define SC_FOUND                417     // u8: 1 once the tracker's folder is found
+#define SC_JSONL_OUTSIDE        418     // u8: 1 if BEADS_JSONL points outside SU_DIR (non-sync storage cmd)
+#define SC_OVERRIDE_DIR         424     // const char *: explicit routed beads_dir for setup_open_dir
 #define SC_SIZE                 512
 
 BSS_SYM(g_setup_cfg, SC_SIZE, 4)
@@ -5735,7 +5737,7 @@ s_follow_redirects:
     b.ne .fr_done                   // not a regular file -> not a redirect
     ldr x3, [sp, #(368 + STAT_SIZE_OFF)]
     cmp x3, #4096
-    b.hi .fr_fail
+    b.hi .fr_too_long
     ldr x0, [sp, #96]
     NUMBER w1, (O_RDONLY | O_NONBLOCK)
     add x2, sp, #112
@@ -5743,7 +5745,7 @@ s_follow_redirects:
     cbnz x0, .fr_fail
     ldp x0, x1, [sp, #112]
     cmp x1, #4096
-    b.hi .fr_fail
+    b.hi .fr_too_long
     bl SYM(k_utf8)
     cbz x0, .fr_fail
     ldp x0, x1, [sp, #112]
@@ -5795,7 +5797,7 @@ s_follow_redirects:
     cmp x4, x10
     b.ne 21f
     cmp x5, x11
-    b.eq .fr_fail                   // cycle!
+    b.eq .fr_loop_err               // cycle!
 21: add x6, x6, #1
     b 2b
 3:  // Accept hop
@@ -5815,8 +5817,18 @@ s_follow_redirects:
     add x2, sp, #96                 // parent
     add x3, sp, #112                // file
     bl s_split_parent_file
-    cbz x0, .fr_fail
-    ldp x0, x1, [sp, #112]
+    cbnz x0, 1f
+    // "." / ".." / "/" -> canonicalize to inspect actual basename (e.g. redirect to "..")
+    ldr x0, [sp, #80]
+    add x1, sp, #96
+    bl SYM(policy_canonical_path)
+    cbnz x0, .fr_fail
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #128                // parent
+    add x3, sp, #112                // file
+    bl s_split_parent_file
+    cbz x0, .fr_not_beads
+1:  ldp x0, x1, [sp, #112]
     bl s_is_beads_name
     cbz x0, .fr_not_beads
     ldp x0, x1, [sp, #80]
@@ -5849,6 +5861,38 @@ s_follow_redirects:
     bl SYM(policy_canonical_path)
     cbnz x0, .fr_fail
     mov x0, #3
+    b .fr_ret
+.fr_too_long:                       // redirect file > 4096 bytes: <canon_cur>/redirect
+    ldr x0, [sp, #80]
+    add x1, sp, #112
+    bl SYM(policy_canonical_path)
+    cbnz x0, .fr_fail
+    ldp x0, x1, [sp, #112]
+    ADDR x2, str_redirect
+    mov x3, #8
+    mov x4, x19
+    bl s_path_join
+    mov x0, #4
+    b .fr_ret
+.fr_loop_err:                       // cycle: "<canon_cur> -> <next_raw>"
+    ldr x0, [sp, #80]
+    add x1, sp, #96
+    bl SYM(policy_canonical_path)
+    cbnz x0, .fr_fail
+    ldp x0, x1, [sp, #96]
+    ldp x2, x3, [sp, #128]
+    add x4, sp, #112
+    bl s_path_join
+    ldp x0, x1, [sp, #96]
+    ADDR x2, err_sym_arrow
+    mov x3, #err_sym_arrow_len
+    add x4, sp, #96
+    bl s_cat2
+    ldp x0, x1, [sp, #96]
+    ldp x2, x3, [sp, #112]
+    mov x4, x19
+    bl s_cat2
+    mov x0, #5
     b .fr_ret
 .fr_fail:
     mov x0, #0
@@ -6443,8 +6487,41 @@ s_beside_dir:
     cbz w26, 283f
     b 5f
 
-200: // -wal: when DB absent check orphan -wal rules (280f); else fall through to 201f (allows 0400 on read-only)
+200: // -wal: when DB absent check orphan -wal rules (280f); on observational_startup fast-open (bit 8) follow symlink to readable reg or dangling; else fall through to 201f
     cbz w26, 280f
+    ldr w9, [sp, #96]
+    tbz w9, #8, 201f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFLNK
+    b.ne 201f
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    add x1, sp, #144
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 5f                         // dangling -wal symlink under observational_startup: open sees ENOENT (absent WAL)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 8f
+    tst w10, #0400
+    b.eq 8f
+    b 5f
 201: // Main DB and -wal: owned regular nlink==1, mode 0400 if bit 7 (is_read_only) else 0600
     cbz w26, 282f
     mov x0, x20
@@ -6457,7 +6534,7 @@ s_beside_dir:
     b 5f
 
 20: // -shm: must be owned regular nlink==1 mode 0600 (or orphan when db_mode == 0)
-    cbz w26, 282f
+    cbz w26, 285f
     mov x0, x20
     mov x1, x25
     add x2, sp, #144
@@ -6674,7 +6751,46 @@ s_beside_dir:
     ldr w9, [sp, #96]
     tbz w9, #6, 8f
     tbz w9, #5, 5f
-282: // Orphan -shm / -fsqlite-ns-gate / -fsqlite-ns-use (or .fsqlite-migration-state with JSONL)
+285: // Orphan -shm: regular must be readable; with JSONL non-regular moves to .br_recovery; without JSONL dead or writable-reg symlink allowed (store.rt::is_unmakeable)
+    ldr w9, [sp, #96]
+    tbz w9, #6, 8f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.eq 284f
+    ldr w9, [sp, #96]
+    tbnz w9, #5, 5f
+    cmp w11, #S_IFLNK
+    b.ne 8f
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    add x1, sp, #144
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 5f
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 8f
+    and w11, w10, #0600
+    cmp w11, #0600
+    b.ne 8f
+    b 5f
+282: // Orphan -fsqlite-ns-gate / -fsqlite-ns-use (or .fsqlite-migration-state with JSONL)
     ldr w9, [sp, #96]
     tbz w9, #6, 8f
     mov x0, x20
@@ -7606,7 +7722,7 @@ s_check_dirs_ok:
     bl s_sync_argv_mode
     cmp x0, #2                      // sync --status alone beside DB: ONLY openers unless fast-open disabled!
     b.ne 115f
-    mov x21, #(8 | 128)             // openers + is_read_only
+    mov x21, #(8 | 128 | 256)       // openers + is_read_only + sync --status fast-open (-wal symlink allowed)
     ldrb w0, [x20, #SC_FAST_OPEN_DISABLED]
     cbz w0, 3f
     mov x21, #10                    // BR_DISABLE_READ_ONLY_FAST_OPEN=1 -> takes .write.lock + .br-db-write-* + openers
@@ -7641,9 +7757,14 @@ s_check_dirs_ok:
     mov x21, #10                    // write.lock/db-write + openers (non-transition)
 15: ldr x0, [x19, #SU_DB]
     bl s_db_is_aged
-    cbz x0, 3f
+    cbz x0, 16f
     bic x21, x21, #128              // an old one is rebuilt before it is read: that isn't only a read
     orr x21, x21, #16               // aged DB read may rebuild -> check .transition.lock (fallback to --no-db in file_setup_fault)
+    b 3f
+16: tbz x21, #7, 3f                 // observational_startup: read_only_fast_open (bit 7) && --no-auto-import && --no-auto-flush
+    bl s_is_fixed_ro
+    cbz x0, 3f
+    orr x21, x21, #256              // follow -wal symlink (main.rs:124 skips schema_migration symlink check)
     b 3f
 20: mov x21, #11                    // CMD_SYNC with missing DB without JSONL
     ldr w0, [x19, #SU_HAS_JSONL]
@@ -7741,6 +7862,7 @@ FN(setup_open)
     str x19, [sp, #16]
     mov x19, x0
     mov x1, #1
+    mov x2, #0
     bl s_setup_open_impl
     cbnz x0, 9f
     ldp x9, x10, [x19, #SU_DIR]
@@ -7765,6 +7887,7 @@ FN(setup_open_base)
     str x19, [sp, #16]
     mov x19, x0
     mov x1, #0
+    mov x2, #0
     bl s_setup_open_impl
     cbnz x0, 9f
     ldp x9, x10, [x19, #SU_DIR]
@@ -7775,6 +7898,44 @@ FN(setup_open_base)
     ret
 END(setup_open_base)
 
+// int64_t setup_open_fault(SETUP *out):
+// Same as setup_open with fault emission, without policy_setup_compat (for route-aware commands).
+FN(setup_open_fault)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #1
+    mov x2, #0
+    bl s_setup_open_impl
+    cbnz x0, 9f
+    ldp x9, x10, [x19, #SU_DIR]
+    ADDR x11, SYM(g_sync)           // commit.S
+    stp x9, x10, [x11]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(setup_open_fault)
+
+// int64_t setup_open_dir(SETUP *out, const char *beads_dir_z):
+// Opens an explicit routed .beads directory (clears CLI/env db overrides, skips policy_setup_compat).
+FN(setup_open_dir)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x2, x1
+    mov x1, #0
+    bl s_setup_open_impl
+    cbnz x0, 9f
+    ldp x9, x10, [x19, #SU_DIR]
+    ADDR x11, SYM(g_sync)           // commit.S
+    stp x9, x10, [x11]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(setup_open_dir)
+
 // int64_t setup_settings(SETUP *out): only the tracker's folder and the settings, for a command that looks at no file by itself (cmd_vcs.S).
 // SU_DB and SU_JSONL are the two names as metadata.json has them, the second one 0 if it has none. -> 0; 1 if the folder is there, but the
 // settings can't be read, with br's error kept (fault_keep); or NOT_MINE, with br's error kept if it has one
@@ -7782,6 +7943,7 @@ FN(setup_settings)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x1, #3
+    mov x2, #0
     bl s_setup_open_impl
     cbz x0, 9f
     ADDR x9, SYM(g_setup_cfg)
@@ -7829,6 +7991,7 @@ s_setup_open_impl:
 
     mov x19, x0                     // x19 = SETUP *out
     mov x26, x1                     // x26 = 1: emit faults, 2: only the settings (setup_settings)
+    mov x27, x2                     // x27 = override_dir_z (or 0)
     ADDR x20, SYM(g_setup_cfg)      // x20 = g_setup_cfg *
 
     // 0. Zero SETUP (128 bytes) and g_setup_cfg (512 bytes)
@@ -7844,6 +8007,7 @@ s_setup_open_impl:
     add x1, x1, #16
     cmp x1, #SC_SIZE
     b.lo 02b
+    str x27, [x20, #SC_OVERRIDE_DIR]
     // Defaults
     and w9, w26, #1
     strb w9, [x20, #SC_EMIT_FAULT]
@@ -8048,6 +8212,22 @@ s_setup_open_impl:
 
     // 2. Discover workspace beads_dir (Case A: CLI --db vs Case B: default)
 .su_discover:
+    ldr x21, [x20, #SC_OVERRIDE_DIR]
+    cbz x21, 0f
+    // External routed workspace (cli_for_routed_workspace clears db override)
+    str xzr, [x20, #SC_CLI_DB]
+    strb wzr, [x20, #SC_HAS_CLI_DB]
+    str xzr, [x20, #SC_ENV_BD_DB]
+    str xzr, [x20, #SC_ENV_BD_DATABASE]
+    str xzr, [x20, #SC_ENV_BEADS_DB]
+    mov x0, x21
+    bl s_c_len
+    mov x1, x0
+    mov x0, x21
+    bl s_dup_z
+    stp x0, x1, [sp, #112]
+    b .su_w_follow
+0:
     ldr x21, [x20, #SC_CLI_DB]
     cbz x21, .su_disc_no_cli
 
@@ -8076,29 +8256,17 @@ s_setup_open_impl:
     and w3, w3, #S_IFMT
     cmp w3, #S_IFDIR
     b.ne .su_fault_not_there
-    // Derived from CLI --db: reject if redirect exists in derived
+    // Derived from CLI --db: follow redirects & validate final .beads/_beads dir (resolve_explicit_beads_dir)
     ldp x0, x1, [sp, #112]
     stp x0, x1, [x20, #SC_SOURCE_P]
-    ADDR x2, str_redirect
-    mov x3, #8
-    add x4, sp, #128
-    bl s_path_join
-    mov x0, #AT_FDCWD
-    ldr x1, [sp, #128]
-    add x2, sp, #448
-    bl SYM(sys_statat)
-    cmn x0, #AT_ENOENT
-    b.ne .su_fail
-    // Validate derived dir (follows symlinks, allows .beads or _beads)
-    ldp x0, x1, [sp, #112]
     add x2, x19, #SU_DIR
     add x3, x20, #SC_DIR_DEV
     add x4, x20, #SC_DIR_INO
     add x5, x20, #SC_DIR_MODE
-    mov w6, #1                      // allow_under = 1
-    bl s_check_beads_dir_valid
-    cbz x0, .su_fail
-    b .su_cli_classify
+    bl s_follow_redirects
+    cmp x0, #1
+    b.eq .su_cli_classify
+    b .su_redir_dispatch
 
 .su_cli_find_ws:
     // No .beads/_beads in --db: try BD_DB/BD_DATABASE/BEADS_DB, then BEADS_DIR, then walk_beads_dir
@@ -8206,7 +8374,7 @@ s_setup_open_impl:
     cmp x0, x2
     b.ne 41f
     cmp x1, x3
-    b.eq .su_fail                   // reached root without finding .beads
+    b.eq .su_fault_ext_no_ws        // reached root without finding .beads -> NOT_INITIALIZED with wrapper_context
 41: stp x0, x1, [sp, #96]
     add x23, x23, #1
     b .su_cli_walk
@@ -8573,11 +8741,18 @@ s_setup_open_impl:
     add x4, x20, #SC_DIR_INO
     add x5, x20, #SC_DIR_MODE
     bl s_follow_redirects
-    cmp x0, #3
-    b.eq .su_fault_redir_gone
+    cmp x0, #1
+    b.eq .su_have_dir
+.su_redir_dispatch:
     cmp x0, #2
     b.eq .su_fault_redir_name
-    cbz x0, .su_fail
+    cmp x0, #3
+    b.eq .su_fault_redir_gone
+    cmp x0, #4
+    b.eq .su_fault_redir_long
+    cmp x0, #5
+    b.eq .su_fault_redir_loop
+    b .su_fail
 
     // 3. We have resolved SU_DIR! Policy & routes are validated by policy.S (or policy_setup_compat).
 .su_have_dir:
@@ -9095,8 +9270,19 @@ s_setup_open_impl:
     ldp x0, x1, [sp, #128]
     ldp x2, x3, [x20, #SC_DIR_DEV]
     bl s_is_inside_dir
+    cbnz x0, 1f
+    // BEADS_JSONL outside SU_DIR: handle non-sync storage-opening commands unless path targets .git
+    ldr x0, [sp, #192]              // cmd_id
+    cmp x0, #CMD_SYNC
+    b.eq .su_fail
+    bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
     ldp x0, x1, [sp, #112]
+    bl s_has_git_comp
+    cbnz x0, .su_fail
+    mov w9, #1
+    strb w9, [x20, #SC_JSONL_OUTSIDE]
+1:  ldp x0, x1, [sp, #112]
     stp x0, x1, [x19, #SU_JSONL]
     b .su_guards
 
@@ -9309,6 +9495,8 @@ s_setup_open_impl:
 
     // 7e. Probe SU_JSONL (refuse live symlink / dir / FIFO; dead symlink rejected on ready/blocked/writes)
 .su_probe_jsonl:
+    ldrb w9, [x20, #SC_JSONL_OUTSIDE]
+    cbnz w9, .su_fault_jsonl_outside
     mov x0, #AT_FDCWD
     ldr x1, [x19, #SU_JSONL]
     add x2, sp, #448
@@ -9344,26 +9532,24 @@ s_setup_open_impl:
     cbz w9, .su_fail
     mov x3, #64
     b .su_call_file_fault
-115: // Not sync. With --no-db every read that opens the tracker says that this may not be a link. With a database the file isn't there
-    tbz x22, #1, 116f
+115: // Not sync. With --no-db every read that opens the tracker says that this may not be a link;
+    // --no-db writes with no DB fail under HOLD_TWO with "Refusing unsafe JSONL authority leaf ...".
+    // In DB mode, a dangling issues.jsonl symlink is absent on read/import, and auto-flush emits AUTO_FLUSH_FAILED.
+    tbz x22, #1, .su_check_prefix
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_check_prefix
     mov x0, x21
     bl SYM(setup_cmd_is_write)
-    cbnz x0, .su_fail
-    b .su_fault_jsonl_leaf
-116: ldr w9, [x19, #SU_HAS_DB]
-    cbnz w9, 117f
-    cmp x21, #CMD_CREATE
-    b.eq .su_fail
-    cmp x21, #CMD_Q
-    b.eq .su_fail
-    b .su_check_prefix
-117: mov x0, x21
-    bl s_cmd_rejects_dead_jsonl
-    cbnz x0, .su_fail
-    b .su_check_prefix
+    cbz x0, .su_fault_jsonl_leaf
+    ldrb w9, [x20, #SC_DB_EXISTS]
+    cbnz w9, .su_fail
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    mov x3, #64                     // FSF_DEAD_JSONL -> HOLD_TWO + "Refusing unsafe JSONL authority leaf ..."
+    b .su_call_file_fault
 1:  cmp w2, #S_IFREG
     b.ne .su_fault_jsonl_nonreg     // dir / FIFO / etc. -> refuse or emit fault
     // Verify readable
@@ -9732,11 +9918,13 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_cli_db_dir:
-    // --db <dir> on storage-opening command without --no-db: INTERNAL_ERROR (dbpath_db_is_beads_dir)
+    // --db <dir> on storage-opening command:
+    //   !F_NO_DB: INTERNAL_ERROR (dbpath_db_is_beads_dir)
+    //   F_NO_DB pure-read (!show): sibling issues.jsonl outside .beads -> CONFIG_ERROR (dbpath_db_is_beads_dir_nodb)
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldp x0, x1, [sp, #192]          // x0 = cmd_id, x1 = ctx_flags
-    tbnz x1, #1, .su_fail           // F_NO_DB -> leave to config error
+    tbnz x1, #1, .su_fault_cli_db_dir_nodb
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
     mov x0, x21                     // raw_cli_db
@@ -9752,6 +9940,161 @@ s_setup_open_impl:
     ldr x26, [x9, #CTX_OUT_LEN]
     ldp x0, x1, [sp, #128]
     bl SYM(error_internal)
+    b .su_keep_fault
+
+.su_fault_cli_db_dir_nodb:
+    cmp x0, #CMD_SHOW
+    b.eq .su_fail
+    bl s_cmd_is_pure_read
+    cbz x0, .su_fail
+    mov x0, x21                     // raw_cli_db
+    add x1, sp, #112                // canon_dir STR
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .su_fail
+    ldp x0, x1, [sp, #112]
+    add x2, sp, #128                // parent STR
+    add x3, sp, #144                // file STR
+    bl s_split_parent_file
+    cbz x0, .su_fail
+    ldp x0, x1, [sp, #128]
+    bl s_dup_z
+    stp x0, x1, [sp, #128]
+    ldp x2, x3, [x20, #SC_DIR_DEV]
+    bl s_is_inside_dir
+    cbnz x0, .su_fail               // parent is inside .beads -> not external
+    // Build sibling issues.jsonl (or beads.jsonl if issues.jsonl not reg and beads.jsonl is reg)
+    ldp x0, x1, [sp, #128]
+    ADDR x2, mval_issues_jsonl
+    mov x3, #12
+    add x4, sp, #112
+    bl s_path_join
+    ldr x0, [sp, #112]
+    bl s_stat_is_reg_follow
+    cbnz x0, 1f
+    ldp x0, x1, [sp, #128]
+    ADDR x2, mval_beads_jsonl
+    mov x3, #11
+    add x4, sp, #144
+    bl s_path_join
+    ldr x0, [sp, #144]
+    bl s_stat_is_reg_follow
+    cbz x0, 1f
+    ldp x0, x1, [sp, #144]
+    stp x0, x1, [sp, #112]
+1:  ldp x0, x1, [sp, #112]
+    ADDR x2, s_role_ext_path
+    add x3, sp, #112
+    bl s_desc_path
+    ldp x0, x1, [sp, #112]
+    ADDR x2, err_outside_beads
+    mov x3, #err_outside_beads_len
+    add x4, sp, #128
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    b .su_keep_fault
+
+.su_fault_jsonl_outside:
+    // BEADS_JSONL outside SU_DIR on non-sync storage-opening command:
+    // CONFIG_ERROR "<external-path sha256=...> is outside .beads; pass --allow-external-jsonl to authorize it"
+    // Takes HOLD_TWO on write commands (DB or --no-db) and on reads with !F_NO_DB && !SU_HAS_DB.
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbnz w9, .su_fail
+    cmp x21, #CMD_SHOW
+    b.ne 1f
+    tbz x22, #1, 1f
+    ldr x0, [x19, #SU_JSONL]        // show --no-db only emits outside-beads when file exists
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    tbnz x0, #63, .su_fail
+1:  mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    mov x27, x0                     // x27 = need_hold_two
+    cbnz x27, 2f
+    tbnz x22, #1, 3f                // pure read + F_NO_DB -> zero locks
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 3f                     // pure read + SU_HAS_DB -> zero locks
+    mov x27, #1                     // pure read + !F_NO_DB + !SU_HAS_DB -> HOLD_TWO
+2:  mov x0, x19
+    mov x1, x21
+    bl s_check_dirs_ok
+    cbnz x0, .su_fail
+3:  ldp x0, x1, [x19, #SU_JSONL]    // raw BEADS_JSONL string (matches external_path_sha256)
+    ADDR x2, s_role_ext_path
+    add x3, sp, #112
+    bl s_desc_path
+    ldp x0, x1, [sp, #112]
+    ADDR x2, err_outside_beads
+    mov x3, #err_outside_beads_len
+    add x4, sp, #128
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    cmp x0, #0
+    b.le .su_restore_fail
+    mov x25, x0
+    cbz x27, 4f
+    mov x0, x19
+    mov x1, #HOLD_TWO_BITS
+    bl s_touch_hold
+    cbnz x0, .su_restore_fail
+4:  mov x0, x25
+    b .su_keep_fault
+
+.su_fault_ext_no_ws:
+    // External CLI --db PATH (no .beads component) and upward walk reached root without finding .beads:
+    // NOT_INITIALIZED (status 2) with wrapper_context (v0.7.6:src/config/mod.rs:614-620).
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_utf8)
+    cbz x0, .su_fail
+    ADDR x0, su_ext_now_pre
+    mov x1, #su_ext_now_pre_len
+    mov x2, x21
+    mov x3, x22
+    add x4, sp, #112
+    bl s_cat2
+    ldp x0, x1, [sp, #112]
+    ADDR x2, su_ext_now_suf
+    mov x3, #su_ext_now_suf_len
+    add x4, sp, #208                // [sp, #208] = wrapper_context STR
+    bl s_cat2
+    ldp x0, x1, [sp, #208]
+    add x2, sp, #224                // quoted wrapper_context
+    bl SYM(err_jtext)
+    ADDR x9, su_wrapper
+    str x9, [sp, #240]
+    add x0, sp, #240
+    add x1, sp, #224
+    mov x2, #1
+    add x3, sp, #248                // context JSON STR
+    bl SYM(err_ctx_object)
+    ldp x9, x10, [sp, #208]
+    stp x9, x10, [sp, #280]
+    ADDR x9, su_ext_now_msg
+    mov x10, #su_ext_now_msg_len
+    stp x9, x10, [sp, #296]
+    ADDR x9, su_ext_now_hint
+    mov x10, #su_ext_now_hint_len
+    stp x9, x10, [sp, #312]
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ADDR x0, su_code_not_init
+    add x1, sp, #280
+    mov x2, #2
+    add x3, sp, #312
+    add x4, sp, #248
+    bl SYM(error_put)
     b .su_keep_fault
 
 // ---- Exact br error emissions via fault_keep (only when SC_EMIT_FAULT == 1)
@@ -9795,7 +10138,21 @@ s_setup_open_impl:
     bl SYM(error_config)
     b .su_keep_fault
 
-.su_fault_redir_named:              // the same as below, but a variable names it: WHO is invalid: Configuration error: ..
+.su_fault_redir_emit:               // x25 = prefix ptr, x27 = prefix len, [sp, #112] = detail STR
+    ldrb w9, [x20, #SC_SOURCE_NAMED]
+    cbnz w9, .su_fault_redir_named
+    mov x0, x25
+    mov x1, x27
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128                // msg STR
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    b .su_keep_fault
+
+.su_fault_redir_named:              // named source: WHO is invalid: Configuration error: <prefix><detail>
     ldp x0, x1, [x20, #SC_WHO]
     ADDR x2, su_is_invalid
     mov x3, #su_is_invalid_len
@@ -9813,16 +10170,14 @@ s_setup_open_impl:
     bl SYM(err_ctx_object)
     ADDR x9, su_config_error
     mov x10, #su_config_error_len
-    stp x9, x10, [sp, #264]         // parts: 208 is the first, so they are put side by side from 280 on
+    stp x9, x10, [sp, #264]
     ldp x9, x10, [sp, #208]
     stp x9, x10, [sp, #280]
     ldp x9, x10, [sp, #264]
     stp x9, x10, [sp, #296]
-    ADDR x9, err_redir_not_beads
-    mov x10, #err_redir_not_beads_len
-    stp x9, x10, [sp, #312]
+    stp x25, x27, [sp, #312]        // prefix
     ldp x9, x10, [sp, #112]
-    stp x9, x10, [sp, #328]
+    stp x9, x10, [sp, #328]         // detail
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     ADDR x0, su_code_config
@@ -9840,34 +10195,36 @@ s_setup_open_impl:
     add x1, sp, #112                // canon_target STR
     bl SYM(policy_canonical_path)
     cbnz x0, .su_fail
-    ldrb w9, [x20, #SC_SOURCE_NAMED]
-    cbnz w9, .su_fault_redir_named
-    ADDR x0, err_redir_not_beads
-    mov x1, #err_redir_not_beads_len
-    ldp x2, x3, [sp, #112]
-    add x4, sp, #128                // msg STR
-    bl s_cat2
-    ADDR x9, SYM(g_ctx)
-    ldr x26, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #128]
-    bl SYM(error_config)
-    b .su_keep_fault
+    ADDR x25, err_redir_not_beads
+    mov x27, #err_redir_not_beads_len
+    b .su_fault_redir_emit
 
-.su_fault_redir_gone:               // Redirect target not found: PATH. Only for a tracker that was found on the way up
+.su_fault_redir_gone:               // Redirect target not found: PATH (wrapped when SC_SOURCE_NAMED != 0)
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
-    ldrb w9, [x20, #SC_SOURCE_NAMED]
-    cbnz w9, .su_fail
-    ldp x2, x3, [x19, #SU_DIR]
-    ADDR x0, err_redir_gone
-    mov x1, #err_redir_gone_len
-    add x4, sp, #128                // msg STR
-    bl s_cat2
-    ADDR x9, SYM(g_ctx)
-    ldr x26, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #128]
-    bl SYM(error_config)
-    b .su_keep_fault
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [sp, #112]
+    ADDR x25, err_redir_gone
+    mov x27, #err_redir_gone_len
+    b .su_fault_redir_emit
+
+.su_fault_redir_long:               // Redirect file exceeds maximum size of 4096 bytes: PATH
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [sp, #112]
+    ADDR x25, err_redir_long
+    mov x27, #err_redir_long_len
+    b .su_fault_redir_emit
+
+.su_fault_redir_loop:               // Redirect loop detected: CUR -> NEXT
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [sp, #112]
+    ADDR x25, err_redir_loop
+    mov x27, #err_redir_loop_len
+    b .su_fault_redir_emit
 
 .su_fault_not_init:
     ldrb w9, [x20, #SC_EMIT_FAULT]
@@ -11914,6 +12271,45 @@ FN(setup_has_cli_db)
     ret
 END(setup_has_cli_db)
 
+// s_has_git_comp(x0 = p, x1 = n): 1 if any '/'-separated component is ".git", else 0 (leaf)
+.p2align 2
+s_has_git_comp:
+    add x2, x0, x1
+1:  cmp x0, x2
+    b.hs 8f
+    ldrb w9, [x0]
+    cmp w9, #'/'
+    b.ne 2f
+    add x0, x0, #1
+    b 1b
+2:  mov x3, x0                      // comp start
+3:  cmp x0, x2
+    b.hs 4f
+    ldrb w9, [x0]
+    cmp w9, #'/'
+    b.eq 4f
+    add x0, x0, #1
+    b 3b
+4:  sub x4, x0, x3
+    cmp x4, #4
+    b.ne 1b
+    ldrb w9, [x3, #0]
+    cmp w9, #'.'
+    b.ne 1b
+    ldrb w9, [x3, #1]
+    cmp w9, #'g'
+    b.ne 1b
+    ldrb w9, [x3, #2]
+    cmp w9, #'i'
+    b.ne 1b
+    ldrb w9, [x3, #3]
+    cmp w9, #'t'
+    b.ne 1b
+    mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
 // ============================================================================
 // Read-only data & tables
 // ============================================================================
@@ -12082,6 +12478,14 @@ opt_s_witness:          .asciz "--witness"
 opt_s_mig_src:          .asciz "--migrate-source-repo-path"
 TEXT_LIT err_redir_not_beads, "Redirect target must be a .beads or _beads directory: "
 TEXT_LIT err_redir_gone, "Redirect target not found: "
+TEXT_LIT err_redir_long, "Redirect file exceeds maximum size of 4096 bytes: "
+TEXT_LIT err_redir_loop, "Redirect loop detected: "
+TEXT_LIT err_outside_beads, " is outside .beads; pass --allow-external-jsonl to authorize it"
+TEXT_LIT su_ext_now_pre, "Cannot resolve the project .beads directory for database override '"
+TEXT_LIT su_ext_now_suf, "'; run from the target workspace or set BEADS_DIR"
+TEXT_LIT su_ext_now_msg, ": Beads not initialized: run 'br init' first"
+TEXT_LIT su_ext_now_hint, "Run: br init"
+su_code_not_init: .asciz "NOT_INITIALIZED"
 TEXT_LIT su_who_db, "database override '"
 TEXT_LIT su_who_end, "'"
 TEXT_LIT su_who_dir, "BEADS_DIR"
