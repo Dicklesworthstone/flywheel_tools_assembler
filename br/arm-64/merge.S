@@ -1802,6 +1802,20 @@ mg_date_to_rfc_plus:
     ldp x29, x30, [sp], #48
     ret
 
+// mg_export_hash(x0=const M_REC *r, x1=STR *hex_out): what an export records of this row: the hash that the table has, and one of its fields only if
+// there is none, which is what mg_build_issue_vals writes for a line of the file
+.p2align 2
+mg_export_hash:
+    ldr x9, [x0, #MR_FLAGS]
+    tst x9, #MF_FROM_FILE
+    b.ne 1f
+    ldr x9, [x0, #MR_CHASH]
+    cbz x9, 1f
+    ldr x10, [x0, #(MR_CHASH + 8)]
+    stp x9, x10, [x1]
+    ret
+1:  b mg_content_hash
+
 // mg_content_hash(x0=const ISSUE *iss, x1=STR *hex_out): exact br::util::content_hash -> 64-byte hex STR in arena
 .p2align 2
 mg_content_hash:
@@ -2190,7 +2204,7 @@ mg_compute_sig:
     bl mg_memcpy
     mov x0, x21
     mov x1, x22
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     // Dedup in place
     mov x23, #1                     // unique count
     mov x24, #1
@@ -2431,89 +2445,389 @@ mg_clone_rec:
     ldp x29, x30, [sp], #48
     ret
 
-// mg_find_rec(x0=const M_VEC *v of M_REC *, x1=const STR *id) -> x0 = M_REC * or 0
+// ---- An index for the searches below ----
+// The same few arrays are asked for thousands of ids. An array with MX_FEW elements or more gets a table of its places by the hash of their
+// text, which grows with the array: they are only added to, by mg_vec_push. What sorts one says so (mg_x_forget), and so does what gives a
+// record another id (mg_set_id). Of equal texts the table knows the first, as a search from the front does.
+#define MX_BASE    0       // the array's address, 0: this one is free
+#define MX_STEP    8       // bytes from one element to the next, 0: they are addresses of what begins with the text
+#define MX_COUNT   16      // how many of its elements are in the table
+#define MX_TABLE   24      // u32[]: a place + 1, or 0
+#define MX_MASK    32
+#define MX_SIZE    40
+#define MX_PLACES  8       // arrays at a time, a power of two
+#define MX_FEW     16
+BSS_SYM(mg_x, (MX_SIZE * MX_PLACES), 3)
+BSS_SYM(mg_x_next, 8, 3)
+TEXT
+
+// mg_x_forget(x0=address of an array, or 0 for all): leaf
 .p2align 2
-mg_find_rec:
+mg_x_forget:
+    ADDR x9, SYM(mg_x)
+    mov x10, #MX_PLACES
+1:  ldr x11, [x9, #MX_BASE]
+    cbz x0, 2f
+    cmp x11, x0
+    b.ne 3f
+2:  str xzr, [x9, #MX_BASE]
+3:  add x9, x9, #MX_SIZE
+    subs x10, x10, #1
+    b.ne 1b
+    ret
+
+// mg_set_id(x0=M_REC *r, x1=const STR *id)
+.p2align 2
+mg_set_id:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    ldp x19, x20, [x0, #MV_P]
-    mov x21, x1
-    mov x22, #0
-1:  cmp x22, x20
-    b.hs 8f
-    ldr x0, [x19, x22, lsl #3]
-    mov x1, x21
-    bl mg_str_eq_s                  // I_ID is at offset 0 of M_REC!
-    cbnz x0, 7f
-    add x22, x22, #1
-    b 1b
-7:  ldr x0, [x19, x22, lsl #3]
-    b 9f
-8:  mov x0, #0
-9:  ldp x21, x22, [sp, #32]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldp x20, x21, [x1]
+    ldp x0, x1, [x19, #I_ID]
+    mov x2, x20
+    mov x3, x21
+    bl mg_str_eq
+    stp x20, x21, [x19, #I_ID]
+    cbnz x0, 1f
+    bl mg_x_forget                  // x0 = 0: it may be in any of them
+1:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+
+// mg_strs_sort(x0=STR *list, x1=count)
+.p2align 2
+mg_strs_sort:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(strs_sort)
+    mov x0, x19
+    cbz x0, 1f
+    bl mg_x_forget
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_x_slot(x0=const an index, x1=text, x2=its length) -> x0 = where the table has this text, or the free place for it
+//   x19 the index  x20 x21 the text  x22 the slot  x23 the mask  x24 its address
+.p2align 2
+mg_x_slot:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x0, x20
+    mov x1, x21
+    bl SYM(k_hash)
+    ldr x23, [x19, #MX_MASK]        // below 2^32
+    and x22, x0, x23
+1:  ldr x9, [x19, #MX_TABLE]
+    add x24, x9, x22, lsl #2
+    ldr w10, [x24]
+    cbz w10, 9f
+    sub x10, x10, #1
+    ldp x11, x12, [x19, #MX_BASE]
+    cbz x12, 2f
+    madd x10, x10, x12, x11
+    b 3f
+2:  ldr x10, [x11, x10, lsl #3]
+3:  ldp x0, x11, [x10]
+    cmp x11, x21
+    b.ne 4f
+    cbz x21, 9f
+    mov x1, x20
+    mov x2, x21
+    bl SYM(k_equal)
+    cbnz x0, 9f
+4:  add x22, x22, #1
+    and x22, x22, x23
+    b 1b
+9:  mov x0, x24
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// mg_lookup(x0=array, x1=count, x2=step, x3=text, x4=its length) -> x0 = address of the first element (or what it points at) with this text, or 0
+//   x19 the array  x20 its count  x21 the step  x22 x23 the text  x24 the index  x25 how many it knows
+.p2align 2
+mg_lookup:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    ADDR x24, SYM(mg_x)
+    mov x9, #MX_PLACES
+1:  ldp x10, x11, [x24, #MX_BASE]
+    cmp x10, x19
+    b.ne 2f
+    cmp x11, x21
+    b.eq 3f
+2:  add x24, x24, #MX_SIZE
+    subs x9, x9, #1
+    b.ne 1b
+    ADDR x10, SYM(mg_x_next)        // a new one takes their places in turn
+    ldr x9, [x10]
+    add x11, x9, #1
+    and x11, x11, #(MX_PLACES - 1)
+    str x11, [x10]
+    ADDR x24, SYM(mg_x)
+    mov x11, #MX_SIZE
+    madd x24, x9, x11, x24
+    stp x19, x21, [x24, #MX_BASE]
+    stp xzr, xzr, [x24, #MX_COUNT]
+    str xzr, [x24, #MX_MASK]
+3:  ldr x25, [x24, #MX_COUNT]
+    cmp x25, x20
+    b.hs 6f
+    ldr x9, [x24, #MX_MASK]         // at most half of it is taken
+    lsl x10, x20, #1
+    cmp x10, x9
+    b.ls 5f
+    mov x9, #64
+    lsl x10, x20, #2
+4:  cmp x9, x10
+    b.hs 45f
+    lsl x9, x9, #1
+    b 4b
+45: sub x10, x9, #1
+    str x10, [x24, #MX_MASK]
+    lsl x0, x9, #2
+    bl SYM(arena_alloc)
+    str x0, [x24, #MX_TABLE]
+    mov x25, #0
+5:  cmp x25, x20
+    b.hs 55f
+    cbz x21, 51f
+    madd x9, x25, x21, x19
+    b 52f
+51: ldr x9, [x19, x25, lsl #3]
+52: ldp x1, x2, [x9]
+    mov x0, x24
+    bl mg_x_slot
+    add x25, x25, #1
+    ldr w9, [x0]
+    cbnz w9, 5b                     // the first of equal ones stays
+    str w25, [x0]
+    b 5b
+55: str x20, [x24, #MX_COUNT]
+6:  mov x0, x24
+    mov x1, x22
+    mov x2, x23
+    bl mg_x_slot
+    ldr w9, [x0]
+    mov x0, #0
+    cbz w9, 9f
+    cmp x9, x20                     // a shorter copy of the same array has it not
+    b.hi 9f
+    sub x9, x9, #1
+    cbz x21, 7f
+    madd x0, x9, x21, x19
+    b 9f
+7:  ldr x0, [x19, x9, lsl #3]
+9:
+#ifdef MG_CHECK                     // a test: the plain search has to say the same
+    mov x9, #0
+91: cmp x9, x20
+    b.hs 94f
+    cbz x21, 92f
+    madd x10, x9, x21, x19
+    b 93f
+92: ldr x10, [x19, x9, lsl #3]
+93: add x9, x9, #1
+    ldp x11, x12, [x10]
+    cmp x12, x23
+    b.ne 91b
+    cbz x12, 95f
+    mov x13, #0
+931: ldrb w14, [x11, x13]
+    ldrb w2, [x22, x13]
+    cmp w14, w2
+    b.ne 91b
+    add x13, x13, #1
+    cmp x13, x12
+    b.lo 931b
+    b 95f
+94: mov x10, #0
+95: cmp x10, x0
+    b.eq 96f
+    mov x9, #0
+    str x9, [x9]
+96:
+#endif
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// mg_find_rec(x0=const M_VEC *v of M_REC *, x1=const STR *id) -> x0 = M_REC * or 0
+.p2align 2
+mg_find_rec:
+    ldp x3, x4, [x1]
+    ldp x0, x1, [x0, #MV_P]
+    mov x2, #0                      // I_ID is at offset 0 of M_REC!
+    cmp x1, #MX_FEW
+    b.lo 1f
+    b mg_lookup
+1:  mov x9, x0
+    cbz x1, 8f
+2:  ldr x0, [x9], #8
+    ldr x5, [x0, #8]
+    cmp x5, x4
+    b.ne 4f
+    cbz x4, 9f
+    ldr x6, [x0]
+3:  sub x5, x5, #1
+    ldrb w7, [x6, x5]
+    ldrb w8, [x3, x5]
+    cmp w7, w8
+    b.ne 4f
+    cbnz x5, 3b
+    ret
+4:  subs x1, x1, #1
+    b.ne 2b
+8:  mov x0, #0
+9:  ret
 
 // mg_sort_recs(x0=M_VEC *v of M_REC *): sorts in place by I_ID byte order
 .p2align 2
 mg_sort_recs:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    //   x19 the list  x20 how many  x21 the other list  x22 the length of the runs  x23 x24 the first run  x25 x26 the second  x27 where to
     ldp x19, x20, [x0, #MV_P]
     cmp x20, #2
     b.lo 9f
+    mov x28, x19                    // where the answer has to be
     mov x21, #1
-1:  cmp x21, x20
+1:  cmp x21, x20                    // is it sorted already?
     b.hs 9f
-    mov x22, x21
-2:  cbz x22, 4f
-    sub x9, x22, #1
-    ldr x0, [x19, x9, lsl #3]
-    ldr x1, [x19, x22, lsl #3]
+    add x9, x19, x21, lsl #3
+    ldp x0, x1, [x9, #-8]
+    bl mg_str_cmp
+    add x21, x21, #1
+    cmp x0, #0
+    b.le 1b
+    mov x0, x19
+    bl mg_x_forget
+    lsl x0, x20, #3
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x22, #1
+2:  cmp x22, x20
+    b.hs 7f
+    mov x23, #0
+    mov x27, #0
+3:  cmp x23, x20                    // the next two runs
+    b.hs 6f
+    add x24, x23, x22
+    cmp x24, x20
+    csel x24, x24, x20, lo
+    mov x25, x24
+    add x26, x25, x22
+    cmp x26, x20
+    csel x26, x26, x20, lo
+4:  cmp x23, x24
+    b.hs 45f
+    cmp x25, x26
+    b.hs 42f
+    ldr x0, [x19, x23, lsl #3]
+    ldr x1, [x19, x25, lsl #3]
     bl mg_str_cmp
     cmp x0, #0
-    b.le 4f
-    sub x9, x22, #1
-    ldr x10, [x19, x9, lsl #3]
-    ldr x11, [x19, x22, lsl #3]
-    str x11, [x19, x9, lsl #3]
-    str x10, [x19, x22, lsl #3]
-    mov x22, x9
+    b.gt 44f                        // of equal ones the first stays first
+42: ldr x9, [x19, x23, lsl #3]
+    add x23, x23, #1
+    b 5f
+45: cmp x25, x26
+    b.hs 55f
+44: ldr x9, [x19, x25, lsl #3]
+    add x25, x25, #1
+5:  str x9, [x21, x27, lsl #3]
+    add x27, x27, #1
+    b 4b
+55: mov x23, x26
+    b 3b
+6:  mov x9, x19
+    mov x19, x21
+    mov x21, x9
+    lsl x22, x22, #1
     b 2b
-4:  add x21, x21, #1
-    b 1b
-9:  ldp x21, x22, [sp, #32]
+7:  cmp x19, x28
+    b.eq 9f
+    mov x0, x28
+    mov x1, x19
+    lsl x2, x20, #3
+    bl mg_memcpy
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #96
     ret
+
+// mg_scan(x0=first element, x1=how many, x2=bytes from one to the next, x3=text, x4=its length) -> the first element whose STR, at its beginning,
+// is that text, or 0. Ids differ in their last bytes, so it compares from behind
+.p2align 4
+mg_scan:
+    cmp x1, #MX_FEW
+    b.lo 0f
+    b mg_lookup
+0:  cbz x1, 8f
+1:  ldr x5, [x0, #8]
+    cmp x5, x4
+    b.ne 3f
+    cbz x4, 9f
+    ldr x6, [x0]
+2:  sub x5, x5, #1
+    ldrb w7, [x6, x5]
+    ldrb w8, [x3, x5]
+    cmp w7, w8
+    b.ne 3f
+    cbnz x5, 2b
+    ret
+3:  add x0, x0, x2
+    subs x1, x1, #1
+    b.ne 1b
+8:  mov x0, #0
+9:  ret
 
 // mg_strvec_has(x0=const M_VEC *v of STR, x1=const STR *key) -> 1 or 0
 .p2align 2
 mg_strvec_has:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-16]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    ldp x19, x20, [x0, #MV_P]
-    mov x21, x1
-    mov x22, #0
-1:  cmp x22, x20
-    b.hs 8f
-    add x0, x19, x22, lsl #4
-    mov x1, x21
-    bl mg_str_eq_s
-    cbnz x0, 9f
-    add x22, x22, #1
-    b 1b
-8:  mov x0, #0
-9:  ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x3, x4, [x1]
+    ldp x0, x1, [x0, #MV_P]
+    mov x2, #16
+    bl mg_scan
+    cmp x0, #0
+    cset x0, ne
+    ldp x29, x30, [sp], #16
     ret
 
 // mg_strvec_add_uniq(x0=M_VEC *v of STR, x1=const STR *key) -> 1 if added, 0 if already present
@@ -2541,28 +2855,10 @@ mg_strvec_add_uniq:
 // mg_kv_find(x0=const M_VEC *v of M_KV, x1=const STR *k) -> x0 = const M_KV * or 0
 .p2align 2
 mg_kv_find:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    ldp x19, x20, [x0, #MV_P]
-    mov x21, x1
-    mov x22, #0
-1:  cmp x22, x20
-    b.hs 8f
-    add x0, x19, x22, lsl #5
-    mov x1, x21
-    bl mg_str_eq_s
-    cbnz x0, 7f
-    add x22, x22, #1
-    b 1b
-7:  add x0, x19, x22, lsl #5
-    b 9f
-8:  mov x0, #0
-9:  ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
+    ldp x3, x4, [x1]
+    ldp x0, x1, [x0, #MV_P]
+    mov x2, #MKV_SIZE
+    b mg_scan
 
 // mg_jsonl_lock_path(x0=SETUP *setup, x1=rel_suf_cstr) -> x0 = arena C string
 .p2align 2
@@ -4044,7 +4340,6 @@ mg_hyd_issue_cb:
     cmp x9, #DB_VAL_TEXT
     b.ne 301f
     ldp x0, x1, [sp, #(80 + 1 * DV_SIZE + DV_PTR)]
-    cbz x1, 301f
     add x2, x21, #MR_CHASH
     bl mg_str_dup
 301: add x0, sp, #(80 + 2 * DV_SIZE)
@@ -4571,6 +4866,82 @@ mg_hyd_meta_cb:
     ldp x29, x30, [sp], #112
     ret
 
+RODATA
+.p2align 3
+// a kind of rows: bytes of a row, where its issue's id is, where what the issue gets begins, its bytes, and where the issue has the address and count
+mg_join_labels: .quad MKV_SIZE, MKV_K, MKV_V, 16, I_LABELS, I_NLABELS
+mg_join_deps:   .quad DEP_SIZE, D_ISSUE_ID, 0, DEP_SIZE, I_DEPS, I_NDEPS
+mg_join_cmts:   .quad COMMENT_SIZE, C_ISSUE_ID, 0, COMMENT_SIZE, I_COMMENTS, I_NCOMMENTS
+TEXT
+
+// mg_join(x0=const M_VEC *recs, x1=const M_VEC *rows, x2=their kind): each record gets its rows, in their order
+//   x19 the records  x20 a row  x21 rows left  x22 the kind  x23 the rows' issues  x24 its next  x25 x26 the record, its count
+.p2align 2
+mg_join:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0
+    mov x22, x2
+    ldp x20, x21, [x1, #MV_P]
+    cbz x21, 9f
+    lsl x0, x21, #3
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x24, x0
+    mov x25, x20
+    mov x26, x21
+1:  mov x0, x19                     // whose is it, and how many has each?
+    ldr x9, [x22, #8]
+    add x1, x25, x9
+    bl mg_find_rec
+    str x0, [x24], #8
+    cbz x0, 2f                      // of an issue that isn't merged
+    ldr x9, [x22, #40]
+    ldr w10, [x0, x9]
+    add w10, w10, #1
+    str w10, [x0, x9]
+2:  ldr x9, [x22, #0]
+    add x25, x25, x9
+    subs x26, x26, #1
+    b.ne 1b
+    mov x24, x23
+3:  ldr x25, [x24], #8
+    cbz x25, 5f
+    ldr x9, [x22, #32]
+    ldr x0, [x25, x9]
+    ldr x10, [x22, #40]
+    cbnz x0, 4f
+    ldr w26, [x25, x10]             // its first row: room for all, and the count begins again
+    str wzr, [x25, x10]
+    ldr x11, [x22, #24]
+    mul x0, x26, x11
+    bl SYM(arena_alloc)
+    ldr x9, [x22, #32]
+    str x0, [x25, x9]
+    ldr x10, [x22, #40]
+4:  ldr w11, [x25, x10]
+    add w12, w11, #1
+    str w12, [x25, x10]
+    ldr x2, [x22, #24]
+    madd x0, x11, x2, x0
+    ldr x9, [x22, #16]
+    add x1, x20, x9
+    bl mg_memcpy
+5:  ldr x9, [x22, #0]
+    add x20, x20, x9
+    subs x21, x21, #1
+    b.ne 3b
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // mg_hydrate_db(x0=M_CTX *mc, x1=DB *db, x2=M_VEC *left_out, x3=M_VEC *eph_out) -> 0 or NOT_MINE
 .p2align 2
 mg_hydrate_db:
@@ -4633,92 +5004,29 @@ mg_hydrate_db:
     cbnz x0, 9f
 
 1:  // 3. Attach labels, deps, comments to each M_REC in left_out
+    mov x0, x21
+    add x1, x23, #HC_LBLS
+    ADDR x2, mg_join_labels
+    bl mg_join
+    mov x0, x21
+    add x1, x23, #HC_DEPS
+    ADDR x2, mg_join_deps
+    bl mg_join
+    mov x0, x21
+    add x1, x23, #HC_CMTS
+    ADDR x2, mg_join_cmts
+    bl mg_join
     ldp x24, x25, [x21, #MV_P]
     mov x26, #0
 2:  cmp x26, x25
     b.hs 7f
-    ldr x19, [x24, x26, lsl #3]     // rec = left_out[x26]
-
-    // 3a. Labels matching rec->I_ID
-    stp xzr, xzr, [sp, #208]
-    str xzr, [sp, #224]
-    ldp x27, x28, [x23, #(HC_LBLS + MV_P)]
-    mov x22, #0
-21: cmp x22, x28
-    b.hs 22f
-    add x0, x27, x22, lsl #5        // MKV_K (issue_id)
-    mov x1, x19                     // rec->I_ID
-    bl mg_str_eq_s
-    cbz x0, 215f
-    add x0, sp, #208
-    mov x1, #16
-    bl mg_vec_push
-    add x9, x27, x22, lsl #5
-    ldp x10, x11, [x9, #MKV_V]
-    stp x10, x11, [x0]
-215: add x22, x22, #1
-    b 21b
-22: ldp x9, x10, [sp, #208]
-    cbz x10, 23f
-    mov x0, x9
-    mov x1, x10
-    bl SYM(strs_sort)
-    ldp x9, x10, [sp, #208]
-    str x9, [x19, #I_LABELS]
-    str w10, [x19, #I_NLABELS]
-
-23: // 3b. Dependencies matching rec->I_ID
-    stp xzr, xzr, [sp, #208]
-    str xzr, [sp, #224]
-    ldp x27, x28, [x23, #(HC_DEPS + MV_P)]
-    mov x22, #0
-24: cmp x22, x28
-    b.hs 25f
-    mov x9, #DEP_SIZE
-    madd x0, x22, x9, x27           // D_ISSUE_ID is at offset 0
-    mov x1, x19
-    bl mg_str_eq_s
-    cbz x0, 245f
-    add x0, sp, #208
-    mov x1, #DEP_SIZE
-    bl mg_vec_push
-    mov x9, #DEP_SIZE
-    madd x1, x22, x9, x27
-    mov x2, #DEP_SIZE
-    bl mg_memcpy
-245: add x22, x22, #1
-    b 24b
-25: ldp x9, x10, [sp, #208]
-    str x9, [x19, #I_DEPS]
-    str w10, [x19, #I_NDEPS]
-
-    // 3c. Comments matching rec->I_ID
-    stp xzr, xzr, [sp, #208]
-    str xzr, [sp, #224]
-    ldp x27, x28, [x23, #(HC_CMTS + MV_P)]
-    mov x22, #0
-26: cmp x22, x28
-    b.hs 27f
-    mov x9, #COMMENT_SIZE
-    madd x9, x22, x9, x27
-    add x0, x9, #C_ISSUE_ID
-    mov x1, x19
-    bl mg_str_eq_s
-    cbz x0, 265f
-    add x0, sp, #208
-    mov x1, #COMMENT_SIZE
-    bl mg_vec_push
-    mov x9, #COMMENT_SIZE
-    madd x1, x22, x9, x27
-    mov x2, #COMMENT_SIZE
-    bl mg_memcpy
-265: add x22, x22, #1
-    b 26b
-27: ldp x9, x10, [sp, #208]
-    str x9, [x19, #I_COMMENTS]
-    str w10, [x19, #I_NCOMMENTS]
-
+    ldr x9, [x24, x26, lsl #3]
     add x26, x26, #1
+    ldr x0, [x9, #I_LABELS]
+    ldr w1, [x9, #I_NLABELS]
+    cmp w1, #2
+    b.lo 2b
+    bl mg_strs_sort
     b 2b
 
 7:  mov x0, x21
@@ -5978,7 +6286,7 @@ mg_resolve_collisions:
 8:  // 8. Record IdCollisionRec for each collided_id (sorted!)
     ldr x0, [x19, #(MC_COLL_IDS + MV_P)]
     ldr x1, [x19, #((MC_COLL_IDS + MV_P) + 8)]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     ldr x21, [x19, #(MC_COLL_IDS + MV_P)]
     ldr x22, [x19, #((MC_COLL_IDS + MV_P) + 8)]
     mov x23, #0
@@ -6510,7 +6818,7 @@ mg_run_three_way:
     add x22, x22, #1
     b 5b
 6:  ldp x0, x1, [sp, #(96 + MV_P)]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
 
     // Process each ID in sorted order
     ldp x20, x21, [sp, #(96 + MV_P)]
@@ -7403,7 +7711,7 @@ mg_build_issue_vals:
     b.ne 1f
     ldr x1, [x19, #MR_CHASH]
     ldr x2, [x19, #(MR_CHASH + 8)]
-    cbz x2, 1f
+    cbz x1, 1f
     bl mg_dv_text
     b 2f
 1:  bl mg_dv_null
@@ -8771,7 +9079,7 @@ mg_blocked_add_dangling:
     ldp x9, x10, [sp, #184]
     stp x9, x10, [x0]
     ldp x0, x1, [sp, #160]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
     MG_PUT_C '['
@@ -9739,7 +10047,7 @@ mg_apply_and_commit:
     stp x9, x10, [x24, #MKV_K]
     mov x0, x23
     add x1, x24, #MKV_V
-    bl mg_content_hash
+    bl mg_export_hash
 
 42: ldr x9, [x23, #MR_FLAGS]
     tst x9, #MF_CHANGED
@@ -9783,7 +10091,7 @@ mg_apply_and_commit:
     bl mg_memcpy
     mov x0, x26
     mov x1, x25
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     mov x27, #1
     mov x28, #1
 421: cmp x28, x25
@@ -12030,7 +12338,7 @@ mg_normalize_for_reconcile:
     ldr x21, [x19, #I_LABELS]
     mov x0, x21
     mov x1, x20
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     mov x22, #1
     mov x23, #1
 1:  cmp x23, x20
@@ -12976,8 +13284,9 @@ mg_rec_apply_to_db:
     mov x1, x25
     bl mg_kv_find
     cbz x0, 11f
-    ldp x9, x10, [x0, #MKV_V]
-    stp x9, x10, [x25, #I_ID]
+    add x1, x0, #MKV_V
+    mov x0, x25
+    bl mg_set_id
 11: // Rename deps (issue_id & depends_on_id)
     ldr w27, [x25, #I_NDEPS]
     mov x28, #0
@@ -13047,8 +13356,9 @@ mg_rec_apply_to_db:
     // Ensure rec->I_ID == target_id and MR_FLAGS has MF_FROM_FILE (NULL content_hash? Wait: import sets content_hash = computed_hash!)
     // IMPORTANT: reconcile's process_import_action -> upsert_issue_for_import stores issue.content_hash = Some(computed_hash)!
     // So clear MF_FROM_FILE and set MR_CHASH = RA_CHASH!
-    ldp x9, x10, [x24, #RA_TARGET_ID]
-    stp x9, x10, [x25, #I_ID]
+    mov x0, x25
+    add x1, x24, #RA_TARGET_ID
+    bl mg_set_id
     ldp x9, x10, [x24, #RA_CHASH]
     str x9, [x25, #MR_CHASH]
     str x10, [x25, #(MR_CHASH + 8)]
@@ -13210,8 +13520,9 @@ mg_rec_apply_to_db:
     ldr x10, [x24, #RA_DB_REC]
     ldr x11, [x10, #MR_BYPASS]
     cbnz x11, 32f
-    ldp x9, x10, [x24, #RA_TARGET_ID]
-    stp x9, x10, [x25, #I_ID]
+    mov x0, x25
+    add x1, x24, #RA_TARGET_ID
+    bl mg_set_id
     add x0, sp, #456
     mov x1, #8
     bl mg_vec_push
@@ -14629,10 +14940,10 @@ mg_run_reconcile:
 5:  // 8. Sort created_ids & updated_ids; compute db_only_ids (sorted non-ephemeral DB IDs not in RC_TARGET_IDS)
     ldr x0, [x20, #(RC_CREATED_IDS + MV_P)]
     ldr x1, [x20, #(RC_CREATED_IDS + MV_N)]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     ldr x0, [x20, #(RC_UPDATED_IDS + MV_P)]
     ldr x1, [x20, #(RC_UPDATED_IDS + MV_N)]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
     ldr x9, [x20, #RC_FROM_FILE]
     cbnz x9, 6f
     ldr x21, [x19, #(MC_LEFT + MV_P)]
@@ -14657,7 +14968,7 @@ mg_run_reconcile:
     b 51b
 52: ldr x0, [x20, #(RC_DB_ONLY_IDS + MV_P)]
     ldr x1, [x20, #(RC_DB_ONLY_IDS + MV_N)]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
 
 6:  // 9. Apply if !dry_run
     ldr x9, [x20, #RC_DRY_RUN]
@@ -16439,7 +16750,7 @@ mg_mig_apply_mutation:
     stp x9, x10, [x25, #MKV_K]
     mov x0, x24
     add x1, x25, #MKV_V
-    bl mg_content_hash
+    bl mg_export_hash
 415: add x23, x23, #1
     b 41b
 
@@ -17288,7 +17599,7 @@ mg_canonicalize_additive_rec:
     cmp w1, #2
     b.lo 3f
     ldr x0, [x19, #I_LABELS]
-    bl SYM(strs_sort)
+    bl mg_strs_sort
 3:  // Fill dep defaults and sort deps
     ldr x20, [x19, #I_DEPS]
     ldr w21, [x19, #I_NDEPS]
