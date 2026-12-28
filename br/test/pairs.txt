@@ -5228,3 +5228,55 @@
 --db -- doctor --repair --dry-run + doctor --repair
 --db --after --put '.config/beads/config.yaml=a: 1' --env HOME=HERE -- doctor --repair --dry-run
 --db --after --put '.config/beads/config.yaml=a: 1' --env HOME=HERE -- doctor --repair --dry-run + doctor --repair
+# Rows that an early engine of br's wrote: the slot of the row number is left out. br's engine sees that by the first value; sqlite3 misreads them
+@slotc --db --sql "CREATE TEMP TABLE was AS SELECT sql FROM sqlite_master WHERE type='table' AND name='comments'; CREATE TEMP TABLE r AS SELECT * FROM comments; DELETE FROM comments; PRAGMA writable_schema=1; UPDATE sqlite_master SET sql='CREATE TABLE comments (issue_id, author, text, created_at)' WHERE type='table' AND name='comments'; PRAGMA schema_version=9001; INSERT INTO comments (rowid, issue_id, author, text, created_at) SELECT id, issue_id, author, text, created_at FROM r; UPDATE sqlite_master SET sql=(SELECT sql FROM was) WHERE type='table' AND name='comments'; PRAGMA schema_version=9002; PRAGMA writable_schema=0;"
+@slote --db --sql "CREATE TEMP TABLE was AS SELECT sql FROM sqlite_master WHERE type='table' AND name='events'; CREATE TEMP TABLE r AS SELECT * FROM events; DELETE FROM events; PRAGMA writable_schema=1; UPDATE sqlite_master SET sql='CREATE TABLE events (issue_id, event_type, actor, old_value, new_value, comment, created_at, agent_name, harness, model)' WHERE type='table' AND name='events'; PRAGMA schema_version=9001; INSERT INTO events (rowid, issue_id, event_type, actor, old_value, new_value, comment, created_at, agent_name, harness, model) SELECT id, issue_id, event_type, actor, old_value, new_value, comment, created_at, agent_name, harness, model FROM r; UPDATE sqlite_master SET sql=(SELECT sql FROM was) WHERE type='table' AND name='events'; PRAGMA schema_version=9002; PRAGMA writable_schema=0;"
+@slote7 --db --sql "CREATE TEMP TABLE was AS SELECT sql FROM sqlite_master WHERE type='table' AND name='events'; CREATE TEMP TABLE r AS SELECT * FROM events; DELETE FROM events; PRAGMA writable_schema=1; UPDATE sqlite_master SET sql='CREATE TABLE events (issue_id, event_type, actor, old_value, new_value, comment, created_at)' WHERE type='table' AND name='events'; PRAGMA schema_version=9001; INSERT INTO events (rowid, issue_id, event_type, actor, old_value, new_value, comment, created_at) SELECT id, issue_id, event_type, actor, old_value, new_value, comment, created_at FROM r; UPDATE sqlite_master SET sql=(SELECT sql FROM was) WHERE type='table' AND name='events'; PRAGMA schema_version=9002; PRAGMA writable_schema=0;"
+@slotc -- comments list zz-2
+@slotc -- comments list zz-2 --json
+@slotc -- show zz-2 --json
+@slotc -- show zz-2
+@slotc -- audit log zz-2
+@slotc -- audit log zz-2 --json
+@slotc -- list --json
+@slotc -- search hello --json
+@slotc -- stats --json
+@slotc -- sync --flush-only --force
+@slotc -- comments add zz-2 -m more --author ann
+@slotc -- update zz-2 --priority 0 --json
+@slotc -- close zz-2 --reason done
+@slotc -- label add zz-2 new
+@slotc -- delete zz-2 --force
+@slotc -- reopen zz-3 + comments add zz-3 -m again --author bob + sync --flush-only --force
+@slote -- comments list zz-2
+@slote -- comments list zz-2 --json
+@slote -- show zz-2 --json
+@slote -- show zz-2
+@slote -- audit log zz-2
+@slote -- audit log zz-2 --json
+@slote -- list --json
+@slote -- search hello --json
+@slote -- stats --json
+@slote -- sync --flush-only --force
+@slote -- comments add zz-2 -m more --author ann
+@slote -- update zz-2 --priority 0 --json
+@slote -- close zz-2 --reason done
+@slote -- label add zz-2 new
+@slote -- delete zz-2 --force
+@slote -- reopen zz-3 + comments add zz-3 -m again --author bob + sync --flush-only --force
+@slote7 -- comments list zz-2
+@slote7 -- comments list zz-2 --json
+@slote7 -- show zz-2 --json
+@slote7 -- show zz-2
+@slote7 -- audit log zz-2
+@slote7 -- audit log zz-2 --json
+@slote7 -- list --json
+@slote7 -- search hello --json
+@slote7 -- stats --json
+@slote7 -- sync --flush-only --force
+@slote7 -- comments add zz-2 -m more --author ann
+@slote7 -- update zz-2 --priority 0 --json
+@slote7 -- close zz-2 --reason done
+@slote7 -- label add zz-2 new
+@slote7 -- delete zz-2 --force
+@slote7 -- reopen zz-3 + comments add zz-3 -m again --author bob + sync --flush-only --force

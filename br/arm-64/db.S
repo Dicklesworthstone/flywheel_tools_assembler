@@ -1134,6 +1134,77 @@ FN(record_decode)
 END(record_decode)
 
 // ============================================================================
+// L_row_slot(x0 = the DB, w1 = the table's root, x2 = DB_ROW *) -> 0 or NOT_MINE
+// `comments` and `events` begin with their row's number, and a row has a NULL in its place. An early engine of br's left that out, and br's
+// engine sees it by the first value, which is another one then, in a row that is shorter than its table. It gets the NULL back here.
+// ============================================================================
+L_row_slot:
+    ldr w9, [x0, #DB_ROOT_COMMENTS]
+    mov x11, #5                     // its columns
+    cmp w1, w9
+    b.eq 1f
+    ldr w9, [x0, #DB_ROOT_EVENTS]
+    mov x11, #11
+    cmp w1, w9
+    b.ne 7f
+1:  ldp x9, x10, [x2, #DR_PTR]
+    cmp x10, #2
+    b.lo 7f
+    ldrb w12, [x9]                  // the length of its head
+    cmp w12, #2
+    b.lo 7f
+    ldrb w13, [x9, #1]
+    cmp w13, #10                    // NULL or a number: older ones have the row's number there
+    b.lo 7f
+    cmp w12, #126
+    b.hi 9f
+    cmp x12, x10
+    b.hi 9f
+    mov x13, #0                     // how many columns it has
+    mov x14, #1
+2:  cmp x14, x12
+    b.hs 3f
+    ldrb w16, [x9, x14]
+    add x14, x14, #1
+    tbnz w16, #7, 2b
+    add x13, x13, #1
+    b 2b
+3:  cmp x13, x11
+    b.hs 7f                         // all of them
+    cmp x13, #8                     // before schema 14 `events` had no more than these
+    b.eq 9f
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x2
+    mov x20, x9
+    mov x21, x10
+    add x0, x21, #1
+    bl SYM(arena_alloc)
+    ldrb w9, [x20]
+    add w9, w9, #1
+    strb w9, [x0]
+    strb wzr, [x0, #1]
+    add x10, x21, #1
+    stp x0, x10, [x19, #DR_PTR]
+    add x0, x0, #2
+    mov x9, #1
+4:  cmp x9, x21
+    b.hs 5f
+    ldrb w10, [x20, x9]
+    strb w10, [x0], #1
+    add x9, x9, #1
+    b 4b
+5:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+7:  mov x0, #0
+    ret
+9:  mov x0, #NOT_MINE
+    ret
+
+// ============================================================================
 // tree_walk(const DB *db, uint32_t root, db_row_cb cb, void *ctx) -> 0, cb_rc, or NOT_MINE
 // ============================================================================
 FN(tree_walk)
@@ -1385,6 +1456,11 @@ L_tree_walk_impl:
     mov w4, #0                      // is_index = 0
     add x5, sp, #96
     bl L_cell_payload
+    tbnz x0, #63, 9f
+    mov x0, x19
+    ldr w1, [sp, #120]
+    add x2, sp, #96
+    bl L_row_slot
     tbnz x0, #63, 9f
     add x0, sp, #96
     mov x1, x22
@@ -1859,6 +1935,11 @@ FN(tree_seek)
     bl L_cell_payload
     tbnz x0, #63, 9f
     str x21, [x22, #DR_ROWID]
+    mov x0, x19
+    ldr w1, [sp, #96]
+    mov x2, x22
+    bl L_row_slot
+    tbnz x0, #63, 9f
     mov x0, #0
     b 8f
 
