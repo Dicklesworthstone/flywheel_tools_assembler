@@ -794,15 +794,13 @@ w_private_frames:
     add x20, x20, #1
     b 10b
 
-30: // End of frames: final after must be non-zero and <= highest and <= main_pages + count_frames
+30: // End of frames: final after must be non-zero and <= highest
     cbz w21, 90f
     uxtw x21, w21
     cmp x21, x28
     b.hi 90f
-    ldr x9, [x19, #DB_MAIN_PAGES]
-    add x9, x9, x25
-    cmp x21, x9
-    b.hi 90f
+    lsr x9, x21, #27
+    cbnz x9, 90f
     str x21, [x19, #DB_PAGE_COUNT]
     add x0, x21, #1
     lsl x0, x0, #3
@@ -4897,12 +4895,12 @@ FN(wal_load)
 6055:
     cmp x26, #W_WAL_HDR_SZ
     b.eq .Lwl_ok                        // wal.n == 32 && writable/normal -> 0 frames OK (Step 1)
-    // wal.n > 32 && no SHM -> ENGINE_RECOVERY_REFUSED_MSG (schema-19 only; conflict.rt:1013)
+    // wal.n > 32 && no SHM -> ENGINE_RECOVERY_REFUSED_MSG, whatever the schema: br asks this before it looks at it
     ldr x9, [x19, #DB_MAIN]
     ldr w10, [x9, #60]
     rev w10, w10
     cmp w10, #19
-    b.ne .Lwl_nm
+    b.hi .Lwl_nm
     ldr x0, [sp, #136]
     ldr x1, [sp, #144]
     ldr x2, [sp, #120]
@@ -5140,9 +5138,8 @@ FN(wal_load)
     // 9. Expected page_count after commit: nPage = le32(shm, 20)
     ldr w0, [x27, #20]
     cbz w0, .Lwl_ref_busy
-    add x1, x24, x20                // in_file + last
-    cmp x0, x1
-    b.hi .Lwl_ref_busy
+    lsr x1, x0, #27                 // it may name more than the file and the frames hold: a free page is never written
+    cbnz x1, .Lwl_nm
     str x0, [x19, #DB_PAGE_COUNT]
 
     // Allocate wal_table[(nPage + 1) * 8] in arena

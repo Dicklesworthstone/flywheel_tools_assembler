@@ -6260,6 +6260,9 @@ hs_take_write_locks:
     // [sp, #64..]: STAT_STRUCT
     mov x19, x0                     // hx
     mov x20, x1                     // hold
+    add x0, x19, #HX_SETUP
+    mov x1, #0
+    bl SYM(recover_startup)
 
     // If SU_DB exists, verify it is a healthy current-schema DB with no pending sync-merge receipt
     mov x0, #AT_FDCWD

@@ -50,7 +50,7 @@
 #define SM_SIZE (SM_TABLE + 8 * BUCKETS)
 
 #define DAY 86400
-#define DAYS_MOST 96000000 // some more, and br's date is out of its range: it panics
+#define FIRST_DAY 96465292 // days from the first date that br can have, -262143-01-01, to 1970. It panics if --days leads behind that
 
 .macro SAY label
     ADDR x0, \label
@@ -908,9 +908,15 @@ sm_days:
     cmp w10, #'+'
     b.ne 1f
     add x0, x0, #1
-1:  mov x9, #0
+1:  ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_NOW_SEC]
+    tbnz x10, #63, 8f
+    NUMBER w12, DAY
+    udiv x12, x10, x12
+    NUMBER w9, FIRST_DAY
+    add x12, x12, x9                // the most
+    mov x9, #0
     mov x11, #10
-    NUMBER w12, DAYS_MOST
     ldrb w10, [x0]
     cbz w10, 8f
 2:  ldrb w10, [x0], #1

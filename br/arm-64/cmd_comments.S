@@ -66,6 +66,7 @@ ca_env_username: .asciz "USERNAME="
 
 ca_str_tomb:     .ascii "tombstone"
 
+TEXT_LIT ca_e_db_full, "database is full"
 TEXT_LIT ca_j_id,       "{\"id\":"
 TEXT_LIT ca_j_iid,      ",\"issue_id\":"
 TEXT_LIT ca_j_author,   ",\"author\":"
@@ -847,7 +848,7 @@ ca_apply:
     b 1b
 4:  mov x9, #0x7fffffffffffffff
     cmp x23, x9
-    b.hs .cap_fail                  // no room above INT64_MAX (S12.5)
+    b.hs .cap_full
     add x23, x23, #1                // new_id = max_id + 1
 
 .cap_append:
@@ -903,6 +904,11 @@ ca_apply:
     mov x0, #0
     b .cap_ret
 
+.cap_full:                          // no number is left
+    ADDR x0, ca_e_db_full
+    mov x1, #ca_e_db_full_len
+    bl SYM(error_database)
+    b .cap_ret
 .cap_fail:
     mov x0, #NOT_MINE
 .cap_ret:

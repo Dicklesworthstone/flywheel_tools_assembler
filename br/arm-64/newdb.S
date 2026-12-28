@@ -1146,91 +1146,17 @@ TEXT_LIT nd_key_status, "status"
 TEXT_LIT nd_tombstone, "tombstone"
 
 TEXT
-// nd_top_text(x0 = line, x1 = its end, x2 = key, x3 = the key's length) -> x0 = the text that the line's object has there, x1 = its length.
-// x0 = 0 if the key isn't there or has no text, and -1 if there is a \ in the text. The line is JSON, which jsonl_read has to say.
-.p2align 2
-nd_top_text:
-    mov x4, #0                      // how deep
-1:  cmp x0, x1
-    b.hs 8f
-    ldrb w6, [x0], #1
-    cmp w6, #'"'
-    b.eq 3f
-    orr w6, w6, #0x20               // [ and { are 0x5b and 0x7b
-    cmp w6, #'{'
-    b.ne 2f
-    add x4, x4, #1
-    b 1b
-2:  cmp w6, #'}'
-    b.ne 1b
-    sub x4, x4, #1
-    b 1b
-3:  mov x5, x0                      // a text begins
-4:  cmp x0, x1
-    b.hs 8f
-    ldrb w6, [x0], #1
-    cmp w6, #'"'
-    b.eq 5f
-    cmp w6, #92                     // a backslash, and what it protects
-    b.ne 4b
-    add x0, x0, #1
-    b 4b
-5:  cmp x4, #1
-    b.ne 1b
-    sub x7, x0, x5
-    sub x7, x7, #1                  // its length
-51: cmp x0, x1
-    b.hs 8f
-    ldrb w6, [x0]
-    cmp w6, #':'
-    b.eq 52f
-    cmp w6, #' '
-    b.hi 1b                         // a value, and no key
-    add x0, x0, #1
-    b 51b
-52: add x0, x0, #1
-    cmp x7, x3
-    b.ne 1b
-    mov x8, #0
-53: cmp x8, x3
-    b.hs 6f
-    ldrb w6, [x5, x8]
-    ldrb w7, [x2, x8]
-    cmp w6, w7
-    b.ne 1b
-    add x8, x8, #1
-    b 53b
-6:  cmp x0, x1                      // the key's value
-    b.hs 8f
-    ldrb w6, [x0], #1
-    cmp w6, #' '
-    b.ls 6b
-    cmp w6, #'"'
-    b.ne 8f
-    mov x5, x0
-7:  cmp x0, x1
-    b.hs 8f
-    ldrb w6, [x0], #1
-    cmp w6, #92
-    b.eq 9f
-    cmp w6, #'"'
-    b.ne 7b
-    sub x1, x0, x5
-    sub x1, x1, #1
-    mov x0, x5
-    ret
-8:  mov x0, #0
-    ret
-9:  mov x0, #-1
-    ret
-
+#define JV_STR 5
+#define JV_OBJECT 7
 // int64_t newdb_seen_prefix(const STR *jsonl, STR *out): config.rs::first_prefix_from_jsonl_reader: what stands before the last - of the first
-// line's id that isn't a tombstone's and has something on both sides of it. Wisps count. 1, 0 if there is none, or NOT_MINE
+// line's id that isn't a tombstone's and has something on both sides of it. Wisps count. A line that is no JSON for serde_json::Value
+// is passed over. 1, or 0 if there is none
 FN(newdb_seen_prefix)
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x21, x22, [sp, #16]
     stp x23, x24, [sp, #32]
+    // [sp, #48] = the line, a STR; [sp, #64] = JSONV; [sp, #96] = JSONV_ERR
     mov x21, x1
     cbz x0, 6f
     ldp x22, x24, [x0]
@@ -1238,36 +1164,48 @@ FN(newdb_seen_prefix)
     add x24, x22, x24               // the file's end
 31: cmp x22, x24
     b.hs 6f
-    mov x23, x22                    // the line's end
-32: cmp x23, x24
-    b.hs 33f
-    ldrb w10, [x23]
-    cmp w10, #10
-    b.eq 33f
-    add x23, x23, #1
-    b 32b
-33: mov x0, x22
-    mov x1, x23
-    ADDR x2, nd_key_status
-    mov x3, #nd_key_status_len
-    bl nd_top_text
-    cmn x0, #1
-    b.eq 94f
+    mov x0, x22
+    sub x1, x24, x22
+    bl SYM(k_line)
+    add x23, x22, x0                // the line's end
+    stp x22, x0, [sp, #48]
+    add x0, sp, #48
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #48]
+    cbz x1, 39f
+    add x2, sp, #64
+    add x3, sp, #96
+    bl SYM(jsonv_parse)
+    cbnz x0, 39f
+    ldr x9, [sp, #64]
+    cmp x9, #JV_OBJECT
+    b.ne 39f
+    add x0, sp, #64
+    ADDR x1, nd_key_status
+    mov x2, #nd_key_status_len
+    bl SYM(jsonv_get)
     cbz x0, 34f
+    ldp x9, x10, [x0]
+    ldr x1, [x0, #16]
+    cmp x9, #JV_STR
+    b.ne 34f
     cmp x1, #9                      // nd_tombstone_len: cmp takes no name of a length
     b.ne 34f
+    mov x0, x10
     ADDR x1, nd_tombstone
     mov x2, #nd_tombstone_len
     bl nd_bytes_eq
     cbnz x0, 39f
-34: mov x0, x22
-    mov x1, x23
-    ADDR x2, nd_key_id
-    mov x3, #nd_key_id_len
-    bl nd_top_text
-    cmn x0, #1
-    b.eq 94f
+34: add x0, sp, #64
+    ADDR x1, nd_key_id
+    mov x2, #nd_key_id_len
+    bl SYM(jsonv_get)
     cbz x0, 39f
+    ldp x9, x10, [x0]
+    ldr x1, [x0, #16]
+    cmp x9, #JV_STR
+    b.ne 39f
+    mov x0, x10
     mov x2, x1                      // up to its last -
 35: cbz x2, 39f
     sub x2, x2, #1
@@ -1285,13 +1223,10 @@ FN(newdb_seen_prefix)
     b 95f
 39: add x22, x23, #1
     b 31b
-
-94: mov x0, #NOT_MINE
-    b 95f
 6:  mov x0, #0
 95: ldp x23, x24, [sp, #32]
     ldp x21, x22, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #128
     ret
 END(newdb_seen_prefix)
 
@@ -2691,6 +2626,10 @@ FN(cmd_init)
     bl nd_discover_existing_dir
     cbz x0, 50f
     ldp x0, x1, [sp, #96]
+    add x2, sp, #96
+    bl SYM(setup_follow_redirects)
+    cbz x0, 50f                     // where its redirect leads, or no lock
+    ldp x0, x1, [sp, #96]
     add x2, sp, #128                // meta_db_name STR
     bl nd_is_readable_setup
     cbz x0, 50f
@@ -2703,6 +2642,9 @@ FN(cmd_init)
     ldr x2, [sp, #128]              // meta_db_name cstr
     add x3, x19, #(IC_LOCK_SETUP + SU_DB)
     bl nd_join_path
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #0
+    bl SYM(recover_startup)
     add x0, x19, #IC_LOCK_SETUP
     mov x1, #HOLD_TWO
     add x2, x19, #IC_HOLD

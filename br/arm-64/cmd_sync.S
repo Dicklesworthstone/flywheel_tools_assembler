@@ -390,6 +390,8 @@ TEXT_LIT sy_ef_dup_c,       " at line "
 TEXT_LIT sy_ef_ij_a,        "Invalid JSON at line "
 TEXT_LIT sy_ef_ij_int1,     ": invalid type: integer `"
 TEXT_LIT sy_ef_ij_int2,     "`, expected struct PartialId at line 1 column "
+TEXT_LIT sy_ef_ij_tc,       ": trailing characters at line 1 column "
+TEXT_LIT sy_ef_ij_tk,       ": trailing comma at line 1 column "
 TEXT_LIT sy_ef_ij_ev,       ": expected value at line 1 column "
 TEXT_LIT sy_tbl_exphash,    "export_hashes"
 TEXT_LIT sy_idx_exphash,    "sqlite_autoindex_export_hashes_1"
@@ -6314,6 +6316,20 @@ sy_is_error_policy_valid:
     ret
 
 // sy_analyze_partial_ids(x0=SYNC_CTX *sc, x1=SV *ids_out, x2=u64 *nonblank_out) -> -2 ok, >=0 error exit code, NOT_MINE
+.macro SY_SKIP_WS at, end, byte
+901: cmp \at, \end
+    b.hs 903f
+    ldrb \byte, [\at]
+    cmp \byte, #32
+    b.eq 902f
+    cmp \byte, #9
+    b.eq 902f
+    cmp \byte, #13
+    b.ne 903f
+902: add \at, \at, #1
+    b 901b
+903:
+.endm
 // Matches jsonlerr.rt::analyze_partial_ids (untrimmed line columns, struct PartialId integer error, duplicate ID check).
 sy_analyze_partial_ids:
     sub sp, sp, #144
@@ -6436,7 +6452,7 @@ sy_analyze_partial_ids:
 
 47: // Check if invalid JSON starter byte (not '[', '"', 't', 'f', 'n') -> expected value at line 1 column C
     cmp w9, #'['
-    b.eq 70f
+    b.eq 60f
     cmp w9, #'"'
     b.eq 70f
     cmp w9, #'t'
@@ -6493,6 +6509,55 @@ sy_analyze_partial_ids:
     add x10, x10, #1
     str x10, [x9]
     b 2b
+
+60: // An array: serde takes its first element for the id, and wants the end of it there. An id with escapes or not in ASCII isn't told here
+    add x27, x25, #1
+    SY_SKIP_WS x27, x24, w9
+    cmp x27, x24
+    b.hs 69f
+    ldrb w9, [x27], #1
+    cmp w9, #'"'
+    b.ne 69f
+61: cmp x27, x24
+    b.hs 69f
+    ldrb w9, [x27], #1
+    cmp w9, #'"'
+    b.eq 62f
+    cmp w9, #'\\'
+    b.eq 69f
+    sub w10, w9, #32
+    cmp w10, #95
+    b.lo 61b
+    b 69f
+62: SY_SKIP_WS x27, x24, w9
+    cmp x27, x24
+    b.hs 69f
+    ldrb w9, [x27], #1
+    cmp w9, #','
+    b.ne 69f
+    SY_SKIP_WS x27, x24, w9
+    sub x26, x27, x23               // the column of what stands behind the comma, or of the comma if that is the end
+    mov w10, #0
+    cmp x27, x24
+    b.hs 63f
+    add x26, x26, #1
+    ldrb w10, [x27]
+63: mov x27, x10
+    ADDR x28, SYM(g_ctx)
+    ldr x23, [x28, #CTX_OUT_LEN]
+    SY_PUT sy_ef_ij_a
+    ldr x0, [sp, #136]
+    bl SYM(out_u64)
+    cmp x27, #']'
+    b.eq 64f
+    SY_PUT sy_ef_ij_tc
+    b 641f
+64: SY_PUT sy_ef_ij_tk
+641: mov x0, x26
+    bl SYM(out_u64)
+    b 65f
+69: mov x0, #NOT_MINE
+    b 99f
 
 65: // Capture formatted config error message from g_ctx[x23..out_len] and emit error_config
     ldr x9, [x28, #CTX_OUT_LEN]

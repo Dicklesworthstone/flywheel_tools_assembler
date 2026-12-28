@@ -1017,7 +1017,7 @@ jl_skip_value:
 .Lsv_str:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_scan_any
     b .Lsv_ret
 
 .Lsv_bool:
@@ -1155,7 +1155,7 @@ jl_skip_value:
 .Lsv_okv:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_scan_any
     cbz x0, .Lsv_err
     mov x1, x20
     bl jl_skip_ws
@@ -1254,7 +1254,14 @@ jl_parse_date:
     mov x22, x3                     // s_out
 
     bl SYM(date_read)
+    cbz x0, 1f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl SYM(date_read_loose)
     cbnz x0, .Lpd_err
+    b .Lpd_print
+1:
 
     // Anything but YYYY-MM-DDTHH:MM:SS[.<digits>]Z is printed again: offsets, spaces, small letters, a leap second
     ldr w23, [x21, #8]              // d_out->ns
@@ -1453,9 +1460,10 @@ jl_parse_date:
     ldp x29, x30, [sp], #64
     ret
 
-// jl_text(x0=p, x1=end) -> x0=next_p (0 on err), x1, x2 = what the JSON string there stands for. jl_key: the same, and \u0000 is a letter as others
+// jl_text(x0=p, x1=end) -> x0=next_p (0 on err), x1, x2 = what the JSON string there stands for. jl_key, jl_any_text: the same, and \u0000 is a letter as others
 .p2align 2
 jl_key:
+jl_any_text:
     mov x2, #1
     b jl_plain_text
 .p2align 2
@@ -2527,7 +2535,7 @@ jl_parse_deps:
     orr x26, x26, #(1 << 2)
     mov x0, x19
     mov x1, x20
-    bl jl_text
+    bl jl_any_text
     cbz x0, .Ldp_err
     mov x19, x0
     mov x0, x1
@@ -2622,7 +2630,7 @@ jl_parse_deps:
     orr x26, x26, #(1 << 1)
     mov x0, x19
     mov x1, x20
-    bl jl_text
+    bl jl_any_text
     cbz x0, .Ldp_err
     mov x19, x0
     // Another project's is fine, but external: in other letters isn't: `br` asks with LIKE in some places and exactly in others
@@ -2661,7 +2669,7 @@ jl_parse_deps:
 .Ldp_os_s:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_scan_any
     cbz x0, .Ldp_err
     mov x19, x0
     add x9, x25, x27
@@ -2877,21 +2885,11 @@ jl_parse_comments:
     mov x1, x20
     mov x3, #1
     lsl x3, x3, #63
-    sub x3, x3, #1                  // i64::MAX (read-only allows full i64; mutating capped at < 2^62 below)
-    neg x2, x3
+    mov x2, x3
+    sub x3, x3, #1                  // all of i64
     bl jl_parse_i64
     cbz x0, .Lcm_err
     mov x19, x0
-    mov x9, #1
-    lsl x9, x9, #62
-    cmp x1, x9
-    b.lt .Lcm_cid_ok
-    mov x26, x1
-    bl SYM(open_refused_disposition)
-    cmp x0, #2                      // RF_DISP_READONLY
-    b.ne .Lcm_err
-    mov x1, x26
-.Lcm_cid_ok:
     str x1, [x24, #C_NUMBER]
     b .Lcm_kv_next
 
@@ -2934,7 +2932,7 @@ jl_parse_comments:
     orr x25, x25, #(1 << 2)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_scan_any
     cbz x0, .Lcm_err
     mov x19, x0
     add x28, x24, #C_AUTHOR
@@ -3149,17 +3147,11 @@ jl_gates:
     b.eq 5f
 1:  mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_any_text
     cbz x0, 8f
     mov x19, x0
-    stp x1, x2, [sp, #64]
-    cbz x3, 2f
     mov x0, x1
     mov x1, x2
-    add x2, sp, #64
-    bl SYM(json_unescape)
-    cbnz x0, 8f
-2:  ldp x0, x1, [sp, #64]
     bl SYM(out_quoted)
     mov x0, x19
     mov x1, x20
@@ -3443,7 +3435,9 @@ jl_parse_issue:
 .Lfk_tx_s:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    cmp x28, #I_CLOSE_REASON        // br's validator looks for NUL in the ones before it
+    cset x2, hs
+    bl jl_scan
     cbz x0, .Lpi_fail
     mov x19, x0
     mov w16, #0xFFFF                // bypass_reason
@@ -3505,7 +3499,7 @@ jl_parse_issue:
 .Lfk_ft_s:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_scan_any
     cbz x0, .Lpi_fail
     cbz x2, .Lpi_fail               // source_repo / agent_context cannot be ""
     mov x19, x0
@@ -3957,6 +3951,9 @@ jl_parse_issue:
     str w11, [x21, #I_UPDATED_NS]
 
 .Lpi_post_deps:
+    ldr w9, [x21, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne .Lpi_ok                    // nobody imports it, and jl_drop_wisps takes it away
     // 3. Validate dependencies against it->id, S3.2 best dedup, and metadata JSON
     ldr w22, [x21, #I_NDEPS]
     cbz w22, .Lpi_post_cmts
@@ -3980,15 +3977,11 @@ jl_parse_issue:
     bl SYM(k_equal)
     cbnz x0, .Lpi_fail              // self-dependency!
 .Lpi_dp1_n:
-    ldr w9, [x21, #I_BITS]
-    tst w9, #IB_WISP
-    b.ne .Lpi_dp1_o                 // nobody imports it
     add x0, x25, #D_TYPE
     add x1, x21, #I_ID
     add x2, x25, #D_TARGET
     bl SYM(link_outside)
     cbnz x0, .Lpi_fail              // a parent in another project
-.Lpi_dp1_o:
     add x24, x24, #1
     cmp x24, x22
     b.lo .Lpi_dp1

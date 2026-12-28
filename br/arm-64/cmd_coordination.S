@@ -68,11 +68,6 @@
 #define AR_KEY            64    // STR (16: ascii-lower trimmed name)
 #define AR_SIZE           96
 
-// Active capacity exemption row from DB (48 bytes)
-#define CX_IID            0     // STR (16)
-#define CX_NAME_LO        16    // STR (16: ascii-lower trimmed capacity_name)
-#define CX_IS_GROUP       32    // u64: 0=status, 1=group
-#define CX_SIZE           48
 
 // Claim row (176 bytes)
 #define CL_AT             0     // u64: issue index in SET
@@ -111,8 +106,6 @@
 #define CS_POL            64    // POLICY*
 #define CS_RDY_ST         72    // const STR*
 #define CS_RDY_CNT        80    // u64
-#define CS_EXS            88    // CAP_EX*
-#define CS_NEXS           96    // u64
 #define CS_RES            104   // RES_ROW*
 #define CS_NRES           112   // u64
 #define CS_AGENTS         120   // AGENT_ROW*
@@ -134,7 +127,7 @@
 #define CS_T_STALE        248   // u64
 #define CS_T_ABANDONED    256   // u64
 #define CS_T_NO_SNAP      264   // u64
-#define CS_CAP_INFO       272   // POLICY_CAP_INFO (88 bytes -> 360)
+#define CS_LIMITS         272   // STR: the rows of limits.S, and how many
 #define CS_LINE           360   // LINE (32 bytes -> 392)
 #define CS_SETUP          392   // SETUP (128 bytes -> 520)
 #define CS_SET            520   // SET (64 bytes -> 584)
@@ -166,8 +159,6 @@ co_s_tombstone:        .ascii "tombstone"
 co_s_pinned:           .ascii "pinned"
 co_s_status:           .ascii "status"
 co_s_group:            .ascii "group"
-co_t_cap_ex:           .ascii "capacity_exemptions"
-co_t_cap_occ:          .ascii "capacity_occupancy"
 co_f_snap:             .asciz "coordination_snapshot"
 
 // Snapshot JSON key names
@@ -336,22 +327,7 @@ TEXT_LIT co_j_cl_sc2,       "},{\"purpose\":\"claim_issue\",\"command\":"
 TEXT_LIT co_j_cl_sc_end,    "}]}"
 
 // Capacity JSON literals
-TEXT_LIT co_j_cap_open,     ",\"capacity\":["
-TEXT_LIT co_j_cap_name,     "{\"name\":"
-TEXT_LIT co_j_cap_kst,      ",\"kind\":\"status\",\"scope\":\"repository\",\"counted\":"
-TEXT_LIT co_j_cap_kgr,      ",\"kind\":\"group\",\"scope\":\"repository\",\"counted\":"
-TEXT_LIT co_j_cap_ex,       ",\"exempt\":"
-TEXT_LIT co_j_cap_soft,     ",\"soft_limit\":"
-TEXT_LIT co_j_cap_hard,     ",\"hard_limit\":"
-TEXT_LIT co_j_cap_rem,      ",\"remaining\":"
-TEXT_LIT co_j_cap_state,    ",\"state\":\""
-TEXT_LIT co_j_cap_over,     "over-hard"
-TEXT_LIT co_j_cap_at,       "at-hard"
-TEXT_LIT co_j_cap_sl,       "soft-limit"
-TEXT_LIT co_j_cap_ok,       "healthy"
-TEXT_LIT co_j_cap_mode,     "\",\"counting_mode\":\"all\",\"policy_path\":"
-TEXT_LIT co_j_cap_pp_st,    "workflow.capacity.statuses."
-TEXT_LIT co_j_cap_pp_gr,    "workflow.capacity.groups."
+TEXT_LIT co_j_cap_open,     ",\"capacity\":"
 
 // Plain text output literals
 TEXT_LIT co_t_hdr1,         "Coordination status ("
@@ -1449,314 +1425,6 @@ co_load_snapshot:
     ret
 
 // ============================================================================
-// DB capacity_exemptions & capacity_occupancy reader
-// ============================================================================
-
-// co_master_cb(x0 = const DB_ROW *, x1 = uint32_t roots[2]) -> 0 or NOT_MINE.
-// roots[0] = capacity_exemptions root, roots[1] = capacity_occupancy root.
-.p2align 2
-co_master_cb:
-    stp x29, x30, [sp, #-192]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x1
-    add x1, sp, #32
-    mov x2, #5
-    add x3, sp, #160
-    bl SYM(record_decode)
-    cbnz x0, 9f
-    ldr x9, [sp, #160]
-    cmp x9, #4
-    b.lo 8f
-    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_INT
-    b.ne 8f
-    ldr x20, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
-    cmp x20, #2
-    b.lo 8f
-    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
-    ADDR x2, co_t_cap_ex
-    mov x3, #19
-    bl co_eq_lit
-    cbz x0, 1f
-    str w20, [x19]
-    b 8f
-1:  ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
-    ADDR x2, co_t_cap_occ
-    mov x3, #18
-    bl co_eq_lit
-    cbz x0, 8f
-    str w20, [x19, #4]
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #192
-    ret
-
-// co_occ_any_cb(x0 = const DB_ROW *, x1 = uint64_t *found): sets *found = 1 and stops walk.
-.p2align 2
-co_occ_any_cb:
-    mov x9, #1
-    str x9, [x1]
-    mov x0, #1
-    ret
-
-// EX_WALK_CTX (32B): [0] CSTATE*, [8] CAP_EX* dst (0 on count pass), [16] count
-// co_ce_cb(x0 = const DB_ROW *, x1 = EX_WALK_CTX *) -> 0 or NOT_MINE.
-.p2align 2
-co_ce_cb:
-    sub sp, sp, #352
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    // [sp, #48..311]  = DB_VAL vals[11] (264B)
-    // [sp, #312..319] = ncols
-    // [sp, #320..335] = tmp DATE
-    mov x19, x1                     // ctx
-    ldr x20, [x19]                  // CSTATE*
-
-    add x1, sp, #48
-    mov x2, #11
-    add x3, sp, #312
-    bl SYM(record_decode)
-    cbnz x0, 9f
-    ldr x9, [sp, #312]
-    cmp x9, #9
-    b.lo 8f
-
-    // col 8 (ended_at) must be NULL
-    ldr x9, [sp, #(48 + 8 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_NULL
-    b.ne 8f
-
-    // col 0 (issue_id), col 1 (kind), col 2 (name), col 3 (provider) must be TEXT
-    ldr x9, [sp, #(48 + 0 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-    ldr x9, [sp, #(48 + 1 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-    ldr x9, [sp, #(48 + 2 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-    ldr x9, [sp, #(48 + 3 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-
-    // col 7 (expires_at): NULL or valid date with now < expires
-    ldr x9, [sp, #(48 + 7 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_NULL
-    b.eq 1f
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
-    ldp x0, x1, [sp, #(48 + 7 * DV_SIZE + DV_PTR)]
-    add x2, sp, #320
-    bl SYM(date_read)
-    cbnz x0, 8f
-    add x0, x20, #CS_NOW_SEC
-    add x1, sp, #320
-    bl co_date_earlier
-    cbz x0, 8f
-
-1:  // Check col 3 (provider) in cap_info.providers (ASCII case-insensitive)
-    ldr x21, [x20, #(CS_CAP_INFO + PCI_PROVS)]
-    ldr x22, [x20, #(CS_CAP_INFO + PCI_NPROVS)]
-    mov x9, #0
-2:  cmp x9, x22
-    b.hs 8f
-    add x10, x21, x9, lsl #4
-    ldp x0, x1, [sp, #(48 + 3 * DV_SIZE + DV_PTR)]
-    ldp x2, x3, [x10]
-    bl co_eq_ascii_ci
-    cbnz x0, 3f
-    add x9, x9, #1
-    b 2b
-
-3:  // Check col 1 (kind): "status" -> 0, "group" -> 1
-    ldp x0, x1, [sp, #(48 + 1 * DV_SIZE + DV_PTR)]
-    ADDR x2, co_s_status
-    mov x3, #6
-    bl co_eq_lit
-    cbnz x0, 31f
-    ldp x0, x1, [sp, #(48 + 1 * DV_SIZE + DV_PTR)]
-    ADDR x2, co_s_group
-    mov x3, #5
-    bl co_eq_lit
-    cbz x0, 8f
-    mov x21, #1
-    b 32f
-31: mov x21, #0
-
-32: // Active authorized exemption!
-    ldr x22, [x19, #8]              // dst CAP_EX*
-    ldr x9, [x19, #16]              // count
-    add x10, x9, #1
-    str x10, [x19, #16]
-    cbz x22, 8f
-    mov x11, #CX_SIZE
-    madd x22, x9, x11, x22          // &dst[count]
-    str x21, [x22, #CX_IS_GROUP]
-    ldp x0, x1, [sp, #(48 + 0 * DV_SIZE + DV_PTR)]
-    add x2, x22, #CX_IID
-    bl co_dup_str
-    ldp x0, x1, [sp, #(48 + 2 * DV_SIZE + DV_PTR)]
-    add x2, x22, #CX_NAME_LO
-    bl co_ascii_lower_trim
-
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #352
-    ret
-
-// co_prepare_capacity(x0 = CSTATE *) -> 0 ok or NOT_MINE.
-.p2align 2
-co_prepare_capacity:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..71]  = roots[2]
-    // [sp, #72..79]  = occ_found
-    // [sp, #80..103] = EX_WALK_CTX (24B)
-    mov x19, x0
-
-    ldr x0, [x19, #CS_POL]
-    add x1, x19, #CS_CAP_INFO
-    bl SYM(policy_capacity_info)
-
-    ldr x9, [x19, #(CS_CAP_INFO + PCI_ACTIVE)]
-    cbz x9, .Lpc_ok
-
-    // Must have counting_mode == "all" and no other scopes
-    ldp x0, x1, [x19, #(CS_CAP_INFO + PCI_MODE)]
-    ADDR x2, co_s_all
-    mov x3, #3
-    bl co_eq_lit
-    cbz x0, .Lpc_nm
-    ldr x9, [x19, #(CS_CAP_INFO + PCI_HAS_OTHER)]
-    cbnz x9, .Lpc_nm
-
-    // Sort rules in-place: is_group ASC, then k_compare(&a.name, &b.name) ASC (BTreeMap order)
-    ldp x20, x21, [x19, #(CS_CAP_INFO + PCI_RULES)]
-    cmp x21, #2
-    b.lo 5f
-    mov x22, #1                     // i = 1..nrules-1
-1:  cmp x22, x21
-    b.hs 5f
-    mov x23, x22                    // j = i
-2:  cbz x23, 4f
-    sub x24, x23, #1
-    mov x9, #PCR_SIZE
-    madd x0, x24, x9, x20           // prev
-    madd x1, x23, x9, x20           // cur
-    ldr x10, [x0, #PCR_IS_GROUP]
-    ldr x11, [x1, #PCR_IS_GROUP]
-    cmp x10, x11
-    b.lo 4f
-    b.hi 3f
-    bl SYM(k_compare)               // PCR_NAME is at offset 0
-    cmp x0, #0
-    b.le 4f
-3:  // Swap prev and cur (56 bytes = 7 qwords)
-    mov x9, #PCR_SIZE
-    madd x10, x24, x9, x20
-    madd x11, x23, x9, x20
-    mov x12, #0
-31: ldr x13, [x10, x12]
-    ldr x14, [x11, x12]
-    str x14, [x10, x12]
-    str x13, [x11, x12]
-    add x12, x12, #8
-    cmp x12, #PCR_SIZE
-    b.lo 31b
-    mov x23, x24
-    b 2b
-4:  add x22, x22, #1
-    b 1b
-
-5:  // If DB is open (!F_NO_DB && SU_HAS_DB), check capacity_occupancy and load capacity_exemptions
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbnz x9, #1, .Lpc_ok            // F_NO_DB -> no DB exemptions
-    ldr w9, [x19, #(CS_SETUP + SU_HAS_DB)]
-    cbz w9, .Lpc_ok
-    ldr x20, [x19, #(CS_SETUP + SU_OPENED)]
-    cbz x20, .Lpc_nm
-
-    str xzr, [sp, #64]
-    mov x0, x20
-    mov x1, #1
-    ADDR x2, co_master_cb
-    add x3, sp, #64
-    bl SYM(tree_walk)
-    tbnz x0, #63, .Lpc_nm
-
-    // If has_acting_scopes && capacity_occupancy exists and non-empty -> NOT_MINE
-    ldr x9, [x19, #(CS_CAP_INFO + PCI_HAS_ACTING)]
-    cbz x9, 6f
-    ldr w1, [sp, #68]               // rt_co
-    cbz w1, 6f
-    str xzr, [sp, #72]
-    mov x0, x20
-    ADDR x2, co_occ_any_cb
-    add x3, sp, #72
-    bl SYM(tree_walk)
-    tbnz x0, #63, .Lpc_nm
-    ldr x9, [sp, #72]
-    cbnz x9, .Lpc_nm
-
-6:  // Load active capacity_exemptions (2-pass walk)
-    ldr w21, [sp, #64]              // rt_ce
-    cbz w21, .Lpc_ok
-    str x19, [sp, #80]
-    str xzr, [sp, #88]
-    str xzr, [sp, #96]
-    mov x0, x20
-    mov w1, w21
-    ADDR x2, co_ce_cb
-    add x3, sp, #80
-    bl SYM(tree_walk)
-    tbnz x0, #63, .Lpc_nm
-    ldr x22, [sp, #96]              // count
-    cbz x22, .Lpc_ok
-    mov x9, #CX_SIZE
-    mul x0, x22, x9
-    bl SYM(arena_alloc)
-    str x0, [x19, #CS_EXS]
-    str x22, [x19, #CS_NEXS]
-    str x19, [sp, #80]
-    str x0, [sp, #88]
-    str xzr, [sp, #96]
-    mov x0, x20
-    mov w1, w21
-    ADDR x2, co_ce_cb
-    add x3, sp, #80
-    bl SYM(tree_walk)
-    tbnz x0, #63, .Lpc_nm
-
-.Lpc_ok:
-    mov x0, #0
-    b .Lpc_ret
-.Lpc_nm:
-    mov x0, #NOT_MINE
-.Lpc_ret:
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// ============================================================================
 // Core computation: workspace counts, claims, comments, agent/res matching, totals
 // ============================================================================
 
@@ -1948,10 +1616,10 @@ co_compute:
 
     ldr w25, [x23, #I_BITS]
 
-    // workspace.blocked: any non-wisp issue with (bmarks[i] & 3) != 0
+    // workspace.blocked: any non-wisp issue in blocked_issues_cache, which knows nothing of other projects. br doesn't ask them here
     ldr x9, [x19, #CS_BMARKS]
     ldrb w26, [x9, x24]
-    tst w26, #3
+    tst w26, #1
     b.eq 1f
     ldr x9, [x19, #CS_WS_BLOCKED]
     add x9, x9, #1
@@ -2004,11 +1672,11 @@ co_compute:
     add x9, x9, #1
     str x9, [x19, #CS_WS_CLOSED]
 
-5:  // workspace.ready: !pinned && !wisp-id && !(bmarks & 3) && status in rdy_st && defer <= ready_now
+5:  // workspace.ready: !pinned && !wisp-id && !(bmarks & 1) && status in rdy_st && defer <= ready_now
     mov w9, #(IB_PINNED | IB_WISP)
     tst w25, w9
     b.ne 6f
-    tst w26, #3
+    tst w26, #1
     b.ne 6f
     ldp x0, x1, [x23, #I_ID]
     cmp x1, #6
@@ -2756,190 +2424,6 @@ co_emit_matched_on:
     ldp x29, x30, [sp], #48
     ret
 
-// co_emit_cap_json(x0 = CSTATE *) -> 0 or NOT_MINE.
-.p2align 2
-co_emit_cap_json:
-    stp x29, x30, [sp, #-144]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = rule_name_lo STR
-    // [sp, #112..127] = issue_status_lo STR
-    // [sp, #128..143] = tmp STR (policy_path)
-    mov x19, x0
-    ldr x20, [x19, #(CS_CAP_INFO + PCI_NRULES)]
-    cbz x20, .Lecj_ok
-
-    CO_PUT co_j_cap_open
-    mov x21, #0                     // r = 0..nrules-1
-.Lecj_rule:
-    cmp x21, x20
-    b.hs .Lecj_end
-    cbz x21, 1f
-    CO_PUT co_j_comma
-1:  ldr x9, [x19, #(CS_CAP_INFO + PCI_RULES)]
-    mov x10, #PCR_SIZE
-    madd x22, x21, x10, x9          // x22 = POLICY_CAP_RULE*
-
-    // Precompute ascii_lower(trimmed(rule.name)) into [sp, #96]
-    ldp x0, x1, [x22, #PCR_NAME]
-    add x2, sp, #96
-    bl co_ascii_lower_trim
-
-    // Count non-exempt (x23) and exempt (x24) issues matching this rule's statuses
-    mov x23, #0                     // counted
-    mov x24, #0                     // exempt
-    ldr x25, [x19, #(CS_SET + S_ISSUES)]
-    ldr x26, [x19, #(CS_SET + S_COUNT)]
-    mov x27, #0                     // i
-2:  cmp x27, x26
-    b.hs 8f
-
-    // Issue status -> trimmed ascii lower in [sp, #112]
-    mov x0, x25
-    mov x1, #I_STATUS
-    add x2, sp, #128
-    bl SYM(issue_text)
-    cbnz x0, .Lecj_nm
-    ldp x0, x1, [sp, #128]
-    add x2, sp, #112
-    bl co_ascii_lower_trim
-
-    // Check if [sp, #112] is in rule.statuses[0..nstatuses-1] (already lowercased)
-    ldp x0, x1, [x22, #PCR_STATUSES]
-    ldp x2, x3, [sp, #112]
-    bl SYM(strs_has)
-    cbz x0, 7f
-
-    // Matched rule! Check if this issue is exempt
-    ldr x9, [x19, #CS_NEXS]
-    cbz x9, 5f
-    ldr x10, [x19, #CS_EXS]
-    mov x28, #0                     // e = 0..nexs-1
-3:  cmp x28, x9
-    b.hs 5f
-    mov x11, #CX_SIZE
-    madd x12, x28, x11, x10
-    ldr x13, [x12, #CX_IS_GROUP]
-    ldr x14, [x22, #PCR_IS_GROUP]
-    cmp x13, x14
-    b.ne 4f
-    ldp x0, x1, [x12, #CX_NAME_LO]
-    ldp x2, x3, [sp, #96]
-    bl co_eq_lit
-    cbz x0, 4f
-    ldr x10, [x19, #CS_EXS]
-    mov x11, #CX_SIZE
-    madd x12, x28, x11, x10
-    ldp x0, x1, [x12, #CX_IID]
-    ldp x2, x3, [x25, #I_ID]
-    bl co_eq_lit
-    cbnz x0, 6f
-4:  ldr x9, [x19, #CS_NEXS]
-    ldr x10, [x19, #CS_EXS]
-    add x28, x28, #1
-    b 3b
-
-5:  add x23, x23, #1                // non-exempt
-    b 7f
-6:  add x24, x24, #1                // exempt
-7:  add x27, x27, #1
-    add x25, x25, #ISSUE_SIZE
-    b 2b
-
-8:  // Emit capacity object
-    CO_PUT co_j_cap_name
-    ldp x0, x1, [x22, #PCR_NAME]
-    bl co_out_quoted_safe
-    ldr x9, [x22, #PCR_IS_GROUP]
-    cbnz x9, 81f
-    CO_PUT co_j_cap_kst
-    b 82f
-81: CO_PUT co_j_cap_kgr
-82: mov x0, x23
-    bl SYM(out_u64)
-
-    cbz x24, 83f
-    CO_PUT co_j_cap_ex
-    mov x0, x24
-    bl SYM(out_u64)
-
-83: ldr x25, [x22, #PCR_SOFT]       // -1 if None
-    tbnz x25, #63, 84f
-    CO_PUT co_j_cap_soft
-    mov x0, x25
-    bl SYM(out_u64)
-
-84: ldr x26, [x22, #PCR_HARD]       // -1 if None
-    tbnz x26, #63, 85f
-    CO_PUT co_j_cap_hard
-    mov x0, x26
-    bl SYM(out_u64)
-    CO_PUT co_j_cap_rem
-    subs x0, x26, x23
-    csel x0, x0, xzr, hs
-    bl SYM(out_u64)
-
-85: CO_PUT co_j_cap_state
-    tbnz x26, #63, 87f              // hard == None
-    cmp x23, x26
-    b.hi 861f                       // over-hard
-    b.eq 862f                       // at-hard
-87: tbnz x25, #63, 864f             // soft == None
-    cmp x23, x25
-    b.hs 863f                       // soft-limit
-864:
-    CO_PUT co_j_cap_ok
-    b 88f
-861:
-    CO_PUT co_j_cap_over
-    b 88f
-862:
-    CO_PUT co_j_cap_at
-    b 88f
-863:
-    CO_PUT co_j_cap_sl
-
-88: CO_PUT co_j_cap_mode
-    // Build policy_path into [sp, #128] via out_taken then out_quoted
-    ADDR x27, SYM(g_ctx)
-    ldr x28, [x27, #CTX_OUT_LEN]
-    ldr x9, [x22, #PCR_IS_GROUP]
-    cbnz x9, 89f
-    CO_PUT co_j_cap_pp_st
-    b 90f
-89: CO_PUT co_j_cap_pp_gr
-90: ldp x0, x1, [x22, #PCR_NAME]
-    bl SYM(out_bytes)
-    mov x0, x28
-    add x1, sp, #128
-    bl SYM(out_taken)
-    ldp x0, x1, [sp, #128]
-    bl co_out_quoted_safe
-    CO_PUT co_j_rbrace
-
-    add x21, x21, #1
-    b .Lecj_rule
-
-.Lecj_end:
-    CO_PUT co_j_rbrack
-.Lecj_ok:
-    mov x0, #0
-    b .Lecj_ret
-.Lecj_nm:
-    mov x0, #NOT_MINE
-.Lecj_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
-    ret
-
 // co_emit_json(x0 = CSTATE *) -> 0 or NOT_MINE.
 .p2align 2
 co_emit_json:
@@ -3277,8 +2761,13 @@ co_emit_json:
 .Lcej_after_claims:
     CO_PUT co_j_rbrack
     mov x0, x19
-    bl co_emit_cap_json
-    cbnz x0, .Lcej_nm
+    ldp x20, x21, [x19, #CS_LIMITS]
+    cbz x21, 9f
+    CO_PUT co_j_cap_open
+    mov x0, x20
+    mov x1, x21
+    bl SYM(limits_json)
+9:
     CO_PUT co_j_end
     mov x0, #0
     b .Lcej_ret
@@ -3713,9 +3202,11 @@ FN(cmd_coordination)
     bl SYM(policy_ready_statuses)
     cbnz x0, .Lco_ret
 
-    mov x0, x19
-    bl co_prepare_capacity
-    cbnz x0, .Lco_nm
+    add x0, x19, #CS_SETUP
+    add x1, x19, #CS_SET
+    add x2, x19, #CS_LIMITS
+    bl SYM(limits_read)
+    cbnz x0, .Lco_ret
 
     // 6. Read & parse optional Agent Mail snapshots (BEFORE quiet exit!)
     ldr x2, [x19, #CS_RES_PATH]

@@ -13,6 +13,8 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --jsonl FILE         another issues.jsonl; --add LINE one more line; --swap 'OLD=>NEW' in its text; --no-jsonl: there is none
   --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
   --sql TEXT           SQL that another program runs on the database that br has made (--db), for rows that this br wouldn't write itself
+  --lost TEXT          SQL of a program that dies right behind it (--db): its frames are in -wal, and -shm is gone. "" leaves a -wal of 32 bytes
+  --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find)
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder.
   --after              what stands behind it of these three is put there last, when br has made the database, and in the place of what is there;
@@ -53,11 +55,11 @@ TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitign
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)")     # a process and its time in the name of a file, a file's age
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)")     # a process and its time in the name of a file, a file's age
 HASH = re.compile(r'("(?:content_hash|plan_sha256)":")[0-9a-f]{64}')          # over this run's dates, and over the inode of the file
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode", "--git")
+WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--mode", "--git")
 
 
 def wrong(text):
@@ -138,6 +140,7 @@ def compare(port, words, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
     place_it, place_after, later, sql, has_db, has_file, at = [], [], None, [], False, True, 0
+    lost, first = None, []
     where = place_it
     while at < len(head):
         word = head[at]
@@ -167,6 +170,10 @@ def compare(port, words, base):
             later = (later or text).replace(old, new)
         elif word == "--sql":
             sql.append(value)
+        elif word == "--lost":
+            lost = value
+        elif word == "--br":
+            first.append(shlex.split(value))
         elif word == "--env" and "=" not in value:
             env.pop(value, None)
         elif word == "--env":
@@ -227,8 +234,19 @@ def compare(port, words, base):
             con.close()
         if later is not None:
             (place / ".beads/issues.jsonl").write_text(later)
+        if lost is not None:
+            file, wal, index = (place / ".beads" / f"beads.db{end}" for end in ("", "-wal", "-shm"))
+            con = sqlite3.connect(file)
+            con.executescript(f"pragma journal_mode=wal; pragma wal_autocheckpoint=0; begin immediate; {lost or 'pragma user_version=19'}; commit")
+            as_it_was = file.read_bytes(), wal.read_bytes()
+            con.close()
+            file.write_bytes(as_it_was[0])
+            wal.write_bytes(as_it_was[1] if lost else as_it_was[1][:32])
+            index.unlink(missing_ok=True)
         for one in place_after:
             put(*one)
+        for words_first in first:
+            subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
         said[side] = []
         for run in runs:
             done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)

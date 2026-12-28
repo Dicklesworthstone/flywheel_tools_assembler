@@ -6,6 +6,7 @@
 #include "sysdef.h"
 #include "line.h"
 #include "cards.h"
+#include "page.h"
 
 #define SH_OPT_FORMAT  1
 #define SH_OPT_WRAP    2
@@ -2721,7 +2722,8 @@ sh_text_ties:
     mov x1, #lit_arr_out_len
     bl SYM(out_bytes)
     ldp x0, x1, [x21, #TI_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     SAY lit_sp_lparen
     ldp x0, x1, [x21, #TI_TYPE]
     mov x2, #0
@@ -4025,7 +4027,7 @@ TEXT
 #define NDR_PRIO         636
 #define NDR_DEFER_SEC    640
 #define NDR_DEFER_NS     648
-#define NDR_FLAGS        652  // bit0=eph, 1=pinned, 2=template, 3=bypassed, 4=has_gates
+#define NDR_FLAGS        652  // bit0=eph, 1=pinned, 2=template, 3=bypassed, 4=has_gates, 5=bypassed is there
 #define NDR_SIZE         672
 
 // Field table kinds for nd_parse_row
@@ -4120,6 +4122,7 @@ TEXT_LIT ndj_closed,    ",\"closed_at\":"
 TEXT_LIT ndj_cl_rsn,    ",\"close_reason\":"
 TEXT_LIT ndj_cl_sess,   ",\"closed_by_session\":"
 TEXT_LIT ndj_bypass,    ",\"bypassed_policy\":true"
+TEXT_LIT ndj_bypass_no, ",\"bypassed_policy\":false"
 TEXT_LIT ndj_byp_rsn,   ",\"bypass_reason\":"
 TEXT_LIT ndj_gates,     ",\"policy_gates_fired\":["
 TEXT_LIT ndj_due,       ",\"due_at\":"
@@ -4183,7 +4186,7 @@ nd_fields:
     .quad nd_k_closed_sess
     .word NDK_STR, NDR_CLOSED_SESS
     .quad nd_k_bypassed
-    .word NDK_BOOL, 8
+    .word NDK_BOOL, (8 | 32)
     .quad nd_k_bypass_rsn
     .word NDK_STR, NDR_BYPASS_RSN
     .quad nd_k_gates
@@ -4603,6 +4606,37 @@ nd_read_num:
 9:  mov x0, #0
     ret
 
+// nd_fits(x0 = STR * of a whole number, x1 = 31 or 63) -> 1 if an i32 or i64 holds it, else 0. -0 is an f64 for serde
+.p2align 2
+nd_fits:
+    ldp x9, x10, [x0]
+    mov x2, #0
+    mov x3, #1
+    lsl x3, x3, x1                  // too much
+    ldrb w11, [x9]
+    cmp w11, #'-'
+    b.ne 1f
+    add x9, x9, #1
+    sub x10, x10, #1
+    add x3, x3, #1
+    ldrb w11, [x9]
+    cmp w11, #'0'
+    b.eq 8f
+1:  cbz x10, 7f
+    lsr x11, x2, #60
+    cbnz x11, 8f
+    ldrb w11, [x9], #1
+    sub x10, x10, #1
+    sub w11, w11, #'0'
+    mov x12, #10
+    madd x2, x2, x12, x11
+    cmp x2, x3
+    b.lo 1b
+8:  mov x0, #0
+    ret
+7:  mov x0, #1
+    ret
+
 // nd_read_date(x0 = cur, x1 = end, x2 = STR *shown_out, x3 = DATE *date_out_or_0) -> x0 = new cur, or 0
 .p2align 2
 nd_read_date:
@@ -4620,7 +4654,12 @@ nd_read_date:
     ldp x0, x1, [sp, #64]
     add x2, sp, #80                 // DATE local
     bl SYM(date_read)
+    cbz x0, 0f
+    ldp x0, x1, [sp, #64]
+    add x2, sp, #80
+    bl SYM(date_read_loose)
     cbnz x0, 9f
+0:
     cbz x20, 1f
     ldr x9, [sp, #80]
     ldr w10, [sp, #88]
@@ -5050,6 +5089,10 @@ nd_read_cmts:
     bl nd_read_num
     cbz x0, 90f
     mov x19, x0
+    add x0, sp, #112
+    mov x1, #63
+    bl nd_fits
+    cbz x0, 90f
     // Parse signed decimal from [sp, #112..127] into NDC_ID
     ldp x9, x10, [sp, #112]
     mov x11, #0                     // neg
@@ -5303,6 +5346,10 @@ nd_parse_row:
     bl nd_read_num
     cbz x0, 90f
     mov x19, x0
+    add x0, x21, x24
+    mov x1, #31
+    bl nd_fits
+    cbz x0, 90f
     b 40f
 14: cmp w23, #NDK_PRIO
     b.ne 15f
@@ -5373,6 +5420,10 @@ nd_parse_row:
     cmp w10, #'e'
     b.ne 90f
     mov x19, x9
+    ldr w11, [x21, #NDR_FLAGS]
+    and w10, w24, #32
+    orr w11, w11, w10
+    str w11, [x21, #NDR_FLAGS]
     b 40f
 16: cmp w23, #NDK_LABELS
     b.ne 17f
@@ -5455,9 +5506,8 @@ nd_parse_row:
     cbz x9, 90f
     // Normalize status: default "open", ASCII lower, "inprogress" -> "in_progress"
     ldp x0, x1, [x21, #NDR_STATUS]
-    cbz x0, 52f
-    cbnz x1, 53f
-52: ADDR x9, str_open
+    cbnz x0, 53f                    // an empty one stays empty
+    ADDR x9, str_open
     mov x10, #4
     stp x9, x10, [x21, #NDR_STATUS]
     b 55f
@@ -5473,9 +5523,8 @@ nd_parse_row:
     stp x9, x10, [x21, #NDR_STATUS]
 55: // Normalize issue_type: default "task", ASCII lower
     ldp x0, x1, [x21, #NDR_TYPE]
-    cbz x0, 56f
-    cbnz x1, 57f
-56: ADDR x9, lit_task
+    cbnz x0, 57f
+    ADDR x9, lit_task
     mov x10, #4
     stp x9, x10, [x21, #NDR_TYPE]
     b 60f
@@ -6312,11 +6361,13 @@ nd_json_one:
     NDJ_OPT ndj_closed, NDR_CLOSED_AT
     NDJ_OPT ndj_cl_rsn, NDR_CLOSE_REASON
     NDJ_OPT ndj_cl_sess, NDR_CLOSED_SESS
-    // Bypass fields (only if bypassed_policy == true)
     ldr w9, [x20, #NDR_FLAGS]
-    tbz w9, #3, 4f
+    tbz w9, #5, 25f
+    tbz w9, #3, 24f
     SAY ndj_bypass
-    NDJ_OPT ndj_byp_rsn, NDR_BYPASS_RSN
+    b 25f
+24: SAY ndj_bypass_no
+25: NDJ_OPT ndj_byp_rsn, NDR_BYPASS_RSN
     ldr w9, [x20, #NDR_FLAGS]
     tbz w9, #4, 4f
     SAY ndj_gates
@@ -6838,14 +6889,7 @@ sh_run_no_db:
     bl sh_read_last_touched
     tbnz x0, #63, 95f
     cbz x0, 56f
-02: ldp x0, x1, [sp, #96]
-    add x2, sp, #128
-    add x3, sp, #136
-    bl nd_parse_file
-    tbnz x0, #63, 95f
-    cbz x0, 1f
-    // JSONL parse error -> diagnose with error_jsonl
-    add x0, x19, #SW_SETUP
+02: add x0, x19, #SW_SETUP
     add x1, sp, #112
     bl SYM(jsonl_full_path)
     cbz x0, 0f
@@ -6853,9 +6897,14 @@ sh_run_no_db:
     stp x9, x10, [sp, #112]
 0:  add x0, sp, #96
     add x1, sp, #112
-    mov x2, #2
-    bl SYM(error_jsonl)
-    b 99f
+    mov x2, #(2 | JE_CHECK)
+    bl SYM(error_jsonl)             // what serde doesn't take isn't always what the quick reader doesn't take
+    cbnz x0, 99f
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #128
+    add x3, sp, #136
+    bl nd_parse_file
+    cbnz x0, 95f
 
 1:  bl SYM(setup_external_projects)
     cbz x0, 15f

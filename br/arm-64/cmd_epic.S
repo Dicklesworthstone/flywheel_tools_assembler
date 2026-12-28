@@ -100,6 +100,7 @@ ec_k_field:      .asciz "field"
 ec_k_message:    .asciz "message"
 ec_k_errors:     .asciz "errors"
 
+TEXT_LIT ec_e_db_full, "database is full"
 TEXT_LIT ec_v_empty,     "cannot be empty"
 TEXT_LIT ec_v_nul,       "cannot contain NUL bytes"
 TEXT_LIT ec_v_200,       "exceeds 200 characters"
@@ -1229,7 +1230,7 @@ ec_apply:
 18: mov x9, #0x7fffffffffffffff
     sub x9, x9, x22
     cmp x26, x9
-    b.hi .eca_not_mine              // overflow above INT64_MAX
+    b.hi .eca_full
     str x26, [sp, #160]
 
 20: // 5. Format now_rfc (with nanos) and whole_now_rfc (ns = 0 for comment created_at)
@@ -1421,6 +1422,11 @@ ec_apply:
     mov x0, #0
     b .eca_ret
 
+.eca_full:                          // no number is left
+    ADDR x0, ec_e_db_full
+    mov x1, #ec_e_db_full_len
+    bl SYM(error_database)
+    b .eca_ret
 .eca_not_mine:
     mov x0, #NOT_MINE
 .eca_ret:

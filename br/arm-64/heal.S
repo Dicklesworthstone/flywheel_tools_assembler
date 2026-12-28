@@ -8868,7 +8868,15 @@ hl_emit_nodb_unindexed_fault:
     ldr x9, [x19, #(HL_DB + DB_WAL + 8)]
     cmp x9, #HL_WAL_HDR_SZ
     b.ne 9f
-1:  mov x0, x20
+    b 12f
+1:  ldr x0, [x20, #SU_DB]           // br's engine mends its private copy first, and then that one's index is what is missing
+    bl SYM(recover_unsound)
+    mov x21, x0
+    cbnz x0, 12f
+    ldr x9, [x19, #(HL_DB + DB_USER_VERSION)]
+    cmp x9, #19
+    b.lo 9f                         // an older one: whether all its indexes are whole isn't known here
+12: mov x0, x20
     mov x1, #HOLD_TWO
     bl hl_touch_locks
     cbnz x0, 9f

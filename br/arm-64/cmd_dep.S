@@ -2955,7 +2955,8 @@ dep_cmd_list:
     ldp x0, x1, [x27, #I_ID]
     b 47f
 46: ldp x0, x1, [x22, #DR_EXT]
-47: bl SYM(out_bytes)
+47: mov x2, #0
+    bl SYM(out_clean)
     DPUT dl_t_lparen
     ldp x0, x1, [x22, #DR_KIND]
     mov x2, #0
@@ -3865,7 +3866,8 @@ dep_cmd_tree:
     b 43f
 42: DPUT dt_t_repeat
 43: ldp x0, x1, [x26, #TI_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     DPUT dp_colon_sp
     ldp x0, x1, [x26, #TI_TITLE]
     mov x2, #0

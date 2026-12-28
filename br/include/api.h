@@ -571,6 +571,7 @@ int64_t error_update_precondition(const STR *id, const STR *expected, const STR 
 int64_t jsonl_salvage(const STR *file, void *salvage);              /* SG_* of page.h: what --skip-invalid-records keeps. 0 every line is good, 1 filled, 2 error_jsonl has something to say of the whole file, or NOT_MINE */
 int64_t jsonl_check(const STR *file, void *salvage, uint64_t how); /* the same with JC_* of page.h: as another of br's readers looks at the lines */
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE. With JE_CHECK of page.h: 0 if there is none */
+int64_t date_read_loose(const uint8_t *p, uint64_t n, DATE *out);  /* as date_read, and each other form that chrono takes. For where date_read says no */
 int64_t error_metadata_json(const uint8_t *p, uint64_t n); /* jsonlerr.rt: diagnose metadata.json serde_json/UTF-8 error and emit it, or NOT_MINE */
 
 /* uni.S: what characters are. A text here is UTF-8 */
@@ -771,6 +772,11 @@ int64_t heal_doctor_rebuild(void *heal, const STR *jsonl, const STR *dirty_ids, 
 int64_t heal_emit_pending_merge_ro(const DB *db);                /* 0 none, 1 emitted sync_merge_pending warning into g_notice, NOT_MINE */
 int64_t heal_emit_pm_unknown_for_db(const char *db_path);        /* 0 emitted sync_merge_pending_unknown warning into g_notice, NOT_MINE */
 int64_t projection_counts(const char *db_path, uint64_t out[8]);   /* doctordb.S: for info --projections. 0 or NOT_MINE */
+
+/* recover.S, main.S */
+void recover_startup(const SETUP *setup, uint64_t disabled);     /* a WAL whose index is lost: ends the program if br does. Once in a run, before anything is read */
+int64_t recover_unsound(const char *path);                       /* 1 if br's engine takes the file for damaged: pages that nothing uses, or indexes with rows that their condition leaves out */
+void command_ends(void);                                         /* ends the program with the error of fault_keep, or as not ported, before the command has begun */
 
 /* wal.S */
 int64_t wal_load(DB *db, uint8_t *page, uint64_t n, uint32_t main_mode);

@@ -408,6 +408,37 @@ FN(jsonl_full_path)
     ret
 END(jsonl_full_path)
 
+// imp_refusal(x0 = const STR *file, x1 = const STR *its whole name, x2 = 0 or 1, as for error_jsonl) -> the exit status of what `br` says of a
+// file that jsonl_read refused, or NOT_MINE. Where nothing is wrong with a line, a comment's number may be behind the last one of the table
+.p2align 2
+imp_refusal:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    bl SYM(jsonl_seq_full)
+    cbz x0, 1f
+    mov x0, x19
+    mov x1, x20
+    orr x2, x21, #JE_CHECK
+    bl SYM(error_jsonl)
+    cbnz x0, 2f
+    ADDR x0, imp_s_full
+    mov x1, #imp_s_full_len
+    bl SYM(error_database)
+    b 2f
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl SYM(error_jsonl)
+2:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // int64_t nodb_refused(SETUP *setup, const STR *file, uint64_t locked) -> NOT_MINE: with --no-db jsonl_read refused the file. What `br` says of it
 // goes to main.S. `update` and `comments add` have .write.lock by then, and leave it: locked is 1 if the caller has it already.
 FN(nodb_refused)
@@ -426,8 +457,6 @@ FN(nodb_refused)
     b.eq 9f
     ldr x9, [x22, #CTX_FAULT]
     cbnz x9, 9f
-    bl SYM(jsonl_seq_full)          // each line is good, and the comments' numbers are at their end
-    cbnz x0, 9f
     ldr x23, [x22, #CTX_OUT_LEN]
     mov x0, x19
     add x1, sp, #64
@@ -436,7 +465,7 @@ FN(nodb_refused)
     mov x0, x20
     add x1, sp, #64
     mov x2, #0
-    bl SYM(error_jsonl)
+    bl imp_refusal
     mov x24, x0
     cmn x0, #1
     b.eq 8f
@@ -518,7 +547,7 @@ imp_bad_file:
 15: mov x0, x20
     add x1, sp, #64
     ldr x2, [sp, #80]
-    bl SYM(error_jsonl)
+    bl imp_refusal
     str x0, [sp, #88]
     cmn x0, #1
     b.eq 8f
@@ -9739,17 +9768,7 @@ imp_merge_in_place:
     bl imp_issue_build_vals
     cbnz x0, .Lmp_no
 
-    ldr w9, [x24, #I_NDEPS]         // its links
-    ldr x10, [x24, #I_DEPS]
-1:  cbz x9, 2f
-    ldr x11, [x10, #D_METADATA]
-    cbz x11, 15f
-    ldr x11, [x10, #(D_METADATA + 8)]
-    cbz x11, .Lmp_no                // br refuses it
-15: add x10, x10, #DEP_SIZE
-    sub x9, x9, #1
-    b 1b
-2:  add x9, x28, #MP_LINKS
+    add x9, x28, #MP_LINKS          // its links
     stp xzr, xzr, [x9]
     stp xzr, xzr, [x9, #16]
     ldp x0, x1, [x24, #I_CREATED_AT]
@@ -12151,14 +12170,7 @@ FN(import_jsonl_to_db)
     bl SYM(hold_drop)
     b .Lijd_nm
 .Lijd_bad_file:
-    bl SYM(jsonl_seq_full)
-    cbz x0, 91f
-    bl SYM(open_refused_disposition)
-    cmp x0, #2                      // RF_DISP_READONLY
-    b.ne 91f
-    bl SYM(damage_seq_full_err)
-    b .Lijd_nm
-91: mov x0, x19
+    mov x0, x19
     add x1, sp, #IJD_JSONL
     mov x2, x21
     bl imp_bad_file
@@ -13848,6 +13860,7 @@ imp_s_one:           .ascii "1"
 TEXT_LIT imp_col_1, "ID collision: JSONL issue "
 TEXT_LIT imp_stuck_1, "ID collision: local issue "
 TEXT_LIT imp_stuck_2, " has comments that cannot be assigned to a different replacement issue. Run `br sync --merge` to preserve both issue identities and their comments."
+TEXT_LIT imp_s_full, "database is full"
 TEXT_LIT imp_s_validation, "validation failed for issue"
 TEXT_LIT imp_s_struct, "expected struct issue with 44 elements"
 TEXT_LIT imp_js_dup, ",\"exact_duplicate_comments_deduplicated\":"

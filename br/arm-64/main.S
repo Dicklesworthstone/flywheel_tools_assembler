@@ -213,6 +213,38 @@ FN(br_main)
     ret
 END(br_main)
 
+// command_ends(): br ends here, before the command has begun, and however deep we are: with the error that is kept (fault_keep), or as something
+// that isn't ported. Nobody has read or written the tracker yet. Doesn't return
+FN(command_ends)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x19, SYM(g_ctx)
+    ldr x20, [x19, #CTX_FAULT]
+    cbz x20, 1f
+    ADDR x9, SYM(g_notice)
+    ldp x1, x2, [x9]
+    mov x0, #2
+    bl SYM(write_all)
+    ldp x1, x2, [x20, #FT_OUT]
+    mov x0, #1
+    bl SYM(write_all)
+    ldp x1, x2, [x20, #FT_NOTE]
+    mov x0, #2
+    bl SYM(write_all)
+    ldr x0, [x20, #FT_STATUS]
+    bl SYM(sys_exit)
+1:  mov x0, #2
+    ADDR x1, not_ported
+    mov x2, #not_ported_len
+    bl SYM(write_all)
+    mov x0, #97
+    bl SYM(sys_exit)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(command_ends)
+
 // out_as_note(x0 = a length of the answer): what stands behind it goes to standard error, behind what is there already
 FN(out_as_note)
     stp x29, x30, [sp, #-48]!

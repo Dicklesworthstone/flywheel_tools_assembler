@@ -9485,6 +9485,9 @@ s_setup_open_impl:
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
+    ldrb w1, [x20, #SC_FAST_OPEN_DISABLED]
+    bl SYM(recover_startup)         // before that, a WAL whose index is lost
+    mov x0, x19
     ldrb w1, [x20, #SC_EMIT_FAULT]
     bl SYM(heal_startup)
     tbnz x0, #63, .su_heal_failed

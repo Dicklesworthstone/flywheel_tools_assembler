@@ -74,16 +74,7 @@ st_set:
     add x0, sp, #32
     bl SYM(jsonl_read)
     cbz x0, 7f
-    bl SYM(jsonl_seq_full)
-    cbz x0, 65f
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbnz x9, #1, 65f                // F_NO_DB -> leave to NOT_MINE
-    bl SYM(open_refused_disposition)
-    cmp x0, #2                      // RF_DISP_READONLY
-    b.ne 65f
-    bl SYM(damage_seq_full_err)
-65: mov x0, x19
+    mov x0, x19
     add x1, sp, #32
     mov x2, #0
     bl SYM(nodb_refused)

@@ -3518,15 +3518,17 @@ jf_meta_db:              .asciz "database"
 jf_meta_jsonl:           .asciz "jsonl_export"
 jf_meta_backend:         .asciz "backend"
 jf_meta_ret:             .asciz "deletions_retention_days"
-TEXT_LIT je_len0_iss,    "invalid length 0, expected struct Issue with 44 elements"
-TEXT_LIT je_len0_dep,    "invalid length 0, expected struct Dependency with 7 elements"
-TEXT_LIT je_len0_cmt,    "invalid length 0, expected struct Comment with 5 elements"
+TEXT_LIT je_len_n,       "invalid length "
+TEXT_LIT je_len_iss,     ", expected struct Issue with 44 elements"
+TEXT_LIT je_len_dep,     ", expected struct Dependency with 7 elements"
+TEXT_LIT je_len_cmt,     ", expected struct Comment with 5 elements"
 
 TEXT_LIT je_dup_f1,      "duplicate field `"
 TEXT_LIT je_miss_f1,     "missing field `"
 
 TEXT_LIT je_ch_prem,     "premature end of input"
 TEXT_LIT je_ch_inv,      "input contains invalid characters"
+TEXT_LIT je_ch_none,     "no possible date and time matching input"
 TEXT_LIT je_ch_oor,      "input is out of range"
 TEXT_LIT je_ch_trail,    "trailing input"
 
@@ -3696,7 +3698,11 @@ jdt_10: .asciz "caused-by"
 
 RELRO
 .p2align 3
-// Table of 44 Issue fields: (const char *name, u16 kind, u16 bit, u32 dst_off), 16 bytes each.
+je_dep_names:
+    .quad jf_issue_id, 8, jf_depends_on_id, 13, jf_type, 4, jf_created_at, 10, jf_created_by, 10, jf_metadata, 8, jf_thread_id, 9
+je_cmt_names:
+    .quad jf_id, 2, jf_issue_id, 8, jf_author, 6, jf_text, 4, jf_created_at, 10
+// Table of 44 Issue fields in their order: (const char *name, u16 kind, u16 bit, u32 dst_off), 16 bytes each.
 // dst_off == 0xffff means discard value after validating syntax/type.
 je_issue_fields:
     .quad jf_id
@@ -4593,6 +4599,130 @@ jr_u64_str:
     ldp x29, x30, [sp], #64
     ret
 
+// jr_float_text(x0 = a number as it stands, x1 = its length, x2 = STR *out) -> 0 or NOT_MINE. As serde_json writes that f64
+jr_float_text:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #24] = f64
+    mov x19, x2
+    add x2, sp, #24
+    bl SYM(f64_parse)
+    cbnz x0, 8f
+    mov x0, #48
+    bl SYM(arena_alloc)
+    str x0, [x19]
+    mov x1, x0
+    ldr x0, [sp, #24]
+    bl SYM(f64_format)
+    str x0, [x19, #8]
+    cbz x0, 8f
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// A struct may stand as an array too, its fields in their order.
+// jr_seq_next(x0 = JR*, x1 = fields read, x2 = fields in all) -> 0: the next one begins here, 1: error, 2: the array ended
+jr_seq_next:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    bl jr_skip_ws
+    tbnz x0, #63, 5f
+    cmp w0, #']'
+    b.eq 4f
+    cmp x20, x21
+    b.eq 2f                         // all are read
+    cbz x20, 3f
+    cmp w0, #','
+    b.ne 6f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    bl jr_skip_ws
+    tbnz x0, #63, 7f
+    cmp w0, #']'
+    b.eq 8f
+    b 3f
+2:  cmp w0, #','
+    b.ne 21f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    bl jr_skip_ws
+    cmp w0, #']'
+    b.eq 8f
+21: ADDR x1, je_trail_ch
+    mov x2, #je_trail_ch_len
+    b 88f
+3:  mov x0, #0
+    b 9f
+4:  ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, #2
+    b 9f
+5:  ADDR x1, je_eof_list
+    mov x2, #je_eof_list_len
+    b 88f
+6:  ADDR x1, je_exp_c_rb
+    mov x2, #je_exp_c_rb_len
+    b 88f
+7:  ADDR x1, je_eof_val
+    mov x2, #je_eof_val_len
+    b 88f
+8:  ADDR x1, je_trail_c
+    mov x2, #je_trail_c_len
+88: mov x0, x19
+    bl jr_peek_err
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// jr_seq_short(x0 = JR*, x1 = bits of the fields read, x2 = bits of those that have no default, x3, x4 = the end of the message) -> 0, or 1: error
+jr_seq_short:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] = STR; [sp, #48..95] = STR[3]
+    mov x19, x0
+    mvn x1, x1
+    and x1, x1, x2
+    cbz x1, 3f
+    stp x3, x4, [sp, #80]
+    mov x0, #0                      // the first that isn't there
+1:  tbnz x1, #0, 2f
+    lsr x1, x1, #1
+    add x0, x0, #1
+    b 1b
+2:  add x1, sp, #64
+    bl jr_u64_str
+    ADDR x9, je_len_n
+    mov x10, #je_len_n_len
+    stp x9, x10, [sp, #48]
+    add x0, sp, #48
+    mov x1, #3
+    add x2, sp, #32
+    bl e_cat
+    mov x0, x19
+    ldp x1, x2, [sp, #32]
+    bl jr_err
+    b 9f
+3:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
 // jr_unexpected_type(x0 = JR*, x1 = exp_p, x2 = exp_n) -> 1 (SerdeErr) or NOT_MINE
 jr_unexpected_type:
     stp x29, x30, [sp, #-192]!
@@ -4698,39 +4828,11 @@ jr_unexpected_type:
     add x2, sp, #48
     bl e_cat
     b 50f
-58: // Float unexpected type: handle simple "-0.0" or "N.M" without exponent; bail NOT_MINE on exponent/leading-0/trailing-0 canonicalization
+58: ldp x0, x1, [sp, #80]
+    add x2, sp, #80
+    bl jr_float_text
+    cbnz x0, 95f
     ldp x9, x10, [sp, #80]
-    // Check if raw is "-0.0" or simple digits.digits (no e/E and doesn't end in .00 etc.)
-    mov x11, #0
-    mov x12, #0                     // seen_dot
-581:
-    cmp x11, x10
-    b.hs 582f
-    ldrb w13, [x9, x11]
-    cmp w13, #'e'
-    b.eq 95f
-    cmp w13, #'E'
-    b.eq 95f
-    cmp w13, #'.'
-    b.ne 5815f
-    mov x12, #1
-5815:
-    add x11, x11, #1
-    b 581b
-582:
-    cbz x12, 95f
-    cmp x10, #16
-    b.hi 95f
-    // If ends with '0' and char before is not '.', canonical float strips trailing zeros -> bail NOT_MINE
-    sub x11, x10, #1
-    ldrb w13, [x9, x11]
-    cmp w13, #'0'
-    b.ne 583f
-    sub x11, x11, #1
-    ldrb w13, [x9, x11]
-    cmp w13, #'.'
-    b.ne 95f
-583:
     ADDR x11, je_t_flt1
     mov x12, #je_t_flt1_len
     stp x11, x12, [sp, #112]
@@ -5529,35 +5631,12 @@ jr_parse_int:
     ldp x1, x2, [sp, #80]
     bl jr_err
     b 99f
-40: // Float given for i32/i64 -> check simple float format, else bail NOT_MINE
+40: ldp x0, x1, [sp, #64]
+    add x2, sp, #64
+    bl jr_float_text
+    cbnz x0, 95f
     ldp x9, x10, [sp, #64]
-    mov x11, #0
-    mov x12, #0
-41: cmp x11, x10
-    b.hs 42f
-    ldrb w13, [x9, x11]
-    cmp w13, #'e'
-    b.eq 95f
-    cmp w13, #'E'
-    b.eq 95f
-    cmp w13, #'.'
-    b.ne 415f
-    mov x12, #1
-415:
-    add x11, x11, #1
-    b 41b
-42: cbz x12, 95f
-    cmp x10, #16
-    b.hi 95f
-    sub x11, x10, #1
-    ldrb w13, [x9, x11]
-    cmp w13, #'0'
-    b.ne 43f
-    sub x11, x11, #1
-    ldrb w13, [x9, x11]
-    cmp w13, #'.'
-    b.ne 95f
-43: ADDR x11, je_inv_type1
+    ADDR x11, je_inv_type1
     mov x12, #je_inv_type1_len
     stp x11, x12, [sp, #96]
     ADDR x11, je_t_flt1
@@ -5782,30 +5861,82 @@ jr_biased_to_civil:
     str w12, [x1, #PD_DAY]
     ret
 
-// jr_parse_2d(x0 = b, x1 = len, x2 = pos) -> x0 = 0..99, or -1 (premature), or -2 (invalid)
-jr_parse_2d:
-    add x3, x2, #2
-    cmp x3, x1
-    b.hi 80f
-    ldrb w4, [x0, x2]
-    ldrb w5, [x0, x2]
-    add x6, x2, #1
-    ldrb w5, [x0, x6]
-    sub w4, w4, #'0'
-    cmp w4, #9
-    b.hi 81f
-    sub w5, w5, #'0'
-    cmp w5, #9
-    b.hi 81f
-    mov w6, #10
-    madd w0, w4, w6, w5
+// jr_ch_num(x0 = p, x1 = end, x2 = how many digits at most) -> x0 = behind them, x1 = the number, x2 = 0, or what chrono says instead:
+// 1 premature end, 2 invalid characters, 3 out of range. A number of 2^32 or more is out of range for whoever asks
+.p2align 2
+jr_ch_num:
+    cmp x0, x1
+    b.hs 7f
+    mov x3, x0
+    mov x4, #0
+    mov x5, #10
+1:  cbz x2, 3f
+    cmp x0, x1
+    b.hs 3f
+    ldrb w6, [x0]
+    sub w6, w6, #'0'
+    cmp w6, #10
+    b.hs 2f
+    madd x4, x4, x5, x6
+    lsr x7, x4, #32
+    cbnz x7, 9f
+    add x0, x0, #1
+    sub x2, x2, #1
+    b 1b
+2:  cmp x0, x3
+    b.eq 8f
+3:  mov x1, x4
+    mov x2, #0
     ret
-80: mov x0, #-1
+7:  mov x2, #1
     ret
-81: mov x0, #-2
+8:  mov x2, #2
+    ret
+9:  mov x2, #3
     ret
 
-// jr_parse_chrono(x0 = b, x1 = len, x2 = PDATE *out, x3 = STR *err_out) -> 0 ok, 1 err
+// jr_ch_next(x0 = p, x1 = end, x2 = the character that has to stand before the number or 0, x3 = the least, x4 = the most) -> as jr_ch_num, for a
+// number of two digits. Blanks may stand before both
+.p2align 2
+jr_ch_next:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x1
+    mov x20, x2
+    mov x21, x3
+    mov x22, x4
+    bl SYM(skip_white)
+    cbz x20, 1f
+    cmp x0, x19
+    b.hs 7f
+    ldrb w9, [x0]
+    cmp w9, w20
+    b.ne 8f
+    add x0, x0, #1
+    mov x1, x19
+    bl SYM(skip_white)
+1:  mov x1, x19
+    mov x2, #2
+    bl jr_ch_num
+    cbnz x2, 9f
+    cmp x1, x21
+    b.lo 6f
+    cmp x1, x22
+    b.ls 9f
+6:  mov x2, #3
+    b 9f
+7:  mov x2, #1
+    b 9f
+8:  mov x2, #2
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// jr_parse_chrono(x0 = b, x1 = len, x2 = PDATE *out, x3 = STR *err_out) -> 0 ok, 1 err: format/parse.rs::parse_rfc3339_relaxed, what may
+// stand behind it, and Parsed::to_datetime
 jr_parse_chrono:
     stp x29, x30, [sp, #-112]!
     mov x29, sp
@@ -5814,237 +5945,234 @@ jr_parse_chrono:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    mov x19, x0                     // b
-    mov x20, x1                     // len
+    // [sp, #96] = month, #100 = day, both 32 bits; [sp, #104] = the zone's seconds
+    add x20, x0, x1                 // end
     mov x21, x2                     // out
     mov x22, x3                     // err_out
-    cbz x20, 80f                    // premature
-    mov x23, #0                     // pos
-    mov x24, #0                     // bit0=signed, bit1=neg
-    ldrb w9, [x19]
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x23, x0
+    cmp x23, x20
+    b.hs 80f
+    mov x24, #0                     // a minus
+    mov x2, #4
+    ldrb w9, [x23]
     cmp w9, #'+'
     b.eq 1f
     cmp w9, #'-'
     b.ne 2f
-    orr x24, x24, #2
-1:  orr x24, x24, #1
-    mov x23, #1
-2:  mov x25, x23                    // y_start
-    mov x26, #0                     // y_val
-    mov x12, #10
-3:  cmp x23, x20
-    b.hs 4f
-    ldrb w9, [x19, x23]
-    sub w10, w9, #'0'
-    cmp w10, #9
-    b.hi 4f
-    sub x11, x23, x25
-    cmp x11, #9
-    b.hs 35f
-    madd x26, x26, x12, x10
-35: add x23, x23, #1
-    b 3b
-4:  sub x9, x23, x25                // y_digits
-    cbz x9, 81f
-    tbnz x24, #0, 5f
-    cmp x9, #4
-    b.eq 6f
-    b.hi 81f
-    cmp x23, x20
-    b.eq 80f
-    b 81f
-5:  cmp x9, #4
-    b.lo 55f
-    cmp x9, #6
-    b.ls 6f
-55: cmp x23, x20
-    b.eq 80f
-    b 81f
-6:  mov x10, #0x40000               // 262144
-    cmp x26, x10
+    mov x24, #1
+1:  add x23, x23, #1                // with a sign as many digits as there are
+    mov x2, #-1
+2:  mov x0, x23
+    mov x1, x20
+    bl jr_ch_num
+    mov x23, x0
+    cbnz x2, 79f
+    mov x9, #0x7fffffff
+    add x9, x9, x24
+    cmp x1, x9
     b.hi 82f
-    mov w27, w26
-    tbz x24, #1, 61f
-    neg w27, w27
-61: mov w10, #-262144
-    cmp w27, w10
-    b.lt 82f
-    mov w10, #0x3ffff               // 262143
-    cmp w27, w10
-    b.gt 82f                        // w27 = year (i32)
-
-    // '-' MM '-' DD [T|t| ] HH ':' MM ':' SS
-    cmp x23, x20
-    b.hs 80f
-    ldrb w9, [x19, x23]
-    cmp w9, #'-'
-    b.ne 81f
-    add x23, x23, #1
-    mov x0, x19
+    mov x27, x1                     // the year
+    cbz x24, 3f
+    neg x27, x27
+3:  mov x0, x23
     mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
-    str w0, [sp, #96]               // month
-    add x23, x23, #2
-    cmp x23, x20
-    b.hs 80f
-    ldrb w9, [x19, x23]
-    cmp w9, #'-'
-    b.ne 81f
-    add x23, x23, #1
-    mov x0, x19
+    mov x2, #'-'
+    mov x3, #1
+    mov x4, #12
+    bl jr_ch_next
+    cbnz x2, 79f
+    str w1, [sp, #96]
     mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
-    str w0, [sp, #100]              // day
-    add x23, x23, #2
-    cmp x23, x20
+    mov x2, #'-'
+    mov x3, #1
+    mov x4, #31
+    bl jr_ch_next
+    cbnz x2, 79f
+    str w1, [sp, #100]
+    cmp x0, x20
     b.hs 80f
-    ldrb w9, [x19, x23]
-    cmp w9, #'T'
-    b.eq 7f
-    cmp w9, #'t'
-    b.eq 7f
+    ldrb w9, [x0], #1
     cmp w9, #' '
+    b.eq 4f
+    orr w9, w9, #0x20
+    cmp w9, #'t'
     b.ne 81f
-7:  add x23, x23, #1
-    mov x0, x19
+4:  mov x1, x20
+    mov x2, #0
+    mov x3, #0
+    mov x4, #23
+    bl jr_ch_next
+    cbnz x2, 79f
+    mov x25, x1                     // the hour
     mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
-    mov w25, w0                     // hour
-    add x23, x23, #2
-    cmp x23, x20
-    b.hs 80f
-    ldrb w9, [x19, x23]
-    cmp w9, #':'
-    b.ne 81f
-    add x23, x23, #1
-    mov x0, x19
+    mov x2, #':'
+    mov x3, #0
+    mov x4, #59
+    bl jr_ch_next
+    cbnz x2, 79f
+    mov x26, x1                     // the minute
     mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
-    mov w26, w0                     // minute
-    add x23, x23, #2
+    mov x2, #':'
+    mov x3, #0
+    mov x4, #60
+    bl jr_ch_next
+    cbnz x2, 79f
+    mov x28, x1                     // the second
+    mov x23, x0
+    mov x24, #0                     // its fraction
     cmp x23, x20
-    b.hs 80f
-    ldrb w9, [x19, x23]
-    cmp w9, #':'
-    b.ne 81f
-    add x23, x23, #1
-    mov x0, x19
-    mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
-    mov w28, w0                     // second
-    add x23, x23, #2
-
-    // Optional fractional seconds
-    mov w24, #0                     // nano
-    cmp x23, x20
-    b.hs 12f
-    ldrb w9, [x19, x23]
+    b.hs 7f
+    ldrb w9, [x23]
     cmp w9, #'.'
-    b.ne 12f
+    b.ne 7f
     add x23, x23, #1
-    mov x10, x23                    // f_start
-    mov w11, #0xe100                // 100_000_000 = 0x05f5e100
-    movk w11, #0x05f5, lsl #16
-    mov w12, #10
-10: cmp x23, x20
-    b.hs 11f
-    ldrb w9, [x19, x23]
-    sub w13, w9, #'0'
-    cmp w13, #9
-    b.hi 11f
-    cbz w11, 105f
-    madd w24, w13, w11, w24
-    udiv w11, w11, w12
-105:
+    mov x0, x23
+    mov x1, x20
+    mov x2, #9
+    bl jr_ch_num
+    cbnz x2, 79f
+    mov x24, x1
+    sub x9, x0, x23                 // digits
+    mov x10, #10
+5:  cmp x9, #9
+    b.hs 55f
+    mul x24, x24, x10
+    add x9, x9, #1
+    b 5b
+55: mov x23, x0
+6:  cmp x23, x20                    // and what stands behind the ninth doesn't count
+    b.hs 7f
+    ldrb w9, [x23]
+    sub w9, w9, #'0'
+    cmp w9, #10
+    b.hs 7f
     add x23, x23, #1
-    b 10b
-11: cmp x23, x10
-    b.eq 81f
-
-12: // Timezone
-    cmp x23, x20
-    b.hs 80f
-    ldrb w9, [x19, x23]
-    mov x15, #0                     // offset_secs
-    cmp w9, #'Z'
-    b.eq 13f
-    cmp w9, #'z'
-    b.ne 14f
-13: add x23, x23, #1
-    b 20f
-14: cmp w9, #'+'
-    b.eq 145f
-    cmp w9, #'-'
+    b 6b
+7:  mov x0, x23
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x23, x0
+    str xzr, [sp, #104]
+    sub x9, x20, x23
+    cbz x9, 80f
+    ldrb w10, [x23]
+    cmp x9, #3
+    b.lo 8f
+    ldrb w11, [x23, #1]
+    ldrb w12, [x23, #2]
+    orr w13, w10, #0x20
+    orr w11, w11, #0x20
+    orr w12, w12, #0x20
+    cmp w13, #'u'
+    b.ne 8f
+    cmp w11, #'t'
+    b.ne 8f
+    cmp w12, #'c'
+    b.ne 8f
+    add x23, x23, #3
+    b 19f
+8:  orr w11, w10, #0x20
+    cmp w11, #'z'
+    b.ne 9f
+    add x23, x23, #1
+    b 19f
+9:  mov x19, #0                     // west
+    cmp w10, #'+'
+    b.eq 11f
+    mov x19, #1
+    cmp w10, #'-'
+    b.eq 11f
+    cmp w10, #0xe2                  // U+2212, a minus sign
     b.ne 81f
-145:
-    cmp w9, #'-'
-    cset w14, eq                    // tz_neg (save in [sp, #104])
-    str w14, [sp, #104]
-    add x23, x23, #1
-    mov x0, x19
-    mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
-    str w0, [sp, #108]              // off_h
+    cmp x9, #3
+    b.lo 81f
+    ldrb w11, [x23, #1]
+    ldrb w12, [x23, #2]
+    cmp w11, #0x88
+    b.ne 81f
+    cmp w12, #0x92
+    b.ne 81f
     add x23, x23, #2
+11: add x23, x23, #1
+    sub x9, x20, x23
+    cmp x9, #2
+    b.lo 80f
+    ldrb w10, [x23]
+    ldrb w11, [x23, #1]
+    sub w10, w10, #'0'
+    sub w11, w11, #'0'
+    cmp w10, #10
+    b.hs 81f
+    cmp w11, #10
+    b.hs 81f
+    mov w12, #10
+    madd w10, w10, w12, w11
+    mov w12, #3600
+    mul w10, w10, w12
+    str x10, [sp, #104]
+    add x23, x23, #2
+12: mov x0, x23                     // colons and blanks, as many as there are
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x23, x0
     cmp x23, x20
-    b.hs 80f
-    ldrb w9, [x19, x23]
-    cmp w9, #':'
-    b.ne 15f
+    b.hs 80f                        // not without minutes
+    ldrb w10, [x23]
+    cmp w10, #':'
+    b.ne 13f
     add x23, x23, #1
-15: mov x0, x19
-    mov x1, x20
-    mov x2, x23
-    bl jr_parse_2d
-    tbnz x0, #63, 79f
+    b 12b
+13: sub x9, x20, x23
+    cmp x9, #2
+    b.lo 80f
+    ldrb w11, [x23, #1]
+    sub w10, w10, #'0'
+    sub w11, w11, #'0'
+    cmp w10, #10
+    b.hs 81f
+    cmp w11, #10
+    b.hs 81f
+    cmp w10, #6
+    b.hs 82f
+    mov w12, #10
+    madd w10, w10, w12, w11
+    mov w12, #60
+    mul w10, w10, w12
+    ldr x9, [sp, #104]
+    add x9, x9, x10
+    str x9, [sp, #104]
     add x23, x23, #2
-    ldr w9, [sp, #108]              // off_h
-    cmp w9, #23
-    b.hi 82f
-    cmp w0, #59
-    b.hi 82f
-    mov x10, #3600
-    mul x15, x9, x10
-    mov x10, #60
-    madd x15, x0, x10, x15
-    ldr w14, [sp, #104]
-    cbz w14, 20f
-    neg x15, x15
-
-20: cmp x23, x20
+    cbz x19, 19f
+    ldr x9, [sp, #104]
+    neg x9, x9
+    str x9, [sp, #104]
+19: mov x0, x23
+    mov x1, x20
+    bl SYM(skip_white)
+    cmp x0, x20
     b.lo 83f                        // trailing input
-    ldr w9, [sp, #96]               // month
-    cmp w9, #1
-    b.lo 82f
-    cmp w9, #12
+    mov x10, #0x3ffff               // years from -262143 to 262142
+    add x9, x27, x10
+    lsl x10, x10, #1
+    sub x10, x10, #1
+    cmp x9, x10
     b.hi 82f
     mov w0, w27
-    mov w1, w9
-    str x15, [sp, #104]             // save offset_secs
+    ldr w1, [sp, #96]
     bl jr_days_in_month
-    ldr w10, [sp, #100]             // day
-    cmp w10, #1
-    b.lo 82f
+    ldr w10, [sp, #100]
     cmp w10, w0
     b.hi 82f
-    cmp w25, #23
-    b.hi 82f
-    cmp w26, #59
-    b.hi 82f
-    cmp w28, #60
-    b.hi 82f
+    ldr x15, [sp, #104]
+    cmp x15, #0
+    b.ge 21f
+    neg x15, x15
+21: mov x9, #0x5180                 // 86400
+    movk x9, #1, lsl #16
+    cmp x15, x9
+    b.hs 82f
     // Leap second adjustment
     cmp w28, #60
     b.ne 25f
@@ -6094,11 +6222,18 @@ jr_parse_chrono:
     str w24, [x21, #PD_NANO]
     mov w9, #1
     str w9, [x21, #PD_HAS]
+    ldr w9, [x21, #PD_YEAR]         // the zone can lead out of the years
+    mov w10, #0x3ffff
+    add w9, w9, w10
+    lsl w10, w10, #1
+    sub w10, w10, #1
+    cmp w9, w10
+    b.hi 84f
     mov x0, #0
     b 99f
-79: cmn x0, #1
-    b.eq 80f
-    b 81f
+79: cmp x2, #2
+    b.eq 81f
+    b.hi 82f
 80: ADDR x9, je_ch_prem
     mov x10, #je_ch_prem_len
     b 89f
@@ -6110,6 +6245,9 @@ jr_parse_chrono:
     b 89f
 83: ADDR x9, je_ch_trail
     mov x10, #je_ch_trail_len
+    b 89f
+84: ADDR x9, je_ch_none
+    mov x10, #je_ch_none_len
 89: stp x9, x10, [x22]
     mov x0, #1
 99: ldp x27, x28, [sp, #80]
@@ -6119,6 +6257,51 @@ jr_parse_chrono:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #112
     ret
+
+// int64_t date_read_loose(const uint8_t *p, uint64_t n, DATE *out): each date that chrono's FromStr takes, with its blanks and short numbers, in the
+// years 0 to 9999. 0 or NOT_MINE. For where date_read says no: that one is quick, and knows the usual forms
+FN(date_read_loose)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = PDATE, [sp, #64] = STR of the error
+    mov x19, x2
+    add x2, sp, #32
+    add x3, sp, #64
+    bl jr_parse_chrono
+    cbnz x0, 8f
+    ldr w0, [sp, #(32 + PD_YEAR)]
+    mov w9, #9999
+    cmp w0, w9
+    b.hi 8f
+    ldr w1, [sp, #(32 + PD_MONTH)]
+    ldr w2, [sp, #(32 + PD_DAY)]
+    bl jr_civil_to_biased
+    mov x20, x0
+    mov w0, #1970
+    mov w1, #1
+    mov w2, #1
+    bl jr_civil_to_biased
+    sub x20, x20, x0
+    mov x9, #24
+    mul x20, x20, x9
+    ldr w10, [sp, #(32 + PD_HOUR)]
+    add x20, x20, x10
+    mov x9, #60
+    ldr w10, [sp, #(32 + PD_MIN)]
+    madd x20, x20, x9, x10
+    ldr w10, [sp, #(32 + PD_SEC)]
+    madd x20, x20, x9, x10
+    ldr w10, [sp, #(32 + PD_NANO)]
+    str x20, [x19]
+    str x10, [x19, #8]
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(date_read_loose)
 
 // jr_date_cmp(x0 = const PDATE *a, x1 = const PDATE *b) -> <0, 0, >0
 jr_date_cmp:
@@ -6161,50 +6344,9 @@ jr_date_cmp:
     csel x0, x0, x1, lo
     ret
 
-// jr_odd_blanks(p, n): 1 if this could be a date with blanks where jr_parse_chrono doesn't expect them: it begins with a digit or a sign, behind
-// blanks if there are some, and has another one than a single space
-.p2align 2
-jr_odd_blanks:
-    mov x2, #0                      // where
-    mov x3, #0                      // blanks so far
-    mov x4, #0                      // the first that isn't one
-1:  cmp x2, x1
-    b.hs 5f
-    ldrb w5, [x0, x2]
-    add x2, x2, #1
-    cmp w5, #128
-    b.hs 2f                         // it can be one of Unicode's
-    cmp w5, #32
-    b.eq 3f
-    sub w6, w5, #9
-    cmp w6, #5
-    b.lo 2f
-    cbnz x4, 1b
-    mov x4, x5
-    b 1b
-2:  add x3, x3, #1                  // no plain space: counts as two
-3:  add x3, x3, #1
-    cbnz x4, 1b
-    add x3, x3, #1                  // before the date, too
-    b 1b
-5:  cmp x3, #2
-    b.lo 8f
-    cmp x4, #'+'
-    b.eq 7f
-    cmp x4, #'-'
-    b.eq 7f
-    sub x4, x4, #'0'
-    cmp x4, #10
-    b.hs 8f
-7:  mov x0, #1
-    ret
-8:  mov x0, #0
-    ret
-
 // jr_parse_datetime(x0 = JR*, x1 = PDATE *out) -> 0 ok, 1 err, NOT_MINE
 jr_parse_datetime:
     stp x29, x30, [sp, #-80]!
-    // [sp, #64] = DATE
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
@@ -6226,45 +6368,9 @@ jr_parse_datetime:
     add x3, sp, #48                 // chrono err STR
     bl jr_parse_chrono
     cbz x0, 10f
-    ldp x0, x1, [sp, #32]           // chrono takes more than that
-    add x2, sp, #64
-    bl SYM(date_read)
-    cbnz x0, 6f
-    ldr x9, [sp, #64]
-    ldr w10, [sp, #72]
-    str w10, [x20, #PD_NANO]
-    mov w10, #1
-    str w10, [x20, #PD_HAS]
-    mov x11, #(86400 & 0xffff)
-    movk x11, #(86400 >> 16), lsl #16
-    mov x0, #(146816468 & 0xffff)   // 1970-01-01 for jr_biased_to_civil
-    movk x0, #(146816468 >> 16), lsl #16
-    madd x9, x0, x11, x9
-    udiv x0, x9, x11
-    msub x9, x0, x11, x9
-    mov x11, #3600
-    udiv x10, x9, x11
-    msub x9, x10, x11, x9
-    str w10, [x20, #PD_HOUR]
-    mov x11, #60
-    udiv x10, x9, x11
-    msub x9, x10, x11, x9
-    str w10, [x20, #PD_MIN]
-    str w9, [x20, #PD_SEC]
-    mov x1, x20
-    bl jr_biased_to_civil
-    mov x0, #0
-    b 10f
-6:  ldp x0, x1, [sp, #32]           // and it takes blanks around it, and between day and time
-    bl jr_odd_blanks
-    cbnz x0, 7f
     mov x0, x19
     ldp x1, x2, [sp, #48]
     bl jr_err
-    b 10f
-7:  mov x9, #1
-    str x9, [x19, #JR_BAIL]
-    mov x0, #NOT_MINE
     b 10f
 8:  mov x0, x19
     ADDR x1, je_eof_val
@@ -6545,6 +6651,7 @@ jr_parse_dep_struct:
     mov x19, x0
     mov x20, x1
     mov x21, #0                     // seen_mask (bits 0..6)
+    mov x23, #-1                    // fields read of an array, or -1
     bl jr_skip_ws
     tbnz x0, #63, 80f
     cmp w0, #'['
@@ -6552,18 +6659,30 @@ jr_parse_dep_struct:
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
+    mov x23, #0
+.Ljd_seq:
     mov x0, x19
-    bl jr_skip_ws
-    cmp w0, #']'
-    b.ne 95f                        // non-empty tuple dep -> NOT_MINE
-    ldr x9, [x19, #JR_POS]
-    add x9, x9, #1
-    str x9, [x19, #JR_POS]
+    mov x1, x23
+    mov x2, #7
+    bl jr_seq_next
+    cmp x0, #1
+    b.eq 99f
+    b.hi .Ljd_seq_end
+    ADDR x9, je_dep_names
+    add x9, x9, x23, lsl #4
+    ldp x9, x10, [x9]
+    stp x9, x10, [sp, #64]
+    add x23, x23, #1
+    b .Ljd_field
+.Ljd_seq_end:
     mov x0, x19
-    ADDR x1, je_len0_dep
-    mov x2, #je_len0_dep_len
-    bl jr_err
-    b 99f
+    mov x1, x21
+    mov x2, #0xf
+    ADDR x3, je_len_dep
+    mov x4, #je_len_dep_len
+    bl jr_seq_short
+    cbnz x0, 99f
+    b 60f
 1:  cmp w0, #'{'
     b.eq 2f
     mov x0, x19
@@ -6604,7 +6723,7 @@ jr_parse_dep_struct:
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
-    // Dispatch dep fields
+.Ljd_field:
     ldp x0, x1, [sp, #64]
     ADDR x2, jf_issue_id
     bl e_str_eq_c
@@ -6702,7 +6821,8 @@ jr_parse_dep_struct:
 17: mov x0, x19
     bl jr_ignore_value
     cbnz x0, 99f
-50: mov x0, x19
+50: tbz x23, #63, .Ljd_seq
+    mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #','
@@ -6803,9 +6923,11 @@ jr_parse_cmt_struct:
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
     mov x19, x0
     mov x20, x1
     mov x21, #0                     // seen_mask (bits 0..4)
+    mov x23, #-1                    // fields read of an array, or -1
     bl jr_skip_ws
     tbnz x0, #63, 80f
     cmp w0, #'['
@@ -6813,18 +6935,30 @@ jr_parse_cmt_struct:
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
+    mov x23, #0
+.Ljc_seq:
     mov x0, x19
-    bl jr_skip_ws
-    cmp w0, #']'
-    b.ne 95f
-    ldr x9, [x19, #JR_POS]
-    add x9, x9, #1
-    str x9, [x19, #JR_POS]
+    mov x1, x23
+    mov x2, #5
+    bl jr_seq_next
+    cmp x0, #1
+    b.eq 99f
+    b.hi .Ljc_seq_end
+    ADDR x9, je_cmt_names
+    add x9, x9, x23, lsl #4
+    ldp x9, x10, [x9]
+    stp x9, x10, [sp, #64]
+    add x23, x23, #1
+    b .Ljc_field
+.Ljc_seq_end:
     mov x0, x19
-    ADDR x1, je_len0_cmt
-    mov x2, #je_len0_cmt_len
-    bl jr_err
-    b 99f
+    mov x1, x21
+    mov x2, #0x1f
+    ADDR x3, je_len_cmt
+    mov x4, #je_len_cmt_len
+    bl jr_seq_short
+    cbnz x0, 99f
+    b 60f
 1:  cmp w0, #'{'
     b.eq 2f
     mov x0, x19
@@ -6865,6 +6999,7 @@ jr_parse_cmt_struct:
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
+.Ljc_field:
     ldp x0, x1, [sp, #64]
     ADDR x2, jf_id
     bl e_str_eq_c
@@ -6924,7 +7059,8 @@ jr_parse_cmt_struct:
 15: mov x0, x19
     bl jr_ignore_value
     cbnz x0, 99f
-50: mov x0, x19
+50: tbz x23, #63, .Ljc_seq
+    mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #','
@@ -7012,7 +7148,8 @@ jr_parse_cmt_struct:
 95: mov x9, #1
     str x9, [x19, #JR_BAIL]
     mov x0, #NOT_MINE
-99: ldp x21, x22, [sp, #32]
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
@@ -7134,9 +7271,11 @@ jr_parse_issue_line:
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    str x27, [sp, #112]
     mov x19, x0                     // jr
     mov x20, x1                     // out (zeroed PISS)
     mov x21, #0                     // seen_mask (u64)
+    mov x27, #-1                    // fields read of an array, or -1
     mov w9, #2
     str w9, [x20, #PI_PRIO]         // default priority = 2
     bl jr_skip_ws
@@ -7146,18 +7285,28 @@ jr_parse_issue_line:
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
+    mov x27, #0
+.Lji_seq:
     mov x0, x19
-    bl jr_skip_ws
-    cmp w0, #']'
-    b.ne 95f
-    ldr x9, [x19, #JR_POS]
-    add x9, x9, #1
-    str x9, [x19, #JR_POS]
+    mov x1, x27
+    mov x2, #44
+    bl jr_seq_next
+    cmp x0, #1
+    b.eq 99f
+    b.hi .Lji_seq_end
+    ADDR x23, je_issue_fields
+    add x23, x23, x27, lsl #4
+    add x27, x27, #1
+    b 11f
+.Lji_seq_end:
     mov x0, x19
-    ADDR x1, je_len0_iss
-    mov x2, #je_len0_iss_len
-    bl jr_err
-    b 99f
+    mov x1, x21
+    mov x2, #0xa003
+    ADDR x3, je_len_iss
+    mov x4, #je_len_iss_len
+    bl jr_seq_short
+    cbnz x0, 99f
+    b 60f
 1:  cmp w0, #'{'
     b.eq 2f
     mov x0, x19
@@ -7433,7 +7582,8 @@ jr_parse_issue_line:
     bl jr_ignore_value
     cbnz x0, 99f
 
-50: mov x0, x19
+50: tbz x27, #63, .Lji_seq
+    mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #','
@@ -7528,7 +7678,8 @@ jr_parse_issue_line:
 95: mov x9, #1
     str x9, [x19, #JR_BAIL]
     mov x0, #NOT_MINE
-99: ldp x25, x26, [sp, #64]
+99: ldr x27, [sp, #112]
+    ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -9424,7 +9575,10 @@ FN(error_jsonl)
     ldr x9, [sp, #112]
     cmp x9, #2
     b.ne 50f
-    b 95f                           // as show reads them, each line is good
+    ldr x0, [sp, #256]              // as show reads them, each line is good
+    cbz x0, 95f
+    mov x0, #0
+    b 99f
 365:
     ldr x10, [sp, #120]
     add x10, x10, x24, lsl #4
