@@ -2291,7 +2291,22 @@ rc_probe_db:
     ldr x0, [x19, #RC_EFF_DB]
     add x1, x19, #RC_DB
     bl SYM(heal_open_any_schema)
+    cbnz x0, 021f
+    ldr x0, [x19, #RC_EFF_DB]
+    add x1, x19, #RC_DB
+    bl SYM(heal_shm_short)
     cbz x0, 05f
+    cbnz w20, 8f
+    ADDR x9, SYM(g_notice)
+    ldr x10, [x9, #8]
+    cbnz x10, 03f
+    add x0, x19, #RC_SETUP
+    mov x1, #(4 | 8)                // REFUSE_BUSY | REFUSE_WARN_ONLY
+    mov x2, #0
+    bl SYM(open_refused)
+    cbnz x0, 9f
+    b 03f
+021:
     cbnz w20, 8f                    // under --no-db, ignore unreadable DB cleanly
     // Empty / unreadable / header-corrupt DB -> emit sync_merge_pending_unknown (if heal_startup didn't already) + force RO!
     ADDR x9, SYM(g_notice)
@@ -2304,10 +2319,47 @@ rc_probe_db:
     str w10, [x19, #RC_FORCED_RO]
     b 8f
 05: cbnz w20, 2f                    // under --no-db, skip forced-RO check (afterdoc_get_v20_nodb_af_json)
+    ldp x0, x1, [x19, #(RC_SETUP + SU_DB)]
+    cbz x1, 051f
+    add x2, sp, #32
+    bl SYM(recover_unable)
+    cbz x0, 051f
+    cmp x0, #1
+    b.eq 052f
+    cmp x0, #3
+    b.eq 054f                       // recover.S has looked at one that is in use, and br refuses an empty one, too: not ported
+    ldr w9, [x19, #(RC_DB + DB_USER_VERSION)]
+    cmp w9, #19
+    b.eq 051f                       // br makes an older one anew. In the port's way the other name would keep the old one
+054: mov x0, #NOT_MINE
+    b 9f
+052: add x0, x19, #RC_SETUP          // the engine can't open it, and br reads it all the same
+    mov x1, #8                      // REFUSE_KIND_DB | REFUSE_WARN_ONLY
+    add x2, sp, #32
+    bl SYM(open_refused)
+    cbnz x0, 9f
+    b 03b
+051:
     // If schema != 19 -> forced read-only mode
     ldr w9, [x19, #(RC_DB + DB_USER_VERSION)]
     cmp w9, #19
     b.eq 1f
+    ldr x1, [x19, #(RC_SETUP + SU_JSONL)]
+    cbz x1, 06f
+    mov x0, #AT_FDCWD               // br takes the locks of an issues.jsonl for an older schema, and none for a link
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cbnz x0, 06f
+    add x9, sp, #32
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0120000
+    b.eq 9f
+06:
     mov w10, #1
     str w10, [x19, #RC_FORCED_RO]
 1:  // Check metadata for sync_merge_pending_v1/v2 (emits exact sync_merge_pending warning & forces RO while keeping DB config!)
@@ -3532,6 +3584,9 @@ rc_discover_ws_for_read:
     // If setup_open kept a fault (SCHEMA_MISMATCH, CONFIG_ERROR, bad YAML), return NOT_MINE immediately!
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 90f
+    ADDR x9, SYM(g_heal_left)       // br fails with a database that it can't bring to the new schema
+    ldr x10, [x9]
     cbnz x10, 90f
     // Otherwise try setup_open_base (handles valid policy.yaml / routes.jsonl without refusal)
     add x0, x19, #RC_SETUP

@@ -4777,6 +4777,193 @@ dmg_bsearch_own:
 9:  mov x0, #0
     ret
 
+// dmg_plain(x0 = text, x1 = len) -> x0 = the text of an index in small letters without spaces, quotes and "if not exists", x1 its length.
+// x0 0 where it has "asc" or "collate", which may say nothing
+//   x19 text  x20 len  x21 what comes out
+.p2align 2
+dmg_plain:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    add x0, x1, #16
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x10, #0                     // length of what comes out
+    cbz x20, 6f
+1:  ldrb w9, [x19], #1
+    cmp w9, #' '
+    b.ls 5f
+    cmp w9, #'"'
+    b.eq 5f
+    cmp w9, #'`'
+    b.eq 5f
+    cmp w9, #'['
+    b.eq 5f
+    cmp w9, #']'
+    b.eq 5f
+    cmp w9, #39
+    b.eq 5f
+    sub w11, w9, #'A'
+    cmp w11, #26
+    b.hs 2f
+    add w9, w9, #32
+2:  strb w9, [x21, x10]
+    add x10, x10, #1
+    ADDR x11, dmg_p_exists          // ends here one of the words?
+    mov x12, #dmg_p_exists_len
+    mov x13, #1
+3:  cmp x10, x12
+    b.lo 45f
+    sub x14, x10, x12
+    add x14, x21, x14
+    mov x15, #0
+4:  ldrb w16, [x14, x15]
+    ldrb w17, [x11, x15]
+    cmp w16, w17
+    b.ne 45f
+    add x15, x15, #1
+    cmp x15, x12
+    b.lo 4b
+    cbz x13, 7f
+    sub x10, x10, x12
+    b 5f
+45: cmp x13, #0
+    b.eq 46f
+    ADDR x11, dmg_p_asc
+    mov x12, #dmg_p_asc_len
+    mov x13, #0
+    b 3b
+46: cmp x12, #3                    // that was "asc"
+    b.ne 5f
+    ADDR x11, dmg_p_collate
+    mov x12, #dmg_p_collate_len
+    b 3b
+5:  sub x20, x20, #1
+    cbnz x20, 1b
+6:  mov x0, x21
+    mov x1, x10
+    b 9f
+7:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+RODATA
+TEXT_LIT dmg_p_exists,  "ifnotexists"
+TEXT_LIT dmg_p_asc,     "asc"
+TEXT_LIT dmg_p_collate, "collate"
+TEXT
+
+// dmg_spoils(x0 = const DMG_ITEM *, a row that isn't br's own) -> 1 `br` can't work with it, and can't mend it. 0 it's nothing to br, for it
+// touches none of its tables. -1 `br` mends it, or has other words for it
+//   x19 the row  x20 br's own line for the table
+.p2align 2
+dmg_spoils:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldp x0, x1, [x19, #DI_TBL]
+    mov x2, #0
+    bl SYM(newdb_own_row)
+    cbz x0, 9f
+    mov x20, x0
+    ldp x0, x1, [x19, #DI_TYPE]
+    cmp x1, #5
+    b.ne 7f
+    ldrb w9, [x0]
+    cmp w9, #'t'
+    b.eq 1f
+    ldp x0, x1, [x19, #DI_NAME]     // an index. One of br's own name is the same in other letters, or one that br doesn't take
+    mov x2, #1
+    bl SYM(newdb_own_row)
+    cbz x0, 8f
+    ldr x20, [x0, #24]
+    cbz x20, 7f
+    mov x0, x20
+    bl SYM(c_length)
+    mov x1, x0
+    mov x0, x20
+    bl dmg_plain
+    mov x20, x0
+    mov x21, x1
+    ldp x0, x1, [x19, #DI_SQL]
+    bl dmg_plain
+    cbz x0, 7f
+    cmp x1, x21
+    b.ne 8f
+    mov x2, x1
+    mov x1, x20
+    bl SYM(k_equal)
+    cbnz x0, 7f
+    b 8f
+1:  ADDR x21, dmg_mended
+2:  ldr x0, [x21], #8
+    cbz x0, 3f
+    bl SYM(c_length)
+    ldr x9, [x19, #(DI_NAME + 8)]
+    cmp x0, x9
+    b.ne 2b
+    mov x2, x0
+    ldur x0, [x21, #-8]
+    ldr x1, [x19, #DI_NAME]
+    bl SYM(k_equal)
+    cbz x0, 2b
+    b 7f
+3:  ldr x21, [x20, #24]             // more columns than br knows: its own text, and somewhere in it more, with a comma in front
+    cbz x21, 7f
+    mov x0, x21
+    bl SYM(c_length)
+    ldp x1, x9, [x19, #DI_SQL]
+    cmp x9, x0
+    b.ls 7f
+    mov x10, #0                     // what both begin with
+4:  ldrb w11, [x21, x10]
+    ldrb w12, [x1, x10]
+    cmp w11, w12
+    b.ne 5f
+    add x10, x10, #1
+    cmp x10, x0
+    b.lo 4b
+    b 7f
+5:  cbz x10, 7f
+    cmp w12, #','
+    b.eq 6f
+    sub x11, x10, #1
+    ldrb w11, [x21, x11]
+    cmp w11, #','
+    b.ne 7f
+6:  sub x2, x0, x10                 // and the rest of its own is the end of this one
+    add x0, x21, x10
+    add x1, x1, x9
+    sub x1, x1, x2
+    bl SYM(k_equal)
+    cbz x0, 7f
+8:  mov x0, #1
+    b 9f
+7:  mov x0, #-1
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+RELRO
+.p2align 3
+dmg_mended:                         // the first one is made anew by br, for the others it says what is wrong with them
+    .quad dmg_n_issues, dmg_n_close, dmg_n_gate, dmg_n_cap1, dmg_n_cap2, dmg_n_cap3, 0
+RODATA
+dmg_n_issues: .asciz "issues"
+dmg_n_close:  .asciz "close_metadata"
+dmg_n_gate:   .asciz "gate_results"
+dmg_n_cap1:   .asciz "capacity_exemptions"
+dmg_n_cap2:   .asciz "capacity_exemption_history"
+dmg_n_cap3:   .asciz "capacity_occupancy"
+TEXT
+
 // dmg_is_runtime_schema_incompatible(x0 = DMG_DB *, x1 = DMG_ITEM *items, x2 = nitems, x3 = DPM *) -> 1 if incompatible, else 0.
 // Exact match for conflict/sqlite.rt::is_runtime_schema_incompatible.
 .p2align 2
@@ -4851,7 +5038,10 @@ dmg_is_runtime_schema_incompatible:
     rev x0, x0
     bl dmg_bsearch_own
     cbnz x0, 3f
-    mov x23, #1
+    mov x0, x25
+    bl dmg_spoils
+    tbnz x0, #63, .drsi_no
+    mov x23, x0
 3:  add x24, x24, #1
     b 1b
 
@@ -5611,7 +5801,20 @@ FN(damage_open_failed)
     stp x9, x10, [sp, #96]
     b .dof_refuse_db
 
-20: // Stage 1e: Validate sqlite_master items
+20: ldp x27, x28, [sp, #(152 + DSW_VEC + DVEC_PTR)]
+201: cbz x28, 202f
+    ldp x0, x1, [x27, #DI_NAME]
+    mov x2, #-1
+    bl SYM(newdb_own_row)
+    cbnz x0, 2015f
+    ldp x0, x1, [x27, #DI_SQL]
+    bl SYM(schema_text_odd)
+    cbnz x0, .dof_ret
+2015:
+    add x27, x27, #DI_SIZE
+    sub x28, x28, #1
+    b 201b
+202: // Stage 1e: Validate sqlite_master items
     mov x0, x26
     ldp x1, x2, [sp, #(152 + DSW_VEC + DVEC_PTR)]
     add x3, sp, #96

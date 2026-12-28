@@ -311,6 +311,7 @@ FN(pager_open)
     stp x21, x22, [sp, #32]
     mov x19, x0                     // db
     mov x20, x1                     // out
+    bl SYM(mend_begin)
     // Zero PAGER (PG_SIZE = 128 bytes)
     mov x0, x20
     mov x1, #PG_SIZE

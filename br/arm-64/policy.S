@@ -17101,6 +17101,52 @@ FN(policy_sync)
     ret
 END(policy_sync)
 
+// int64_t routes_touched(const SETUP *setup): 0 if the issue that was touched last is one of this tracker, or if there is none, else NOT_MINE
+FN(routes_touched)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] the id, [sp, #40] ROUTES *, [sp, #48] STR id, [sp, #64] STR folder, [sp, #80] whether it is this tracker's
+    mov x19, x0
+    add x1, sp, #32
+    bl SYM(touched_id)
+    tbnz x0, #63, 8f
+    cbz x0, 7f
+    ldr x0, [sp, #32]
+    bl p_c_len
+    ldr x9, [sp, #32]
+    stp x9, x0, [sp, #48]
+    mov x10, #0
+1:  cmp x10, x0
+    b.hs 7f                         // no '-' in it: no route is asked
+    ldrb w11, [x9, x10]
+    add x10, x10, #1
+    cmp w11, #'-'
+    b.ne 1b
+    str xzr, [sp, #40]
+    mov x0, x19
+    mov x1, #0
+    add x2, sp, #40
+    bl p_routes_load_impl
+    cbnz x0, 8f
+    ldr x0, [sp, #40]
+    cbz x0, 7f
+    add x1, sp, #48
+    mov x2, #0
+    add x3, sp, #64
+    add x4, sp, #80
+    bl p_routes_resolve_one_impl
+    cbnz x0, 8f
+    ldr x9, [sp, #80]
+    cbz x9, 8f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(routes_touched)
+
 // int64_t policy_setup_compat(const SETUP *setup):
 // Compatibility guard called by setup_open for legacy commands not yet calling policy_load / routes_load directly.
 // Validates policy.yaml and (if routed) routes.jsonl/town.json; emits exact br errors via fault_keep when safe,
@@ -17199,7 +17245,39 @@ FN(policy_setup_compat)
     mov x0, x21
     bl SYM(setup_cmd_is_routed)
     cbz x0, .psc_ok
-    mov x0, x19
+    ADDR x23, SYM(g_ctx)
+    ldr x9, [x23, #CTX_FLAGS]
+    str x9, [sp, #176]
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(line_command)
+    ldr x9, [sp, #176]
+    str x9, [x23, #CTX_FLAGS]
+    cbnz x0, .psc_nm
+    ldr w9, [sp, #(96 + L_NWORDS)]
+    cbnz w9, 26f
+    cmp x21, #CMD_SHOW              // without an id these four mean the issue that was touched last
+    b.eq 25f
+    cmp x21, #CMD_UPDATE
+    b.eq 25f
+    cmp x21, #CMD_CLOSE
+    b.eq 25f
+    cmp x21, #CMD_REOPEN
+    b.eq 25f
+    cmp x21, #CMD_DELETE            // its ids may stand in a file
+    b.eq 27f
+    b .psc_ok                       // the others ask no routes then
+25: mov x0, x19
+    bl SYM(routes_touched)
+    cbz x0, .psc_ok
+    b .psc_nm
+26: cmp x21, #CMD_GRAPH
+    b.ne 27f
+    add x0, sp, #96                 // `graph --all` asks no routes, whatever id stands beside it
+    mov w1, #OPT_ALL
+    bl SYM(line_flag)
+    cbnz x0, .psc_ok
+27: mov x0, x19
     mov x1, #0                      // quiet
     add x2, sp, #168
     bl p_routes_load_impl

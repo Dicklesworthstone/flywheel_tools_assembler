@@ -2980,6 +2980,46 @@ FN(newdb_master_table)
     ret
 END(newdb_master_table)
 
+// const void *newdb_own_row(const uint8_t *name, uint64_t len, int64_t kind): the line of that table with br's own object of this name.
+// kind 0 a table, 1 an index, -1 either. 0 if br has none
+//   x19 the line  x20 name  x21 len  x22 kind  x23 lines left
+FN(newdb_own_row)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x20, x0
+    mov x21, x1
+    mov x22, x2
+    ADDR x19, nd_master_table
+    mov x23, #73
+1:  ldr w9, [x19]
+    tbnz x22, #63, 2f
+    cmp x9, x22
+    b.ne 3f
+2:  ldr x0, [x19, #8]
+    bl SYM(c_length)
+    cmp x0, x21
+    b.ne 3f
+    mov x2, x0
+    ldr x0, [x19, #8]
+    mov x1, x20
+    bl SYM(k_equal)
+    cbnz x0, 4f
+3:  add x19, x19, #40
+    sub x23, x23, #1
+    cbnz x23, 1b
+    mov x0, #0
+    b 5f
+4:  mov x0, x19
+5:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(newdb_own_row)
+
 // ============================================================================
 // SECTION 4: Read-only Data, Templates & Verbatim MASTER_19
 // ============================================================================

@@ -198,6 +198,7 @@ int64_t newdb_schema_version(const char *db_path, uint32_t *ver_out);
 int64_t newdb_seen_prefix(const STR *jsonl, STR *out);           /* the prefix of the first usable id in the file: 1, 0 if there is none, or NOT_MINE */
 int64_t newdb_bootstrap_prefix(const char *beads_dir, const STR *disk_jsonl, STR *out);
 const void *newdb_master_table(void);
+const void *newdb_own_row(const uint8_t *name, uint64_t len, int64_t kind);   /* its line for br's own object of this name. kind 0 table, 1 index, -1 either. 0 if none */
 int64_t cmd_init(void);
 
 /* import.S: bottom-up B-tree bulk builders, JSONL->DB import, old-schema safe heal, `br sync --import-only` */

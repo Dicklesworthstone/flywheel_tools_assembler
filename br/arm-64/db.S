@@ -15,6 +15,7 @@
 #define OWN_TOTAL  73
 #define OWN_HASHES 165
 #define OLD_HASHES 164
+#define CANON_HASHES 64
 #define OLD_MOST   256   // rows of an older schema
 #define MAX_DEPTH  64
 
@@ -39,7 +40,8 @@
 #define SC_ADDED       64  // uint64_t (count of added user indexes)
 #define SC_ADDED_ROOTS 72  // uint32_t * (up to OLD_MOST rootpages of added indexes)
 #define SC_ADDED_FLAGS 80  // uint64_t (bit 0 = flush-unsafe tbl, bit 1 = add-unsafe tbl)
-#define SC_SIZE        96
+#define SC_FOREIGN     96  // uint64_t (rows that touch none of br's own tables). Not there where SC_OLD is 1
+#define SC_SIZE        112
 #define SC_ROW         (5 * DV_SIZE)
 
 // Last table_seek successor-page corruption witness: [0]=db, [8]=root, [16]=rowid, [24]=succ_pg
@@ -446,6 +448,36 @@ L_tree_skip:
     ldp x29, x30, [sp], #64
     ret
 
+// int64_t schema_text_odd(const uint8_t *text, uint64_t len): 1 where the word "without" or "virtual" stands in it, in any case. Neither
+// damage.S nor heal.S knows which first pages and indexes such a table has: without a wrong word about them it's a gap
+//   x9 the words  x10 place  x11 in the word
+FN(schema_text_odd)
+    ADDR x9, L_odd_words
+1:  mov x10, #0
+2:  add x11, x10, #7
+    cmp x11, x1
+    b.hi 5f
+    mov x11, #0
+3:  add x12, x0, x10
+    ldrb w12, [x12, x11]
+    orr w12, w12, #0x20
+    ldrb w13, [x9, x11]
+    cmp w12, w13
+    b.ne 4f
+    add x11, x11, #1
+    cmp x11, #7
+    b.lo 3b
+    mov x0, #1
+    ret
+4:  add x10, x10, #1
+    b 2b
+5:  add x9, x9, #7
+    ldrb w12, [x9]
+    cbnz w12, 1b
+    mov x0, #0
+    ret
+END(schema_text_odd)
+
 // L_tree_cb(const DB_ROW *row, uint64_t more[3]): a row of the schema. more: the DB, the bitmap that gets the row's root page, and mode
 // (0=freelist only, 1=strict all 73, 2=Use::Import no links, 3=Use::Import with links, 4=Use::Add, 5=non-comment write). 0 or NOT_MINE.
 .p2align 2
@@ -464,6 +496,7 @@ L_tree_cb:
     cmp x9, #DB_VAL_INT
     b.ne 9f
     ldr x20, [sp, #(40 + 3 * DV_SIZE + DV_INT)]
+    cbz x20, 8f                     // a view, or a virtual table: db_open has looked at it
     ldr x9, [x19]
     ldr x9, [x9, #DB_PAGE_COUNT]
     cmp x20, x9
@@ -2271,6 +2304,10 @@ L_bsearch_own:
     ADDR x1, L_own_rows
     mov x3, #OWN_HASHES             // hi
     b 0f
+L_bsearch_canon:
+    ADDR x1, L_canon_rows
+    mov x3, #CANON_HASHES
+    b 0f
 L_bsearch_old:
     ADDR x1, L_old_rows
     mov x3, #OLD_HASHES
@@ -2290,6 +2327,213 @@ L_bsearch_old:
 3:  mov x0, #1
     ret
 4:  mov x0, #0
+    ret
+
+// ============================================================================
+// L_canon(x0 = const STR *sql, x1 = STR *out) -> 1: the statement's tokens with one blank behind each, without comments, IF NOT EXISTS and
+// quotes round a plain name. 0 for one that it can't read, none of br's
+// ============================================================================
+.p2align 2
+L_canon:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    ldp x19, x20, [x0]
+    mov x23, x1
+    add x0, x20, x20
+    add x0, x0, #16
+    add x20, x20, x19               // the text's end
+    bl SYM(arena_alloc)
+    mov x21, x0                     // where the next token goes
+    mov x22, x0
+    ADDR x11, L_canon_word
+1:  cmp x19, x20
+    b.hs 20f
+    ldrb w9, [x19]
+    cmp w9, #32
+    b.eq 2f
+    sub w10, w9, #9
+    cmp w10, #4
+    b.hi 3f
+    cmp w9, #11
+    b.eq 90f
+2:  add x19, x19, #1
+    b 1b
+3:  cmp w9, #'-'
+    b.ne 5f
+    add x10, x19, #1
+    cmp x10, x20
+    b.hs 14f
+    ldrb w10, [x10]
+    cmp w10, #'-'
+    b.ne 14f
+4:  add x19, x19, #1                // a comment, to the end of its line
+    cmp x19, x20
+    b.hs 20f
+    ldrb w9, [x19]
+    cmp w9, #10
+    b.ne 4b
+    b 2b
+5:  cmp w9, #'/'
+    b.eq 90f
+    cmp w9, #39
+    b.ne 8f
+    strb w9, [x21], #1              // a text stays as it is
+    add x19, x19, #1
+6:  cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19], #1
+    strb w9, [x21], #1
+    cmp w9, #39
+    b.ne 6b
+    cmp x19, x20
+    b.hs 15f
+    ldrb w9, [x19]
+    cmp w9, #39
+    b.ne 15f
+    strb w9, [x21], #1
+    add x19, x19, #1
+    b 6b
+8:  mov w12, w9
+    cmp w9, #34
+    b.eq 9f
+    cmp w9, #96
+    b.eq 9f
+    mov w12, #93
+    cmp w9, #91
+    b.ne 12f
+9:  add x19, x19, #1                // a name in quotes
+    mov x13, x21
+10: cmp x19, x20
+    b.hs 90f
+    ldrb w9, [x19], #1
+    cmp w9, w12
+    b.eq 11f
+    ldrb w10, [x11, x9]
+    cbz w10, 90f
+    strb w9, [x21], #1
+    b 10b
+11: cmp x21, x13
+    b.eq 90f
+    b 15f
+12: ldrb w10, [x11, x9]
+    cbz w10, 14f
+13: strb w9, [x21], #1
+    add x19, x19, #1
+    cmp x19, x20
+    b.hs 15f
+    ldrb w9, [x19]
+    ldrb w10, [x11, x9]
+    cbnz w10, 13b
+    b 15f
+14: cmp w9, #128
+    b.hs 90f
+    strb w9, [x21], #1
+    add x19, x19, #1
+15: mov w9, #32
+    strb w9, [x21], #1
+    b 1b
+20: mov x9, x22                     // IF NOT EXISTS behind the second word, or the third
+    mov x12, #0
+21: cmp x9, x21
+    b.hs 30f
+    ldrb w10, [x9], #1
+    cmp w10, #32
+    b.ne 21b
+    add x12, x12, #1
+    cmp x12, #2
+    b.lo 21b
+    sub x10, x21, x9
+    cmp x10, #14
+    b.lo 30f
+    ADDR x11, L_canon_if
+    mov x10, #0
+22: ldrb w13, [x11, x10]
+    ldrb w14, [x9, x10]
+    cmp w13, w14
+    b.ne 25f
+    add x10, x10, #1
+    cmp x10, #14
+    b.lo 22b
+    add x10, x9, #14
+23: cmp x10, x21
+    b.hs 24f
+    ldrb w13, [x10], #1
+    strb w13, [x9], #1
+    b 23b
+24: mov x21, x9
+    b 30f
+25: cmp x12, #2
+    b.eq 21b
+30: sub x9, x21, x22
+    stp x22, x9, [x23]
+    mov x0, #1
+    b 99f
+90: mov x0, #0
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// L_is_own_spelt(x0 = DB_VAL vals[5]) -> 1 if this row of sqlite_master is one of br's, whatever the statement's spelling
+.p2align 2
+L_is_own_spelt:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR parts[4], and the digest in their place
+    mov x19, x0
+    ldr x9, [x19, #(4*DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x9, x10, [x19, #(0*DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #48]
+    ldp x9, x10, [x19, #(1*DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #64]
+    ldp x9, x10, [x19, #(2*DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #80]
+    add x0, x19, #(4*DV_SIZE + DV_PTR)
+    add x1, sp, #96
+    bl L_canon
+    cbz x0, 9f
+    ldr x9, [sp, #56]
+    ldr x10, [sp, #72]
+    ldr x11, [sp, #88]
+    ldr x12, [sp, #104]
+    add x9, x9, x10
+    add x9, x9, x11
+    add x9, x9, x12
+    add x0, x9, #32
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x21, x0
+    mov x22, #0
+1:  add x9, sp, #48
+    add x9, x9, x22, lsl #4
+    ldp x1, x2, [x9]
+    str x2, [x21], #8
+    mov x0, x21
+    add x21, x21, x2
+    bl L_memcpy
+    add x22, x22, #1
+    cmp x22, #4
+    b.lo 1b
+    mov x0, x20
+    sub x1, x21, x20
+    add x2, sp, #48
+    bl SYM(sha256)
+    ldr x0, [sp, #48]
+    rev x0, x0
+    bl L_bsearch_canon
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
     ret
 
 // ============================================================================
@@ -2370,9 +2614,15 @@ L_schema_cb:
     ldr x0, [x21, #(4*DV_SIZE + DV_LEN)]
     cbz x0, 9f
     b 7f
-00: cmp x0, #1
+00: cbnz x22, 0f
+    cmp x0, #3
+    b.ne 001f
+    mov x0, x21                     // a view, or a virtual table
+    bl L_is_foreign
+    cbz x0, 9f
+    b 01f
+001: cmp x0, #1
     b.ne 0f
-    cbnz x22, 0f
     ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]    // only a view has no page
     ldr x1, [x21, #(0*DV_SIZE + DV_LEN)]
     cmp x1, #4
@@ -2483,7 +2733,14 @@ L_schema_cb:
     ldr x0, [sp, #240]
     rev x0, x0
     bl L_bsearch_own
+    cbnz x0, 609f
+    ldr x9, [x19, #SC_OLD]
+    cmp x9, #1
+    b.eq 610f
+    mov x0, x21
+    bl L_is_own_spelt
     cbz x0, 610f
+609:
     ldr x9, [x19, #SC_OWN]
     add x9, x9, #1
     str x9, [x19, #SC_OWN]
@@ -2501,6 +2758,14 @@ L_schema_cb:
     cbz x0, 9f
     b 611f
 6105:
+    mov x0, x21                     // `br` doesn't look at it. Not kept in SC_ROWS, which are for br's own tables
+    bl L_is_foreign
+    cbz x0, 6106f
+    ldr x9, [x19, #SC_FOREIGN]
+    add x9, x9, #1
+    str x9, [x19, #SC_FOREIGN]
+    b 7f
+6106:
     // SC_OLD == 2 (--no-db) or 3 (normal v19): permit plain user-added indexes (store.rt::is_added_index)
     mov x0, x21
     bl L_is_added_index
@@ -2856,6 +3121,12 @@ FN(db_open_image)
     ldr x0, [x23, #SC_OWN]
     cmp x0, #OWN_TOTAL
     b.ne 9f
+    ldr x0, [x23, #SC_FOREIGN]
+    cbz x0, 605f
+    mov x0, x20
+    bl SYM(heal_schema_opens)
+    cbnz x0, 9f
+605:
     // Verify all 35 tracked rootpages (offsets 104..240) are non-zero
     mov x1, #DB_ROOT_ISSUES
 61: ldr w2, [x20, x1]
@@ -3466,6 +3737,53 @@ L_is_sql_word:
     ldp x29, x30, [sp], #48
     ret
 
+// L_is_foreign(x0=DB_VAL vals[5]) -> 1 if this row of the schema has nothing to do with br's tables: a table, a view or an index of another
+// program. Else 0, also for each trigger: with one, `br` refuses to write
+.p2align 2
+L_is_foreign:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldp x0, x1, [x19, #(2*DV_SIZE + DV_PTR)]
+    mov x2, #0
+    bl SYM(newdb_own_row)
+    cbnz x0, 8f
+    ldp x9, x2, [x19, #DV_PTR]
+    ldr x10, [x19, #(3*DV_SIZE + DV_INT)]
+    ldrb w9, [x9]
+    cmp x2, #4
+    b.eq 1f
+    cmp x2, #5
+    b.ne 8f
+    cmp w9, #'i'
+    b.eq 2f
+    cmp w9, #'t'
+    b.ne 8f
+    cbnz x10, 7f
+    ldr x9, [x19, #(4*DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x2, [x19, #(4*DV_SIZE + DV_PTR)]
+    mov x9, #L_s_virtual_len
+    cmp x2, x9
+    b.lo 8f
+    ADDR x1, L_s_virtual
+    mov x2, #L_s_virtual_len
+    bl L_mem_eq
+    b 9f
+1:  cmp w9, #'v'
+    b.ne 8f
+    cbz x10, 7f
+    b 8f
+2:  cbz x10, 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // L_is_added_index(x0=DB_VAL vals[5]) -> 1 if plain CREATE INDEX name ON tbl(col,...), else 0.
 .p2align 2
 L_is_added_index:
@@ -3814,6 +4132,8 @@ L_w_primary: .ascii "PRIMARY KEY"
 L_w_integer: .ascii "INTEGER "
 L_s_trigger: .ascii "trigger"
 L_s_index:   .ascii "index"
+TEXT_LIT L_s_virtual, "CREATE VIRTUAL TABLE "
+L_odd_words: .asciz "withoutvirtual"
 L_s_create_idx: .ascii "CREATE INDEX "
 L_s_on_up:   .ascii " ON "
 L_s_on_lo:   .ascii " on "
@@ -3929,6 +4249,37 @@ L_old_rows:
     .quad 0xdef74b39557b5835, 0xe17c1a7d75dc38eb, 0xe2e3fd6bfd717536, 0xe61969c85684538c
     .quad 0xe649d7e9966e625c, 0xe68c49e4d309ae8a, 0xed4d70403575e09a, 0xeda332bbf6c8ec48
     .quad 0xeec8b6cd87c848bd, 0xf1f72e4c3c035af8, 0xf22a84830300f7da, 0xfe9d3399df17a1d0
+// The same of br's statements as L_canon has them; `issues` also with the brackets that the engine puts into its checks
+.p2align 3
+L_canon_rows:
+    .quad 0x015e7d457f6e41c7, 0x016a1a36861db805, 0x02f7eb3773bd68d4, 0x053ab7c6a4aa3a3b
+    .quad 0x0d35f9c7c328b11d, 0x116214cab7f9e22d, 0x1585747f0b836f99, 0x165b9b3ea6dc1e06
+    .quad 0x18da714de7c38a91, 0x1a978b54c7f4dd57, 0x1f00619566f52744, 0x257d05c52de99963
+    .quad 0x285cd78c59fbc19e, 0x2dbf6008061954cf, 0x305c04792463aef4, 0x31b3979090435983
+    .quad 0x3312d152d575713c, 0x36a2c80c0476005d, 0x390b62a2a48b9076, 0x3fc00dfa3db32c65
+    .quad 0x480a16d0e43618d9, 0x4ae944467e65ed2a, 0x4b555fa8207695ea, 0x50a813818f4f8fdf
+    .quad 0x511a603f0bffb199, 0x5584b2bed1a86853, 0x6a52ed083c65dc43, 0x6a73ab0ec614a358
+    .quad 0x6cd5e049b6c60571, 0x794e4d7f76b09bfd, 0x7d0427ef7e84deba, 0x7d4da7fe0c46616c
+    .quad 0x7e08e99a75d67c21, 0x83eb1c96d9acdcf3, 0x842ef636b94a522e, 0x85641fcc482fd006
+    .quad 0x97e8340c4706efeb, 0x990906b55b3aa6bc, 0xa5318d28910b32dc, 0xa5b1f7efa5e510de
+    .quad 0xa9c711d2de06f0ca, 0xad05800eabde7c22, 0xb02ee4eb4b377d8b, 0xb0ed940de8767f9f
+    .quad 0xb3ecbdb1331f93ab, 0xb77f54c663d2b684, 0xbac9369b23c8cdb2, 0xc28ba3f482016b83
+    .quad 0xc8fd2176761d6ee7, 0xc96fc930467a8dbd, 0xd038d835d315af29, 0xd4ba8036d70f2466
+    .quad 0xd56701c0f3b9b096, 0xd758131b5e66fd6d, 0xd7d86c9d1a51efd8, 0xd7f557c2c15bbf4a
+    .quad 0xdace9e87c76810b6, 0xdd9bbe3ea8d2f86b, 0xea8407ce60605656, 0xeb7c98081525cafe
+    .quad 0xf171912660e3fe84, 0xf6d7c14dcc2404b3, 0xfa498ee4e2373f63, 0xfcbc6aadad98a119
+// 1 for a letter, a figure or _
+L_canon_word:
+    .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0
+    .byte 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1
+    .byte 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0
+    .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+L_canon_if:
+    .ascii "IF NOT EXISTS "
 // All 165 sorted 64-bit SHA-256 prefixes of br 0.7.6 schema rows (store.rt OWN_ROWS)
 .p2align 3
 L_own_rows:

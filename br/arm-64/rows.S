@@ -747,7 +747,10 @@ FN(store_ready)
     bl SYM(merge_warn_pending_ro)
     cbnz x0, 9f
     b 8f
-132: // Changes of its own: then the file doesn't matter
+132: mov x0, x19                    // the rows that br puts right for a command that writes
+    mov x1, x20
+    bl SYM(mend_look)
+    // Changes of its own: then the file doesn't matter
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_DIRTY]
     ADDR x2, rw_has_row
@@ -843,7 +846,10 @@ FN(store_ready)
     cbnz x9, 9f                     // two keys for it, and which one `br` takes is chance. Else the command says it (config_refused)
 85: mov x0, #0
     b 10f
-95: ADDR x9, SYM(rw_need_import)
+95: mov x0, x20
+    bl SYM(autosync_skips)
+    cbnz x0, 8b                     // somebody else has .sync.lock
+    ADDR x9, SYM(rw_need_import)
     mov x10, #1
     str x10, [x9]
 9:  mov x0, #NOT_MINE

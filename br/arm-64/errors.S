@@ -9259,7 +9259,11 @@ END(jsonl_check)
 // `show --no-db`, which only wants issues and each id once
 // Full JSONL error diagnostics matching jsonlerr.rt::diagnose_jsonl.
 // Emits the exact br error and returns its exit status (4/5/6/7/8), or NOT_MINE if no error or unhandled edge.
+// The words of the check before an import are kept in g_je_checked, too: heal.S has them in a warning. g_je_unread: how many lines are no issue
+// at all, and "line N: .." of the first of them
 // With JE_CHECK (page.h) added: 0 if an import finds nothing wrong before it writes, and then nothing is printed.
+BSS_SYM(g_je_checked, 16, 3)
+BSS_SYM(g_je_unread, 24, 3)
 FN(error_jsonl)
     stp x29, x30, [sp, #-272]!
     mov x29, sp
@@ -9429,6 +9433,10 @@ FN(error_jsonl)
     add x22, x22, #1
     b 19f
 15: // SerdeErr in preflight
+    ADDR x9, SYM(g_je_unread)
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
     add x23, x23, #1
     cmp x22, #10
     b.hs 19f
@@ -9450,7 +9458,13 @@ FN(error_jsonl)
     mov x0, x26
     add x1, x21, x22, lsl #4
     bl je_capture_out_to_arena
-    add x22, x22, #1
+    ADDR x9, SYM(g_je_unread)
+    ldr x10, [x9, #16]
+    cbnz x10, 18f
+    add x10, x21, x22, lsl #4
+    ldp x10, x11, [x10]
+    stp x10, x11, [x9, #8]
+18: add x22, x22, #1
 19: add x25, x25, #1
     b 10b
 
@@ -9549,6 +9563,8 @@ FN(error_jsonl)
     add x1, sp, #216
     bl je_capture_out_to_arena
     ldp x0, x1, [sp, #216]
+    ADDR x9, SYM(g_je_checked)
+    stp x0, x1, [x9]
     bl SYM(error_config)
     b 99f
 

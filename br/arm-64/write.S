@@ -749,6 +749,14 @@ FN(write_ready)
     ret
 END(write_ready)
 
+// int64_t write_ready_rows(SETUP *setup, const DB *db): the same for the rows of `metadata` alone: no copy goes into .br_history, and the other
+// tables' first pages don't matter. 0, -2 if only the certificate of a settled database is damaged, or another number
+FN(write_ready_rows)
+    mov x2, #0
+    mov x3, #0
+    b w_db_ready
+END(write_ready_rows)
+
 // int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold):
 // Like write_ready, plus handles settled-DB corrupt-cert recovery (KEEP_REBUILT) for CMD_UPDATE's u_exec_txn path.
 FN(write_ready_settled)
@@ -914,10 +922,12 @@ w_db_ready:
     cmp w11, #2
     b.ne 94f
 
-1:  mov x0, x20
+1:  ldr x9, [sp, #96]
+    cbz x9, 12f                     // rows of `metadata` alone
+    mov x0, x20
     bl SYM(rows_check)
     cbnz x0, 95f
-    // 2. Check -wal, -shm, -journal, -fsqlite-ns-gate, -fsqlite-ns-use, .fsqlite-migration-state
+12: // 2. Check -wal, -shm, -journal, -fsqlite-ns-gate, -fsqlite-ns-use, .fsqlite-migration-state
     mov x0, x21
     mov x1, x22
     ADDR x2, w_suf_wal
@@ -1118,10 +1128,12 @@ w_db_ready:
 81: // If schema has user-added indexes, allow writes ONLY when no added index touches modified tables
     ldr w9, [x20, #DB_FLAGS]
     tbz w9, #4, 815f                // DBF_ADDED_IDX
+    ldr x9, [sp, #96]
+    cbz x9, 812f                    // rows of `metadata` alone
     bl SYM(line_cmd_id)
     cmp x0, #CMD_COMMENTS_ADD
     b.ne 95f
-    ldr w9, [x20, #DB_FLAGS]
+812: ldr w9, [x20, #DB_FLAGS]
     tbnz w9, #7, 95f                // DBF_ADDED_ADD_UNSAFE
 815: mov x0, x20
     ldr x1, [sp, #96]               // tree_mode
@@ -1758,7 +1770,11 @@ w_check_nodb_db:
 
     add x0, sp, #128                // a database with a second name: `br` refuses it
     bl w_has_one_link
+    cbnz x0, 1f
+    ldp x0, x1, [x19, #SU_DB]
+    bl SYM(recover_ours)
     cbz x0, 945f
+1:
 
     // Check .br-db-openers-<hash>.lock (write.rt::is_opener_shut(name, false)):
     // absent is fine; if present, must be S_IFREG (not symlink/dir/FIFO), O_RDWR|O_NOFOLLOW openable, and LOCK_SH-lockable (hard link allowed).
@@ -2460,6 +2476,8 @@ FN(write_makes_db)
     cbnz x9, 05f
     bl SYM(setup_prefix_unusable)
     cbnz x0, 05f
+    mov x0, x19
+    bl SYM(autosync_skips)
     bl SYM(setup_no_auto_import)
     cbnz x0, 05f
     mov w0, #OPT_ALLOW_STALE

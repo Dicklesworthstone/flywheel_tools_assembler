@@ -2583,7 +2583,12 @@ cl_open_setup:
     cbz x20, 80f
     ldr x9, [x19, #CCX_LINE]
     ldr w21, [x9, #L_NWORDS]
-    cbz w21, 95f                    // id-less with routes configured -> NOT_MINE
+    cbnz w21, 0f
+    ldr x0, [x19, #CCX_SETUP]
+    bl SYM(routes_touched)
+    cbz x0, 80f
+    b 95f
+0:
     ldr x22, [x9, #L_WORDS]
     mov x23, #0
 1:  cmp x23, x21

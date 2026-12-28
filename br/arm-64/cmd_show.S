@@ -925,7 +925,7 @@ sh_has_rust_log:
 // sh_read_last_touched(SETUP *su, const char **id_out):
 // Reads <SU_DIR>/last-touched per write.rt::read_last_touched (max 4096 bytes, valid UTF-8, first line trimmed).
 // Returns: 1 = found id into *id_out (NUL-terminated in arena), 0 = absent/blank/invalid, never NOT_MINE.
-.p2align 2
+FN(touched_id)
 sh_read_last_touched:
     stp x29, x30, [sp, #-80]!
     mov x29, sp

@@ -5946,10 +5946,7 @@ f_db_header_version:
     and w10, w10, #S_IFMT
     cmp w10, #S_IFREG
     b.ne 7f
-    LOAD_LINKS w10, x9
-    cmp w10, #1
-    b.ne 7f
-    mov x0, x19
+    mov x0, x19                     // how many names it has, the callers have looked at
     add x1, sp, #32
     mov x2, #64
     bl SYM(sys_read)
@@ -8290,7 +8287,7 @@ f_is_shm_busy_recovery:
     b.ne 8f
     ldr x10, [x9, #STAT_SIZE_OFF]
     cbz x10, 8f                     // 0-byte shm: leave alone
-    cmp x10, #136
+    cmp x10, #96
     b.lo 7f                         // 0 < size < 136 -> BusyRecovery!
     ldr x0, [sp, #32]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
@@ -9545,7 +9542,10 @@ FN(file_setup_fault)
     tbz x22, #4, 19f                // FSF_AFTER_MAKES_DB
     tbz x22, #7, 19f                // FSF_FIXED_RO
     tbz x22, #0, 20f                // !FSF_FAST_OPEN_DIS -> observational_startup!
-19: add x0, sp, #336
+19: ADDR x9, SYM(g_rc_watched)      // recover.S has looked at them, for a command that only looks: they are for others to read
+    ldr x9, [x9]
+    cbnz x9, 20f
+    add x0, sp, #336
     mov x1, #1                      // db_exists = 1
     mov x2, #1                      // check_main = 1
     add x3, sp, #272
@@ -9678,7 +9678,35 @@ FN(file_setup_fault)
     add x9, sp, #FSF_STAT_OFF
     LOAD_LINKS w10, x9
     cmp w10, #1
-    b.ne 2068f
+    b.eq 20672f
+    ldp x0, x1, [sp, #336]
+    bl SYM(recover_ours)
+    cbz x0, 2068f                   // the engine's files name another database
+    tbnz x21, #1, 20672f            // --no-db only looks into it
+    add x0, sp, #336
+    ADDR x1, f_suf_ns_use
+    add x2, sp, #256
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #256]
+    add x2, sp, #FSF_STAT_OFF
+    bl SYM(sys_statat)
+    tbnz x0, #63, 207f              // no record: the engine makes one, and writes
+    ldr x0, [x19, #SU_DB]
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne .Lfsf_none                 // an older one br makes anew: not ported for one with other names
+    mov x0, x19                     // one: it finds that out only when it writes
+    mov x1, #HOLD_TWO
+    add x2, sp, #400
+    mov x3, #0
+    bl f_hold_take_impl
+    cbnz x0, .Lfsf_from_hold_rc
+    add x0, sp, #400
+    bl SYM(hold_drop)
+    add x0, sp, #336
+    b 005b
+20672:
     add x0, sp, #336
     ADDR x1, f_suf_ns_use
     add x2, sp, #256
@@ -9974,7 +10002,11 @@ FN(file_setup_fault)
     add x9, sp, #FSF_STAT_OFF
     LOAD_LINKS w10, x9
     cmp w10, #1
-    b.ne 2521f
+    b.eq 25201f
+    ldp x0, x1, [sp, #336]
+    bl SYM(recover_ours)
+    cbz x0, 2521f
+25201:
     add x0, sp, #336
     ADDR x1, f_suf_ns_use
     add x2, sp, #256
@@ -10273,6 +10305,9 @@ FN(file_setup_fault)
     add x0, sp, #336
     bl f_is_unindexed
     cbz x0, 2602f
+    ldp x0, x1, [sp, #336]
+    bl SYM(recover_ours)            // it reads the WAL without its index then
+    cbnz x0, 2602f
     mov x0, x19
     mov x1, #19
     bl f_wal_ok_for_ver

@@ -79,6 +79,8 @@ int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br norm
 #define DB_PLACE_EXTERNAL 2
 int64_t setup_config_get(const char *key, STR *out);             /* canonical key lookup in merged 4-layer config; 1 if found, 0 else */
 int64_t setup_no_db(void);                                       /* 1 if config/env/CLI enables no-db */
+int64_t routes_touched(const SETUP *setup);                    /* 0 if the issue touched last is this tracker's, or none is, else NOT_MINE */
+int64_t touched_id(SETUP *setup, const char **id);             /* 1 and the id in .beads/last-touched, or 0 */
 int64_t setup_external_projects(void);                           /* 1 if the configuration names the folder of another project */
 int64_t setup_asks_others(const SET *set);                       /* 1 if that is so, and a link leads out of this tracker: br asks the other one, after an import there */
 int64_t setup_no_auto_import(void);                              /* 1 if config/env/CLI disables auto-import */
@@ -386,6 +388,9 @@ int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a wri
 void fault_keep(int64_t status, uint64_t out_len);               /* errors.S: the error just made (CTX_OUT_LEN before it) is given out if the command ends with NOT_MINE */
 void out_taken(uint64_t out_len, STR *text);                     /* errors.S: what was put out since then, as a text of its own */
 int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl with its folder's whole name, as br's errors say it. 0 or NOT_MINE */
+int64_t autosync_skips(const SETUP *setup);                      /* autosync.S: 1 if .sync.lock is somebody else's, so that `br` leaves its import out */
+int64_t autosync_settle(uint64_t status);                        /* main.S, at the end: the lock's file. 0 or NOT_MINE */
+void setup_leave_import(void);                                   /* setup.S: as with --no-auto-import from here on */
 uint64_t import_locks(const SETUP *setup);                    /* write.S: HOLD_* for an import before a command */
 int64_t rows_open(SETUP *setup);                                 /* write.S: 0 if the database's rows may answer. Imports before that, if it has to */
 int64_t store_ready(DB *db, SETUP *setup);                       /* 0: the rows may answer */
@@ -494,7 +499,6 @@ typedef struct {
 typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; WISH *wish; } CHANGE;   /* wish: 0, but for `update` */
 int64_t commit_export(CHANGE *change, HOLD *hold, const STR *file, const uint8_t hash[32]);   /* a write with an export: puts issues.jsonl into its place, and then the database with the rows about that file (jsonl_mtime, jsonl_size, jsonl_fast_witness). hash: jsonl_content_hash. 0 or -errno */
 int64_t change_metadata(CHANGE *change, const STR *key, const STR *value);   /* tables.S: this row of metadata, new or in place of the old one. 0 or NOT_MINE */
-int64_t change_ensure_meta(CHANGE *change);                                  /* tables.S: seed missing KNOWN_METADATA_DEFAULTS + runtime_schema_witness_v1 in PAGER; 1 if dirty, 0 if intact, NOT_MINE on err */
 int64_t change_issue(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* before is 0 for a new one. Its fields, labels, links, and a row of events for each */
 int64_t change_labels(CHANGE *change, const ISSUE *issue);       /* behind change_issue with a wish: the labels as it says */
 int64_t change_parent(CHANGE *change, const ISSUE *issue);       /* behind the change_issue of all issues with a wish: issue's parent instead of those that it had */
@@ -519,6 +523,7 @@ int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_
 int64_t config_sure(const DB *db, SETUP *setup);                 /* rows.S: 0, or NOT_MINE where a key is twice in `config` or the prefix has two keys. For those that open the database without store_ready */
 int64_t config_once(const DB *db, SETUP *setup); /* 0, or NOT_MINE where a key stands in `config` twice: for who has no use for the prefix */
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
+int64_t write_ready_rows(SETUP *setup, const DB *db);            /* the same for rows of `metadata` alone. 0, -2 damaged certificate, else no */
 int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold); /* like write_ready, plus settled-DB corrupt-cert KEEP_REBUILT recovery for update */
 int64_t write_ready_import(SETUP *setup, const DB *db, uint64_t has_links); /* Use::Import variant for auto-import */
 typedef struct { const ISSUE *const *p; uint64_t n; } ISSUES;
@@ -582,6 +587,12 @@ int64_t error_close_incomplete(int64_t closed, int64_t skipped, const uint8_t *s
 int64_t error_update_precondition(const STR *id, const STR *expected, const STR *actual);
 int64_t jsonl_salvage(const STR *file, void *salvage);              /* SG_* of page.h: what --skip-invalid-records keeps. 0 every line is good, 1 filled, 2 error_jsonl has something to say of the whole file, or NOT_MINE */
 int64_t jsonl_check(const STR *file, void *salvage, uint64_t how); /* the same with JC_* of page.h: as another of br's readers looks at the lines */
+extern STR g_je_checked;                                         /* what error_jsonl's check before an import said last */
+extern struct { uint64_t n; STR first; } g_je_unread;            /* .. and how many lines weren't an issue, with "line N: .." of the first */
+extern uint64_t g_heal_left;                                     /* heal.S: 1 a database of an older schema is as it was, and br's words aren't ported */
+int64_t recover_ours(const char *db, size_t n);                  /* recover.S: 0 if the engine's two files beside this database name another one */
+int64_t recover_unable(const char *db, size_t n, STR *said);      /* recover.S: 1 if br can't open this database because of its other names */
+int64_t wal_marked(const char *db, size_t n);                    /* wal.S: 1 if the engine has looked through this database before */
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE. With JE_CHECK of page.h: 0 if there is none */
 int64_t date_read_loose(const uint8_t *p, uint64_t n, DATE *out);  /* as date_read, and each other form that chrono takes. For where date_read says no */
 int64_t error_metadata_json(const uint8_t *p, uint64_t n); /* jsonlerr.rt: diagnose metadata.json serde_json/UTF-8 error and emit it, or NOT_MINE */
@@ -794,18 +805,33 @@ int64_t rows_check_labels_corrupt(void);                         /* rows.S: 0, o
 int64_t heal_startup(SETUP *setup, int64_t emit_fault);          /* 0 go on, 1 go on as with --no-db, NOT_MINE */
 int64_t heal_on_dir_fail(SETUP *setup, int64_t emit_fault);
 int64_t heal_open_any_schema(const char *path, DB *out);         /* reads only, and changes nothing. 0 or NOT_MINE */
+int64_t schema_text_odd(const uint8_t *text, uint64_t len);     /* db.S: 1 where a text of the schema has the word "without" or "virtual" */
+int64_t heal_schema_opens(DB *db);                               /* 0 if br's engine can read each row of the schema. NOT_MINE otherwise, or if that isn't sure */
+extern uint64_t g_rc_watched;                                    /* recover.S: 1 once it has looked at the files beside the database, for a command that only looks */
+int64_t heal_shm_short(const char *db_path, DB *db);             /* 1 where a -shm that isn't whole lies beside a -wal with a head: br's engine can't open it */
+int64_t heal_look_open(SETUP *setup, DB *db);                    /* where and info beside such a -shm: br warns, and reads a copy whose index its engine makes anew. 0, or NOT_MINE: open it as ever */
 int64_t heal_doctor_audit(SETUP *setup, void *info);
 int64_t heal_doctor_rebuild(void *heal, const STR *jsonl, const STR *dirty_ids, uint64_t n_dirty, const DATE *now);   /* 0, 1 try again: the tracker changed before the locks, NOT_MINE */
 int64_t heal_emit_pending_merge_ro(const DB *db);                /* 0 none, 1 emitted sync_merge_pending warning into g_notice, NOT_MINE */
 int64_t heal_emit_pm_unknown_for_db(const char *db_path);        /* 0 emitted sync_merge_pending_unknown warning into g_notice, NOT_MINE */
 int64_t projection_counts(const char *db_path, uint64_t out[8]);   /* doctordb.S: for info --projections. 0 or NOT_MINE */
 
+/* mend.S: rows of `metadata` that br puts right whenever it opens a database to write */
+uint64_t mend_opens(void);                                       /* 1 this command opens the database to write */
+void mend_look(const DB *db, const SETUP *setup);                /* store_ready: keeps what is wrong. It changes nothing */
+void mend_begin(void);                                           /* pager_open: a new pager, which nobody has looked after */
+int64_t mend_rows(CHANGE *change, const DB *view);               /* tables.S, before the first change in a pager. 0 or NOT_MINE */
+extern uint64_t g_mend_alone;                                    /* 1 while mend_settle writes rows of `metadata` and nothing else */
+int64_t mend_settle(uint64_t status);                            /* main.S, behind the command, which ended so: writes them if the command has not. 0 or NOT_MINE */
 /* recover.S, main.S */
 void recover_startup(const SETUP *setup, uint64_t disabled);     /* a WAL whose index is lost: ends the program if br does. Once in a run, before anything is read */
 int64_t recover_unsound(const char *path);                       /* 1 if br's engine takes the file for damaged: pages that nothing uses, or indexes with rows that their condition leaves out */
 void command_ends(void);                                         /* ends the program with the error of fault_keep, or as not ported, before the command has begun */
 
 /* wal.S */
+int64_t wal_head_good(DB *db);                                  /* 1 where `db` has a -wal, and its head is one */
+int64_t wal_index_cut(DB *db);                                  /* 1 where the -shm of `db` fits its -wal and is cut off (96 to 32767 bytes); the head of the -wal has to be good */
+int64_t wal_frames_refused(DB *db, STR *why);                   /* 1 where br refuses to index the frames of the -wal of `db`, and why; its head has to be good */
 int64_t wal_load(DB *db, uint8_t *page, uint64_t n, uint32_t main_mode);
 int64_t wal_check_no_header(const SETUP *setup);                 /* a file that is no database, beside a -wal */
 int64_t wal_take(int64_t fd, uint64_t n);                        /* the file's first n bytes in new memory, and closes it. Their address, or NOT_MINE. Never mapped: somebody else may shorten it */

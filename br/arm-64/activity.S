@@ -1503,8 +1503,13 @@ FN(activity_read)
     stp xzr, xzr, [x21, #32]
     stp xzr, xzr, [x21, #48]
     str x20, [x21, #AC_HOURS]
-    ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 98f
+    mov x0, #STAT_STRUCT
+    bl SYM(arena_alloc)
+    mov x1, x0
+    ldr x0, [x19, #SU_JSONL]        // also one that nobody can read, or a folder
+    cbz x0, 98f
+    bl SYM(sys_stat)
+    cbnz x0, 98f
     mov x0, #(2 * AE_SIZE)
     bl SYM(arena_alloc)
     mov x22, x0
@@ -1691,6 +1696,8 @@ FN(activity_read)
     mov x0, x22
     add x1, sp, #AR_TEXT
     bl ac_entry
+    bl SYM(mend_opens)              // opened only to read: br's attempt to keep the row fails, and it says nothing
+    cbz x0, 96f
     mov x0, x19
     add x1, sp, #AR_KEY
     add x2, sp, #AR_TEXT

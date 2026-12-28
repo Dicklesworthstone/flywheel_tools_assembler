@@ -971,6 +971,9 @@ sm_read:
     bl SYM(root_check)
     cbnz x0, 8f
     mov x0, x20
+    add x1, x19, #SM_SETUP
+    bl SYM(mend_look)
+    mov x0, x20
     ldr w1, [x20, #DB_ROOT_EVENTS]
     ADDR x2, sm_row
     mov x3, x19

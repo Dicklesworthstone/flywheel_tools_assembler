@@ -196,6 +196,7 @@ w_arg_flush:     .asciz "--flush-only"
 w_arg_import:    .asciz "--import-only"
 w_arg_merge:     .asciz "--merge"
 w_arg_reconcile: .asciz "--reconcile"
+w_arg_dry_run: .asciz "--dry-run"
 w_arg_rec_add:   .asciz "--reconcile-additive"
 w_arg_migrate:   .asciz "--migrate-source-repo-path"
 w_arg_witness:   .asciz "--witness"
@@ -429,6 +430,7 @@ w_is_stale_index:
 // ============================================================================
 // Caller mode classification: wal_call_mode() -> x0 = WM_* bitmask
 // ============================================================================
+// w_is_sync_status() -> 1 for `sync --status` and `sync --reconcile --dry-run`, which only look
 .p2align 2
 w_is_sync_status:
     stp x29, x30, [sp, #-64]!
@@ -454,7 +456,7 @@ w_is_sync_status:
     ADDR x1, w_arg_status
     bl SYM(c_equal)
     cbz x0, 2f
-    mov x22, #1
+    orr x22, x22, #1
     b 1b
 2:  mov x0, x23
     ADDR x1, w_arg_flush
@@ -471,7 +473,13 @@ w_is_sync_status:
     mov x0, x23
     ADDR x1, w_arg_reconcile
     bl SYM(c_equal)
-    cbnz x0, 8f
+    orr x22, x22, x0, lsl #1
+    cbnz x0, 1b
+    mov x0, x23
+    ADDR x1, w_arg_dry_run
+    bl SYM(c_equal)
+    orr x22, x22, x0, lsl #2
+    cbnz x0, 1b
     mov x0, x23
     ADDR x1, w_arg_rec_add
     bl SYM(c_equal)
@@ -485,7 +493,13 @@ w_is_sync_status:
     bl SYM(c_equal)
     cbnz x0, 8f
     b 1b
-7:  mov x0, x22
+7:  and x9, x22, #6                 // --reconcile alone writes
+    cmp x9, #6
+    cset x10, eq
+    cmp x9, #2
+    b.eq 8f
+    and x0, x22, #1
+    orr x0, x0, x10
     b 9f
 8:  mov x0, #0
 9:  ldr x23, [sp, #48]
@@ -624,11 +638,13 @@ w_call_mode:
 // ============================================================================
 .p2align 2
 w_open_reg:
+    mov x5, #0
+w_open_named:                       // x5 = 1: the file may have other names
     stp x29, x30, [sp, #-(64 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
+    stp x23, x5, [sp, #48]
     mov x19, x2                     // out_mode
     mov x20, x3                     // out_size
     mov x21, x4                     // out_gid
@@ -645,9 +661,11 @@ w_open_reg:
     cmp w11, #W_S_IFREG
     b.ne 8f
     W_LOAD_LINKS w11, x9
+    ldr x12, [sp, #56]
+    cbnz x12, 11f
     cmp w11, #1
     b.ne 8f
-    ldr x12, [x9, #STAT_SIZE_OFF]
+11: ldr x12, [x9, #STAT_SIZE_OFF]
     ldr w13, [x9, #STAT_GID_OFF]
     cbz x19, 1f
     str w10, [x19]
@@ -1693,6 +1711,45 @@ w_emit_refused:
     ldp x29, x30, [sp], #64
     ret
 
+RODATA
+w_suf_marker: .asciz ".fsqlite-migration-state"
+TEXT
+// int64_t wal_marked(const char *db, size_t n) -> 1 if the engine has marked this database as looked through. Without the mark it does that now, on br's
+// private copy, and what it finds and says there isn't ported
+FN(wal_marked)
+    stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    add x0, x1, #32
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x1, x19
+    mov x2, x20
+    bl w_memcpy
+    add x0, x21, x20
+    ADDR x1, w_suf_marker
+    mov x2, #25
+    bl w_memcpy
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(sys_stat)
+    mov x9, x0
+    mov x0, #0
+    cbnz x9, 9f
+    add x9, sp, #48
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #W_S_IFREG
+    cset x0, eq
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + STAT_STRUCT)
+    ret
+END(wal_marked)
+
 // w_emit_busy_for_db(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode) -> NOT_MINE
 // Schema 19: open_refused(REFUSE_BUSY | REFUSE_FAULT).
 // Older schema: on read-only commands, emit schema warning + direct busy recovery; on mutating commands leave NOT_MINE.
@@ -1726,6 +1783,10 @@ w_emit_busy_for_db:
     bl w_can_fault
     cmp x0, #RF_DISP_READONLY
     b.ne 9f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(wal_marked)
+    cbz x0, 9f
     mov x0, x20
     mov x1, x21
     bl w_emit_schema_warn
@@ -1995,6 +2056,115 @@ w_wal_has_committed_frames:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// w_head_sums(x0 = wal) -> x0 = both sums of its head, x1 = its page size, w2 = 1 where its numbers are big-endian
+.p2align 2
+w_head_sums:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldrb w20, [x19, #3]
+    and w20, w20, #1
+    mov x1, #24
+    mov w2, w20
+    mov w3, #0
+    mov w4, #0
+    bl w_wal_checksum
+    mov x9, #0
+    bfi x9, x0, #0, #32
+    bfi x9, x1, #32, #32
+    mov x0, x9
+    ldr w1, [x19, #8]
+    rev w1, w1
+    mov w2, w20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+FN(wal_head_good)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ldp x19, x9, [x0, #DB_WAL]
+    cbz x19, 8f
+    cmp x9, #W_WAL_HDR_SZ
+    b.lo 8f
+    ldr w9, [x19]
+    rev w9, w9
+    mov w10, #0x0682
+    movk w10, #0x377f, lsl #16
+    and w9, w9, #0xfffffffe
+    cmp w9, w10
+    b.ne 8f
+    ldr w9, [x19, #4]
+    rev w9, w9
+    mov w10, #0xe218
+    movk w10, #0x2d, lsl #16        // 3007000
+    cmp w9, w10
+    b.ne 8f
+    mov x0, x19
+    bl w_head_sums
+    ldr w9, [x19, #24]
+    rev w9, w9
+    ldr w10, [x19, #28]
+    rev w10, w10
+    ubfx x11, x0, #0, #32
+    ubfx x12, x0, #32, #32
+    cmp w9, w11
+    ccmp w10, w12, #0, eq
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(wal_head_good)
+
+FN(wal_index_cut)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #(DB_SHM + 8)]
+    cmp x9, #96
+    b.lo 8f
+    mov x10, #W_SHM_MIN_SZ
+    cmp x9, x10
+    b.hs 8f
+    ldr x0, [x19, #DB_WAL]
+    bl w_head_sums
+    mov x4, x1
+    mov w5, w2
+    ldp x0, x1, [x19, #DB_SHM]
+    ldp x2, x3, [x19, #DB_WAL]
+    bl w_is_stale_index
+    eor x0, x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(wal_index_cut)
+
+FN(wal_frames_refused)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #DB_WAL]
+    bl w_head_sums
+    mov x4, x0
+    mov w3, w2
+    mov x2, x1
+    mov x5, x20
+    ldp x0, x1, [x19, #DB_WAL]
+    bl w_validate_wal_frames_for_recovery
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(wal_frames_refused)
 
 // w_validate_wal_frames_for_recovery(x0 = wal_p, x1 = wal_n, x2 = wal_ps, w3 = big, x4 = packed_hdr_sum, x5 = STR *out)
 // Exact port of conflict/sqlite.rt::validate_wal_frames_for_recovery. Returns 1 if error written to *out, else 0.
@@ -2383,7 +2553,7 @@ w_refuse_no_header:
     cmp x24, #W_WAL_HDR_SZ
     b.ls .Lrnh_no_wal
     cbz x27, 5f
-    cmp x28, #W_SHM_MIN_SZ
+    cmp x28, #96
     b.lo 5f
     mov x0, x27
     mov x1, x28
@@ -4538,7 +4708,10 @@ FN(wal_load)
     add x2, sp, #100
     add x3, sp, #112
     mov x4, #0
-    bl w_open_reg
+    ldr x9, [sp, #120]
+    tst x9, #(WM_NO_DB | WM_IS_STATUS | WM_IS_FIXED)
+    cset x5, ne
+    bl w_open_named
     cmn x0, #AT_ENOENT
     b.eq .Lwl_open_wal
     tbnz x0, #63, .Lwl_nm
@@ -4607,7 +4780,10 @@ FN(wal_load)
 405: add x2, sp, #100
     add x3, sp, #112
     mov x4, #0
-    bl w_open_reg
+    ldr x9, [sp, #120]              // br refuses to write beside a WAL with a second name, and does so before this
+    tst x9, #(WM_NO_DB | WM_IS_STATUS | WM_IS_FIXED)
+    cset x5, ne
+    bl w_open_named
     cmn x0, #AT_ENOENT
     b.eq .Lwl_resolve
     tbnz x0, #63, .Lwl_nm
@@ -4731,7 +4907,10 @@ FN(wal_load)
 435: add x2, sp, #100
     add x3, sp, #112
     mov x4, #0
-    bl w_open_reg
+    ldr x9, [sp, #120]
+    tst x9, #(WM_NO_DB | WM_IS_STATUS | WM_IS_FIXED)
+    cset x5, ne
+    bl w_open_named
     tbnz x0, #63, .Lwl_nm
     mov x22, x0
     ldr x25, [sp, #112]
@@ -4881,9 +5060,9 @@ FN(wal_load)
 .Lwl_bad_magic:
     mov w20, w0                     // bad magic value
     ldr x9, [sp, #120]
-    tbnz x9, #3, .Lwl_ignore_wal    // WM_READ_ONLY -> ignore WAL (Step 1)
     mov w0, #WPF_MAGIC
     mov w1, w20
+    tbnz x9, #3, .Lwl_ignore_wal    // WM_READ_ONLY -> ignore WAL (Step 1)
     b .Lwl_ref_preflight
 
 .Lwl_bad_version:
@@ -4899,26 +5078,71 @@ FN(wal_load)
 6021:
     // Checksum invalid + bad version: read-only ignores WAL; writable emits preflight conflict!
     ldr x9, [sp, #120]
-    tbnz x9, #3, .Lwl_ignore_wal
     mov w0, #WPF_VERSION
     ldr w1, [sp, #168]
+    tbnz x9, #3, .Lwl_ignore_wal
     b .Lwl_ref_preflight
 
 .Lwl_bad_ps:
     ldr x9, [sp, #120]
-    tbnz x9, #3, .Lwl_ignore_wal
     mov w0, #WPF_PAGESIZE
     mov w1, w20
+    tbnz x9, #3, .Lwl_ignore_wal
     b .Lwl_ref_preflight
 
 .Lwl_bad_csum:
     ldr x9, [sp, #120]
-    tbnz x9, #3, .Lwl_ignore_wal
     mov w0, #WPF_CHECKSUM
     mov w1, #0
+    tbnz x9, #3, .Lwl_ignore_wal
     b .Lwl_ref_preflight
 
-.Lwl_ignore_wal:
+.Lwl_ignore_wal:                    // w0 = WPF_*, w1 = the value that is wrong
+    ldr w9, [sp, #172]
+    tbnz w9, #1, 6022f
+    // no -shm: br makes an index in memory, and says what is wrong. Only if the engine's own files name another database can't it open this one at all
+    stp w0, w1, [sp, #152]
+    ldp x0, x1, [sp, #136]
+    bl SYM(recover_ours)
+    ldp w10, w11, [sp, #152]
+    ldr x9, [sp, #120]
+    cbnz x0, 6023f
+    tbnz x9, #0, .Lwl_ref_nodb_noshm
+    cmp w10, #WPF_MAGIC
+    b.eq .Lwl_ref_nodb_noshm
+    b 6022f
+6023:
+    ldr x9, [x19, #DB_MAIN]
+    ldrb w12, [x9, #18]             // write_ver
+    ldrb w13, [x9, #19]             // read_ver
+    cmp w12, w13
+    b.ne .Lwl_nm
+    sub w12, w12, #1
+    cmp w12, #1
+    b.hi .Lwl_nm
+    mov w0, w10
+    mov w1, w11
+    add x2, sp, #152
+    bl w_format_preflight
+6024:                               // [sp, #152]: what br says
+    ldp x0, x1, [sp, #136]
+    ldr x2, [sp, #120]
+    tbnz x2, #0, 6025f
+    mov x0, #0
+    mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY)
+    add x2, sp, #152
+    bl SYM(open_refused)
+    ldp x0, x1, [sp, #136]
+    ldr x2, [sp, #120]
+    ldp x3, x4, [sp, #152]
+    bl w_emit_direct_conflict
+    b .Lwl_nm
+6025:
+    mov x3, #REFUSE_KIND_CONFLICT
+    add x4, sp, #152
+    bl w_emit_refused
+    b .Lwl_nm
+6022:
     ldr w10, [x19, #DB_FLAGS]
     orr w10, w10, #DBF_IGNORED_WAL
     str w10, [x19, #DB_FLAGS]
@@ -4960,7 +5184,7 @@ FN(wal_load)
     // wal_ps != db->page_size! Determine if shm is Absent or StaleIndex (against wal_ps)
     ldr w9, [sp, #172]
     tbz w9, #1, 604f                // has_shm == 0 -> Absent -> stale/absent branch
-    cmp x28, #W_SHM_MIN_SZ
+    cmp x28, #96
     b.lo 605f                       // BusyRecovery (0..32767B SHM, not Absent/StaleIndex) -> WAL page size mismatch!
     mov x0, x27
     mov x1, x28
@@ -5008,7 +5232,28 @@ FN(wal_load)
     ldr w9, [sp, #172]
     tbnz w9, #1, .Lwl_has_shm
     // No -shm beside wal.n >= 32:
+    cmp x26, #W_WAL_HDR_SZ
+    b.ne 6056f
+    ADDR x9, SYM(g_rc_mended)       // recover_startup has found this index lost, and br has made it anew
+    ldr x9, [x9]
+    cbnz x9, .Lwl_ok
+6056:
+    ldr x0, [sp, #136]              // unless the engine's own files name another database, it reads the frames into an index in memory
+    ldr x1, [sp, #144]
+    bl SYM(recover_ours)
     ldr x9, [sp, #120]
+    cbz x0, 6054f
+    mov x10, #(WM_NO_DB | WM_IS_STATUS | WM_IS_FIXED)
+    tst x9, x10
+    b.eq 6054f
+    ldr x10, [x19, #DB_MAIN]
+    ldr w11, [x10, #60]
+    rev w11, w11
+    cmp w11, #19
+    b.eq 606f
+    b.hi 6054f
+    tbnz x9, #0, 6061f
+6054:
     tbnz x9, #0, .Lwl_ref_nodb_noshm    // WM_NO_DB -> "unable to open database file: '<PATH>'"
     mov x10, #(WM_IS_STATUS | WM_IS_FIXED)
     tst x9, x10
@@ -5050,10 +5295,15 @@ FN(wal_load)
     b .Lwl_nm
 
 .Lwl_has_shm:
-    // -shm is present (including 0-byte SHM!): truncated SHM (< 32768) -> BUSY!
-    cmp x28, #W_SHM_MIN_SZ
-    b.lo .Lwl_ref_busy
-
+    // recover_startup has found this index lost, and br has made it anew
+    cmp x26, #W_WAL_HDR_SZ
+    b.ne 607f
+    ADDR x9, SYM(g_rc_mended)
+    ldr x9, [x9]
+    cbz x9, 607f
+    stp xzr, xzr, [x19, #DB_SHM]
+    b .Lwl_ok
+607:
     // Check stale index (is_stale_index)
     mov x0, x27
     mov x1, x28
@@ -5062,8 +5312,12 @@ FN(wal_load)
     mov x4, x23
     ldr w5, [sp, #108]
     bl w_is_stale_index
-    cbz x0, .Lwl_std_shm
+    cbnz x0, 608f
+    cmp x28, #W_SHM_MIN_SZ          // not stale: a -shm that isn't whole (0 bytes, too) -> BUSY!
+    b.lo .Lwl_ref_busy
+    b .Lwl_std_shm
 
+608:
     // SHM is StaleIndex!
     ldr x9, [sp, #120]
     tbz x9, #4, .Lwl_stale_nonpriv  // WM_CAN_PRIVATE?
@@ -5085,8 +5339,11 @@ FN(wal_load)
     bl w_private_frames
     cbz x0, .Lwl_ok
     // Private recovery failed!
+    ldr w10, [sp, #172]
+    tbz w10, #1, 6061f              // no -shm at all: it says why
     ldr x9, [sp, #120]
     tbz x9, #0, .Lwl_ref_busy_unindexed // sync --status / fixed read-only -> BUSY (with schema warn if aged!)
+6061:
     // --no-db stale-SHM private recovery failure: validate_wal_frames_for_recovery, else BUSY!
     cmp x26, #W_WAL_HDR_SZ
     b.ls .Lwl_ref_busy
@@ -5098,13 +5355,14 @@ FN(wal_load)
     add x5, sp, #152
     bl w_validate_wal_frames_for_recovery
     cbz x0, .Lwl_ref_busy
-    ldr x0, [sp, #136]
-    ldr x1, [sp, #144]
-    ldr x2, [sp, #120]
-    mov x3, #REFUSE_KIND_CONFLICT
-    add x4, sp, #152
-    bl w_emit_refused
-    b .Lwl_nm
+    ldp x9, x10, [sp, #152]         // "Sync conflict: " stands in front of it, and will again
+    ldrb w11, [x9]
+    cmp w11, #'S'
+    b.ne 6024b
+    add x9, x9, #15
+    sub x10, x10, #15
+    stp x9, x10, [sp, #152]
+    b 6024b
 
 .Lwl_stale_nonpriv:
     // !WM_CAN_PRIVATE && StaleIndex:

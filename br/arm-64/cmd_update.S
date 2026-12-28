@@ -4133,7 +4133,12 @@ u_open_setup:
     ldr x21, [sp, #64]              // rt
     cbz x21, 80f
     ldr w22, [x20, #(UV_LINE + L_NWORDS)]
-    cbz w22, 95f                    // id-less with routes -> NOT_MINE
+    cbnz w22, 0f
+    add x0, x20, #UV_SETUP
+    bl SYM(routes_touched)
+    cbz x0, 80f
+    b 95f
+0:
     ldr x23, [x20, #(UV_LINE + L_WORDS)]
     mov x24, #0
 1:  cmp x24, x22

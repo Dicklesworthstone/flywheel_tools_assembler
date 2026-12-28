@@ -2863,6 +2863,42 @@ imp_trim_ascii_ws:
     b 3b
 5:  ret
 
+// imp_seed_meta(x0 = VEC of KV_*): the rows of metadata that every database has and this one lacks, in br's order. The import then fills them in
+RELRO
+.p2align 3
+imp_seeds:                          // key, its length, value, its length
+    .quad imp_mk_blk_st, imp_mk_blk_st_len, imp_s_dot, 0
+    .quad imp_mk_nflush, imp_mk_nflush_len, imp_s_false, 5
+    .quad imp_mk_chash, imp_mk_chash_len, imp_s_dot, 0
+    .quad imp_mk_mtime, imp_mk_mtime_len, imp_s_dot, 0
+    .quad imp_mk_size, imp_mk_size_len, imp_s_dot, 0
+    .quad imp_mk_lexp, imp_mk_lexp_len, imp_s_dot, 0
+    .quad imp_mk_limp, imp_mk_limp_len, imp_s_dot, 0
+    .quad imp_mk_witness, imp_mk_witness_len, imp_mv_witness, imp_mv_witness_len
+    .quad imp_mk_fast, imp_mk_fast_len, imp_s_dot, 0
+    .quad 0
+TEXT
+imp_seed_meta:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, imp_seeds
+1:  ldp x1, x2, [x20]
+    cbz x1, 9f
+    mov x0, x19
+    bl imp_kv_find
+    cbnz x0, 2f
+    mov x0, x19
+    ldp x1, x2, [x20]
+    ldp x3, x4, [x20, #16]
+    bl imp_kv_upsert
+2:  add x20, x20, #32
+    b 1b
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // imp_build_fast_witness(x0 = const char *jsonl_path, x1 = const STR *hash_hex, x2 = STR *witness_out,
 //                        x3 = STR *mtime_out, x4 = STR *size_out) -> 0 if stat ok, 1 if absent/err.
 // Builds exact br encode_jsonl_fast_witness: "v1;<hash>;<size>;<mtime_+00:00>;<ctime_sec>.<ctime_nsec>;<dev>;<ino>"
@@ -6618,6 +6654,8 @@ FN(import_build_fresh)
 
     // Stamp all schema-19 metadata keys!
     add x0, x21, #IM_RAW_META
+    bl imp_seed_meta
+    add x0, x21, #IM_RAW_META
     ADDR x1, imp_mk_witness
     mov x2, #imp_mk_witness_len
     ADDR x3, imp_mv_witness
@@ -8627,6 +8665,8 @@ imp_merge_into_db:
     bl imp_format_id_list_json
 
 78: // Upsert metadata keys
+    add x0, x21, #IM_RAW_META
+    bl imp_seed_meta
     add x0, x21, #IM_RAW_META
     ADDR x1, imp_mk_witness
     mov x2, #imp_mk_witness_len
@@ -11898,6 +11938,9 @@ FN(import_jsonl_to_db)
     b .Lijd_fresh_case
 411:
     cbnz x0, .Lijd_try_old_schema
+    add x0, sp, #IJD_OLD_DB
+    mov x1, x19
+    bl SYM(mend_look)
 
     // ---- Existing schema-19 DB!
     ldr x21, [x25, #8]              // flags

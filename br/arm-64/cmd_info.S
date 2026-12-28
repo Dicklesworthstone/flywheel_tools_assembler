@@ -285,7 +285,11 @@ FN(cmd_info)
     bl in_message
     cbnz x0, 9f
     b 6f
-3:  mov x0, x19
+3:  ADDR x9, SYM(g_rc_mended)       // br's recovery leaves files that this command counts and names, and this port's doesn't
+    ldr x9, [x9]
+    mov x0, #NOT_MINE
+    cbnz x9, 9f
+    mov x0, x19
     bl in_rows
     cbnz x0, 9f
     mov x0, x19
@@ -520,6 +524,10 @@ in_open:
     str x9, [x19, #IN_COUNT]
     ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbz w9, 1f
+    add x0, x19, #IN_SETUP
+    add x1, x19, #IN_DATABASE
+    bl SYM(heal_look_open)
+    cbz x0, 9f
     ldr x0, [x19, #(IN_SETUP + SU_DB)]
     add x1, x19, #IN_DATABASE
     bl SYM(db_open)

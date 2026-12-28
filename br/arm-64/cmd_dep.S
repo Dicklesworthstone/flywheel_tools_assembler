@@ -5840,7 +5840,7 @@ dw_dep_remove_cb:
 // dep_cmd_remove(void) -> exit status or NOT_MINE.
 .p2align 2
 dep_cmd_remove:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -5892,6 +5892,9 @@ dep_cmd_remove:
     mov x1, #0
     ADDR x2, dw_dep_remove_cb
     mov x3, x20
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #(CTX_NOTE + 8)]
+    str x9, [sp, #64]
     bl SYM(write_run)
     cbnz x0, .dcr_ret
 
@@ -5956,6 +5959,17 @@ dep_cmd_remove:
     mov x2, #0
     bl SYM(out_clean)
     DPUT dp_nl
+    ADDR x9, SYM(g_ctx)            // the export's warning comes behind this one
+    ldp x10, x11, [x9, #CTX_NOTE]
+    ldr x12, [sp, #64]
+    str x12, [x9, #(CTX_NOTE + 8)]
+    add x21, x10, x12
+    sub x22, x11, x12
+    mov x0, #0
+    bl SYM(out_as_note)
+    mov x0, x21
+    mov x1, x22
+    bl SYM(out_bytes)
     mov x0, #0
     bl SYM(out_as_note)
     b .dcr_ok
@@ -6007,7 +6021,7 @@ dep_cmd_remove:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // ---- `br dep import` callback & command ----

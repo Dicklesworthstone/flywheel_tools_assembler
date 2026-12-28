@@ -16,8 +16,9 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --lost TEXT          SQL of a program that dies right behind it (--db): its frames are in -wal, and -shm is gone. "" leaves a -wal of 32 bytes
   --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find)
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
-  --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder.
-  --after              what stands behind it of these three is put there last, when br has made the database, and in the place of what is there;
+  --put PATH=TEXT, --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
+                       file all the time), --mode PATH=755 (a folder): something else in the tracker's folder.
+  --after              what stands behind it of these five is put there last, when br has made the database, and in the place of what is there;
                        --mode then changes a file, too
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
   --git 'DATE WORDS'   runs git with these words in the tracker's folder, as somebody at this date
@@ -29,6 +30,7 @@ jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database, 
 ones by title, and its length, and then the order of the lines in issues.jsonl isn't compared. Needs br 0.7.6 in PATH. exit: 0 all the same, 1 something isn't, 2 wrong use
 """
 import concurrent.futures
+import fcntl
 import json
 import os
 import pathlib
@@ -60,7 +62,7 @@ HASH = re.compile(r'("(?:content_hash|plan_sha256)":"|\bplan_sha256=|--expect-pl
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--mode", "--git")
+WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--git")
 
 
 def wrong(text):
@@ -211,6 +213,7 @@ def compare(port, words, base):
         place = base / "at" / "w"      # the same path for both, one behind the other: br's words can hold a digest of it
         (place / ".beads").mkdir(parents=True)
         (base / "at" / "home").mkdir()
+        held = []
         if has_file:
             (place / ".beads/issues.jsonl").write_text(text)
 
@@ -228,6 +231,11 @@ def compare(port, words, base):
                 link = to.with_name("link.new")
                 link.symlink_to(what)
                 os.replace(link, to)
+            elif kind == "--hard":
+                (place / what).hardlink_to(to)
+            elif kind == "--held":
+                held.append(to.open("a"))
+                fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
             else:
                 if not to.exists():
                     to.mkdir()
@@ -262,6 +270,8 @@ def compare(port, words, base):
         for run in runs:
             done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)
             said[side].append((done.returncode, mask(done.stdout), LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
+        for lock in held:
+            lock.close()
         beads = place / ".beads"
         read = lambda f: text_of(beads / f, mask)
         left[side] = {"files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),

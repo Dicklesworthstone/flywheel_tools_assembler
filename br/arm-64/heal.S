@@ -149,7 +149,8 @@
 #define HL_DIAG_ERR         1296    // STR (16): exact "database disk image is malformed: ..." diagnostic (no "Database error: ")
 #define HL_WAL_SIZE         1312    // u64: size of mapped -wal file (0 if absent)
 #define HL_OPENREAD_PAGE    1320    // u64: root page failing OpenRead (byte 0 == 0x00)
-#define HL_SIZE             1328
+#define HL_WAL_BROKEN       1328    // u64: 1 where the head of the WAL is no head
+#define HL_SIZE             1344
 #define HL_TRIES            16      // how often it begins again if somebody else changed the tracker before the locks were taken
 
 // Per-JSONL-issue audit metadata (64 bytes): unclamped updated_at + original_size presence
@@ -343,6 +344,9 @@ TEXT_LIT hl_pmu_enc,       "Database error: database disk image is malformed: in
 // Exact br 0.7.6 error & warning strings (verbatim from beads_rust v0.7.6)
 TEXT_LIT hl_no_upg_ctx,    "this command does not upgrade the tracker database; run `br doctor migrate-schema heal` (backs up the database, then migrates or rebuilds it from issues.jsonl, keeping database-only issues), or review `br doctor migrate-schema plan` first"
 TEXT_LIT hl_sm_mid,        ": Schema version mismatch: expected 19, found "
+TEXT_LIT hl_ns_1,          "cannot heal the schema-"
+TEXT_LIT hl_ns_2,          " database: there is no issues.jsonl to rebuild from and no reviewed migration exists for schema "
+TEXT_LIT hl_ns_3,          ". Export it with the br release that wrote it (`br sync --flush-only`), then rerun `br doctor migrate-schema heal`"
 TEXT_LIT hl_obs_1,         "warning: the tracker database is on schema "
 TEXT_LIT hl_obs_2,         " and explicitly read-only invocations never upgrade it; any ordinary br command upgrades it automatically when nothing exists only in the database, or run `br doctor migrate-schema heal`: Schema version mismatch: expected 19, found "
 TEXT_LIT hl_obs_3,         ". This read-only command reads issues.jsonl directly instead (as with --no-db).\n"
@@ -1119,7 +1123,7 @@ hl_classify_cmd:
     mov x20, x0                     // cmd_id
     tbnz x20, #63, .Lhcc_ign
 
-    // Doctor, Init, Version, Where, Info, Help, Schema, Capabilities, Completions, Agents, Upgrade, VcsStatus -> IGNORED
+    // Doctor, Init, Version, Help, Schema, Capabilities, Completions, Agents, Upgrade, VcsStatus -> IGNORED
     cmp x20, #CMD_DOCTOR
     b.eq .Lhcc_ign
     cmp x20, #CMD_DOCTOR_CAPABILITIES
@@ -1133,10 +1137,6 @@ hl_classify_cmd:
 2:  cmp x20, #CMD_INIT
     b.eq .Lhcc_ign
     cmp x20, #CMD_VERSION
-    b.eq .Lhcc_ign
-    cmp x20, #CMD_WHERE
-    b.eq .Lhcc_ign
-    cmp x20, #CMD_INFO
     b.eq .Lhcc_ign
     cmp x20, #CMD_SCHEMA
     b.eq .Lhcc_ign
@@ -1580,7 +1580,10 @@ hl_open_any_db:
 231: mov x0, x24
     bl SYM(sys_close)
 
-24: // 5. Map optional -shm (O_RDONLY so we work even on read-only dirs!)
+24: // 5. Map optional -shm (O_RDONLY so we work even on read-only dirs!). A lost one that br has made anew by now counts as none
+    ADDR x9, SYM(g_rc_mended)
+    ldr x9, [x9]
+    cbnz x9, 30f
     ldr x0, [sp, #144]
     ldr x1, [sp, #152]
     add x0, x0, x1
@@ -1640,7 +1643,7 @@ hl_open_any_db:
     b.eq 41f
     add w1, w1, #1
     cmp w0, w1
-    b.ne .Lho_unh
+    b.ne 409f
     mov x9, #1
 41: str x9, [sp, #128]              // wal_big
     ldr w0, [x24, #4]
@@ -1648,7 +1651,7 @@ hl_open_any_db:
     mov w1, #0xe218
     movk w1, #0x2d, lsl #16         // 3007000
     cmp w0, w1
-    b.ne .Lho_unh
+    b.ne 409f
     ldr w0, [x24, #8]
     rev w0, w0
     cmp x0, x23                     // wal page_size == main page_size
@@ -1667,8 +1670,11 @@ hl_open_any_db:
     rev w3, w3
     cmp w0, w2
     ccmp w1, w3, #0, eq
-    b.ne .Lho_unh
-    mov x9, #0
+    b.eq 419f
+409: mov x9, #1                     // br reads the version of the main file then; wal.S has only the words for the current one
+    str x9, [x19, #HL_WAL_BROKEN]
+    b .Lho_unh
+419: mov x9, #0
     bfi x9, x0, #0, #32
     bfi x9, x1, #32, #32
     str x9, [sp, #136]              // init_s0_s1
@@ -6604,6 +6610,48 @@ hl_check_root_hdrs_cb:
     add sp, sp, #176
     ret
 
+// hl_odd_cb(const DB_ROW *, nothing): NOT_MINE at a row of the schema that schema_text_odd() finds odd
+.p2align 2
+hl_odd_cb:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    // [sp, #16] = columns  [sp, #32..151] = DB_VAL[5]
+    add x1, sp, #32
+    mov x2, #5
+    add x3, sp, #16
+    bl SYM(record_decode)
+    cbnz x0, 8f
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    mov x2, #-1
+    bl SYM(newdb_own_row)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #(32 + 4 * DV_SIZE + DV_PTR)]
+    bl SYM(schema_text_odd)
+    cbz x0, 8f
+    mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #160
+    ret
+
+// int64_t heal_schema_opens(DB *db)
+FN(heal_schema_opens)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x1, #0
+    bl hl_validate_old_schema_diag
+    cmp x0, #0
+    csetm x0, ne
+    ldp x29, x30, [sp], #16
+    ret
+END(heal_schema_opens)
+
 // hl_validate_old_schema_diag(x0=DB *db, x1=STR *diag_out)
 // Exact 4-pass port of fsqlite-core-0.4.10 reload_schema_diag (+ pre-walk page 1 / short-read check + Pass 5 rootpage hdr check).
 // Returns:
@@ -7056,6 +7104,12 @@ hl_validate_old_schema_diag:
     mov x0, #0
     b .Lvos_ret
 .Lvos_diag:
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, hl_odd_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, .Lvos_nm
     mov x0, #1
     b .Lvos_ret
 .Lvos_nm:
@@ -8208,8 +8262,14 @@ hl_audit_stale:
     // Unparseable JSONL: diagnose exact serde_json line error via error_jsonl!
     mov x0, x19
     bl hl_diagnose_jsonl_err
-    cbnz x0, .Lhas_nm
-    b .Lhas_refused
+    cbz x0, .Lhas_refused
+    mov x0, x19
+    bl hl_lines_checked
+    cbz x0, .Lhas_refused
+    tbnz x0, #63, .Lhas_nm
+    ldr x9, [x19, #HL_DB_ISS_CNT]   // the port's reader doesn't take such a file, so nothing can be compared with it
+    cbnz x9, .Lhas_nm
+    b 30f
 280: mov x9, #1
     str x9, [x19, #HL_JL_PARSED]
     ldr x9, [x19, #(HL_JSONL_SET + S_COUNT)]
@@ -8873,9 +8933,25 @@ hl_emit_nodb_unindexed_fault:
     // SHM present: only emit BusyRecovery if WAL has no frames (wal.n == 32; avoids masking corrupt frame errors!)
     ldr x9, [x19, #(HL_DB + DB_WAL + 8)]
     cmp x9, #HL_WAL_HDR_SZ
-    b.ne 9f
-    b 12f
-1:  ldr x0, [x20, #SU_DB]           // br's engine mends its private copy first, and then that one's index is what is missing
+    b.eq 12f
+    mov x0, x19
+    bl hl_lost_frames
+    b 9f
+1:  ldp x0, x1, [x20, #SU_DB]
+    bl SYM(recover_ours)
+    cbz x0, 13f
+    add x0, x19, #HL_DB             // the engine knows this database: it makes an index in memory, or says what is wrong with the WAL
+    add x1, sp, #64
+    bl SYM(wal_frames_refused)
+    mov x1, #(1 | 32)               // REFUSE_KIND_CONFLICT | REFUSE_FAULT
+    add x2, sp, #64
+    cbnz x0, 14f
+    mov x1, #(4 | 32)               // REFUSE_BUSY | REFUSE_FAULT
+    mov x2, #0
+14: mov x0, x20
+    bl SYM(open_refused)
+    b 9f
+13: ldr x0, [x20, #SU_DB]           // br's engine mends its private copy first, and then that one's index is what is missing
     bl SYM(recover_unsound)
     mov x21, x0
     cbnz x0, 12f
@@ -10165,6 +10241,281 @@ hl_emit_private_recovery_fail:
 // SECTION 7: Public Entry Points (heal_startup & heal_on_dir_fail)
 // ============================================================================
 
+// hl_beside(x0 = db path, x1 = "-shm") -> x0 = its size, -1 where there is no such regular file
+.p2align 2
+hl_beside:
+    stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    bl SYM(c_length)
+    mov x21, x0
+    add x0, x0, #8
+    bl SYM(arena_alloc)
+    mov x9, #0
+1:  ldrb w10, [x19, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    cmp x9, x21
+    b.ls 1b
+    add x9, x0, x21
+    ldr w10, [x20]
+    str w10, [x9]
+    strb wzr, [x9, #4]
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 8f
+    ldr x0, [x9, #STAT_SIZE_OFF]
+    b 9f
+8:  mov x0, #-1
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + STAT_STRUCT)
+    ret
+
+FN(heal_shm_short)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x1, hl_x_shm
+    bl hl_beside
+    mov x9, #32768
+    cmp x0, x9
+    b.hs 8f                         // none, too
+    str x0, [sp, #32]
+    mov x0, x20
+    bl SYM(wal_head_good)           // without a good head there is no WAL for br
+    cbz x0, 8f
+    ldr x9, [sp, #32]
+    cmp x9, #96
+    b.lo 1f
+    ldr x9, [x20, #DB_SHM]
+    cbz x9, 8f
+    mov x0, x20
+    bl SYM(wal_index_cut)
+    b 9f
+1:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(heal_shm_short)
+
+// hl_lost_frames(x0 = HL_CTX *) -> nothing. An older schema, a WAL with frames, and no index for them, for a command that
+// only looks or writes with --no-db: br indexes a copy of the frames, says what is wrong with them, and otherwise it is busy.
+.p2align 2
+hl_lost_frames:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: what is wrong, [sp, #48]: the length of the output before
+    mov x19, x0
+    ldr x9, [x19, #HL_EMIT_FAULT]
+    cbz x9, 9f
+    add x0, x19, #HL_DB
+    add x1, sp, #32
+    bl SYM(wal_frames_refused)
+    cbz x0, 1f
+    ldr x0, [x19, #HL_SU]
+    mov x1, #(1 | 32)               // REFUSE_KIND_CONFLICT | REFUSE_FAULT
+    add x2, sp, #32
+    bl SYM(open_refused)
+    b 9f
+1:  ldr x9, [x19, #HL_NO_DB]
+    cbz x9, 2f
+    ldr x0, [x19, #HL_SU]
+    mov x1, #(4 | 32)               // REFUSE_BUSY | REFUSE_FAULT
+    mov x2, #0
+    bl SYM(open_refused)
+    b 9f
+2:  add x0, x19, #HL_DB
+    add x1, x19, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cbnz x0, 9f
+    ldr x0, [x19, #HL_SU]
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, 9f
+    mov x0, x19
+    bl hl_emit_pm_unknown_notice
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    bl SYM(error_database_busy_recovery)
+    mov x1, x20
+    bl SYM(fault_keep)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+FN(heal_look_open)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: what is wrong with the frames
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #SU_DB]
+    ADDR x1, hl_x_shm
+    bl hl_beside
+    mov x9, #32768
+    cmp x0, x9
+    b.hs 8f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x0, [x19, #SU_DB]
+    mov x1, x21
+    bl SYM(heal_open_any_schema)
+    cbnz x0, 8f
+    ldr x0, [x19, #SU_DB]
+    mov x1, x21
+    bl SYM(heal_shm_short)
+    cbz x0, 8f
+    ldr x9, [x21, #DB_WAL]
+    cbz x9, 8f
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(wal_frames_refused)
+    cbnz x0, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 1f
+    mov x0, x19
+    mov x1, #(4 | 8)                // REFUSE_BUSY | REFUSE_WARN_ONLY
+    mov x2, #0
+    bl SYM(open_refused)
+    cbnz x0, 8f
+1:  mov x9, #0
+2:  ldr x10, [x21, x9]
+    str x10, [x20, x9]
+    add x9, x9, #8
+    cmp x9, #DB_SIZE
+    b.lo 2b
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(heal_look_open)
+RODATA
+hl_x_shm: .ascii "-shm"
+TEXT
+.p2align 2
+
+// hl_no_source(x0 = HL_CTX *) -> 2 with HL_AUDIT_ERR: there is nothing to rebuild the database from. NOT_MINE where br tries its migration first
+hl_no_source:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #HL_EFF_VER]
+    cmp x9, #13
+    b.hs 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_ns_1
+    ldr x0, [x19, #HL_EFF_VER]
+    bl SYM(out_u64)
+    HL_PUT hl_ns_2
+    ldr x0, [x19, #HL_EFF_VER]
+    bl SYM(out_u64)
+    HL_PUT hl_ns_3
+    mov x0, x20
+    add x1, x19, #HL_AUDIT_ERR
+    bl SYM(out_taken)
+    mov x0, #2
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// hl_source_refused(x0 = HL_CTX *) -> 2 with HL_AUDIT_ERR: the check before the import doesn't take issues.jsonl. NOT_MINE if it isn't that
+hl_source_refused:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x9, SYM(g_je_checked)
+    stp xzr, xzr, [x9]
+    ADDR x9, SYM(g_je_unread)
+    stp xzr, xzr, [x9]
+    str xzr, [x9, #16]
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    add x0, x19, #HL_JSONL_RAW
+    ldr x1, [x19, #HL_SU]
+    add x1, x1, #SU_JSONL
+    mov x2, #1
+    bl SYM(error_jsonl)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    ADDR x9, SYM(g_je_checked)
+    ldp x10, x11, [x9]
+    cbz x11, 8f
+    stp x10, x11, [x19, #HL_AUDIT_ERR]
+    mov x0, #2
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// hl_lines_checked(x0 = HL_CTX *) -> 0 with HL_UNPROVABLE: a line of issues.jsonl is no issue. 1: each of them is one, though the check before an
+// import refuses some. NOT_MINE if neither can be said. An empty id and an id that comes twice are asked for before
+hl_lines_checked:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    bl hl_source_refused
+    tbnz x0, #63, 9f
+    stp xzr, xzr, [x19, #HL_AUDIT_ERR]
+    mov x0, #1
+    ADDR x9, SYM(g_je_unread)
+    ldr x10, [x9]
+    cbz x10, 9f
+    mov x0, #NOT_MINE
+    ldr x10, [x9, #16]
+    cbz x10, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_unp_jl_pre
+    ADDR x9, SYM(g_je_unread)
+    ldp x0, x1, [x9, #8]
+    bl SYM(out_bytes)
+    HL_PUT hl_unp_jl_end
+    mov x0, x20
+    add x1, x19, #HL_UNPROVABLE
+    bl SYM(out_taken)
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// 1: heal_startup left a database of an older schema as it is, without words of its own. No command may answer from it then
+BSS_SYM(g_heal_left, 8, 3)
+
 // int64_t heal_startup(SETUP *su, int64_t emit_fault)
 // Returns:
 //   0        = proceed normally (schema 19, ignored command, or clean stale DB handed to Part 2 / existing path)
@@ -10215,8 +10566,36 @@ FN(heal_startup)
     cmp x0, #HP_CURRENT_19
     b.eq .Lhs_ok
     cmp x0, #HP_UNHANDLED
+    b.ne 104f
+    ldr x9, [x21, #HL_WAL_BROKEN]
+    cbz x9, .Lhs_ok
+    ldr x9, [x21, #HL_HDR_VER]
+    cmp x9, #HL_SCHEMA_VER
+    b.lo .Lhs_nm
+    b .Lhs_ok
+104:
+    cmp x0, #HP_UNHANDLED
     b.eq .Lhs_ok                    // let downstream / existing code handle corrupt DB or torn WAL
 
+    // `br` can't open it at all where the index is too short for its head, and never comes to the version
+    ldr x9, [x21, #HL_WAL_UNINDEXED]
+    cbz x9, 105f
+    str x0, [sp, #72]
+    ldr x0, [x19, #SU_DB]
+    add x1, x21, #HL_DB
+    bl SYM(heal_shm_short)
+    mov x9, x0
+    ldr x0, [sp, #72]
+    cbz x9, 105f
+    ldr x9, [x21, #HL_NO_DB]
+    cbz x9, .Lhs_ok                 // wal.S has the words
+    cbz x20, .Lhs_nm
+    mov x0, x19
+    mov x1, #(4 | 32)               // REFUSE_BUSY | REFUSE_FAULT
+    mov x2, #0
+    bl SYM(open_refused)
+    b .Lhs_nm
+105:
     // We have a non-19 schema! (HP_STALE or HP_NO_UPGRADE)
     // Must only emit errors if emit_fault != 0 (otherwise return NOT_MINE cleanly)
     mov x2, x0                      // save probe_rc in x2 across branch
@@ -10268,6 +10647,10 @@ FN(heal_startup)
     ldr x10, [x21, #HL_LOOSE_NS]
     cbnz x10, 205f
     bl SYM(line_cmd_id)
+    cmp x0, #CMD_WHERE
+    b.eq 204f
+    cmp x0, #CMD_INFO
+    b.eq 204f
     cmp x0, #CMD_CONFIG_LIST
     b.eq 204f
     cmp x0, #CMD_CONFIG_GET
@@ -10318,8 +10701,17 @@ FN(heal_startup)
     // If unindexed WAL has 0 frames (32B header-only), fsqlite reloads sqlite_master first: emit exact diag if malformed, else NOT_MINE!
     ldr x9, [x21, #HL_WAL_UNINDEXED]
     cbz x9, 305f
-    ldr x10, [x21, #HL_WAL_UNIDX_FRAMES]
-    cbnz x10, .Lhs_nm
+    ldr x10, [x21, #HL_WAL_SIZE]
+    cmp x10, #HL_WAL_HDR_SZ
+    b.eq 305f
+    bl hl_fast_open_disabled
+    cbnz x0, .Lhs_nm
+    ldp x0, x1, [x19, #SU_DB]
+    bl SYM(wal_marked)
+    cbz x0, .Lhs_nm
+    mov x0, x21
+    bl hl_lost_frames
+    b .Lhs_nm
 305: add x0, x21, #HL_DB
     add x1, x21, #HL_DIAG_ERR
     bl hl_validate_old_schema_diag
@@ -10331,6 +10723,9 @@ FN(heal_startup)
     b .Lhs_nm
 306: ldr x9, [x21, #HL_WAL_UNINDEXED]
     cbz x9, 307f
+    ldp x0, x1, [x19, #SU_DB]
+    bl SYM(wal_marked)
+    cbz x0, .Lhs_nm
     mov x0, x21
     bl hl_emit_obs_unindexed_fault
     b .Lhs_nm
@@ -10356,13 +10751,22 @@ FN(heal_startup)
     mov x0, x21
     bl hl_audit_stale
     cbnz x0, 400f
-    // Clean stale DB -> crash-safe rebuild from issues.jsonl into schema 19!
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbnz w9, 4000f
+    mov x0, x21
+    bl hl_no_source
+    b 400f
+4000: // Clean stale DB -> crash-safe rebuild from issues.jsonl into schema 19!
+    ldr x9, [x21, #HL_CMD_ID]
+    cmp x9, #CMD_INFO               // it lists what a rebuild leaves behind, and br leaves other files than the port: only br's refusals
+    b.eq 40005f
     mov x0, x21
     bl hl_rebuild_from_jsonl
     cbz x0, .Lhs_ok
     cmp x0, #1
     b.eq .Lhs_retry                 // DB or issues.jsonl moved before locks -> re-read from start!
-    b .Lhs_nm
+40005: mov x0, x21
+    bl hl_source_refused
 400: tbnz x0, #63, .Lhs_nm          // NOT_MINE (corrupt / reviewed v13..18 in-place migration / invalid JSONL)
     ldr x9, [x21, #HL_HAS_TORN_WAL]
     cbnz x9, .Lhs_nm                // aged refusal with torn WAL would quarantine before refusing -> NOT_MINE before touching disk!
@@ -10544,7 +10948,13 @@ FN(heal_startup)
     bl SYM(k_equal)
     ldr x20, [x21, #HL_EMIT_FAULT]
     cbz x0, .Lhs_begin
-5:  mov x0, #NOT_MINE
+5:  ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cmp x9, #0
+    cset x10, eq
+    ADDR x9, SYM(g_heal_left)
+    str x10, [x9]
+    mov x0, #NOT_MINE
 .Lhs_ret:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]

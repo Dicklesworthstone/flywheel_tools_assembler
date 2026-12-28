@@ -23,6 +23,7 @@
 #define S_IFMT     0xF000
 #define S_IFDIR    0x4000
 #define S_IFREG    0x8000
+#define S_IFLNK    0xA000
 
 // one file of the family
 #define FP_THERE   0
@@ -31,7 +32,8 @@
 #define FP_HASHED  24
 #define FP_PATH    32       /* STR */
 #define FP_HEX     48       /* 64 bytes */
-#define FP_SIZE    112
+#define FP_ERR     112      /* -errno, if there is no telling what it is */
+#define FP_SIZE    120
 #define RC_NPARTS  9
 
 #define RC_SU      0
@@ -51,13 +53,26 @@
 #define RC_OWNED   (RC_OWN + 8)
 #define RC_BAD     (RC_OWN + 16)           /* the pages aren't those of a sound file */
 #define RC_NULLED  (RC_OWN + 24)           /* an index has rows that its condition leaves out */
-#define RC_SIZE    (RC_OWN + 32)
+#define RC_IO      (RC_OWN + 32)           /* 1: the words in RC_FILE are an IO_ERROR's, 0: an INTERNAL_ERROR's */
+#define RC_FOLLOW  (RC_OWN + 64)           /* 1: a link counts as what it leads to */
+#define RC_WATCH   (RC_OWN + 40)           /* 1: how many names the files have isn't rc_lost's to say */
+#define RC_LINKED  (RC_OWN + 48)           /* 1: a file of the family has another name */
+#define RC_NO_DB   (RC_OWN + 56)
+#define RC_SIZE    (RC_OWN + 72)
 
 .macro RC_MODE dst, base
 #ifdef OS_MAC
     ldrh \dst, [\base, #STAT_MODE_OFF]
 #else
     ldr \dst, [\base, #STAT_MODE_OFF]
+#endif
+.endm
+
+.macro RC_LINKS dst, base
+#ifdef OS_MAC
+    ldrh \dst, [\base, #STAT_LINKS_OFF]
+#else
+    ldr \dst, [\base, #STAT_LINKS_OFF]
 #endif
 .endm
 
@@ -76,8 +91,26 @@
 .endm
 
 BSS_SYM(g_rc_asked, 8, 3)
+BSS_SYM(g_rc_watched, 8, 3)          // 1: rc_watch has nothing against the files. file.S asks
+BSS_SYM(g_rc_mended, 8, 3)           // 1: the WAL has only its header, and br would have made its index anew by now. wal.S asks
 
 RODATA
+rc_sqlite: .asciz "SQLite format 3"
+TEXT_LIT rc_pre0, "Sync conflict: "
+TEXT_LIT rc_pre1, "Sync conflict: Refusing schema preflight because the "
+TEXT_LIT rc_pre2, " path is not a regular file"
+TEXT_LIT rc_pre3, " changed before its no-follow schema-preflight handle could be opened: "
+TEXT_LIT rc_pre_hard, "I/O error: WAL-index recovery refuses hard-linked files"
+TEXT_LIT rc_pre_odd, "I/O error: WAL-index recovery refuses non-regular files"
+TEXT_LIT rc_pre_io, "Database error: I/O error: "
+TEXT_LIT rc_pre_open, "Database error: unable to open database file: '"
+TEXT_LIT rc_pre_quote, "'"
+rc_n_wal: .ascii "WAL"
+rc_n_shm: .ascii "SHM"
+TEXT_LIT rc_hard, "WAL-index recovery refuses hard-linked files"
+TEXT_LIT rc_sep, "/"
+TEXT_LIT rc_link, "refusing schema migration file-family symlink "
+TEXT_LIT rc_irregular, "schema migration family member is not a regular file: "
 TEXT_LIT rc_frames, "engine recovery refused before opening: WAL contains frames that may hold committed, uncheckpointed changes; close other database readers/writers and have the owning SQLite engine complete a truncating checkpoint before retrying; do not delete or replace the WAL or rebuild this database from JSONL"
 TEXT_LIT rc_again1, "automatic WAL index recovery already failed for this exact database family at stage "
 TEXT_LIT rc_again2, " ("
@@ -316,12 +349,19 @@ rc_look:
     add x20, x20, x19
     add x20, x20, #RC_PARTS
     str xzr, [x20, #FP_THERE]
-    mov x0, #AT_FDCWD
+    ldr x9, [x19, #RC_FOLLOW]
+    cbz x9, 3f
+    ldr x0, [x20, #FP_PATH]
+    add x1, x19, #RC_STAT
+    bl SYM(sys_stat)
+    b 4f
+3:  mov x0, #AT_FDCWD
     ldr x1, [x20, #FP_PATH]
     add x2, x19, #RC_STAT
     bl SYM(sys_statat)
-    cmn x0, #E_NOENT
+4:  cmn x0, #E_NOENT
     b.eq 1f
+    str x0, [x20, #FP_ERR]
     tbnz x0, #63, 2f
     add x9, x19, #RC_STAT
     RC_MODE w10, x9
@@ -342,6 +382,150 @@ rc_look:
     ldp x29, x30, [sp], #32
     ret
 
+// rc_odd(x0 = RC *, x1 = which file, behind an rc_look that gave -1) -> 3 with br's words for it in RC_FILE, and 1 in RC_IO if it is an IO_ERROR
+rc_odd:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x9, #FP_SIZE
+    mul x20, x1, x9
+    add x20, x20, x19
+    add x20, x20, #RC_PARTS
+    ldr x0, [x20, #FP_ERR]
+    cbnz x0, 3f
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ldr w9, [x20, #FP_MODE]
+    and w9, w9, #S_IFMT
+    cmp w9, #S_IFLNK
+    b.ne 1f
+    RC_PUT rc_link
+    b 2f
+1:  RC_PUT rc_irregular
+2:  mov x0, x19
+    mov x1, x20
+    bl rc_whole
+    mov x0, x21
+    add x1, x19, #RC_FILE
+    bl SYM(out_taken)
+    str xzr, [x19, #RC_IO]
+    mov x0, #3
+    b 9f
+3:  mov x1, x0
+    mov x0, x19
+    bl rc_os
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// rc_whole(x0 = RC *, x1 = a file's part): its name goes out as br has it, from the root and through no link
+rc_whole:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldp x19, x20, [x1, #FP_PATH]
+    mov x21, x20                    // where its last part begins
+1:  cbz x21, 2f
+    sub x9, x21, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #'/'
+    b.eq 2f
+    mov x21, x9
+    b 1b
+2:  add x0, x21, #2
+    bl SYM(arena_alloc)
+    cbnz x21, 3f
+    mov w9, #'.'
+    strb w9, [x0]
+    b 5f
+3:  mov x9, #0
+4:  ldrb w10, [x19, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    cmp x9, x21
+    b.lo 4b
+5:  add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 6f
+    ldp x0, x1, [sp, #48]
+    cmp x1, #1
+    b.eq 51f                        // the root itself ends with the slash
+    bl SYM(out_bytes)
+51: RC_PUT rc_sep
+    add x19, x19, x21
+    sub x20, x20, x21
+6:  mov x0, x19
+    mov x1, x20
+    bl SYM(out_bytes)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// rc_os(x0 = RC *, x1 = -errno) -> 3 with the system's reason in RC_FILE, and 1 in RC_IO
+rc_os:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, x1
+    add x1, x19, #RC_FILE
+    bl SYM(error_os)
+    cbz x0, 1f
+    stp xzr, xzr, [x19, #RC_FILE]   // no words: not ported
+1:  mov x9, #1
+    str x9, [x19, #RC_IO]
+    mov x0, #3
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// rc_opens(x0 = RC *, x1 = which file, one that is there) -> 0 if it can be read and has only one name, else 3 as rc_os
+rc_opens:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x9, #FP_SIZE
+    mul x9, x1, x9
+    add x9, x9, x19
+    ldr x0, [x9, #(RC_PARTS + FP_PATH)]
+    NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x20, x0
+    add x1, x19, #RC_STAT
+    bl SYM(sys_fstat)
+    mov x9, x0
+    mov x0, x20
+    mov x20, x9
+    bl SYM(sys_close)
+    mov x0, x20
+    cbnz x0, 8f
+    add x9, x19, #RC_STAT
+    RC_LINKS w10, x9
+    mov x0, #0
+    cmp x10, #1
+    b.eq 9f
+    ADDR x9, rc_hard
+    mov x10, #rc_hard_len
+    stp x9, x10, [x19, #RC_FILE]
+    mov x9, #1
+    str x9, [x19, #RC_IO]
+    mov x0, #3
+    b 9f
+8:  mov x1, x0
+    mov x0, x19
+    bl rc_os
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // rc_head(x0 = path, x1 = where to, x2 = how many bytes, 32 or 96) -> 0 if the file has them, else 1
 rc_head:
     stp x29, x30, [sp, #-48]!
@@ -350,7 +534,7 @@ rc_head:
     str x21, [sp, #32]
     mov x19, x1
     mov x20, x2
-    NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 8f
@@ -393,7 +577,8 @@ rc_sum:
     orr x0, x4, x3
     ret
 
-// rc_lost(RC *) -> 0 the index is fine, or it isn't for us to say; 1 it is lost and the WAL has more than its header; 2 lost, and only the header
+// rc_lost(RC *) -> 0 the index is fine, or it isn't for us to say; 1 it is lost and the WAL has more than its header; 2 lost, and only the header;
+// 3 a file of the family isn't one that br looks at: its words are in RC_FILE
 //   x19 RC  x20 the WAL's length  x21 its page size  x22 1 if its words begin with the high byte
 rc_lost:
     stp x29, x30, [sp, #-192]!
@@ -408,16 +593,35 @@ rc_lost:
     mov x0, x19
     mov x1, #1
     bl rc_look
-    cbnz x0, 7f
+    mov x1, #1
+    tbnz x0, #63, 5f
+    mov x22, x0                     // 1 if there is no WAL
     ldr x20, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
-    cmp x20, #32
-    b.lo 7f
-    mov x0, x19
+    cbnz x0, 11f
+    sub x9, x20, #1
+    cmp x9, #31
+    b.lo 7f                         // a torn one: others look after it
+11: mov x0, x19
     mov x1, #2
     bl rc_look
-    cmp x0, #1
-    b.eq 8f
-    cbnz x0, 7f
+    mov x1, #2
+    tbnz x0, #63, 5f
+    cbnz x22, 7f
+    cbz x0, 12f
+    cbz x20, 7f
+    b 8f
+12: ldr x9, [x19, #RC_WATCH]
+    cbnz x9, 13f
+    mov x0, x19
+    mov x1, #1
+    bl rc_opens
+    cbnz x0, 9f
+    cbz x20, 7f
+    mov x0, x19
+    mov x1, #2
+    bl rc_opens
+    cbnz x0, 9f
+13: cbz x20, 7f
     ldr x0, [x19, #(RC_PARTS + FP_SIZE + FP_PATH)]
     add x1, sp, #48
     mov x2, #32
@@ -527,6 +731,9 @@ rc_lost:
     cmp x10, x9
     b.hi 8f
 7:  mov x0, #0
+    b 9f
+5:  mov x0, x19
+    bl rc_odd
     b 9f
 8:  mov x0, #1
     mov x9, #2
@@ -981,6 +1188,101 @@ rc_prior:
     ldp x29, x30, [sp], #64
     ret
 
+// rc_wal(RC *): the WAL as br opens it to look at its length: a file with one name that can be read, else its SYNC_CONFLICT. Then it doesn't return
+rc_wal:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #1
+    bl rc_opens
+    cbz x0, 9f
+    mov x0, x19
+    ldp x1, x2, [x19, #RC_FILE]
+    bl rc_refuse
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// rc_sound(RC *) -> 1 if nothing but the index is wrong with a family whose WAL has only its header: one name for the database, no journal, and a
+// header that is one. Else br's private recovery fails, and says so with a path of its own
+rc_sound:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #0
+    bl rc_look
+    cbnz x0, 7f
+    add x9, x19, #RC_STAT
+    RC_LINKS w10, x9
+    cmp x10, #1
+    b.ne 7f
+    mov x0, x19
+    mov x1, #3
+    bl rc_look
+    cmp x0, #1
+    b.ne 7f                         // the recovery takes even an empty one away, and stumbles over that
+    ldr x0, [x19, #(RC_PARTS + FP_SIZE + FP_PATH)]
+    add x1, sp, #32
+    mov x2, #32
+    bl rc_head
+    cbnz x0, 7f
+    add x0, sp, #32
+    bl rc_is_head
+    cbz x0, 7f
+    mov x0, #1
+    b 9f
+7:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// rc_is_head(x0 = 32 bytes) -> 1 if they are the header of a WAL
+rc_is_head:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19]
+    rev w9, w9
+    mov w10, #0x0682
+    movk w10, #0x377f, lsl #16
+    sub w2, w9, w10
+    cmp w2, #1
+    b.hi 7f
+    ldr w9, [x19, #4]
+    rev w9, w9
+    mov w10, #0xe218                // 3007000
+    movk w10, #0x2d, lsl #16
+    cmp w9, w10
+    b.ne 7f
+    ldr w9, [x19, #8]
+    rev w9, w9
+    cmp w9, #512
+    b.lo 7f
+    mov w10, #65536
+    cmp w9, w10
+    b.hi 7f
+    sub w10, w9, #1
+    and w10, w10, w9
+    cbnz w10, 7f
+    mov x1, #24
+    bl rc_sum
+    ldr w9, [x19, #24]
+    rev w9, w9
+    ldr w10, [x19, #28]
+    rev w10, w10
+    lsl x10, x10, #32
+    orr x9, x9, x10
+    cmp x0, x9
+    cset x0, eq
+    b 9f
+7:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // rc_unread(x0 = RC *, x1 = -errno): br's IO_ERROR with the system's reason, behind the same two locks. Doesn't return
 rc_unread:
     stp x29, x30, [sp, #-32]!
@@ -1005,44 +1307,88 @@ rc_refuse:
     mov x3, #0
 // rc_says(.., x3 = 1): an IO_ERROR
 rc_says:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    str x3, [sp, #48]
+    str x21, [sp, #32]
+    mov x19, x1
+    mov x20, x2
+    mov x21, x3
+    bl rc_locks
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl rc_over
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// rc_over(x0 = p, x1 = n, x2 = 0 a SYNC_CONFLICT, 1 an IO_ERROR, 2 an INTERNAL_ERROR): ends the program with these words. Without words: not ported
+rc_over:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    cbz x1, 3f
     ADDR x9, SYM(g_ctx)
-    ldr x22, [x9, #CTX_OUT_LEN]
+    ldr x19, [x9, #CTX_OUT_LEN]
+    cmp x2, #1
+    b.eq 1f
+    b.hi 2f
+    bl SYM(error_sync_conflict)
+    b 21f
+1:  bl SYM(error_io)
+    b 21f
+2:  bl SYM(error_internal)
+21: tbnz x0, #63, 3f
+    mov x1, x19
+    bl SYM(fault_keep)
+3:  bl SYM(command_ends)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// rc_locks(RC *): the two locks that br takes before it looks, and the database itself. It returns if they can be had, and doesn't keep them
+rc_locks:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
     ldr x0, [x19, #RC_SU]
     mov x1, #HOLD_TWO
     add x2, x19, #RC_HOLD
     bl SYM(hold_take)
-    cbnz x0, 1f
+    cbnz x0, 2f
     add x0, x19, #RC_HOLD
     bl SYM(hold_drop)
-    ldr x0, [x19, #RC_SU]
+    mov x0, #SU_SIZE                // the setup may not know yet that there is a database, or can't read it
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x9, [x19, #RC_SU]
+    mov x10, #0
+1:  ldr x11, [x9, x10]
+    str x11, [x21, x10]
+    add x10, x10, #8
+    cmp x10, #SU_SIZE
+    b.lo 1b
+    mov w9, #1
+    str w9, [x21, #SU_HAS_DB]
+    mov x0, x21
     add x1, x19, #RC_TMP
     bl SYM(file_check_db_lock_err)
-    cbz x0, 2f
+    cbz x0, 9f
     ldp x0, x1, [x19, #RC_TMP]
     bl SYM(error_config)
-    b 1f
-2:  mov x0, x20
-    mov x1, x21
-    ldr x9, [sp, #48]
-    cbnz x9, 21f
-    bl SYM(error_sync_conflict)
-    b 1f
-21: bl SYM(error_io)
-1:  tbnz x0, #63, 3f
-    mov x1, x22
+2:  tbnz x0, #63, 3f
+    mov x1, x20
     bl SYM(fault_keep)
 3:  bl SYM(command_ends)
-    ldp x21, x22, [sp, #32]
+9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #48
     ret
 
 // rc_var(x0 = p, x1 = end) -> x0 the number, x1 behind it, or 0 if it doesn't end before the end
@@ -1505,6 +1851,691 @@ rc_unsound:
     ldp x29, x30, [sp], #48
     ret
 
+// rc_looks(x0 = 1 if the environment takes the quick way of reading away) -> 1 for a command that only looks: br mends nothing before it
+rc_looks:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: LINE
+    mov x20, x0
+    bl SYM(line_cmd_id)
+    tbnz x0, #63, 8f
+    mov x19, x0
+    cmp x19, #CMD_SYNC
+    b.eq 5f
+    cbnz x20, 8f
+    ADDR x1, rc_reads
+    bl rc_among
+    cbz x0, 8f
+    cmp x19, #CMD_LABEL_LIST
+    b.ne 1f
+    mov x0, x19
+    add x1, sp, #32
+    bl rc_line
+    cbnz x0, 8f
+    ldr w9, [sp, #(32 + L_NWORDS)]
+    cbnz w9, 8f
+1:  mov w0, #OPT_NO_AUTO_IMPORT
+    bl SYM(line_global)
+    cbz x0, 8f
+    mov w0, #OPT_NO_AUTO_FLUSH
+    bl SYM(line_global)
+    cbz x0, 8f
+    b 7f
+5:  mov x0, x19
+    add x1, sp, #32
+    bl rc_line
+    cbnz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_STATUS
+    bl SYM(line_flag)
+    cbnz x0, 7f
+    add x0, sp, #32
+    mov w1, #OPT_RECONCILE
+    bl SYM(line_flag)
+    cbz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_DRY_RUN
+    bl SYM(line_flag)
+    cbz x0, 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t recover_ours(const char *db, size_t n) -> 1 if the engine's two files beside the database, -fsqlite-ns-gate and -use, aren't both there, or if they name this database. 0:
+// they name another one, as in a copied tracker, or none
+BSS_SYM(g_rc_unwritten, 8, 3)       // 1: that record is empty, and the WAL has lost its index
+FN(recover_ours)
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: the record, [sp, #96]: what it should say behind its first 10 bytes, [sp, #128]: STAT_STRUCT
+    mov x19, x0
+    mov x20, x0
+    mov x21, x1
+    add x0, x21, #32
+    bl SYM(arena_alloc)
+    mov x9, #0
+1:  ldrb w10, [x20, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    cmp x9, x21
+    b.lo 1b
+    mov x20, x0
+    add x21, x0, x21
+    ADDR x9, rc_gate
+    ldp x10, x11, [x9]
+    stp x10, x11, [x21]
+    str xzr, [x21, #16]
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 7f
+    ADDR x9, rc_use
+    ldp x10, x11, [x9]
+    stp x10, x11, [x21]
+    mov x0, x20
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 7f
+    cbnz x0, 8f
+    ldr x9, [sp, #(128 + STAT_SIZE_OFF)]
+    cbz x9, 5f
+    cmp x9, #40
+    b.ne 8f
+    mov x0, x20
+    add x1, sp, #48
+    mov x2, #32
+    bl rc_head
+    cbnz x0, 8f
+    strb wzr, [x21]                 // the database itself
+    mov x0, x20
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    cbnz x0, 8f
+#ifdef OS_MAC
+    ldrsw x9, [sp, #128]            // st_dev
+#else
+    ldr x9, [sp, #128]
+#endif
+    ldr x10, [sp, #(128 + STAT_INO_OFF)]
+    rev x9, x9
+    rev x10, x10
+    stp x9, x10, [sp, #96]
+    add x0, sp, #48
+    ADDR x1, rc_use_head
+    mov x2, #10
+    bl SYM(k_equal)
+    cbz x0, 8f
+    add x0, sp, #58
+    add x1, sp, #96
+    mov x2, #16
+    bl SYM(k_equal)
+    b 9f
+5:  ADDR x9, rc_s2             // an empty record is written by whoever comes first: ours, unless the WAL has lost its index
+    ldr w9, [x9]
+    str w9, [x21]
+    strb wzr, [x21, #4]
+    mov x0, x20
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    cbz x0, 7f
+    ADDR x9, rc_s1
+    ldr w9, [x9]
+    str w9, [x21]
+    mov x0, x20
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    cbnz x0, 7f
+    ldr x9, [sp, #(128 + STAT_SIZE_OFF)]
+    cmp x9, #32
+    b.lo 7f
+    ADDR x9, SYM(g_rc_unwritten)
+    mov x10, #1
+    str x10, [x9]
+    b 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
+    ret
+END(recover_ours)
+RODATA
+rc_env_db: .asciz "FSQLITE_TRUSTED_UNIX_DATABASE"
+rc_env_gid: .asciz "FSQLITE_TRUSTED_UNIX_GID"
+TEXT
+// rc_ledger(const char *db, size_t n) -> 1 if its -fsqlite-ns-use is longer than one record
+rc_ledger:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, x1, #32
+    bl SYM(arena_alloc)
+    mov x9, #0
+1:  cmp x9, x20
+    b.hs 2f
+    ldrb w10, [x19, x9]
+    strb w10, [x0, x9]
+    add x9, x9, #1
+    b 1b
+2:  ADDR x9, rc_use
+    ldp x10, x11, [x9]
+    add x9, x0, x20
+    stp x10, x11, [x9]
+    add x1, sp, #48
+    bl SYM(sys_stat)
+    mov x9, x0
+    mov x0, #0
+    cbnz x9, 3f
+    ldr x9, [sp, #(48 + STAT_SIZE_OFF)]
+    cmp x9, #40
+    cset x0, hi
+3:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+// rc_trusted() -> 1 if one of the two is set
+rc_trusted:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x0, rc_env_db
+    bl SYM(env_find)
+    cbnz x0, 1f
+    ADDR x0, rc_env_gid
+    bl SYM(env_find)
+1:  cmp x0, #0
+    cset x0, ne
+    ldp x29, x30, [sp], #16
+    ret
+TEXT_LIT rc_unable, "unable to open database file: '"
+// int64_t recover_unable(const char *db, size_t n, STR *said) -> 1 and br's words, if the database has other names and the engine's files name another
+// one. 2 if it has other names, and br can read it. 3 if its WAL has other names, or that isn't known. Else 0
+FN(recover_unable)
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR, [sp, #64]: STAT_STRUCT
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    add x0, x1, #32
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #0
+3:  ldrb w10, [x19, x9]
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    cmp x9, x20
+    b.lo 3b
+    ADDR x9, rc_dash_wal
+    ldr x9, [x9]
+    add x10, x22, x20
+    str x9, [x10]
+    mov x0, x22
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    mov x22, x0
+    bl rc_trusted
+    cbnz x0, 5f
+    cbnz x22, 4f
+    add x9, sp, #64
+    RC_LINKS w10, x9
+    cmp w10, #1
+    mov x0, #3
+    b.hi 9f
+4:  mov x0, x19
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cbnz x0, 7f
+    add x9, sp, #64
+    RC_LINKS w10, x9
+    cmp w10, #1
+    b.ls 7f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(recover_ours)
+    cbnz x0, 6f
+    ADDR x9, SYM(g_rc_unwritten)
+    ldr x9, [x9]
+    mov x0, #3
+    cbnz x9, 9f
+5:  ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ADDR x0, rc_unable
+    mov x1, #rc_unable_len
+    bl SYM(out_bytes)
+    stp x19, x20, [sp, #48]
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(path_real)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, rc_quote
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x0, x22
+    mov x1, x21
+    bl SYM(out_taken)
+    mov x0, #1
+    b 9f
+6:  mov x0, #2
+    b 9f
+7:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+END(recover_unable)
+RODATA
+rc_quote: .ascii "'"
+rc_dash_wal: .asciz "-wal"
+    .zero 3
+rc_gate: .asciz "-fsqlite-ns-gate"
+    .zero 7
+rc_use: .asciz "-fsqlite-ns-use"
+rc_use_head: .ascii "FSQLNS01\001\001"
+TEXT
+
+// rc_watch(RC *) -> 0 if the program may go on and read the files itself, 1 if br can't read them: its words are kept, or it isn't ported.
+// storage/sqlite.rs, missing_read_only_wal_index: the -shm first, and the -wal only where there is no -shm
+//   x19 RC  x20 which file  x21 where the output began  x22 1 if the database itself has another name
+rc_watch:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    mov x1, #0
+    bl rc_look
+    cbnz x0, 7f
+    mov x0, x19
+    bl rc_names
+    ldr x22, [x19, #RC_LINKED]
+    str xzr, [x19, #RC_LINKED]      // the database's counts only if the engine's files name another one
+    ldr x9, [x19, #RC_NO_DB]
+    cbz x9, 10f
+    mov x0, x19                     // with --no-db, a file that is no database, or that nobody can read, is for others
+    bl rc_magic
+    cbz x0, 7f
+    ldr x0, [x19, #(RC_PARTS + FP_PATH)]
+    NUMBER w1, (O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 7f                // .. or that br can't open to write
+    bl SYM(sys_close)
+10: mov x20, #2
+1:  mov x0, x19
+    mov x1, x20
+    bl rc_look
+    cbz x0, 2f
+    tbz x0, #63, 4f
+    mov x9, #FP_SIZE
+    madd x9, x20, x9, x19
+    ldr x9, [x9, #(RC_PARTS + FP_ERR)]
+    cbnz x9, 6f
+    ldr x9, [x19, #RC_NO_DB]        // beside an older schema br may read through a link that leads to a file: not ported
+    cbnz x9, 12f
+    mov x0, x19
+    bl rc_newest
+    cbnz x0, 12f
+    mov x0, x19                     // and without a WAL nothing asks for its index
+    mov x1, #1
+    bl rc_look
+    cmp x0, #1
+    b.eq 7f
+    cbnz x0, 13f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
+    cmp x9, #32
+    b.hs 13f
+    mov x9, #FP_SIZE                // br answers. The port does beside a link, and has other words where a folder is
+    madd x9, x20, x9, x19
+    ldr w9, [x9, #(RC_PARTS + FP_MODE)]
+    and w9, w9, #S_IFMT
+    cmp w9, #S_IFDIR
+    b.eq 6f
+    b 7f
+13: mov x9, #FP_SIZE
+    madd x9, x20, x9, x19
+    ldr x0, [x9, #(RC_PARTS + FP_PATH)]
+    add x1, x19, #RC_STAT
+    bl SYM(sys_stat)
+    cbnz x0, 12f
+    add x9, x19, #RC_STAT
+    RC_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.eq 6f
+12: RC_PUT rc_pre1
+    mov x0, x20
+    bl rc_named
+    RC_PUT rc_pre2
+    b 5f
+2:  mov x0, x19
+    bl rc_names
+    mov x9, #FP_SIZE
+    madd x9, x20, x9, x19
+    ldr x0, [x9, #(RC_PARTS + FP_PATH)]
+    NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbz x0, #63, 3f
+    add x1, sp, #48
+    bl SYM(error_os)
+    cbnz x0, 6f
+    RC_PUT rc_pre0
+    mov x0, x20
+    bl rc_named
+    RC_PUT rc_pre3
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    b 5f
+3:  bl SYM(sys_close)
+    ldp x0, x1, [x19, #(RC_PARTS + FP_PATH)]
+    bl SYM(recover_ours)
+    cbz x0, 30f
+    cmp x20, #2
+    b.eq 35f
+    mov x0, x19                     // it finds out by itself what the WAL has. An empty -journal stops its private copy, with a path made by chance: not ported
+    mov x1, #3
+    bl rc_look
+    mov x22, x0
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
+    cmp x9, #32
+    b.lo 39f
+    ldp x0, x1, [x19, #(RC_PARTS + FP_PATH)]
+    bl rc_ledger                    // .. and so does a list of more than one database without its gate
+    cbnz x0, 6f
+39: cbnz x22, 7f
+    ldr x9, [x19, #(RC_PARTS + 3 * FP_SIZE + FP_LEN)]
+    cbnz x9, 7f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
+    cmp x9, #32
+    b.lo 7f
+    b 6f
+35:
+    mov x22, #0                     // .. and how many names the database has doesn't matter
+    b 31f
+30: cbz x22, 31f
+    str x22, [x19, #RC_LINKED]
+31: cmp x20, #2
+    b.eq 20f
+    // no -shm: the engine makes none for a file that it may only read, so it can't read one with a WAL. For an older schema the migration's own
+    // look comes first, if nothing is to be written
+    cbnz x22, 32f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
+    cmp x9, #32
+    b.lo 7f
+    ldr x9, [x19, #RC_NO_DB]
+    cbnz x9, 33f
+    mov x0, x19
+    bl rc_newest
+    cbnz x0, 32f
+    mov x0, x19                     // an empty -journal: br's copy of the database fails there, not ported
+    mov x1, #3
+    bl rc_look
+    cbnz x0, 36f
+    ldr x9, [x19, #(RC_PARTS + 3 * FP_SIZE + FP_LEN)]
+    cbz x9, 6f
+36: ldr x9, [x19, #RC_SU]           // the port looks at an issues.jsonl that isn't a file before it looks at the older schema, br behind it
+    ldr x1, [x9, #SU_JSONL]
+    cbz x1, 34f
+    mov x0, #AT_FDCWD
+    add x2, x19, #RC_STAT
+    bl SYM(sys_statat)
+    cbnz x0, 34f
+    add x9, x19, #RC_STAT
+    RC_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 6f
+34: mov x0, x19
+    bl rc_lease
+    cbnz x0, 6f
+    b 7f
+32: ldr x9, [x19, #RC_NO_DB]
+    cbnz x9, 33f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.ne 35f
+    ldr x9, [x19, #RC_SU]           // sync --status warns of the database, and then has words of its own for an issues.jsonl that isn't a file
+    ldr x1, [x9, #SU_JSONL]
+    cbz x1, 35f
+    mov x0, #AT_FDCWD
+    add x2, x19, #RC_STAT
+    bl SYM(sys_statat)
+    cbnz x0, 35f
+    add x9, x19, #RC_STAT
+    RC_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 6f
+35: mov x0, x19
+    bl rc_lease
+    cbnz x0, 6f
+33: RC_PUT rc_pre_open
+    mov x0, x19
+    add x1, x19, #RC_PARTS
+    bl rc_whole
+    RC_PUT rc_pre_quote
+5:  mov x0, x21
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldr x0, [x19, #RC_SU]
+    mov x1, #32                     // REFUSE_FAULT
+    add x2, sp, #48
+    bl SYM(open_refused)
+6:  mov x0, #1
+    b 9f
+4:  cmp x20, #2
+    b.ne 7f                         // neither of them
+    mov x20, #1
+    b 1b
+20: // there is a -shm, a file: what it says counts, and the WAL may even be a link, unless the index is lost
+    cbnz x22, 32b
+    mov x9, #1
+    str x9, [x19, #RC_WATCH]
+    mov x0, x19
+    mov x1, #1
+    bl rc_look
+    cmp x0, #1
+    b.eq 7f
+    cbz x0, 21f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_MODE)]
+    and w9, w9, #S_IFMT
+    cmp w9, #S_IFDIR
+    b.ne 25f
+    mov x0, #-E_ISDIR               // whatever the index says
+    b 24f
+25: mov x9, #1
+    str x9, [x19, #RC_FOLLOW]
+    mov x0, x19
+    mov x1, #1
+    bl rc_look
+    cbnz x0, 6b                     // it leads to nothing that can be read: not ported
+    mov x0, x19
+    bl rc_lost
+    str xzr, [x19, #RC_FOLLOW]
+    cbz x0, 22f
+    RC_PUT rc_pre_odd
+    b 5b
+22: ldr x9, [x19, #RC_NO_DB]
+    cbnz x9, 7f
+    mov x0, x19
+    bl rc_newest
+    cbz x0, 6b                      // an older schema: not ported
+    b 7f
+21: mov x0, x19
+    bl rc_names
+    ldr x0, [x19, #(RC_PARTS + FP_SIZE + FP_PATH)]
+    NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbz x0, #63, 23f
+24: add x1, sp, #48
+    bl SYM(error_os)
+    cbnz x0, 6b
+    RC_PUT rc_pre_io
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    b 5b
+23: bl SYM(sys_close)
+    ldr x9, [x19, #RC_LINKED]
+    cbz x9, 7f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
+    cmp x9, #32
+    b.lo 7f
+    ldr x9, [x19, #(RC_PARTS + 2 * FP_SIZE + FP_LEN)]
+    cmp x9, #96                     // too short to say anything: lost for br, whatever the port calls it
+    b.lo 26f
+    mov x0, x19
+    bl rc_lost
+    cbz x0, 7f
+26:
+    RC_PUT rc_pre_hard
+    b 5b
+7:  ADDR x9, SYM(g_rc_watched)
+    mov x10, #1
+    str x10, [x9]
+7:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// rc_magic(RC *) -> 1 if the database begins as one
+rc_magic:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    // [sp, #16]: its first 96 bytes
+    ldr x0, [x0, #(RC_PARTS + FP_PATH)]
+    add x1, sp, #16
+    mov x2, #96
+    bl rc_head
+    mov x9, x0
+    mov x0, #0
+    cbnz x9, 9f
+    add x0, sp, #16
+    ADDR x1, rc_sqlite
+    mov x2, #16
+    bl SYM(k_equal)
+9:  ldp x29, x30, [sp], #112
+    ret
+
+// rc_beyond(RC *) -> 1 if the index is one that SQLite could have written but for this: more of its frames are written back than there are. The
+// engine makes that one anew only in a copy, and stumbles: wal.S has its words
+rc_beyond:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    // [sp, #16]: the index's first 104 bytes
+    ldr x0, [x0, #(RC_PARTS + 2 * FP_SIZE + FP_PATH)]
+    add x1, sp, #16
+    mov x2, #104
+    bl rc_head
+    mov x9, x0
+    mov x0, #0
+    cbnz x9, 9f
+    ldr w9, [sp, #16]
+    mov w10, #0xe218                // 3007000
+    movk w10, #0x2d, lsl #16
+    cmp w9, w10
+    b.ne 9f
+    ldrb w9, [sp, #(16 + 12)]
+    cmp w9, #1
+    b.hi 9f
+    ldr w9, [sp, #(16 + 96)]
+    ldr w10, [sp, #(16 + 16)]
+    cmp w9, w10
+    b.ls 9f
+    add x0, sp, #16
+    mov x1, #40
+    mov x2, #0
+    bl rc_sum
+    ldr x9, [sp, #(16 + 40)]
+    cmp x0, x9
+    cset x0, eq
+9:  ldp x29, x30, [sp], #128
+    ret
+
+// rc_newest(RC *) -> 1 if the database's own header names the schema of today
+rc_newest:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    // [sp, #16]: its first 96 bytes
+    ldr x0, [x0, #(RC_PARTS + FP_PATH)]
+    add x1, sp, #16
+    mov x2, #96
+    bl rc_head
+    mov x9, x0
+    mov x0, #0
+    cbnz x9, 9f
+    ldr w9, [sp, #(16 + 60)]
+    rev w9, w9
+    cmp w9, #19
+    cset x0, eq
+9:  ldp x29, x30, [sp], #112
+    ret
+
+// rc_lease(RC *) -> 0, or 1 if the lease of those that have the database open can't be taken: br warns of that, and then can't take the lock
+rc_lease:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ldr x0, [x19, #RC_SU]
+    mov x1, #HOLD_OPENERS_SH
+    add x2, x19, #RC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 8f
+    add x0, x19, #RC_HOLD
+    bl SYM(hold_drop)
+    mov x0, #0
+    b 9f
+8:  ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_OUT_LEN]
+    mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// rc_names(RC *): behind rc_look, that this file has more than one name (leaf)
+rc_names:
+    add x9, x0, #RC_STAT
+    RC_LINKS w10, x9
+    cmp x10, #1
+    b.eq 1f
+    mov x10, #1
+    str x10, [x0, #RC_LINKED]
+1:  ret
+
+// rc_named(x0 = which file): WAL or SHM goes out
+rc_named:
+    ADDR x9, rc_n_wal
+    ADDR x10, rc_n_shm
+    cmp x0, #1
+    csel x0, x9, x10, eq
+    mov x1, #3
+    b SYM(out_bytes)
+
 // void recover_startup(const SETUP *setup, uint64_t disabled): only SU_DB of the setup has to be known, and whether there is a database at all is
 // setup_no_db's to say. disabled: 1 if BR_DISABLE_READ_ONLY_FAST_OPEN is set. It returns if the program may go on
 FN(recover_startup)
@@ -1521,14 +2552,15 @@ FN(recover_startup)
     mov x21, x1
     ldr x9, [x20, #(SU_DB + 8)]
     cbz x9, 9f
-    bl SYM(setup_no_db)
-    cbnz x0, 9f
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbnz x9, #1, 9f                 // F_NO_DB, for a command that reads no settings
     mov x0, #RC_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
+    bl SYM(setup_no_db)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    ubfx x9, x9, #1, #1             // F_NO_DB, for a command that reads no settings
+    orr x9, x9, x0
+    str x9, [x19, #RC_NO_DB]
     str x20, [x19, #RC_SU]
     mov x20, #0
 1:  mov x9, #FP_SIZE
@@ -1543,13 +2575,37 @@ FN(recover_startup)
     add x20, x20, #1
     cmp x20, #RC_NPARTS
     b.lo 1b
+    ldr x9, [x19, #RC_NO_DB]
+    cbz x9, 7f
+    bl SYM(open_refused_disposition)
+    cmp x0, #1                      // it changes something: br looks for a pending merge even then
+    b.ne 9f
+    b 71f
+7:  mov x0, x21
+    bl rc_looks
+    cbz x0, 10f
+71:
     mov x0, x19
+    bl rc_watch
+    cbnz x0, 8f
+    b 9f
+10: mov x0, x19
     bl rc_lost
     cbz x0, 9f
     mov x20, x0
     mov x0, x21
     bl rc_asks
     cbz x0, 9f
+    cmp x20, #3
+    b.ne 11f
+    ldp x0, x1, [x19, #RC_FILE]     // before any lock
+    ldr x9, [x19, #RC_IO]
+    mov x10, #1
+    cmp x9, #0
+    cinc x2, x10, eq
+    bl rc_over
+11: mov x0, x19
+    bl rc_wal
     cmp x20, #1
     b.ne 2f
     mov x0, x19
@@ -1557,6 +2613,11 @@ FN(recover_startup)
     mov x2, #rc_frames_len
     bl rc_refuse
 2:  mov x0, x19
+    bl rc_beyond
+    cbnz x0, 9f
+    mov x0, x19
+    bl rc_locks
+    mov x0, x19
     bl rc_prior
     tbnz x0, #63, 8f
     cbz x0, 3f
@@ -1578,7 +2639,19 @@ FN(recover_startup)
     mov x0, x19
     ldp x1, x2, [x19, #RC_TMP]
     bl rc_refuse
-3:  mov x0, x19
+3:  bl rc_trusted                   // br's private recovery fails then
+    cbnz x0, 8f
+    ldr x9, [x19, #RC_SU]           // .. and where the engine has written down more than one database, too
+    ldp x0, x1, [x9, #SU_DB]
+    bl rc_ledger
+    cbnz x0, 8f
+    mov x0, x19
+    bl rc_sound
+    cbz x0, 8f
+    ADDR x9, SYM(g_rc_mended)       // rc_unsound opens the database as well
+    mov x10, #1
+    str x10, [x9]
+    mov x0, x19
     bl rc_unsound
     cbz x0, 9f
 8:  bl SYM(command_ends)

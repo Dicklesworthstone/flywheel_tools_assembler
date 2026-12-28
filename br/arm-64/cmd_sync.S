@@ -6472,7 +6472,10 @@ sy_check_db_write_health:
 33: mov x0, x21
     bl SYM(sys_close)
 
-41: // If schema has user-added indexes on flush-modified tables, defer to NOT_MINE
+41: mov x0, x24
+    add x1, x19, #SY_SETUP
+    bl SYM(mend_look)
+    // If schema has user-added indexes on flush-modified tables, defer to NOT_MINE
     ldr w9, [x24, #DB_FLAGS]
     tbnz w9, #6, 9f                 // DBF_ADDED_FLUSH_UNSAFE
     // Save opened DB for .Lf_with_db and verify required tables/indexes (Use::Flush) BEFORE locking!
@@ -7132,56 +7135,6 @@ sy_certify_clean_retention:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// sy_ensure_db_meta(x0 = SY_CTX *sc): re-opens live beads.db and seeds any missing default metadata / witness rows (zero I/O if intact).
-.p2align 2
-sy_ensure_db_meta:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    // [sp, #32..95]: CHANGE (64B)
-    mov x19, x0
-    ldr x9, [x19, #SY_OPTS]
-    tbnz x9, #SO_B_NO_DB, 9f
-    ldr x9, [x19, #SY_DB]
-    cbz x9, 9f
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    mov x20, x0
-    ldr x0, [x19, #(SY_SETUP + SU_DB)]
-    mov x1, x20
-    bl SYM(db_open)
-    cbnz x0, 9f
-    mov x0, #PG_SIZE
-    bl SYM(arena_alloc)
-    mov x1, x0
-    str x1, [sp, #32]               // CH_PAGER
-    mov x0, x20
-    bl SYM(pager_open)
-    cbnz x0, 9f
-    str x20, [sp, #40]              // CH_DB
-    add x9, x19, #SY_SETUP
-    str x9, [sp, #48]               // CH_SETUP
-    stp xzr, xzr, [sp, #56]         // CH_ACTOR
-    ldp x9, x10, [x19, #SY_NOW]
-    stp x9, x10, [sp, #72]          // CH_NOW
-    str xzr, [sp, #88]              // CH_WISH
-    add x0, sp, #32
-    bl SYM(change_ensure_meta)
-    cmp x0, #1
-    b.ne 9f
-    add x0, x19, #SY_SETUP
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
-    add x2, x19, #SY_HOLD
-    bl SYM(hold_take)
-    cbnz x0, 9f
-    ldr x0, [sp, #32]
-    add x1, x19, #SY_SETUP
-    add x2, x19, #SY_HOLD
-    bl SYM(pager_commit)
-9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #112
     ret
 
@@ -8523,11 +8476,7 @@ sy_run_flush_only:
 .Lf_ret:
     mov x22, x0
     cbz x28, 99f
-    cmn x22, #1
-    b.eq 98f
-    mov x0, x19
-    bl sy_ensure_db_meta
-98: add x0, x19, #SY_HOLD
+    add x0, x19, #SY_HOLD
     bl SYM(hold_drop)
 99: mov x0, x22
     ldp x27, x28, [sp, #80]

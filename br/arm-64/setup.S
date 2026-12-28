@@ -6225,11 +6225,12 @@ s_is_ours_ro:
     cmp w13, #S_IFREG
     b.ne 1f
     cmp w11, #1
-    b.ne 1f
-    cmp w12, w24
+    b.eq 4f
+    tbz w3, #1, 1f                  // bit 1: the caller looks after other names, w11 is their number
+4:  cmp w12, w24
     b.ne 1f
     mov w14, #0600
-    cbz w3, 3f
+    tbz w3, #0, 3f
     mov w14, #0400
 3:  and w13, w9, w14
     cmp w13, w14
@@ -6529,16 +6530,43 @@ s_beside_dir:
     add x2, sp, #144
     ldr w3, [sp, #96]
     ubfx w3, w3, #7, #1
+    orr w3, w3, #2
     bl s_is_ours_ro
+    cbz x0, 8f
+    cmp x0, #2
+    b.eq 5f
+    cmp w11, #1
+    b.eq 5f
+    // it has other names. br reads such a WAL, and never writes beside one
+    ldr w9, [sp, #96]
+    ldrb w10, [x25, x28]
+    cbz w10, 2011f
+    tbz w9, #7, 8f
+    b 5f
+2011: // the database: br reads it unless the engine's own files name another one. It writes it only if there is no such record, and then under both names:
+    // the port would put a new file in the place of one of them
+    tbz w9, #7, 8f
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldp x0, x1, [sp, #128]
+    bl SYM(recover_ours)
     cbz x0, 8f
     b 5f
 
-20: // -shm: must be owned regular nlink==1 mode 0600 (or orphan when db_mode == 0)
+20: // -shm: must be owned regular nlink==1 mode 0600 (or orphan when db_mode == 0). br reads one with other names, and never writes beside it
     cbz w26, 285f
     mov x0, x20
     mov x1, x25
     add x2, sp, #144
-    bl s_is_ours
+    ldr w3, [sp, #96]
+    ubfx w3, w3, #7, #1
+    lsl w3, w3, #1
+    bl s_is_ours_ro
     cbz x0, 8f
     b 5f
 
@@ -6912,59 +6940,24 @@ s_beside_dir:
 // Component 6: Command Classification Helpers & setup_open
 // ============================================================================
 
-// int64_t setup_cmd_is_routed(int64_t cmd_id): 1 if command uses routes.jsonl / town.json, else 0
+RODATA
+s_routed:
+    .byte CMD_SHOW, CMD_COMMENTS, CMD_COMMENTS_LIST, CMD_COMMENTS_ADD, CMD_UPDATE, CMD_CLOSE, CMD_REOPEN, CMD_DELETE, CMD_DEFER, CMD_UNDEFER, CMD_GRAPH
+    .byte CMD_LABEL_LIST, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_DEP_ADD, CMD_DEP_REMOVE, CMD_DEP_LIST, CMD_DEP_TREE, CMD_AUDIT_LOG, CMD_LINT, 255
+TEXT
+
+// int64_t setup_cmd_is_routed(int64_t cmd_id): 1 if routes.jsonl says in which tracker this command looks for the ids of its line, else 0
 FN(setup_cmd_is_routed)
 s_cmd_is_routed:
-    tbnz x0, #63, 8f                // -1 -> not routed
-    cmp x0, #CMD_SHOW
-    b.eq 7f
-    cmp x0, #CMD_COMMENTS
-    b.eq 7f
-    cmp x0, #CMD_COMMENTS_LIST
-    b.eq 7f
-    cmp x0, #CMD_COMMENTS_ADD
-    b.eq 7f
-    cmp x0, #CMD_UPDATE
-    b.eq 7f
-    cmp x0, #CMD_CLOSE
-    b.eq 7f
-    cmp x0, #CMD_REOPEN
-    b.eq 7f
-    cmp x0, #CMD_DELETE
-    b.eq 7f
-    cmp x0, #CMD_DEFER
-    b.eq 7f
-    cmp x0, #CMD_UNDEFER
-    b.eq 7f
-    cmp x0, #CMD_GRAPH
-    b.eq 7f
-    cmp x0, #CMD_LABEL_LIST
-    b.eq 7f
-    cmp x0, #CMD_LABEL_ADD
-    b.eq 7f
-    cmp x0, #CMD_LABEL_REMOVE
-    b.eq 7f
-    cmp x0, #CMD_DEP
-    b.eq 7f
-    cmp x0, #CMD_AUDIT
-    b.eq 7f
-    cmp x0, #CMD_GATE
-    b.eq 7f
-    cmp x0, #CMD_DEP_ADD
-    b.lo 1f
-    cmp x0, #CMD_DEP_CYCLES
-    b.ls 7f
-1:  cmp x0, #CMD_AUDIT_RECORD
-    b.lo 2f
-    cmp x0, #CMD_AUDIT_SUMMARY
-    b.ls 7f
-2:  cmp x0, #CMD_GATE_REPORT
-    b.lo 8f
-    cmp x0, #CMD_GATE_LIST
-    b.ls 7f
-8:  mov x0, #0
+    ADDR x9, s_routed
+1:  ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 2f
+    cmp x10, x0
+    b.ne 1b
+    mov x0, #1
     ret
-7:  mov x0, #1
+2:  mov x0, #0
     ret
 END(setup_cmd_is_routed)
 
@@ -7121,6 +7114,134 @@ s_is_fixed_ro:
     cmp x0, #0
     cset x0, ne
 1:  ldp x29, x30, [sp], #16
+    ret
+
+RODATA
+// those that open the database at the start and never ask for the file's name again
+s_unread:
+    .byte CMD_LIST, CMD_READY, CMD_BLOCKED, CMD_STALE, CMD_STATS, CMD_STATUS, CMD_COORDINATION, CMD_COORDINATION_STATUS, CMD_SCHEDULER
+    .byte CMD_DEP_CYCLES, CMD_COUNT, CMD_SEARCH, CMD_LINT, CMD_LABEL_LIST_ALL, CMD_QUERY_LIST, CMD_QUERY_RUN, CMD_CHANGELOG, 255
+// of these, those that ask the settings for colors before they print text, and with them for the file
+s_unread_loud:
+    .byte CMD_LIST, CMD_READY, CMD_BLOCKED, CMD_STATS, CMD_STATUS, CMD_SEARCH, 255
+s_unread_csv: .asciz "csv"
+// those that look for it, but take a folder as no file
+s_unread_folder:
+    .byte CMD_SHOW, CMD_GRAPH, CMD_COMMENTS, CMD_COMMENTS_LIST, CMD_EPIC_STATUS, CMD_DEP_LIST, CMD_DEP_TREE, CMD_LABEL_LIST, CMD_GATE_LIST, CMD_AUDIT_LOG
+    .byte CMD_AUDIT_SUMMARY, CMD_ORPHANS, 255
+TEXT
+
+// s_jsonl_unread(x0 = 1 if issues.jsonl is a folder; x19 SETUP *, x20 the settings, x21 the command, x22 the flags) -> 1 if this command answers from
+// the database and doesn't care, -1 beside a database of an older schema: br looks at that first, and says so in words that aren't ported.
+// A frame of its own, and only reads its caller's registers
+s_jsonl_unread:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    str x23, [sp, #16]
+    // [sp, #32]: LINE, [sp, #64]: the database's first 64 bytes, [sp, #128]: 1 for a folder
+    str x0, [sp, #128]
+    tbz x22, #1, 10f
+    mov x0, x21                     // --no-db: a command that only reads has no eye for the database
+    bl s_cmd_is_pure_read
+    cbnz x0, 8f
+10: ldrb w9, [x20, #SC_DB_EXISTS]
+    cbz w9, 8f
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbnz w9, 8f
+    ldr x0, [x19, #SU_DB]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x23, x0
+    add x1, sp, #64
+    mov x2, #64
+    bl SYM(sys_read)
+    str x0, [sp, #136]
+    mov x0, x23
+    bl SYM(sys_close)
+    ldr x9, [sp, #136]
+    cmp x9, #64
+    b.ne 13f
+    ldr w9, [sp, #(64 + 60)]
+    rev w9, w9
+    cmp w9, #19
+    b.hs 13f
+    cbnz w9, 12f
+    ldr x9, [sp, #64]               // 0 only counts in a file that begins as a database: "SQLite f"
+    movz x10, #0x5153
+    movk x10, #0x694c, lsl #16
+    movk x10, #0x6574, lsl #32
+    movk x10, #0x6620, lsl #48
+    cmp x9, x10
+    b.ne 13f
+12: mov x0, #-1
+    b 9f
+13: ldr x23, [sp, #128]
+    tbnz x22, #1, 8f                // F_NO_DB
+    ldrb w9, [x20, #SC_NO_AUTO_IMPORT]
+    cbz w9, 8f
+    ADDR x9, s_unread
+1:  ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 2f
+    cmp w10, w21
+    b.ne 1b
+    cbnz x23, 7f
+    ADDR x9, s_unread_loud
+5:  ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 7f
+    cmp w10, w21
+    b.ne 5b
+    mov x9, #(F_JSON | F_TOON)
+    cmp x21, #CMD_BLOCKED           // it asks even if it prints nothing
+    b.eq 6f
+    mov x9, #(F_JSON | F_TOON | F_QUIET)
+6:  tst x22, x9
+    b.ne 7f
+    ADDR x9, SYM(g_ctx)
+    ldr x23, [x9, #CTX_FLAGS]
+    mov x0, x21
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x23, [x9, #CTX_FLAGS]
+    cbnz x0, 14f
+    add x0, sp, #32
+    mov w1, #OPT_FORMAT
+    bl SYM(line_value)
+    cbz x0, 8f
+    ADDR x1, s_unread_csv
+    bl SYM(c_equal)
+    cbnz x0, 7f
+    b 8f
+14: mov x0, #-1
+    b 9f
+2:  cbz x23, 8f
+    ADDR x9, s_unread_folder
+3:  ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 4f
+    cmp w10, w21
+    b.ne 3b
+    cmp x21, #CMD_ORPHANS
+    b.ne 7f
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbz x0, 7f
+4:  mov x0, x21                     // a change is made, and br warns that it can't write the file: not ported
+    bl SYM(setup_cmd_is_write)
+    cbz x0, 8f
+    cmp x21, #CMD_SYNC
+    b.eq 8f
+    mov x0, #-1
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x23, [sp, #16]
+    ldp x29, x30, [sp], #144
     ret
 
 // s_cmd_is_pure_read(x0 = cmd_id or -1): 1 for read commands that use fast-open beside an existing DB
@@ -9457,7 +9578,7 @@ s_setup_open_impl:
     cmp w3, #1
     b.eq .su_probe_db_close_ok
     // nlink != 1: without F_NO_DB -> SC_DB_BAD. With F_NO_DB, br ignores non-SQLite (<16B or non-magic) files
-    tbz x22, #1, .su_probe_db_close_bad
+    tbz x22, #1, .su_probe_db_names
     mov x0, x23
     add x1, sp, #448
     mov x2, #16
@@ -9469,7 +9590,19 @@ s_setup_open_impl:
     ADDR x1, s_sqlite_magic
     mov x2, #16
     bl SYM(k_equal)
-    cbnz x0, .su_probe_db_close_bad
+    cbz x0, .su_probe_db_close_ok
+.su_probe_db_names:                 // br reads it all the same, unless the engine's own files name another database
+    ldp x0, x1, [x19, #SU_DB]
+    bl SYM(recover_ours)
+    cbnz x0, .su_probe_db_close_ok
+    ADDR x9, SYM(g_rc_unwritten)    // with an empty record br looks at the WAL first where it would have to make an older database anew: not ported
+    ldr x9, [x9]
+    cbz x9, .su_probe_db_close_bad
+    ldr x0, [x19, #SU_DB]
+    bl s_db_header_ver
+    cmp x0, #19
+    b.lo .su_probe_db_close_fail
+    b .su_probe_db_close_bad
 .su_probe_db_close_ok:
     mov x0, x23
     bl SYM(sys_close)
@@ -9495,6 +9628,9 @@ s_setup_open_impl:
 
     // 7e. Probe SU_JSONL (refuse live symlink / dir / FIFO; dead symlink rejected on ready/blocked/writes)
 .su_probe_jsonl:
+    mov x0, x19
+    ldrb w1, [x20, #SC_FAST_OPEN_DISABLED]
+    bl SYM(recover_startup)         // before the rest of its refusals `br` asks for a WAL whose index is lost
     ldrb w9, [x20, #SC_JSONL_OUTSIDE]
     cbnz w9, .su_fault_jsonl_outside
     mov x0, #AT_FDCWD
@@ -9516,6 +9652,10 @@ s_setup_open_impl:
     cmn x0, #AT_ENOENT
     b.eq 11f
     tbnz x0, #63, .su_fail
+    mov x0, #0
+    bl s_jsonl_unread
+    tbnz x0, #63, .su_fail
+    cbnz x0, .su_check_prefix
     b .su_fault_jsonl_symlink
 11: // Dangling symlink at issues.jsonl:
     cmp x21, #CMD_SYNC
@@ -9551,15 +9691,28 @@ s_setup_open_impl:
     mov x3, #64                     // FSF_DEAD_JSONL -> HOLD_TWO + "Refusing unsafe JSONL authority leaf ..."
     b .su_call_file_fault
 1:  cmp w2, #S_IFREG
-    b.ne .su_fault_jsonl_nonreg     // dir / FIFO / etc. -> refuse or emit fault
+    b.eq 12f
+    cmp w2, #S_IFDIR
+    b.ne .su_fault_jsonl_nonreg
+    mov x0, #1
+    bl s_jsonl_unread
+    tbnz x0, #63, .su_fail
+    cbnz x0, .su_check_prefix
+    b .su_fault_jsonl_nonreg        // dir / FIFO / etc. -> refuse or emit fault
+12:
     // Verify readable
     ldr x0, [x19, #SU_JSONL]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
     cmn x0, #E_ACCES
-    b.eq .su_fault_jsonl_eacces
+    b.ne 13f
+    mov x0, #0
+    bl s_jsonl_unread
     tbnz x0, #63, .su_fail
+    cbnz x0, .su_check_prefix
+    b .su_fault_jsonl_eacces
+13: tbnz x0, #63, .su_fail
     bl SYM(sys_close)
     mov w0, #1
     str w0, [x19, #SU_HAS_JSONL]
@@ -12176,6 +12329,14 @@ FN(setup_no_auto_import)
     ldrb w0, [x1, #SC_NO_AUTO_IMPORT]
     ret
 END(setup_no_auto_import)
+
+// void setup_leave_import(void): from now on as with --no-auto-import (autosync.S)
+FN(setup_leave_import)
+    ADDR x1, SYM(g_setup_cfg)
+    mov w0, #1
+    strb w0, [x1, #SC_NO_AUTO_IMPORT]
+    ret
+END(setup_leave_import)
 
 FN(setup_no_auto_flush)
     ADDR x1, SYM(g_setup_cfg)

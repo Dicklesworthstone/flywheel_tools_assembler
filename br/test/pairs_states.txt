@@ -8536,3 +8536,220 @@
 @EDGE --put .beads/beads.db= -- dep import .beads/e.jsonl --json --lock-timeout 700
 @EDGE_OLD --put .beads/beads.db= -- dep import .beads/e.jsonl --json --lock-timeout 700
 @EDGE --put '.beads/policy.yaml=a: [' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@spelt --db --sql "PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql=replace(replace(sql,'CHECK(priority >= 0 AND priority <= 4)','CHECK ((priority >= 0) AND (priority <= 4))'),'key TEXT','\"key\" TEXT') WHERE type='table'; UPDATE sqlite_master SET sql=replace(sql,'CREATE INDEX ','CREATE INDEX IF NOT EXISTS ') WHERE type='index'; UPDATE sqlite_master SET sql=replace(sql,'blocked_by TEXT NOT NULL,','blocked_by TEXT NOT NULL,  -- JSON array of blocking issue IDs') WHERE name='blocked_issues_cache'"
+@spelt -- list --json
+@spelt -- show zz-1
+@spelt -- update zz-1 --priority 4 --json
+@spelt -- create New --json
+@spelt -- close zz-2 --json
+@spelt -- comments add zz-1 hi --json
+@spelt -- dep add zz-1 zz-3 --json
+@spelt -- label add zz-1 blue --json
+@spelt -- sync --flush-only --force --json
+@spelt -- sync --import-only --force --json
+@spelt --later 'First thing=>First other' -- ready --json
+@oldgone --db --sql "PRAGMA user_version=0" --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.jsonl"}'
+@oldgone -- list --json
+@oldgone -- ready
+@oldgone -- config get issue_prefix
+@oldgone -- config list --json
+@oldgone -- update zz-1 --priority 4 --json
+@oldgone -- sync --flush-only --json
+@oldbad --db --sql "PRAGMA user_version=4; DELETE FROM labels; DELETE FROM dependencies; DELETE FROM comments; DELETE FROM dirty_issues; DELETE FROM issues" --later '"priority":2=>"priority":9'
+@oldbad -- list --json
+@oldbad -- config get issue_prefix
+@oldbad -- where --json
+@oldbad -- update zz-1 --priority 4 --json
+@oldbad -- sync --flush-only --json
+@oldwrong --db --sql "PRAGMA user_version=17" --later '"title":"Closed"=>"title":3'
+@oldwrong -- list --json
+@oldwrong -- where --json
+@oldwrong -- config list --json
+@old17 --db --sql "PRAGMA user_version=17"
+@old17 -- where --json
+@old17 -- where
+@new20 --db --sql "PRAGMA user_version=20"
+@new20 -- where --json
+@new20 -- info
+@shmshort --db --lost "" --after --put .beads/beads.db-shm=short
+@shmshort -- list --json
+@shmshort -- list --json --no-auto-import --no-auto-flush
+@shmshort -- sync --status --json
+@shmshort -- update zz-1 --priority 4 --json
+@shmshort -- update zz-1 --priority 4 --json --no-db
+@lost0 --db --lost ""
+@lost0 -- update zz-1 --priority 4 --json
+@lost0 -- list --json --no-auto-import --no-auto-flush
+@lost0 -- sync --reconcile --dry-run --json
+@lost0 -- update zz-1 --priority 4 --json --no-db
+@fileln --db --put away/x.jsonl= --after --link .beads/issues.jsonl=../away/x.jsonl
+@fileln -- list --json --no-auto-import
+@fileln -- show zz-1 --json --no-auto-import
+@fileln -- ready --no-auto-import
+@fileln -- comments zz-2 --json --no-auto-import
+@fileln -- stats --json --no-auto-import
+--db --git '2026-01-01T00:00:00Z init -q' -- stats --no-auto-import --no-auto-flush --json
+@lostf --db --lost "UPDATE issues SET title='Theirs' WHERE id='zz-1'"
+@lostf -- list --json --no-auto-import --no-auto-flush
+@lostf -- show zz-1 --no-auto-import --no-auto-flush
+@lostf -- sync --status --json
+@lostf -- stats --no-auto-import --no-auto-flush --json
+@lostf -- update zz-1 --priority 4 --json --no-db
+@lostf -- update zz-1 --priority 4 --json
+@lostfar --db --lost "" --after --put .beads/beads.db-fsqlite-ns-use=
+@lostfar -- list --json --no-auto-import --no-auto-flush
+@lostfar -- show zz-1 --no-auto-import --no-auto-flush
+@lostfar -- sync --status --json
+@lostfar -- update zz-1 --priority 4 --json --no-db
+@namedb --db --after --hard .beads/beads.db=.beads/beads.db-other
+@namedb -- list --json
+@namedb -- list --json --no-auto-import --no-auto-flush
+@namedb -- show zz-1 --no-auto-import --no-auto-flush
+@namedb -- sync --status --json
+@namedb -- config get issue_prefix
+@namedb -- update zz-1 --priority 4 --json --no-db
+@namedb -- update zz-1 --priority 4 --json
+@namedb -- comments add zz-1 hi
+@namedb -- sync --flush-only --json
+@namefar --db --after --hard .beads/beads.db=.beads/beads.db-other --put .beads/beads.db-fsqlite-ns-use=
+@namefar -- list --json
+@namefar -- list --json --no-auto-import --no-auto-flush
+@namefar -- show zz-1 --no-auto-import --no-auto-flush
+@namefar -- sync --status --json
+@namefar -- config get issue_prefix
+@namefar -- update zz-1 --priority 4 --json --no-db
+@namefar -- update zz-1 --priority 4 --json
+@namewal --db --lost "UPDATE issues SET title='Theirs' WHERE id='zz-1'" --after --hard .beads/beads.db-wal=.beads/beads.db-other
+@namewal -- list --json
+@namewal -- list --json --no-auto-import --no-auto-flush
+@namewal -- show zz-1 --no-auto-import --no-auto-flush
+@namewal -- sync --status --json
+@namewal -- config get issue_prefix
+@namewal -- update zz-1 --priority 4 --json --no-db
+@namewal -- update zz-1 --priority 4 --json
+@torn --db --lost "" --after --put .beads/beads.db-wal=short
+@torn -- list --json --no-auto-import --no-auto-flush
+@torn -- show zz-1 --no-auto-import --no-auto-flush
+@torn -- sync --status --json
+@torn -- update zz-1 --priority 4 --json --no-db
+@name17 --db --sql "PRAGMA user_version=17" --after --hard .beads/beads.db=.beads/beads.db-other
+@name17 -- list --json --no-auto-import --no-auto-flush
+@name17 -- sync --status --json
+@name17 -- update zz-1 --priority 4 --json --no-db
+@held --db --later-add '{"id":"zz-4","title":"Theirs","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-06T10:00:00Z","updated_at":"2025-03-06T10:00:00Z"}' --after --held .beads/.sync.lock
+@held -- list --json
+@held -- show zz-1
+@held -- show zz-4
+@held -- ready
+@held -- stats --json
+@held -- count --json
+@held -- create New --json
+@held -- q New
+@held -- create --json
+@held -- delete zz-3 --force
+@held -- label rename core kern
+@held -- label list
+@held -- label list zz-1
+@held -- label add zz-1 blue
+@held -- epic close-eligible --json
+@held -- query list
+@held -- capacity exemptions
+@held -- dep list zz-2
+@held -- dep remove zz-1 zz-3
+@held -- dep add zz-1 zz-3 --json
+@held -- comments zz-2
+@held -- comments add zz-1 hi --json
+@held -- coordination status --json
+@held -- graph --all
+@held -- update zz-1 --priority 4 --json
+@held -- update zz-4 --priority 4
+@held -- update zz-1 --priority 4 --no-auto-flush
+@held -- close zz-1
+@held -- reopen zz-3
+@held -- lint
+@held -- lint zz-1
+@held -- orphans --json
+@held -- changelog --json
+@held -- sync --merge
+@held -- sync --status --json
+@held -- sync --import-only --json
+@held -- sync --flush-only --json
+@held -- config get issue_prefix
+@held -- list --no-db --json
+@held -- update zz-1 --status closed
+@held -- defer zz-1 --json
+@held -- audit log zz-1
+@held -- gate list zz-1
+--db --held .beads/.sync.lock --no-jsonl -- create New --json
+--db --held .beads/.sync.lock -- sync --merge --force-db
+@routes --db --put '.beads/routes.jsonl={"prefix":"x-","path":"other"}'
+@badroutes --db --put .beads/routes.jsonl=nonsense
+@away --db --put '.beads/routes.jsonl={"prefix":"x-","path":"other"}' --put 'other/.beads/issues.jsonl={"id":"x-1","title":"Elsewhere","status":"open","priority":2,"issue_type":"bug","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}\n'
+@routes -- graph --all --json
+@routes -- graph --all zz-1
+@badroutes -- graph --all zz-1
+@routes -- graph
+@badroutes -- graph
+@routes -- graph x-1
+@badroutes -- graph x-1
+@routes -- lint
+@badroutes -- lint
+@routes -- lint zz-1
+@badroutes -- lint zz-1
+@routes -- show
+@badroutes -- show
+@routes -- show --json
+@routes -- update --priority 4
+@badroutes -- update --priority 4
+@routes -- close
+@badroutes -- close
+@routes -- reopen
+@badroutes -- reopen
+@routes -- comments
+@badroutes -- comments
+@routes -- defer
+@badroutes -- defer
+@routes -- dep cycles
+@badroutes -- dep cycles
+@routes -- audit summary
+@badroutes -- audit summary
+@routes -- audit log zz-1
+@badroutes -- audit log zz-1
+@routes -- label list
+@badroutes -- label list
+@routes -- dep import plan.md
+@badroutes -- dep import plan.md
+@routes --put .beads/last-touched=zz-1 -- show
+@routes --put .beads/last-touched=x-1 -- show
+@badroutes --put .beads/last-touched=zz-1 -- show
+@routes --put .beads/last-touched=zz-1 -- show --json
+@routes --put .beads/last-touched=x-1 -- show --json
+@badroutes --put .beads/last-touched=zz-1 -- show --json
+@routes --put .beads/last-touched=zz-1 -- update --priority 4
+@routes --put .beads/last-touched=x-1 -- update --priority 4
+@badroutes --put .beads/last-touched=zz-1 -- update --priority 4
+@routes --put .beads/last-touched=zz-1 -- update --priority 4 --json
+@routes --put .beads/last-touched=x-1 -- update --priority 4 --json
+@badroutes --put .beads/last-touched=zz-1 -- update --priority 4 --json
+@routes --put .beads/last-touched=zz-1 -- close
+@routes --put .beads/last-touched=x-1 -- close
+@badroutes --put .beads/last-touched=zz-1 -- close
+@routes --put .beads/last-touched=zz-1 -- close --json
+@routes --put .beads/last-touched=x-1 -- close --json
+@badroutes --put .beads/last-touched=zz-1 -- close --json
+@routes --put .beads/last-touched=zz-1 -- reopen
+@routes --put .beads/last-touched=x-1 -- reopen
+@badroutes --put .beads/last-touched=zz-1 -- reopen
+@away -- lint x-1
+@away -- lint zz-1 x-1 --json
+@away -- show x-1
+@away -- show x-1 --json
+@away -- graph x-1
+@away -- graph --all x-1
+@away -- audit log x-1
+@away -- dep list x-1
+@away -- label list x-1
+@away -- comments list x-1
+@away -- dep cycles
+@away -- close x-1
+@away -- update x-1 --priority 1

@@ -12,6 +12,7 @@
 #define REFUSE_KIND_DB       0      // DATABASE_ERROR (status 2, prefix "Database error: ")
 #define REFUSE_KIND_CONFLICT 1      // SYNC_CONFLICT  (status 6, prefix "Sync conflict: ")
 #define REFUSE_KIND_CONFIG   2      // CONFIG_ERROR   (status 7, prefix "Configuration error: ")
+#define REFUSE_KIND_IO       3      // IO_ERROR       (status 8, prefix "I/O error: "): only with the prefix in `inner`
 #define REFUSE_BUSY          4      // BusyRecovery: appends WAL_RECOVERY_REMEDIATION in refuse msg, JSON warning remediation, error_database_busy_recovery()
 #define REFUSE_WARN_ONLY     8      // read-only: append sync_merge_pending_unknown warning to g_notice and return 0 (no lock, no error)
 #define REFUSE_LOCKED        16     // caller already holds HOLD_TWO (.write.lock + .br-db-write-<hash>.lock)
@@ -31,6 +32,7 @@ rf_env_rust_log: .asciz "RUST_LOG="
 TEXT_LIT rf_s_pfx_db,    "Database error: "
 TEXT_LIT rf_s_pfx_sc,    "Sync conflict: "
 TEXT_LIT rf_s_pfx_cf,    "Configuration error: "
+TEXT_LIT rf_s_pfx_io,    "I/O error: "
 TEXT_LIT rf_s_busy_msg,  "database is busy (recovery in progress)"
 TEXT_LIT rf_s_busy_full, "Database error: database is busy (recovery in progress)"
 TEXT_LIT rf_s_dot_sp,    ". "
@@ -493,7 +495,20 @@ FN(open_refused)
     sub x25, x23, x9
     b 15f
 
-9:  // No Display prefix: prepend according to (how & REFUSE_KIND_MASK)
+9:  mov x0, x22
+    mov x1, x23
+    ADDR x2, rf_s_pfx_io
+    mov x3, #rf_s_pfx_io_len
+    bl rf_starts_with
+    cbz x0, 90f
+    mov x9, #REFUSE_KIND_IO
+    str x9, [sp, #104]
+    mov x9, #rf_s_pfx_io_len
+    add x24, x22, x9
+    sub x25, x23, x9
+    b 15f
+
+90: // No Display prefix: prepend according to (how & REFUSE_KIND_MASK)
     mov x24, x22
     mov x25, x23
     and x9, x20, #REFUSE_KIND_MASK
@@ -639,9 +654,15 @@ FN(open_refused)
     b.eq 47f
     cmp x9, #REFUSE_KIND_CONFIG
     b.eq 48f
+    cmp x9, #REFUSE_KIND_IO
+    b.eq 49f
     mov x0, x24
     mov x1, x25
     bl SYM(error_database)
+    b .or_finish_rc
+49: mov x0, x24
+    mov x1, x25
+    bl SYM(error_io)
     b .or_finish_rc
 47: mov x0, x24
     mov x1, x25

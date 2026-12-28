@@ -164,6 +164,12 @@ FN(br_main)
 46: mov x0, x20
     bl SYM(sync_settle)             // behind those: orphans --fix has both
     cbnz x0, 47f
+    mov x0, x20
+    bl SYM(mend_settle)             // rows of `metadata` that br puts right although the command changes nothing
+    cbnz x0, 47f
+    mov x0, x20
+    bl SYM(autosync_settle)         // the lock that br had for that import
+    cbnz x0, 8f
     bl SYM(pending_settle)          // the database that an import before the command made
     cbz x0, 5f
 47: cbz x21, 8f                     // somebody else's commit was faster

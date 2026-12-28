@@ -840,12 +840,16 @@ wh_open:
     mov x19, x0
     ldr w9, [x19, #(WH_SETUP + SU_HAS_DB)]
     cbz w9, 8f
+    mov x9, #1
+    str x9, [x19, #(WH_RANK + 8)]
+    add x0, x19, #WH_SETUP
+    add x1, x19, #WH_DATABASE
+    bl SYM(heal_look_open)
+    cbz x0, 9f
     ldr x0, [x19, #(WH_SETUP + SU_DB)]
     add x1, x19, #WH_DATABASE
     bl SYM(db_open)
     cbnz x0, 9f
-    mov x9, #1
-    str x9, [x19, #(WH_RANK + 8)]
     add x0, x19, #WH_DATABASE
     bl SYM(db_unmerged)
     b 9f
