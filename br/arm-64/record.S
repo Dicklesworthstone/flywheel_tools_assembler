@@ -58,6 +58,7 @@ fields:
     FIELD FD_GIVEN,    I_COMPACTED_AT_COMMIT, ",\"compacted_at_commit\":"
     FIELD FD_NUMBER,   I_ORIGINAL_SIZE,      ",\"original_size\":"
     FIELD FD_TEXT,     I_SENDER,             ",\"sender\":"
+    FIELD FD_FLAG,     IB_WISP,              ",\"ephemeral\":"
     FIELD FD_FLAG,     IB_PINNED,            ",\"pinned\":"
     FIELD FD_FLAG,     IB_TEMPLATE,          ",\"is_template\":"
     FIELD FD_END,      0,                    ""

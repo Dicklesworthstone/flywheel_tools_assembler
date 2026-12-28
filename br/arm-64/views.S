@@ -2053,9 +2053,6 @@ FN(blocked_view)
     ldr x9, [x19, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x28, x0, x10, x9
-    ldr w9, [x28, #I_BITS]
-    tst w9, #IB_WISP
-    b.ne 30f
     add x0, sp, #(BV_ARGS + BA_ID * 8)
     bl SYM(text_clean)
     LINE vb_each, vb_each_plain

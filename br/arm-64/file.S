@@ -21,6 +21,11 @@
 #define FSF_AFTER_MAKES_DB  16
 #define FSF_SHARED          32
 
+#define REFUSE_KIND_DB       0
+#define REFUSE_KIND_CONFLICT 1
+#define REFUSE_KIND_CONFIG   2
+#define REFUSE_FAULT         32
+
 #define E_INTR   4
 #define E_IO     5
 #define E_NOTDIR 20
@@ -36,6 +41,16 @@
 #define DEFAULT_TIMEOUT_MS 30000
 #define OPENER_WAIT_MS     5000
 #define POLL_MS            10
+#define WAITER_POLL_MS     25
+#define WAITER_ATTEMPTS    64
+#define W_FD               0
+#define W_DEV              8
+#define W_INO              16
+#define W_QDEV             24
+#define W_QINO             32
+#define W_PATH             40        // STR (16)
+#define W_NAME             56        // char[48] (44 + NUL)
+#define W_SIZE             112
 #define CANON_BUF          4096
 #define DIR_BUF            16384
 #define MAX_SYMLINKS       40
@@ -110,6 +125,10 @@ f_form_openers:     .asciz ".br-db-openers-"
 f_suf_lock:         .asciz ".lock"
 f_suf_trans_lock:   .asciz ".transition.lock"
 f_name_write_lock:  .asciz ".write.lock"
+f_name_waiters_dir: .asciz ".write-waiters.lock"
+f_suf_waiter:       .asciz ".waiter"
+f_suf_orp_sc:       .asciz ".orphaned-sidecar"
+f_suf_reb_fail:     .asciz ".rebuild-failed"
 f_name_sync_lock:   .asciz ".sync.lock"
 f_name_recovery:    .asciz ".br_recovery"
 f_name_history:     .asciz ".br_history"
@@ -201,6 +220,17 @@ TEXT_LIT f_msg_op_to_3,   "; a peer is performing exclusive maintenance"
 TEXT_LIT f_msg_ex_to_1,   "another process has had the database open for "
 TEXT_LIT f_msg_ex_to_2,   "ms at "
 TEXT_LIT f_msg_ex_to_3,   "; try again or pass --lock-timeout"
+TEXT_LIT f_msg_wq_1,      "Workspace write waiter queue "
+TEXT_LIT f_msg_wq_dir,    "expected a directory, not a symlink or special file"
+TEXT_LIT f_msg_wq_reg,    "expected a regular file, not a symlink or special file"
+TEXT_LIT f_msg_wq_utf8,   "non-UTF-8 waiter name"
+TEXT_LIT f_msg_wq_unexp,  "unexpected waiter entry"
+TEXT_LIT f_msg_wq_seq,    "waiter sequence exhausted"
+TEXT_LIT f_msg_wq_alloc,  "waiter name allocation exhausted"
+TEXT_LIT f_msg_wq_gone,   "waiter registration changed or disappeared"
+TEXT_LIT f_msg_wq_sym_1,  "JSONL leaf for "
+TEXT_LIT f_msg_wq_sym_2,  " must not be a symlink"
+TEXT_LIT f_msg_wq_opn_1,  "Could not open pinned JSONL leaf "
 
 TEXT_LIT f_desc_mid,      " sha256="
 TEXT_LIT f_err_hdr,       "Error: "
@@ -1664,32 +1694,847 @@ f_authority_path:
     ldp x29, x30, [sp], #176
     ret
 
-// f_take_one_lock(const STR *path, const char *role, const char *desc_role, uint64_t wait_ms, uint64_t mode_flags, int64_t *fd_out)
-// Pass via x0 = LOCK_REQ ptr (48 bytes):
-//   +0:  path STR*
-//   +8:  role C-str
-//   +16: desc_role C-str (or 0 for plain path)
-//   +24: wait_ms u64
-//   +32: flags u64: bit0=retryable, bit1=allow_symlink (.sync.lock), bit2=shared (LOCK_SH), bit3=is_opener_sh
-//   +40: fd_out int64_t*
-// Returns 0 on success, else br exit status (2 or 7) after emitting br's error.
-f_take_one_lock:
-    sub sp, sp, #(112 + STAT_STRUCT)
+// ============================================================================
+// Workspace write waiter queue (.beads/.write-waiters.lock/)
+// Matches beads_rust v0.7.6 src/sync/mod.rs:1825-2197.
+// ============================================================================
+
+// f_waiter_valid_name(const char *name, uint64_t *seq_out) -> 1 valid, 0 invalid
+// Format: <20 ASCII digits>-<16 ASCII alphanumeric>.waiter (exact length 44)
+f_waiter_valid_name:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // name
+    mov x20, x1                     // seq_out
+    bl f_c_len
+    cmp x0, #44
+    b.ne 8f
+    // Check 20 decimal digits and parse u64 with overflow check
+    mov x9, #0                      // seq
+    mov x10, #0                     // idx
+    ADDR x11, f_u64_max_div10
+    ldr x11, [x11]                  // 1844674407370955161
+    mov x12, #10
+1:  ldrb w13, [x19, x10]
+    sub w13, w13, #'0'
+    cmp w13, #9
+    b.hi 8f
+    cmp x9, x11
+    b.hi 8f
+    b.lo 11f
+    cmp w13, #5
+    b.hi 8f
+11: mul x9, x9, x12
+    add x9, x9, x13
+    add x10, x10, #1
+    cmp x10, #20
+    b.lo 1b
+    // Byte 20 must be '-'
+    ldrb w13, [x19, #20]
+    cmp w13, #'-'
+    b.ne 8f
+    // Bytes 21..36 must be 16 ASCII alphanumeric
+    mov x10, #21
+2:  ldrb w13, [x19, x10]
+    sub w14, w13, #'0'
+    cmp w14, #9
+    b.ls 21f
+    sub w14, w13, #'a'
+    cmp w14, #25
+    b.ls 21f
+    sub w14, w13, #'A'
+    cmp w14, #25
+    b.hi 8f
+21: add x10, x10, #1
+    cmp x10, #37
+    b.lo 2b
+    // Bytes 37..44 must be ".waiter\0"
+    add x0, x19, #37
+    ADDR x1, f_suf_waiter
+    bl f_c_eq
+    cbz x0, 8f
+    str x9, [x20]
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// f_waiter_format_name(uint64_t seq, uint64_t nonce, char *dst48)
+// Writes "<20-digit-seq>-<16-lower-hex-nonce>.waiter\0" (44 bytes + NUL).
+f_waiter_format_name:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // seq
+    mov x20, x1                     // nonce
+    mov x21, x2                     // dst
+    mov x9, #20
+    mov x10, #10
+1:  sub x9, x9, #1
+    udiv x11, x19, x10
+    mul x12, x11, x10
+    sub x13, x19, x12
+    add w13, w13, #'0'
+    strb w13, [x21, x9]
+    mov x19, x11
+    cbnz x9, 1b
+    mov w9, #'-'
+    strb w9, [x21, #20]
+    add x0, x21, #21
+    mov x1, x20
+    mov x2, #16
+    bl f_put_hex_u64
+    ADDR x1, f_suf_waiter
+    mov x2, #7
+    bl f_copy_n
+    strb wzr, [x0]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// f_memcmp_44(const char *a, const char *b) -> <0, 0, >0 (returns -1, 0, or 1)
+f_memcmp_44:
+    mov x9, #0
+1:  ldrb w10, [x0, x9]
+    ldrb w11, [x1, x9]
+    cmp w10, w11
+    b.lo 2f
+    b.hi 3f
+    add x9, x9, #1
+    cmp x9, #44
+    b.lo 1b
+    mov x0, #0
+    ret
+2:  mov x0, #-1
+    ret
+3:  mov x0, #1
+    ret
+
+// f_emit_waiter_err(const STR *path, const uint8_t *detail_p, uint64_t detail_n) -> 7
+f_emit_waiter_err:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // path STR*
+    mov x20, x1                     // detail_p
+    mov x21, x2                     // detail_n
+    ldr x9, [x19, #8]
+    add x0, x9, x21
+    add x0, x0, #(f_msg_wq_1_len + 4)
+    bl SYM(arena_alloc)
+    mov x9, x0                      // start (save in x19 after copying path)
+    ADDR x1, f_msg_wq_1
+    mov x2, #f_msg_wq_1_len
+    bl f_copy_n
+    ldp x1, x2, [x19]
+    mov x19, x9
+    bl f_copy_n
+    ADDR x1, f_msg_colon_sp
+    mov x2, #f_msg_colon_sp_len
+    bl f_copy_n
+    mov x1, x20
+    mov x2, x21
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x1, x0, x19
+    mov x0, x19
+    bl SYM(error_config)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// f_emit_waiter_os_err(const STR *path, int64_t neg_errno) -> 7
+f_emit_waiter_os_err:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47]: os STR
+    mov x19, x0                     // path STR*
+    mov x0, x1                      // neg_errno
+    add x1, sp, #32
+    bl SYM(error_os)
+    cbnz x0, 1f
+    mov x0, x19
+    ldp x1, x2, [sp, #32]
+    bl f_emit_waiter_err
+    b 2f
+1:  mov x0, x19
+    ADDR x1, f_msg_eacces
+    mov x2, #f_msg_eacces_len
+    bl f_emit_waiter_err
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// f_emit_waiter_leaf_sym(const STR *entry_path) -> 7
+// "JSONL leaf for <external-path sha256=...> must not be a symlink"
+f_emit_waiter_leaf_sym:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47]: desc STR
+    ldp x0, x1, [x0]
+    ADDR x2, f_desc_ext_path
+    add x3, sp, #32
+    bl f_path_descriptor
+    ldr x9, [sp, #40]
+    add x0, x9, #(f_msg_wq_sym_1_len + f_msg_wq_sym_2_len + 2)
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x1, f_msg_wq_sym_1
+    mov x2, #f_msg_wq_sym_1_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #32]
+    bl f_copy_n
+    ADDR x1, f_msg_wq_sym_2
+    mov x2, #f_msg_wq_sym_2_len
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x1, x0, x19
+    mov x0, x19
+    bl SYM(error_config)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// f_emit_waiter_leaf_open(const STR *entry_path, int64_t neg_errno) -> 7
+// "Could not open pinned JSONL leaf <external-path sha256=...>: <os_err>"
+f_emit_waiter_leaf_open:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]: desc STR, [sp, #48..63]: os STR
+    mov x19, x0
+    mov x20, x1
+    ldp x0, x1, [x19]
+    ADDR x2, f_desc_ext_path
+    add x3, sp, #32
+    bl f_path_descriptor
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(error_os)
+    cbz x0, 1f
+    ADDR x9, f_msg_eacces
+    mov x10, #f_msg_eacces_len
+    stp x9, x10, [sp, #48]
+1:  ldr x9, [sp, #40]
+    ldr x10, [sp, #56]
+    add x0, x9, x10
+    add x0, x0, #(f_msg_wq_opn_1_len + 4)
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x1, f_msg_wq_opn_1
+    mov x2, #f_msg_wq_opn_1_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #32]
+    bl f_copy_n
+    ADDR x1, f_msg_colon_sp
+    mov x2, #f_msg_colon_sp_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #48]
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x1, x0, x19
+    mov x0, x19
+    bl SYM(error_config)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// f_waiters_scan(const STR *queue, uint64_t *out_count, uint64_t *out_max_seq, char *out_min_name) -> 0 or br exit (7)
+// Scans .write-waiters.lock for live (flock-held) waiter files. Never creates or deletes anything.
+f_waiters_scan:
+    sub sp, sp, #(160 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..95]: disp STR
-    // [sp, #96]: start_ms
-    // [sp, #112..]: stat buf
+    stp x27, x28, [sp, #80]
+    // [sp, #96]:  out_count*, [sp, #104]: out_max_seq*, [sp, #112]: out_min_name*
+    // [sp, #120]: q_dev, [sp, #128]: q_ino
+    // [sp, #136]: seq u64
+    // [sp, #144..159]: entry_path STR
+    // [sp, #160..]: STAT_STRUCT
+    mov x19, x0                     // queue STR*
+    str x1, [sp, #96]
+    str x2, [sp, #104]
+    str x3, [sp, #112]
+    str xzr, [x1]
+    str xzr, [x2]
+    mov x23, #0                     // count
+    mov x24, #0                     // max_seq
+
+    // lstat(queue)
+    mov x0, #AT_FDCWD
+    ldr x1, [x19]
+    add x2, sp, #160
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq .Lws_ok_noent
+    tbnz x0, #63, .Lws_os_err
+    add x9, sp, #160
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .Lws_not_dir
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    stp x10, x11, [sp, #120]        // q_dev, q_ino
+
+    // Open queue directory without following symlinks
+    ldr x0, [x19]
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, .Lws_os_err
+    mov x20, x0                     // dir_fd
+    add x1, sp, #160
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .Lws_close_os_err
+    add x9, sp, #160
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .Lws_close_not_dir
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    ldp x12, x13, [sp, #120]
+    cmp x10, x12
+    b.ne .Lws_close_gone
+    cmp x11, x13
+    b.ne .Lws_close_gone
+
+    mov x0, #DIR_BUF
+    bl SYM(arena_alloc)
+    mov x21, x0                     // dir_buf
+
+.Lws_read:
+    mov x0, x20
+    mov x1, x21
+    mov x2, #DIR_BUF
+    bl SYM(sys_entries)
+    tbnz x0, #63, .Lws_close_os_err
+    cbz x0, .Lws_eof
+    mov x25, x21                    // cur
+    add x26, x21, x0                // end
+.Lws_ent:
+    cmp x25, x26
+    b.hs .Lws_read
+    ldrh w9, [x25, #DE_LENGTH]
+    cbz w9, .Lws_read
+    add x27, x25, x9                // next
+    add x28, x25, #DE_NAME          // name cstr
+    // Skip "." and ".."
+    ldrb w10, [x28]
+    cmp w10, #'.'
+    b.ne 1f
+    ldrb w10, [x28, #1]
+    cbz w10, .Lws_next
+    cmp w10, #'.'
+    b.ne 1f
+    ldrb w10, [x28, #2]
+    cbz w10, .Lws_next
+1:  // Check UTF-8
+    mov x0, x28
+    bl f_c_len
+    mov x1, x0
+    mov x0, x28
+    bl SYM(k_utf8)
+    cbz x0, .Lws_close_utf8
+    // Validate <20d>-<16alnum>.waiter
+    mov x0, x28
+    add x1, sp, #136
+    bl f_waiter_valid_name
+    cbz x0, .Lws_close_unexp
+    // Build entry_path = queue + "/" + name
+    mov x0, x19
+    mov x1, x28
+    add x2, sp, #144
+    bl f_join_c
+    // Open entry read-only, O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+    ldr x0, [sp, #144]
+    NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    mov x2, #0
+    bl f_open_retry
+    cmn x0, #E_NOENT
+    b.eq .Lws_next                  // waiter left concurrently
+    cmn x0, #E_LOOP
+    b.eq .Lws_close_leaf_sym
+    tbnz x0, #63, .Lws_close_leaf_open
+    mov x22, x0                     // efd
+    // Verify opened fd is S_IFREG
+    add x1, sp, #160
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .Lws_close_efd_os
+    add x9, sp, #160
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .Lws_close_efd_notreg
+    // Probe flock(LOCK_EX | LOCK_NB): Ok => abandoned (ignore!), EWOULDBLOCK => live waiter!
+    mov x0, x22
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl f_flock_retry
+    mov x25, x0                     // save flock rc (x25 free, next is in x27!)
+    mov x0, x22
+    bl SYM(sys_close)
+    cbz x25, .Lws_next              // abandoned waiter: leave file untouched, skip
+    cmn x25, #E_WOULDBLOCK
+    b.ne .Lws_close_entry_os
+    // Live waiter!
+    ldr x9, [sp, #136]              // seq
+    cbz x23, 2f
+    cmp x9, x24
+    csel x24, x9, x24, hi
+    ldr x1, [sp, #112]              // out_min_name
+    cbz x1, 3f
+    mov x0, x28
+    bl f_memcmp_44
+    cmp x0, #0
+    b.ge 3f
+    ldr x0, [sp, #112]
+    mov x1, x28
+    mov x2, #45
+    bl f_copy_n
+    b 3f
+2:  mov x24, x9
+    ldr x0, [sp, #112]
+    cbz x0, 3f
+    mov x1, x28
+    mov x2, #45
+    bl f_copy_n
+3:  add x23, x23, #1
+.Lws_next:
+    mov x25, x27
+    b .Lws_ent
+
+.Lws_eof:
+    mov x0, x20
+    bl SYM(sys_close)
+    // Verify queue route didn't change during scan
+    mov x0, #AT_FDCWD
+    ldr x1, [x19]
+    add x2, sp, #160
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lws_gone
+    add x9, sp, #160
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .Lws_gone
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    ldp x12, x13, [sp, #120]
+    cmp x10, x12
+    b.ne .Lws_gone
+    cmp x11, x13
+    b.ne .Lws_gone
+    ldr x9, [sp, #96]
+    str x23, [x9]
+    ldr x9, [sp, #104]
+    str x24, [x9]
+.Lws_ok_noent:
+    mov x0, #0
+    b .Lws_ret
+
+.Lws_close_efd_notreg:
+    mov x0, x22
+    bl SYM(sys_close)
+    mov x0, x20
+    bl SYM(sys_close)
+    mov x0, x19
+    ADDR x1, f_msg_wq_reg
+    mov x2, #f_msg_wq_reg_len
+    bl f_emit_waiter_err
+    b .Lws_ret
+.Lws_close_efd_os:
+    mov x25, x0
+    mov x0, x22
+    bl SYM(sys_close)
+.Lws_close_entry_os:
+    mov x0, x20
+    bl SYM(sys_close)
+    add x0, sp, #144
+    mov x1, x25
+    bl f_emit_waiter_os_err
+    b .Lws_ret
+.Lws_close_leaf_sym:
+    mov x0, x20
+    bl SYM(sys_close)
+    add x0, sp, #144
+    bl f_emit_waiter_leaf_sym
+    b .Lws_ret
+.Lws_close_leaf_open:
+    mov x25, x0
+    mov x0, x20
+    bl SYM(sys_close)
+    add x0, sp, #144
+    mov x1, x25
+    bl f_emit_waiter_leaf_open
+    b .Lws_ret
+.Lws_close_utf8:
+    mov x0, x20
+    bl SYM(sys_close)
+    mov x0, x19
+    ADDR x1, f_msg_wq_utf8
+    mov x2, #f_msg_wq_utf8_len
+    bl f_emit_waiter_err
+    b .Lws_ret
+.Lws_close_unexp:
+    mov x0, x20
+    bl SYM(sys_close)
+    mov x0, x19
+    ADDR x1, f_msg_wq_unexp
+    mov x2, #f_msg_wq_unexp_len
+    bl f_emit_waiter_err
+    b .Lws_ret
+.Lws_close_not_dir:
+    mov x0, x20
+    bl SYM(sys_close)
+.Lws_not_dir:
+    mov x0, x19
+    ADDR x1, f_msg_wq_dir
+    mov x2, #f_msg_wq_dir_len
+    bl f_emit_waiter_err
+    b .Lws_ret
+.Lws_close_gone:
+    mov x0, x20
+    bl SYM(sys_close)
+.Lws_gone:
+    mov x0, x19
+    ADDR x1, f_msg_wq_gone
+    mov x2, #f_msg_wq_gone_len
+    bl f_emit_waiter_err
+    b .Lws_ret
+.Lws_close_os_err:
+    mov x25, x0
+    mov x0, x20
+    bl SYM(sys_close)
+    mov x0, x25
+.Lws_os_err:
+    mov x1, x0
+    mov x0, x19
+    bl f_emit_waiter_os_err
+.Lws_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(160 + STAT_STRUCT)
+    ret
+
+// f_waiter_verify(const STR *queue, const WAITER *w) -> 1 intact, 0 changed/disappeared
+f_waiter_verify:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // queue
+    mov x20, x1                     // waiter
+    mov x0, #AT_FDCWD
+    ldr x1, [x19]
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne 8f
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    ldp x12, x13, [x20, #W_QDEV]
+    cmp x10, x12
+    b.ne 8f
+    cmp x11, x13
+    b.ne 8f
+    mov x0, #AT_FDCWD
+    ldr x1, [x20, #W_PATH]
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #48
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 8f
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    ldp x12, x13, [x20, #W_DEV]
+    cmp x10, x12
+    b.ne 8f
+    cmp x11, x13
+    b.ne 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+
+// f_waiter_drop(const STR *queue, WAITER *w): identity-verified unlink (while locked), then close fd.
+f_waiter_drop:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // queue
+    mov x20, x1                     // w
+    ldr x9, [x20, #W_FD]
+    tbnz x9, #63, 9f                // already closed (-1)
+    mov x0, x19
+    mov x1, x20
+    bl f_waiter_verify
+    cbz x0, 1f                      // replaced/swapped: preserve file!
+    ldr x0, [x20, #W_PATH]
+    bl SYM(sys_unlink)
+1:  ldr x0, [x20, #W_FD]
+    bl SYM(sys_close)
+    mov x9, #-1
+    str x9, [x20, #W_FD]
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// f_waiter_join(const STR *queue, const STR *ws_disp, uint64_t start_ms, uint64_t wait_ms, WAITER *out) -> 0 or br exit (2/7)
+f_waiter_join:
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80]: count, [sp, #88]: max_seq, [sp, #96]: nonce, [sp, #104]: ws_disp STR*
+    // [sp, #128..]: STAT_STRUCT
+    mov x19, x0                     // queue STR*
+    str x1, [sp, #104]              // ws_disp STR*
+    mov x20, x2                     // start_ms
+    mov x21, x3                     // wait_ms
+    mov x22, x4                     // out WAITER*
+    mov x9, #-1
+    str x9, [x22, #W_FD]
+
+    // mkdir(queue, 0700) if absent
+    ldr x0, [x19]
+    mov x1, #0700
+    bl SYM(sys_mkdir)
+    cbz x0, 1f
+    cmn x0, #E_EXIST
+    b.ne .Lwj_os_err
+1:  // lstat(queue) must be directory; save q_dev/q_ino
+    mov x0, #AT_FDCWD
+    ldr x1, [x19]
+    add x2, sp, #128
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lwj_os_err
+    add x9, sp, #128
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .Lwj_not_dir
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    stp x10, x11, [x22, #W_QDEV]
+
+    // Scan live waiters to get max_seq
+    mov x0, x19
+    add x1, sp, #80
+    add x2, sp, #88
+    mov x3, #0
+    bl f_waiters_scan
+    cbnz x0, .Lwj_ret
+    ldr x23, [sp, #88]              // max_seq
+    adds x23, x23, #1               // sequence = max_seq + 1
+    b.cs .Lwj_seq_exhausted
+
+    mov x24, #0                     // attempt = 0..63
+.Lwj_try:
+    cmp x24, #WAITER_ATTEMPTS
+    b.hs .Lwj_alloc_exhausted
+    add x0, sp, #96
+    mov x1, #8
+    bl SYM(sys_random)
+    tbnz x0, #63, .Lwj_os_err
+    mov x0, x23
+    ldr x1, [sp, #96]
+    add x2, x22, #W_NAME
+    bl f_waiter_format_name
+    mov x0, x19
+    add x1, x22, #W_NAME
+    add x2, x22, #W_PATH
+    bl f_join_c
+    ldr x0, [x22, #W_PATH]
+    NUMBER w1, (O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    mov x2, #0600
+    bl f_open_retry
+    cmn x0, #E_EXIST
+    b.ne 2f
+    add x24, x24, #1
+    b .Lwj_try
+2:  tbnz x0, #63, .Lwj_os_err
+    mov x25, x0                     // fd
+    str x25, [x22, #W_FD]
+    // Enforce mode 0600 regardless of umask
+    ldr x0, [x22, #W_PATH]
+    mov x1, #0600
+    bl SYM(sys_chmod)
+    // fstat(fd) -> verify S_IFREG and save (dev, ino)
+    mov x0, x25
+    add x1, sp, #128
+    bl SYM(sys_fstat)
+    tbnz x0, #63, .Lwj_drop_os_err
+    add x9, sp, #128
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne .Lwj_drop_not_reg
+    LOAD_DEV x10, x9
+    ldr x11, [x9, #STAT_INO_OFF]
+    stp x10, x11, [x22, #W_DEV]
+
+    // Acquire exclusive flock on our own waiter registration (sharing start_ms/wait_ms deadline!)
+.Lwj_lock:
+    bl f_clock_ms
+    sub x10, x0, x20                // elapsed
+    cmp x10, x21
+    b.hs .Lwj_timeout
+    mov x0, x25
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl f_flock_retry
+    cbz x0, .Lwj_locked
+    cmn x0, #E_WOULDBLOCK
+    b.ne .Lwj_drop_os_err
+    bl f_clock_ms
+    sub x10, x0, x20
+    subs x11, x21, x10
+    csel x11, xzr, x11, lo
+    mov x0, #WAITER_POLL_MS
+    cmp x11, x0
+    csel x0, x11, x0, lo
+    bl SYM(sys_sleep)
+    b .Lwj_lock
+
+.Lwj_locked:
+    // Verify identity after locking
+    mov x0, x19
+    mov x1, x22
+    bl f_waiter_verify
+    cbz x0, .Lwj_drop_gone
+    mov x0, #0
+    b .Lwj_ret
+
+.Lwj_timeout:
+    mov x0, x19
+    mov x1, x22
+    bl f_waiter_drop
+    ADDR x0, f_role_workspace
+    ldr x1, [sp, #104]              // ws_disp STR*
+    mov x2, x21                     // wait_ms
+    mov x3, #1                      // retryable = 1
+    bl f_emit_lock_timeout
+    b .Lwj_ret
+.Lwj_drop_gone:
+    mov x0, x19
+    mov x1, x22
+    bl f_waiter_drop
+    add x0, x22, #W_PATH
+    ADDR x1, f_msg_wq_gone
+    mov x2, #f_msg_wq_gone_len
+    bl f_emit_waiter_err
+    b .Lwj_ret
+.Lwj_drop_not_reg:
+    mov x0, x19
+    mov x1, x22
+    bl f_waiter_drop
+    mov x0, x19
+    ADDR x1, f_msg_wq_reg
+    mov x2, #f_msg_wq_reg_len
+    bl f_emit_waiter_err
+    b .Lwj_ret
+.Lwj_drop_os_err:
+    mov x26, x0
+    mov x0, x19
+    mov x1, x22
+    bl f_waiter_drop
+    mov x0, x26
+.Lwj_os_err:
+    mov x1, x0
+    mov x0, x19
+    bl f_emit_waiter_os_err
+    b .Lwj_ret
+.Lwj_not_dir:
+    mov x0, x19
+    ADDR x1, f_msg_wq_dir
+    mov x2, #f_msg_wq_dir_len
+    bl f_emit_waiter_err
+    b .Lwj_ret
+.Lwj_seq_exhausted:
+    mov x0, x19
+    ADDR x1, f_msg_wq_seq
+    mov x2, #f_msg_wq_seq_len
+    bl f_emit_waiter_err
+    b .Lwj_ret
+.Lwj_alloc_exhausted:
+    mov x0, x19
+    ADDR x1, f_msg_wq_alloc
+    mov x2, #f_msg_wq_alloc_len
+    bl f_emit_waiter_err
+.Lwj_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
+    ret
+
+// f_take_one_lock(const STR *path, const char *role, const char *desc_role, uint64_t wait_ms, uint64_t mode_flags, int64_t *fd_out)
+// Pass via x0 = LOCK_REQ ptr (48 bytes):
+//   +0:  path STR*
+//   +8:  role C-str
+//   +16: desc_role C-str (or 0 for plain path)
+//   +24: wait_ms u64
+//   +32: flags u64: bit0=retryable, bit1=allow_symlink (.sync.lock), bit2=shared (LOCK_SH), bit3=is_opener_sh, bit4=use_waiters (.write.lock)
+//   +40: fd_out int64_t*
+// Returns 0 on success, else br exit status (2 or 7) after emitting br's error.
+#define TL_STAT_OFF  (112 + W_SIZE + 96)
+#define TL_FRAME     (TL_STAT_OFF + STAT_STRUCT)
+f_take_one_lock:
+    sub sp, sp, #TL_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]:   disp STR
+    // [sp, #96]:       start_ms
+    // [sp, #112..223]: WAITER (W_SIZE = 112)
+    // [sp, #224..239]: queue STR
+    // [sp, #240..255]: scan_count u64, scan_max_seq u64
+    // [sp, #256..303]: min_name[48]
+    // [sp, #304..319]: tmp parent STR
+    // [sp, #320..]:    STAT_STRUCT
     mov x19, x0                     // req
     ldr x20, [x19, #0]              // path STR*
     ldr x21, [x19, #8]              // role
     ldr x22, [x19, #16]             // desc_role
     ldr x23, [x19, #24]             // wait_ms
     ldr x24, [x19, #32]             // flags
+    mov x9, #-1
+    str x9, [sp, #(112 + W_FD)]
     // Build display path (plain or <desc_role sha256=...>)
     cbnz x22, 1f
     ldp x0, x1, [x20]
@@ -1704,12 +2549,12 @@ f_take_one_lock:
     tbnz x24, #1, .Ltl_open
     mov x0, #AT_FDCWD
     ldr x1, [x20]
-    add x2, sp, #112
+    add x2, sp, #TL_STAT_OFF
     bl SYM(sys_statat)
     cmn x0, #E_NOENT
     b.eq .Ltl_open
     tbnz x0, #63, .Ltl_inspect_err
-    add x9, sp, #112
+    add x9, sp, #TL_STAT_OFF
     LOAD_MODE w10, x9
     and w10, w10, #S_IFMT
     cmp w10, #S_IFREG
@@ -1733,10 +2578,10 @@ f_take_one_lock:
     mov x25, x0                     // fd
     // Verify opened fd is regular file (unless allow_symlink)
     tbnz x24, #1, .Ltl_flock
-    add x1, sp, #112
+    add x1, sp, #TL_STAT_OFF
     bl SYM(sys_fstat)
     tbnz x0, #63, .Ltl_close_open_err
-    add x9, sp, #112
+    add x9, sp, #TL_STAT_OFF
     LOAD_MODE w10, x9
     and w10, w10, #S_IFMT
     cmp w10, #S_IFREG
@@ -1756,6 +2601,9 @@ f_take_one_lock:
     tbz x24, #2, 5f
     mov x26, #LOCK_SH
 5:  orr x26, x26, #LOCK_NB
+    // Workspace write lock (bit 4) uses .write-waiters.lock/ FIFO queue!
+    tbnz x24, #4, .Ltl_waiters_start
+
 .Ltl_poll:
     mov x0, x25
     mov x1, x26
@@ -1774,6 +2622,139 @@ f_take_one_lock:
     csel x0, x11, x0, lo
     bl SYM(sys_sleep)
     b .Ltl_poll
+
+.Ltl_waiters_start:
+    // Build queue = parent(lock_path) + "/.write-waiters.lock"
+    ldp x0, x1, [x20]
+    add x2, sp, #304                // parent STR
+    add x3, sp, #224                // tmp base STR
+    bl f_split_path
+    add x0, sp, #304
+    ADDR x1, f_name_waiters_dir
+    add x2, sp, #224                // queue STR
+    bl f_join_c
+    // Check live waiters (does NOT create .write-waiters.lock/ if absent!)
+    add x0, sp, #224
+    add x1, sp, #240                // count
+    add x2, sp, #248                // max_seq
+    mov x3, #0
+    bl f_waiters_scan
+    cbnz x0, .Ltl_close_ret
+    ldr x9, [sp, #240]
+    cbnz x9, .Ltl_waiters_slow      // live waiters present -> must NOT overtake!
+    // Fast path: no live waiters -> try lock once without creating .write-waiters.lock/
+    mov x0, x25
+    mov x1, x26
+    bl f_flock_retry
+    cbz x0, .Ltl_ok
+    cmn x0, #E_WOULDBLOCK
+    b.ne .Ltl_close_open_err
+
+.Ltl_waiters_slow:
+    // Check timeout BEFORE creating .write-waiters.lock/ (matches --lock-timeout 0!)
+    bl f_clock_ms
+    ldr x9, [sp, #96]
+    sub x10, x0, x9
+    cmp x10, x23
+    b.hs .Ltl_timeout
+    // Join queue (.write-waiters.lock/ 0700 + <20d>-<16hex>.waiter 0600 locked)
+    add x0, sp, #224                // queue STR*
+    add x1, sp, #80                 // ws_disp STR*
+    ldr x2, [sp, #96]               // start_ms
+    mov x3, x23                     // wait_ms
+    add x4, sp, #112                // WAITER*
+    bl f_waiter_join
+    cbnz x0, .Ltl_close_ret
+
+.Ltl_w_loop:
+    bl f_clock_ms
+    ldr x9, [sp, #96]
+    sub x10, x0, x9
+    cmp x10, x23
+    b.hs .Ltl_w_timeout
+    sub x11, x23, x10
+    mov x0, #WAITER_POLL_MS
+    cmp x11, x0
+    csel x0, x11, x0, lo
+    bl SYM(sys_sleep)
+    // Verify our waiter registration wasn't replaced/swapped, then check is_first
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_verify
+    cbz x0, .Ltl_w_gone
+    add x0, sp, #224
+    add x1, sp, #240                // count
+    add x2, sp, #248                // max_seq
+    add x3, sp, #256                // min_name[48]
+    bl f_waiters_scan
+    cbnz x0, .Ltl_w_drop_ret
+    ldr x9, [sp, #240]
+    cbz x9, .Ltl_w_loop
+    add x0, sp, #256
+    add x1, sp, #(112 + W_NAME)
+    bl f_memcmp_44
+    cbnz x0, .Ltl_w_loop            // not first yet
+    // Re-check deadline before retrying OS lock
+    bl f_clock_ms
+    ldr x9, [sp, #96]
+    sub x10, x0, x9
+    cmp x10, x23
+    b.hs .Ltl_w_loop                // let top of loop emit timeout
+    mov x0, x25
+    mov x1, x26
+    bl f_flock_retry
+    cbz x0, .Ltl_w_got
+    cmn x0, #E_WOULDBLOCK
+    b.eq .Ltl_w_loop
+    mov x26, x0
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_drop
+    mov x0, x26
+    b .Ltl_close_open_err
+.Ltl_w_got:
+    // Re-check deadline after acquiring OS lock (br src/sync/mod.rs:2173)
+    bl f_clock_ms
+    ldr x9, [sp, #96]
+    sub x10, x0, x9
+    cmp x10, x23
+    b.hs .Ltl_w_timeout
+    // Final waiter identity check before dropping registration
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_verify
+    cbz x0, .Ltl_w_gone
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_drop
+    b .Ltl_ok
+
+.Ltl_w_gone:
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_drop
+    add x0, sp, #(112 + W_PATH)
+    ADDR x1, f_msg_wq_gone
+    mov x2, #f_msg_wq_gone_len
+    bl f_emit_waiter_err
+    b .Ltl_close_ret
+.Ltl_w_drop_ret:
+    mov x26, x0
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_drop
+    mov x0, x26
+.Ltl_close_ret:
+    mov x26, x0
+    mov x0, x25
+    bl SYM(sys_close)
+    mov x0, x26
+    b .Ltl_ret
+.Ltl_w_timeout:
+    add x0, sp, #224
+    add x1, sp, #112
+    bl f_waiter_drop
+    b .Ltl_timeout
 
 .Ltl_ok:
     ldr x9, [x19, #40]
@@ -1827,7 +2808,7 @@ f_take_one_lock:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(112 + STAT_STRUCT)
+    add sp, sp, #TL_FRAME
     ret
 
 // f_try_open_reg(const char *path, int64_t *fd_out):
@@ -2310,7 +3291,12 @@ f_hold_take_impl:
     cbnz x0, 25f
     ldr x22, [sp, #176]
     b 26f
-25: mov x22, #DEFAULT_TIMEOUT_MS
+25: add x0, sp, #176
+    bl SYM(setup_lock_timeout)
+    cbz x0, 255f
+    ldr x22, [sp, #176]
+    b 26f
+255: mov x22, #DEFAULT_TIMEOUT_MS
 26: str x22, [x21, #H_TIMEOUT_MS]
 3:  ldr x22, [x21, #H_TIMEOUT_MS]   // x22 = wait_ms
     str x22, [sp, #192]
@@ -2341,7 +3327,7 @@ f_hold_take_impl:
     str x0, [sp, #88]               // role
     str xzr, [sp, #96]              // desc_role = NULL (plain path)
     str x22, [sp, #104]             // wait_ms
-    mov x0, #1                      // retryable = 1
+    mov x0, #17                     // retryable (1) | use_waiters (16)
     str x0, [sp, #112]
     add x0, x21, #H_FD_WRITE
     str x0, [sp, #120]
@@ -5487,9 +6473,13 @@ f_create_issues_eacces:
     .ascii "            (status NOT IN ('closed', 'tombstone') AND closed_at IS NULL)\n"
     .ascii "        )\n"
     .ascii "    )\n"
+    .set f_create_issues_pfx_len, . - f_create_issues_eacces
     .ascii "Error: Io(Os { code: 13, kind: PermissionDenied, message: \"Permission denied\" })\n"
     .set f_create_issues_eacces_len, . - f_create_issues_eacces
     .byte 0
+TEXT_LIT f_ci_err_isdir,  "Error: Io(Os { code: 21, kind: IsADirectory, message: \"Is a directory\" })\n"
+TEXT_LIT f_ci_err_hzero,  "Error: WalCorrupt { detail: \"parallel WAL checkpoint certificate handoff has invalid size 0\" }\n"
+TEXT_LIT f_cert_h_zero,   "WAL file is corrupt: parallel WAL checkpoint certificate handoff has invalid size 0"
 
 TEXT_LIT f_hid_sym,     "refusing schema migration file-family symlink "
 TEXT_LIT f_hid_nonreg,  "schema migration family member is not a regular file: "
@@ -5533,6 +6523,8 @@ TEXT_LIT f_io_pfx,      "I/O error: "
 TEXT_LIT f_io_isdir,    "I/O error: Is a directory (os error 21)"
 TEXT_LIT f_io_inval,    "I/O error: Invalid argument (os error 22)"
 TEXT_LIT f_io_eacces_f, "I/O error: Permission denied (os error 13)"
+TEXT_LIT f_jrn_trunc_1, "database disk image is malformed: rollback journal has a nonzero truncated magic: "
+TEXT_LIT f_jrn_trunc_2, " bytes"
 
 TEXT_LIT f_rec_f_1,     "Automatic database recovery failed (I/O error: Permission denied (os error 13) at path \""
 TEXT_LIT f_rec_f_2,     "/.vacuum-source-000000\"); original database restore from '"
@@ -6603,7 +7595,7 @@ f_check_orphan_no_file_err:
     tbnz x0, #63, 7f
     bl SYM(sys_close)
 
-4:  // 4. -wal-cert / -wal-cert-head regular file with O_RDONLY == EACCES -> CREATE TABLE prefix + Permission denied
+4:  // 4. -wal-cert / -wal-cert-head: dir / fifo / unreadable reg / (-wal-cert-head live symlink) -> CREATE TABLE prefix + DATABASE_ERROR
     mov x22, #0
 41: cbz x22, 42f
     ADDR x1, f_suf_wal_cert_hd
@@ -6620,6 +7612,12 @@ f_check_orphan_no_file_err:
     add x9, sp, #96
     LOAD_MODE w10, x9
     and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.eq 442f
+    cmp w10, #S_IFIFO
+    b.eq 443f
+    cmp w10, #S_IFLNK
+    b.eq 446f
     cmp w10, #S_IFREG
     b.ne 45f
     ldr x0, [sp, #48]
@@ -6630,6 +7628,24 @@ f_check_orphan_no_file_err:
     b.eq 44f
     tbnz x0, #63, 45f
     bl SYM(sys_close)
+    b 45f
+446: // Symlink: only -wal-cert-head pointing to an existing target fails on no_file
+    cbz x22, 45f
+    ldr x0, [sp, #48]
+    add x1, sp, #96
+    bl SYM(sys_stat)
+    tbnz x0, #63, 45f
+    add x9, sp, #96
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.eq 442f
+    cmp w10, #S_IFIFO
+    b.eq 444f
+    cmp w10, #S_IFREG
+    b.ne 45f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbz x10, 444f
 45: add x22, x22, #1
     cmp x22, #2
     b.lo 41b
@@ -6638,6 +7654,22 @@ f_check_orphan_no_file_err:
     str x9, [x21]
     ADDR x9, f_io_eacces_f
     mov x10, #f_io_eacces_f_len
+    stp x9, x10, [x20]
+    mov x0, #1
+    b 9f
+442: mov x9, #2
+    str x9, [x21]
+    ADDR x9, f_io_isdir
+    mov x10, #f_io_isdir_len
+    stp x9, x10, [x20]
+    mov x0, #1
+    b 9f
+443: cbnz x22, 444f                 // -wal-cert-head FIFO fails deterministically with invalid size 0
+    b 45f                           // -wal-cert FIFO varies in br (group-commit epoch & DDL statement) -> NOT_MINE before writing anything
+444: mov x9, #4
+    str x9, [x21]
+    ADDR x9, f_cert_h_zero
+    mov x10, #f_cert_h_zero_len
     stp x9, x10, [x20]
     mov x0, #1
     b 9f
@@ -6704,8 +7736,53 @@ f_check_db_sidecar_io_msg:
 11: cmp w10, #S_IFREG
     b.ne 2f
     ldr x10, [x9, #STAT_SIZE_OFF]
-    cbnz x10, 2f                    // only 0-byte journal
-    cbnz x20, 12f
+    cbz x10, 115f                   // 0-byte journal
+    cbnz x21, 2f                    // write_only_for_mut -> skip read-only truncated journal
+    cmp x10, #8
+    b.hs 2f
+    // 1..7-byte regular journal: if any byte is nonzero, emit rollback journal truncated magic error
+    mov x23, x10                    // jrn_len (1..7)
+    ldr x0, [sp, #64]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, .Lsio_os
+    str x0, [sp, #88]
+    add x1, sp, #80
+    mov x2, x23
+    bl SYM(sys_read)
+    mov x9, x0                      // nread
+    ldr x0, [sp, #88]
+    str x9, [sp, #88]
+    bl SYM(sys_close)
+    ldr x9, [sp, #88]
+    cmp x9, x23
+    b.ne 2f
+    mov x9, #0
+    add x10, sp, #80
+112: cmp x9, x23
+    b.hs 2f
+    ldrb w11, [x10, x9]
+    cbnz w11, 113f
+    add x9, x9, #1
+    b 112b
+113: mov x0, #(f_jrn_trunc_1_len + 1 + f_jrn_trunc_2_len + 1)
+    bl SYM(arena_alloc)
+    mov x9, x0
+    ADDR x1, f_jrn_trunc_1
+    mov x2, #f_jrn_trunc_1_len
+    bl f_copy_n
+    add w10, w23, #'0'
+    strb w10, [x0], #1
+    ADDR x1, f_jrn_trunc_2
+    mov x2, #f_jrn_trunc_2_len
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x1, x0, x9
+    stp x9, x1, [x22]
+    mov x0, #1
+    b .Lsio_ret
+115: cbnz x20, 12f
     // Read-only open on 0-byte journal
     ldr x0, [sp, #64]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -6903,8 +7980,36 @@ f_db_ro_inspect_passes_for_sidecar_io:
     cmp w10, #S_IFREG
     b.ne 7f
     ldr x10, [x9, #STAT_SIZE_OFF]
-    cbnz x10, 7f
+    cbz x10, 15f
+    cmp x10, #8
+    b.hs 7f
+    str x10, [sp, #24]
     ldr x0, [sp, #32]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, 8f
+    str x0, [sp, #56]
+    add x1, sp, #48
+    ldr x2, [sp, #24]
+    bl SYM(sys_read)
+    mov x9, x0
+    ldr x0, [sp, #56]
+    str x9, [sp, #56]
+    bl SYM(sys_close)
+    ldr x9, [sp, #56]
+    ldr x10, [sp, #24]
+    cmp x9, x10
+    b.ne 8f
+    mov x9, #0
+    add x11, sp, #48
+12: cmp x9, x10
+    b.hs 7f
+    ldrb w12, [x11, x9]
+    cbnz w12, 8f                    // 1..7-byte nonzero -journal fails read-only inspection!
+    add x9, x9, #1
+    b 12b
+15: ldr x0, [sp, #32]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     mov x2, #0
     bl f_open_retry
@@ -7827,8 +8932,31 @@ FN(file_setup_fault)
     ldr x24, [sp, #392]             // is_mut
     ldr x23, [sp, #320]             // db_exists
     cbz x23, .Lfsf_sh_nodb
-    // db_exists == 1: writes go to Lane 4 (refuse.S); reads emit unable_open (+ pwarn if !F_NO_DB)
-    cbnz x24, .Lfsf_none
+    // db_exists == 1: writes wrap unable_open(canon_db) via refuse.S::open_refused; reads emit unable_open (+ pwarn if !F_NO_DB)
+    cbz x24, .Lfsf_sh_read
+    ldr x0, [x19, #SU_DB]
+    bl f_has_sqlite_magic
+    cbz x0, .Lfsf_none
+    // Verify beads.db is O_RDWR (if read-only/unreadable, normal db_write_auth applies)
+    ldr x0, [sp, #336]
+    NUMBER w1, (O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, .Lfsf_none
+    bl SYM(sys_close)
+    add x0, sp, #336                // canon_db
+    add x1, sp, #272
+    bl f_build_unable_open
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_DB | REFUSE_FAULT)
+    add x2, sp, #272
+    bl SYM(open_refused)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, .Lfsf_none
+    mov x0, #1
+    b .Lfsf_ret
+.Lfsf_sh_read:
     tbnz x21, #1, .Lfsf_sh_mem_read
     add x0, sp, #336                // canon_db
     add x1, sp, #272
@@ -8034,18 +9162,20 @@ FN(file_setup_fault)
 12: ldr x0, [sp, #224]
     mov x1, #0
     bl f_probe_lock_ro
-    cbnz x0, 13f
-    cbz w23, 14f
+    cbz x0, 125f
+    mov x24, #0                     // is_transition = 0 (op_lock failed)
+    b 13f
+125: cbz w23, 14f
     ldr x0, [sp, #240]
     mov x1, #0
     bl f_probe_lock_ro
     cbz x0, 14f
-13: mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
-    cbz w23, 131f
-    orr x1, x1, #HOLD_JSONL
-131: mov x0, x19
+    mov x24, #1                     // is_transition = 1 (tr_path failed)
+13: cbnz w23, .Lfsf_fail_reb
+    mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
     add x2, sp, #400
-    mov x3, x23                     // req_trans = has_jsonl
+    mov x3, #0
     bl f_hold_take_impl
     b .Lfsf_from_hold_rc
 14: // Check .br_recovery non-dir OR unwritable dir when has_jsonl == 1
@@ -8135,17 +9265,15 @@ FN(file_setup_fault)
     ldr x0, [sp, #224]
     mov x1, #0
     bl f_probe_lock_ro
-    cbnz x0, 156f
-    ldr x0, [sp, #240]
+    cbz x0, 1555f
+    mov x24, #0
+    b .Lfsf_fail_reb
+1555: ldr x0, [sp, #240]
     mov x1, #0
     bl f_probe_lock_ro
     cbz x0, 157f
-156: mov x0, x19
-    mov x1, #(HOLD_THREE | HOLD_OPENERS_EX)
-    add x2, sp, #400
-    mov x3, #1
-    bl f_hold_take_impl
-    b .Lfsf_from_hold_rc
+    mov x24, #1
+    b .Lfsf_fail_reb
 157: add x0, sp, #112
     bl f_rec_is_non_dir
     cbz x0, 1571f
@@ -8251,9 +9379,32 @@ FN(file_setup_fault)
     cbnz x0, .Lfsf_from_hold_rc
     add x0, sp, #400
     bl SYM(hold_drop)
-175: ADDR x9, SYM(g_ctx)
+175: cmp x24, #1
+    b.ne 176f
     ADDR x10, f_create_issues_eacces
     mov x11, #f_create_issues_eacces_len
+    b 179f
+176: ADDR x25, f_ci_err_isdir
+    mov x26, #f_ci_err_isdir_len
+    cmp x24, #2
+    b.eq 177f
+    ADDR x25, f_ci_err_hzero
+    mov x26, #f_ci_err_hzero_len
+177: mov x9, #f_create_issues_pfx_len
+    add x0, x26, x9
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x27, x0
+    ADDR x1, f_create_issues_eacces
+    mov x2, #f_create_issues_pfx_len
+    bl f_copy_n
+    mov x1, x25
+    mov x2, x26
+    bl f_copy_n
+    strb wzr, [x0]
+    mov x10, x27
+    sub x11, x0, x27
+179: ADDR x9, SYM(g_ctx)
     stp x10, x11, [x9, #CTX_NOTE]
     mov x0, #4
     add x1, sp, #272
@@ -8404,15 +9555,24 @@ FN(file_setup_fault)
     ldr x3, [sp, #288]
     bl f_emit_br_err
     b .Lfsf_ret
-205: // Check NS_SIDECAR_UNSAFE: ONLY emit when !F_NO_DB && !has_sqlite_magic(SU_DB); else Lane 4!
+205: // Check NS_SIDECAR_UNSAFE: SQLite magic -> open_refused (both !F_NO_DB & F_NO_DB); non-SQLite !F_NO_DB -> plain Sync conflict
     add x0, sp, #336
     add x1, sp, #272
     bl f_check_ns_sidecar_unsafe
     cbz x0, 206f
-    tbnz x21, #1, .Lfsf_none        // F_NO_DB -> Lane 4
     ldr x0, [x19, #SU_DB]
     bl f_has_sqlite_magic
-    cbnz x0, .Lfsf_none             // SQLite magic -> Lane 4!
+    cbz x0, 2051f
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_FAULT)
+    add x2, sp, #272
+    bl SYM(open_refused)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, .Lfsf_none
+    mov x0, #1
+    b .Lfsf_ret
+2051: tbnz x21, #1, .Lfsf_none      // F_NO_DB with non-SQLite DB classifies Absent
     mov x0, x19
     mov x1, #HOLD_TWO
     add x2, sp, #400
@@ -8427,15 +9587,27 @@ FN(file_setup_fault)
     ldr x3, [sp, #288]
     bl f_emit_br_err
     b .Lfsf_ret
-206: // Check NS_SIDECAR_REFUSED (kind==0 -> OURS with HOLD_TWO; kind==4 -> Lane 4!)
+206: // Check NS_SIDECAR_REFUSED (kind==0 -> OURS with HOLD_TWO; kind==4 + SQLite magic -> open_refused)
     add x0, sp, #336
     add x1, sp, #272
     add x2, sp, #328
     bl f_check_ns_sidecar_err
-    cbz x0, 207f
+    cbz x0, 2065f
     ldr x9, [sp, #328]
-    cbnz x9, .Lfsf_none             // kind == 4 (unable_open) -> Lane 4!
+    cbz x9, 2061f
+    ldr x0, [x19, #SU_DB]
+    bl f_has_sqlite_magic
+    cbz x0, .Lfsf_none
     mov x0, x19
+    mov x1, #(REFUSE_KIND_DB | REFUSE_FAULT)
+    add x2, sp, #272
+    bl SYM(open_refused)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, .Lfsf_none
+    mov x0, #1
+    b .Lfsf_ret
+2061: mov x0, x19
     mov x1, #HOLD_TWO
     add x2, sp, #400
     mov x3, #0
@@ -8448,6 +9620,55 @@ FN(file_setup_fault)
     mov x2, #0
     ldr x3, [sp, #288]
     bl f_emit_br_err
+    b .Lfsf_ret
+2065: // Non-SQLite writable main DB + committed WAL (>32B) on !F_NO_DB -> wal_check_no_header;
+    // SQLite main DB with nlink != 1 or -fsqlite-ns-use > 40 -> open_refused(unable_open(canon_db))
+    ldr x0, [x19, #SU_DB]
+    bl f_has_sqlite_magic
+    cbnz x0, 2067f
+    tbnz x21, #1, 207f
+    mov x0, x19
+    bl SYM(wal_check_no_header)
+    cbz x0, 207f
+    mov x0, #1
+    b .Lfsf_ret
+2067: mov x0, #AT_FDCWD
+    ldr x1, [sp, #336]
+    add x2, sp, #FSF_STAT_OFF
+    bl SYM(sys_statat)
+    tbnz x0, #63, 207f
+    add x9, sp, #FSF_STAT_OFF
+    LOAD_LINKS w10, x9
+    cmp w10, #1
+    b.ne 2068f
+    add x0, sp, #336
+    ADDR x1, f_suf_ns_use
+    add x2, sp, #256
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #256]
+    add x2, sp, #FSF_STAT_OFF
+    bl SYM(sys_statat)
+    tbnz x0, #63, 207f
+    add x9, sp, #FSF_STAT_OFF
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 207f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cmp x10, #40
+    b.ls 207f
+2068: add x0, sp, #336
+    add x1, sp, #272
+    bl f_build_unable_open
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_DB | REFUSE_FAULT)
+    add x2, sp, #272
+    bl SYM(open_refused)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, .Lfsf_none
+    mov x0, #1
     b .Lfsf_ret
 207: // Remaining write checks require clean ns sidecars & valid SQLite header (nlink==1, -ns-use <= 40B)
     mov x0, x19
@@ -8474,18 +9695,20 @@ FN(file_setup_fault)
 212: ldr x0, [sp, #224]
     mov x1, #0
     bl f_probe_lock_ro
-    cbnz x0, 213f
-    cbz w23, 214f
+    cbz x0, 2125f
+    mov x24, #0
+    b 213f
+2125: cbz w23, 214f
     ldr x0, [sp, #240]
     mov x1, #0
     bl f_probe_lock_ro
     cbz x0, 214f
-213: mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
-    cbz w23, 2131f
-    orr x1, x1, #HOLD_JSONL
-2131: mov x0, x19
+    mov x24, #1
+213: cbnz w23, .Lfsf_fail_reb
+    mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
     add x2, sp, #400
-    mov x3, x23                     // req_trans = has_jsonl
+    mov x3, #0
     bl f_hold_take_impl
     b .Lfsf_from_hold_rc
 214: cbz w23, .Lfsf_none
@@ -8536,12 +9759,28 @@ FN(file_setup_fault)
     mov x3, #0
     bl f_hold_take_impl
     b .Lfsf_from_hold_rc
-225: // Write-only DB sidecar IO (only when !F_NO_DB and read-only inspection passes!)
+225: // DB sidecar IO on !F_NO_DB: if read-only inspection fails (-journal dir/0B-EACCES/1..7B-nonzero, -shm EACCES/dir/FIFO),
+    // emit via open_refused(REFUSE_KIND_DB | REFUSE_FAULT); else check write-only sidecars!
     tbnz x21, #1, 23f
     add x0, sp, #336
     bl f_db_ro_inspect_passes_for_sidecar_io
-    cbz x0, 23f
+    cbnz x0, 226f
     add x0, sp, #336
+    mov x1, #0                      // is_write = 0
+    mov x2, #0                      // write_only_for_mut = 0
+    add x3, sp, #272
+    bl f_check_db_sidecar_io_msg
+    cbz x0, 23f
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_DB | REFUSE_FAULT)
+    add x2, sp, #272
+    bl SYM(open_refused)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, .Lfsf_none
+    mov x0, #1
+    b .Lfsf_ret
+226: add x0, sp, #336
     mov x1, #1                      // is_write = 1
     mov x2, #1                      // write_only_for_mut = 1
     add x3, sp, #272
@@ -8682,7 +9921,11 @@ FN(file_setup_fault)
     bl f_open_retry
     tbnz x0, #63, 2520f
     bl SYM(sys_close)
-    b .Lfsf_none
+    mov x0, x19
+    bl SYM(wal_check_no_header)
+    cbz x0, .Lfsf_none
+    mov x0, #1
+    b .Lfsf_ret
 
 2520: // 2B.4: beads.db nlink != 1 OR -fsqlite-ns-use size > 40 -> pwarn + unable_open(canon_db)
     mov x0, #AT_FDCWD
@@ -8782,14 +10025,24 @@ FN(file_setup_fault)
     bl f_emit_br_err
     b .Lfsf_ret
 
-254: // 2B.6: Read-mode DB sidecar IO (-journal dir/0B-ro, -shm rw) -> pwarn + Database error
+254: // 2B.6: Read-mode DB sidecar IO (-journal dir/0B-ro/1..7B-nonzero, -shm rw) -> pwarn + Database error (HOLD_TWO on sync --status)
     add x0, sp, #336
     mov x1, #0                      // is_write = 0
     mov x2, #0
     add x3, sp, #272
     bl f_check_db_sidecar_io_msg
     cbz x0, 255f
-    ADDR x0, f_pfx_db_s
+    ldr x9, [sp, #384]              // is_status_sync
+    cbz x9, 2541f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, sp, #400
+    mov x3, #0
+    bl f_hold_take_impl
+    cbnz x0, .Lfsf_from_hold_rc
+    add x0, sp, #400
+    bl SYM(hold_drop)
+2541: ADDR x0, f_pfx_db_s
     add x1, sp, #272
     add x2, sp, #352
     bl f_cat_pfx
@@ -8885,7 +10138,7 @@ FN(file_setup_fault)
     bl SYM(hold_drop)
     ADDR x0, f_pfx_cfg_s
     b .Lfsf_aged_fb
-2572: // 2. op_lock broken -> HOLD_THREE + warning(Config: op_err) + fallback
+2572: // 2. op_lock broken -> HOLD_THREE + stage 0B .rebuild-failed + warning(Config: op_err) + fallback
     add x0, sp, #224
     ADDR x1, f_role_openers
     mov x2, #0
@@ -8899,11 +10152,17 @@ FN(file_setup_fault)
     mov x3, #0
     bl f_hold_take_impl
     cbnz x0, .Lfsf_restore_none
+    mov x0, x19
+    add x1, sp, #112                // db_cpar
+    add x2, sp, #128                // db_base
+    add x3, sp, #224                // op_lock
+    mov x4, #0                      // is_transition = 0
+    bl f_stage_rebuild_failed
     add x0, sp, #400
     bl SYM(hold_drop)
     ADDR x0, f_pfx_cfg_s
     b .Lfsf_aged_fb
-2573: // 3. tr_path broken -> HOLD_THREE + warning(Config: WAL checkpoint skipped...) + fallback
+2573: // 3. tr_path broken -> HOLD_THREE + stage rebuilt DB .rebuild-failed (+ op_lock) + warning(WAL checkpoint skipped) + fallback
     ldr x0, [sp, #240]
     mov x1, #0
     bl f_probe_lock_ro
@@ -8914,6 +10173,12 @@ FN(file_setup_fault)
     mov x3, #0
     bl f_hold_take_impl
     cbnz x0, .Lfsf_restore_none
+    mov x0, x19
+    add x1, sp, #112                // db_cpar
+    add x2, sp, #128                // db_base
+    add x3, sp, #224                // op_lock
+    mov x4, #1                      // is_transition = 1
+    bl f_stage_rebuild_failed
     add x0, sp, #400
     bl SYM(hold_drop)
     ADDR x9, f_msg_wal_skip
@@ -8977,6 +10242,7 @@ FN(file_setup_fault)
     ldr x9, [sp, #384]              // is_status_sync
     cbnz x9, 2601f
     tbz x22, #7, 2602f              // FSF_FIXED_RO (--no-auto-import && --no-auto-flush)
+    tbnz x22, #0, 2602f             // BR_DISABLE_READ_ONLY_FAST_OPEN=1 clears observational_startup for non-sync reads
     b 26015f
 2601: mov x0, x19
     mov x1, #HOLD_TWO
@@ -9148,6 +10414,29 @@ FN(file_setup_fault)
     mov x3, #0
     bl f_hold_take_impl
     b .Lfsf_from_hold_rc
+.Lfsf_fail_reb:
+    // Failed JSONL rebuild (op_lock if x24==0, tr_path if x24==1):
+    // Take HOLD_THREE, stage .br_recovery/<db>.<stamp>.rebuild-failed (and op_lock when tr_path failed),
+    // then fail via HOLD_OPENERS_EX | HOLD_ADD (emits exact error & drops HOLD_THREE).
+    mov x0, x19
+    mov x1, #HOLD_THREE
+    add x2, sp, #400
+    mov x3, #0
+    bl f_hold_take_impl
+    cbnz x0, .Lfsf_from_hold_rc
+    mov x0, x19
+    add x1, sp, #112                // db_cpar
+    add x2, sp, #128                // db_base
+    add x3, sp, #224                // op_lock
+    mov x4, x24                     // is_transition (0 or 1)
+    bl f_stage_rebuild_failed
+    mov x0, x19
+    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD)
+    add x2, sp, #400
+    mov x3, #1                      // req_trans = 1
+    bl f_hold_take_impl
+    b .Lfsf_from_hold_rc
+
 .Lfsf_fail_jl:
     mov x0, x19
     mov x1, #HOLD_THREE
@@ -9192,5 +10481,416 @@ FN(file_setup_fault)
     add sp, sp, #FSF_FRAME
     ret
 END(file_setup_fault)
+
+// f_fsync_dir_c(const char *dir): best-effort directory fsync
+f_fsync_dir_c:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, 9f
+    mov x19, x0
+    bl f_fsync_retry
+    mov x0, x19
+    bl SYM(sys_close)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t file_quarantine_orphans(const SETUP *setup):
+// Implements br src/config/mod.rs::quarantine_orphaned_sidecars when beads.db is absent (no-JSONL path):
+// moves all readable regular orphan sidecars (among the 8 DB sidecar suffixes) into
+// <db_parent>/.br_recovery/<db_base><suf>.<stamp>.orphaned-sidecar without overwriting.
+// Returns 0 on success (or best-effort no-op when unreadable/no regular orphans), -1 if .br_recovery blocks quarantine of a non-migration sidecar.
+#define FQO_FRAME (240 + STAT_STRUCT)
+FN(file_quarantine_orphans)
+    sub sp, sp, #FQO_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]:  parent STR (NUL-terminated copy)
+    // [sp, #112..127]: base STR
+    // [sp, #128..143]: rec STR
+    // [sp, #144..159]: src STR
+    // [sp, #160..175]: dst STR
+    // [sp, #176..191]: DATE (16B)
+    // [sp, #192..223]: stamp[25] + pad
+    // [sp, #240..]:    STAT_STRUCT
+    mov x19, x0                     // setup
+    cbz x19, .Lfqo_ok
+    ldp x0, x1, [x19, #SU_DB]
+    cbz x0, .Lfqo_ok
+    cbz x1, .Lfqo_ok
+    // Must only run when main DB does not exist (lstat == ENOENT)
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne .Lfqo_ok
+
+    // Pass 1: inspect all 8 suffixes -> reg_mask (x21), any_unreadable (x22)
+    mov x21, #0                     // bitmask of regular orphans (bits 0..7)
+    mov x22, #0                     // 1 if any regular orphan is unreadable via O_RDONLY
+    ADDR x23, f_sidecar_sufs
+    mov x24, #0                     // index 0..7
+1:  ldrb w9, [x23]
+    cbz w9, 2f
+    add x0, x19, #SU_DB
+    mov x1, x23
+    add x2, sp, #144
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #144]
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    tbnz x0, #63, 15f
+    add x9, sp, #240
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 15f
+    mov x9, #1
+    lsl x9, x9, x24
+    orr x21, x21, x9
+    ldr x0, [sp, #144]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbz x0, #63, 12f
+    mov x22, #1
+    b 15f
+12: bl SYM(sys_close)
+15: ldrb w9, [x23], #1
+    cbnz w9, 15b
+    add x24, x24, #1
+    b 1b
+
+2:  cbz x21, .Lfqo_ok               // no regular orphan sidecars -> leave .br_recovery untouched
+
+    // Split SU_DB into NUL-terminated parent and base
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #96
+    add x3, sp, #112
+    bl f_split_path
+    ldp x25, x26, [sp, #96]
+    add x0, x26, #1
+    bl SYM(arena_alloc)
+    mov x27, x0
+    mov x1, x25
+    mov x2, x26
+    bl f_copy_n
+    strb wzr, [x0]
+    stp x27, x26, [sp, #96]
+
+    // Build rec = parent + "/.br_recovery" and create_dir_all
+    add x0, sp, #96
+    ADDR x1, f_name_recovery
+    add x2, sp, #128
+    bl f_join_c
+    ldr x0, [sp, #128]
+    mov x1, #0777
+    bl SYM(sys_mkdir)
+    // Verify rec is a directory
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #128]
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lfqo_rec_blocked
+    add x9, sp, #240
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .Lfqo_rec_blocked
+
+    // If any regular orphan was unreadable, br created .br_recovery and rolled back the whole batch -> return 0
+    cbnz x22, .Lfqo_ok
+
+    // Format timestamp stamp[25]
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    str x10, [sp, #176]
+    str w11, [sp, #184]
+    cbnz x10, 3f
+    add x0, sp, #176
+    bl SYM(sys_clock)
+3:  add x0, sp, #176
+    add x1, sp, #192
+    bl SYM(stamp_text)
+
+    // Pass 2: rename each regular orphan to <rec>/<base><suf>.<stamp>.orphaned-sidecar
+    ADDR x23, f_sidecar_sufs
+    mov x24, #0
+    mov x28, #0                     // moved count
+4:  ldrb w9, [x23]
+    cbz w9, 6f
+    lsr x9, x21, x24
+    tbz x9, #0, 5f
+    add x0, x19, #SU_DB
+    mov x1, x23
+    add x2, sp, #144
+    bl f_join_suf
+    mov x0, x23
+    bl f_c_len
+    mov x25, x0                     // suf_len
+    ldr x9, [sp, #136]              // rec.n
+    ldr x10, [sp, #120]             // base.n
+    add x0, x9, x10
+    add x0, x0, x25
+    add x0, x0, #64
+    bl SYM(arena_alloc)
+    mov x26, x0                     // dst_p
+    ldp x1, x2, [sp, #128]          // rec
+    bl f_copy_n
+    mov w9, #'/'
+    strb w9, [x0], #1
+    ldp x1, x2, [sp, #112]          // base
+    bl f_copy_n
+    mov x1, x23
+    mov x2, x25
+    bl f_copy_n
+    mov w9, #'.'
+    strb w9, [x0], #1
+    add x1, sp, #192
+    mov x2, #25
+    bl f_copy_n
+    ADDR x1, f_suf_orp_sc
+    bl f_copy_c
+    // Do not overwrite an existing recovery artifact
+    mov x0, #AT_FDCWD
+    mov x1, x26
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 5f
+    ldr x0, [sp, #144]
+    mov x1, x26
+    bl SYM(sys_rename)
+    tbnz x0, #63, 5f
+    add x28, x28, #1
+5:  ldrb w9, [x23], #1
+    cbnz w9, 5b
+    add x24, x24, #1
+    b 4b
+
+6:  cbz x28, .Lfqo_ok
+    ldr x0, [sp, #128]
+    bl f_fsync_dir_c
+    ldr x0, [sp, #96]
+    bl f_fsync_dir_c
+.Lfqo_ok:
+    mov x0, #0
+    b .Lfqo_ret
+.Lfqo_rec_blocked:
+    // If only .fsqlite-migration-state (bit 7) was present, br still succeeds; otherwise return -1 so caller stays NOT_MINE
+    cmp x21, #128
+    b.eq .Lfqo_ok
+    mov x0, #-1
+.Lfqo_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #FQO_FRAME
+    ret
+END(file_quarantine_orphans)
+
+// int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg):
+// Checks .br-jsonl-write-<hash>.lock without modifying disk.
+// Returns 1 with out_msg = "Configuration error: <lock error>" if unsafe/unwritable, else 0.
+FN(file_check_jsonl_lock_err)
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]:  canon_beads STR
+    // [sp, #48..63]:  jl_cpar STR
+    // [sp, #64..79]:  jl_base STR
+    // [sp, #80..95]:  jl_lock STR
+    // [sp, #96..111]: err_body STR
+    mov x19, x0                     // su
+    mov x20, x1                     // out_msg
+    cbz x19, 8f
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, 8f
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    add x0, x19, #SU_JSONL
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 8f
+    mov x0, #1                      // jsonl-write authority
+    add x1, sp, #48
+    add x2, sp, #64
+    add x3, sp, #80
+    bl f_authority_path
+    add x0, sp, #80
+    ADDR x1, f_role_jsonl
+    ADDR x2, f_desc_jsonl_auth
+    mov x3, #1                      // has_path_word = 1
+    add x4, sp, #96
+    bl f_check_lock_err_msg
+    cbz x0, 8f
+    ADDR x0, f_pfx_cfg_s
+    add x1, sp, #96
+    mov x2, x20
+    bl f_cat_pfx
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+END(file_check_jsonl_lock_err)
+
+// int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg): 1 with the words behind "Configuration error: " if br can't lock the database file
+// itself, which it opens for that behind the two locks beside it; else 0, also where there is none. It changes nothing
+FN(file_check_db_lock_err)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR of the tracker's folder. [sp, #48]: STR of the database's. [sp, #64]: STR of its name. [sp, #80]: STR of its whole path
+    mov x19, x0
+    mov x20, x1
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 8f
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, 8f
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 8f
+    add x0, sp, #48
+    ldr x1, [sp, #64]
+    add x2, sp, #80
+    bl f_join_c
+    add x0, sp, #80
+    ADDR x1, f_role_db_auth
+    ADDR x2, f_desc_db_auth
+    mov x3, #0
+    mov x4, x20
+    bl f_check_lock_err_msg
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+END(file_check_db_lock_err)
+
+// f_stage_rebuild_failed(x0 = SETUP *su, x1 = const STR *db_cpar, x2 = const STR *db_base, x3 = const STR *op_lock, x4 = uint64_t is_transition):
+// Called while HOLD_THREE is held on a failed JSONL rebuild (broken openers or transition lock).
+// Creates .br_recovery/ (0755) and stages <db_base>.<stamp>.rebuild-failed (mode 0600):
+//   - is_transition == 0 (op_lock failed): 0-byte empty file (matching install_empty_database_replacement_and_bind).
+//   - is_transition == 1 (tr_path failed): creates op_lock (0644) and writes rebuilt schema-19 DB from issues.jsonl
+//     into .rebuild-failed (falling back to 0-byte if JSONL cannot be built).
+f_stage_rebuild_failed:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]:   rec_dir STR
+    // [sp, #80..95]:   now DATE (16B)
+    // [sp, #96..127]:  stamp[32] (25B + NUL)
+    mov x19, x0                     // su
+    mov x20, x1                     // db_cpar STR*
+    mov x21, x2                     // db_base STR*
+    mov x22, x3                     // op_lock STR*
+    mov x23, x4                     // is_transition
+
+    // 1. Ensure <db_cpar>/.br_recovery exists (0755)
+    mov x0, x20
+    ADDR x1, f_name_recovery
+    add x2, sp, #64
+    bl f_join_c
+    ldr x0, [sp, #64]
+    mov x1, #0755
+    bl SYM(sys_mkdir)
+    cbz x0, 1f
+    cmn x0, #E_EXIST
+    b.ne 9f
+
+1:  // 2. Timestamp (UTC from g_ctx or sys_clock)
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    cbnz x10, 2f
+    add x0, sp, #80
+    bl SYM(sys_clock)
+    b 3f
+2:  str x10, [sp, #80]
+    str w11, [sp, #88]
+    str wzr, [sp, #92]
+3:  add x0, sp, #80
+    add x1, sp, #96
+    bl SYM(stamp_text)
+
+    // 3. Build dst = <rec_dir>/<db_base>.<stamp>.rebuild-failed
+    ldr x9, [sp, #72]               // rec_dir.n
+    ldr x10, [x21, #8]              // db_base.n
+    add x0, x9, x10
+    add x0, x0, #48                 // '/' + '.' + 25 + 15 + NUL
+    bl SYM(arena_alloc)
+    mov x24, x0                     // dst ptr
+    ldp x1, x2, [sp, #64]
+    bl f_copy_n
+    mov w9, #'/'
+    strb w9, [x0], #1
+    ldp x1, x2, [x21]
+    bl f_copy_n
+    mov w9, #'.'
+    strb w9, [x0], #1
+    add x1, sp, #96
+    mov x2, #25
+    bl f_copy_n
+    ADDR x1, f_suf_reb_fail
+    mov x2, #15
+    bl f_copy_n
+    strb wzr, [x0]
+
+    // 4. If transition lock failed: touch op_lock (0644) and write rebuilt schema-19 DB into dst
+    cbz x23, 5f
+    ldr x0, [x22]
+    NUMBER w1, (O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0666
+    bl f_open_retry
+    tbnz x0, #63, 4f
+    bl SYM(sys_close)
+4:  mov x0, x19
+    mov x1, x24
+    bl SYM(write_stage_rebuilt_db)
+    cbz x0, 6f
+
+5:  // 5. Fallback / op_lock failed: create 0-byte dst (mode 0600)
+    mov x0, x24
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0600
+    bl f_open_retry
+    tbnz x0, #63, 6f
+    bl SYM(sys_close)
+
+6:  ldr x0, [sp, #64]
+    bl f_fsync_dir_c
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
 
 NOTE_STACK

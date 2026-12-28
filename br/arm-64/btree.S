@@ -350,10 +350,10 @@ FN(pager_open)
     cbz x0, 9f
     ldr w1, [x0, #52]               // largest_root_btree_page
     cbnz w1, 9f
-    ldr w1, [x0, #56]               // text encoding
+    ldr w1, [x0, #56]               // text encoding (0 or 1 = UTF-8)
     rev w1, w1
     cmp w1, #1
-    b.ne 9f
+    b.hi 9f
     ldr x9, [x19, #DB_PAGE_COUNT]
 2:  str x19, [x20, #PG_DB]
     str x21, [x20, #PG_PAGE_SIZE]

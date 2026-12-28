@@ -43,11 +43,14 @@ st_set:
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 8f
-05: ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 8f
-    bl st_has_temp
-    cbnz x0, 2f
-    b 8f
+05: bl st_has_temp
+    cbz x0, 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbnz w9, 2f
+    mov x0, #SET_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    b 7f
 1:  ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 11f
     mov x0, x19
@@ -137,12 +140,11 @@ st_has_temp:
     stp x19, x20, [sp, #16]
     ADDR x0, st_tmpdir
     bl SYM(env_find)
-#ifndef OS_MAC
-    cbnz x0, 1f
-    ADDR x0, st_tmp
-#endif
-1:  cbz x0, 8f
-    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK)
+    cbz x0, 10f
+    ldrb w9, [x0]
+    cbnz w9, 1f
+10: ADDR x0, st_tmp
+1:  NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 8f

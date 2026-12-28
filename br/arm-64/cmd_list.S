@@ -1035,8 +1035,6 @@ ls_validate_states:
     cbz x9, 20f
     sub x9, x9, #1
     str x9, [sp, #80]
-    ldr w10, [x26, #I_BITS]
-    tbnz w10, #2, 19f               // skip IB_WISP
     ldp x0, x1, [x26, #I_STATUS]
     stp x0, x1, [sp, #96]
     bl SYM(k_ascii)

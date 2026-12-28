@@ -3893,7 +3893,7 @@ imp_compute_blocked_cache:
 // For every issue id "<parent>.<digits>" where <parent> exists in issues, records max(digits). Sorted by parent!
 .p2align 2
 imp_compute_child_counters:
-    stp x29, x30, [sp, #-144]!
+    stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -3902,8 +3902,9 @@ imp_compute_child_counters:
     stp x27, x28, [sp, #80]
     // [sp, #96]  = ht_tbl
     // [sp, #104] = ht_mask
-    // [sp, #112] = max_child[n_issues] (u64 *)
+    // [sp, #112] = max_child[n_issues] (u64 *): the highest number + 1
     // [sp, #120] = cc_out
+    // [sp, #128] = STR parent, [sp, #144] = the child's number
     mov x19, x0                     // mat
     str x1, [sp, #120]
     stp xzr, xzr, [x1, #V_P]
@@ -3932,40 +3933,21 @@ imp_compute_child_counters:
     mov x9, #ISSUE_SIZE
     madd x24, x23, x9, x20
     ldp x25, x26, [x24, #I_ID]      // id.p, id.n
-    // Find last '.'
-    mov x27, x26
-1:  cbz x27, .Lcc_next
-    sub x27, x27, #1
-    ldrb w9, [x25, x27]
-    cmp w9, #'.'
-    b.ne 1b
-    cbz x27, .Lcc_next              // empty parent
-    add x9, x27, #1
-    cmp x9, x26
-    b.hs .Lcc_next                  // empty suffix
-    // Parse all-digit suffix into x28
-    mov x28, #0
-2:  cmp x9, x26
-    b.hs 3f
-    ldrb w10, [x25, x9]
-    sub w10, w10, #'0'
-    cmp w10, #9
-    b.hi .Lcc_next
-    mov x11, #10
-    mul x28, x28, x11
-    add x28, x28, x10
-    add x9, x9, #1
-    b 2b
-3:  cbz x28, .Lcc_next              // suffix 0? Wait: check if 0 counts: br uses > 0 (default 0)
-    // Look up parent id [x25, x27] in issues hash table
+    mov x0, x25
+    mov x1, x26
+    add x2, sp, #128
+    add x3, sp, #144
+    bl SYM(id_parent)
+    cbz x0, .Lcc_next
     mov x0, x20
     mov x1, #ISSUE_SIZE
     ldr x2, [sp, #96]
     ldr x3, [sp, #104]
-    mov x4, x25
-    mov x5, x27
+    ldp x4, x5, [sp, #128]
     bl imp_ht_find
-    tbnz x0, #63, .Lcc_next
+    tbnz x0, #63, .Lcc_next         // the parent isn't there
+    ldr x28, [sp, #144]
+    add x28, x28, #1                // 0 is no child at all, and `br` has a row for a child 0
     ldr x9, [x22, x0, lsl #3]
     cmp x28, x9
     b.ls .Lcc_next
@@ -3981,6 +3963,7 @@ imp_compute_child_counters:
     b.hs .Lcc_sort
     ldr x24, [x22, x23, lsl #3]
     cbz x24, 4f
+    sub x24, x24, #1
     ldr x0, [sp, #120]
     mov x1, #CC_SIZE
     bl imp_vec_push
@@ -4004,7 +3987,7 @@ imp_compute_child_counters:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp], #160
     ret
 
 // ============================================================================
@@ -6722,7 +6705,8 @@ END(import_build_fresh)
 #define HY_ISS_DEPS     520     // VEC * (array of n_db VECs of DPR)
 #define HY_ISS_CMTS     528     // VEC * (array of n_db VECs of CMR)
 #define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the rows of `close_metadata` (AU_*)
-#define HY_SIZE         544
+#define HY_NULLS        544     // VEC of uint8_t (32B): bit0=orig_size NULL, bit1=source_repo NULL/empty, bit2=closed_at NULL
+#define HY_SIZE         576
 
 // Per-incoming action descriptor (48 bytes)
 #define IA_KIND         0       // u32: 0=insert, 1=update, 2=skip, 3=tomb_skip
@@ -6978,9 +6962,22 @@ imp_hyd_issue_cb:
     bl SYM(row_issue)
     cbnz x0, 9f
     ldr w9, [x21, #I_BITS]
-    tbz w9, #6, 0f
-    tbz w9, #5, 9f                  // IB_ODD: what the import compares and stores again has to be sound
-    bic w9, w9, #IB_ODD             // only a tombstone of `br delete`
+    tbz w9, #6, 0f                  // !IB_ODD -> sound
+    tbnz w9, #5, 05f
+    // The import in place takes a row whose only oddness is updated_at < created_at, as `br` does. What it compares and stores again has to be
+    // sound otherwise
+    ldr x10, [x20, #HY_IN_PLACE]
+    cbz x10, 9f
+    ldr x10, [x21, #(I_STATUS + 8)]
+    cbz x10, 9f
+    ldr x10, [x21, #(I_TYPE + 8)]
+    cbz x10, 9f
+    tst w9, #IB_TERMINAL
+    b.ne 9f
+    ldr x10, [x21, #I_CLOSED_AT]
+    cbnz x10, 9f
+    b 0f
+05: bic w9, w9, #IB_ODD             // only a tombstone of `br delete`
     str w9, [x21, #I_BITS]
 0:
     // If status == "tombstone" and I_CLOSED_AT.p == 0, set IB_OPEN_TOMB_NULL!
@@ -7015,7 +7012,46 @@ imp_hyd_issue_cb:
     mov x1, x22
     bl imp_content_hash
     cbnz x0, 9f
-8:  mov x0, #0
+8:  // Record raw DB NULL/empty flags for cols where imp_issue_build_vals fills defaults (original_size, source_repo, closed_at)
+    add x0, x20, #HY_NULLS
+    mov x1, #1
+    bl imp_vec_push
+    mov x22, x0                     // uint8_t *flag_slot
+    mov x0, x19
+    mov x1, #31                     // original_size
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cbnz x9, 81f
+    ldrb w10, [x22]
+    orr w10, w10, #1                // bit 0: original_size IS NULL
+    strb w10, [x22]
+81: mov x0, x19
+    mov x1, #23                     // source_repo
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cbz x9, 82f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 83f
+    ldr x9, [sp, #(48 + DV_LEN)]
+    cbnz x9, 83f
+82: ldrb w10, [x22]
+    orr w10, w10, #2                // bit 1: source_repo IS NULL or ""
+    strb w10, [x22]
+83: mov x0, x19
+    mov x1, #16                     // closed_at
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cbnz x9, 84f
+    ldrb w10, [x22]
+    orr w10, w10, #4                // bit 2: closed_at IS NULL
+    strb w10, [x22]
+84: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
@@ -7382,7 +7418,10 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
-    // Refuse (NOT_MINE) if any of the 4 gate/exemption tables (slots 13..16) has any row!
+    // Check the 4 gate/exemption tables (slots 13..16):
+    // - On full materialize (HY_IN_PLACE == 0): refuse (NOT_MINE) if any has a row.
+    // - On in-place merge (HY_IN_PLACE == 1): their pages stay untouched in the DB;
+    //   record HY_BAD = 1 if any has a row so prefix-rename / displaced-collision still refuse.
     mov x22, #13
 1:  cmp x22, #17
     b.hs 2f
@@ -7393,7 +7432,12 @@ imp_hydrate_old_db:
     ADDR x2, imp_has_row_cb
     mov x3, #0
     bl SYM(tree_walk)
-    cbnz x0, .Lhy_err               // non-empty or error -> NOT_MINE!
+    tbnz x0, #63, .Lhy_err          // corrupt B-tree -> NOT_MINE
+    cbz x0, 11f                     // empty -> ok
+    ldr x9, [x21, #HY_IN_PLACE]
+    cbz x9, .Lhy_err                // non-empty on full materialize -> NOT_MINE
+    mov w9, #1
+    str w9, [x21, #HY_BAD]
 11: add x22, x22, #1
     b 1b
 
@@ -7423,7 +7467,12 @@ imp_hydrate_old_db:
     ADDR x2, imp_hyd_kv_cb
     add x3, x21, #HY_CONFIG
     bl SYM(tree_walk)
-    cbnz x0, .Lhy_err
+    cbz x0, 21f
+    ldr x9, [x21, #HY_IN_PLACE]     // Use::Import tolerates damaged config table when in-place auto-importing
+    cbz x9, .Lhy_err
+    stp xzr, xzr, [x21, #(HY_CONFIG + V_P)]
+    str xzr, [x21, #(HY_CONFIG + V_CAP)]
+21:
 
     ldr w1, [x21, #(HY_ROOTS + 8 * 4)]
     cbz w1, .Lhy_err
@@ -7507,6 +7556,9 @@ imp_hydrate_old_db:
     str x0, [x21, #HY_ISS_CMTS]
 
     // Walk labels (2), dependencies (1), comments (3)
+    ldr w9, [x19, #DB_FLAGS]
+    tst w9, #DBF_LABELS_ALIAS
+    b.ne 365f                       // labels.rootpage aliases sqlite_master leaf & autoindex verified empty
     ldr w1, [x21, #(HY_ROOTS + 2 * 4)]
     cbz w1, .Lhy_err
     mov x0, x19
@@ -7515,7 +7567,7 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
-    ldr w1, [x21, #(HY_ROOTS + 1 * 4)]
+365: ldr w1, [x21, #(HY_ROOTS + 1 * 4)]
     cbz w1, .Lhy_err
     mov x0, x19
     ADDR x2, imp_hyd_dep_cb
@@ -9122,7 +9174,9 @@ imp_same_labels:
 #define MP_OLD_VALS   800   // DB_VAL *
 #define MP_DISPLACED  808   // uint64_t: the line's issue takes the place of another one, which the file has under another id
 #define MP_STUCK      816   // const ISSUE *: the first one here that has comments and whose id another one takes
-#define MP_SIZE       832
+#define MP_LAST_UPD   824   // int32_t *: last line index with IA_KIND==1 for each DB issue (-1 if none)
+#define MP_EXTRA_CMT  832   // STR { CMR *p, u64 n }: scratch for merging alias lines' comments
+#define MP_SIZE       848
 
 // imp_displaced(x0 = const SET *file, x1 = const ISSUE *here) -> 1 if the file has that issue unchanged under another id (the first one with its
 // date, author and title is asked), 0 if not, or NOT_MINE. IncomingIssueIdentity in br's sync/mod.rs.
@@ -9357,6 +9411,8 @@ imp_merge_in_place:
     tbz x9, #2, 2f                  // IMPF_RENAME_PREFIX
     ldr x9, [x22, #IR_SKIPPED]      // `br` gives the wisps new ids, too, and lists them, and those aren't in the set
     cbnz x9, .Lmp_no
+    ldr w9, [x20, #HY_BAD]
+    cbnz w9, .Lmp_no                // conservative NOT_MINE: prefix rename beside non-empty gate/exemption tables
     ldr x24, [x19, #IMA_PREFIX]
     cbz x24, 1f
     ldr x9, [x24, #8]
@@ -9431,7 +9487,18 @@ imp_merge_in_place:
     add x0, x25, #16
     bl SYM(arena_alloc)
     str x0, [x28, #MP_SEEN]
-    ldr x21, [x28, #(MP_SET + S_ISSUES)]
+    lsl x0, x25, #2
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    str x0, [x28, #MP_LAST_UPD]
+    mov x9, #0
+    mov w10, #-1
+45: cmp x9, x25
+    b.hs 46f
+    str w10, [x0, x9, lsl #2]
+    add x9, x9, #1
+    b 45b
+46: ldr x21, [x28, #(MP_SET + S_ISSUES)]
     ldr x27, [x28, #(MP_SET + S_COUNT)]
     mov x9, #IA_SIZE
     mul x0, x27, x9
@@ -9486,6 +9553,8 @@ imp_merge_in_place:
     tbnz x0, #63, .Lmp_no
     str x0, [x28, #MP_DISPLACED]
     cbz x0, 15f
+    ldr w9, [x20, #HY_BAD]
+    cbnz w9, .Lmp_no                // conservative NOT_MINE: displaced collision beside non-empty gate/exemption tables
     ldr x9, [x28, #MP_STUCK]
     cbnz x9, .Lmp_known
     ldr x9, [x20, #HY_ISS_CMTS]
@@ -9526,8 +9595,7 @@ imp_merge_in_place:
     str w26, [x25, #IA_DB_IDX]
     ldr x9, [x28, #MP_SEEN]
     ldrb w10, [x9, x26]
-    cbnz w10, .Lmp_no               // two lines for one issue
-    mov w10, #1
+    orr w10, w10, #1
     strb w10, [x9, x26]
     ldr x9, [x20, #(HY_ISSUES + V_P)]
     mov x10, #ISSUE_SIZE
@@ -9571,6 +9639,14 @@ imp_merge_in_place:
     b .Lmp_next
 5:  mov w9, #1
     str w9, [x25, #IA_KIND]
+    ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x9, [x28, #MP_SEEN]
+    ldrb w10, [x9, x11]
+    tbnz w10, #1, .Lmp_no           // two UPDATED lines for one db_idx advance sqlite_sequence twice -> NOT_MINE
+    orr w10, w10, #2                // mark db_idx as replaced/updated
+    strb w10, [x9, x11]
+    ldr x9, [x28, #MP_LAST_UPD]
+    str w23, [x9, x11, lsl #2]      // last line index updating db_idx
     ldr x9, [x22, #IR_UPDATED]
     add x9, x9, #1
     str x9, [x22, #IR_UPDATED]
@@ -9693,10 +9769,54 @@ imp_merge_in_place:
     add x4, x28, #MP_UNION
     cmp w10, #1
     b.ne 5f
+    // If an even later line ALSO updates this same db_idx, skip emitting an earlier IW_IN_PLACE (merge.rt:677)
+    ldr x9, [x28, #MP_LAST_UPD]
+    ldr w9, [x9, x11, lsl #2]
+    cmp w9, w23
+    b.ne .Lmp_other
     bl imp_union                    // a newer line: its own and those that only the database has
     cbnz x0, .Lmp_no
-    b .Lmp_write
-5:  cbz x1, 6f                      // a line that isn't newer adds the comments that the database hasn't
+    // Union comments from any other JSONL lines targeting the same db_idx (merge.rt:689 incoming_comments)
+    mov x9, #0
+41: cmp x9, x27
+    b.hs .Lmp_write
+    cmp x9, x23
+    b.eq 42f
+    ldr x10, [x28, #MP_ACTIONS]
+    mov x12, #IA_SIZE
+    madd x10, x9, x12, x10
+    ldrsw x13, [x10, #IA_DB_IDX]
+    ldrsw x14, [x25, #IA_DB_IDX]
+    cmp x13, x14
+    b.ne 42f
+    mov x12, #ISSUE_SIZE
+    madd x12, x9, x12, x21          // other ISSUE *
+    ldr w13, [x12, #I_NCOMMENTS]
+    cbz w13, 42f
+    stp x9, x12, [x28, #MP_TMP]
+    mov x0, x12
+    add x1, x25, #IA_TARGET_ID
+    add x2, x28, #MP_EXTRA_CMT
+    mov x3, #C_GIVEN
+    bl imp_line_comments
+    cbnz x0, .Lmp_no
+    ldp x9, x12, [x28, #MP_TMP]
+    ldr w13, [x12, #I_NCOMMENTS]
+    str x13, [x28, #(MP_EXTRA_CMT + 8)]
+    ldp x0, x1, [x28, #MP_UNION]
+    add x10, x28, #MP_EXTRA_CMT
+    ldp x2, x3, [x10]
+    add x4, x28, #MP_UNION
+    bl imp_union
+    cbnz x0, .Lmp_no
+    ldp x9, x12, [x28, #MP_TMP]
+42: add x9, x9, #1
+    b 41b
+5:  // SKIP / TOMB_SKIP: if another line replaces this db_idx, skip IW_COMMENTS (merged above; merge.rt:664)
+    ldr x9, [x28, #MP_SEEN]
+    ldrb w9, [x9, x11]
+    tbnz w9, #1, .Lmp_other
+    cbz x1, 6f                      // a line that isn't newer adds the comments that the database hasn't
     mov x5, x0
     mov x6, x1
     mov x0, x2
@@ -9714,6 +9834,11 @@ imp_merge_in_place:
     ldr x9, [x28, #(MP_UNION + 8)]
     cmp x9, x12
     b.eq 8f
+    ldr x9, [x28, #MP_SEEN]         // guard against two SKIP lines both emitting IW_COMMENTS for one db_idx
+    ldrb w10, [x9, x11]
+    tbnz w10, #2, .Lmp_no
+    orr w10, w10, #4
+    strb w10, [x9, x11]
     add x0, x28, #MP_ROWS
     mov x1, #IW_SIZE
     bl imp_vec_push
@@ -9755,8 +9880,18 @@ imp_merge_in_place:
     ldr x2, [x28, #MP_OLD_VALS]
     bl imp_issue_build_vals
     cbnz x0, .Lmp_no
+    // Restore raw DB NULLs on columns where imp_issue_build_vals substitutes defaults (original_size, source_repo, closed_at)
+    ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x9, [x20, #(HY_NULLS + V_P)]
+    ldrb w10, [x9, x11]
     ldr x0, [x28, #MP_OLD_VALS]
-    mov x1, x26
+    tbz w10, #0, 91f
+    str xzr, [x0, #(31 * DV_SIZE + DV_TYPE)]
+91: tbz w10, #1, 92f
+    str xzr, [x0, #(23 * DV_SIZE + DV_TYPE)]
+92: tbz w10, #2, 93f
+    str xzr, [x0, #(16 * DV_SIZE + DV_TYPE)]
+93: mov x1, x26
     bl imp_same_columns
     cbz x0, .Lmp_other
     b .Lmp_audit
@@ -10843,11 +10978,11 @@ FN(import_old_schema_safe)
     sub w25, w24, w9                // usable
     cmp w25, #480
     b.lo .Lios_nm
-    // Check encoding == 1 (UTF-8)
+    // Check encoding == 0 or 1 (UTF-8)
     ldr w9, [x22, #56]
     rev w9, w9
     cmp w9, #1
-    b.ne .Lios_nm
+    b.hi .Lios_nm
     // Must be multiple of page_size
     udiv x26, x23, x24              // main_pages
     mul x9, x26, x24
@@ -11572,12 +11707,19 @@ FN(import_jsonl_to_db)
     b.eq 16f
     cbnz x20, 17f
 16: add x20, sp, #IJD_HOLD
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
     mov x1, #HOLD_ALL_WRITE
     mov x2, x20
     bl SYM(hold_take)
-    cbnz x0, .Lijd_nm
-    mov x9, #1
+    cbz x0, 165f
+    cmp x0, #0
+    b.le .Lijd_nm
+    mov x1, x26
+    bl SYM(fault_keep)
+    b .Lijd_nm
+165: mov x9, #1
     str x9, [x25, #0]
     str x20, [x25, #40]
 17: cbz x24, .Lijd_drop_ok
@@ -11611,19 +11753,29 @@ FN(import_jsonl_to_db)
     mov x0, x19
     mov x1, #HOLD_ALL_WRITE
     tbz x21, #3, 31f                // IMPF_IS_AUTO: `br` locks issues.jsonl only where it has no database
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 305f                    // fresh DB creation never opens .sync.lock (left_lock_sync_fresh_*, add_setup_lock_sync_*)
     mov x0, x19
     bl imp_sync_lock_ok
     cbnz x0, .Lijd_nm
+305:
     mov x0, x19
     bl SYM(import_locks)
     mov x1, x0
     mov x0, x19
     mov x2, x20
 31:
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
     mov x2, x20
     bl SYM(hold_take)
-    cbnz x0, .Lijd_nm               // lock busy/failed -> NOT_MINE (caller can emit lock error if needed)
-    mov x9, #1
+    cbz x0, 32f
+    cmp x0, #0
+    b.le .Lijd_nm
+    mov x1, x26
+    bl SYM(fault_keep)
+    b .Lijd_nm
+32: mov x9, #1
     str x9, [x25, #0]               // own_hold = 1
     str x20, [x25, #40]             // active_hold
 
@@ -11650,6 +11802,10 @@ FN(import_jsonl_to_db)
     ldr x10, [x9, #STAT_SIZE_OFF]
     cbnz x10, 41f
     tbz x21, #3, .Lijd_fresh_case   // 0-byte empty DB -> fresh recovery!
+    // IMPF_IS_AUTO on 0-byte empty DB: allow fresh rebuild iff -wal, -shm, and -journal are all absent!
+    mov x0, x19
+    bl imp_empty_sidecars_absent
+    cbnz x0, .Lijd_fresh_case
     b .Lijd_drop_nm                 // before a command `br` makes an empty database of it, or fails, by what lies beside it
 41:
 
@@ -11680,11 +11836,32 @@ FN(import_jsonl_to_db)
     mov x1, x19
     bl SYM(store_ready)
     cbz x0, .Lijd_drop_ok           // already up to date!
-    mov x0, x19                     // a damaged one is br's error, and no import
+    // Check whether either DB or JSONL has dependencies (write.rt::is_shut_to_import)
+    add x0, sp, #IJD_OLD_DB
+    ldr w1, [x0, #DB_ROOT_DEPS]
+    ADDR x2, imp_has_row_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    mov x2, #1
+    cbnz x0, 44f                    // DB has deps (or damaged dependencies table) -> has_links = 1
+    mov x2, #0
+    ldr x9, [sp, #(IJD_SET_PRE + S_ISSUES)]
+    ldr x10, [sp, #(IJD_SET_PRE + S_COUNT)]
+43: cbz x10, 44f
+    ldr w11, [x9, #I_NDEPS]
+    cbz w11, 435f
+    mov x2, #1
+    b 44f
+435: add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 43b
+44: mov x0, x19                     // Use::Import: tolerates config/capacity_occupancy (& dep indexes when !has_links)
     add x1, sp, #IJD_OLD_DB
-    bl SYM(write_ready)
-    cbnz x0, .Lijd_drop_nm
-    b .Lijd_do_merge
+    bl SYM(write_ready_import)
+    cbz x0, .Lijd_do_merge
+    add x0, sp, #IJD_OLD_DB
+    bl SYM(damage_import_page_err_any)
+    b .Lijd_drop_nm
 
 .Lijd_sync_v19:
     // Explicit sync --import-only on schema-19 DB: check current shortcut if !force && !rebuild!
@@ -11723,6 +11900,14 @@ FN(import_jsonl_to_db)
     add x9, x19, #SU_PREFIX
     str x9, [x27, #IMA_PREFIX]
     ldr x9, [x25, #8]
+    ldr w10, [sp, #(IJD_OLD_DB + DB_FLAGS)]
+    tbz w10, #5, 45f                // DBF_LABELS_ALIAS?
+    mov x28, x9
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW
+    b.eq .Lijd_drop_nm              // CMD_SHOW fails with DATABASE_ERROR on auto-import (dbpath.rt:578)
+    orr x9, x28, #IMPF_REBUILD      // never mutate aliased labels page in-place; rebuild clean DB
+45:
     str x9, [x27, #IMA_FLAGS]
     add x9, sp, #IJD_PAGER
     str x9, [x27, #IMA_PAGER_OUT]
@@ -11733,8 +11918,13 @@ FN(import_jsonl_to_db)
     str x19, [x27, #IMA_SETUP]
     mov x0, x27
     bl imp_merge_into_db
-    cbnz x0, .Lijd_drop_nm
+    cbz x0, 46f
     ldr x9, [x25, #8]
+    tbz x9, #3, .Lijd_drop_nm       // IMPF_IS_AUTO?
+    add x0, sp, #IJD_OLD_DB
+    bl SYM(damage_import_page_err_any)
+    b .Lijd_drop_nm
+46: ldr x9, [x25, #8]
     tst x9, #(IMPF_FORCE | IMPF_REBUILD)
     b.eq .Lijd_commit
     ADDR x9, SYM(g_keep)
@@ -11956,6 +12146,63 @@ FN(import_jsonl_to_db)
     add sp, sp, #IJD_FRAME
     ret
 END(import_jsonl_to_db)
+
+// imp_empty_sidecars_absent(x0 = SETUP *su) -> 1 if <db>-wal, <db>-shm, and <db>-journal are all -E_NOENT, else 0.
+.p2align 2
+imp_empty_sidecars_absent:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldp x19, x20, [x0, #SU_DB]
+    add x0, x20, #16
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x1, x19
+    mov x2, x20
+    bl imp_memcpy
+    // -wal
+    add x0, x21, x20
+    ADDR x1, imp_suf_wal
+    mov x2, #5
+    bl imp_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x21
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 9f
+    // -shm
+    add x0, x21, x20
+    ADDR x1, imp_suf_shm
+    mov x2, #5
+    bl imp_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x21
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 9f
+    // -journal
+    add x0, x21, x20
+    ADDR x1, imp_suf_journal
+    mov x2, #9
+    bl imp_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x21
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 9f
+    mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
 
 // imp_backup_path(x0 = SETUP *, x1 = SALVAGE *, x2 = STR *out): the copy's whole name
 .p2align 2
@@ -13904,6 +14151,7 @@ TEXT_LIT imp_js_oid,         "{\"old_id\":"
 TEXT_LIT imp_js_nid,         ",\"new_id\":"
 imp_js_end:                  .ascii "}\n"
 imp_suf_wal:         .asciz "-wal"
+imp_suf_journal:     .asciz "-journal"
 imp_c_id:            .asciz "id"
 imp_c_issue_id:      .asciz "issue_id"
 imp_c_title:         .asciz "title"

@@ -10,6 +10,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "db.h"
+#include "hold.h"
 #include "line.h"
 #include "panel.h"
 
@@ -294,6 +295,8 @@ TEXT_LIT rc_ck_min_h,       "_computed.min_hash_length"
 TEXT_LIT rc_ck_pfx,         "_computed.prefix"
 TEXT_LIT rc_e_notfound,     "Config key not found: "
 TEXT_LIT rc_q_empty,        "\"\""
+TEXT_LIT rc_ye_mapval1,     "mapping values are not allowed in this context at line "
+TEXT_LIT rc_ye_col,         " column "
 
 // Rich table titles & column headers
 TEXT_LIT rc_rt_cfg,         "Configuration"
@@ -1767,18 +1770,207 @@ rc_expand_yaml_anchors:
     add sp, sp, #320
     ret
 
-// rc_yaml_into_layer(x0=yaml_p, x1=yaml_n, x2=CL *layer, x3=src_id) -> 0 ok, -1 invalid yaml
+// rc_yaml_diag_nested_colon(x0=p, x1=n, x2=STR *out_msg) -> 1 if matched, else 0.
+// Matches serde_norway's "mapping values are not allowed in this context at line L column C"
+// for an unquoted nested ':' followed by space/tab/EOL inside a plain mapping value.
+.p2align 2
+rc_yaml_diag_nested_colon:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]: STR tmp1, [sp, #96..111]: STR tmp2
+    mov x19, x0                     // p
+    mov x20, x1                     // n
+    mov x21, x2                     // out_msg
+    mov x22, #0                     // pos
+    mov x23, #0                     // line_no
+1:  cmp x22, x20
+    b.hs 90f
+    add x23, x23, #1
+    mov x24, x22                    // line_start
+2:  cmp x22, x20
+    b.hs 3f
+    ldrb w9, [x19, x22]
+    cmp w9, #'\n'
+    b.eq 25f
+    add x22, x22, #1
+    b 2b
+25: mov x25, x22                    // line_end (before \n)
+    add x22, x22, #1                // next line start
+    b 4f
+3:  mov x25, x22
+4:  // Strip trailing \r
+    cmp x25, x24
+    b.ls 1b
+    sub x9, x25, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #'\r'
+    b.ne 41f
+    mov x25, x9
+41: // Skip leading spaces
+    mov x26, x24
+42: cmp x26, x25
+    b.hs 1b
+    ldrb w9, [x19, x26]
+    cmp w9, #' '
+    b.ne 43f
+    add x26, x26, #1
+    b 42b
+43: cmp w9, #'#'
+    b.eq 1b
+    cmp w9, #'-'
+    b.eq 1b
+    cmp w9, #'.'
+    b.eq 1b
+    // Scan simple ASCII key [A-Za-z0-9_.-]+ followed by ':' + (space|tab)
+    mov x9, x26
+44: cmp x9, x25
+    b.hs 1b
+    ldrb w10, [x19, x9]
+    cmp w10, #':'
+    b.eq 45f
+    sub w11, w10, #'a'
+    cmp w11, #26
+    b.lo 441f
+    sub w11, w10, #'A'
+    cmp w11, #26
+    b.lo 441f
+    sub w11, w10, #'0'
+    cmp w11, #10
+    b.lo 441f
+    cmp w10, #'_'
+    b.eq 441f
+    cmp w10, #'-'
+    b.eq 441f
+    cmp w10, #'.'
+    b.ne 1b
+441: add x9, x9, #1
+    b 44b
+45: cmp x9, x26
+    b.eq 1b
+    add x9, x9, #1
+    cmp x9, x25
+    b.hs 1b
+    ldrb w10, [x19, x9]
+    cmp w10, #' '
+    b.eq 46f
+    cmp w10, #'\t'
+    b.ne 1b
+46: cmp x9, x25
+    b.hs 1b
+    ldrb w10, [x19, x9]
+    cmp w10, #' '
+    b.eq 461f
+    cmp w10, #'\t'
+    b.ne 47f
+461: add x9, x9, #1
+    b 46b
+47: cmp w10, #'#'
+    b.eq 1b
+    cmp w10, #'['
+    b.eq 1b
+    cmp w10, #'{'
+    b.eq 1b
+    cmp w10, #'"'
+    b.eq 1b
+    cmp w10, #'\''
+    b.eq 1b
+    cmp w10, #'|'
+    b.eq 1b
+    cmp w10, #'>'
+    b.eq 1b
+    mov x11, x9
+48: cmp x11, x25
+    b.hs 1b
+    ldrb w10, [x19, x11]
+    cmp w10, #'#'
+    b.ne 481f
+    cmp x11, x9
+    b.ls 481f
+    sub x12, x11, #1
+    ldrb w12, [x19, x12]
+    cmp w12, #' '
+    b.eq 1b
+    cmp w12, #'\t'
+    b.eq 1b
+481: cmp w10, #':'
+    b.ne 489f
+    add x12, x11, #1
+    cmp x12, x25
+    b.hs 50f
+    ldrb w13, [x19, x12]
+    cmp w13, #' '
+    b.eq 50f
+    cmp w13, #'\t'
+    b.eq 50f
+489: add x11, x11, #1
+    b 48b
+
+50: sub x26, x11, x24
+    add x26, x26, #1                // 1-based column
+    mov x0, x23
+    add x1, sp, #80
+    bl rc_u64_to_str
+    mov x0, x26
+    add x1, sp, #96
+    bl rc_u64_to_str
+    ldr x9, [sp, #88]
+    ldr x10, [sp, #104]
+    mov x11, #rc_ye_mapval1_len
+    mov x12, #rc_ye_col_len
+    add x24, x11, x12
+    add x24, x24, x9
+    add x24, x24, x10
+    add x0, x24, #1
+    bl SYM(arena_alloc)
+    mov x25, x0
+    ADDR x1, rc_ye_mapval1
+    mov x2, #rc_ye_mapval1_len
+    bl rc_memcpy
+    mov x9, #rc_ye_mapval1_len
+    add x22, x25, x9
+    mov x0, x22
+    ldp x1, x2, [sp, #80]
+    bl rc_memcpy
+    ldr x9, [sp, #88]
+    add x22, x22, x9
+    mov x0, x22
+    ADDR x1, rc_ye_col
+    mov x2, #rc_ye_col_len
+    bl rc_memcpy
+    mov x9, #rc_ye_col_len
+    add x22, x22, x9
+    mov x0, x22
+    ldp x1, x2, [sp, #96]
+    bl rc_memcpy
+    strb wzr, [x25, x24]
+    stp x25, x24, [x21]
+    mov x0, #1
+    b 99f
+90: mov x0, #0
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// rc_yaml_into_layer(x0=yaml_p, x1=yaml_n, x2=CL *layer, x3=src_id) -> 0 ok, >0 emitted YAML_ERROR status, -1 NOT_MINE
 .p2align 2
 rc_yaml_into_layer:
-    sub sp, sp, #128
+    sub sp, sp, #144
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79]:  STR expanded
-    // [sp, #80..111]: YAML_NODE (32B)
+    // [sp, #64..79]:   STR expanded
+    // [sp, #80..111]:  YAML_NODE (32B)
     // [sp, #112..119]: YAML_KV *
+    // [sp, #128..143]: STR diag_msg
     cbz x0, 8f                      // absent -> ok
     mov x19, x2                     // layer
     mov x20, x3                     // src_id
@@ -1787,8 +1979,15 @@ rc_yaml_into_layer:
     ldp x0, x1, [sp, #64]
     add x2, sp, #80
     bl SYM(yaml_parse)
-    cbnz x0, 9f
-    add x0, sp, #80
+    cbz x0, 05f
+    ldp x0, x1, [sp, #64]
+    add x2, sp, #128
+    bl rc_yaml_diag_nested_colon
+    cbz x0, 9f
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_yaml)
+    b 10f
+05: add x0, sp, #80
     add x1, sp, #112
     bl SYM(yaml_flatten)
     mov x21, x0                     // count
@@ -1811,7 +2010,7 @@ rc_yaml_into_layer:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #128
+    add sp, sp, #144
     ret
 
 // ============================================================================
@@ -1987,6 +2186,69 @@ rc_db_cfg_cb:
     ldp x29, x30, [sp], #112
     ret
 
+// rc_start_lock(x0=RC_CTX *rc) -> 0, br's status when it can't lock, or NOT_MINE.
+// Where there is no database, br has these locks for a moment before it looks at the settings, and .write.lock stays behind
+.p2align 2
+rc_start_lock:
+    stp x29, x30, [sp, #-(32 + H_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #RC_HAS_WS]
+    cbz w9, 7f
+    ldr w9, [x19, #RC_DB_EXISTS]
+    cbnz w9, 7f
+    ldr w9, [x19, #RC_NO_DB]
+    cbnz w9, 7f
+    bl SYM(setup_no_db)
+    cbnz x0, 7f
+    ldr x9, [x19, #(RC_SETUP + SU_DIR + 8)]
+    cbnz x9, 1f                     // setup_open refused the settings, and rc_discover_light found these
+    ldp x9, x10, [x19, #RC_BEADS_DIR]
+    stp x9, x10, [x19, #(RC_SETUP + SU_DIR)]
+    ldp x9, x10, [x19, #RC_EFF_DB]
+    stp x9, x10, [x19, #(RC_SETUP + SU_DB)]
+1:  add x0, x19, #RC_SETUP
+    mov x1, #HOLD_TWO
+    add x2, sp, #32
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    add x0, sp, #32
+    bl SYM(hold_drop)
+7:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(32 + H_SIZE)
+    ret
+
+// rc_folder_exists(x0 = path, a C string) -> 1 if the folder of this file is there, else 0
+.p2align 2
+rc_folder_exists:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    bl SYM(c_length)
+    mov x20, x0
+1:  cbz x20, 7f                     // only a name
+    sub x20, x20, #1
+    ldrb w9, [x19, x20]
+    cmp w9, #'/'
+    b.ne 1b
+    add x0, x20, #2
+    bl SYM(arena_alloc)
+    mov x9, #0
+2:  ldrb w10, [x19, x9]             // with its slash
+    strb w10, [x0, x9]
+    cmp x9, x20
+    add x9, x9, #1
+    b.lo 2b
+    bl rc_path_exists
+    b 9f
+7:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // rc_probe_db(x0=RC_CTX *rc) -> 0 ok, NOT_MINE on corrupt/unreadable non-empty DB
 .p2align 2
 rc_probe_db:
@@ -2002,7 +2264,12 @@ rc_probe_db:
     // Record RC_DB_EXISTS regardless of --no-db (setting_cfg_get_db_exists)
     bl rc_path_exists
     str w0, [x19, #RC_DB_EXISTS]
-    cbz w0, 8f
+    cbnz w0, 04f
+    ldr x0, [x19, #RC_EFF_DB]       // br stops where its folder isn't there, either (7), or takes another prefix with --no-db
+    bl rc_folder_exists
+    cbz x0, 9f
+    b 8f
+04:
     // If --no-db (CLI or startup config), still read config rows if DB opens, but never force RO or fail!
     ldr w20, [x19, #RC_NO_DB]
     cbnz w20, 0f
@@ -2020,7 +2287,16 @@ rc_probe_db:
     bl SYM(heal_open_any_schema)
     cbz x0, 05f
     cbnz w20, 8f                    // under --no-db, ignore unreadable DB cleanly
-    b 9f
+    // Empty / unreadable / header-corrupt DB -> emit sync_merge_pending_unknown (if heal_startup didn't already) + force RO!
+    ADDR x9, SYM(g_notice)
+    ldr x10, [x9, #8]
+    cbnz x10, 03f
+    ldr x0, [x19, #RC_EFF_DB]
+    bl SYM(heal_emit_pm_unknown_for_db)
+    cbnz x0, 9f
+03: mov w10, #1
+    str w10, [x19, #RC_FORCED_RO]
+    b 8f
 05: cbnz w20, 2f                    // under --no-db, skip forced-RO check (afterdoc_get_v20_nodb_af_json)
     // If schema != 19 -> forced read-only mode
     ldr w9, [x19, #(RC_DB + DB_USER_VERSION)]
@@ -2028,14 +2304,13 @@ rc_probe_db:
     b.eq 1f
     mov w10, #1
     str w10, [x19, #RC_FORCED_RO]
-1:  // Check metadata for sync_merge_pending_v1/v2 (if present, br emits detailed sync_merge_pending warning -> NOT_MINE)
-    ldr w1, [x19, #(RC_DB + DB_ROOT_METADATA)]
-    cbz w1, 2f
+1:  // Check metadata for sync_merge_pending_v1/v2 (emits exact sync_merge_pending warning & forces RO while keeping DB config!)
     add x0, x19, #RC_DB
-    ADDR x2, rc_db_meta_cb
-    mov x3, x19
-    bl SYM(tree_walk)
-    cbnz x0, 9f
+    bl SYM(heal_emit_pending_merge_ro)
+    tbnz x0, #63, 9f
+    cbz x0, 2f
+    mov w10, #1
+    str w10, [x19, #RC_FORCED_RO]
 2:  // Read config table rows
     ldr w1, [x19, #(RC_DB + DB_ROOT_CONFIG)]
     cbz w1, 8f
@@ -2559,21 +2834,21 @@ rc_build_merged:
     mov x2, x20
     mov x3, #SRC_LEGACY
     bl rc_yaml_into_layer
-    cbnz x0, 9f
+    cbnz x0, 10f
 
     // Layer 5: user YAML
     ldp x0, x1, [x19, #RC_USER_YAML]
     mov x2, x20
     mov x3, #SRC_USER
     bl rc_yaml_into_layer
-    cbnz x0, 9f
+    cbnz x0, 10f
 
     // Layer 6: project YAML
     ldp x0, x1, [x19, #RC_PROJ_YAML]
     mov x2, x20
     mov x3, #SRC_PROJECT
     bl rc_yaml_into_layer
-    cbnz x0, 9f
+    cbnz x0, 10f
 
     // Layer 7: environment
     mov x0, x20
@@ -3763,6 +4038,10 @@ FN(cmd_config_list)
     mov x0, x19
     bl rc_probe_db
     cbnz x0, .Lccl_nm
+    mov x0, x19
+    bl rc_start_lock
+    tbnz x0, #63, .Lccl_nm
+    cbnz x0, .Lccl_ret
 
     // ---- Branch A: --project ----
     ldr w9, [x19, #RC_PROJ_ONLY]
@@ -3798,7 +4077,8 @@ FN(cmd_config_list)
     add x2, x19, #RC_LAYER
     mov x3, #SRC_PROJECT
     bl rc_yaml_into_layer
-    cbnz x0, .Lccl_nm
+    tbnz x0, #63, .Lccl_nm
+    cbnz x0, .Lccl_ret
     add x0, x19, #RC_LAYER
     add x1, sp, #48
     bl rc_merge_rt_st_sorted
@@ -3838,7 +4118,8 @@ FN(cmd_config_list)
     add x2, x19, #RC_LAYER
     mov x3, #SRC_USER
     bl rc_yaml_into_layer
-    cbnz x0, .Lccl_nm
+    tbnz x0, #63, .Lccl_nm
+    cbnz x0, .Lccl_ret
     add x0, x19, #RC_LAYER
     add x1, sp, #48
     bl rc_merge_rt_st_sorted
@@ -3874,7 +4155,8 @@ FN(cmd_config_list)
 30: // ---- Branch C: Merged 8-layer configuration ----
     mov x0, x19
     bl rc_build_merged
-    cbnz x0, .Lccl_nm
+    tbnz x0, #63, .Lccl_nm
+    cbnz x0, .Lccl_ret
     add x0, x19, #RC_LAYER
     add x1, sp, #80                 // pfx
     add x2, sp, #112                // min_h
@@ -4097,10 +4379,15 @@ FN(cmd_config_get)
     mov x0, x19
     bl rc_probe_db
     cbnz x0, .Lccg_nm
+    mov x0, x19
+    bl rc_start_lock
+    tbnz x0, #63, .Lccg_nm
+    cbnz x0, .Lccg_ret
 
     mov x0, x19
     bl rc_build_merged
-    cbnz x0, .Lccg_nm
+    tbnz x0, #63, .Lccg_nm
+    cbnz x0, .Lccg_ret
 
     // Canonical lookup: runtime first, then startup
     ldp x0, x1, [x19, #RC_RAW_KEY]

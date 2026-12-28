@@ -8,6 +8,8 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "db.h"
+#include "page.h"
+#include "hold.h"
 #include "line.h"
 #include "panel.h"
 
@@ -1396,7 +1398,20 @@ rq_open_storage:
     bl SYM(error_validation)
     b .Lros_err
 
-20: // Load issues (triggers auto-import & validates JSONL)
+20: // For `query list` beside an existing DB: handle 0-byte empty DB (init empty schema-19 + sync_merge_pending_unknown)
+    // and pending sync-merge DB (read saved_queries directly with auto-import disabled + sync_merge_pending warning)!
+    ldr w9, [x19, #(RQ_SETUP + SU_HAS_DB)]
+    cbz w9, 209f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_QUERY_LIST
+    b.ne 209f
+    mov x0, x19
+    bl rq_try_query_list_special
+    cbz x0, 30f                     // handled cleanly with RQ_DB open!
+    cmp x0, #1
+    b.ne .Lros_nm                   // NOT_MINE (unhandled pending merge / error)
+
+209: // Load issues (triggers auto-import & validates JSONL)
     add x0, x19, #RQ_SETUP
     add x1, x19, #RQ_SET
     bl SYM(issue_all)
@@ -1424,6 +1439,136 @@ rq_open_storage:
 .Lros_ret:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
+    ret
+
+// rq_try_query_list_special(x0=RQ_CTX *rq) -> 0 handled (RQ_DB open, warning in g_notice), 1 normal path, NOT_MINE error
+// Handles 0-byte empty DB (writes empty cookie-61 schema-19 DB under locks + sync_merge_pending_unknown) and
+// pending sync-merge DB (opens RQ_DB read-only without auto-import + sync_merge_pending warning).
+.p2align 2
+rq_try_query_list_special:
+    sub sp, sp, #(112 + STAT_STRUCT + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]:   STR saved_notice
+    // [sp, #64]:       PAGER *
+    // [sp, #72]:       DB *tmp_db
+    // [sp, #112..]:    STAT_STRUCT (144), then HOLD (H_SIZE=128) at 112 + STAT_STRUCT
+    mov x19, x0
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(RQ_SETUP + SU_DB)]
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lqsp_norm
+    add x9, sp, #112
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+    ldrh w11, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+    ldr w11, [x9, #STAT_LINKS_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne .Lqsp_norm
+    cmp w11, #1
+    b.ne .Lqsp_norm
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, .Lqsp_chk_pm
+
+    // 0-byte empty DB! Build fresh cookie-61 schema-19 DB in memory BEFORE taking locks.
+    // Capture exact sync_merge_pending_unknown warning while DB is still 0 bytes, clear g_notice until commit succeeds!
+    ldr x0, [x19, #(RQ_SETUP + SU_DB)]
+    bl SYM(heal_emit_pm_unknown_for_db)
+    cbnz x0, .Lqsp_nm
+    ADDR x9, SYM(g_notice)
+    ldp x10, x11, [x9]
+    stp x10, x11, [sp, #48]
+    stp xzr, xzr, [x9]
+
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #64]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #72]
+    ldr x0, [sp, #64]
+    ldr x1, [sp, #72]
+    bl SYM(newdb_fresh)
+    cbnz x0, .Lqsp_nm
+
+    // Acquire HOLD_TWO + HOLD_OPENERS_EX
+    add x0, x19, #RQ_SETUP
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    add x2, sp, #(112 + STAT_STRUCT)
+    bl SYM(hold_take)
+    cbnz x0, .Lqsp_nm
+
+    // Re-check under locks: SU_DB must STILL be a 0-byte regular file (nlink == 1)!
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #(RQ_SETUP + SU_DB)]
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lqsp_drop_nm
+    add x9, sp, #112
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, .Lqsp_drop_norm       // another process initialized it -> retry normal path!
+
+    ldr x0, [sp, #64]
+    add x1, x19, #RQ_SETUP
+    add x2, sp, #(112 + STAT_STRUCT)
+    bl SYM(pager_commit)
+    mov x20, x0
+    add x0, sp, #(112 + STAT_STRUCT)
+    bl SYM(hold_drop)
+    cbnz x20, .Lqsp_nm
+
+    // Commit succeeded: publish saved sync_merge_pending_unknown warning and open RQ_DB!
+    ADDR x9, SYM(g_notice)
+    ldp x10, x11, [sp, #48]
+    stp x10, x11, [x9]
+    bl SYM(changes_done)            // this new database is whole, and what the command reads is behind it
+    add x0, x19, #RQ_SETUP
+    bl SYM(read_watch)
+    ldr x0, [x19, #(RQ_SETUP + SU_DB)]
+    add x1, x19, #RQ_DB
+    bl SYM(db_open)
+    cbnz x0, .Lqsp_nm
+    mov x0, #0
+    b .Lqsp_ret
+
+.Lqsp_chk_pm:
+    // Non-empty DB: check if it opens via db_open and has a pending sync-merge receipt
+    add x0, x19, #RQ_SETUP
+    bl SYM(read_watch)
+    ldr x0, [x19, #(RQ_SETUP + SU_DB)]
+    add x1, x19, #RQ_DB
+    bl SYM(db_open)
+    cbnz x0, .Lqsp_norm
+    add x0, x19, #RQ_DB
+    bl SYM(heal_emit_pending_merge_ro)
+    tbnz x0, #63, .Lqsp_nm
+    cbz x0, .Lqsp_norm
+    mov x0, #0                      // pending merge warning emitted, RQ_DB open, skip auto-import!
+    b .Lqsp_ret
+
+.Lqsp_drop_norm:
+    add x0, sp, #(112 + STAT_STRUCT)
+    bl SYM(hold_drop)
+.Lqsp_norm:
+    mov x0, #1
+    b .Lqsp_ret
+.Lqsp_drop_nm:
+    add x0, sp, #(112 + STAT_STRUCT)
+    bl SYM(hold_drop)
+.Lqsp_nm:
+    mov x0, #NOT_MINE
+.Lqsp_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT + H_SIZE)
     ret
 
 // ============================================================================

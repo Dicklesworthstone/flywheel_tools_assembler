@@ -65,6 +65,8 @@ RODATA
 w_env_user:     .asciz "USER="
 w_env_rust_log: .asciz "RUST_LOG="
 w_env_tmpdir:   .asciz "TMPDIR="
+w_env_tdb:      .asciz "FSQLITE_TRUSTED_UNIX_DATABASE="
+w_env_tgid:     .asciz "FSQLITE_TRUSTED_UNIX_GID="
 w_lit_tmp:      .asciz "/tmp"
 w_sqlite_magic: .ascii "SQLite format 3\0"
 w_sync_pend1:   .ascii "sync_merge_pending_v1"
@@ -78,8 +80,6 @@ TEXT_LIT w_mk_unimp,    "jsonl_unimported_source"
 TEXT_LIT w_mk_rver,     "jsonl_row_receipt_version"
 TEXT_LIT w_mk_omitted,  "import_omitted_ids"
 TEXT_LIT w_mk_purged,   "purged_ids_pending_export"
-TEXT_LIT w_mk_witness,  "runtime_schema_witness_v1"
-TEXT_LIT w_mv_witness61,"schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-61"
 TEXT_LIT w_lit_one,     "1"
 TEXT_LIT w_lit_wisp,    "-wisp-"
 TEXT_LIT w_lit_index,   "index"
@@ -96,6 +96,7 @@ w_suf_chead:    .asciz "-wal-cert-head"
 w_suf_ns_gate:  .asciz "-fsqlite-ns-gate"
 w_suf_ns_use:   .asciz "-fsqlite-ns-use"
 w_suf_mig:      .asciz ".fsqlite-migration-state"
+w_rec_dir_name: .asciz ".br_recovery"
 TEXT_LIT w_hist_pre,  "History directory '"
 TEXT_LIT w_hist_link, "/.br_history' must not be a symlink"
 TEXT_LIT w_hist_dir,  "/.br_history' must be a directory"
@@ -511,6 +512,137 @@ w_cert_record_size:
     ldp x29, x30, [sp], #48
     ret
 
+// w_cert_record_at(x0 = p, x1 = n, x2 = at) -> x0 = size of whole v4 FSQLCERT record at offset `at`, or 0 (store.rt::record_at).
+.p2align 2
+w_cert_record_at:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    cmp x2, x1
+    b.hs 9f
+    sub x19, x1, x2                 // rem = n - at
+    add x20, x0, x2                 // rest = p + at
+    cmp x19, #16
+    b.lo 9f
+    mov x0, x20
+    ADDR x1, w_cert_magic
+    mov x2, #10
+    bl SYM(k_equal)
+    cbz x0, 9f
+    ldrb w10, [x20, #10]
+    ldrb w11, [x20, #11]
+    orr w10, w10, w11, lsl #8
+    ldrb w11, [x20, #12]
+    orr w10, w10, w11, lsl #16
+    ldrb w11, [x20, #13]
+    orr w10, w10, w11, lsl #24
+    uxtw x21, w10                   // size
+    cmp x21, #156
+    b.lo 9f
+    cmp x21, x19
+    b.hi 9f
+    // Footer LE u32 at rest[size - 4] == size
+    sub x9, x21, #4
+    add x9, x20, x9
+    ldrb w10, [x9]
+    ldrb w11, [x9, #1]
+    orr w10, w10, w11, lsl #8
+    ldrb w11, [x9, #2]
+    orr w10, w10, w11, lsl #16
+    ldrb w11, [x9, #3]
+    orr w10, w10, w11, lsl #24
+    uxtw x10, w10
+    cmp x10, x21
+    b.ne 9f
+    // CRC-32C of rest[0..size-8] == LE u32 at rest[size-8]
+    mov x0, x20
+    sub x1, x21, #8
+    bl w_crc32c
+    sub x9, x21, #8
+    add x9, x20, x9
+    ldrb w10, [x9]
+    ldrb w11, [x9, #1]
+    orr w10, w10, w11, lsl #8
+    ldrb w11, [x9, #2]
+    orr w10, w10, w11, lsl #16
+    ldrb w11, [x9, #3]
+    orr w10, w10, w11, lsl #24
+    cmp w0, w10
+    b.ne 9f
+    mov x0, x21
+    b 10f
+9:  mov x0, #0
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// w_cert_is_torn(x0 = p, x1 = n) -> x0 = 1 if zero or more whole v4 records followed by a torn trailing v4 record (store.rt::is_torn_cert).
+.p2align 2
+w_cert_is_torn:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // p
+    mov x20, x1                     // n
+    mov x21, #0                     // at = 0
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl w_cert_record_at
+    cbz x0, 2f
+    add x21, x21, x0
+    b 1b
+2:  cmp x21, x20
+    b.hi 9f
+    sub x22, x20, x21               // rem = n - at
+    add x19, x19, x21               // rest = p + at
+    cmp x22, #8
+    b.hs 3f
+    cbnz x21, 8f                    // at > 0 && rem < 8 -> torn
+    cbz x22, 8f
+    mov x0, x19
+    ADDR x1, w_cert_magic
+    mov x2, x22
+    bl SYM(k_equal)
+    b 10f
+3:  cmp x22, #156
+    b.hs 9f
+    mov x0, x19
+    ADDR x1, w_cert_magic
+    mov x2, #8
+    bl SYM(k_equal)
+    cbz x0, 9f
+    cmp x22, #10
+    b.lo 8f
+    ldrb w9, [x19, #8]
+    cmp w9, #4
+    b.ne 9f
+    ldrb w9, [x19, #9]
+    cbnz w9, 9f
+    cmp x22, #14
+    b.lo 8f
+    ldrb w10, [x19, #10]
+    ldrb w11, [x19, #11]
+    orr w10, w10, w11, lsl #8
+    ldrb w11, [x19, #12]
+    orr w10, w10, w11, lsl #16
+    ldrb w11, [x19, #13]
+    orr w10, w10, w11, lsl #24
+    uxtw x10, w10
+    cmp x10, x22
+    cset x0, hi
+    b 10f
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // w_join_suffix(x0 = base_p, x1 = base_n, x2 = suf_cstr) -> x0 = NUL-terminated path in arena.
 .p2align 2
 w_join_suffix:
@@ -575,11 +707,12 @@ w_check_sidecar_rw:
     ldr x22, [x9, #STAT_SIZE_OFF]
     tbz x20, #0, 1f
     cbnz x22, 95f                   // require_empty (-journal)
-1:  tbz x20, #1, 2f
+1:  tbz x20, #1, 15f
     cmp x11, #1
     b.ne 95f                        // nlink == 1 (-fsqlite-ns-*)
+15: tbz x20, #3, 2f
     cmp x22, #40
-    b.hi 95f                        // size <= 40 (-fsqlite-ns-use)
+    b.hi 95f                        // size <= 40 (-fsqlite-ns-use only, NOT -fsqlite-ns-gate)
 2:  tbz x20, #2, 3f
     // Not looser than db_mode on group/other bits (conservative: require (mode & 077 & ~db_mode) == 0)
     and w12, w10, #077
@@ -603,14 +736,90 @@ w_check_sidecar_rw:
 // (S13.7, S21), its trees and its free pages are sound, and a copy can go into .br_history (where none can, `br` commits, says so, and
 // leaves issues.jsonl as it is). Else NOT_MINE. Under the locks, behind store_ready.
 FN(write_ready)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     mov x2, #1
-    b w_db_ready
+    mov x3, #1
+    bl w_db_ready
+    cmp x0, #0
+    csetm x0, ne
+    ldp x29, x30, [sp], #16
+    ret
 END(write_ready)
 
-// w_db_ready(x0 = SETUP *setup, x1 = const DB *db, x2 = uint64_t check_hist) -> 0 or NOT_MINE.
+// int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold):
+// Like write_ready, plus handles settled-DB corrupt-cert recovery (KEEP_REBUILT) for CMD_UPDATE's u_exec_txn path.
+FN(write_ready_settled)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // setup
+    mov x20, x2                     // hold
+    mov x2, #1
+    mov x3, #1
+    bl w_db_ready
+    cbz x0, 9f
+    cmn x0, #2                      // W_CERT_SETTLED_BAD?
+    b.ne 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, #0
+    bl w_handle_settled_cert
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(write_ready_settled)
+
+FN(write_ready_import)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x3, #2
+    mov x9, #3
+    cmp x2, #0
+    csel x3, x9, x3, ne             // has_links ? 3 : 2
+    mov x2, #0                      // no history check during auto-import
+    bl w_db_ready
+    cmp x0, #0
+    csetm x0, ne
+    ldp x29, x30, [sp], #16
+    ret
+END(write_ready_import)
+
+// w_tree_mode_for_cmd() -> x0 = trees_check mode for current command (4=Use::Add, 5=non-comment mutation, 1=strict).
+.p2align 2
+w_tree_mode_for_cmd:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 4f
+    cmp x0, #CMD_CREATE
+    b.eq 5f
+    cmp x0, #CMD_Q
+    b.eq 5f
+    cmp x0, #CMD_CLOSE
+    b.eq 5f
+    cmp x0, #CMD_DEFER
+    b.eq 5f
+    cmp x0, #CMD_LABEL_ADD
+    b.eq 5f
+    cmp x0, #CMD_UPDATE
+    b.eq 5f
+    mov x0, #1
+    b 9f
+4:  mov x0, #4
+    b 9f
+5:  mov x0, #5
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// w_db_ready(x0 = SETUP *setup, x1 = const DB *db, x2 = uint64_t check_hist, x3 = uint64_t tree_mode) -> 0, NOT_MINE,
+// or -2 (W_CERT_SETTLED_BAD) if only the certificate of a settled database is damaged.
 .p2align 2
 w_db_ready:
-    stp x29, x30, [sp, #-(96 + STAT_STRUCT)]!
+    stp x29, x30, [sp, #-(112 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -618,9 +827,12 @@ w_db_ready:
     // [sp, #64..79] = STR mapped cert / head
     // [sp, #80..87] = db_mode
     // [sp, #88..95] = check_hist
+    // [sp, #96..103] = tree_mode
     mov x19, x0                     // setup
     mov x20, x1                     // db
     str x2, [sp, #88]               // check_hist
+    str x3, [sp, #96]               // tree_mode
+    str xzr, [sp, #104]             // cert_bad: only -wal-cert or -wal-cert-head is damaged, beside a settled database
 
     ADDR x9, SYM(g_pending)         // one that is only in memory, where none was: there is no file to look at
     ldr x10, [x9, #PN_IMAGE]
@@ -631,10 +843,10 @@ w_db_ready:
     ldp x21, x22, [x19, #SU_DB]     // db_path.p, db_path.n
     mov x0, #AT_FDCWD
     mov x1, x21
-    add x2, sp, #96
+    add x2, sp, #112
     bl SYM(sys_statat)
     tbnz x0, #63, 95f
-    add x9, sp, #96
+    add x9, sp, #112
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
     ldrh w11, [x9, #STAT_LINKS_OFF]
@@ -695,16 +907,37 @@ w_db_ready:
     mov x1, x22
     ADDR x2, w_suf_journal
     bl w_join_suffix
-    mov x1, #1                      // require_empty
-    ldr x2, [sp, #80]
-    bl w_check_sidecar_rw
-    cbnz x0, 95f
-
+    mov x23, x0
+    add x1, sp, #112
+    bl SYM(sys_stat)                // follow symlinks: dangling symlink & FIFO tolerated; reg must be 0B R/W
+    cmn x0, #E_NOENT
+    b.eq 15f
+    tbnz x0, #63, 95f
+    add x9, sp, #112
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0010000               // S_IFIFO
+    b.eq 15f
+    cmp w10, #0100000               // S_IFREG
+    b.ne 95f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 95f
+    mov x0, x23
+    NUMBER w1, (O_RDWR | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 95f
+    bl SYM(sys_close)
+15:
     mov x0, x21
     mov x1, x22
     ADDR x2, w_suf_ns_gate
     bl w_join_suffix
-    mov x1, #6                      // nlink==1 + check_loose (not size<=40? ns-gate is 0 bytes anyway, <=40 ok)
+    mov x1, #2                      // nlink==1 (loose mode repaired in commit_tighten_ns)
     ldr x2, [sp, #80]
     bl w_check_sidecar_rw
     cbnz x0, 95f
@@ -713,84 +946,99 @@ w_db_ready:
     mov x1, x22
     ADDR x2, w_suf_ns_use
     bl w_join_suffix
-    mov x1, #6                      // nlink==1, size<=40, check_loose
+    mov x1, #10                     // nlink==1 && size<=40 (loose mode repaired in commit_tighten_ns)
     ldr x2, [sp, #80]
     bl w_check_sidecar_rw
     cbnz x0, 95f
 
-    mov x0, x21
-    mov x1, x22
-    ADDR x2, w_suf_mig
-    bl w_join_suffix
-    mov x23, x0
-    mov x0, #AT_FDCWD
-    mov x1, x23
-    add x2, sp, #96
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.eq 2f
-    tbnz x0, #63, 95f
-    add x9, sp, #96
-#ifdef OS_MAC
-    ldrh w10, [x9, #STAT_MODE_OFF]
-#else
-    ldr w10, [x9, #STAT_MODE_OFF]
-#endif
-    and w10, w10, #0170000
-    cmp w10, #0100000
-    b.ne 95f
-
-2:  // 3. Check -wal-cert: absent, or regular R/W file that is empty or ends with a valid v4 FSQLCERT record
+    // .fsqlite-migration-state: br/fsqlite tolerates any type (dir/symlink/dead link) when DB exists!
+2:  // 3. Check -wal-cert: absent, dangling symlink with writable parent (store.rt::is_cert_open), or regular R/W file (following symlinks)
+    //    that is empty, ends with a valid v4 FSQLCERT record, or has a torn trailing v4 record. Read via wal_take (never mmap certs).
     mov x0, x21
     mov x1, x22
     ADDR x2, w_suf_cert
     bl w_join_suffix
     mov x23, x0
-    mov x0, #AT_FDCWD
-    mov x1, x23
-    add x2, sp, #96
-    bl SYM(sys_statat)
+    mov x0, x23
+    add x1, sp, #112
+    bl SYM(sys_stat)
     cmn x0, #E_NOENT
-    b.eq 3f
-    tbnz x0, #63, 95f
-    add x9, sp, #96
+    b.ne 21f
+    mov x0, x23
+    bl w_cert_dangling_ok
+    cbz x0, 95f
+    b 3f
+21: tbnz x0, #63, 95f
+    add x9, sp, #112
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
     ldr w10, [x9, #STAT_MODE_OFF]
 #endif
     and w10, w10, #0170000
+    cmp w10, #0040000               // directory -wal-cert on settled DB -> settled-cert recovery/failure
+    b.eq 28f
     cmp w10, #0100000
     b.ne 95f
     mov x0, x23
-    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    NUMBER w1, (O_RDWR | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
     tbnz x0, #63, 95f
+    mov x24, x0                     // fd
+    add x1, sp, #112
+    bl SYM(sys_fstat)
+    tbnz x0, #63, 29f
+    add x9, sp, #112
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    str x10, [sp, #72]              // cert size
+    cbnz x10, 22f
+    mov x0, x24
     bl SYM(sys_close)
-    mov x0, x23
-    add x1, sp, #64
-    bl SYM(file_map)
+    b 3f                            // empty cert is valid
+22: mov x0, x24
+    mov x1, x10
+    bl SYM(wal_take)                // reads & closes fd
     tbnz x0, #63, 95f
-    ldp x0, x1, [sp, #64]
-    cbz x1, 3f                      // empty cert is valid
+    str x0, [sp, #64]               // cert ptr
+    ldr x1, [sp, #72]
     bl w_cert_record_size
-    cbz x0, 95f                     // corrupt/flipped cert -> NOT_MINE
+    cbnz x0, 3f
+    ldp x0, x1, [sp, #64]
+    bl w_cert_is_torn               // S40.5 / S42.2: torn trailing v4 cert record is tolerated on write
+    cbnz x0, 3f
+28: // Corrupt/dir -wal-cert: only record cert_bad when on-disk DB is settled (PN_IMAGE == 0 && DB_WAL_TABLE == 0)
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 95f
+    ldr x9, [x20, #DB_WAL_TABLE]
+    cbnz x9, 95f
+    mov x9, #1
+    str x9, [sp, #104]
+    b 80f
+29: mov x0, x24
+    bl SYM(sys_close)
+    b 95f
 
-3:  // 4. Check -wal-cert-head: absent, or regular readable file whose entire contents is 1 valid v4 FSQLCERT record
+3:  // 4. Check -wal-cert-head ONLY when WAL is settled on disk (PN_IMAGE == 0 && DB_WAL_TABLE == 0).
+    // When g_pending (PN_IMAGE != 0) came from import_jsonl_to_db, on-disk sidecars were already validated before pending_set;
+    // when active WAL frames exist (DB_WAL_TABLE != 0), br ignores -wal-cert-head (add_db_wal_cert_head_*).
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 80f
+    ldr x9, [x20, #DB_WAL_TABLE]
+    cbnz x9, 80f
     mov x0, x21
     mov x1, x22
     ADDR x2, w_suf_chead
     bl w_join_suffix
     mov x23, x0
-    mov x0, #AT_FDCWD
-    mov x1, x23
-    add x2, sp, #96
-    bl SYM(sys_statat)
+    add x1, sp, #112
+    bl SYM(sys_stat)                // follow symlinks on -wal-cert-head
     cmn x0, #E_NOENT
-    b.eq 80f
+    b.eq 80f                        // absent or dangling symlink -> br treats as absent
     tbnz x0, #63, 95f
-    add x9, sp, #96
+    add x9, sp, #112
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
@@ -798,56 +1046,361 @@ w_db_ready:
 #endif
     and w10, w10, #0170000
     cmp w10, #0100000
-    b.ne 95f
+    b.ne 38f
     mov x0, x23
-    add x1, sp, #64
-    bl SYM(file_map)
+    NUMBER w1, (O_RDONLY | O_NONBLOCK)
+    mov x2, #0
+    bl SYM(sys_open)
     tbnz x0, #63, 95f
-    ldp x0, x1, [sp, #64]
-    mov x24, x1
-    cbz x24, 95f                    // empty cert-head fails record_size(text) == Some(len)
+    mov x24, x0
+    add x1, sp, #112
+    bl SYM(sys_fstat)
+    tbnz x0, #63, 29b
+    add x9, sp, #112
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 32f
+    mov x0, x24
+    bl SYM(sys_close)
+    b 38f                           // empty cert-head fails record_size(text) == Some(len)
+32: str x10, [sp, #72]
+    mov x0, x24
+    mov x1, x10
+    bl SYM(wal_take)
+    tbnz x0, #63, 95f
+    ldr x24, [sp, #72]
+    mov x1, x24
     bl w_cert_record_size
     cmp x0, x24
-    b.ne 95f
+    b.eq 80f
+38: mov x9, #1
+    str x9, [sp, #104]
 
 80: ldr x9, [sp, #88]
     cbz x9, 81f
     mov x0, x19
     bl SYM(history_ready)
     cbnz x0, 95f
-81: mov x0, x20
-    mov x1, #1
+81: // If schema has user-added indexes, allow writes ONLY when no added index touches modified tables
+    ldr w9, [x20, #DB_FLAGS]
+    tbz w9, #4, 815f                // DBF_ADDED_IDX
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 95f
+    ldr w9, [x20, #DB_FLAGS]
+    tbnz w9, #7, 95f                // DBF_ADDED_ADD_UNSAFE
+815: mov x0, x20
+    ldr x1, [sp, #96]               // tree_mode
     bl SYM(trees_check)
+    cbnz x0, 95f
+    ldr x9, [sp, #104]
+    cbz x9, 99f
+    mov x0, #-2                     // W_CERT_SETTLED_BAD
     b 99f
 95: mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #(96 + STAT_STRUCT)
+    ldp x29, x30, [sp], #(112 + STAT_STRUCT)
+    ret
+
+// w_handle_settled_cert(x0 = SETUP *su, x1 = HOLD *hold, x2 = const STR *target_or_0) -> 0 (recovered via KEEP_REBUILT) or NOT_MINE.
+// Matches br v0.7.6 retry_mutation_with_jsonl_recovery for single-opener commands (create/update/close):
+// recover via KEEP_REBUILT (quarantine old family + corrupt cert, proceed with write -> exit 0).
+// Multi-opener commands (comments add/defer/label add) return NOT_MINE before taking any locks (via w_precheck_ready).
+.p2align 2
+w_handle_settled_cert:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // su
+    mov x20, x1                     // hold
+    mov x21, x2                     // target_or_0
+
+    // Must have issues.jsonl to attempt JSONL recovery
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 9f
+
+    // Build <db_parent>/.br_recovery and verify absent or writable directory (read-only)
+    ldp x0, x1, [x19, #SU_DB]
+    mov x9, x1
+1:  cbz x9, 2f
+    sub x9, x9, #1
+    ldrb w10, [x0, x9]
+    cmp w10, #'/'
+    b.ne 1b
+    mov x22, x9
+    cbnz x22, 15f
+    mov x22, #1                     // "/"
+15: add x0, x22, #14
+    bl SYM(arena_alloc)
+    mov x10, x0
+    ldr x1, [x19, #SU_DB]
+    mov x11, #0
+16: cmp x11, x22
+    b.hs 17f
+    ldrb w12, [x1, x11]
+    strb w12, [x10, x11]
+    add x11, x11, #1
+    b 16b
+17: cmp x22, #1
+    b.ne 18f
+    ldrb w12, [x10]
+    cmp w12, #'/'
+    b.ne 18f
+    mov x22, #0
+18: add x11, x10, x22
+    mov w12, #'/'
+    strb w12, [x11], #1
+    b 25f
+2:  mov x0, #16
+    bl SYM(arena_alloc)
+    mov x10, x0
+    mov x11, x10
+    mov w12, #'.'
+    strb w12, [x11], #1
+    mov w12, #'/'
+    strb w12, [x11], #1
+25: ADDR x12, w_rec_dir_name
+26: ldrb w9, [x12], #1
+    strb w9, [x11], #1
+    cbnz w9, 26b
+    mov x22, x10                    // rec_dir_cstr
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 3f
+    tbnz x0, #63, 9f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w11, w10, #0170000
+    cmp w11, #0040000
+    b.ne 9f
+    bl SYM(sys_geteuid)
+    cbz x0, 3f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    tst w10, #0200
+    b.eq 9f
+
+3:  bl SYM(line_cmd_id)
+    cmp x0, #CMD_CREATE
+    b.eq 4f
+    cmp x0, #CMD_UPDATE
+    b.eq 4f
+    cmp x0, #CMD_CLOSE
+    b.ne 9f
+
+4:  // Single-opener recovery succeeds: acquire HOLD_JSONL and mark g_keep = KEEP_REBUILT
+    mov x0, x19
+    mov x1, #(HOLD_ADD | HOLD_JSONL)
+    mov x2, x20
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    mov x0, #0
+    b 10f
+
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
+// w_precheck_ready(x0 = SETUP *su) -> NOT_MINE, before any lock, if a certificate beside the settled database is damaged and this command isn't one
+// that mends it (create, update, close). Else 0: whatever else is wrong with the database is looked at, and said, under the locks.
+.p2align 2
+w_precheck_ready:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x1, [x19, #SU_OPENED]
+    cbz x1, 8f
+    bl w_tree_mode_for_cmd
+    mov x3, x0
+    mov x0, x19
+    ldr x1, [x19, #SU_OPENED]
+    mov x2, #0
+    bl w_db_ready
+    cmn x0, #2                      // W_CERT_SETTLED_BAD?
+    b.ne 8f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_Q                  // br says what is wrong with it, under its locks, and so does this port
+    b.eq 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 9f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_CREATE
+    b.eq 8f
+    cmp x0, #CMD_UPDATE
+    b.eq 8f
+    cmp x0, #CMD_CLOSE
+    b.eq 8f
+9:  mov x0, #NOT_MINE
+    b 10f
+8:  mov x0, #0
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// w_cert_dangling_ok(x0 = const char *path) -> 1 if path is absent OR a dangling symlink whose target parent dir is writable, else 0.
+// Matches store.rt::is_cert_open (br opens -wal-cert with O_CREAT following symlinks).
+.p2align 2
+w_cert_dangling_ok:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // path
+    mov x0, #AT_FDCWD
+    mov x1, x19
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 7f                         // truly absent -> OK
+    tbnz x0, #63, 8f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0120000               // S_IFLNK
+    b.ne 8f
+    mov x0, #4096
+    bl SYM(arena_alloc)
+    mov x20, x0                     // tgt buf
+    mov x0, x19
+    mov x1, x20
+    mov x2, #4095
+    bl SYM(sys_readlink)
+    cmp x0, #0
+    b.le 8f
+    cmp x0, #4095
+    b.hs 8f
+    mov x21, x0                     // tgt_len
+    strb wzr, [x20, x21]
+    // Resolve relative to path's parent if tgt[0] != '/'
+    ldrb w9, [x20]
+    cmp w9, #'/'
+    b.eq 2f
+    // Find last '/' in x19
+    mov x10, #0
+    mov x11, #-1
+1:  ldrb w12, [x19, x10]
+    cbz w12, 11f
+    cmp w12, #'/'
+    csel x11, x10, x11, eq
+    add x10, x10, #1
+    b 1b
+11: cmn x11, #1
+    b.eq 2f                         // no '/' in path -> relative to "."
+    add x22, x11, #1                // prefix_len (includes '/')
+    add x0, x22, x21
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x12, x0
+    // Copy prefix[0..x22)
+    mov x10, #0
+12: cmp x10, x22
+    b.hs 13f
+    ldrb w9, [x19, x10]
+    strb w9, [x12, x10]
+    add x10, x10, #1
+    b 12b
+13: // Copy tgt[0..x21] (including NUL)
+    mov x10, #0
+14: cmp x10, x21
+    b.hi 15f
+    ldrb w9, [x20, x10]
+    add x11, x22, x10
+    strb w9, [x12, x11]
+    add x10, x10, #1
+    b 14b
+15: mov x20, x12                    // resolved
+    add x21, x22, x21               // resolved_len
+2:  // Extract parent directory of resolved (x20, len x21)
+    mov x10, x21
+21: cbz x10, 22f
+    sub x10, x10, #1
+    ldrb w9, [x20, x10]
+    cmp w9, #'/'
+    b.ne 21b
+    cbz x10, 23f                    // parent is "/"
+    mov x22, x10                    // save parent_len across arena_alloc
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x11, #0
+211: cmp x11, x22
+    b.hs 212f
+    ldrb w9, [x20, x11]
+    strb w9, [x19, x11]
+    add x11, x11, #1
+    b 211b
+212: strb wzr, [x19, x22]
+    b 3f
+22: mov x0, #2
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov w9, #'.'
+    strb w9, [x19, #0]
+    strb wzr, [x19, #1]
+    b 3f
+23: mov x0, #2
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov w9, #'/'
+    strb w9, [x19, #0]
+    strb wzr, [x19, #1]
+3:  // stat(parent): must be S_IFDIR and writable by euid
+    mov x0, x19
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    tbnz x0, #63, 8f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w20, [x9, #STAT_MODE_OFF]
+#else
+    ldr w20, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w20, #0170000
+    cmp w10, #0040000               // S_IFDIR
+    b.ne 8f
+    bl SYM(sys_geteuid)
+    cbz x0, 7f
+    tst w20, #0200                  // S_IWUSR
+    b.eq 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
     ret
 
 // w_has_row_cb(x0 = const DB_ROW *row, x1 = void *ctx) -> 1 (stops tree_walk on first row)
 .p2align 2
 w_has_row_cb:
     mov x0, #1
-    ret
-
-// w_has_null_chash_cb(x0 = const DB_ROW *row, x1 = void *ctx) -> 1 if issues.content_hash (col 1) is NULL, else 0.
-.p2align 2
-w_has_null_chash_cb:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    // [sp, #16..39] = DB_VAL
-    mov x1, #1
-    add x2, sp, #16
-    bl SYM(record_column)
-    cbnz x0, 8f
-    ldr x9, [sp, #(16 + DV_TYPE)]
-    cmp x9, #DB_VAL_NULL
-    cset x0, eq
-    b 9f
-8:  mov x0, #NOT_MINE
-9:  ldp x29, x30, [sp], #48
     ret
 
 // w_dirty_cb(x0 = const DB_ROW *row, x1 = {STR *ids, count, room}): one more id of dirty_issues, copied. 0 or NOT_MINE.
@@ -987,7 +1540,7 @@ FN(write_dirty)
     bl SYM(issue_one)
     cbnz x0, 98f
     ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, 98f                // a wisp: it isn't in the file
+    tbnz w9, #2, 6f                 // a wisp: it isn't in the file
     str x28, [x25, x26, lsl #3]
     add x26, x26, #1
 6:  add x23, x23, #16
@@ -1101,40 +1654,60 @@ w_has_one_link:
     cset x0, eq
     ret
 
-// w_check_nodb_db(x0 = SETUP *setup) -> 0 if --no-db may proceed beside SU_DB, else NOT_MINE.
+// w_check_nodb_db(x0 = SETUP *setup, x1 = uint64_t is_locked) -> 0 if --no-db may proceed beside SU_DB, else NOT_MINE.
 // Even with --no-db, br requires an existing beads.db to be writable (O_RDWR, S12.11/write.rt).
-// If SU_DB does not start with "SQLite format 3\0", br ignores its contents.
-// If it is a SQLite DB, verify db_open succeeds, no sync_merge_pending_v1/v2 exists in metadata,
-// and no existing beads.db-* / .br-db-openers-* sidecar is a symlink, dir, or unwritable.
+// If SU_DB is absent or does not start with "SQLite format 3\0", br ignores its contents.
+// If it is a SQLite DB, verify:
+//   - FSQLITE_TRUSTED_UNIX_DATABASE / FSQLITE_TRUSTED_UNIX_GID are unset (store.rt::is_shared)
+//   - beads.db has nlink == 1
+//   - .br-db-openers-<hash>.lock (if present) is S_IFREG, O_RDWR|O_NOFOLLOW openable, and LOCK_SH-lockable (nlink not restricted; .transition.lock & -wal-cert* ignored)
+//   - db_open succeeds (wal.S validates -journal, -fsqlite-ns-*, -shm, -wal), sqlite_sequence root is sound,
+//     and idx_metadata_key has no sync_merge_pending_v1/v2 (matching br's indexed pending check; phantom-empty OK, 0x00 fails).
 .p2align 2
 w_check_nodb_db:
-    stp x29, x30, [sp, #-(96 + STAT_STRUCT)]!
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79] = 16-byte header buf
-    // [sp, #80..87] = read_n / has_pending
-    // [sp, #96..]   = STAT_STRUCT
+    // [sp, #64..79]   = 16-byte header buf / STR real_db
+    // [sp, #80..95]   = STR opener_path
+    // [sp, #96..103]  = is_locked (0 or 1)
+    // [sp, #104..111] = read_n
+    // [sp, #128..]    = STAT_STRUCT
     mov x19, x0                     // setup
+    str x1, [sp, #96]               // is_locked
+
+    // Reject FSQLITE_TRUSTED_UNIX_DATABASE / FSQLITE_TRUSTED_UNIX_GID (store.rt::is_shared)
+    ADDR x0, w_env_tdb
+    bl SYM(env_find)
+    cbnz x0, 95f
+    ADDR x0, w_env_tgid
+    bl SYM(env_find)
+    cbnz x0, 95f
+
     ldr x0, [x19, #SU_DB]
+    cbz x0, 80f
     NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
+    cmn x0, #E_NOENT
+    b.eq 80f                        // DB absent -> ok
     tbnz x0, #63, 95f               // read-only / symlink / error -> NOT_MINE
     mov x20, x0                     // fd
     add x1, sp, #64
     mov x2, #16
     bl SYM(sys_read)
-    str x0, [sp, #80]
+    str x0, [sp, #104]
     mov x0, x20
-    add x1, sp, #96
+    add x1, sp, #128
     bl SYM(sys_fstat)
     mov x21, x0
     mov x0, x20
     bl SYM(sys_close)
     cbnz x21, 95f
-    ldr x9, [sp, #80]
+    ldr x9, [sp, #104]
     tbnz x9, #63, 95f
     cmp x9, #16
     b.lo 80f                        // < 16 bytes -> not a SQLite DB, br ignores it
@@ -1144,76 +1717,50 @@ w_check_nodb_db:
     bl SYM(k_equal)
     cbz x0, 80f                     // not SQLite magic -> br ignores it
 
-    add x0, sp, #96                 // a database with a second name: `br` refuses it
+    add x0, sp, #128                // a database with a second name: `br` refuses it
     bl w_has_one_link
-    cbz x0, 95f
+    cbz x0, 945f
 
-    // Scan .beads/ directory for any beads.db-* or .br-db-openers-* entries: each must be a plain R/W file with one name
-    ldr x0, [x19, #SU_DIR]
-    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_DIRECTORY)
-    mov x2, #0
-    bl SYM(sys_open)
-    tbnz x0, #63, 95f
-    mov x20, x0                     // dir_fd
-    mov x0, #4096
-    bl SYM(arena_alloc)
-    mov x21, x0                     // dirent buf
-10: mov x0, x20
-    mov x1, x21
-    mov x2, #4096
-    bl SYM(sys_entries)
-    tbnz x0, #63, 94f
-    cbz x0, 20f
-    mov x22, x21
-    add x23, x21, x0
-11: cmp x22, x23
-    b.hs 10b
-    add x24, x22, #DE_NAME
-    mov x0, x24
-    bl w_c_len
-    mov x1, x0
-    mov x0, x24
-    ADDR x2, w_pfx_db_dash
-    mov x3, #9
-    bl w_starts_bytes
-    cbnz x0, 12f
-    mov x0, x24
-    bl w_c_len
-    mov x1, x0
-    mov x0, x24
-    ADDR x2, w_pfx_openers
-    mov x3, #15
-    bl w_starts_bytes
-    cbz x0, 15f
-12: // Check lstat on this sidecar/opener entry in dir_fd: must be regular file with owner R/W (0600)
-    mov x0, x20
-    mov x1, x24
-    add x2, sp, #96
+    // Check .br-db-openers-<hash>.lock (write.rt::is_opener_shut(name, false)):
+    // absent is fine; if present, must be S_IFREG (not symlink/dir/FIFO), O_RDWR|O_NOFOLLOW openable, and LOCK_SH-lockable (hard link allowed).
+    ldr x0, [x19, #SU_DB]
+    add x1, sp, #64                 // real_db
+    bl SYM(path_real)
+    cbnz x0, 945f
+    add x0, sp, #64
+    add x1, sp, #80                 // opener_path
+    bl SYM(lease_path)
+    cbnz x0, 945f
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #80]
+    add x2, sp, #128
     bl SYM(sys_statat)
-    tbnz x0, #63, 94f
-    add x9, sp, #96
+    cmn x0, #E_NOENT
+    b.eq 20f
+    tbnz x0, #63, 945f
+    add x9, sp, #128
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
     ldr w10, [x9, #STAT_MODE_OFF]
 #endif
     and w11, w10, #0170000
-    cmp w11, #0100000               // S_IFREG (rejects symlinks, dirs, FIFOs)
-    b.ne 94f
-    and w11, w10, #0600
-    cmp w11, #0600
-    b.ne 94f
-    add x0, sp, #96
-    bl w_has_one_link
-    cbz x0, 94f
-15: ldrh w9, [x22, #DE_LENGTH]
-    cbz w9, 94f
-    add x22, x22, x9
-    b 11b
-20: mov x0, x20
+    cmp w11, #0100000               // must be S_IFREG
+    b.ne 945f
+    ldr x0, [sp, #80]
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 945f
+    mov x20, x0                     // opener fd
+    mov x1, #(LOCK_SH | LOCK_NB)
+    bl SYM(sys_flock)
+    mov x21, x0
+    mov x0, x20
     bl SYM(sys_close)
+    tbnz x21, #63, 945f
 
-    // It IS a SQLite DB: open and check metadata for sync_merge_pending_v1/v2
+20: // It IS a SQLite DB: open and check sqlite_sequence + indexed pending sync-merge state
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x20, x0
@@ -1221,32 +1768,55 @@ w_check_nodb_db:
     mov x1, x20
     bl SYM(db_open)
     cbnz x0, 945f
-    mov x0, x20                     // `br` opens this one, too
+    mov x0, x20                     // `br` opens sqlite_sequence during schema reload
     ldr w1, [x20, #DB_ROOT_SEQUENCE]
     mov w2, #0
     bl SYM(root_check)
     cbnz x0, 945f
-    str xzr, [sp, #80]
+    // Check 0x00 root pages on metadata / idx_metadata_key -> OpenRead failed (conflict.rt:1199)
     mov x0, x20
     ldr w1, [x20, #DB_ROOT_METADATA]
-    ADDR x2, w_meta_merge_cb
-    add x3, sp, #80
-    bl SYM(tree_walk)
-    tbnz x0, #63, 945f
-    ldr x9, [sp, #80]
-    cbnz x9, 945f
+    bl SYM(damage_is_zero_page)
+    cbnz x0, 945f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_METADATA_KEY]
+    bl SYM(damage_is_zero_page)
+    cbnz x0, 945f
+    // Phantom-empty idx_metadata_key (e.g. 0xff) -> 0 pending rows (dmgr_phantom_both_meta_nodb_add_text)
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_METADATA_KEY]
+    bl SYM(damage_is_phantom_empty)
+    cbnz x0, 80f
+    // Seek sync_merge_pending_v2 and sync_merge_pending_v1 via idx_metadata_key (matching br's indexed query;
+    // tolerates damaged `metadata` table when neither pending key exists in idx_metadata_key!)
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_METADATA_KEY]
+    ADDR x2, w_sync_pend2
+    mov x3, #21
+    ADDR x4, w_has_row_cb
+    mov x5, #0
+    bl SYM(index_seek)
+    cbnz x0, 945f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_METADATA_KEY]
+    ADDR x2, w_sync_pend1
+    mov x3, #21
+    ADDR x4, w_has_row_cb
+    mov x5, #0
+    bl SYM(index_seek)
+    cbnz x0, 945f
 80: mov x0, #0
     b 99f
-94: mov x0, x20
-    bl SYM(sys_close)
 945: mov x0, x19
-    mov x1, #2                      // DMG_NO_DB
+    ldr x1, [sp, #96]               // 0 -> DMG_NO_DB (2); 1 -> DMG_NO_DB | DMG_LOCKED (3)
+    orr x1, x1, #2
     bl SYM(damage_open_failed)
 95: mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #(96 + STAT_STRUCT)
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
     ret
 
 // w_filter_deps(x0 = const SET *set, x1 = ISSUE *iss):
@@ -1399,24 +1969,309 @@ FN(history_failed)
     ret
 END(history_failed)
 
-// uint64_t import_locks(const SETUP *): HOLD_* of an import before a command: that of issues.jsonl itself only where there is no database
-// that this version of `br` can use as it is
+// uint64_t import_locks(const SETUP *): HOLD_* of an import before a command: that of issues.jsonl itself only where there is an issues.jsonl
+// and no database that this version of `br` can use as it is (except read-only open of a 0-byte empty DB, which initializes an empty DB without HOLD_JSONL)
 FN(import_locks)
-    sub sp, sp, #(16 + DB_SIZE)
+    sub sp, sp, #(32 + DB_SIZE + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
-    ldr x0, [x0, #SU_DB]
-    add x1, sp, #16
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 1f                      // no issues.jsonl: br creates empty DB without locking .br-jsonl-write
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 15f
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #(32 + DB_SIZE)
+    bl SYM(sys_statat)
+    tbnz x0, #63, 15f
+    add x9, sp, #(32 + DB_SIZE)
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 15f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 15f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY: empty schema-19 DB initialized without HOLD_JSONL
+    b.eq 1f
+15: ldr x0, [x19, #SU_DB]
+    add x1, sp, #32
     mov x2, #0
     bl SYM(db_open_image)
     mov x9, #HOLD_ALL_WRITE
     mov x10, #(HOLD_TWO | HOLD_OPENERS_EX)
     cmp x0, #0
     csel x0, x10, x9, eq
+    b 2f
+1:  mov x0, #(HOLD_TWO | HOLD_OPENERS_EX)
+2:  ldr x19, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(16 + DB_SIZE)
+    add sp, sp, #(32 + DB_SIZE + STAT_STRUCT)
     ret
 END(import_locks)
+
+// w_has_orphan(x0 = const SETUP *su): 1 if any of the 8 sidecars in w_beside exists via lstat, else 0.
+w_has_orphan:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, w_beside
+1:  ldr x2, [x20], #8
+    cbz x2, 8f
+    ldp x0, x1, [x19, #SU_DB]
+    bl w_join_suffix
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 1b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+
+// void write_prep_orphan_rebuild(const SETUP *setup):
+// Sets g_keep = KEEP_REBUILT when !SU_HAS_DB && SU_HAS_JSONL and any orphan sidecar exists (for cmd_sync rebuilds).
+FN(write_prep_orphan_rebuild)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 9f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 9f
+    mov x0, x19
+    bl w_has_orphan
+    cbz x0, 9f
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(write_prep_orphan_rebuild)
+
+// int64_t write_stage_rebuilt_db(const SETUP *setup, const char *dst_path):
+// Builds an empty schema-19 SQLite DB in memory (matching br's fresh DB before JSONL import)
+// and writes it to dst_path (mode 0600) via commit_write_file (used for .br_recovery/<db>.<stamp>.rebuild-failed
+// on transition-lock failures). Returns 0 on success, -1 on any failure (never touches live DB or JSONL).
+FN(write_stage_rebuilt_db)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x1                     // dst_path
+    cbz x19, 9f
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // pager
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // db
+    mov x0, x20
+    mov x1, x21
+    bl SYM(newdb_empty)
+    cbnz x0, 9f
+    mov x0, x20                     // pager
+    mov x1, x19                     // dst_path
+    mov x2, #0600
+    bl SYM(commit_write_file)
+    cbnz x0, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(write_stage_rebuilt_db)
+
+// int64_t write_make_empty_db(SETUP *setup):
+// Builds and commits an empty cookie-61 schema-19 DB under HOLD_TWO | HOLD_OPENERS_EX (+ .sync.lock if write),
+// matching br's open_storage_with_cli before non-regular JSONL failure. Returns 0 ok, -1 err.
+FN(write_make_empty_db)
+    sub sp, sp, #(48 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // setup
+    mov x0, x19
+    bl w_check_orphans_ok
+    cbnz x0, 9f
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // PAGER *
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0                      // DB *
+    mov x21, x0
+    mov x0, x20
+    bl SYM(newdb_fresh)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    add x2, sp, #48
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    mov x0, x19
+    bl SYM(file_quarantine_orphans)
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x19
+    add x2, sp, #48
+    bl SYM(pager_commit)
+    cbnz x0, 8f
+    // For write commands, br also touches .sync.lock before validating issues.jsonl
+    bl SYM(line_cmd_id)
+    bl SYM(setup_cmd_is_write)
+    cbz x0, 7f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(sync_lock)
+7:  add x0, sp, #48
+    bl SYM(hold_drop)
+    mov x0, #0
+    b 10f
+8:  add x0, sp, #48
+    bl SYM(hold_drop)
+9:  mov x0, #-1
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + H_SIZE)
+    ret
+END(write_make_empty_db)
+
+// w_prep_orphan_commit(x0 = const SETUP *su):
+// Right before pager_commit / commit_export for a pending newly-created DB (PN_IMAGE != 0 && PN_HAD == 0):
+// - If SU_HAS_JSONL != 0 and any orphan sidecar exists: sets g_keep = KEEP_REBUILT so commit.S moves all orphans to .br_recovery/*.bak.
+// - If SU_HAS_JSONL == 0: calls file_quarantine_orphans(su) to move readable regular orphans to .br_recovery/*.orphaned-sidecar.
+// Returns 0 ok, -1 to abort before touching disk.
+w_prep_orphan_commit:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x9, SYM(g_pending)
+    ldr x10, [x9, #PN_IMAGE]
+    cbz x10, 8f
+    ldr x10, [x9, #PN_HAD]
+    cbnz x10, 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 2f
+    mov x0, x19
+    bl w_has_orphan
+    cbz x0, 8f
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    b 8f
+2:  mov x0, x19
+    bl SYM(file_quarantine_orphans)
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// w_check_orphans_ok(x0 = const SETUP *su):
+// Verifies missing-DB orphan sidecars are safe to quarantine/rebuild (0 ok, -1 reject to NOT_MINE).
+w_check_orphans_ok:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // su
+    ldr w21, [x19, #SU_HAS_JSONL]
+    ADDR x20, w_beside
+    mov x22, #0                     // idx 0=-wal, 1=-shm, 2=-journal, 3=-cert, 4=-chead, 5=-gate, 6=-use, 7=.mig
+1:  ldr x2, [x20], #8
+    cbz x2, 8f
+    ldp x0, x1, [x19, #SU_DB]
+    bl w_join_suffix
+    str x0, [sp, #48]               // save sidecar path
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    tbnz x0, #63, 9f
+    cmp x22, #7                     // .fsqlite-migration-state
+    b.ne 2f
+    cbz w21, 7f                     // without JSONL, any .fsqlite-migration-state is tolerated
+2:  add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+    ldrh w11, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+    ldr w11, [x9, #STAT_LINKS_OFF]
+#endif
+    and w12, w10, #0170000
+    cmp w12, #0100000               // S_IFREG
+    b.eq 3f
+    // Non-regular: -wal (0) and -journal (2) always rejected; others allowed ONLY when has_jsonl != 0
+    cbz x22, 9f
+    cmp x22, #2
+    b.eq 9f
+    cbnz w21, 7f
+    // without one, `br` takes a -wal-cert that is a link, and a -wal-cert-head that is a dead one
+    cmp w12, #0120000               // S_IFLNK
+    b.ne 9f
+    cmp x22, #3
+    b.eq 7f
+    cmp x22, #4
+    b.ne 9f
+    ldr x0, [sp, #48]
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    b 9f
+3:  ldr x12, [x9, #STAT_SIZE_OFF]
+    cbnz x22, 4f
+    // -wal: nlink==1 && size<=32
+    cmp x11, #1
+    b.ne 9f
+    cmp x12, #32
+    b.hi 9f
+    b 5f
+4:  cmp x22, #2
+    b.ne 5f
+    // -journal: size==0
+    cbnz x12, 9f
+5:  ldr x0, [sp, #48]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    bl SYM(sys_close)
+7:  add x22, x22, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
 
 // int64_t pending_settle(void): writes the database that an import before the command made, if the command itself didn't write it. main.S calls
 // this behind the last thing that can end with 97, and before the answer goes out. 0 or NOT_MINE.
@@ -1446,11 +2301,16 @@ FN(pending_settle)
     add x1, sp, #(32 + H_SIZE + DB_SIZE)
     bl SYM(pager_open)
     cbnz x0, 6f
+    mov x0, x19
+    bl w_prep_orphan_commit
+    cbnz x0, 6f
     add x0, sp, #(32 + H_SIZE + DB_SIZE)
     mov x1, x19
     add x2, sp, #32
     bl SYM(pager_commit)
     cbz x0, 7f
+    ADDR x9, SYM(g_keep)
+    str xzr, [x9]
 6:  add x0, sp, #32
     bl SYM(hold_drop)
     b 9f
@@ -1469,13 +2329,85 @@ END(pending_settle)
 // before it looks at anything of the command, and leaves it also where the command then fails. Here it is pending until the command has its
 // answer. 0 if there is one now (or was), NOT_MINE if this can't be done as `br` does it. Without --no-db, before the write's own locks.
 FN(write_makes_db)
-    stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
+    // [sp, #48]: saved DB * (for newdb_fresh)
+    // [sp, #64..]: STAT_STRUCT
     mov x19, x0
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 0f
-    mov x0, x19                     // or takes over a file that has changed since. What else is wrong with it the command will find
+    // Check for 0-byte regular beads.db with -wal, -shm, and -journal ALL absent (br creates fresh schema-19 DB in place)
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    tbnz x0, #63, 05f
+    add x9, sp, #64
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 05f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 05f
+    // Verify -wal, -shm, -journal are ALL absent (-E_NOENT)
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, w_suf_wal
+    bl w_join_suffix
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 05f
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, w_suf_shm
+    bl w_join_suffix
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 05f
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, w_suf_journal
+    bl w_join_suffix
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 05f
+    // 0-byte empty DB with no -wal/-shm/-journal!
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY?
+    b.ne 02f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_LIST
+    b.ne 05f
+    mov x0, x19
+    bl SYM(wal_emit_empty_schema_warn)
+    b 25f
+02: cmp x0, #1                      // RF_DISP_REFUSE (mutating command)?
+    b.ne 05f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 05f
+    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbnz x9, 05f
+    bl SYM(setup_prefix_unusable)
+    cbnz x0, 05f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 05f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 05f
+    b 3f
+05: mov x0, x19                     // or takes over a file that has changed since. What else is wrong with it the command will find
     bl SYM(rows_open)
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
@@ -1485,22 +2417,19 @@ FN(write_makes_db)
     cbnz x9, 9f
     bl SYM(setup_prefix_unusable)
     cbnz x0, 9f
-    ADDR x20, w_beside              // what a database that is gone left behind: `br` mends or fails, by what it is
-1:  ldr x2, [x20], #8
-    cbz x2, 2f
-    ldp x0, x1, [x19, #SU_DB]
-    bl w_join_suffix
-    mov x1, x0
-    mov x0, #AT_FDCWD
-    add x2, sp, #48
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.eq 1b
-    b 9f
+    mov x0, x19
+    bl w_check_orphans_ok
+    cbnz x0, 9f
 2:  // If issues.jsonl is absent, create an empty pending schema-19 DB (matching br open_storage_with_cli)
     ldr w9, [x19, #SU_HAS_JSONL]
     cbnz w9, 3f
     bl SYM(line_cmd_id)
+    cmp x0, #CMD_LIST
+    b.eq 25f
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 25f
+    cmp x0, #CMD_COORDINATION_STATUS
+    b.eq 25f
     cmp x0, #CMD_QUERY_SAVE
     b.eq 25f
     cmp x0, #CMD_QUERY_DELETE
@@ -1516,27 +2445,9 @@ FN(write_makes_db)
     bl SYM(arena_alloc)
     mov x1, x0                      // DB *
     mov x0, x20                     // PAGER *
-    str x1, [sp, #32]               // save DB *
+    str x1, [sp, #48]               // save DB *
     bl SYM(newdb_fresh)
     cbnz x0, 9f
-    mov x0, x20
-    ldr x1, [sp, #32]
-    ADDR x2, w_mk_witness
-    mov x3, #w_mk_witness_len
-    ADDR x4, w_mv_witness61
-    mov x5, #w_mv_witness61_len
-    bl SYM(newdb_set_metadata)
-    cbnz x0, 9f
-    mov x0, x20
-    mov w1, #1
-    bl SYM(pager_write)
-    cbz x0, 9f
-    mov w9, #61
-    rev w9, w9
-    str w9, [x0, #40]               // schema_cookie = 61
-    ldr w9, [x20, #PG_PAGE_COUNT]
-    rev w9, w9
-    str w9, [x0, #28]               // db_size_pages
     mov x0, x19
     mov x1, x20
     bl SYM(pending_set)
@@ -1559,7 +2470,8 @@ FN(write_makes_db)
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #(48 + STAT_STRUCT)
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
     ret
 END(write_makes_db)
 
@@ -1595,9 +2507,20 @@ w_map_jsonl:
     ldr w10, [x9, #STAT_MODE_OFF]
 #endif
     and w10, w10, #0170000
-    cmp w10, #0100000               // must be S_IFREG
+    cmp w10, #0100000               // S_IFREG -> map
+    b.eq 5f
+    cmp w10, #0120000               // S_IFLNK -> treat dangling symlink as absent (has_out = 0) in DB mode!
     b.ne 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 9f                 // F_NO_DB refuses dangling symlink
     ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #48
+    bl SYM(sys_stat)
+    cmn x0, #E_NOENT
+    b.eq 8f                         // dangling symlink -> absent (has_out = 0)
+    b 9f
+5:  ldr x0, [x19, #SU_JSONL]
     mov x1, x20
     bl SYM(file_map)
     tbnz x0, #63, 9f
@@ -2822,8 +3745,11 @@ w_af_fail:
     cbnz x0, 9f
     orr x9, x20, #4                 // af_failed | af_flags
     ldr x10, [x19, #WX_NCHANGED]
+    cbnz x10, 1f
+    ADDR x10, SYM(w_purged_ids)
+    ldr x10, [x10, #8]
     cbz x10, 2f
-    str x9, [x19, #WX_OUT]
+1:  str x9, [x19, #WX_OUT]
     mov x0, x21
     mov x1, #0
     bl SYM(change_done)
@@ -2877,8 +3803,11 @@ w_db_export:
     // ---- 1. --no-auto-flush / WRF_NO_EXPORT ----
     tbz x22, #0, 10f
     ldr x9, [x19, #WX_NCHANGED]
+    cbnz x9, 5f
+    ADDR x9, SYM(w_purged_ids)
+    ldr x9, [x9, #8]
     cbz x9, .wde_ok                 // nothing written, nothing exported
-    mov x0, x20
+5:  mov x0, x20
     mov x1, #0
     bl SYM(change_done)
     cbnz x0, .wde_fail
@@ -2949,8 +3878,11 @@ w_db_export:
 15: cbnz x26, 20f
     // !db_newer: nothing to export!
     ldr x9, [x19, #WX_NCHANGED]
+    cbnz x9, 16f
+    ADDR x9, SYM(w_purged_ids)
+    ldr x9, [x9, #8]
     cbz x9, .wde_ok                 // pure no-op: wx->out = 0
-    mov x0, x20
+16: mov x0, x20
     mov x1, #0
     bl SYM(change_done)
     cbnz x0, .wde_fail
@@ -2958,23 +3890,20 @@ w_db_export:
     str x9, [x19, #WX_OUT]          // did_db_write = 1
     b .wde_ok
 
-20: // ---- 4. Branch: INCREMENTAL (!needs_flush && has_jsonl) vs FULL (needs_flush || !has_jsonl) ----
+20: // ---- 3b. Probe .br-jsonl-write-<hash>.lock before auto-flush (AUTO_FLUSH_FAILED on symlink/EACCES!) ----
+    mov x0, x21                     // setup
+    add x1, sp, #352                // err_str2
+    bl SYM(file_check_jsonl_lock_err)
+    cbz x0, 200f
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #0                      // commit DB, take .sync.lock, no HOLD_JSONL, no history_keep, emit AUTO_FLUSH_FAILED!
+    bl w_af_fail
+    b .wde_ret
+200: // ---- 4. Branch: INCREMENTAL (!needs_flush && has_jsonl) vs FULL (needs_flush || !has_jsonl) ----
     cbnz x25, .wde_full
     tbz x22, #1, .wde_full
 
-    // Guard against import.S::imp_same_columns skipping col 1 (content_hash IS NULL):
-    // if auto-import ran (g_pending.PN_IMAGE != 0) and any issue row still has NULL content_hash,
-    // br would have marked needs_flush="true" (uncertified local win) and done a full export.
-    ADDR x9, SYM(g_pending)
-    ldr x9, [x9, #PN_IMAGE]
-    cbz x9, 201f
-    mov x0, x23
-    ldr w1, [x23, #DB_ROOT_ISSUES]
-    ADDR x2, w_has_null_chash_cb
-    mov x3, #0
-    bl SYM(tree_walk)
-    cbnz x0, .wde_fail
-201:
     // ---- Path A: INCREMENTAL AUTO-FLUSH ----
     mov x0, x21                     // setup
     ldr x1, [x19, #WX_CHANGED]
@@ -2996,13 +3925,15 @@ w_db_export:
     b .wde_ok
 
 21: // Certify changed issues against metadata['jsonl_row_hashes'] (exact v0.7.6 order)
+    // Returns 0 (ok, unimported=false), 2 (ok, unimported=true), 1 (conflict), or NOT_MINE.
     add x0, x19, #WX_OLD
     ldp x1, x2, [sp, #176]
     mov x3, x23                     // view
     add x4, sp, #336                // conflict_id_out
     bl SYM(export_certify_incremental)
     tbnz x0, #63, .wde_fail
-    cbz x0, 22f
+    cmp x0, #1
+    b.ne 22f
     // Conflict on changed issue -> AUTO_FLUSH_FAILED (inside try_incremental_auto_flush: takes JSONL lock, no history_keep)
     add x0, sp, #336
     add x1, sp, #352
@@ -3013,15 +3944,16 @@ w_db_export:
     bl w_af_fail
     b .wde_ret
 
-22: // If DB already marked jsonl_unimported_source == "true", leave incremental write to br
-    ldr x9, [sp, #(96 + WM_UNIMP)]
-    cbnz x9, .wde_fail
+22: cmp x0, #2
+    cset x9, eq
+    orr x9, x9, #2                  // bit 0 = unimported flag, bit 1 = exact v0.7.6 incremental receipts
+    str x9, [sp, #384]
 
     add x0, x19, #WX_OLD
     ldp x1, x2, [sp, #176]
     mov x3, x23                     // view
     add x4, x19, #WX_NEW
-    bl SYM(export_file_db)
+    bl SYM(export_file_db_certified)
     cbnz x0, .wde_fail
     // No line changed -> br leaves file and skips history_keep/last_export_time (refuse for now)
     ldp x9, x10, [x19, #WX_OLD]
@@ -3051,6 +3983,8 @@ w_db_export:
 24: ldp x0, x1, [x19, #WX_NEW]
     add x2, x19, #WX_HASH
     bl SYM(jsonl_content_hash)
+    ldr x0, [sp, #384]
+    bl SYM(change_set_unimported)
     mov x0, x20                     // ch
     add x1, x19, #WX_HASH
     bl SYM(change_done)
@@ -3334,13 +4268,11 @@ FN(write_one)
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 3f
     mov x0, x19
+    mov x1, #0
     bl w_check_nodb_db
     cbnz x0, .wo_not_mine
 
-3:  ldr x9, [x19, #SU_BAD_PREFIX]
-    cbnz x9, .wo_not_mine
-
-    // Validate clock: 0 <= sec <= 253402300799 (year 9999), ns < 1000000000
+3:  // Validate clock: 0 <= sec <= 253402300799 (year 9999), ns < 1000000000
     ldp x25, x26, [x23, #CTX_NOW_SEC]
     tbnz x25, #63, .wo_not_mine
     movz x9, #0x417f
@@ -3392,6 +4324,9 @@ FN(write_one)
     mov x0, x19
     bl SYM(write_makes_db)
     cbnz x0, .wo_not_mine
+    mov x0, x19
+    bl w_precheck_ready
+    cbnz x0, .wo_not_mine
 55:
     // ---- Step 2: hold_take, then re-read under locks ----
     mov x0, x19
@@ -3422,7 +4357,11 @@ FN(write_one)
 10: str x19, [x23, #(WW_CHANGE + CH_SETUP)]
     cbz x24, .wo_reread_db
 
-    // --no-db re-read: requires existing issues.jsonl
+    // --no-db re-read: re-check DB under locks (TOCTOU guard) and require existing issues.jsonl
+    mov x0, x19
+    mov x1, #1
+    bl w_check_nodb_db
+    cbnz x0, .wo_drop_not_mine
     ldr x9, [x23, #WW_HAS_JSONL]
     cbz x9, .wo_drop_not_mine
     add x0, x23, #WW_OLD
@@ -3470,15 +4409,31 @@ FN(write_one)
     mov x1, x19
     bl SYM(store_ready)
     cbnz x0, .wo_drop_not_mine
-    ldr x9, [x19, #SU_BAD_PREFIX]
-    cbnz x9, .wo_drop_not_mine
     // Validate DB & sidecars for write (-wal-cert, -wal-cert-head, -journal, -fsqlite-ns-*, O_RDWR, format)
+    bl w_tree_mode_for_cmd
+    mov x3, x0
     mov x0, x19
     mov x1, x25
     mov x2, #0                      // history handled via AUTO_FLUSH_FAILED in w_db_export
     bl w_db_ready
+    cbz x0, 16f
+    cmn x0, #2                      // W_CERT_SETTLED_BAD?
+    b.ne 165f
+    mov x0, x19
+    add x1, x23, #WW_HOLD
+    add x2, x23, #WW_TARGET
+    bl w_handle_settled_cert
     cbnz x0, .wo_drop_not_mine
+    b 16f
+165: bl SYM(line_cmd_id)
+    mov x1, x0
+    mov x0, x25
+    bl SYM(damage_write_page_err)
+    b .wo_drop_not_mine
 16: str x25, [x19, #SU_OPENED]
+    mov x0, x19
+    bl SYM(config_refused)
+    cbnz x0, .wo_drop_rc
 
     mov x0, x19
     ldp x1, x2, [x23, #WW_TARGET]
@@ -3616,6 +4571,9 @@ FN(write_one)
     cbnz x24, 31f
     ldr x9, [x23, #WW_EX_OUT]
     tbz x9, #0, 305f                // !did_db_write
+    mov x0, x19
+    bl w_prep_orphan_commit
+    ldr x9, [x23, #WW_EX_OUT]
     tbnz x9, #1, 302f               // did_export -> commit_export (issues.jsonl first, then DB with witness rows)
     ldr x0, [x23, #(WW_CHANGE + CH_PAGER)]
     mov x1, x19
@@ -3692,6 +4650,11 @@ FN(write_one)
     b .wo_drop_common
 .wo_drop_rc:
     mov x25, x0
+    tbnz x25, #63, .wo_drop_common
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
 .wo_drop_common:
     add x0, x23, #WW_HOLD
     bl SYM(hold_drop)
@@ -3984,13 +4947,19 @@ w_nodb_collect:
     str x0, [sp, #104]              // all_ptrs
     mov x24, #0                     // all_cnt
 
-    // 1. Walk existing set.issues[0..set_cnt-1], replacing any matching changed[k]
+    // 1. Walk existing set.issues[0..set_cnt-1], skipping purged IDs and replacing any matching changed[k]
     mov x25, #0                     // i
 1:  cmp x25, x23
     b.hs 4f
     mov x9, #ISSUE_SIZE
     madd x26, x25, x9, x22          // candidate = &set.issues[i]
-    mov x27, #0                     // k
+    ADDR x9, SYM(w_purged_ids)
+    ldp x0, x1, [x9]
+    cbz x1, 15f
+    add x2, x26, #I_ID
+    bl w_str_in_list
+    cbnz x0, 35f                    // purged by delete --hard -> omit!
+15: mov x27, #0                     // k
 2:  cmp x27, x21
     b.hs 3f
     ldr x28, [x20, x27, lsl #3]     // changed[k]
@@ -4129,7 +5098,7 @@ w_nodb_wisp_fail:
     bl w_nodb_collect
     ldp x22, x23, [sp, #112]        // all_ptrs, all_cnt
 
-    // 3. missing = old_ids \ all_ptrs
+    // 3. missing = (old_ids \ all_ptrs) \ w_purged_ids
     lsl x0, x21, #4
     bl SYM(arena_alloc)
     mov x24, x0                     // missing[]
@@ -4138,7 +5107,13 @@ w_nodb_wisp_fail:
 1:  cmp x26, x21
     b.hs 4f
     add x27, x20, x26, lsl #4       // &old_ids[i]
-    mov x28, #0                     // j over all_ptrs
+    ADDR x9, SYM(w_purged_ids)
+    ldp x0, x1, [x9]
+    cbz x1, 15f
+    mov x2, x27
+    bl w_str_in_list
+    cbnz x0, 35f                    // intentionally purged -> not missing
+15: mov x28, #0                     // j over all_ptrs
 2:  cmp x28, x23
     b.hs 3f
     ldr x9, [x22, x28, lsl #3]
@@ -4276,13 +5251,11 @@ FN(write_run)
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 3f
     mov x0, x19
+    mov x1, #0
     bl w_check_nodb_db
     cbnz x0, .wr_not_mine
 
-3:  ldr x9, [x19, #SU_BAD_PREFIX]
-    cbnz x9, .wr_not_mine
-
-    // Validate clock 0 <= sec <= 253402300799, ns < 1e9
+3:  // Validate clock 0 <= sec <= 253402300799, ns < 1e9
     ldp x25, x26, [x23, #CTX_NOW_SEC]
     tbnz x25, #63, .wr_not_mine
     movz x9, #0x417f
@@ -4320,6 +5293,9 @@ FN(write_run)
     mov x0, x19
     bl SYM(write_makes_db)
     cbnz x0, .wr_not_mine
+    mov x0, x19
+    bl w_precheck_ready
+    cbnz x0, .wr_not_mine
 35:
     // ---- Step 2: initial locks (HOLD_NO_DB for --no-db, HOLD_TWO | HOLD_OPENERS_SH for DB) ----
     mov x0, x19
@@ -4341,6 +5317,13 @@ FN(write_run)
     ldp x25, x26, [x9, #CTX_NOW_SEC]    // as in write_one
     str x25, [x23, #(WR_WC + WC_CHANGE + CH_NOW)]
     str w26, [x23, #(WR_WC + WC_CHANGE + CH_NOW + 8)]
+
+    cbz x24, 37f
+    mov x0, x19
+    mov x1, #1
+    bl w_check_nodb_db
+    cbnz x0, .wr_drop_not_mine
+37:
 
     // Map old issues.jsonl if currently present as a regular file under locks
     mov x0, x19
@@ -4381,14 +5364,30 @@ FN(write_run)
     mov x1, x19
     bl SYM(store_ready)
     cbnz x0, .wr_drop_not_mine
-    ldr x9, [x19, #SU_BAD_PREFIX]
-    cbnz x9, .wr_drop_not_mine
+    bl w_tree_mode_for_cmd
+    mov x3, x0
     mov x0, x19
     mov x1, x25
     mov x2, #0                      // history handled via AUTO_FLUSH_FAILED in w_db_export
     bl w_db_ready
+    cbz x0, 18f
+    cmn x0, #2                      // W_CERT_SETTLED_BAD?
+    b.ne 185f
+    mov x0, x19
+    add x1, x23, #WR_HOLD
+    mov x2, #0
+    bl w_handle_settled_cert
     cbnz x0, .wr_drop_not_mine
+    b 18f
+185: bl SYM(line_cmd_id)
+    mov x1, x0
+    mov x0, x25
+    bl SYM(damage_write_page_err)
+    b .wr_drop_not_mine
 18: str x25, [x19, #SU_OPENED]
+    mov x0, x19
+    bl SYM(config_refused)
+    cbnz x0, .wr_drop_rc
 
     mov x0, x19
     add x1, x23, #WR_SET
@@ -4409,6 +5408,8 @@ FN(write_run)
 
     // ---- Step 3: invoke callback under locks ----
 .wr_step3:
+    ADDR x9, SYM(w_purged_ids)
+    stp xzr, xzr, [x9]
     add x0, x23, #WR_WC
     mov x1, x22                     // more
     blr x21                         // cb(wc, more)
@@ -4418,9 +5419,12 @@ FN(write_run)
     ldr x24, [sp, #96]              // is_no_db
     cbz x24, .wr_export_db
 
-    // --no-db write: 0 changes -> pure no-op; >0 changes merges/appends into issues.jsonl (S12.11)
-    cbz x25, .wr_noop
-    ldr x9, [x23, #(WR_WC + WC_HAS_WISP)]
+    // --no-db write: 0 changes AND 0 purged -> pure no-op; otherwise merges/omits into issues.jsonl (S12.11)
+    cbnz x25, 24f
+    ADDR x9, SYM(w_purged_ids)
+    ldr x9, [x9, #8]
+    cbz x9, .wr_noop
+24: ldr x9, [x23, #(WR_WC + WC_HAS_WISP)]
     cbz x9, 25f
     mov x0, x23
     bl w_nodb_wisp_fail
@@ -4513,6 +5517,9 @@ FN(write_run)
     cbnz x24, 31f
     ldr x11, [x23, #WR_EX_OUT]
     tbz x11, #0, 306f               // !did_db_write
+    mov x0, x19
+    bl w_prep_orphan_commit
+    ldr x11, [x23, #WR_EX_OUT]
     tbnz x11, #1, 3055f             // did_export -> commit_export (issues.jsonl first, then DB with witness rows)
     ldr x0, [x23, #(WR_WC + WC_CHANGE + CH_PAGER)]
     mov x1, x19
@@ -4602,6 +5609,8 @@ FN(write_run)
 .wr_not_mine:
     mov x0, #NOT_MINE
 .wr_ret:
+    ADDR x9, SYM(w_purged_ids)
+    stp xzr, xzr, [x9]
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -4610,5 +5619,17 @@ FN(write_run)
     ldp x29, x30, [sp], #112
     ret
 END(write_run)
+
+// Hard-delete purge hook for write_run (additive, lane 5)
+BSS_SYM(w_purged_ids, 16, 3)
+
+// void write_set_purged(const STR *ids, uint64_t count)
+// Registers issue IDs purged by the current write_run callback so --no-db export omits them
+// and DB --no-auto-flush knows a mutation occurred even when WC_NCHANGED == 0. Cleared on write_run exit.
+FN(write_set_purged)
+    ADDR x9, SYM(w_purged_ids)
+    stp x0, x1, [x9]
+    ret
+END(write_set_purged)
 
 NOTE_STACK

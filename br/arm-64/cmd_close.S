@@ -2881,9 +2881,6 @@ cl_collect_deferred_deps:
     b.hs 90f
     mov x9, #ISSUE_SIZE
     madd x28, x27, x9, x23          // other
-    ldr w9, [x28, #I_BITS]
-    tst w9, #IB_WISP
-    b.ne 8f
     ldp x0, x1, [x28, #I_STATUS]
     ADDR x2, cl_s_deferred
     mov x3, #8
@@ -2939,7 +2936,7 @@ cl_collect_deferred_deps:
 // Returns 0 (silent OK), >0 (emitted WORKFLOW_CAPACITY_EXCEEDED), or NOT_MINE.
 .p2align 2
 cl_check_capacity:
-    sub sp, sp, #320
+    sub sp, sp, #416
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -2951,6 +2948,8 @@ cl_check_capacity:
     // [sp, #192..303] = POLICY_CAP_CTX (112B)
     // [sp, #304..311] = POLICY_CAP_WARN *warns
     // [sp, #312..319] = uint64_t nwarns
+    // [sp, #320..383] = STR attr4[4] (64B)
+    // [sp, #384..415] = { occ, nocc, ex, nex } (32B)
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
     mov x21, x2                     // idxs
@@ -2958,18 +2957,6 @@ cl_check_capacity:
     mov x23, x4                     // to_st
     ldr x24, [x20, #CCX_POLICY]
     cbz x24, 80f
-
-    mov x0, x24
-    add x1, sp, #96
-    bl SYM(policy_capacity_info)
-    ldr x9, [sp, #(96 + PCI_HAS_ACTING)]
-    cbnz x9, 95f
-
-    mov x0, x19
-    ADDR x1, cl_s_cap_ex
-    mov x2, #19
-    bl cl_table_nonempty
-    cbnz x0, 95f
 
     // Build POLICY_CAP_MOVE[nidxs] for issues whose current status != to_st (ASCII-ci)
     cbz x22, 80f
@@ -3033,6 +3020,27 @@ cl_check_capacity:
     b 1b
 
 2:  cbz x26, 80f
+    // Resolve acting attribution (harness + session) and read DB capacity_occupancy + capacity_exemptions
+    ldr x0, [x20, #CCX_LINE]
+    mov x1, #3
+    add x2, sp, #320
+    bl SYM(change_resolve_attr)
+    mov x0, #0
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 21f
+    ldr x0, [x19, #WC_CH_DB]
+21: add x1, sp, #384
+    add x2, sp, #392
+    add x3, sp, #400
+    add x4, sp, #408
+    bl SYM(change_read_cap_state)
+    cbnz x0, 95f
+    ldp x0, x1, [sp, #400]          // ex, nex
+    mov x2, x25                     // moves
+    mov x3, x26                     // nmoves
+    bl SYM(change_has_leaving_exemption)
+    cbnz x0, 95f
+
     // Fill POLICY_CAP_CTX at [sp, #192..303]
     add x9, sp, #192
     stp xzr, xzr, [x9, #0]
@@ -3046,8 +3054,16 @@ cl_check_capacity:
     str x10, [x9, #PCC_SET]
     str x25, [x9, #PCC_MOVES]
     str x26, [x9, #PCC_NMOVES]
+    ldp x10, x11, [sp, #384]        // occ, nocc
+    stp x10, x11, [x9, #PCC_OCC]
+    ldp x10, x11, [sp, #400]        // ex, nex
+    stp x10, x11, [x9, #PCC_EXEMPTS]
     ldp x10, x11, [x20, #CCX_ACTOR]
     stp x10, x11, [x9, #PCC_ACTOR]
+    ldp x10, x11, [sp, #336]        // attr4[1] = harness
+    stp x10, x11, [x9, #PCC_HARNESS]
+    ldp x10, x11, [sp, #368]        // attr4[3] = session
+    stp x10, x11, [x9, #PCC_SESSION]
     ldr x10, [x20, #CCX_NOW]
     str x10, [x9, #PCC_NOW_SEC]
 
@@ -3070,7 +3086,7 @@ cl_check_capacity:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #320
+    add sp, sp, #416
     ret
 
 // cl_check_close_phase_a(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = CL_CAND *cands, x3 = uint64_t ncands)
@@ -3436,7 +3452,7 @@ cl_check_reopen_policy:
 // cl_close_cb(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status (>0).
 .p2align 2
 cl_close_cb:
-    sub sp, sp, #384
+    sub sp, sp, #448
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -3444,6 +3460,7 @@ cl_close_cb:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    // [sp, #384..447] = STR attr4[4] (64B)
     // Stack slots (all < 384):
     //   [sp, #96..143]  = ID_RES (48B)
     //   [sp, #144]      = uint64_t *res_idx (array of resolved SET indices)
@@ -4381,6 +4398,23 @@ cl_close_cb:
 605:
     str x0, [x19, #WC_CH_WISH]
 
+    // Arm close attribution in DB mode: tier==capture -> CLI/env + BR_SESSION (3); tier==off -> BR_SESSION only (2)
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 608f
+    mov x25, #2
+    ldr x0, [x20, #CCX_POLICY]
+    cbz x0, 607f
+    bl SYM(policy_is_capturing)
+    cbz x0, 607f
+    mov x25, #3
+607:
+    ldr x0, [x20, #CCX_LINE]
+    mov x1, x25
+    add x2, sp, #384
+    bl SYM(change_resolve_attr)
+    add x0, sp, #384
+    bl SYM(change_set_attribution)
+608:
     mov x25, #0                     // ci = 0..ncands-1
     mov x26, #0                     // pi = 0..nplanned-1
 61: cmp x25, x24
@@ -4652,13 +4686,17 @@ cl_close_cb:
 .ccb_not_mine:
     mov x0, #NOT_MINE
 .ccb_ret:
+    mov x19, x0
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    mov x0, x19
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #384
+    add sp, sp, #448
     ret
 
 // int64_t cmd_close(void): `br close [IDS...] [OPTIONS...]`
@@ -4806,14 +4844,7 @@ FN(cmd_close)
     ldr x10, [x9, #CTX_FLAGS]
     orr x10, x10, #F_NO_DB
     str x10, [x9, #CTX_FLAGS]
-14: ldr x9, [x21, #SU_BAD_PREFIX]
-    cbnz x9, .cc_not_mine
-    bl SYM(setup_prefix_unusable)
-    cbnz x0, .cc_not_mine
-
-    // In DB mode, refuse non-blank attribution env vars (tables.S refuses them anyway)
-    tbnz x22, #CLB_IS_NO_DB, 15f
-    bl cl_has_attr_env
+14: bl SYM(setup_prefix_unusable)
     cbnz x0, .cc_not_mine
 
 15: // Resolve actor for id-less check
@@ -5050,7 +5081,7 @@ END(cmd_close)
 // cl_reopen_cb(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status (>0).
 .p2align 2
 cl_reopen_cb:
-    sub sp, sp, #336
+    sub sp, sp, #400
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -5058,6 +5089,7 @@ cl_reopen_cb:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    // [sp, #336..399] = STR attr4[4] (64B)
     // Stack slots:
     //   [sp, #96..143]  = ID_RES (48B)
     //   [sp, #144]      = uint64_t *shut_idx (SET indices of closed issues)
@@ -5291,6 +5323,15 @@ cl_reopen_cb:
 315:
     str x0, [x19, #WC_CH_WISH]
 
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 318f
+    ldr x0, [x20, #CCX_LINE]
+    mov x1, #3
+    add x2, sp, #336
+    bl SYM(change_resolve_attr)
+    add x0, sp, #336
+    bl SYM(change_set_attribution)
+318:
     mov x25, #0                     // si = 0..nshut-1
 32: cmp x25, x24
     b.hs 70f
@@ -5428,13 +5469,17 @@ cl_reopen_cb:
 .crb_not_mine:
     mov x0, #NOT_MINE
 .crb_ret:
+    mov x19, x0
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    mov x0, x19
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #336
+    add sp, sp, #400
     ret
 
 // int64_t cmd_reopen(void): `br reopen [IDS...] [OPTIONS...]`
@@ -5535,17 +5580,7 @@ FN(cmd_reopen)
     ldr x10, [x9, #CTX_FLAGS]
     orr x10, x10, #F_NO_DB
     str x10, [x9, #CTX_FLAGS]
-8:  ldr x9, [x21, #SU_BAD_PREFIX]
-    cbnz x9, .cr_not_mine
-    bl SYM(setup_prefix_unusable)
-    cbnz x0, .cr_not_mine
-
-    // In DB mode, br records --agent-name/--harness/--model and BR_* env vars into events/capacity_occupancy -> NOT_MINE
-    tbnz x22, #CLB_IS_NO_DB, 9f
-    bl cl_has_attr_env
-    cbnz x0, .cr_not_mine
-    mov x0, x20
-    bl cl_has_attr_cli
+8:  bl SYM(setup_prefix_unusable)
     cbnz x0, .cr_not_mine
 
 9:  mov x0, x21

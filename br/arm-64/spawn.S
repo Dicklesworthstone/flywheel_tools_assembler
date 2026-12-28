@@ -114,6 +114,33 @@ sp_file:
     ldp x29, x30, [sp], #48
     ret
 
+// sp_give(x0 = const STR *) -> x0 the file from which the program reads these bytes and then the end, or -errno below -1
+sp_give:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: i32[2], the pipe
+    mov x19, x0
+    ldr x9, [x19, #8]
+    cmp x9, #RUN_GIVE_MOST
+    b.hi 8f
+    add x0, sp, #32
+    bl SYM(sys_pipe)
+    tbnz x0, #63, 9f
+    ldp x1, x2, [x19]
+    ldrsw x0, [sp, #36]
+    bl SYM(write_all)
+    mov x20, x0
+    ldrsw x0, [sp, #36]
+    bl SYM(sys_close)
+    ldrsw x0, [sp, #32]
+    tbz x20, #63, 9f
+    bl SYM(sys_close)
+8:  mov x0, #-E_INVAL
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // sp_now() -> x0 milliseconds since 1970
 sp_now:
     stp x29, x30, [sp, #-32]!
@@ -219,10 +246,15 @@ FN(run_program)
     mov w9, #-1
     str w9, [sp, #(RP_POLL + 8)]
     ldr w0, [x19, #RUN_IN]
-    mov x1, #O_RDONLY
+    cmp w0, #RUN_GIVE
+    b.ne 05f
+    ldr x0, [x19, #RUN_GIVEN]
+    bl sp_give
+    b 06f
+05: mov x1, #O_RDONLY
     add x2, sp, #RP_POLL
     bl sp_file
-    str w0, [sp, #RP_FDS]
+06: str w0, [sp, #RP_FDS]
     cmn x0, #1
     b.lt 90f
     ldr w0, [x19, #RUN_OUT]

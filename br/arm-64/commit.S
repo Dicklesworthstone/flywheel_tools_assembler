@@ -748,7 +748,8 @@ c_write_pages:
 // c_engine(x0 = the database's path in a buffer, x1 = its end there, x2 = int64_t fds[2]): both alone, -1 for a file that isn't there.
 // 0, or -E_WOULDBLOCK if somebody keeps one. The caller closes them.
 c_engine:
-    stp x29, x30, [sp, #-64]!
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -767,12 +768,26 @@ c_engine:
     mov x2, #0
     bl c_open_retry
     tbnz x0, #63, 4f
-    str x0, [x21, x23, lsl #3]
+    mov x22, x0                     // fd
+    add x1, sp, #64
+    bl SYM(sys_fstat)
+    tbnz x0, #63, 15f
+    add x9, sp, #64
+    C_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.eq 18f
+15: mov x0, x22
+    bl SYM(sys_close)
+    b 4f
+18: str x22, [x21, x23, lsl #3]
     mov x22, #0
 2:  ldr x0, [x21, x23, lsl #3]
     mov x1, #(LOCK_EX | LOCK_NB)
     bl SYM(sys_flock)
     cbz x0, 4f
+    cmn x0, #E_WOULDBLOCK
+    b.ne 4f
     cmp x22, #ENGINE_WAIT
     b.hs 8f
     add x22, x22, #1
@@ -789,7 +804,8 @@ c_engine:
 9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
     ret
 
 // c_name_file(x0 = "-fsqlite-ns-use", open and locked, or -1, x1 = the database's path): the engine keeps there which file the database
@@ -1364,13 +1380,19 @@ c_commit:
     ldr x0, [sp, #200]
     bl SYM(sys_unlink)
 
-    // 5c. -journal
+    // 5c. -journal (preserve dangling symlink matching br)
     ldr x0, [sp, #200]
     add x0, x0, x23
     ADDR x1, c_suf_journal
     bl c_copy_c
     ldr x0, [sp, #200]
+    add x1, sp, #240
+    bl SYM(sys_stat)
+    cmn x0, #E_NOENT
+    b.eq 54f
+    ldr x0, [sp, #200]
     bl SYM(sys_unlink)
+54:
 
     // 5d. -wal-cert
     ldr x0, [sp, #200]
@@ -1412,6 +1434,8 @@ c_commit:
     ldr x0, [x9, #8]
     mov x1, x22
     bl c_name_file
+    mov x0, x22
+    bl SYM(commit_tighten_ns)
 
 .Lpc_ok:
     ADDR x9, SYM(g_pending)
@@ -1473,6 +1497,112 @@ c_commit:
     ldp x29, x30, [sp]
     add sp, sp, #(240 + STAT_STRUCT + H_SIZE + 32)
     ret
+
+// void commit_tighten_ns(const char *db_path):
+// Under database-family locks, tightens any loose -fsqlite-ns-gate / -fsqlite-ns-use regular sidecars
+// (group/other bits beyond main DB) to (mode & 07700), matching FrankenSQLite 0.4.10 sqlite.rs:18643.
+FN(commit_tighten_ns)
+    sub sp, sp, #(80 + 2 * STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #80..80+STAT_STRUCT-1]               = main DB stat
+    // [sp, #80+STAT_STRUCT..80+2*STAT_STRUCT-1] = sidecar stat
+    mov x19, x0                     // db_path
+    cbz x19, 9f
+    mov x0, #AT_FDCWD
+    mov x1, x19
+    add x2, sp, #80
+    bl SYM(sys_statat)
+    tbnz x0, #63, 9f
+    add x9, sp, #80
+    C_LOAD_MODE w20, x9             // main_mode
+    ldr w21, [x9, #STAT_GID_OFF]    // main_gid
+    mov x22, #0                     // db_len
+0:  ldrb w9, [x19, x22]
+    cbz w9, 05f
+    add x22, x22, #1
+    b 0b
+05: add x0, x22, #32
+    bl SYM(arena_alloc)
+    mov x23, x0                     // pbuf
+    mov x1, x19
+    mov x2, x22
+    bl c_memcpy
+    mov x24, #0                     // 0=gate, 1=use
+1:  add x0, x23, x22
+    ADDR x1, c_suf_gate
+    cbz x24, 2f
+    ADDR x1, c_suf_use
+2:  bl c_copy_c
+    mov x0, #AT_FDCWD
+    mov x1, x23
+    add x2, sp, #(80 + STAT_STRUCT)
+    bl SYM(sys_statat)
+    tbnz x0, #63, 5f
+    add x9, sp, #(80 + STAT_STRUCT)
+    C_LOAD_MODE w10, x9             // side_mode
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 5f
+    and w11, w10, #077
+    cbz w11, 5f
+    ldr w12, [x9, #STAT_GID_OFF]    // side_gid
+    cmp w12, w21
+    b.ne 3f
+    and w13, w20, #077              // same gid: main's group|other
+    b 4f
+3:  and w13, w20, #7                // diff gid: (group & other) * 9
+    ubfx w14, w20, #3, #3
+    and w13, w13, w14
+    add w13, w13, w13, lsl #3
+4:  bic w11, w11, w13
+    cbz w11, 5f
+    mov x0, x23
+    and w1, w10, #07700             // mode & !0o077
+    bl SYM(sys_chmod)
+5:  add x24, x24, #1
+    cmp x24, #2
+    b.lo 1b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + 2 * STAT_STRUCT)
+    ret
+END(commit_tighten_ns)
+
+// int64_t commit_write_file(PAGER *pager, const char *path, uint64_t mode):
+// Creates `path` exclusively (O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC) with `mode`,
+// streams all standalone pages of `pager` via c_write_pages (patching page 1 header + fsync + close).
+// Returns 0 on success, or -errno on failure.
+FN(commit_write_file)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // pager
+    mov x20, x1                     // path
+    mov x21, x2                     // mode
+    mov x0, #WBUF_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0                     // wbuf
+    mov x0, x20
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, x21
+    bl c_open_retry
+    tbnz x0, #63, 9f
+    mov x1, x19                     // pager
+    mov x2, #1                      // is_pager = 1 (writes page 1 rollback header + fsync + close)
+    mov x3, x22                     // wbuf
+    bl c_write_pages
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(commit_write_file)
 
 // int64_t sync_settle(uint64_t status): `br` takes .sync.lock behind each such command that ends well, also where nothing changed, and so
 // it makes its file. 0, or NOT_MINE if it can't be had (`br` then prints a warning). From main.S, for the commands that wrote nothing.

@@ -1233,7 +1233,6 @@ build_graph:
     ldr w9, [x24, #I_NDEPS]
     add x23, x23, x9
     ldr w25, [x24, #I_BITS]
-    tbnz w25, #2, .Lbg_p1_next          // IB_WISP -> skip
 
     // Check terminal: IB_TERMINAL or status == "closed"|"tombstone"
     mov w26, #0
@@ -1304,14 +1303,6 @@ build_graph:
     ldr w25, [x24, #I_NDEPS]
     cbz w25, .Lbg_p2_next
     ldr x21, [x24, #I_DEPS]             // reuse x21 temporarily for DEP*
-    tbz w9, #2, .Lbg_dep_loop           // IB_WISP: of these only another project counts for `br`, and the port can't tell for whom
-11: ldp x0, x1, [x21, #D_TARGET]
-    bl is_external
-    cbnz x0, .Lbg_bad
-    add x21, x21, #DEP_SIZE
-    subs w25, w25, #1
-    b.ne 11b
-    b .Lbg_p2_next
     // Note: restore x21 not needed since we use x24 for ISSUE*
 
 .Lbg_dep_loop:
@@ -2803,7 +2794,7 @@ emit_ready_text:
 1:  cmp x12, x9
     b.hs .Lert_all_done
     ldr w13, [x10, #I_BITS]
-    tst w13, #(IB_WISP | IB_TEMPLATE)
+    tst w13, #IB_TEMPLATE
     b.ne 2f
     ldrb w14, [x11, x12]
     cbz w14, .Lert_has_active
@@ -3363,9 +3354,7 @@ run_blocked:
     cmp x24, x20
     b.hs .Lrb_sort
 
-    // Not wisp, not terminal
-    ldr w9, [x23, #I_BITS]
-    tbnz w9, #2, .Lrb_next              // IB_WISP
+    // Not terminal
     ldr x9, [x19, #RS_TERM]
     ldrb w10, [x9, x24]
     cbnz w10, .Lrb_next

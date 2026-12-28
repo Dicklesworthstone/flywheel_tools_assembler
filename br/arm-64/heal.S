@@ -24,6 +24,7 @@
 #define HL_WAL_HDR_SZ       32
 #define HL_SHM_MIN_SZ       32768
 #define HL_S_IFMT           0xF000
+#define HL_S_IFDIR          0x4000
 #define HL_S_IFREG          0x8000
 #define HL_DB_ONLY_SHOWN    10
 
@@ -144,25 +145,76 @@
 #define HL_JL_CLAMPED       888     // u64: 1 if any JSONL issue had raw updated_at < created_at
 #define HL_LOOK             896     // LOOK_SIZE bytes of store_look, from before the first read
 #define HL_WAL_UNINDEXED    1280    // u64: 1 if hl_open_any_db used unindexed WAL scan (SHM absent/blank/stale/uninit)
-#define HL_SIZE             1296
+#define HL_WAL_UNIDX_FRAMES 1288    // u64: committed frames seen during unindexed WAL scan (0 if 32B header-only)
+#define HL_DIAG_ERR         1296    // STR (16): exact "database disk image is malformed: ..." diagnostic (no "Database error: ")
+#define HL_WAL_SIZE         1312    // u64: size of mapped -wal file (0 if absent)
+#define HL_OPENREAD_PAGE    1320    // u64: root page failing OpenRead (byte 0 == 0x00)
+#define HL_SIZE             1328
 #define HL_TRIES            16      // how often it begins again if somebody else changed the tracker before the locks were taken
 
-// Per-JSONL-issue audit metadata (16 bytes): unclamped updated_at micros + original_size presence
+// Per-JSONL-issue audit metadata (64 bytes): unclamped updated_at + original_size presence
 #define HJM_UPD_MICROS      0       // i64
 #define HJM_HAS_ORIG        8       // u64 (1 if original_size present and non-null in JSONL)
-#define HJM_SIZE            16
+#define HJM_RAW_UPD         16      // STR (16): raw updated_at string from JSONL
+#define HJM_RAW_SEC         32      // i64
+#define HJM_RAW_NS          40      // u32
+#define HJM_HAS_RAW_UPD     48      // u64 (1 if raw updated_at parsed)
+#define HJM_SIZE            64
+
+// Private-recovery scratch struct (arena-allocated, 1920 bytes)
+#define HPR_HOLD            0       // H_SIZE (128)
+#define HPR_LOOK            128     // LOOK_SIZE (384)
+#define HPR_STAT            512     // STAT_STRUCT (144)
+#define HPR_NOW             656     // DATE (16)
+#define HPR_RFC             672     // STR (16)
+#define HPR_PAR             688     // STR (16) canon parent dir
+#define HPR_BASE            704     // STR (16) db leaf name
+#define HPR_CDB             720     // STR (16) canon db path
+#define HPR_RUN_DIR         736     // STR (16)
+#define HPR_BEFORE          752     // STR (16)
+#define HPR_WRAP            768     // STR (16)
+#define HPR_INNER           784     // STR (16)
+#define HPR_ERR_FULL        800     // STR (16)
+#define HPR_DB_J            816     // STR (16)
+#define HPR_BP_J            832     // STR (16)
+#define HPR_ERR_J           848     // STR (16)
+#define HPR_COMP            864     // 9 * HPRC_SIZE (864 bytes -> 1728)
+#define HPRC_PRESENT        0       // u64
+#define HPRC_LEN            8       // u64
+#define HPRC_MODE           16      // u64
+#define HPRC_HEX            24      // 64 bytes lowercase hex sha256
+#define HPRC_SIZE           96
+#define HPR_SHA             1728    // 32 bytes raw sha256
+#define HPR_MAP             1760    // STR (16)
+#define HPR_PARTS           1776    // STR[3] (48)
+#define HPR_JVALS           1824    // STR[2] (32)
+#define HPR_KEYS            1856    // const char *[2] (16)
+#define HPR_CTX             1872    // STR (16)
+#define HPR_TMP             1888    // STR (16)
+#define HPR_SIZE            1920
 
 // Internal bit in db_iss.I_BITS (bit 31) tracking whether DB original_size was non-NULL
 #define HL_IB_ORIG_SZ_BIT   31
 
-// Schema validation context for hl_validate_old_schema (112 bytes)
+// Schema validation context for hl_validate_old_schema_diag (168 bytes)
 #define HVS_DB              0       // DB *
 #define HVS_FREE_BM         8       // u8 *
 #define HVS_ROOT_BM         16      // u8 *
 #define HVS_NAMES           24      // HVEC of STR (24)
 #define HVS_TABLES          48      // HVEC of HVT (24)
 #define HVS_INDEXES         72      // HVEC of HVI (24)
-#define HVS_SIZE            112
+#define HVS_IDX_NAMES       96      // HVEC of STR (24)
+#define HVS_DIAG            120     // STR *diag_out (or 0)
+#define HVS_DIAG_SET        128     // u64: 1 if *HVS_DIAG was populated
+#define HVS_LARGEST_ROOT    136     // u64: header offset 52 (auto-vacuum)
+#define HVS_ROOTS           144     // HVEC of HRO (24)
+#define HVS_SIZE            168
+
+// Root owner entry for HVS_ROOTS (40 bytes)
+#define HRO_PG              0       // u64
+#define HRO_KIND            8       // STR (16)
+#define HRO_NAME            24      // STR (16)
+#define HRO_SIZE            40
 
 // Validated table entry (56 bytes)
 #define HVT_NAME            0       // STR (16)
@@ -171,12 +223,19 @@
 #define HVT_BOUND_MASK      48      // u64: bitmask of bound implicit autoindex slots (bit = ordinal - 1)
 #define HVT_SIZE            56
 
-// Validated index entry (56 bytes)
+// Validated index entry (64 bytes)
 #define HVI_NAME            0       // STR (16)
 #define HVI_TBL             16      // STR (16)
 #define HVI_SQL             32      // STR (16)
 #define HVI_HAS_SQL         48      // u64
-#define HVI_SIZE            56
+#define HVI_ROOT            56      // i64
+#define HVI_SIZE            64
+
+// Result struct for hl_check_index_sql_diag (48 bytes)
+#define HCD_DECL_IDX        0       // STR (16)
+#define HCD_DECL_TBL        16      // STR (16)
+#define HCD_BAD_COL         32      // STR (16)
+#define HCD_SIZE            48
 
 .macro HL_LOAD_MODE dst, base
 #ifdef OS_MAC
@@ -206,11 +265,80 @@ hl_suf_shm:             .asciz "-shm"
 hl_suf_journal:         .asciz "-journal"
 hl_suf_gate:            .asciz "-fsqlite-ns-gate"
 hl_suf_use:             .asciz "-fsqlite-ns-use"
+hl_suf_cert:            .asciz "-wal-cert"
+hl_suf_cert_head:       .asciz "-wal-cert-head"
+hl_suf_mig:             .asciz ".fsqlite-migration-state"
+hl_empty_str:           .asciz ""
+hl_dir_rec:             .asciz "/.br_recovery"
+hl_dir_sm:              .asciz "/.br_recovery/schema-migrations"
+hl_suf_rec_before:      .asciz "/recovery-before"
+hl_suf_rec_prep:        .asciz "/recovery-prepared.json"
+hl_suf_rec_fail:        .asciz "/recovery-failed.json"
+hl_dot:                 .asciz "."
 hl_ec_schema_mismatch:  .asciz "SCHEMA_MISMATCH"
+hl_ec_database:         .asciz "DATABASE_ERROR"
+hl_ec_internal:         .asciz "INTERNAL_ERROR"
 hl_ek_expected:         .asciz "expected"
 hl_ek_found:            .asciz "found"
+hl_ek_message:          .asciz "message"
 hl_ek_wrapper_ctx:      .asciz "wrapper_context"
 hl_s_19:                .ascii "19"
+hl_hex_lo:              .ascii "0123456789abcdef"
+
+TEXT_LIT hl_or_1,          "internal error: OpenRead failed: could not open storage cursor on root page "
+TEXT_LIT hl_pr_db_pre,     "Database error: "
+TEXT_LIT hl_pr_int_pre,    "Internal error: "
+TEXT_LIT hl_pr_wrap,       "engine recovery failed at private-recovery; complete pre-state retained at "
+TEXT_LIT hl_pr_col_db,     ": Database error: "
+TEXT_LIT hl_pr_col_int,    ": Internal error: "
+TEXT_LIT hl_pr_int_1,      "private engine recovery did not produce clean integrity ("
+TEXT_LIT hl_pr_int_2,      "), and rebuilding every index on a private copy did not repair it, so the damage is not confined to indexes. The live database was not touched; run `br doctor` for diagnosis"
+TEXT_LIT hl_ir_tbl,        "database disk image is malformed: table `"
+TEXT_LIT hl_ir_idx,        "database disk image is malformed: index `"
+TEXT_LIT hl_ir_mid,        "` root: page "
+TEXT_LIT hl_ir_end,        " header invalid: invalid B-tree page type: 0x"
+TEXT_LIT hl_pr_z_dash,     "Z-"
+TEXT_LIT hl_pr_dash0,      "-0"
+TEXT_LIT hl_rj_1,          "{\n  \"schema_version\": \"br.doctor.schema_migration.recovery.v1\",\n  \"database_path\": "
+TEXT_LIT hl_rj_2,          ",\n  \"backup_path\": "
+TEXT_LIT hl_rj_3,          ",\n  \"backup_scope\": \"complete-family\",\n  \"stage\": \"private-recovery\",\n  \"raw_before\": {\n    \"components\": [\n"
+TEXT_LIT hl_rj_c1,         "      {\n        \"suffix\": \""
+TEXT_LIT hl_rj_cp,         "\",\n        \"present\": true,\n        \"length\": "
+TEXT_LIT hl_rj_cs,         ",\n        \"sha256\": \""
+TEXT_LIT hl_rj_cm,         "\",\n        \"unix_mode\": "
+TEXT_LIT hl_rj_ce,         "\n      }"
+TEXT_LIT hl_rj_ca,         "\",\n        \"present\": false,\n        \"length\": null,\n        \"sha256\": null,\n        \"unix_mode\": null\n      }"
+TEXT_LIT hl_rj_csep,       ",\n"
+TEXT_LIT hl_rj_t1,         "\n    ]\n  },\n  \"raw_after\": null,\n  \"logical_after\": null,\n  \"error\": "
+TEXT_LIT hl_rj_prep_end,   "null\n}\n"
+TEXT_LIT hl_rj_fail_end,   ",\n  \"failure_kind\": \"fail-closed\"\n}\n"
+
+TEXT_LIT hl_mk_pm_v1,      "sync_merge_pending_v1"
+TEXT_LIT hl_mk_pm_v2,      "sync_merge_pending_v2"
+TEXT_LIT hl_pm_k_both,     "sync_merge_pending_v1,sync_merge_pending_v2"
+TEXT_LIT hl_pm_c_malf,     "malformed"
+TEXT_LIT hl_pm_c_leg,      "legacy"
+TEXT_LIT hl_pm_s_obj,      "{}"
+TEXT_LIT hl_pm_d_both1,    "Both legacy ("
+TEXT_LIT hl_pm_d_both2,    " row(s)) and current ("
+TEXT_LIT hl_pm_d_both3,    " row(s)) pending sync-merge receipts exist in metadata"
+TEXT_LIT hl_pm_d_dupl1,    "Metadata contains "
+TEXT_LIT hl_pm_d_dupl2,    " legacy pending sync-merge rows; expected at most one"
+TEXT_LIT hl_pm_d_dupc2,    " current pending sync-merge rows; expected at most one"
+TEXT_LIT hl_pm_d_empl,     "Legacy pending sync-merge receipt is empty"
+TEXT_LIT hl_pm_d_leg,      "Legacy pending sync-merge receipt found in metadata"
+TEXT_LIT hl_pm_d_empc,     "Current pending sync-merge receipt is empty"
+TEXT_LIT hl_pm_d_obj,      "Current pending sync-merge receipt is not valid JSON for schema v2: missing field `schema_version` at line 1 column 2"
+TEXT_LIT hl_pm_j1,         "{\"level\":\"warning\",\"code\":\"sync_merge_pending\",\"message\":\"Read-only command is proceeding with auto-import and auto-flush disabled because a sync merge is pending\",\"pending_sync_merge\":{\"condition\":"
+TEXT_LIT hl_pm_j2,         ",\"metadata_key\":"
+TEXT_LIT hl_pm_j3,         ",\"diagnostic\":"
+TEXT_LIT hl_pm_j4,         "},\"remediation\":\"Run `br sync --merge` before any tracker mutation.\"}\n"
+TEXT_LIT hl_pm_t1,         "warning: pending sync merge is "
+TEXT_LIT hl_pm_t2,         " (phase=unknown, receipt=unvalidated): "
+TEXT_LIT hl_pm_t3,         ". Read-only command will proceed with automatic sync disabled; run `br sync --merge` before mutating.\n"
+TEXT_LIT hl_pmu_chg,       "Sync conflict: database changed before its no-follow schema-preflight handle could be opened: "
+TEXT_LIT hl_pmu_ps,        "Database error: database disk image is malformed: invalid database header: invalid page size encoding: "
+TEXT_LIT hl_pmu_enc,       "Database error: database disk image is malformed: invalid database header: invalid text encoding: "
 
 // Exact br 0.7.6 error & warning strings (verbatim from beads_rust v0.7.6)
 TEXT_LIT hl_no_upg_ctx,    "this command does not upgrade the tracker database; run `br doctor migrate-schema heal` (backs up the database, then migrates or rebuilds it from issues.jsonl, keeping database-only issues), or review `br doctor migrate-schema plan` first"
@@ -290,6 +418,57 @@ TEXT_LIT hl_kw_key,        "KEY"
 TEXT_LIT hl_kw_integer,    "INTEGER"
 TEXT_LIT hl_kw_without,    "WITHOUT"
 TEXT_LIT hl_t_view,        "view"
+
+// Exact fsqlite-core-0.4.10 schema-reload & page-parse diagnostic fragments
+TEXT_LIT hl_dg_pfx,        "database disk image is malformed: "
+TEXT_LIT hl_dg_db_pfx,     "Database error: "
+TEXT_LIT hl_dg_sc_open,    "Refusing storage open because pending sync-merge state could not be inspected under database-family authority: Database error: "
+TEXT_LIT hl_dg_sc_nodb,    "Refusing no-DB mutation because pending sync-merge state could not be inspected under database-family authority: Database error: "
+TEXT_LIT hl_dg_unopen1,    "unable to open database file: '"
+TEXT_LIT hl_dg_unopen2,    "'"
+TEXT_LIT hl_dg_busy_wal,   "database is busy (recovery in progress). The WAL index (.beads/beads.db-shm) must be rebuilt before br can read the database. Run `br doctor migrate-schema recover`: it rebuilds the index, keeps the pre-recovery files under .beads/.br_recovery, and does not change issue data. If another br process is recovering the database right now, retry after it finishes."
+TEXT_LIT hl_dg_sr1,        "short read fetching committed page 1: got "
+TEXT_LIT hl_dg_srn,        "short read fetching page "
+TEXT_LIT hl_dg_got,        ": got "
+TEXT_LIT hl_dg_of,         " of "
+TEXT_LIT hl_dg_bt1,        "failed to parse B-tree page "
+TEXT_LIT hl_dg_bt2,        " at header offset "
+TEXT_LIT hl_dg_bt3,        ": database disk image is malformed: invalid B-tree page type flag: 0x"
+TEXT_LIT hl_dg_row1,       "sqlite_master row "
+TEXT_LIT hl_dg_row2,       " payload is not a valid SQLite record"
+TEXT_LIT hl_dg_ent1,       "sqlite_master entry `"
+TEXT_LIT hl_dg_unsup,      "` has unsupported type `"
+TEXT_LIT hl_dg_invr,       "` has invalid rootpage "
+TEXT_LIT hl_dg_tbl1,       "sqlite_master table `"
+TEXT_LIT hl_dg_mism,       "` has mismatched tbl_name `"
+TEXT_LIT hl_dg_sh1,        "sqlite_master rootpage 1 is shared by sqlite_master and "
+TEXT_LIT hl_dg_sm,         "sqlite_master "
+TEXT_LIT hl_dg_hasr,       "` has rootpage "
+TEXT_LIT hl_dg_excd,       ", which exceeds the visible database page count "
+TEXT_LIT hl_dg_shn1,       "sqlite_master rootpage "
+TEXT_LIT hl_dg_shn2,       " is shared by "
+TEXT_LIT hl_dg_and,        "` and "
+TEXT_LIT hl_dg_dupi,       "sqlite_master contains duplicate index entries for `"
+TEXT_LIT hl_dg_andq,       "` and `"
+TEXT_LIT hl_dg_idx1,       "index `"
+TEXT_LIT hl_dg_misst,      "` refers to missing ordinary table `"
+TEXT_LIT hl_dg_imp1,       "implicit index `"
+TEXT_LIT hl_dg_imp2,       "` selects nonexistent declaration slot "
+TEXT_LIT hl_dg_ontbl,      " on table `"
+TEXT_LIT hl_dg_exp1,       "explicit index `"
+TEXT_LIT hl_dg_exp2,       "` collides with logical implicit index `"
+TEXT_LIT hl_dg_parse,      "could not parse CREATE INDEX SQL for `"
+TEXT_LIT hl_dg_decl1,      "CREATE INDEX SQL for `"
+TEXT_LIT hl_dg_decl2,      "` declares index `"
+TEXT_LIT hl_dg_decl3,      "` on table `"
+TEXT_LIT hl_dg_decl4,      "` instead of `"
+TEXT_LIT hl_dg_mslot1,     "sqlite_master is missing implicit autoindex slot "
+TEXT_LIT hl_dg_mslot2,     " for table `"
+TEXT_LIT hl_dg_invx1,      "invalid explicit index `"
+TEXT_LIT hl_dg_invx2,      "` during schema reload: column "
+TEXT_LIT hl_dg_invx3,      " not found in table "
+TEXT_LIT hl_dg_spq,        " `"
+TEXT_LIT hl_dg_bq,         "`"
 // Exact 58 reserved SQL keywords from fsqlite-parser-0.4.10::starts_post_dot_identifier (length-prefixed, NUL-terminated)
 hl_res_kw_tbl:
     .byte 3
@@ -444,6 +623,7 @@ TEXT_LIT hl_reb_3,         "/.br_recovery\n"
 // Table & column names
 TEXT_LIT hl_t_table,       "table"
 TEXT_LIT hl_t_index,       "index"
+TEXT_LIT hl_t_trigger,     "trigger"
 TEXT_LIT hl_t_issues,      "issues"
 TEXT_LIT hl_t_labels,      "labels"
 TEXT_LIT hl_t_deps,        "dependencies"
@@ -1183,10 +1363,10 @@ hl_check_sqlite_hdr:
     sub w12, w10, w11               // usable
     cmp w12, #480
     b.lo 9f
-    ldr w13, [x0, #56]              // text encoding
+    ldr w13, [x0, #56]              // text encoding (0 or 1 = UTF-8)
     rev w13, w13
     cmp w13, #1
-    b.ne 9f
+    b.hi 9f
     mov x0, x10
     mov x1, x12
     ret
@@ -1425,18 +1605,23 @@ hl_open_any_db:
 
 30: // 6. WAL replay (indexed via valid SHM, or unindexed sequential scan)
     ldp x24, x25, [x20, #DB_WAL]    // wal.p, wal.n
+    str x25, [x19, #HL_WAL_SIZE]
     ldp x26, x27, [x20, #DB_SHM]    // shm.p, shm.n
     cmp x25, #HL_WAL_HDR_SZ
     b.hs 40f
     // wal.n < 32
     cbz x25, 60f
-    // 1..31 byte torn WAL! Safe to ignore under --no-db pending-merge gate OR observational startup (sync --status); else unhandled
+    // 1..31 byte torn WAL! Safe to ignore under --no-db pending-merge gate, observational startup (sync --status),
+    // or aged schema (< 19, where hl_rebuild_from_jsonl quarantines it under HOLD_ALL_WRITE before KEEP_REBUILT); else unhandled
     mov x9, #1
     str x9, [x19, #HL_HAS_TORN_WAL]
     ldr x9, [x19, #HL_NO_DB]
     cbnz x9, 60f
     ldr x9, [x19, #HL_CF]
     tbnz x9, #2, 60f                // HCF_OBSERVATIONAL
+    ldr x9, [x19, #HL_HDR_VER]
+    cmp x9, #HL_SCHEMA_VER
+    b.lo 60f
     b .Lho_unh
 
 40: // wal.n >= 32: validate WAL header
@@ -1500,18 +1685,25 @@ hl_open_any_db:
     b 50f                           // blank SHM -> unindexed WAL recovery scan!
 
 43: // Non-blank SHM: verify copy1 == copy2, ver==3007000, cksum ok
+    // (Under --no-db, corrupt/mismatched SHM copies/checksums fall into BusyRecovery via 50f.)
     mov x0, x26
     mov x1, #48
     add x2, x26, #48
     mov x3, #48
     bl hl_str_eq
-    cbz x0, .Lho_unh
-    ldr w0, [x26, #0]
+    cbnz x0, 431f
+    ldr x9, [x19, #HL_NO_DB]
+    cbnz x9, 50f
+    b .Lho_unh
+431: ldr w0, [x26, #0]
     mov w1, #0xe218
     movk w1, #0x2d, lsl #16
     cmp w0, w1
-    b.ne .Lho_unh
-    mov x0, x26
+    b.eq 432f
+    ldr x9, [x19, #HL_NO_DB]
+    cbnz x9, 50f
+    b .Lho_unh
+432: mov x0, x26
     mov x1, #40
     mov w2, #0
     mov w3, #0
@@ -1521,12 +1713,31 @@ hl_open_any_db:
     ldr w3, [x26, #44]
     cmp w0, w2
     ccmp w1, w3, #0, eq
-    b.ne .Lho_unh
-    ldrb w0, [x26, #12]             // isInit
+    b.eq 433f
+    ldr x9, [x19, #HL_NO_DB]
+    cbnz x9, 50f
+    b .Lho_unh
+433: ldrb w0, [x26, #12]            // isInit
     cbz w0, 50f                     // isInit == 0 -> unindexed WAL scan!
     cmp w0, #1
     b.ne .Lho_unh
-    // Check salt & page_size & big match WAL
+    // Stock SQLite initialized empty SHM (is_unindexed_empty_shm): wal_len == 32, bigEnd <= 1, bytes 14..24 == 0, aSalt 32..40 == 0, nBackfill == 0 -> HEALTHY!
+    cmp x25, #HL_WAL_HDR_SZ
+    b.ne 434f
+    ldrb w0, [x26, #13]
+    cmp w0, #1
+    b.hi 434f
+    ldrh w0, [x26, #14]
+    ldr w1, [x26, #16]
+    orr w0, w0, w1
+    ldr w1, [x26, #20]
+    orr w0, w0, w1
+    ldr w1, [x26, #96]
+    orr w0, w0, w1
+    cbnz w0, 434f
+    ldr x0, [x26, #32]
+    cbz x0, 60f
+434: // Check salt & page_size & big match WAL
     ldrh w0, [x26, #14]
     cmp w0, #1
     b.ne 435f
@@ -1554,8 +1765,7 @@ hl_open_any_db:
     b.hi .Lho_unh
     ldr w0, [x26, #20]              // nPage
     cbz w0, .Lho_unh
-    ldr x1, [x20, #DB_MAIN_PAGES]
-    add x1, x1, x28
+    mov x1, #0x100000               // 1M pages sanity cap (8MB wal_table max; allows truncated main DBs like aged_cut)
     cmp x0, x1
     b.hi .Lho_unh
     str x0, [x20, #DB_PAGE_COUNT]
@@ -1682,6 +1892,7 @@ hl_open_any_db:
     b 51b
 519: add sp, sp, #16
 52: ldr x26, [sp, #160]             // ncomm
+    str x26, [x19, #HL_WAL_UNIDX_FRAMES]
     cbz x26, 60f
     ldr x28, [sp, #168]             // comm_page_count
     cbz x28, .Lho_unh
@@ -5281,48 +5492,85 @@ hl_read_sql_ident:
 9:  mov x0, #0
     ret
 
-// hl_check_index_sql(x0=sql_p, x1=sql_n, x2=iname STR*, x3=tname STR*, x4=HVEC *tbl_cols) -> 0 ok, NOT_MINE fail
+// hl_out_hex2(w0=byte): appends two lowercase hex digits to g_ctx out buffer
 .p2align 2
-hl_check_index_sql:
-    sub sp, sp, #112
+hl_out_hex2:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    and w19, w0, #0xff
+    lsr w0, w19, #4
+    cmp w0, #10
+    add w1, w0, #'0'
+    add w2, w0, #('a' - 10)
+    csel w0, w1, w2, lo
+    bl hl_out_ch
+    and w0, w19, #15
+    cmp w0, #10
+    add w1, w0, #'0'
+    add w2, w0, #('a' - 10)
+    csel w0, w1, w2, lo
+    bl hl_out_ch
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// hl_check_index_sql_diag(x0=HVI *hvi, x1=HVEC *tbl_cols, x2=HCD *out)
+// Parses FULL CREATE INDEX syntax first, then checks decl_idx/decl_tbl, then reports first missing column!
+// Returns:
+//   0        = valid explicit index
+//   1        = syntax error ("could not parse CREATE INDEX SQL for `<name>`")
+//   2        = decl_idx != name or decl_tbl != tbl (HCD_DECL_IDX & HCD_DECL_TBL populated)
+//   3        = valid syntax & matching names, missing column (first missing col in HCD_BAD_COL)
+//   NOT_MINE = expression index / complex WHERE we leave unhandled
+.p2align 2
+hl_check_index_sql_diag:
+    sub sp, sp, #144
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79]:  STR tok
-    // [sp, #80..95]:  STR tok2
-    mov x19, x0                     // cur
-    add x20, x0, x1                 // end
-    mov x21, x2                     // iname STR*
-    mov x22, x3                     // tname STR*
-    mov x23, x4                     // tbl_cols HVEC*
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]:   STR tok
+    // [sp, #96..111]:  STR tok2
+    // [sp, #112]:      HCD *out
+    // [sp, #120]:      has_bad_col (0 or 1)
+    mov x21, x0                     // HVI*
+    mov x23, x1                     // tbl_cols HVEC*
+    str x2, [sp, #112]              // HCD *out
+    str xzr, [sp, #120]
+    mov x0, x2
+    mov x1, #HCD_SIZE
+    bl hl_memzero
+    ldp x19, x20, [x21, #HVI_SQL]   // cur, len
+    add x20, x19, x20               // end
 
-    // Expect CREATE [UNIQUE] INDEX [IF NOT EXISTS] <iname> ON <tname> (<cols>) [WHERE ...]
+    // Expect CREATE
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-    ldp x0, x1, [sp, #64]
+    ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_create
     mov x3, #hl_kw_create_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
 
-    // Next word: UNIQUE or INDEX
+    // Optional UNIQUE, then INDEX
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-    ldp x0, x1, [sp, #64]
+    ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_unique
     mov x3, #6
     bl hl_str_eq_ci
@@ -5331,29 +5579,29 @@ hl_check_index_sql:
     mov x1, x20
     bl hl_skip_sql_ws
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-1:  ldp x0, x1, [sp, #64]
+1:  ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_index
     mov x3, #hl_kw_index_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
 
-    // Optional IF NOT EXISTS, then <iname> (unquoted reserved keywords rejected by fsqlite-parser!)
+    // Optional IF NOT EXISTS, then <decl_idx> (unquoted reserved keywords or trailing '$' rejected!)
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x19, x0
     cmp x19, x20
-    b.hs .Lcis_fail
-    ldrb w24, [x19]                 // save first char to check quoted vs unquoted
+    b.hs .Lcid_parse
+    ldrb w24, [x19]                 // first char to detect quoted vs unquoted
     mov x0, x19
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
     cmp w24, #'"'
     b.eq 2f
@@ -5361,110 +5609,142 @@ hl_check_index_sql:
     b.eq 2f
     cmp w24, #'['
     b.eq 2f
-    ldp x0, x1, [sp, #64]
+    // Unquoted: reject trailing '$' (e.g. `more$`)
+    cmp x19, x20
+    b.hs 18f
+    ldrb w9, [x19]
+    cmp w9, #'$'
+    b.eq .Lcid_parse
+18: ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_if
     mov x3, #hl_kw_if_len
     bl hl_str_eq_ci
     cbz x0, 19f
-    // Expect NOT EXISTS <iname>
+    // Expect NOT EXISTS <decl_idx>
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-    ldp x0, x1, [sp, #64]
+    ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_not
     mov x3, #hl_kw_not_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-    ldp x0, x1, [sp, #64]
+    ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_exists
     mov x3, #hl_kw_exists_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
-    mov x0, x19
-    mov x1, x20
-    bl hl_skip_sql_ws
-    mov x1, x20
-    add x2, sp, #64
-    bl hl_read_sql_ident_nonres
-    cbz x0, .Lcis_fail
-    mov x19, x0
-    b 2f
-19: // Unquoted <iname>: reject reserved SQL keywords (e.g. `CREATE INDEX select ON ...`)
-    ldp x0, x1, [sp, #64]
-    bl hl_is_reserved_sql_kw
-    cbnz x0, .Lcis_fail
-
-2:  // Reject schema-qualified index name ('.' after iname)
+    cbz x0, .Lcid_parse
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x19, x0
     cmp x19, x20
-    b.hs .Lcis_fail
+    b.hs .Lcid_parse
+    ldrb w24, [x19]
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #80
+    bl hl_read_sql_ident_nonres
+    cbz x0, .Lcid_parse
+    mov x19, x0
+    cmp w24, #'"'
+    b.eq 2f
+    cmp w24, #'`'
+    b.eq 2f
+    cmp w24, #'['
+    b.eq 2f
+    cmp x19, x20
+    b.hs 2f
+    ldrb w9, [x19]
+    cmp w9, #'$'
+    b.eq .Lcid_parse
+    b 2f
+19: ldp x0, x1, [sp, #80]
+    bl hl_is_reserved_sql_kw
+    cbnz x0, .Lcid_parse
+
+2:  // Save HCD_DECL_IDX
+    ldr x9, [sp, #112]
+    ldp x10, x11, [sp, #80]
+    stp x10, x11, [x9, #HCD_DECL_IDX]
+    // Reject schema-qualified index name ('.' after decl_idx -> leave to NOT_MINE conservatively)
+    mov x0, x19
+    mov x1, x20
+    bl hl_skip_sql_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs .Lcid_parse
     ldrb w9, [x19]
     cmp w9, #'.'
-    b.eq .Lcis_fail
-    // Verify <iname> matches entry.name (ci)
-    ldp x0, x1, [sp, #64]
-    ldp x2, x3, [x21]
-    bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    b.eq .Lcid_nm
 
     // Expect ON
     mov x0, x19
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-    ldp x0, x1, [sp, #64]
+    ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_on
     mov x3, #hl_kw_on_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
 
-    // Expect <tname> (not followed by '.', non-reserved if unquoted)
-    mov x0, x19
-    mov x1, x20
-    bl hl_skip_sql_ws
-    mov x1, x20
-    add x2, sp, #64
-    bl hl_read_sql_ident_nonres
-    cbz x0, .Lcis_fail
-    mov x19, x0
+    // Expect <decl_tbl> (non-reserved if unquoted, no trailing '$', no '.')
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x19, x0
     cmp x19, x20
-    b.hs .Lcis_fail
+    b.hs .Lcid_parse
+    ldrb w24, [x19]
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #80
+    bl hl_read_sql_ident_nonres
+    cbz x0, .Lcid_parse
+    mov x19, x0
+    cmp w24, #'"'
+    b.eq 25f
+    cmp w24, #'`'
+    b.eq 25f
+    cmp w24, #'['
+    b.eq 25f
+    cmp x19, x20
+    b.hs 25f
+    ldrb w9, [x19]
+    cmp w9, #'$'
+    b.eq .Lcid_parse
+25: ldr x9, [sp, #112]
+    ldp x10, x11, [sp, #80]
+    stp x10, x11, [x9, #HCD_DECL_TBL]
+    mov x0, x19
+    mov x1, x20
+    bl hl_skip_sql_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs .Lcid_parse
     ldrb w9, [x19]
     cmp w9, #'.'
-    b.eq .Lcis_fail
-    ldp x0, x1, [sp, #64]
-    ldp x2, x3, [x22]
-    bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    b.eq .Lcid_nm
 
     // Expect '('
-    cmp x19, x20
-    b.hs .Lcis_fail
-    ldrb w9, [x19]
     cmp w9, #'('
-    b.ne .Lcis_fail
+    b.ne .Lcid_parse
     add x19, x19, #1
 
     // Parse 1+ comma-separated column/integer items inside (...)
@@ -5474,31 +5754,89 @@ hl_check_index_sql:
     bl hl_skip_sql_ws
     mov x19, x0
     cmp x19, x20
-    b.hs .Lcis_fail
+    b.hs .Lcid_parse
     ldrb w9, [x19]
-    // Integer literal (e.g., `ON issues(1)` in version_0_index_digit)
+    cmp w9, #')'
+    b.eq .Lcid_parse                // empty `()` or trailing comma `title,)`!
+    // Check expression starters like '(' or '\'' -> conservative NOT_MINE
+    cmp w9, #'('
+    b.eq .Lcid_nm
+    cmp w9, #'\''
+    b.eq .Lcid_nm
+    // Integer literal (e.g., `ON issues(1)` in version_0_index_digit; `1x` rejected!)
     sub w10, w9, #'0'
     cmp w10, #10
     b.hs 31f
 30: cmp x19, x20
-    b.hs .Lcis_fail
+    b.hs .Lcid_parse
     ldrb w9, [x19]
     sub w10, w9, #'0'
     cmp w10, #10
-    b.hs 34f
+    b.hs 305f
     add x19, x19, #1
     b 30b
-31: // Column identifier (non-reserved if unquoted, and must exist in parent table!)
+305: // Reject digit immediately followed by [A-Za-z_$] (e.g. `1x` in version_0_index_unit!)
+    orr w10, w9, #32
+    sub w11, w10, #'a'
+    cmp w11, #26
+    b.lo .Lcid_parse
+    cmp w9, #'_'
+    b.eq .Lcid_parse
+    cmp w9, #'$'
+    b.eq .Lcid_parse
+    b 34f
+31: // Column identifier (non-reserved if unquoted, no trailing '$')
+    ldrb w25, [x19]                 // first char to check quoted vs unquoted
     mov x0, x19
     mov x1, x20
-    add x2, sp, #64
+    add x2, sp, #80
     bl hl_read_sql_ident_nonres
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
+    cmp w25, #'"'
+    b.eq 32f
+    cmp w25, #'`'
+    b.eq 32f
+    cmp w25, #'['
+    b.eq 32f
+    cmp x19, x20
+    b.hs 32f
+    ldrb w9, [x19]
+    cmp w9, #'$'
+    b.eq .Lcid_parse
+32: // Peek next non-ws char: if '(' or operator (+,-,*,/,|) -> real expression index, leave to NOT_MINE!
+    mov x0, x19
+    mov x1, x20
+    bl hl_skip_sql_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs .Lcid_parse
+    ldrb w9, [x19]
+    cmp w9, #'('
+    b.eq .Lcid_nm
+    cmp w9, #'+'
+    b.eq .Lcid_nm
+    cmp w9, #'-'
+    b.eq .Lcid_nm
+    cmp w9, #'*'
+    b.eq .Lcid_nm
+    cmp w9, #'/'
+    b.eq .Lcid_nm
+    cmp w9, #'|'
+    b.eq .Lcid_nm
+    // Record first missing column (do NOT fail early — finish full syntax & name check first!)
+    ldr x9, [sp, #120]
+    cbnz x9, 34f
     mov x0, x23
-    ldp x1, x2, [sp, #64]
+    ldp x1, x2, [sp, #80]
     bl hl_col_find
-    tbnz x0, #63, .Lcis_fail        // unknown column in index!
+    tbz x0, #63, 34f
+    mov x9, #1
+    str x9, [sp, #120]
+    ldr x9, [sp, #112]
+    ldp x10, x11, [sp, #80]
+    stp x10, x11, [x9, #HCD_BAD_COL]
+
 34: add x24, x24, #1
     // Allow optional COLLATE <name>, ASC, DESC before ',' or ')'
 35: mov x0, x19
@@ -5506,7 +5844,7 @@ hl_check_index_sql:
     bl hl_skip_sql_ws
     mov x19, x0
     cmp x19, x20
-    b.hs .Lcis_fail
+    b.hs .Lcid_parse
     ldrb w9, [x19]
     cmp w9, #','
     b.ne 36f
@@ -5517,69 +5855,442 @@ hl_check_index_sql:
     // Must be COLLATE <id> or ASC or DESC
     mov x0, x19
     mov x1, x20
-    add x2, sp, #80
+    add x2, sp, #96
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x19, x0
-    ldp x0, x1, [sp, #80]
+    ldp x0, x1, [sp, #96]
     ADDR x2, hl_kw_asc
     mov x3, #hl_kw_asc_len
     bl hl_str_eq_ci
     cbnz x0, 35b
-    ldp x0, x1, [sp, #80]
+    ldp x0, x1, [sp, #96]
     ADDR x2, hl_kw_desc
     mov x3, #hl_kw_desc_len
     bl hl_str_eq_ci
     cbnz x0, 35b
-    ldp x0, x1, [sp, #80]
+    ldp x0, x1, [sp, #96]
     ADDR x2, hl_kw_collate
     mov x3, #hl_kw_collate_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
+    cbz x0, .Lcid_parse
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x1, x20
-    add x2, sp, #80
-    bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
+    add x2, sp, #96
+    bl hl_read_sql_ident_nonres
+    cbz x0, .Lcid_parse
     mov x19, x0
     b 35b
 
-4:  cbz x24, .Lcis_fail
+4:  cbz x24, .Lcid_parse
     add x19, x19, #1                // skip ')'
     mov x0, x19
     mov x1, x20
     bl hl_skip_sql_ws
     mov x19, x0
     cmp x19, x20
-    b.hs 8f
-    // Allow optional semicolon or WHERE clause
+    b.hs 5f
+    // Allow optional semicolon (must be followed only by ws/EOF!) or WHERE clause
     ldrb w9, [x19]
     cmp w9, #';'
-    b.eq 8f
-    mov x0, x19
+    b.ne 42f
+    add x0, x19, #1
     mov x1, x20
-    add x2, sp, #64
+    bl hl_skip_sql_ws
+    cmp x0, x20
+    b.ne .Lcid_parse
+    b 5f
+42: mov x0, x19
+    mov x1, x20
+    add x2, sp, #80
     bl hl_read_sql_ident
-    cbz x0, .Lcis_fail
-    ldp x0, x1, [sp, #64]
+    cbz x0, .Lcid_parse
+    ldp x0, x1, [sp, #80]
     ADDR x2, hl_kw_where
     mov x3, #hl_kw_where_len
     bl hl_str_eq_ci
-    cbz x0, .Lcis_fail
-8:  mov x0, #0
-    b 10f
-.Lcis_fail:
+    cbz x0, .Lcid_parse
+
+5:  // Full SQL syntax succeeded! Now check decl_idx == entry.name && decl_tbl == entry.tbl_name (ci)
+    ldr x25, [sp, #112]             // HCD *out
+    ldp x0, x1, [x25, #HCD_DECL_IDX]
+    ldp x2, x3, [x21, #HVI_NAME]
+    bl hl_str_eq_ci
+    cbz x0, .Lcid_decl
+    ldp x0, x1, [x25, #HCD_DECL_TBL]
+    ldp x2, x3, [x21, #HVI_TBL]
+    bl hl_str_eq_ci
+    cbz x0, .Lcid_decl
+    // Check if any column was missing
+    ldr x9, [sp, #120]
+    cbnz x9, .Lcid_col
+    mov x0, #0
+    b .Lcid_ret
+.Lcid_parse:
+    mov x0, #1
+    b .Lcid_ret
+.Lcid_decl:
+    mov x0, #2
+    b .Lcid_ret
+.Lcid_col:
+    mov x0, #3
+    b .Lcid_ret
+.Lcid_nm:
     mov x0, #NOT_MINE
-10: ldp x23, x24, [sp, #48]
+.Lcid_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #112
+    add sp, sp, #144
     ret
 
-// hl_vsch_cb(x0=DB_ROW*, x1=HVS*) -> 0 ok, NOT_MINE corrupt
+// hl_vsch_check_master_tree(x0=DB *db, x1=uint32_t pgno, x2=uint64_t depth, x3=STR *diag_out)
+// Pre-walk check of sqlite_master B-tree pages (catches short reads like aged_cut and bad page 1 type like aged_schema_damaged).
+// Returns: 0 ok, 1 malformed with *diag_out populated (if diag_out != 0), NOT_MINE unrecognized.
+.p2align 2
+hl_vsch_check_master_tree:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0                     // DB*
+    mov w20, w1                     // pgno
+    mov x21, x2                     // depth
+    mov x22, x3                     // diag_out
+    cmp x21, #64
+    b.hs .Lvmt_nm
+    cbz w20, .Lvmt_nm
+
+    mov x0, x19
+    mov w1, w20
+    bl SYM(db_page)
+    cbnz x0, 10f
+
+    // Short read fetching page pgno!
+    cbz x22, .Lvmt_diag
+    ldr x23, [x19, #DB_PAGE_SIZE]
+    sub x9, x20, #1
+    mul x9, x9, x23                 // start = (pgno - 1) * page_size
+    ldr x10, [x19, #(DB_MAIN + 8)]  // main.n
+    mov x24, #0                     // got = 0
+    cmp x9, x10
+    b.hs 2f
+    sub x24, x10, x9
+    cmp x24, x23
+    csel x24, x23, x24, hi
+2:  ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    cmp w20, #1
+    b.ne 3f
+    HL_PUT hl_dg_sr1
+    b 4f
+3:  HL_PUT hl_dg_srn
+    mov x0, x20
+    bl SYM(out_u64)
+    HL_PUT hl_dg_got
+4:  mov x0, x24
+    bl SYM(out_u64)
+    HL_PUT hl_dg_of
+    mov x0, x23
+    bl SYM(out_u64)
+    mov x0, x25
+    mov x1, x22
+    bl SYM(out_taken)
+    b .Lvmt_diag
+
+10: mov x23, x0                     // page ptr
+    mov x24, #0                     // hdr_off
+    cmp w20, #1
+    mov x9, #100
+    csel x24, x9, x24, eq
+    ldrb w25, [x23, x24]            // ptype
+    cmp w25, #0x05
+    b.eq 20f
+    cmp w25, #0x0d
+    b.eq 20f
+    // Invalid B-tree page type flag!
+    cbz x22, .Lvmt_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_bt1
+    mov x0, x20
+    bl SYM(out_u64)
+    HL_PUT hl_dg_bt2
+    mov x0, x24
+    bl SYM(out_u64)
+    HL_PUT hl_dg_bt3
+    mov w0, w25
+    bl hl_out_hex2
+    mov x0, x26
+    mov x1, x22
+    bl SYM(out_taken)
+    b .Lvmt_diag
+
+20: // Validate basic header bounds
+    mov x9, #8
+    mov x10, #12
+    cmp w25, #0x05
+    csel x9, x10, x9, eq            // hdr_sz
+    add x10, x24, #3
+    ldrh w26, [x23, x10]
+    rev16 w26, w26
+    uxth w26, w26                   // ncells
+    add x27, x24, x9                // ptr_start
+    add x11, x27, x26, lsl #1       // ptr_end
+    ldr x12, [x19, #DB_USABLE]
+    cmp x11, x12
+    b.hi .Lvmt_nm
+    cmp w25, #0x0d
+    b.eq .Lvmt_ok                   // leaf page -> ok!
+
+    // Interior page (0x05): check all cell child pointers + right-most child!
+    mov x28, #0                     // i
+    mov x25, x11                    // save ptr_end
+21: cmp x28, x26
+    b.hs 22f
+    add x9, x27, x28, lsl #1
+    ldrh w10, [x23, x9]
+    rev16 w10, w10
+    uxth w10, w10                   // cell offset
+    cmp x10, x25
+    b.lo .Lvmt_nm
+    add x11, x10, #4
+    ldr x12, [x19, #DB_USABLE]
+    cmp x11, x12
+    b.hi .Lvmt_nm
+    ldr w1, [x23, x10]
+    rev w1, w1                      // child pgno
+    mov x0, x19
+    add x2, x21, #1
+    mov x3, x22
+    bl hl_vsch_check_master_tree
+    cbnz x0, .Lvmt_ret
+    add x28, x28, #1
+    b 21b
+22: add x9, x24, #8
+    ldr w1, [x23, x9]
+    rev w1, w1                      // right_child
+    mov x0, x19
+    add x2, x21, #1
+    mov x3, x22
+    bl hl_vsch_check_master_tree
+    b .Lvmt_ret
+
+.Lvmt_ok:
+    mov x0, #0
+    b .Lvmt_ret
+.Lvmt_diag:
+    mov x0, #1
+    b .Lvmt_ret
+.Lvmt_nm:
+    mov x0, #NOT_MINE
+.Lvmt_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// hl_vsch_claim_root(x0=HVS *hvs, x1=is_index (0="table",1="index"), x2=name_p, x3=name_n, x4=int64_t root)
+// Returns: 0 ok, 1 diag set (*HVS_DIAG populated & HVS_DIAG_SET=1), NOT_MINE conservative refusal
+.p2align 2
+hl_vsch_claim_root:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // hvs
+    mov x20, x1                     // is_index
+    mov x21, x2                     // name_p
+    mov x22, x3                     // name_n
+    mov x23, x4                     // root (i64)
+    ADDR x24, hl_t_table
+    mov x25, #hl_t_table_len
+    cbz x20, 1f
+    ADDR x24, hl_t_index
+    mov x25, #hl_t_index_len
+
+1:  // root <= 0 -> invalid rootpage
+    cmp x23, #0
+    b.gt 2f
+    mov x9, #1
+    str x9, [x19, #HVS_DIAG_SET]
+    ldr x26, [x19, #HVS_DIAG]
+    cbz x26, .Lvcr_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_ent1
+    mov x0, x21
+    mov x1, x22
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_invr
+    tbz x23, #63, 11f
+    HL_PUT_C '-'
+    neg x23, x23
+11: mov x0, x23
+    bl SYM(out_u64)
+    mov x0, x20
+    mov x1, x26
+    bl SYM(out_taken)
+    b .Lvcr_diag
+
+2:  // root == 1 -> shared with sqlite_master
+    cmp x23, #1
+    b.ne 3f
+    mov x9, #1
+    str x9, [x19, #HVS_DIAG_SET]
+    ldr x26, [x19, #HVS_DIAG]
+    cbz x26, .Lvcr_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_sh1
+    mov x0, x24
+    mov x1, x25
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_spq
+    mov x0, x21
+    mov x1, x22
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x20
+    mov x1, x26
+    bl SYM(out_taken)
+    b .Lvcr_diag
+
+3:  // root > page_count -> exceeds visible page count
+    ldr x9, [x19, #HVS_DB]
+    ldr x26, [x9, #DB_PAGE_COUNT]
+    cmp x23, x26
+    b.ls 4f
+    mov x9, #1
+    str x9, [x19, #HVS_DIAG_SET]
+    ldr x10, [x19, #HVS_DIAG]
+    cbz x10, .Lvcr_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_sm
+    mov x0, x24
+    mov x1, x25
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_spq
+    mov x0, x21
+    mov x1, x22
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_hasr
+    mov x0, x23
+    bl SYM(out_u64)
+    HL_PUT hl_dg_excd
+    mov x0, x26
+    bl SYM(out_u64)
+    mov x0, x20
+    ldr x1, [x19, #HVS_DIAG]
+    bl SYM(out_taken)
+    b .Lvcr_diag
+
+4:  // Auto-vacuum ptrmap rootpage 2 -> NOT_MINE conservatively
+    ldr x9, [x19, #HVS_LARGEST_ROOT]
+    cbz x9, 41f
+    cmp x23, #2
+    b.eq .Lvcr_nm
+41: // Freelist page -> NOT_MINE conservatively
+    ldr x10, [x19, #HVS_FREE_BM]
+    lsr x11, x23, #3
+    and w12, w23, #7
+    mov w13, #1
+    lsl w13, w13, w12
+    ldrb w14, [x10, x11]
+    tst w14, w13
+    b.ne .Lvcr_nm
+
+    // Already claimed in HVS_ROOT_BM?
+    ldr x10, [x19, #HVS_ROOT_BM]
+    ldrb w14, [x10, x11]
+    tst w14, w13
+    b.eq 6f
+    // Find previous owner in HVS_ROOTS
+    ldp x9, x10, [x19, #(HVS_ROOTS + HV_P)]
+    mov x11, #0
+5:  cmp x11, x10
+    b.hs .Lvcr_nm
+    mov x12, #HRO_SIZE
+    madd x26, x11, x12, x9
+    ldr x13, [x26, #HRO_PG]
+    cmp x13, x23
+    b.eq 51f
+    add x11, x11, #1
+    b 5b
+51: mov x9, #1
+    str x9, [x19, #HVS_DIAG_SET]
+    ldr x10, [x19, #HVS_DIAG]
+    cbz x10, .Lvcr_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_shn1
+    mov x0, x23
+    bl SYM(out_u64)
+    HL_PUT hl_dg_shn2
+    ldp x0, x1, [x26, #HRO_KIND]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_spq
+    ldp x0, x1, [x26, #HRO_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_and
+    mov x0, x24
+    mov x1, x25
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_spq
+    mov x0, x21
+    mov x1, x22
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x20
+    ldr x1, [x19, #HVS_DIAG]
+    bl SYM(out_taken)
+    b .Lvcr_diag
+
+6:  // Claim rootpage bit and push HRO record
+    orr w14, w14, w13
+    strb w14, [x10, x11]
+    add x0, x19, #HVS_ROOTS
+    mov x1, #HRO_SIZE
+    bl hl_vec_push
+    str x23, [x0, #HRO_PG]
+    stp x24, x25, [x0, #HRO_KIND]
+    stp x21, x22, [x0, #HRO_NAME]
+    mov x0, #0
+    b .Lvcr_ret
+.Lvcr_diag:
+    mov x0, #1
+    b .Lvcr_ret
+.Lvcr_nm:
+    mov x0, #NOT_MINE
+.Lvcr_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// hl_vsch_cb(x0=DB_ROW*, x1=HVS*) -> 0 ok, NOT_MINE stop (check HVS_DIAG_SET for diag vs conservative!)
+// Pass 1 (matches fsqlite-core-0.4.10 bind_pass1_tables): validates tables/views/unsupported types, queues indexes for Pass 2!
 .p2align 2
 hl_vsch_cb:
     sub sp, sp, #192
@@ -5599,8 +6310,25 @@ hl_vsch_cb:
     mov x2, #5
     mov x3, #0
     bl SYM(record_decode)
-    cbnz x0, .Lvsc_fail
-    // Require exactly 5 columns: (TEXT, TEXT, TEXT, INT, TEXT|NULL)
+    cbz x0, 1f
+    // Invalid SQLite record payload on sqlite_master row!
+    mov x9, #1
+    str x9, [x20, #HVS_DIAG_SET]
+    ldr x21, [x20, #HVS_DIAG]
+    cbz x21, .Lvsc_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_row1
+    ldr x0, [x19, #DR_ROWID]
+    bl SYM(out_u64)
+    HL_PUT hl_dg_row2
+    mov x0, x22
+    mov x1, x21
+    bl SYM(out_taken)
+    b .Lvsc_fail
+
+1:  // Require 5 columns: (TEXT, TEXT, TEXT, INT, TEXT|NULL) and non-empty name
     ldr x9, [sp, #(64 + 0 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne .Lvsc_fail
@@ -5615,13 +6343,56 @@ hl_vsch_cb:
     b.ne .Lvsc_fail
     ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
-    b.eq 1f
+    b.eq 2f
     cmp x9, #DB_VAL_NULL
     b.ne .Lvsc_fail
+2:  ldr x9, [sp, #(64 + 1 * DV_SIZE + DV_LEN)]
+    cbz x9, .Lvsc_fail
 
-1:  // Name must be non-empty and unique (case-insensitive)
+    // Dispatch on col 0 (type): index -> queue for Pass 2; view -> validate; table -> Pass 1; trigger -> NOT_MINE; other -> diag!
+    ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, hl_t_index
+    mov x3, #hl_t_index_len
+    bl hl_str_eq_ci
+    cbz x0, 10f
+    add x0, x20, #HVS_INDEXES
+    mov x1, #HVI_SIZE
+    bl hl_vec_push
+    ldp x9, x10, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [x0, #HVI_NAME]
+    ldp x9, x10, [sp, #(64 + 2 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [x0, #HVI_TBL]
+    ldr x9, [sp, #(64 + 3 * DV_SIZE + DV_INT)]
+    str x9, [x0, #HVI_ROOT]
+    ldr x11, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x11, #DB_VAL_TEXT
+    b.ne 3f
+    ldp x9, x10, [sp, #(64 + 4 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [x0, #HVI_SQL]
+    mov x12, #1
+    str x12, [x0, #HVI_HAS_SQL]
+    b .Lvsc_ok
+3:  stp xzr, xzr, [x0, #HVI_SQL]
+    str xzr, [x0, #HVI_HAS_SQL]
+    b .Lvsc_ok
+
+10: // View?
+    ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, hl_t_view
+    mov x3, #hl_t_view_len
+    bl hl_str_eq_ci
+    cbz x0, 20f
+    ldr x21, [sp, #(64 + 3 * DV_SIZE + DV_INT)]
+    cbnz x21, .Lvsc_fail
+    ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne .Lvsc_fail
+    ldp x0, x1, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [sp, #(64 + 2 * DV_SIZE + DV_PTR)]
+    bl hl_str_eq_ci
+    cbz x0, .Lvsc_fail
+    // Record schema name
     ldp x21, x22, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
-    cbz x22, .Lvsc_fail
     ldp x23, x24, [x20, #(HVS_NAMES + HV_P)]
     mov x9, #0
 11: cmp x9, x24
@@ -5633,88 +6404,107 @@ hl_vsch_cb:
     mov x3, x22
     bl hl_str_eq_ci
     ldp x9, xzr, [sp], #16
-    cbnz x0, .Lvsc_fail             // duplicate schema name!
+    cbnz x0, .Lvsc_fail
     add x9, x9, #1
     b 11b
 12: add x0, x20, #HVS_NAMES
     mov x1, #16
     bl hl_vec_push
     stp x21, x22, [x0]
+    b .Lvsc_ok
 
-    // Views have rootpage == 0, name == tbl_name (ci), and non-NULL sql
+20: // Table?
     ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
-    ADDR x2, hl_t_view
-    mov x3, #hl_t_view_len
+    ADDR x2, hl_t_table
+    mov x3, #hl_t_table_len
     bl hl_str_eq_ci
-    cbz x0, 14f
-    ldr x21, [sp, #(64 + 3 * DV_SIZE + DV_INT)]
-    cbnz x21, .Lvsc_fail
+    cbnz x0, 30f
+    // Trigger -> NOT_MINE conservatively; anything else -> unsupported type diagnostic!
+    ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, hl_t_trigger
+    mov x3, #hl_t_trigger_len
+    bl hl_str_eq_ci
+    cbnz x0, .Lvsc_fail
+    mov x9, #1
+    str x9, [x20, #HVS_DIAG_SET]
+    ldr x21, [x20, #HVS_DIAG]
+    cbz x21, .Lvsc_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_ent1
+    ldp x0, x1, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_unsup
+    ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x22
+    mov x1, x21
+    bl SYM(out_taken)
+    b .Lvsc_fail
+
+30: // Table: require non-NULL sql, check name == tbl_name (BEFORE claiming rootpage!), claim rootpage, parse cols & autoindex slots!
     ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne .Lvsc_fail
     ldp x0, x1, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
     ldp x2, x3, [sp, #(64 + 2 * DV_SIZE + DV_PTR)]
     bl hl_str_eq_ci
-    cbz x0, .Lvsc_fail
-    b .Lvsc_ok
-
-14: // Rootpage must be in [2, page_count], not in freelist, not duplicated among roots
-    ldr x21, [sp, #(64 + 3 * DV_SIZE + DV_INT)]
-    cmp x21, #2
-    b.lt .Lvsc_fail
-    ldr x22, [x20, #HVS_DB]
-    ldr x9, [x22, #DB_PAGE_COUNT]
-    cmp x21, x9
-    b.hi .Lvsc_fail
-    // Check freelist bitmap
-    ldr x10, [x20, #HVS_FREE_BM]
-    lsr x11, x21, #3
-    and w12, w21, #7
-    mov w13, #1
-    lsl w13, w13, w12
-    ldrb w14, [x10, x11]
-    tst w14, w13
-    b.ne .Lvsc_fail
-    // Check & claim root bitmap
-    ldr x10, [x20, #HVS_ROOT_BM]
-    ldrb w14, [x10, x11]
-    tst w14, w13
-    b.ne .Lvsc_fail
-    orr w14, w14, w13
-    strb w14, [x10, x11]
-
-    // Fetch rootpage byte 0 to verify page type!
+    cbnz x0, 31f
+    mov x9, #1
+    str x9, [x20, #HVS_DIAG_SET]
+    ldr x21, [x20, #HVS_DIAG]
+    cbz x21, .Lvsc_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_tbl1
+    ldp x0, x1, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_mism
+    ldp x0, x1, [sp, #(64 + 2 * DV_SIZE + DV_PTR)]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
     mov x0, x22
-    mov w1, w21
-    bl SYM(db_page)
-    cbz x0, .Lvsc_fail
-    ldrb w23, [x0]                  // rootpage B-tree type byte
+    mov x1, x21
+    bl SYM(out_taken)
+    b .Lvsc_fail
 
-    // Dispatch on type == "table" vs "index"
-    ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
-    ADDR x2, hl_t_table
-    mov x3, #hl_t_table_len
-    bl hl_str_eq_ci
-    cbz x0, 2f
+31: // Claim rootpage for table
+    mov x0, x20
+    mov x1, #0                      // is_index = 0 ("table")
+    ldp x2, x3, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
+    ldr x4, [sp, #(64 + 3 * DV_SIZE + DV_INT)]
+    bl hl_vsch_claim_root
+    cbnz x0, .Lvsc_fail
 
-    // Table: rootpage must be table B-tree (0x05 or 0x0d), name == tbl_name (ci), sql TEXT, valid CREATE TABLE
-    cmp w23, #0x05
-    b.eq 15f
-    cmp w23, #0x0d
-    b.ne .Lvsc_fail
-15: ldp x0, x1, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
-    ldp x2, x3, [sp, #(64 + 2 * DV_SIZE + DV_PTR)]
+    // Check duplicate schema name (table vs table/view)
+    ldp x21, x22, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
+    ldp x23, x24, [x20, #(HVS_NAMES + HV_P)]
+    mov x9, #0
+32: cmp x9, x24
+    b.hs 33f
+    stp x9, xzr, [sp, #-16]!
+    add x10, x23, x9, lsl #4
+    ldp x0, x1, [x10]
+    mov x2, x21
+    mov x3, x22
     bl hl_str_eq_ci
-    cbz x0, .Lvsc_fail
-    ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne .Lvsc_fail
+    ldp x9, xzr, [sp], #16
+    cbnz x0, .Lvsc_fail
+    add x9, x9, #1
+    b 32b
+33: add x0, x20, #HVS_NAMES
+    mov x1, #16
+    bl hl_vec_push
+    stp x21, x22, [x0]
+
     add x0, x20, #HVS_TABLES
     mov x1, #HVT_SIZE
     bl hl_vec_push
     mov x24, x0
-    ldp x9, x10, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
-    stp x9, x10, [x24, #HVT_NAME]
+    stp x21, x22, [x24, #HVT_NAME]
     ldp x0, x1, [sp, #(64 + 4 * DV_SIZE + DV_PTR)]
     add x2, x24, #HVT_COLS
     bl hl_parse_ddl_cols
@@ -5727,35 +6517,6 @@ hl_vsch_cb:
     tbnz x0, #63, .Lvsc_fail
     str x0, [x24, #HVT_SLOTS]
     str xzr, [x24, #HVT_BOUND_MASK]
-    b .Lvsc_ok
-
-2:  ldp x0, x1, [sp, #(64 + 0 * DV_SIZE + DV_PTR)]
-    ADDR x2, hl_t_index
-    mov x3, #hl_t_index_len
-    bl hl_str_eq_ci
-    cbz x0, .Lvsc_fail              // reject view/trigger/unknown conservatively
-    // Index: rootpage must be index B-tree (0x02 or 0x0a)
-    cmp w23, #0x02
-    b.eq 25f
-    cmp w23, #0x0a
-    b.ne .Lvsc_fail
-25: add x0, x20, #HVS_INDEXES
-    mov x1, #HVI_SIZE
-    bl hl_vec_push
-    ldp x9, x10, [sp, #(64 + 1 * DV_SIZE + DV_PTR)]
-    stp x9, x10, [x0, #HVI_NAME]
-    ldp x9, x10, [sp, #(64 + 2 * DV_SIZE + DV_PTR)]
-    stp x9, x10, [x0, #HVI_TBL]
-    ldr x11, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
-    cmp x11, #DB_VAL_TEXT
-    b.ne 26f
-    ldp x9, x10, [sp, #(64 + 4 * DV_SIZE + DV_PTR)]
-    stp x9, x10, [x0, #HVI_SQL]
-    mov x12, #1
-    str x12, [x0, #HVI_HAS_SQL]
-    b .Lvsc_ok
-26: stp xzr, xzr, [x0, #HVI_SQL]
-    str xzr, [x0, #HVI_HAS_SQL]
 
 .Lvsc_ok:
     mov x0, #0
@@ -5837,37 +6598,54 @@ hl_check_root_hdrs_cb:
     add sp, sp, #176
     ret
 
-// hl_validate_old_schema(x0=DB *db) -> 0 if sqlite_master is engine-openable, else NOT_MINE
+// hl_validate_old_schema_diag(x0=DB *db, x1=STR *diag_out)
+// Exact 4-pass port of fsqlite-core-0.4.10 reload_schema_diag (+ pre-walk page 1 / short-read check + Pass 5 rootpage hdr check).
+// Returns:
+//   0        = sqlite_master is engine-openable
+//   1        = confirmed malformed schema (if diag_out != 0, *diag_out = "database disk image is malformed: ...")
+//   NOT_MINE = unrecognized / conservative refusal (*diag_out untouched)
 .p2align 2
-hl_validate_old_schema:
-    stp x29, x30, [sp, #-96]!
+hl_validate_old_schema_diag:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..143]:  HCD (48B)
+    // [sp, #144]:      defer_hvi (HVI* or 0)
+    // [sp, #152..167]: defer_tname (STR)
+    // [sp, #168..183]: defer_bad_col (STR)
+    // [sp, #184]:      diag_out (STR* or 0)
     mov x19, x0                     // DB*
+    str x1, [sp, #184]              // diag_out
+    str xzr, [sp, #144]
 
-    // Fast path: db_old_schema accepts standard historical schemas, then ALWAYS verify every table & index rootpage header byte!
+    // Fast path: db_old_schema accepts standard historical schemas (sqlite_master only; matches fsqlite reload_schema!)
     bl SYM(db_old_schema)
-    cbnz x0, 100f
+    cbz x0, .Lvos_ok
+100:
+
+    // Pre-walk check of sqlite_master B-tree pages (short read / bad B-tree page type flag!)
     mov x0, x19
     mov w1, #1
-    ADDR x2, hl_check_root_hdrs_cb
-    mov x3, x19
-    bl SYM(tree_walk)
-    cbz x0, .Lvos_ok
-    b .Lvos_fail
-100:
+    mov x2, #0
+    ldr x3, [sp, #184]
+    bl hl_vsch_check_master_tree
+    cbnz x0, .Lvos_ret
 
     // General validator matching fsqlite reload_schema_diag (handles custom indexes & leaf-aliased roots!)
     mov x0, #HVS_SIZE
     bl SYM(arena_alloc)
     mov x20, x0                     // HVS*
     str x19, [x20, #HVS_DB]
+    ldr x9, [sp, #184]
+    str x9, [x20, #HVS_DIAG]
 
     ldr x21, [x19, #DB_PAGE_COUNT]
-    cbz x21, .Lvos_fail
+    cbz x21, .Lvos_nm
     add x22, x21, #8
     lsr x22, x22, #3                // bitmap bytes
     mov x0, x22
@@ -5880,11 +6658,14 @@ hl_validate_old_schema:
     mov w9, #2
     strb w9, [x0]
 
-    // Collect freelist pages from page 1 header (offset 32: trunk, 36: count)
+    // Collect freelist pages & largest_root_page from page 1 header (offset 32: trunk, 36: count, 52: largest_root)
     mov x0, x19
     mov w1, #1
     bl SYM(db_page)
-    cbz x0, .Lvos_fail
+    cbz x0, .Lvos_nm
+    ldr w9, [x0, #52]
+    rev w9, w9
+    str x9, [x20, #HVS_LARGEST_ROOT]
     ldr w23, [x0, #32]
     rev w23, w23                    // first_trunk
     ldr w24, [x0, #36]
@@ -5942,71 +6723,262 @@ hl_validate_old_schema:
 12: add x26, x26, #1
     b 1b
 
-2:  // Pass 1: walk sqlite_master
+2:  // Pass 1: walk sqlite_master (validates records, tables, views, unsupported types; queues indexes)
     mov x0, x19
     mov w1, #1
     ADDR x2, hl_vsch_cb
     mov x3, x20
     bl SYM(tree_walk)
-    cbnz x0, .Lvos_fail
+    cbz x0, 25f
+    ldr x9, [x20, #HVS_DIAG_SET]
+    cbnz x9, .Lvos_diag
+    b .Lvos_nm
 
-    // Pass 2: validate every index against collected tables (exact implicit autoindex slot binding + explicit index DDL)
+25: // Pass 2: validate every index in sqlite_master row order (exact fsqlite bind_pass2_indexes!)
     ldp x21, x22, [x20, #(HVS_INDEXES + HV_P)]
     mov x23, #0
 3:  cmp x23, x22
     b.hs 4f
-    mov x9, #HVI_SIZE
-    madd x24, x23, x9, x21          // HVI*
-    // Find parent table in HVS_TABLES
+    add x24, x21, x23, lsl #6       // HVI_SIZE = 64
+
+    // 2.1 Check duplicate index name in HVS_IDX_NAMES (ci)
+    ldp x25, x26, [x20, #(HVS_IDX_NAMES + HV_P)]
+    mov x27, #0
+301: cmp x27, x26
+    b.hs 303f
+    add x28, x25, x27, lsl #4
+    ldp x0, x1, [x28]
+    ldp x2, x3, [x24, #HVI_NAME]
+    bl hl_str_eq_ci
+    cbz x0, 302f
+    // Duplicate index entry diagnostic!
+    ldr x25, [sp, #184]
+    cbz x25, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_dupi
+    ldp x0, x1, [x28]               // prev name
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_andq
+    ldp x0, x1, [x24, #HVI_NAME]    // cur name
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x26
+    mov x1, x25
+    bl SYM(out_taken)
+    b .Lvos_diag
+302: add x27, x27, #1
+    b 301b
+303: add x0, x20, #HVS_IDX_NAMES
+    mov x1, #16
+    bl hl_vec_push
+    ldp x9, x10, [x24, #HVI_NAME]
+    stp x9, x10, [x0]
+
+    // 2.2 Check duplicate schema name in HVS_NAMES (index colliding with table/view -> NOT_MINE)
+    ldp x25, x26, [x20, #(HVS_NAMES + HV_P)]
+    mov x27, #0
+305: cmp x27, x26
+    b.hs 307f
+    add x28, x25, x27, lsl #4
+    ldp x0, x1, [x28]
+    ldp x2, x3, [x24, #HVI_NAME]
+    bl hl_str_eq_ci
+    cbnz x0, .Lvos_nm
+    add x27, x27, #1
+    b 305b
+307: add x0, x20, #HVS_NAMES
+    mov x1, #16
+    bl hl_vec_push
+    ldp x9, x10, [x24, #HVI_NAME]
+    stp x9, x10, [x0]
+
+    // 2.3 Claim rootpage for index
+    mov x0, x20
+    mov x1, #1                      // is_index = 1 ("index")
+    ldp x2, x3, [x24, #HVI_NAME]
+    ldr x4, [x24, #HVI_ROOT]
+    bl hl_vsch_claim_root
+    cbnz x0, .Lvos_ret
+
+    // 2.4 Find parent table in HVS_TABLES (ci)
     ldp x25, x26, [x20, #(HVS_TABLES + HV_P)]
-    mov x9, #0
-31: cmp x9, x26
-    b.hs .Lvos_fail                 // orphan index -> malformed!
-    stp x9, xzr, [sp, #-16]!
+    mov x27, #0
+31: cmp x27, x26
+    b.hs 315f
     mov x10, #HVT_SIZE
-    madd x11, x9, x10, x25
-    ldp x0, x1, [x11, #HVT_NAME]
+    madd x28, x27, x10, x25
+    ldp x0, x1, [x28, #HVT_NAME]
     ldp x2, x3, [x24, #HVI_TBL]
     bl hl_str_eq_ci
-    ldp x9, xzr, [sp], #16
     cbnz x0, 32f
-    add x9, x9, #1
+    add x27, x27, #1
     b 31b
-32: mov x10, #HVT_SIZE
-    madd x25, x9, x10, x25          // HVT* parent table
+315: // Orphan index -> missing ordinary table diagnostic!
+    ldr x25, [sp, #184]
+    cbz x25, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_idx1
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_misst
+    ldp x0, x1, [x24, #HVI_TBL]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x26
+    mov x1, x25
+    bl SYM(out_taken)
+    b .Lvos_diag
+
+32: mov x25, x28                    // x25 = HVT* parent table
     ldr x9, [x24, #HVI_HAS_SQL]
     cbnz x9, 33f
-    // Implicit autoindex (sql IS NULL): must be canonical sqlite_autoindex_<tbl>_<ordinal>, 1 <= ordinal <= HVT_SLOTS, bound once!
+
+    // 2.5 Implicit autoindex (sql IS NULL)
     ldp x0, x1, [x24, #HVI_NAME]
     ldp x2, x3, [x25, #HVT_NAME]
     bl hl_parse_autoindex_ordinal
-    cbz x0, .Lvos_fail
+    cbz x0, .Lvos_nm
+    mov x26, x0                     // ordinal (1-based)
     ldr x9, [x25, #HVT_SLOTS]
-    cmp x0, x9
-    b.hi .Lvos_fail                 // nonexistent declaration slot!
-    sub x10, x0, #1
+    cmp x26, x9
+    b.ls 325f
+    // Nonexistent declaration slot diagnostic!
+    ldr x27, [sp, #184]
+    cbz x27, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x28, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_imp1
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_imp2
+    mov x0, x26
+    bl SYM(out_u64)
+    HL_PUT hl_dg_ontbl
+    ldp x0, x1, [x25, #HVT_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x28
+    mov x1, x27
+    bl SYM(out_taken)
+    b .Lvos_diag
+325: sub x10, x26, #1
     mov x11, #1
     lsl x11, x11, x10
     ldr x12, [x25, #HVT_BOUND_MASK]
     tst x12, x11
-    b.ne .Lvos_fail                 // duplicate implicit autoindex slot!
+    b.ne .Lvos_nm                   // duplicate implicit slot -> NOT_MINE
     orr x12, x12, x11
     str x12, [x25, #HVT_BOUND_MASK]
     b 39f
-33: // Explicit index: must NOT collide with any logical implicit autoindex slot of parent table!
+
+33: // 2.6 Explicit index: check collision against ANY table's logical implicit autoindex slots!
+    ldp x26, x27, [x20, #(HVS_TABLES + HV_P)]
+    mov x28, #0
+331: cmp x28, x27
+    b.hs 34f
+    mov x9, #HVT_SIZE
+    madd x10, x28, x9, x26
+    stp x26, x27, [sp, #-16]!
+    stp x28, x10, [sp, #-16]!
     ldp x0, x1, [x24, #HVI_NAME]
-    ldp x2, x3, [x25, #HVT_NAME]
+    ldp x2, x3, [x10, #HVT_NAME]
     bl hl_parse_autoindex_ordinal
-    cbz x0, 34f
-    ldr x9, [x25, #HVT_SLOTS]
+    ldp x28, x10, [sp], #16
+    ldp x26, x27, [sp], #16
+    cbz x0, 332f
+    ldr x9, [x10, #HVT_SLOTS]
     cmp x0, x9
-    b.ls .Lvos_fail                 // collides with logical implicit autoindex!
-34: ldp x0, x1, [x24, #HVI_SQL]
-    add x2, x24, #HVI_NAME
-    add x3, x24, #HVI_TBL
-    add x4, x25, #HVT_COLS
-    bl hl_check_index_sql
-    cbnz x0, .Lvos_fail
+    b.hi 332f
+    // Explicit index collides with logical implicit index!
+    mov x26, x0                     // ordinal
+    mov x27, x10                    // colliding HVT*
+    ldr x28, [sp, #184]
+    cbz x28, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_exp1
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_exp2
+    HL_PUT hl_s_auto_pfx
+    ldp x0, x1, [x27, #HVT_NAME]
+    bl SYM(out_bytes)
+    HL_PUT_C '_'
+    mov x0, x26
+    bl SYM(out_u64)
+    HL_PUT hl_dg_bq
+    mov x0, x25
+    mov x1, x28
+    bl SYM(out_taken)
+    b .Lvos_diag
+332: add x28, x28, #1
+    b 331b
+
+34: // Parse CREATE INDEX SQL with full diagnostic classification
+    mov x0, x24                     // HVI*
+    add x1, x25, #HVT_COLS          // parent tbl_cols
+    add x2, sp, #96                 // HCD out
+    bl hl_check_index_sql_diag
+    cbz x0, 39f
+    tbnz x0, #63, .Lvos_nm          // NOT_MINE (expression index)
+    cmp x0, #1
+    b.ne 35f
+    // rc == 1: could not parse CREATE INDEX SQL
+    ldr x27, [sp, #184]
+    cbz x27, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x28, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_parse
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x28
+    mov x1, x27
+    bl SYM(out_taken)
+    b .Lvos_diag
+
+35: cmp x0, #2
+    b.ne 36f
+    // rc == 2: declares index `<decl_idx>` on table `<decl_tbl>` instead of `<tbl>`
+    ldr x27, [sp, #184]
+    cbz x27, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x28, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_decl1
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_decl2
+    ldp x0, x1, [sp, #(96 + HCD_DECL_IDX)]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_decl3
+    ldp x0, x1, [sp, #(96 + HCD_DECL_TBL)]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_decl4
+    ldp x0, x1, [x24, #HVI_TBL]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x28
+    mov x1, x27
+    bl SYM(out_taken)
+    b .Lvos_diag
+
+36: // rc == 3: defer missing column to Pass 4 (keep first!)
+    ldr x9, [sp, #144]
+    cbnz x9, 39f
+    str x24, [sp, #144]             // defer_hvi
+    ldp x9, x10, [x25, #HVT_NAME]
+    stp x9, x10, [sp, #152]         // defer_tname
+    ldp x9, x10, [sp, #(96 + HCD_BAD_COL)]
+    stp x9, x10, [sp, #168]         // defer_bad_col
+
 39: add x23, x23, #1
     b 3b
 
@@ -6014,30 +6986,337 @@ hl_validate_old_schema:
     ldp x21, x22, [x20, #(HVS_TABLES + HV_P)]
     mov x23, #0
 41: cmp x23, x22
-    b.hs .Lvos_ok
+    b.hs 5f
     mov x9, #HVT_SIZE
     madd x24, x23, x9, x21
-    ldr x9, [x24, #HVT_SLOTS]
-    mov x10, #1
-    lsl x10, x10, x9
-    sub x10, x10, #1                // expected mask (1 << slots) - 1
-    ldr x11, [x24, #HVT_BOUND_MASK]
-    cmp x11, x10
-    b.ne .Lvos_fail                 // missing implicit autoindex slot!
-    add x23, x23, #1
+    ldr x25, [x24, #HVT_SLOTS]
+    ldr x26, [x24, #HVT_BOUND_MASK]
+    mov x27, #0
+42: cmp x27, x25
+    b.hs 43f
+    mov x9, #1
+    lsl x9, x9, x27
+    tst x26, x9
+    b.ne 425f
+    // Missing implicit autoindex slot (x27 + 1)!
+    ldr x28, [sp, #184]
+    cbz x28, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_mslot1
+    add x0, x27, #1
+    bl SYM(out_u64)
+    HL_PUT hl_dg_mslot2
+    ldp x0, x1, [x24, #HVT_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x21
+    mov x1, x28
+    bl SYM(out_taken)
+    b .Lvos_diag
+425: add x27, x27, #1
+    b 42b
+43: add x23, x23, #1
     b 41b
 
+5:  // Pass 4: deferred missing column in explicit index
+    ldr x24, [sp, #144]             // defer_hvi
+    cbz x24, 6f
+    ldr x27, [sp, #184]
+    cbz x27, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x28, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_invx1
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_decl3
+    ldp x0, x1, [x24, #HVI_TBL]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_invx2
+    ldp x0, x1, [sp, #168]          // defer_bad_col
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_invx3
+    ldp x0, x1, [sp, #152]          // defer_tname
+    bl SYM(out_bytes)
+    mov x0, x28
+    mov x1, x27
+    bl SYM(out_taken)
+    b .Lvos_diag
+
+6:
 .Lvos_ok:
     mov x0, #0
     b .Lvos_ret
-.Lvos_fail:
+.Lvos_diag:
+    mov x0, #1
+    b .Lvos_ret
+.Lvos_nm:
     mov x0, #NOT_MINE
 .Lvos_ret:
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
+
+// hl_validate_old_schema(x0=DB *db) -> 0 if sqlite_master is engine-openable AND rootpage headers valid, else NOT_MINE
+.p2align 2
+hl_validate_old_schema:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #0
+    bl hl_validate_old_schema_diag
+    cbnz x0, 9f
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, hl_check_root_hdrs_cb
+    mov x3, x19
+    bl SYM(tree_walk)
+    cbz x0, 8f
+9:  mov x0, #NOT_MINE
+8:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// hl_ir_collect_cb(x0=ROW *row, x1=ctx { HVEC tbls (24B); HVEC idxs (24B) }):
+// Collects sqlite_master tables {STR name, u64 root} (24B) and indexes {STR name, STR tbl, u64 root} (40B).
+.p2align 2
+hl_ir_collect_cb:
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..151]: DB_VAL[5]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #(5 * DV_SIZE)
+    bl hl_memzero
+    mov x0, x19
+    add x1, sp, #32
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, hl_t_table
+    mov x3, #hl_t_table_len
+    bl hl_str_eq_ci
+    cbz x0, 1f
+    mov x0, x20                     // &tbls
+    mov x1, #24
+    bl hl_vec_push
+    ldp x9, x10, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [x0]
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str x9, [x0, #16]
+    b 8f
+1:  ldp x0, x1, [sp, #(32 + 0 * DV_SIZE + DV_PTR)]
+    ADDR x2, hl_t_index
+    mov x3, #hl_t_index_len
+    bl hl_str_eq_ci
+    cbz x0, 8f
+    add x0, x20, #24                // &idxs
+    mov x1, #40
+    bl hl_vec_push
+    ldp x9, x10, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [x0]
+    ldp x9, x10, [sp, #(32 + 2 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [x0, #16]
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    str x9, [x0, #32]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+
+// hl_diagnose_integrity_root_pages(x0=DB *db, x1=STR *diag_out) -> 0 ok, 1 bad B-tree page type (*diag_out set), NOT_MINE error
+// Matches fsqlite-core::validate_database_integrity (damaged_rest.rt::diagnose_integrity_root_pages).
+.p2align 2
+hl_diagnose_integrity_root_pages:
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..119]:  HVEC tbls (24B)
+    // [sp, #120..143]: HVEC idxs (24B)
+    mov x19, x0                     // db
+    mov x20, x1                     // diag_out
+    add x0, sp, #96
+    mov x1, #48
+    bl hl_memzero
+
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, hl_ir_collect_cb
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, .Lir_nm
+
+    ldp x21, x22, [sp, #96]         // tbls.p, tbls.n
+    mov x23, #0                     // ti
+.Lir_tloop:
+    cmp x23, x22
+    b.hs .Lir_ok
+    mov x9, #24
+    madd x24, x23, x9, x21          // &tbls[ti]
+    ldr x25, [x24, #16]             // tr
+    cbz x25, .Lir_iloop_init
+    cmp x25, #1
+    b.eq .Lir_iloop_init
+    tbnz x25, #63, .Lir_nm
+    ldr x9, [x19, #DB_PAGE_COUNT]
+    cmp x25, x9
+    b.hi .Lir_nm
+    mov x0, x19
+    mov w1, w25
+    bl SYM(db_page)
+    cbz x0, .Lir_nm
+    ldrb w26, [x0]
+    cmp w26, #0x02
+    b.eq .Lir_iloop_init
+    cmp w26, #0x05
+    b.eq .Lir_iloop_init
+    cmp w26, #0x0a
+    b.eq .Lir_iloop_init
+    cmp w26, #0x0d
+    b.eq .Lir_iloop_init
+    // Invalid table root page type!
+    ADDR x9, SYM(g_ctx)
+    ldr x27, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_ir_tbl
+    ldp x0, x1, [x24]
+    bl SYM(out_bytes)
+    HL_PUT hl_ir_mid
+    mov x0, x25
+    bl SYM(out_u64)
+    HL_PUT hl_ir_end
+    ADDR x9, hl_hex_lo
+    lsr w10, w26, #4
+    ldrb w0, [x9, x10]
+    bl hl_out_ch
+    ADDR x9, hl_hex_lo
+    and w10, w26, #15
+    ldrb w0, [x9, x10]
+    bl hl_out_ch
+    mov x0, x27
+    mov x1, x20
+    bl SYM(out_taken)
+    b .Lir_diag
+
+.Lir_iloop_init:
+    ldp x25, x26, [sp, #120]        // idxs.p, idxs.n
+    mov x27, #0                     // ii
+.Lir_iloop:
+    cmp x27, x26
+    b.hs .Lir_tnext
+    mov x9, #40
+    madd x28, x27, x9, x25          // &idxs[ii]
+    ldp x0, x1, [x28, #16]          // idx.tbl
+    ldp x2, x3, [x24]               // tbl.name
+    bl hl_str_eq_ci
+    cbz x0, .Lir_inext
+    ldr x9, [x28, #32]              // ir
+    cbz x9, .Lir_inext
+    tbnz x9, #63, .Lir_nm
+    ldr x10, [x19, #DB_PAGE_COUNT]
+    cmp x9, x10
+    b.hi .Lir_nm
+    stp x25, x26, [sp, #-16]!
+    mov x25, x9                     // save ir
+    mov x0, x19
+    mov w1, w9
+    bl SYM(db_page)
+    cbz x0, .Lir_nm_pop
+    cmp x25, #1
+    mov x10, #100
+    csel x10, x10, xzr, eq
+    ldrb w26, [x0, x10]
+    cmp w26, #0x02
+    b.eq .Lir_iok_pop
+    cmp w26, #0x05
+    b.eq .Lir_iok_pop
+    cmp w26, #0x0a
+    b.eq .Lir_iok_pop
+    cmp w26, #0x0d
+    b.eq .Lir_iok_pop
+    // Invalid index root page type!
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_ir_idx
+    ldp x0, x1, [x28]
+    bl SYM(out_bytes)
+    HL_PUT hl_ir_mid
+    mov x0, x25
+    bl SYM(out_u64)
+    HL_PUT hl_ir_end
+    ADDR x9, hl_hex_lo
+    lsr w10, w26, #4
+    ldrb w0, [x9, x10]
+    bl hl_out_ch
+    ADDR x9, hl_hex_lo
+    and w10, w26, #15
+    ldrb w0, [x9, x10]
+    bl hl_out_ch
+    mov x0, x21
+    mov x1, x20
+    bl SYM(out_taken)
+    add sp, sp, #16
+    b .Lir_diag
+.Lir_iok_pop:
+    ldp x25, x26, [sp], #16
+.Lir_inext:
+    add x27, x27, #1
+    b .Lir_iloop
+.Lir_nm_pop:
+    add sp, sp, #16
+    b .Lir_nm
+.Lir_tnext:
+    add x23, x23, #1
+    b .Lir_tloop
+
+.Lir_ok:
+    mov x0, #0
+    b .Lir_ret
+.Lir_diag:
+    mov x0, #1
+    b .Lir_ret
+.Lir_nm:
+    mov x0, #NOT_MINE
+.Lir_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
     ret
 
 // hl_skip_json_val(x0=cur, x1=end) -> new cur past one JSON value (or 0 on error)
@@ -6231,12 +7510,17 @@ hl_scan_jl_line_meta:
     b 271b
 272: mov x0, x10
     sub x1, x11, x10
+    stp x0, x1, [x21, #HJM_RAW_UPD]
     add x2, sp, #64
     add x3, sp, #72
     bl hl_legacy_ts_text
     cbz x0, 4f
     ldr x0, [sp, #64]
     ldr w1, [sp, #72]
+    str x0, [x21, #HJM_RAW_SEC]
+    str w1, [x21, #HJM_RAW_NS]
+    mov x9, #1
+    str x9, [x21, #HJM_HAS_RAW_UPD]
     bl hl_date_micros
     str x0, [x21, #HJM_UPD_MICROS]
     b 4f
@@ -6642,10 +7926,38 @@ hl_audit_stale:
     // [sp, #96]:     cur_jl_idx (used in loop 33)
     mov x19, x0                     // hl
 
-    // 1. Verify old schema is engine-openable via hl_validate_old_schema
+    // 1. Verify old schema is engine-openable via hl_validate_old_schema_diag
     add x0, x19, #HL_DB
-    bl hl_validate_old_schema
+    add x1, x19, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    ldr x9, [x19, #HL_WAL_UNINDEXED]
+    cbz x9, 12f
+    // Unindexed WAL: for 32-byte frame-free WAL outside doctor audit, report exact private-recovery failure!
+    ldr x10, [x19, #HL_MIG_WOULD_RUN]
+    cbnz x10, 11f
+    ldr x10, [x19, #HL_WAL_SIZE]
+    cmp x10, #HL_WAL_HDR_SZ
+    b.ne 11f
+    cmp x0, #1
+    b.eq .Lhas_pr_sch
     cbnz x0, .Lhas_nm
+    add x0, x19, #HL_DB
+    add x1, x19, #HL_DIAG_ERR
+    bl hl_diagnose_integrity_root_pages
+    cmp x0, #1
+    b.eq .Lhas_pr_int
+    cbnz x0, .Lhas_nm
+    b 15f
+11: cbnz x0, .Lhas_nm
+    b 15f
+12: cbz x0, 15f
+    cmp x0, #1
+    b.ne .Lhas_nm
+    ldr x9, [x19, #HL_MIG_WOULD_RUN]
+    cbnz x9, .Lhas_nm
+    mov x0, #3                      // audit_rc 3 = malformed schema diagnostic in HL_DIAG_ERR!
+    b .Lhas_ret
+15:
 
     // 2. Walk sqlite_master (root = 1) to locate tables and check v13..18 reviewed migration
     add x0, x19, #HL_DB
@@ -6704,6 +8016,49 @@ hl_audit_stale:
     bl hl_col_find
     tbnz x0, #63, .Lhas_no_iss_tbl
 
+    // 3.5 Check root pages of labels, dependencies, comments, issues (in schema_heal.rs read_legacy_issues order)
+    // for zeroed B-tree page-type byte (0x00 -> fsqlite OpenRead failed: could not open storage cursor on root page N)!
+    ldr x9, [x19, #HL_MIG_WOULD_RUN]
+    cbnz x9, 205f
+    ldr x9, [x19, #HL_WAL_UNINDEXED]
+    cbnz x9, 205f
+    ldr w20, [x19, #HL_RT_LABELS]
+    cmp w20, #2
+    b.lo 201f
+    add x0, x19, #HL_DB
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, .Lhas_nm
+    ldrb w9, [x0]
+    cbz w9, .Lhas_openread
+201: ldr w20, [x19, #HL_RT_DEPS]
+    cmp w20, #2
+    b.lo 202f
+    add x0, x19, #HL_DB
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, .Lhas_nm
+    ldrb w9, [x0]
+    cbz w9, .Lhas_openread
+202: ldr w20, [x19, #HL_RT_COMMENTS]
+    cmp w20, #2
+    b.lo 203f
+    add x0, x19, #HL_DB
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, .Lhas_nm
+    ldrb w9, [x0]
+    cbz w9, .Lhas_openread
+203: ldr w20, [x19, #HL_RT_ISSUES]
+    cmp w20, #2
+    b.lo 205f
+    add x0, x19, #HL_DB
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, .Lhas_nm
+    ldrb w9, [x0]
+    cbz w9, .Lhas_openread
+205:
     // 4. Read labels, dependencies, comments, dirty_issues (in schema_heal.rs order!)
     ldr w20, [x19, #HL_RT_LABELS]
     cbz w20, 21f
@@ -6855,7 +8210,7 @@ hl_audit_stale:
     str x9, [x19, #HL_JL_ISS_CNT]
     // Allocate HJM[S_COUNT] for raw unclamped updated_at & original_size presence
     add x0, x9, #1
-    lsl x0, x0, #4
+    lsl x0, x0, #6
     bl SYM(arena_alloc)
     str x0, [x19, #HL_JL_META]
     // Walk raw JSONL lines in lockstep with S_ISSUES[0..S_COUNT), checking empty/dup IDs & extracting meta!
@@ -6924,7 +8279,7 @@ hl_audit_stale:
 287: // Scan raw line for unclamped updated_at & original_size presence
     ldp x0, x1, [sp, #80]
     ldr x2, [x19, #HL_JL_META]
-    add x2, x2, x21, lsl #4
+    add x2, x2, x21, lsl #6
     mov x3, x22
     bl hl_scan_jl_line_meta
     // Track if raw_upd_micros < created_micros (jsonl_read clamped updated_at!)
@@ -6932,7 +8287,7 @@ hl_audit_stale:
     ldr w1, [x22, #I_CREATED_NS]
     bl hl_date_micros
     ldr x9, [x19, #HL_JL_META]
-    add x9, x9, x21, lsl #4
+    add x9, x9, x21, lsl #6
     ldr x10, [x9, #HJM_UPD_MICROS]
     cmp x10, x0
     b.ge 288f
@@ -7000,7 +8355,7 @@ hl_audit_stale:
     // Content-equivalent (with unclamped updated_at & original_size presence)?
     ldr x9, [sp, #96]               // jl_idx
     ldr x10, [x19, #HL_JL_META]
-    add x10, x10, x9, lsl #4
+    add x10, x10, x9, lsl #6
     ldp x2, x3, [x10]               // x2 = jl_raw_upd_micros, x3 = jl_has_orig_sz
     mov x0, x24
     mov x1, x25
@@ -7012,7 +8367,7 @@ hl_audit_stale:
     bl hl_date_micros
     ldr x9, [sp, #96]
     ldr x10, [x19, #HL_JL_META]
-    add x10, x10, x9, lsl #4
+    add x10, x10, x9, lsl #6
     ldr x11, [x10, #HJM_UPD_MICROS]
     cmp x0, x11
     cset x26, gt                    // x26 = db_newer (0 or 1)
@@ -7064,9 +8419,26 @@ hl_audit_stale:
     orr x9, x9, x11
     orr x9, x9, x12
     cbnz x9, .Lhas_refused
+    // Final safety check before clean rebuild: verify all rootpage headers are valid B-tree types
+    add x0, x19, #HL_DB
+    mov w1, #1
+    ADDR x2, hl_check_root_hdrs_cb
+    add x3, x19, #HL_DB
+    bl SYM(tree_walk)
+    cbnz x0, .Lhas_nm
     mov x0, #0                      // CLEAN!
     b .Lhas_ret
 
+.Lhas_openread:
+    str x20, [x19, #HL_OPENREAD_PAGE]
+    mov x0, #4
+    b .Lhas_ret
+.Lhas_pr_sch:
+    mov x0, #5
+    b .Lhas_ret
+.Lhas_pr_int:
+    mov x0, #6
+    b .Lhas_ret
 .Lhas_no_iss_tbl:
     ADDR x9, hl_ref_noiss
     mov x10, #hl_ref_noiss_len
@@ -7280,6 +8652,253 @@ hl_emit_pm_unknown_notice:
     ADDR x1, SYM(g_notice)
     bl SYM(out_taken)
     ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// hl_emit_schema_diag_fault(x0=HL_CTX *hl)
+// Emits exact br 0.7.6 fault (+ sync_merge_pending_unknown warning + exact lock footprint) for HL_DIAG_ERR!
+// Leaves CTX_FAULT unset (so caller falls through to NOT_MINE cleanly) if locks fail or non-fast-open RO.
+.p2align 2
+hl_emit_schema_diag_fault:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR tmp_msg
+    // [sp, #64..79]: STR insp_err
+    mov x19, x0                     // hl
+    ldr x9, [x19, #HL_EMIT_FAULT]
+    cbz x9, .Lhsd_ret
+    ldr x9, [x19, #(HL_DIAG_ERR + 8)]
+    cbz x9, .Lhsd_ret
+    ldr x20, [x19, #HL_SU]          // su
+    ldr x21, [x19, #HL_CF]          // cf
+
+    // Case 1: --no-db write (Branch 1) -> HOLD_TWO + SYNC_CONFLICT("Refusing no-DB mutation ...: Database error: " + diag)
+    ldr x9, [x19, #HL_NO_DB]
+    cbz x9, 10f
+    mov x0, x20
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, .Lhsd_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_sc_nodb
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_sync_conflict)
+    mov x1, x22
+    bl SYM(fault_keep)
+    b .Lhsd_ret
+
+10: // Case 2: !HCF_RO_FAST: only mutating commands (RF_DISP_REFUSE) refuse storage open;
+    // non-fast-open reads (config list/get, gate list, capacity exemptions, audit log/summary) do not.
+    tbnz x21, #1, 20f               // HCF_RO_FAST
+    bl SYM(open_refused_disposition)
+    cmp x0, #1                      // RF_DISP_REFUSE
+    b.ne .Lhsd_ret
+    mov x0, x20
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, .Lhsd_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_sc_open
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_sync_conflict)
+    mov x1, x22
+    bl SYM(fault_keep)
+    b .Lhsd_ret
+
+20: // Case 3: HCF_RO_FAST -> CMD_SYNC (sync --status) takes HOLD_TWO; all other RO commands take ZERO write locks!
+    ldr x9, [x19, #HL_CMD_ID]
+    cmp x9, #CMD_SYNC
+    b.ne 21f
+    mov x0, x20
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, .Lhsd_ret
+    b 22f
+21: bl hl_fast_open_disabled
+    cbnz x0, .Lhsd_ret
+
+22: // Build insp_err = "Database error: " + HL_DIAG_ERR
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_db_pfx
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #64
+    bl SYM(out_taken)
+
+    // Emit sync_merge_pending_unknown warning (JSON or text) into g_notice!
+    bl SYM(error_is_json)
+    cbz x0, 23f
+    HL_PUT hl_pmu_j1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_quoted)
+    HL_PUT hl_pmu_j2
+    b 24f
+23: HL_PUT hl_pmu_t1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    HL_PUT hl_pmu_t2
+24: mov x0, x22
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+
+    // Emit DATABASE_ERROR via fault_keep!
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(error_database)
+    mov x1, x22
+    bl SYM(fault_keep)
+
+.Lhsd_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// hl_emit_diag_pm_notice(x0=HL_CTX *hl)
+// Emits sync_merge_pending_unknown warning with "Database error: " + HL_DIAG_ERR into g_notice (without failing).
+.p2align 2
+hl_emit_diag_pm_notice:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]: STR insp_err
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_db_pfx
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #32
+    bl SYM(out_taken)
+    bl SYM(error_is_json)
+    cbz x0, 1f
+    HL_PUT hl_pmu_j1
+    ldp x0, x1, [sp, #32]
+    bl SYM(out_quoted)
+    HL_PUT hl_pmu_j2
+    b 2f
+1:  HL_PUT hl_pmu_t1
+    ldp x0, x1, [sp, #32]
+    bl SYM(out_bytes)
+    HL_PUT hl_pmu_t2
+2:  mov x0, x20
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// hl_emit_obs_unindexed_fault(x0=HL_CTX *hl)
+// Emits sync_merge_pending_unknown + DATABASE_ERROR (database is busy / recovery in progress) for
+// observational startup (sync --status or fixed-RO list) on a stale schema beside an unindexed 32B WAL.
+.p2align 2
+hl_emit_obs_unindexed_fault:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldr x9, [x19, #HL_EMIT_FAULT]
+    cbz x9, 9f
+    ldr x9, [x19, #HL_WAL_SIZE]
+    cmp x9, #HL_WAL_HDR_SZ
+    b.ne 9f
+    ldr x20, [x19, #HL_SU]
+    ldr x9, [x19, #HL_CMD_ID]
+    cmp x9, #CMD_SYNC
+    b.ne 1f
+    mov x0, x20
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, 9f
+    b 2f
+1:  bl hl_fast_open_disabled
+    cbnz x0, 9f
+2:  mov x0, x19
+    bl hl_emit_pm_unknown_notice
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    bl SYM(error_database_busy_recovery)
+    mov x1, x21
+    bl SYM(fault_keep)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// hl_emit_nodb_unindexed_fault(x0=HL_CTX *hl)
+// Emits exact SYNC_CONFLICT for --no-db mutations beside an unindexed WAL:
+//   - SHM absent (DB_SHM.p == 0): "unable to open database file: '<canon_db_path>'"
+//   - SHM present (DB_SHM.p != 0) & 32B WAL (no unvalidated frames): "database is busy (recovery in progress). The WAL index ..."
+.p2align 2
+hl_emit_nodb_unindexed_fault:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]: STR canon_db
+    // [sp, #64..79]: STR msg
+    mov x19, x0                     // hl
+    ldr x20, [x19, #HL_SU]          // su
+    ldr x21, [x19, #(HL_DB + DB_SHM)]
+    cbz x21, 1f
+    // SHM present: only emit BusyRecovery if WAL has no frames (wal.n == 32; avoids masking corrupt frame errors!)
+    ldr x9, [x19, #(HL_DB + DB_WAL + 8)]
+    cmp x9, #HL_WAL_HDR_SZ
+    b.ne 9f
+1:  mov x0, x20
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    cbnz x21, 2f
+    // SHM absent -> unable to open database file: '<canon_db_path>'
+    ldr x0, [x20, #SU_DB]
+    add x1, sp, #48
+    bl SYM(policy_canonical_path)
+    cbz x0, 15f
+    ldp x9, x10, [x20, #SU_DB]
+    stp x9, x10, [sp, #48]
+15: HL_PUT hl_dg_sc_nodb
+    HL_PUT hl_dg_unopen1
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_unopen2
+    b 3f
+2:  // SHM present -> database is busy (recovery in progress). The WAL index (...)
+    HL_PUT hl_dg_sc_nodb
+    HL_PUT hl_dg_busy_wal
+3:  mov x0, x22
+    add x1, sp, #64
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_sync_conflict)
+    mov x1, x22
+    bl SYM(fault_keep)
+9:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
@@ -7520,7 +9139,32 @@ hl_seed_nodb_cache:
     // Reuse HL_JSONL_SET if already parsed cleanly!
     ldr x9, [x19, #HL_JL_PARSED]
     cbz x9, 2f
-    mov x0, #SET_SIZE
+    // For `show` fallback to --no-db, br parses JSONL directly without clamping updated_at < created_at!
+    ldr x9, [x19, #HL_JL_CLAMPED]
+    cbz x9, 15f
+    ldr x9, [x19, #HL_CMD_ID]
+    cmp x9, #CMD_SHOW
+    b.ne 15f
+    add x9, x19, #HL_JSONL_SET
+    ldp x9, x10, [x9, #S_ISSUES]
+    ldr x11, [x19, #HL_JL_META]
+    mov x12, #0
+14: cmp x12, x10
+    b.hs 15f
+    add x13, x11, x12, lsl #6
+    ldr x14, [x13, #HJM_HAS_RAW_UPD]
+    cbz x14, 145f
+    mov x14, #ISSUE_SIZE
+    madd x15, x12, x14, x9
+    ldp x0, x1, [x13, #HJM_RAW_UPD]
+    stp x0, x1, [x15, #I_UPDATED_AT]
+    ldr x0, [x13, #HJM_RAW_SEC]
+    ldr w1, [x13, #HJM_RAW_NS]
+    str x0, [x15, #I_UPDATED_SEC]
+    str w1, [x15, #I_UPDATED_NS]
+145: add x12, x12, #1
+    b 14b
+15: mov x0, #SET_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
     add x1, x19, #HL_JSONL_SET
@@ -7664,6 +9308,13 @@ hl_rebuild_from_jsonl:
     bl SYM(k_equal)
     cbz x0, .Lhr_again
 
+    // 6b. If a 1..31B torn WAL was present, quarantine it under HOLD_ALL_WRITE BEFORE KEEP_REBUILT (matches br open_storage order!)
+    ldr x9, [x19, #HL_HAS_TORN_WAL]
+    cbz x9, 69f
+    mov x0, x20
+    bl SYM(wal_quarantine_torn_locked)
+    cbnz x0, .Lhr_drop_nm
+69:
     // 7. Commit atomically with KEEP_REBUILT (writes+fsyncs new_tmp -> moves old family to .br_recovery/*.bak -> renames new_tmp -> beads.db; rolls back on error!)
     ADDR x9, SYM(g_keep)
     mov x10, #KEEP_REBUILT
@@ -7681,13 +9332,17 @@ hl_rebuild_from_jsonl:
     bl SYM(hold_drop)
     cbnz x24, .Lhr_nm
 
-    // 8. Clear stale caches and emit exact br rebuild notice to g_notice!
+    // 8. Clear stale caches and append exact br rebuild notice to g_notice (preserving any torn_wal_quarantined warning)!
     str xzr, [x20, #SU_CACHE]
     str xzr, [x20, #SU_OPENED]
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
     ldr x25, [x9, #CTX_OUT_LEN]
-    HL_PUT hl_reb_1
+    ADDR x9, SYM(g_notice)
+    ldp x0, x1, [x9]
+    cbz x1, 81f
+    bl SYM(out_bytes)
+81: HL_PUT hl_reb_1
     ldr x0, [x19, #HL_EFF_VER]
     bl SYM(out_u64)
     HL_PUT hl_reb_2
@@ -7697,9 +9352,14 @@ hl_rebuild_from_jsonl:
     mov x0, x25
     ADDR x1, SYM(g_notice)
     bl SYM(out_taken)
+    bl SYM(changes_done)            // the new database is whole: the command may begin again on it
     mov x0, #0
     b .Lhr_ret
 
+.Lhr_drop_nm:
+    mov x0, x23
+    bl SYM(hold_drop)
+    b .Lhr_nm
 .Lhr_again:
     mov x0, x23
     bl SYM(hold_drop)
@@ -7714,6 +9374,777 @@ hl_rebuild_from_jsonl:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(160 + H_SIZE)
+    ret
+
+// hl_write_all(x0=fd, x1=buf, x2=len) -> 0 ok, -1 err
+.p2align 2
+hl_write_all:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  cbz x21, 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl SYM(sys_write)
+    cmn x0, #E_INTR
+    b.eq 1b
+    tbnz x0, #63, 9f
+    cbz x0, 9f
+    add x20, x20, x0
+    sub x21, x21, x0
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// hl_mkdir_dir(x0=path_cstr) -> 0 ok (created or existing dir), -1 err
+.p2align 2
+hl_mkdir_dir:
+    stp x29, x30, [sp, #-(32 + STAT_STRUCT)]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #0755
+    bl SYM(sys_mkdir)
+    cbz x0, 8f
+    cmn x0, #E_EXIST
+    b.ne 9f
+    mov x0, #AT_FDCWD
+    mov x1, x19
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    tbnz x0, #63, 9f
+    add x9, sp, #32
+    HL_LOAD_MODE w10, x9
+    and w10, w10, #HL_S_IFMT
+    cmp w10, #HL_S_IFDIR
+    b.ne 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #(32 + STAT_STRUCT)
+    ret
+
+// hl_dir_has_entries(x0=path_cstr) -> 0 absent/empty, 1 non-empty, -1 err/non-dir
+.p2align 2
+hl_dir_has_entries:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    tbnz x0, #63, 9f
+    mov x19, x0
+    mov x0, #4096
+    bl SYM(arena_alloc)
+    mov x20, x0
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, #4096
+    bl SYM(sys_entries)
+    tbnz x0, #63, 89f
+    cbz x0, 80f
+    mov x21, x20
+    add x22, x20, x0
+2:  cmp x21, x22
+    b.hs 1b
+    add x9, x21, #DE_NAME
+    ldrb w10, [x9]
+    cmp w10, #'.'
+    b.ne 81f
+    ldrb w10, [x9, #1]
+    cbz w10, 3f
+    cmp w10, #'.'
+    b.ne 81f
+    ldrb w10, [x9, #2]
+    cbnz w10, 81f
+3:  ldrh w10, [x21, #DE_LENGTH]
+    cbz w10, 89f
+    add x21, x21, x10
+    b 2b
+7:  mov x0, #0
+    b 10f
+80: mov x0, x19
+    bl SYM(sys_close)
+    mov x0, #0
+    b 10f
+81: mov x0, x19
+    bl SYM(sys_close)
+    mov x0, #1
+    b 10f
+89: mov x0, x19
+    bl SYM(sys_close)
+9:  mov x0, #-1
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// hl_write_new_file(x0=path_cstr, x1=buf, x2=len, x3=mode) -> 0 ok, -1 err
+.p2align 2
+hl_write_new_file:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x1
+    mov x20, x2
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
+    mov x2, x3
+    bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    mov x21, x0
+    mov x1, x19
+    mov x2, x20
+    bl hl_write_all
+    mov x19, x0
+    mov x0, x21
+    bl SYM(sys_close)
+    cbnz x19, 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// hl_rec_suf(x0=idx 0..8) -> x0=cstr (PIC-safe, no pointer table in RODATA)
+.p2align 2
+hl_rec_suf:
+    cbz x0, 0f
+    cmp x0, #1
+    b.eq 1f
+    cmp x0, #2
+    b.eq 2f
+    cmp x0, #3
+    b.eq 3f
+    cmp x0, #4
+    b.eq 4f
+    cmp x0, #5
+    b.eq 5f
+    cmp x0, #6
+    b.eq 6f
+    cmp x0, #7
+    b.eq 7f
+    ADDR x0, hl_suf_mig
+    ret
+0:  ADDR x0, hl_empty_str
+    ret
+1:  ADDR x0, hl_suf_wal
+    ret
+2:  ADDR x0, hl_suf_shm
+    ret
+3:  ADDR x0, hl_suf_journal
+    ret
+4:  ADDR x0, hl_suf_cert
+    ret
+5:  ADDR x0, hl_suf_cert_head
+    ret
+6:  ADDR x0, hl_suf_gate
+    ret
+7:  ADDR x0, hl_suf_use
+    ret
+
+// hl_write_rec_receipt(x0=HPR *pr, x1=path_cstr, x2=is_failed) -> 0 ok, -1 err
+// Writes br's exact EngineRecoveryReceipt JSON (recovery-prepared.json or recovery-failed.json).
+.p2align 2
+hl_write_rec_receipt:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]: STR json_doc
+    mov x19, x0                     // pr
+    mov x20, x1                     // path_cstr
+    mov x21, x2                     // is_failed
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+
+    HL_PUT hl_rj_1
+    add x9, x19, #HPR_DB_J
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT hl_rj_2
+    add x9, x19, #HPR_BP_J
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT hl_rj_3
+
+    mov x23, #0                     // i = 0..8
+1:  cmp x23, #9
+    b.hs 2f
+    cbz x23, 10f
+    HL_PUT hl_rj_csep
+10: HL_PUT hl_rj_c1
+    mov x0, x23
+    bl hl_rec_suf
+    mov x24, x0
+    bl hl_c_len
+    mov x1, x0
+    mov x0, x24
+    bl SYM(out_bytes)
+    add x24, x19, #HPR_COMP
+    mov x9, #HPRC_SIZE
+    madd x24, x23, x9, x24
+    ldr x9, [x24, #HPRC_PRESENT]
+    cbz x9, 15f
+    HL_PUT hl_rj_cp
+    ldr x0, [x24, #HPRC_LEN]
+    bl SYM(out_u64)
+    HL_PUT hl_rj_cs
+    add x0, x24, #HPRC_HEX
+    mov x1, #64
+    bl SYM(out_bytes)
+    HL_PUT hl_rj_cm
+    ldr x0, [x24, #HPRC_MODE]
+    bl SYM(out_u64)
+    HL_PUT hl_rj_ce
+    b 19f
+15: HL_PUT hl_rj_ca
+19: add x23, x23, #1
+    b 1b
+
+2:  HL_PUT hl_rj_t1
+    cbnz x21, 3f
+    HL_PUT hl_rj_prep_end
+    b 4f
+3:  add x9, x19, #HPR_ERR_J
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT hl_rj_fail_end
+
+4:  mov x0, x22
+    add x1, sp, #64
+    bl SYM(out_taken)
+    mov x0, x20
+    ldp x1, x2, [sp, #64]
+    mov x3, #0644
+    bl hl_write_new_file
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// hl_emit_private_recovery_fail(x0=HL_CTX *hl, x1=uint64_t is_integrity) -> 0 (fault kept), 1 (retry), NOT_MINE
+// Acquires HOLD_TWO, re-checks store_look, writes complete recovery-before backup + recovery-prepared.json +
+// recovery-failed.json (matching br 0.7.6 schema_migration.rs::recover_engine_admission_with_complete_backup),
+// drops HOLD_TWO, and keeps br's exact DATABASE_ERROR or INTERNAL_ERROR via error_put + fault_keep.
+.p2align 2
+hl_emit_private_recovery_fail:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..87]: char usec[8]
+    mov x19, x0                     // hl
+    mov x20, x1                     // is_integrity (0=schema DATABASE_ERROR, 1=integrity INTERNAL_ERROR)
+    ldr x9, [x19, #HL_EMIT_FAULT]
+    cbz x9, .Lpr_nm
+    ldr x9, [x19, #(HL_DIAG_ERR + 8)]
+    cbz x9, .Lpr_nm
+
+    mov x0, #HPR_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // pr (zero-initialized by arena_alloc)
+
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]     // saved out_len for fault_keep and scratch out_taken
+
+    // 1. Acquire HOLD_TWO and re-verify store_look under locks!
+    ldr x0, [x19, #HL_SU]
+    mov x1, #HOLD_TWO
+    add x2, x21, #HPR_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lpr_nm
+
+    ldr x0, [x19, #HL_SU]
+    add x1, x21, #HPR_LOOK
+    bl SYM(store_look)
+    add x0, x19, #HL_LOOK
+    add x1, x21, #HPR_LOOK
+    mov x2, #LOOK_SIZE
+    bl SYM(k_equal)
+    cbnz x0, 10f
+    add x0, x21, #HPR_HOLD
+    bl SYM(hold_drop)
+    mov x0, #1                      // retry!
+    b .Lpr_ret
+
+10: // 2. Canonicalize parent dir of SU_DB and extract db_base
+    ldr x23, [x19, #HL_SU]
+    ldp x24, x25, [x23, #SU_DB]     // db_p, db_n
+    mov x9, x25
+11: cbz x9, 12f
+    sub x9, x9, #1
+    ldrb w10, [x24, x9]
+    cmp w10, #'/'
+    b.ne 11b
+    // Found '/' at x9
+    add x10, x9, #1
+    add x11, x24, x10               // base_p
+    sub x12, x25, x10               // base_n
+    add x13, x21, #HPR_BASE
+    stp x11, x12, [x13]
+    // Copy parent (or "/" if x9 == 0)
+    cbnz x9, 115f
+    mov x9, #1
+115: mov x0, x24
+    mov x1, x9
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    add x9, x21, #HPR_TMP
+    ldr x0, [x9]
+    add x1, x21, #HPR_PAR
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .Lpr_drop_nm
+    b 13f
+12: // No '/' -> parent is "."
+    add x13, x21, #HPR_BASE
+    stp x24, x25, [x13]
+    ADDR x0, hl_dot
+    add x1, x21, #HPR_PAR
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .Lpr_drop_nm
+
+13: // Build canon_db = HPR_PAR + "/" + HPR_BASE
+    add x9, x21, #HPR_PAR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT_C '/'
+    add x9, x21, #HPR_BASE
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_CDB
+    bl SYM(out_taken)
+
+    // 3. Check <HPR_PAR>/.br_recovery/schema-migrations has no prior runs (never bypass fail-closed latch!)
+    add x9, x21, #HPR_PAR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_dir_sm
+    mov x1, #31                     // "/.br_recovery/schema-migrations"
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    add x9, x21, #HPR_TMP
+    ldr x0, [x9]
+    bl hl_dir_has_entries
+    cbnz x0, .Lpr_drop_nm
+
+    // 4. Format run_dir = <HPR_PAR>/.br_recovery/schema-migrations/<YYYYMMDDTHHMMSS.uuuuuuZ>-<pid>-0
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    add x12, x21, #HPR_NOW
+    cbnz x10, 14f
+    mov x0, x12
+    bl SYM(sys_clock)
+    b 15f
+14: str x10, [x12]
+    str w11, [x12, #8]
+    str wzr, [x12, #12]
+15: add x0, x21, #HPR_NOW
+    add x1, x21, #HPR_RFC
+    bl SYM(date_format_chrono)
+
+    add x9, x21, #HPR_PAR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_dir_sm
+    mov x1, #31
+    bl SYM(out_bytes)
+    HL_PUT_C '/'
+    add x9, x21, #HPR_RFC
+    ldp x23, x24, [x9]
+    cmp x24, #19
+    b.lo .Lpr_drop_nm
+    mov x25, #0
+16: cmp x25, #19
+    b.hs 17f
+    ldrb w0, [x23, x25]
+    add x25, x25, #1
+    cmp w0, #'-'
+    b.eq 16b
+    cmp w0, #':'
+    b.eq 16b
+    bl hl_out_ch
+    b 16b
+17: HL_PUT_C '.'
+    add x9, x21, #HPR_NOW
+    ldr w9, [x9, #8]                // ns
+    mov w10, #1000
+    udiv w9, w9, w10                // usec
+    mov w10, #10
+    mov x11, #6
+18: sub x11, x11, #1
+    udiv w12, w9, w10
+    msub w13, w12, w10, w9
+    add w13, w13, #'0'
+    add x14, sp, #80
+    strb w13, [x14, x11]
+    mov w9, w12
+    cbnz x11, 18b
+    add x0, sp, #80
+    mov x1, #6
+    bl SYM(out_bytes)
+    HL_PUT hl_pr_z_dash
+    bl SYM(sys_getpid)
+    bl SYM(out_u64)
+    HL_PUT hl_pr_dash0
+    mov x0, x22
+    add x1, x21, #HPR_RUN_DIR
+    bl SYM(out_taken)
+
+    // Build before_dir = HPR_RUN_DIR + "/recovery-before"
+    add x9, x21, #HPR_RUN_DIR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_suf_rec_before
+    mov x1, #16
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_BEFORE
+    bl SYM(out_taken)
+
+    // 5. Create .br_recovery, .br_recovery/schema-migrations, run_dir, recovery-before
+    add x9, x21, #HPR_PAR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_dir_rec
+    mov x1, #13
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    add x9, x21, #HPR_TMP
+    ldr x0, [x9]
+    bl hl_mkdir_dir
+    cbnz x0, .Lpr_drop_nm
+
+    add x9, x21, #HPR_PAR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_dir_sm
+    mov x1, #31
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    add x9, x21, #HPR_TMP
+    ldr x0, [x9]
+    bl hl_mkdir_dir
+    cbnz x0, .Lpr_drop_nm
+
+    add x9, x21, #HPR_RUN_DIR
+    ldr x0, [x9]
+    mov x1, #0755
+    bl SYM(sys_mkdir)
+    cbnz x0, .Lpr_drop_nm
+
+    add x9, x21, #HPR_BEFORE
+    ldr x0, [x9]
+    mov x1, #0755
+    bl SYM(sys_mkdir)
+    cbnz x0, .Lpr_drop_nm
+
+    // 6. Snapshot & copy all 9 family components into recovery-before/
+    mov x23, #0                     // i = 0..8
+20: cmp x23, #9
+    b.hs 30f
+    mov x0, x23
+    bl hl_rec_suf
+    mov x24, x0                     // suf cstr
+    bl hl_c_len
+    mov x25, x0                     // suf len
+    // src = HPR_CDB + suf
+    add x9, x21, #HPR_CDB
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x25
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+
+    mov x0, #AT_FDCWD
+    add x9, x21, #HPR_TMP
+    ldr x1, [x9]
+    add x2, x21, #HPR_STAT
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 29f                        // present stays 0
+    tbnz x0, #63, .Lpr_drop_nm
+    add x9, x21, #HPR_STAT
+    HL_LOAD_MODE w26, x9
+    and w10, w26, #HL_S_IFMT
+    cmp w10, #HL_S_IFREG
+    b.ne .Lpr_drop_nm
+
+    add x9, x21, #HPR_TMP
+    ldr x0, [x9]
+    add x1, x21, #HPR_MAP
+    bl SYM(file_map)
+    cbnz x0, .Lpr_drop_nm
+
+    // Record component witness (present=1, len, unix_mode, sha256 hex)
+    add x9, x21, #HPR_COMP
+    mov x10, #HPRC_SIZE
+    madd x9, x23, x10, x9
+    mov x10, #1
+    str x10, [x9, #HPRC_PRESENT]
+    add x10, x21, #HPR_MAP
+    ldp x0, x1, [x10]
+    str x1, [x9, #HPRC_LEN]
+    str x26, [x9, #HPRC_MODE]
+    cbnz x0, 21f
+    ADDR x0, hl_empty_str           // non-null ptr for 0-byte sha256
+21: add x2, x21, #HPR_SHA
+    bl SYM(sha256)
+    // Hex-encode 32 raw bytes into HPRC_HEX (64 bytes)
+    add x9, x21, #HPR_COMP
+    mov x10, #HPRC_SIZE
+    madd x9, x23, x10, x9
+    add x9, x9, #HPRC_HEX
+    add x10, x21, #HPR_SHA
+    ADDR x11, hl_hex_lo
+    mov x12, #0
+22: cmp x12, #32
+    b.hs 23f
+    ldrb w13, [x10, x12]
+    lsr w14, w13, #4
+    ldrb w14, [x11, x14]
+    strb w14, [x9], #1
+    and w14, w13, #15
+    ldrb w14, [x11, x14]
+    strb w14, [x9], #1
+    add x12, x12, #1
+    b 22b
+
+23: // dst = HPR_BEFORE + "/" + HPR_BASE + suf
+    add x9, x21, #HPR_BEFORE
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT_C '/'
+    add x9, x21, #HPR_BASE
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x24
+    mov x1, x25
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    add x9, x21, #HPR_TMP
+    ldr x0, [x9]
+    add x10, x21, #HPR_MAP
+    ldp x1, x2, [x10]
+    and x3, x26, #0777
+    bl hl_write_new_file
+    cbnz x0, .Lpr_drop_nm
+
+29: add x23, x23, #1
+    b 20b
+
+30: // 7. Build JSON-quoted strings and inner/full error strings
+    add x9, x21, #HPR_CDB
+    ldp x0, x1, [x9]
+    add x2, x21, #HPR_DB_J
+    bl SYM(err_jtext)
+    add x9, x21, #HPR_BEFORE
+    ldp x0, x1, [x9]
+    add x2, x21, #HPR_BP_J
+    bl SYM(err_jtext)
+
+    cbnz x20, 32f
+    // is_integrity == 0: err_full = "Database error: " + HL_DIAG_ERR
+    HL_PUT hl_pr_db_pre
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_ERR_FULL
+    bl SYM(out_taken)
+    b 34f
+32: // is_integrity == 1: inner = hl_pr_int_1 + HL_DIAG_ERR + hl_pr_int_2
+    HL_PUT hl_pr_int_1
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT hl_pr_int_2
+    mov x0, x22
+    add x1, x21, #HPR_INNER
+    bl SYM(out_taken)
+    HL_PUT hl_pr_int_pre
+    add x9, x21, #HPR_INNER
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_ERR_FULL
+    bl SYM(out_taken)
+
+34: add x9, x21, #HPR_ERR_FULL
+    ldp x0, x1, [x9]
+    add x2, x21, #HPR_ERR_J
+    bl SYM(err_jtext)
+
+    // 8. Write recovery-prepared.json and recovery-failed.json
+    add x9, x21, #HPR_RUN_DIR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_suf_rec_prep
+    mov x1, #23
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    mov x0, x21
+    add x9, x21, #HPR_TMP
+    ldr x1, [x9]
+    mov x2, #0
+    bl hl_write_rec_receipt
+    cbnz x0, .Lpr_drop_nm
+
+    add x9, x21, #HPR_RUN_DIR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    ADDR x0, hl_suf_rec_fail
+    mov x1, #21
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_TMP
+    bl SYM(out_taken)
+    mov x0, x21
+    add x9, x21, #HPR_TMP
+    ldr x1, [x9]
+    mov x2, #1
+    bl hl_write_rec_receipt
+    cbnz x0, .Lpr_drop_nm
+
+    // 9. Drop HOLD_TWO before emitting error
+    add x0, x21, #HPR_HOLD
+    bl SYM(hold_drop)
+
+    // 10. Emit exact br error via error_put + fault_keep!
+    HL_PUT hl_pr_wrap
+    add x9, x21, #HPR_BEFORE
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, x21, #HPR_WRAP
+    bl SYM(out_taken)
+
+    cbnz x20, 40f
+    // DATABASE_ERROR: context = {"wrapper_context": wrap_j}
+    add x9, x21, #HPR_WRAP
+    ldp x0, x1, [x9]
+    add x2, x21, #HPR_JVALS
+    bl SYM(err_jtext)
+    ADDR x9, hl_ek_wrapper_ctx
+    add x10, x21, #HPR_KEYS
+    str x9, [x10]
+    mov x0, x10
+    add x1, x21, #HPR_JVALS
+    mov x2, #1
+    add x3, x21, #HPR_CTX
+    bl SYM(err_ctx_object)
+
+    add x10, x21, #HPR_PARTS
+    add x9, x21, #HPR_WRAP
+    ldp x0, x1, [x9]
+    stp x0, x1, [x10]
+    ADDR x0, hl_pr_col_db
+    mov x1, #hl_pr_col_db_len
+    stp x0, x1, [x10, #16]
+    add x9, x19, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    stp x0, x1, [x10, #32]
+
+    ADDR x0, hl_ec_database
+    mov x1, x10
+    mov x2, #3
+    mov x3, #0
+    add x4, x21, #HPR_CTX
+    bl SYM(error_put)
+    mov x1, x22
+    bl SYM(fault_keep)
+    mov x0, #0
+    b .Lpr_ret
+
+40: // INTERNAL_ERROR: context = {"message": inner_j, "wrapper_context": wrap_j}
+    add x9, x21, #HPR_INNER
+    ldp x0, x1, [x9]
+    add x2, x21, #HPR_JVALS
+    bl SYM(err_jtext)
+    add x9, x21, #HPR_WRAP
+    ldp x0, x1, [x9]
+    add x2, x21, #(HPR_JVALS + 16)
+    bl SYM(err_jtext)
+    ADDR x9, hl_ek_message
+    ADDR x10, hl_ek_wrapper_ctx
+    add x11, x21, #HPR_KEYS
+    stp x9, x10, [x11]
+    mov x0, x11
+    add x1, x21, #HPR_JVALS
+    mov x2, #2
+    add x3, x21, #HPR_CTX
+    bl SYM(err_ctx_object)
+
+    add x10, x21, #HPR_PARTS
+    add x9, x21, #HPR_WRAP
+    ldp x0, x1, [x9]
+    stp x0, x1, [x10]
+    ADDR x0, hl_pr_col_int
+    mov x1, #hl_pr_col_int_len
+    stp x0, x1, [x10, #16]
+    add x9, x21, #HPR_INNER
+    ldp x0, x1, [x9]
+    stp x0, x1, [x10, #32]
+
+    ADDR x0, hl_ec_internal
+    mov x1, x10
+    mov x2, #3
+    mov x3, #0
+    add x4, x21, #HPR_CTX
+    bl SYM(error_put)
+    mov x1, x22
+    bl SYM(fault_keep)
+    mov x0, #0
+    b .Lpr_ret
+
+.Lpr_drop_nm:
+    add x0, x21, #HPR_HOLD
+    bl SYM(hold_drop)
+.Lpr_nm:
+    mov x0, #NOT_MINE
+.Lpr_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
     ret
 
 // ============================================================================
@@ -7781,16 +10212,25 @@ FN(heal_startup)
     ldr x9, [x21, #HL_NO_DB]
     cbz x9, 2f
     // Under --no-db, br inspects the DB read-only under the lock first: if the WAL is unindexed (no valid SHM index),
-    // br refuses with SYNC_CONFLICT ("unable to open database file" / "busy (recovery in progress)"), NOT SCHEMA_MISMATCH!
+    // br refuses with SYNC_CONFLICT ("unable to open database file" when SHM absent, or "database is busy (recovery in progress)" when SHM stale/blank)!
     ldr x9, [x21, #HL_WAL_UNINDEXED]
-    cbnz x9, .Lhs_nm
-    // Verify sqlite_master is engine-openable when schema < 19 (or basic tree_walk for >= 19)
+    cbz x9, 11f
+    mov x0, x21
+    bl hl_emit_nodb_unindexed_fault
+    b .Lhs_nm
+11: // Verify sqlite_master is engine-openable when schema < 19 (emit exact malformed-schema diagnostic if rc == 1!)
     ldr x9, [x21, #HL_EFF_VER]
     cmp x9, #HL_SCHEMA_VER
     b.hs 12f
     add x0, x21, #HL_DB
-    bl hl_validate_old_schema
-    cbnz x0, .Lhs_nm
+    add x1, x21, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cbz x0, 12f
+    cmp x0, #1
+    b.ne .Lhs_nm
+    mov x0, x21
+    bl hl_emit_schema_diag_fault
+    b .Lhs_nm
 12: mov x0, x19
     mov x1, #HOLD_TWO
     bl hl_touch_locks
@@ -7826,8 +10266,16 @@ FN(heal_startup)
     cmp x9, #HL_SCHEMA_VER
     b.hs 21f
     add x0, x21, #HL_DB
-    bl hl_validate_old_schema
-    cbnz x0, .Lhs_nm
+    add x1, x21, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cbz x0, 21f
+    cmp x0, #1
+    b.ne .Lhs_nm
+    ldr x9, [x21, #HL_LOOSE_NS]
+    cbnz x9, .Lhs_nm
+    mov x0, x21
+    bl hl_emit_schema_diag_fault
+    b .Lhs_nm
 21: // Take HOLD_TWO first (fail cleanly before emitting warning if locks unavailable!)
     mov x0, x19
     mov x1, #HOLD_TWO
@@ -7850,14 +10298,27 @@ FN(heal_startup)
 3:  // ---- Branch 3: !no_db && HP_STALE (hdr_ver < 19 && eff_ver < 19 && !loose_ns) ----
     // 3a. Observational startup (sync --status, or ro_fast && --no-auto-import && --no-auto-flush)
     tbz x22, #2, 4f                 // HCF_OBSERVATIONAL
-    // Observational read-only open CANNOT recover an unindexed WAL (br fails with BusyRecovery / DATABASE_ERROR)!
+    // If unindexed WAL has committed frames (> 0), observational read-only open hits BusyRecovery (NOT_MINE).
+    // If unindexed WAL has 0 frames (32B header-only), fsqlite reloads sqlite_master first: emit exact diag if malformed, else NOT_MINE!
     ldr x9, [x21, #HL_WAL_UNINDEXED]
-    cbnz x9, .Lhs_nm
-    // Verify sqlite_master opens cleanly (hl_validate_old_schema)
-    add x0, x21, #HL_DB
-    bl hl_validate_old_schema
-    cbnz x0, .Lhs_nm
-    // ZERO locks acquired! Emit exact observational warning into g_notice and fall back to --no-db!
+    cbz x9, 305f
+    ldr x10, [x21, #HL_WAL_UNIDX_FRAMES]
+    cbnz x10, .Lhs_nm
+305: add x0, x21, #HL_DB
+    add x1, x21, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cbz x0, 306f
+    cmp x0, #1
+    b.ne .Lhs_nm
+    mov x0, x21
+    bl hl_emit_schema_diag_fault
+    b .Lhs_nm
+306: ldr x9, [x21, #HL_WAL_UNINDEXED]
+    cbz x9, 307f
+    mov x0, x21
+    bl hl_emit_obs_unindexed_fault
+    b .Lhs_nm
+307: // ZERO locks acquired! Emit exact observational warning into g_notice and fall back to --no-db!
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
     HL_PUT hl_obs_1
@@ -7887,12 +10348,87 @@ FN(heal_startup)
     b.eq .Lhs_retry                 // DB or issues.jsonl moved before locks -> re-read from start!
     b .Lhs_nm
 400: tbnz x0, #63, .Lhs_nm          // NOT_MINE (corrupt / reviewed v13..18 in-place migration / invalid JSONL)
-    mov x20, x0                     // save audit_rc: 1 = refused (SCHEMA_MISMATCH), 2 = fatal CONFIG_ERROR
+    ldr x9, [x21, #HL_HAS_TORN_WAL]
+    cbnz x9, .Lhs_nm                // aged refusal with torn WAL would quarantine before refusing -> NOT_MINE before touching disk!
+    cmp x0, #3
+    b.ne 4002f
+    // config list/get never fail on malformed stale schema: emit sync_merge_pending_unknown warning and continue RO!
+    ldr x9, [x21, #HL_CMD_ID]
+    cmp x9, #CMD_CONFIG_LIST
+    b.eq 4001f
+    cmp x9, #CMD_CONFIG_GET
+    b.ne 40015f
+4001: mov x0, x21
+    bl hl_emit_diag_pm_notice
+    b .Lhs_ok
+40015: mov x0, x21
+    bl hl_emit_schema_diag_fault
+    b .Lhs_nm
+4002: cmp x0, #5
+    b.eq 4004f
+    cmp x0, #6
+    b.ne 4006f
+4004: sub x1, x0, #5                // 0 = schema error (DATABASE_ERROR), 1 = integrity error (INTERNAL_ERROR)
+    mov x0, x21
+    bl hl_emit_private_recovery_fail
+    cmp x0, #1
+    b.eq .Lhs_retry
+    b .Lhs_nm
+4006: cmp x0, #4
+    b.ne 401f
+    // audit_rc == 4: OpenRead failed on root page HL_OPENREAD_PAGE!
+    ldr w9, [x19, #SU_HAS_JSONL]
+    mov x1, #HOLD_TWO
+    mov x10, #HOLD_THREE
+    cmp w9, #0
+    csel x1, x10, x1, ne
+    mov x0, x19
+    bl hl_touch_locks
+    cbnz x0, .Lhs_nm
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_or_1
+    ldr x0, [x21, #HL_OPENREAD_PAGE]
+    bl SYM(out_u64)
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    tbz x22, #1, 4008f
+    // HCF_RO_FAST: emit warning + fallback to --no-db!
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_warn_pfx
+    HL_PUT hl_pr_db_pre
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    HL_PUT hl_warn_ro_tail
+    mov x0, x20
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    mov x0, x21
+    bl hl_seed_nodb_cache
+    mov x0, #1
+    b .Lhs_ret
+4008: ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_database)
+    mov x1, x20
+    bl SYM(fault_keep)
+    b .Lhs_nm
+401: mov x20, x0                    // save audit_rc: 1 = refused (SCHEMA_MISMATCH), 2 = fatal CONFIG_ERROR
 
-    // If RO fallback would return clamped updated_at (< created_at) via jsonl.S, refuse cleanly BEFORE taking locks!
+    // If RO fallback would return clamped updated_at (< created_at) via jsonl.S, only `show` (restored) and `query list/run` (rejects --no-db) proceed!
     tbz x22, #1, 405f
     ldr x9, [x21, #HL_JL_CLAMPED]
-    cbnz x9, .Lhs_nm
+    cbz x9, 405f
+    ldr x10, [x21, #HL_CMD_ID]
+    cmp x10, #CMD_SHOW
+    b.eq 405f
+    cmp x10, #CMD_QUERY_LIST
+    b.eq 405f
+    cmp x10, #CMD_QUERY_RUN
+    b.ne .Lhs_nm
 405: // Acquire & release locks matching br: HOLD_TWO always, plus HOLD_JSONL if SU_HAS_JSONL == 1
     ldr w9, [x19, #SU_HAS_JSONL]
     mov x1, #HOLD_TWO
@@ -8188,41 +10724,84 @@ hl_any_master_cb:
 //     and all known table DB_ROOT_* fields (0 if absent), ready for db_page / tree_walk / record_decode.
 //   - Returns 0 on success, NOT_MINE on error or unreadable database. Never writes, creates, or locks.
 FN(heal_open_any_schema)
-    sub sp, sp, #(64 + SU_SIZE)
+    sub sp, sp, #(80 + SU_SIZE + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
+    // [sp, #48..63]: 16-byte magic probe
+    // [sp, #80..]:   SU_SIZE
+    // [sp, #80+SU_SIZE..]: STAT_STRUCT
     mov x19, x0                     // path
     mov x20, x1                     // DB *out
     cbz x19, 9f
     cbz x20, 9f
 
-    // Fast path: try db_open first (handles schema 19 + g_pending identically!)
+    // Pre-check regular file >= 100 bytes with SQLite magic BEFORE calling db_open (prevents wal_take faults/locks on foreign/empty files!)
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    mov x21, x0
+    add x1, sp, #(80 + SU_SIZE)
+    bl SYM(sys_fstat)
+    cbnz x0, 88f
+    add x9, sp, #(80 + SU_SIZE)
+    HL_LOAD_MODE w10, x9
+    and w10, w10, #HL_S_IFMT
+    cmp w10, #HL_S_IFREG
+    b.ne 88f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cmp x10, #100
+    b.lo 88f
+    mov x0, x21
+    add x1, sp, #48
+    mov x2, #16
+    bl SYM(sys_read)
+    cmp x0, #16
+    b.ne 88f
+    mov x0, x21
+    bl SYM(sys_close)
+    add x0, sp, #48
+    ADDR x1, hl_sqlite_magic
+    mov x2, #16
+    bl SYM(k_equal)
+    cbz x0, 9f
+    b 0f
+88: mov x0, x21
+    bl SYM(sys_close)
+    b 9f
+
+0:  // Fast path: try db_open first (handles schema 19 + g_pending identically!)
+    mov x0, x19
+    mov x1, x20
     bl SYM(db_open)
     cbz x0, 8f
 
     // Build minimal SETUP & HL_CTX in arena/stack for hl_open_any_db
-    add x0, sp, #64
+    add x0, sp, #80
     mov x1, #SU_SIZE
     bl hl_memzero
     mov x0, x19
     bl hl_c_len
     cbz x0, 9f
-    stp x19, x0, [sp, #(64 + SU_DB)]
+    stp x19, x0, [sp, #(80 + SU_DB)]
     mov w9, #1
-    str w9, [sp, #(64 + SU_HAS_DB)]
+    str w9, [sp, #(80 + SU_HAS_DB)]
 
     mov x0, #HL_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
-    add x9, sp, #64
+    add x9, sp, #80
     str x9, [x21, #HL_SU]
     mov x0, x21
     bl hl_open_any_db
     tbnz x0, #63, 9f                // HP_UNHANDLED
-    // Refuse loose namespace sidecars or 0-byte DB (DB_MAIN len == 0)
+    // Refuse loose namespace sidecars, torn WAL, or 0-byte DB (DB_MAIN len == 0)
     ldr x9, [x21, #HL_LOOSE_NS]
+    cbnz x9, 9f
+    ldr x9, [x21, #HL_HAS_TORN_WAL]
     cbnz x9, 9f
     ldr x9, [x21, #(HL_DB + DB_MAIN + 8)]
     cbz x9, 9f
@@ -8251,7 +10830,7 @@ FN(heal_open_any_schema)
 10: ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(64 + SU_SIZE)
+    add sp, sp, #(80 + SU_SIZE + STAT_STRUCT)
     ret
 END(heal_open_any_schema)
 
@@ -9074,5 +11653,435 @@ FN(heal_doctor_rebuild)
     add sp, sp, #(480 + H_SIZE + DB_SIZE)
     ret
 END(heal_doctor_rebuild)
+
+// hl_pm_meta_cb(x0=ROW*, x1=ctx { u64 v1_cnt, u64 v2_cnt, STR v1_val, STR v2_val }):
+// Scans metadata table rows for sync_merge_pending_v1 / sync_merge_pending_v2.
+.p2align 2
+hl_pm_meta_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79]: DB_VAL[2], [sp, #80]: ncols
+    mov x19, x1
+    add x1, sp, #32
+    mov x2, #2
+    add x3, sp, #80
+    bl SYM(record_decode)
+    cbnz x0, 8f
+    ldr x9, [sp, #80]
+    cbz x9, 8f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, hl_mk_pm_v1
+    mov x3, #hl_mk_pm_v1_len
+    bl hl_str_eq
+    cbz x0, 1f
+    ldr x9, [x19, #0]
+    cbnz x9, 10f
+    ldr x10, [sp, #80]
+    cmp x10, #2
+    b.lo 10f
+    ldr x10, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 10f
+    ldp x10, x11, [sp, #(32 + DV_SIZE + DV_PTR)]
+    stp x10, x11, [x19, #16]
+10: add x9, x9, #1
+    str x9, [x19, #0]
+    b 8f
+1:  ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, hl_mk_pm_v2
+    mov x3, #hl_mk_pm_v2_len
+    bl hl_str_eq
+    cbz x0, 8f
+    ldr x9, [x19, #8]
+    cbnz x9, 20f
+    ldr x10, [sp, #80]
+    cmp x10, #2
+    b.lo 20f
+    ldr x10, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 20f
+    ldp x10, x11, [sp, #(32 + DV_SIZE + DV_PTR)]
+    stp x10, x11, [x19, #32]
+20: add x9, x9, #1
+    str x9, [x19, #8]
+8:  mov x0, #0
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t heal_emit_pending_merge_ro(const DB *db)
+// Returns: 0 = no pending sync-merge key, 1 = pending key classified & warning put in g_notice, NOT_MINE = unhandled
+FN(heal_emit_pending_merge_ro)
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..111]:  ctx { v1_cnt(8), v2_cnt(8), v1_val(16), v2_val(16) } (48B)
+    // [sp, #112..127]: STR cond
+    // [sp, #128..143]: STR key
+    // [sp, #144..159]: STR diag
+    // [sp, #160..175]: STR trim
+    mov x19, x0                     // db
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    cbz w1, .Lpmr_none
+    add x0, sp, #64
+    mov x1, #48
+    bl hl_memzero
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, hl_pm_meta_cb
+    add x3, sp, #64
+    bl SYM(tree_walk)
+    cbnz x0, .Lpmr_nm
+
+    ldp x21, x22, [sp, #64]         // v1_cnt, v2_cnt
+    orr x9, x21, x22
+    cbz x9, .Lpmr_none
+    ADDR x9, SYM(mg_ro_pend_warned) // merge_warn_pending_ro says the same, and br says it once
+    ldr x9, [x9]
+    cbnz x9, .Lpmr_said
+
+    ADDR x23, SYM(g_ctx)
+    ldr x24, [x23, #CTX_OUT_LEN]
+
+    cbz x21, .Lpmr_v2
+    cbz x22, .Lpmr_v1
+    // Both v1 & v2
+    ADDR x9, hl_pm_c_malf
+    mov x10, #hl_pm_c_malf_len
+    stp x9, x10, [sp, #112]
+    ADDR x9, hl_pm_k_both
+    mov x10, #hl_pm_k_both_len
+    stp x9, x10, [sp, #128]
+    HL_PUT hl_pm_d_both1
+    mov x0, x21
+    bl SYM(out_u64)
+    HL_PUT hl_pm_d_both2
+    mov x0, x22
+    bl SYM(out_u64)
+    HL_PUT hl_pm_d_both3
+    mov x0, x24
+    add x1, sp, #144
+    bl SYM(out_taken)
+    b .Lpmr_emit
+
+.Lpmr_v1:
+    ADDR x9, hl_mk_pm_v1
+    mov x10, #hl_mk_pm_v1_len
+    stp x9, x10, [sp, #128]
+    cmp x21, #1
+    b.ls 1f
+    ADDR x9, hl_pm_c_malf
+    mov x10, #hl_pm_c_malf_len
+    stp x9, x10, [sp, #112]
+    HL_PUT hl_pm_d_dupl1
+    mov x0, x21
+    bl SYM(out_u64)
+    HL_PUT hl_pm_d_dupl2
+    mov x0, x24
+    add x1, sp, #144
+    bl SYM(out_taken)
+    b .Lpmr_emit
+1:  ldp x0, x1, [sp, #80]           // v1_val
+    cbz x0, 11f
+    add x2, sp, #160
+    bl hl_trim_ascii
+    ldr x9, [sp, #168]
+    cbnz x9, 12f
+11: ADDR x9, hl_pm_c_malf
+    mov x10, #hl_pm_c_malf_len
+    stp x9, x10, [sp, #112]
+    ADDR x9, hl_pm_d_empl
+    mov x10, #hl_pm_d_empl_len
+    stp x9, x10, [sp, #144]
+    b .Lpmr_emit
+12: ADDR x9, hl_pm_c_leg
+    mov x10, #hl_pm_c_leg_len
+    stp x9, x10, [sp, #112]
+    ADDR x9, hl_pm_d_leg
+    mov x10, #hl_pm_d_leg_len
+    stp x9, x10, [sp, #144]
+    b .Lpmr_emit
+
+.Lpmr_v2:
+    ADDR x9, hl_mk_pm_v2
+    mov x10, #hl_mk_pm_v2_len
+    stp x9, x10, [sp, #128]
+    ADDR x9, hl_pm_c_malf
+    mov x10, #hl_pm_c_malf_len
+    stp x9, x10, [sp, #112]
+    cmp x22, #1
+    b.ls 2f
+    HL_PUT hl_pm_d_dupl1
+    mov x0, x22
+    bl SYM(out_u64)
+    HL_PUT hl_pm_d_dupc2
+    mov x0, x24
+    add x1, sp, #144
+    bl SYM(out_taken)
+    b .Lpmr_emit
+2:  ldp x0, x1, [sp, #96]           // v2_val
+    cbz x0, 21f
+    add x2, sp, #160
+    bl hl_trim_ascii
+    ldp x0, x1, [sp, #160]
+    cbnz x1, 22f
+21: ADDR x9, hl_pm_d_empc
+    mov x10, #hl_pm_d_empc_len
+    stp x9, x10, [sp, #144]
+    b .Lpmr_emit
+22: ADDR x2, hl_pm_s_obj
+    mov x3, #hl_pm_s_obj_len
+    bl hl_str_eq
+    cbz x0, .Lpmr_nm                // non-trivial v2 JSON -> NOT_MINE
+    ADDR x9, hl_pm_d_obj
+    mov x10, #hl_pm_d_obj_len
+    stp x9, x10, [sp, #144]
+
+.Lpmr_emit:
+    bl SYM(error_is_json)
+    cbz x0, 3f
+    HL_PUT hl_pm_j1
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_quoted)
+    HL_PUT hl_pm_j2
+    ldp x0, x1, [sp, #128]
+    bl SYM(out_quoted)
+    HL_PUT hl_pm_j3
+    ldp x0, x1, [sp, #144]
+    bl SYM(out_quoted)
+    HL_PUT hl_pm_j4
+    b 4f
+3:  HL_PUT hl_pm_t1
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    HL_PUT hl_pm_t2
+    ldp x0, x1, [sp, #144]
+    bl SYM(out_bytes)
+    HL_PUT hl_pm_t3
+4:  mov x0, x24
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    ADDR x9, SYM(mg_ro_pend_warned)
+    mov x10, #1
+    str x10, [x9]
+.Lpmr_said:
+    mov x0, #1
+    b .Lpmr_ret
+
+.Lpmr_none:
+    mov x0, #0
+    b .Lpmr_ret
+.Lpmr_nm:
+    mov x0, #NOT_MINE
+.Lpmr_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+END(heal_emit_pending_merge_ro)
+
+// int64_t heal_emit_pm_unknown_for_db(const char *db_path)
+// Inspects an unreadable/empty/header-corrupt DB read-only and puts br's exact sync_merge_pending_unknown warning in g_notice.
+// Returns 0 if emitted, NOT_MINE otherwise.
+FN(heal_emit_pm_unknown_for_db)
+    sub sp, sp, #(288 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]:   STR insp_err
+    // [sp, #64..79]:   STR canon_db
+    // [sp, #80..95]:   STR tmp
+    // [sp, #96..111]:  STR os_err
+    // [sp, #112..211]: u8 hdr[100]
+    // [sp, #288..]:    STAT_STRUCT
+    mov x19, x0                     // db_path
+    cbz x19, .Lpmu_nm
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]     // saved out_len
+
+    // 1. Try O_RDONLY | O_NONBLOCK | O_NOFOLLOW
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbz x0, #63, 10f
+    cmn x0, #E_ACCES
+    b.ne .Lpmu_nm
+    add x1, sp, #96
+    bl SYM(error_os)
+    cbnz x0, .Lpmu_nm
+    HL_PUT hl_pmu_chg
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    b .Lpmu_emit
+
+10: mov x21, x0                     // fd
+    add x1, sp, #288
+    bl SYM(sys_fstat)
+    cbnz x0, .Lpmu_close_nm
+    add x9, sp, #288
+    HL_LOAD_MODE w10, x9
+    and w10, w10, #HL_S_IFMT
+    cmp w10, #HL_S_IFREG
+    b.ne .Lpmu_close_nm
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w10, [x9, #STAT_LINKS_OFF]
+#endif
+    cmp w10, #1
+    b.ne .Lpmu_close_nm
+    ldr x22, [x9, #STAT_SIZE_OFF]
+    cbnz x22, 20f
+
+    // 0-byte empty / <100-byte / non-SQLite DB! Close fd (at 105:), canonicalize db_path, emit "... does not have the current supported schema"
+105: mov x0, x21
+    bl SYM(sys_close)
+106: mov x0, x19
+    bl hl_c_len
+    mov x21, x0                     // db_path len
+    mov x9, x21
+11: cbz x9, 12f
+    sub x9, x9, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #'/'
+    b.ne 11b
+    add x22, x9, #1                 // base offset
+    cbnz x9, 115f
+    mov x9, #1
+115: mov x0, x19
+    mov x1, x9
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #80
+    bl SYM(out_taken)
+    ldr x0, [sp, #80]
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbnz x0, 13f
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    HL_PUT_C '/'
+    add x0, x19, x22
+    sub x1, x21, x22
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #64
+    bl SYM(out_taken)
+    b 14f
+12: ADDR x0, hl_dot
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbnz x0, 13f
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    HL_PUT_C '/'
+    mov x0, x19
+    mov x1, x21
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #64
+    bl SYM(out_taken)
+    b 14f
+13: stp x19, x21, [sp, #64]
+14: HL_PUT hl_pmu_sch1
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    HL_PUT hl_pmu_sch2
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    b .Lpmu_emit
+
+20: // Non-empty DB: read 100-byte SQLite header
+    cmp x22, #100
+    b.lo 105b
+    mov x0, x21
+    add x1, sp, #112
+    mov x2, #100
+    bl SYM(sys_read)
+    mov x22, x0
+    mov x0, x21
+    bl SYM(sys_close)
+    cmp x22, #100
+    b.ne .Lpmu_nm
+    add x0, sp, #112
+    ADDR x1, hl_sqlite_magic
+    mov x2, #16
+    bl SYM(k_equal)
+    cbz x0, 106b
+    // Check page size encoding at offset 16..17 BE (must be 1 or power of 2 in 512..32768)
+    ldrb w9, [sp, #(112 + 16)]
+    ldrb w10, [sp, #(112 + 17)]
+    orr w21, w10, w9, lsl #8        // raw_ps
+    cmp w21, #1
+    b.eq 22f
+    cmp w21, #512
+    b.lo 21f
+    sub w11, w21, #1
+    tst w21, w11
+    b.eq 22f
+21: HL_PUT hl_pmu_ps
+    mov x0, x21
+    bl SYM(out_u64)
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    b .Lpmu_emit
+22: // Check text encoding at offset 56..59 BE (must be <= 3)
+    ldr w21, [sp, #(112 + 56)]
+    rev w21, w21
+    cmp w21, #3
+    b.ls .Lpmu_nm
+    HL_PUT hl_pmu_enc
+    mov x0, x21
+    bl SYM(out_u64)
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+
+.Lpmu_emit:
+    bl SYM(error_is_json)
+    cbz x0, 30f
+    HL_PUT hl_pmu_j1
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_quoted)
+    HL_PUT hl_pmu_j2
+    b 31f
+30: HL_PUT hl_pmu_t1
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    HL_PUT hl_pmu_t2
+31: mov x0, x20
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    mov x0, #0
+    b .Lpmu_ret
+
+.Lpmu_close_nm:
+    mov x0, x21
+    bl SYM(sys_close)
+.Lpmu_nm:
+    mov x0, #NOT_MINE
+.Lpmu_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(288 + STAT_STRUCT)
+    ret
+END(heal_emit_pm_unknown_for_db)
 
 NOTE_STACK

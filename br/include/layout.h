@@ -182,7 +182,7 @@
 #define RUN_ARGV 8         /* C strings, the first one is the program's own name, and 0 */
 #define RUN_ENVP 16        /* the same for its variables, or 0 for ours */
 #define RUN_FOLDER 24      /* C string, or 0 for ours */
-#define RUN_IN 32          /* u32: RUN_SAME, RUN_NOTHING */
+#define RUN_IN 32          /* u32: RUN_SAME, RUN_NOTHING, RUN_GIVE */
 #define RUN_OUT 36         /* u32: RUN_SAME, RUN_NOTHING, RUN_READ */
 #define RUN_ERR 40         /* u32: the same */
 #define RUN_LIMIT 48       /* u64: milliseconds, then it is killed. 0 for no limit */
@@ -190,9 +190,12 @@
 #define RUN_COMPLAINED 80  /* the same of standard error */
 #define RUN_STATUS 104     /* i64: how it ended, 0 to 255, or minus the signal */
 #define RUN_WHY 112        /* i64: the errno, where it couldn't be started */
+#define RUN_GIVEN 120      /* const STR *, with RUN_GIVE: what it reads, at most RUN_GIVE_MOST bytes, which a pipe holds before anybody reads */
 #define RUN_SIZE 128
 #define RUN_SAME 0         /* it gets what we have */
 #define RUN_NOTHING 1      /* /dev/null */
 #define RUN_READ 2
+#define RUN_GIVE 3
+#define RUN_GIVE_MOST 4096
 
 #endif

@@ -7,6 +7,7 @@
 #include "sysdef.h"
 
 #define S_IFMT   0xF000
+#define S_IFIFO  0x1000
 #define S_IFDIR  0x4000
 #define S_IFREG  0x8000
 #define S_IFLNK  0xA000
@@ -107,6 +108,7 @@
 #define E_ISDIR                 21
 #define HOLD_TWO_BITS           3
 #define HOLD_THREE_BITS         7
+#define HOLD_THREE_OPEN_BITS    15
 #define H_SIZE_LOCAL            128
 #define SC_DIR_MODE             180
 #define SC_DB_PAR_MODE          184
@@ -138,8 +140,12 @@
 #define SC_FSQLITE_SHARED       392     // u8: 1 if FSQLITE_TRUSTED_UNIX_DATABASE or FSQLITE_TRUSTED_UNIX_GID set
 #define SC_DB_BAD               393     // u8: 1 if SU_DB exists and is non-reg/symlink/unreadable/nlink!=1/ro-fast-open
 #define SC_DB_EXISTS            394     // u8: 1 if lstat(SU_DB) succeeded
-#define SC_ONLY_PATHS           395     // u8: 1 for setup_settings
-#define SC_FOUND                396     // u8: 1 once the tracker's folder is found
+#define SC_DB_PAR_MISSING       395     // u8: 1 if SU_DB parent directory does not exist (ENOENT)
+#define SC_DB_FROM_CACHE        396     // u8: 1 if SU_DB came from BEADS_CACHE_DIR
+#define SC_DB_RAW_P             400     // STR: exact database_path string for <database-authority sha256=...>
+#define SC_DB_RAW_N             408
+#define SC_ONLY_PATHS           416     // u8: 1 for setup_settings
+#define SC_FOUND                417     // u8: 1 once the tracker's folder is found
 #define SC_SIZE                 512
 
 BSS_SYM(g_setup_cfg, SC_SIZE, 4)
@@ -4914,7 +4920,7 @@ s_load_yaml_layer:
     ldp x0, x1, [sp, #48]
     add x2, sp, #64                 // YAML_NODE doc (32B)
     bl SYM(yaml_parse)
-    cbnz x0, 9f
+    cbnz x0, 91f
     cbz w19, 1f
     add x0, sp, #64
     bl y_doc_inherited_enabled
@@ -4941,6 +4947,29 @@ s_load_yaml_layer:
     b 2b
 8:  mov x0, #0
     b 10f
+91: ADDR x9, SYM(g_setup_cfg)
+    ldrb w9, [x9, #SC_EMIT_FAULT]
+    cbz w9, 9f
+    ldp x0, x1, [sp, #48]
+    cbz x1, 9f
+    bl SYM(k_utf8)
+    cbz x0, 9f
+    ldp x0, x1, [sp, #48]
+    add x2, sp, #96                 // STR msg
+    bl SYM(yaml_diagnose_error)
+    cbz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_yaml)
+    cmp x0, #0
+    b.le 92f
+    mov x1, x21
+    bl SYM(fault_keep)
+    b 9f
+92: ADDR x9, SYM(g_ctx)
+    str x21, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -6126,15 +6155,23 @@ s_is_excluded_jsonl:
 #define SB_BUF 4096
 
 // s_is_ours(x0 = folder_fd, x1 = name, x2 = STAT *, x24 = euid):
-// 1 if plain file of this user (x24) with nlink==1 and mode&0600==0600, else 0.
+// 1 if plain file of this user (x24) with nlink==1 and mode&0600==0600, 2 if disappeared concurrently, else 0.
 // Leaves mode in w9 and size in x10.
 s_is_ours:
+    mov w3, #0
+// s_is_ours_ro(x0 = folder_fd, x1 = name, x2 = STAT *, w3 = allow_ro, x24 = euid):
+// Same as s_is_ours, but when w3 != 0 requires mode&0400==0400 instead of 0600.
+s_is_ours_ro:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x2, [sp, #16]
+    str w3, [sp, #24]
     bl SYM(sys_statat)
     ldr x2, [sp, #16]
+    ldr w3, [sp, #24]
     ldp x29, x30, [sp], #32
+    cmn x0, #AT_ENOENT
+    b.eq 2f
     tbnz x0, #63, 1f
     LOAD_MODE w9, x2
     LOAD_LINKS w11, x2
@@ -6147,6 +6184,36 @@ s_is_ours:
     b.ne 1f
     cmp w12, w24
     b.ne 1f
+    mov w14, #0600
+    cbz w3, 3f
+    mov w14, #0400
+3:  and w13, w9, w14
+    cmp w13, w14
+    b.ne 1f
+    mov x0, #1
+    ret
+2:  mov x0, #2                      // disappeared concurrently between getdents and statat
+    ret
+1:  mov x0, #0
+    ret
+
+// s_lock_is_ours(x0 = folder_fd, x1 = name, x2 = STAT *, x24 = euid):
+// 1 if plain regular file of this user (x24) with mode&0600==0600 (hard links allowed for locks), else 0.
+s_lock_is_ours:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x2, [sp, #16]
+    bl SYM(sys_statat)
+    ldr x2, [sp, #16]
+    ldp x29, x30, [sp], #32
+    tbnz x0, #63, 1f
+    LOAD_MODE w9, x2
+    ldr w12, [x2, #STAT_UID_OFF]
+    and w13, w9, #S_IFMT
+    cmp w13, #S_IFREG
+    b.ne 1f
+    cmp w12, w24
+    b.ne 1f
     and w13, w9, #0600
     cmp w13, #0600
     b.ne 1f
@@ -6155,11 +6222,136 @@ s_is_ours:
 1:  mov x0, #0
     ret
 
+// s_ends_with_c(x0 = str_cstr, x1 = suf_cstr): 1 if str ends with suf, else 0
+s_ends_with_c:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    bl s_c_len
+    mov x21, x0                     // str_len
+    mov x0, x20
+    bl s_c_len
+    cmp x21, x0
+    b.lo 8f
+    sub x9, x21, x0
+    add x0, x19, x9
+    mov x1, x20
+    bl SYM(c_equal)
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// s_sync_argv_flags(): bit0=flush, bit1=status, bit2=import, bit3=rename_prefix, bit4=other_mode (no side effects on CTX_FLAGS)
+s_sync_argv_flags:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_ARGC]
+    ldr x20, [x9, #CTX_ARGV]
+    mov x21, #1
+    mov x22, #0                     // bit0=flush, bit1=status, bit2=import, bit3=rename_prefix, bit4=other
+1:  cmp x21, x19
+    b.hs 6f
+    ldr x0, [x20, x21, lsl #3]
+    cbz x0, 6f
+    ldrb w9, [x0]
+    cmp w9, #'-'
+    b.ne 5f
+    ldrb w9, [x0, #1]
+    cmp w9, #'-'
+    b.ne 5f
+    ldrb w9, [x0, #2]
+    cbz w9, 6f                      // "--" ends options
+    ADDR x1, opt_s_status
+    bl SYM(c_equal)
+    cbz x0, 2f
+    orr x22, x22, #2
+    b 5f
+2:  ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_flush
+    bl SYM(c_equal)
+    cbz x0, 3f
+    orr x22, x22, #1
+    b 5f
+3:  ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_import
+    bl SYM(c_equal)
+    cbz x0, 31f
+    orr x22, x22, #4
+    b 5f
+31: ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_rename_pfx
+    bl SYM(c_equal)
+    cbz x0, 32f
+    orr x22, x22, #8
+    b 5f
+32: ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_merge
+    bl SYM(c_equal)
+    cbnz x0, 4f
+    ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_reconcile
+    bl SYM(c_equal)
+    cbnz x0, 4f
+    ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_rec_add
+    bl SYM(c_equal)
+    cbnz x0, 4f
+    ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_dry_run
+    bl SYM(c_equal)
+    cbnz x0, 4f
+    ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_witness
+    bl SYM(c_equal)
+    cbnz x0, 4f
+    ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_mig_src
+    bl SYM(c_equal)
+    cbz x0, 5f
+4:  orr x22, x22, #16
+5:  add x21, x21, #1
+    b 1b
+6:  mov x0, x22
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// s_sync_argv_mode(): 2 if --status alone, 1 if --flush-only alone, else 0 (no side effects on CTX_FLAGS)
+s_sync_argv_mode:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl s_sync_argv_flags
+    cmp x0, #1
+    b.eq 7f
+    cmp x0, #2
+    b.eq 7f
+    mov x0, #0
+7:  ldp x29, x30, [sp], #16
+    ret
+
 // s_beside_dir(x0 = folder_path, x1 = db_file_p, x2 = db_file_n, w3 = db_mode, w4 = db_gid, w5 = check_locks):
-// Checks locks/recovery (if check_locks!=0) and db_file* sidecars (if db_file_n!=0) in folder_path.
+// Checks locks/recovery (if check_locks!=0) and known db_file sidecars (if db_file_n!=0) in folder_path.
+// check_locks bits:
+//   bit 0 (1):  .br-* (excl db-write/openers) + indicates write/mutating sidecar rules when db exists
+//   bit 1 (2):  .write.lock + .br-db-write-*
+//   bit 2 (4):  .br_recovery dir (only when recovery/quarantine may run: missing DB + JSONL, or aged DB)
+//   bit 3 (8):  .br-db-openers-*.lock (non-transition)
+//   bit 4 (16): .br-db-openers-*.transition.lock (only when !SU_HAS_DB && SU_HAS_JSONL, or aged DB)
+//   bit 5 (32): there is an issues.jsonl. bit 6 (64): without a database, what an old one has left may lie there
+//   bit 7 (128): the command only reads. bit 9 (512): it writes, beside a database of version 19
 // Returns 0 ok, NOT_MINE if anything could stop br.
 s_beside_dir:
-    sub sp, sp, #(128 + STAT_STRUCT)
+    sub sp, sp, #(144 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -6167,11 +6359,17 @@ s_beside_dir:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    // [sp, #96]: check_locks (u32), [sp, #104]: mode (u32), [sp, #108]: size (u32)
+    // [sp, #112..127]: folder STR, [sp, #128..143]: joined path STR, [sp, #144..]: STAT_STRUCT
     mov x19, x1                     // db_file_p
     mov x28, x2                     // db_file_n
     mov w26, w3                     // db_mode
     mov w27, w4                     // db_gid
     str w5, [sp, #96]               // check_locks
+    str x0, [sp, #112]              // folder_path ptr
+    bl s_c_len
+    str x0, [sp, #120]              // folder_path len
+    ldr x0, [sp, #112]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_DIRECTORY)
     mov x2, #0
     bl SYM(sys_open)
@@ -6206,51 +6404,311 @@ s_beside_dir:
     mov x3, x28
     bl s_memeq
     cbz x0, 3f
-    // Entry starts with db_file!
-    cbz w26, 8f                     // leftover without DB!
+    // Entry starts with db_file: classify exact suffix (skip unrelated files like beads.db-other / beads.db-full!)
+    add x0, x25, x28                // suf cstr
+    ldrb w9, [x0]
+    cbz w9, 201f                    // exact db_file itself
+    ADDR x1, name_wal
+    bl SYM(c_equal)
+    cbnz x0, 200f
+    add x0, x25, x28
+    ADDR x1, name_shm
+    bl SYM(c_equal)
+    cbnz x0, 20f
+    add x0, x25, x28
+    ADDR x1, name_wal_cert
+    bl SYM(c_equal)
+    cbnz x0, 25f
+    add x0, x25, x28
+    ADDR x1, name_ns_gate
+    bl SYM(c_equal)
+    cbnz x0, 22f
+    add x0, x25, x28
+    ADDR x1, name_ns_use
+    bl SYM(c_equal)
+    cbnz x0, 225f
+    add x0, x25, x28
+    ADDR x1, name_journal
+    bl SYM(c_equal)
+    cbnz x0, 24f
+    add x0, x25, x28
+    ADDR x1, name_wal_cert_head
+    bl SYM(c_equal)
+    cbnz x0, 26f
+    add x0, x25, x28
+    ADDR x1, name_mig_state
+    bl SYM(c_equal)
+    cbz x0, 5f                      // unrelated beads.db* file (e.g. beads.db-other, beads.db-full): ignore!
+    // .fsqlite-migration-state: when DB exists always OK; when DB absent check orphan rules (283f)
+    cbz w26, 283f
+    b 5f
+
+200: // -wal: when DB absent check orphan -wal rules (280f); else fall through to 201f (allows 0400 on read-only)
+    cbz w26, 280f
+201: // Main DB and -wal: owned regular nlink==1, mode 0400 if bit 7 (is_read_only) else 0600
+    cbz w26, 282f
     mov x0, x20
     mov x1, x25
-    add x2, sp, #128
+    add x2, sp, #144
+    ldr w3, [sp, #96]
+    ubfx w3, w3, #7, #1
+    bl s_is_ours_ro
+    cbz x0, 8f
+    b 5f
+
+20: // -shm: must be owned regular nlink==1 mode 0600 (or orphan when db_mode == 0)
+    cbz w26, 282f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
     bl s_is_ours
     cbz x0, 8f
-    str w9, [sp, #104]              // entry mode
-    str w10, [sp, #108]             // entry size (clamped)
-    lsr x10, x10, #32
-    cbz x10, 21f
-    mov w10, #-1
-    str w10, [sp, #108]
-21: add x0, x25, x28                // suffix after db_file
-    ADDR x1, name_journal
-    bl s_starts
-    cbz x0, 22f
-    ldr w9, [sp, #108]
-    cbnz w9, 8f                     // non-empty journal -> NOT_MINE
     b 5f
-22: add x0, x25, x28
-    ADDR x1, name_ns
-    bl s_starts
-    cbz x0, 5f
-    add x9, sp, #128
-    ldr w10, [x9, #STAT_GID_OFF]
-    and w11, w26, #077
-    cmp w10, w27
-    b.eq 23f
-    lsr w12, w26, #3
-    and w12, w12, w26
-    and w12, w12, #7
-    orr w11, w12, w12, lsl #3
-23: ldr w9, [sp, #104]
-    and w9, w9, #077
-    bics wzr, w9, w11
-    b.ne 8f
-    ldr w9, [sp, #108]
-    cmp w9, #40
+
+22: // -fsqlite-ns-gate: owned regular nlink==1 mode 0600 (heal.S and wal.S look after one that is looser than the database)
+    cbz w26, 282f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl s_is_ours
+    cbz x0, 8f
+    b 5f
+
+225: // -fsqlite-ns-use: the same, and size <= 40
+    cbz w26, 282f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl s_is_ours
+    cbz x0, 8f
+    cmp x0, #2
+    b.eq 5f
+    cmp x10, #40
     b.hi 8f
     b 5f
 
-3:  ldr w9, [sp, #96]               // check_flags: bit0=recovery/jsonl-write/other .br-, bit1=write.lock/db-write, bit2=sync.lock, bit3=openers
+24: // -journal: orphan if db_mode==0 (281f); else FIFO ok, dangling symlink ok, or (via symlink/direct) 0-byte 0600 (0400 if read-only) regular file
+    cbz w26, 281f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFIFO
+    b.eq 5f                         // FIFO journal -> br treats as size 0, succeeds
+    cmp w11, #S_IFLNK
+    b.eq 241f
+    cmp w11, #S_IFREG
+    b.ne 8f                         // dir / special -> fail
+    ldr x12, [x9, #STAT_SIZE_OFF]
+    cbnz x12, 8f                    // non-empty journal -> fail
+    ldr w12, [sp, #96]
+    mov w13, #0600
+    tbz w12, #7, 240f
+    mov w13, #0400                  // read-only open accepts 0400 0-byte -journal
+240: and w11, w10, w13
+    cmp w11, w13
+    b.ne 8f                         // read-only / mode-0000 -> fail (let file_setup_fault handle)
+    b 5f
+241: // Symlink -journal: follow via sys_stat(<folder>/<entry>)
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    add x1, sp, #144
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 5f                         // dangling symlink -journal -> br ignores
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 8f
+    ldr x12, [x9, #STAT_SIZE_OFF]
+    cbnz x12, 8f                    // symlink to non-empty file -> fail
+    ldr w12, [sp, #96]
+    mov w13, #0600
+    tbz w12, #7, 242f
+    mov w13, #0400
+242: and w11, w10, w13
+    cmp w11, w13
+    b.ne 8f
+    b 5f
+
+25: // -wal-cert:
+    //   db_mode == 0 (orphan): with JSONL (bit 2), allow all except mode-0000 reg; without JSONL, allow readable reg + symlinks (dir/fifo/0000 -> file_setup_fault)
+    //   db_mode != 0 (DB exists): pure reads ignore; writes follow symlinks (dangling, dir, or 0600 reg ok; FIFO/0000/0444 -> file_setup_fault)
+    cbnz w26, 255f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 251f
+    tst w10, #0400
+    b.eq 8f                         // mode 0000 regular orphan -> file_setup_fault
+    b 5f
+251: ldr w9, [sp, #96]
+    tbnz w9, #2, 5f                 // has JSONL: br quarantines orphan link/dead/fifo/dir into .br_recovery
+    cmp w11, #S_IFLNK
+    b.eq 5f                         // no JSONL: -wal-cert symlink (live or dead) succeeds
+    b 8f                            // no JSONL: dir / FIFO -> file_setup_fault
+255: ldr w9, [sp, #96]
+    tbnz w9, #0, 256f
+    tbz w9, #9, 5f                  // a read: br never opens -wal-cert unless it imports (wal.S, write.S and file.S look at it then)
+256:
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    add x1, sp, #144
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 5f                         // dangling symlink -wal-cert: write.S/cmd_sync.S checks target parent
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFDIR
+    b.eq 5f                         // directory -wal-cert: wal.S::w_check_certs_on_ok handles active-WAL & settled auto-import errors
+    cmp w11, #S_IFREG
+    b.ne 8f                         // FIFO / special on write -> refuse safely
+    and w11, w10, #0600
+    cmp w11, #0600
+    b.ne 8f                         // mode 0000 / 0444 -> let file_setup_fault emit DATABASE_ERROR
+    b 5f
+
+26: // -wal-cert-head:
+    //   db_mode == 0 (orphan): with JSONL (bit 2), allow all except mode-0000 reg; without JSONL, allow readable reg + dangling symlink (live link/dir/fifo/0000 -> file_setup_fault)
+    //   db_mode != 0 (DB exists): clean reads & active-WAL writes ignore it, settled writes check in wal.S/write.S
+    cbnz w26, 5f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 261f
+    tst w10, #0400
+    b.eq 8f                         // mode 0000 regular orphan -> file_setup_fault
+    b 5f
+261: ldr w9, [sp, #96]
+    tbnz w9, #2, 5f                 // has JSONL: br quarantines orphan link/dead/fifo/dir into .br_recovery
+    cmp w11, #S_IFLNK
+    b.ne 8f                         // no JSONL: dir / FIFO -> file_setup_fault
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    add x1, sp, #144
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 5f                         // no JSONL: dangling symlink -wal-cert-head succeeds
+    b 8f                            // no JSONL: symlink to existing file/dir/fifo -> file_setup_fault
+
+// Missing-DB orphan sidecar rules (bit 6 = allow_orphans, bit 5 = has_jsonl):
+280: // Orphan -wal: must be S_IFREG, nlink==1, size<=32, and O_RDONLY readable
+    ldr w9, [sp, #96]
+    tbz w9, #6, 8f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 8f
+#ifdef OS_MAC
+    ldrh w11, [x9, #STAT_LINKS_OFF]
+#else
+    ldr w11, [x9, #STAT_LINKS_OFF]
+#endif
+    cmp w11, #1
+    b.ne 8f
+    ldr x12, [x9, #STAT_SIZE_OFF]
+    cmp x12, #32
+    b.hi 8f
+    b 284f
+281: // Orphan -journal: must be S_IFREG, size==0, and O_RDONLY readable (hard links ok)
+    ldr w9, [sp, #96]
+    tbz w9, #6, 8f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 8f
+    ldr x12, [x9, #STAT_SIZE_OFF]
+    cbnz x12, 8f
+    b 284f
+283: // Orphan .fsqlite-migration-state: always OK without JSONL; with JSONL regular must be readable
+    ldr w9, [sp, #96]
+    tbz w9, #6, 8f
+    tbz w9, #5, 5f
+282: // Orphan -shm / -fsqlite-ns-gate / -fsqlite-ns-use (or .fsqlite-migration-state with JSONL)
+    ldr w9, [sp, #96]
+    tbz w9, #6, 8f
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.eq 284f
+    ldr w9, [sp, #96]
+    tbnz w9, #5, 5f                 // non-regular moved to .br_recovery/*.bak when has_jsonl
+    b 8f
+284: // Verify regular orphan is O_RDONLY readable (else stopped-recovery / EACCES fault)
+    mov x0, x25
+    bl s_c_len
+    mov x3, x0
+    ldp x0, x1, [sp, #112]
+    mov x2, x25
+    add x4, sp, #128
+    bl s_path_join
+    ldr x0, [sp, #128]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    bl SYM(sys_close)
+    b 5f
+
+3:  ldr w9, [sp, #96]               // check_flags: bit0=.br-*, bit1=write/db-write, bit2=.br_recovery, bit3=openers, bit4=transition
     cbz w9, 5f
-    tbz w9, #0, 31f
+    tbz w9, #2, 31f
     mov x0, x25
     ADDR x1, name_recovery
     bl s_starts
@@ -6258,9 +6716,20 @@ s_beside_dir:
     ldrb w9, [x22, #DE_TYPE]
     cmp w9, #DT_DIR
     b.ne 8f
+    cbnz w26, 5f
+    // Missing-DB JSONL rebuild needs writable .br_recovery/
+    mov x0, x20
+    mov x1, x25
+    add x2, sp, #144
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #144
+    LOAD_MODE w10, x9
+    tst w10, #S_IWUSR
+    b.eq 8f
     b 5f
 31: ldr w9, [sp, #96]
-    tbz w9, #1, 32f
+    tbz w9, #1, 33f
     mov x0, x25
     ADDR x1, name_write_lock
     bl s_starts
@@ -6269,18 +6738,20 @@ s_beside_dir:
     ADDR x1, name_br_db_write
     bl s_starts
     cbnz x0, 4f
-32: ldr w9, [sp, #96]
-    tbz w9, #2, 33f
-    mov x0, x25
-    ADDR x1, name_sync_lock
-    bl s_starts
-    cbnz x0, 4f
 33: ldr w9, [sp, #96]
     tbz w9, #3, 34f
     mov x0, x25
     ADDR x1, name_br_openers
     bl s_starts
-    cbnz x0, 4f
+    cbz x0, 34f
+    // Distinguish .transition.lock (only check if bit 4 set) from .lock
+    mov x0, x25
+    ADDR x1, name_trans_suf
+    bl s_ends_with_c
+    cbz x0, 4f
+    ldr w9, [sp, #96]
+    tbnz w9, #4, 4f
+    b 5f
 34: ldr w9, [sp, #96]
     tbz w9, #0, 5f
     mov x0, x25
@@ -6297,8 +6768,8 @@ s_beside_dir:
     cbnz x0, 5f
 4:  mov x0, x20
     mov x1, x25
-    add x2, sp, #128
-    bl s_is_ours
+    add x2, sp, #144
+    bl s_lock_is_ours
     cbz x0, 8f
 5:  ldrh w9, [x22, #DE_LENGTH]
     cbz w9, 8f
@@ -6318,7 +6789,7 @@ s_beside_dir:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(128 + STAT_STRUCT)
+    add sp, sp, #(144 + STAT_STRUCT)
     ret
 
 // ============================================================================
@@ -6466,8 +6937,21 @@ END(setup_cmd_is_write)
 // s_cmd_checks_prefix(x0 = cmd_id or -1, x1 = ctx_flags):
 // S13.1.1: 1 if command fails on unusable configured issue_prefix even beside an existing DB.
 s_cmd_checks_prefix:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     tbnz x0, #63, 8f
-    // Commands that NEVER check prefix beside a DB:
+    // CMD_SYNC ignores empty issue_prefix beside an existing DB unless --rename-prefix (or reconcile/other)
+    cmp x0, #CMD_SYNC
+    b.ne 0f
+    bl s_sync_argv_flags
+    cmp x0, #1                      // --flush-only alone
+    b.eq 8f
+    cmp x0, #2                      // --status alone
+    b.eq 8f
+    cmp x0, #4                      // --import-only alone (no --rename-prefix)
+    b.eq 8f
+    b 7f
+0:  // Commands that NEVER check prefix beside a DB:
     cmp x0, #CMD_COUNT
     b.eq 8f
     cmp x0, #CMD_STALE
@@ -6502,10 +6986,11 @@ s_cmd_checks_prefix:
 2:  mov w9, #(F_JSON | F_TOON | F_CSV)
     tst x1, x9
     cset x0, eq
-    ret
+    b 9f
 7:  mov x0, #1
-    ret
+    b 9f
 8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
     ret
 
 // s_is_fixed_ro(): 1 iff CLI flags --no-auto-import AND --no-auto-flush are both given (not --allow-stale)
@@ -6522,48 +7007,125 @@ s_is_fixed_ro:
 1:  ldp x29, x30, [sp], #16
     ret
 
-// s_cmd_is_pure_read(x0 = cmd_id or -1): 1 for pure read commands that never touch .sync.lock and use fast-open beside an existing DB
+// s_cmd_is_pure_read(x0 = cmd_id or -1): 1 for read commands that use fast-open beside an existing DB
+// (matches br main.rs supports_read_only_fast_open && (fixed_ro || supports_auto_import_read_only_probe))
 s_cmd_is_pure_read:
-    tbnz x0, #63, 8f
-    cmp x0, #CMD_LIST
+    stp x29, x30, [sp, #-(32 + L_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    tbnz x19, #63, 8f
+    cmp x19, #CMD_LIST
     b.eq 7f
-    cmp x0, #CMD_READY
+    cmp x19, #CMD_READY
     b.eq 7f
-    cmp x0, #CMD_BLOCKED
+    cmp x19, #CMD_BLOCKED
     b.eq 7f
-    cmp x0, #CMD_SHOW
+    cmp x19, #CMD_SHOW
     b.eq 7f
-    cmp x0, #CMD_SEARCH
+    cmp x19, #CMD_SEARCH
     b.eq 7f
-    cmp x0, #CMD_COUNT
+    cmp x19, #CMD_COUNT
     b.eq 7f
-    cmp x0, #CMD_STALE
+    cmp x19, #CMD_STALE
     b.eq 7f
-    cmp x0, #CMD_COMMENTS
+    cmp x19, #CMD_COMMENTS
     b.eq 7f
-    cmp x0, #CMD_COMMENTS_LIST
+    cmp x19, #CMD_COMMENTS_LIST
     b.eq 7f
-    cmp x0, #CMD_DEP_LIST
+    cmp x19, #CMD_DEP_LIST
     b.eq 7f
-    cmp x0, #CMD_DEP_TREE
+    cmp x19, #CMD_DEP_TREE
     b.eq 7f
-    cmp x0, #CMD_DEP_CYCLES
+    cmp x19, #CMD_DEP_CYCLES
     b.eq 7f
-    cmp x0, #CMD_GRAPH
+    cmp x19, #CMD_GRAPH
     b.eq 7f
+    cmp x19, #CMD_CHANGELOG
+    b.eq 7f
+    cmp x19, #CMD_COORDINATION
+    b.eq 7f
+    cmp x19, #CMD_COORDINATION_STATUS
+    b.eq 7f
+    cmp x19, #CMD_SCHEDULER
+    b.eq 7f
+    cmp x19, #CMD_EPIC_STATUS
+    b.eq 7f
+    cmp x19, #CMD_LABEL_LIST_ALL
+    b.eq 7f
+    cmp x19, #CMD_QUERY_LIST
+    b.eq 7f
+    cmp x19, #CMD_QUERY_RUN
+    b.eq 7f
+    cmp x19, #CMD_LABEL_LIST
+    b.eq 1f
+    cmp x19, #CMD_LINT
+    b.eq 2f
+    cmp x19, #CMD_STATS
+    b.eq 3f
+    cmp x19, #CMD_STATUS
+    b.eq 3f
+    cmp x19, #CMD_ORPHANS
+    b.eq 4f
+    b 8f
+1:  // CMD_LABEL_LIST: only with no issue arg (even with fixed_ro)
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    ldr w9, [sp, #(32 + L_NWORDS)]
+    cbz w9, 7f
+    b 8f
+2:  // CMD_LINT: fixed_ro || no ids
+    bl s_is_fixed_ro
+    cbnz x0, 7f
+    b 1b
+3:  // CMD_STATS / CMD_STATUS: fixed_ro || --no-activity
+    bl s_is_fixed_ro
+    cbnz x0, 7f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_NO_ACTIVITY
+    bl SYM(line_flag)
+    cbnz x0, 7f
+    b 8f
+4:  // CMD_ORPHANS: fixed_ro && !--fix
+    bl s_is_fixed_ro
+    cbz x0, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_FIX
+    bl SYM(line_flag)
+    cbz x0, 7f
 8:  mov x0, #0
-    ret
+    b 9f
 7:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(32 + L_SIZE)
     ret
 
 // s_cmd_rejects_dead_jsonl(x0 = cmd_id or -1):
-// 1 for plain reads (ready/blocked) and write commands where a dangling issues.jsonl symlink fails.
+// 1 for the writing commands that fail beside a dangling issues.jsonl symlink, with a database.
 s_cmd_rejects_dead_jsonl:
     tbnz x0, #63, 8f
-    cmp x0, #CMD_READY
-    b.eq 7f
-    cmp x0, #CMD_BLOCKED
-    b.eq 7f
     cmp x0, #CMD_CREATE
     b.eq 7f
     cmp x0, #CMD_Q
@@ -6897,6 +7459,62 @@ s_write_cmds:
     .byte CMD_EPIC_CLOSE_ELIGIBLE, CMD_GATE_REPORT, CMD_QUERY_SAVE, CMD_QUERY_DELETE, 0xff
 TEXT
 
+// s_desc_path(x0 = p, x1 = n, x2 = role_cstr, x3 = STR *out): formats "<role sha256=HEX64>" into arena.
+s_desc_path:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..79]: digest32, [sp, #80..143]: hex64
+    mov x19, x2                     // role_cstr
+    mov x20, x3                     // out STR*
+    add x2, sp, #48
+    bl SYM(sha256)
+    add x0, sp, #48
+    add x1, sp, #80
+    bl SYM(hex32)
+    mov x0, x19
+    bl s_c_len
+    mov x21, x0                     // role_len
+    add x22, x21, #74               // '<' + role + " sha256=" (8) + 64 + '>'
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    mov x9, x0                      // write cursor
+    mov w10, #'<'
+    strb w10, [x9], #1
+    mov x11, #0
+1:  cmp x11, x21
+    b.hs 2f
+    ldrb w10, [x19, x11]
+    strb w10, [x9], #1
+    add x11, x11, #1
+    b 1b
+2:  ADDR x12, s_desc_mid
+    mov x11, #0
+3:  mov x13, #s_desc_mid_len
+    cmp x11, x13
+    b.hs 4f
+    ldrb w10, [x12, x11]
+    strb w10, [x9], #1
+    add x11, x11, #1
+    b 3b
+4:  add x12, sp, #80
+    mov x11, #0
+5:  cmp x11, #64
+    b.hs 6f
+    ldrb w10, [x12, x11]
+    strb w10, [x9], #1
+    add x11, x11, #1
+    b 5b
+6:  mov w10, #'>'
+    strb w10, [x9], #1
+    strb wzr, [x9]
+    stp x0, x22, [x20]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
 // s_touch_hold(x0 = SETUP *su, x1 = uint64_t kind): acquires and releases lock set `kind` via file.S::hold_take/hold_drop.
 // Returns 0 on success, non-zero on error.
 s_touch_hold:
@@ -6915,6 +7533,57 @@ s_touch_hold:
     add sp, sp, #(32 + H_SIZE_LOCAL)
     ret
 
+// s_db_header_ver(x0 = db_path_cstr): user_version (0..0xffffffff) if valid SQLite header, else -1.
+s_db_header_ver:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..95]: 64-byte SQLite header buf
+    cbz x0, 8f
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x19, x0                     // fd
+    add x1, sp, #32
+    mov x2, #64
+    bl SYM(sys_read)
+    mov x20, x0
+    mov x0, x19
+    bl SYM(sys_close)
+    cmp x20, #64
+    b.lt 8f
+    add x0, sp, #32
+    mov x1, #16
+    ADDR x2, s_sqlite_magic
+    mov x3, #16
+    bl s_memeq
+    cbz x0, 8f
+    ldrb w9, [sp, #92]
+    ldrb w10, [sp, #93]
+    ldrb w11, [sp, #94]
+    ldrb w12, [sp, #95]
+    lsl w9, w9, #24
+    orr w9, w9, w10, lsl #16
+    orr w9, w9, w11, lsl #8
+    orr w9, w9, w12
+    mov w0, w9
+    b 9f
+8:  mov x0, #-1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// s_db_is_aged(x0 = db_path_cstr): 1 if that is a SQLite database of a version before 19, else 0.
+s_db_is_aged:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl s_db_header_ver
+    cmp x0, #19                     // -1 is above every version
+    cset x0, lo
+    ldp x29, x30, [sp], #16
+    ret
+
 // s_check_dirs_ok(x0 = SETUP *su, x1 = cmd_id): 0 if .beads & DB parent dir writable and sidecars/locks clean, else 1.
 s_check_dirs_ok:
     stp x29, x30, [sp, #-64]!
@@ -6930,19 +7599,61 @@ s_check_dirs_ok:
     csel x22, xzr, x22, eq
     cmp x1, #CMD_INFO
     csel x22, xzr, x22, eq
-11: mov x0, x1                      // cmd_id
+11: cmp x1, #CMD_SYNC
+    b.ne 12f
+    ldr w0, [x19, #SU_HAS_DB]
+    cbz w0, 20f                     // sync with missing DB: check locks + transition + safe orphans if jsonl
+    bl s_sync_argv_mode
+    cmp x0, #2                      // sync --status alone beside DB: ONLY openers unless fast-open disabled!
+    b.ne 115f
+    mov x21, #(8 | 128)             // openers + is_read_only
+    ldrb w0, [x20, #SC_FAST_OPEN_DISABLED]
+    cbz w0, 3f
+    mov x21, #10                    // BR_DISABLE_READ_ONLY_FAST_OPEN=1 -> takes .write.lock + .br-db-write-* + openers
+    b 3f
+115: mov x21, #11                   // sync --flush-only / import / other beside DB: no .sync.lock; check .br_recovery + .transition.lock if aged
+    ldr x0, [x19, #SU_DB]
+    bl s_db_is_aged
+    cbz x0, 3f
+    mov x21, #31
+    b 3f
+12: mov x0, x1                      // cmd_id
     bl s_cmd_is_pure_read
     cbnz x0, 1f
-    mov x21, #15                    // write / sync / unknown: check all locks
+    ldr w0, [x19, #SU_HAS_DB]
+    cbz w0, 2f                      // write with missing DB: check transition iff SU_HAS_JSONL
+    ldr x0, [x19, #SU_DB]
+    bl s_db_header_ver
+    mov x21, #(512 | 8 | 2)         // beside a v19 database: write/db-write + openers. .br-jsonl-write-* comes later, as AUTO_FLUSH_FAILED
+    cmp x0, #19
+    b.eq 3f
+    mov x21, #11                    // another version: jsonl-write + write/db-write + openers
+    tbnz x0, #63, 3f
+    cmp x0, #19
+    b.hs 3f
+    mov x21, #31                    // an aged one is made anew: .br_recovery + .transition.lock
     b 3f
 1:  ldr w0, [x19, #SU_HAS_DB]
     cbz w0, 2f
-    mov x21, #8                     // openers only
+    mov x21, #(8 | 128)             // openers + is_read_only
     ldrb w0, [x20, #SC_FAST_OPEN_DISABLED]
-    cbz w0, 3f
-    mov x21, #10                    // write.lock/db-write + openers
+    cbz w0, 15f
+    mov x21, #10                    // write.lock/db-write + openers (non-transition)
+15: ldr x0, [x19, #SU_DB]
+    bl s_db_is_aged
+    cbz x0, 3f
+    bic x21, x21, #128              // an old one is rebuilt before it is read: that isn't only a read
+    orr x21, x21, #16               // aged DB read may rebuild -> check .transition.lock (fallback to --no-db in file_setup_fault)
     b 3f
-2:  mov x21, #11                    // recovery/jsonl-write + write.lock/db-write + openers
+20: mov x21, #11                    // CMD_SYNC with missing DB without JSONL
+    ldr w0, [x19, #SU_HAS_JSONL]
+    cbz w0, 3f
+    mov x21, #(31 | 32 | 64)        // CMD_SYNC with missing DB + JSONL: allow safe orphans (rebuilt into .br_recovery/*.bak)
+    b 3f
+2:  mov x21, #(10 | 64)             // missing DB without JSONL: write.lock/db-write + openers + allow safe orphans (NO jsonl-write, NO transition!)
+    ldr w0, [x19, #SU_HAS_JSONL]
+    cbz w0, 3f
+    mov x21, #(31 | 32 | 64)        // missing DB with JSONL: jsonl-write + write/db-write + .br_recovery + openers + transition + has_jsonl + safe orphans
 3:  ldr w0, [x20, #SC_DIR_MODE]
     tst w0, #S_IWUSR
     b.eq 9f
@@ -6979,7 +7690,7 @@ s_check_dirs_ok:
     csel x2, xzr, x2, eq
     ldr w3, [x20, #SC_DB_MODE]
     ldr w4, [x20, #SC_DB_GID]
-    mov w5, #0
+    and w5, w21, #(32 | 64 | 128 | 256)
     bl s_beside_dir
     cbnz x0, 9f
 8:  mov x0, #0
@@ -7548,7 +8259,9 @@ s_setup_open_impl:
 22: stp x0, x1, [x20, #SC_DB_PARENT_P]
     add x1, sp, #448
     bl SYM(sys_stat)
-    tbnz x0, #63, .su_fail          // parent dir missing!
+    cmn x0, #AT_ENOENT
+    b.eq .su_cli_par_missing
+    tbnz x0, #63, .su_fail          // parent dir error!
     add x9, sp, #448
     LOAD_MODE w3, x9
     and w4, w3, #S_IFMT
@@ -7583,6 +8296,27 @@ s_setup_open_impl:
     add x4, x19, #SU_DB
     bl s_path_join
     ldp x0, x1, [x19, #SU_DIR]
+    ADDR x2, mval_issues_jsonl
+    mov x3, #12
+    add x4, x19, #SU_JSONL
+    bl s_path_join
+    b .su_have_dir
+
+.su_cli_par_missing:
+    mov w1, #1
+    strb w1, [x20, #SC_DB_PAR_MISSING]
+    mov w1, #DB_PLACE_EXTERNAL
+    strb w1, [x20, #SC_DB_PLACE]
+    ldp x0, x1, [sp, #144]
+    bl s_dup_z
+    stp x0, x1, [x20, #SC_DB_FILE_P]
+    mov x0, x21
+    mov x1, x22
+    bl s_dup_z
+    stp x0, x1, [x20, #SC_DB_RAW_P]
+    ldp x0, x1, [sp, #112]
+    stp x0, x1, [x19, #SU_DB]
+    ldp x0, x1, [sp, #128]          // raw db_parent (empty if cwd)
     ADDR x2, mval_issues_jsonl
     mov x3, #12
     add x4, x19, #SU_JSONL
@@ -7869,7 +8603,23 @@ s_setup_open_impl:
     cbnz x0, .su_load_cfg           // ENOENT -> defaults
     ldp x0, x1, [sp, #128]
     bl s_parse_metadata
-    cbnz x0, .su_fail
+    cbz x0, .su_load_cfg
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_metadata_json)
+    cmp x0, #0
+    b.le 8151f
+    mov x1, x21
+    bl SYM(fault_keep)
+    b .su_fail
+8151:
+    ADDR x9, SYM(g_ctx)
+    str x21, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    b .su_fail
 
     // 5. Load 4-layer config: ~/.beads/config.yaml < ~/.config/(beads|bd)/config.yaml < <SU_DIR>/config.yaml < env
 .su_load_cfg:
@@ -8195,12 +8945,19 @@ s_setup_open_impl:
     // 6a. SU_DB
     ldp x21, x22, [x20, #SC_DB_OV_P]
     cbz x21, .su_db_from_meta
-    // Relative config db: override (absolute rejected per setup.rt::database_name)
+    // Relative config db: / BD_DB override (absolute rejected per setup.rt::database_name)
     ldrb w3, [x21]
     cmp w3, #'/'
     b.eq .su_fail
+    // Join onto canonical SU_DIR (matching br's canonical beads_dir.join(db_val))
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #144
+    bl SYM(policy_canonical_path)
+    cbz x0, 11f
     ldp x0, x1, [x19, #SU_DIR]
-    mov x2, x21
+    b 12f
+11: ldp x0, x1, [sp, #144]
+12: mov x2, x21
     mov x3, x22
     add x4, x19, #SU_DB
     bl s_path_join
@@ -8215,7 +8972,9 @@ s_setup_open_impl:
     stp x0, x1, [x20, #SC_DB_PARENT_P]
     add x1, sp, #448
     bl SYM(sys_stat)
-    tbnz x0, #63, .su_fail          // missing db: parent dir! (catches setup_list_env_bd_db!)
+    cmn x0, #AT_ENOENT
+    b.eq 15f                        // missing db: parent dir -> defer to .su_guards
+    tbnz x0, #63, .su_fail
     add x9, sp, #448
     LOAD_MODE w3, x9
     and w4, w3, #S_IFMT
@@ -8228,23 +8987,77 @@ s_setup_open_impl:
     bl s_dup_z
     stp x0, x1, [x20, #SC_DB_FILE_P]
     b .su_jsonl_resolve
+15: mov w9, #1
+    strb w9, [x20, #SC_DB_PAR_MISSING]
+    ldp x0, x1, [x19, #SU_DB]
+    stp x0, x1, [x20, #SC_DB_RAW_P]
+    ldp x0, x1, [sp, #128]
+    bl s_dup_z
+    stp x0, x1, [x20, #SC_DB_FILE_P]
+    b .su_jsonl_resolve
 
 .su_db_from_meta:
-    // Reject non-empty BEADS_CACHE_DIR when no --db / db: override
-    ldr x0, [x20, #SC_ENV_BEADS_CACHE]
-    cbz x0, 1f
-    ldrb w1, [x0]
-    cbnz w1, .su_fail
-1:  // Reject metadata database containing '/'
+    // Reject metadata database containing '/'
     ldp x21, x22, [x20, #SC_META_DB_P]
     mov x3, #0
 2:  cmp x3, x22
-    b.hs 3f
+    b.hs 25f
     ldrb w4, [x21, x3]
     cmp w4, #'/'
     b.eq .su_fail
     add x3, x3, #1
     b 2b
+25: // Check non-empty BEADS_CACHE_DIR (util::resolve_cache_dir: non-empty raw env path)
+    ldr x0, [x20, #SC_ENV_BEADS_CACHE]
+    cbz x0, 3f
+    ldrb w1, [x0]
+    cbz w1, 3f
+    bl s_c_len
+    mov x1, x0
+    ldr x0, [x20, #SC_ENV_BEADS_CACHE]
+    mov x2, x21
+    mov x3, x22
+    add x4, x19, #SU_DB
+    bl s_path_join
+    mov w9, #1
+    strb w9, [x20, #SC_DB_FROM_CACHE]
+    ldp x0, x1, [x19, #SU_DB]
+    stp x0, x1, [x20, #SC_DB_RAW_P]
+    add x2, sp, #112                // parent STR
+    add x3, sp, #128                // file STR
+    bl s_split_parent_file
+    cbz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    bl s_dup_z
+    stp x0, x1, [x20, #SC_DB_PARENT_P]
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 27f
+    tbnz x0, #63, .su_fail
+    add x9, sp, #448
+    LOAD_MODE w3, x9
+    and w4, w3, #S_IFMT
+    cmp w4, #S_IFDIR
+    b.ne .su_fail
+    str w3, [x20, #SC_DB_PAR_MODE]
+    LOAD_DEV_INO x4, x5, x9
+    stp x4, x5, [x20, #SC_DB_PAR_DEV]
+    ldp x6, x7, [x20, #SC_DIR_DEV]
+    cmp x4, x6
+    b.ne 26f
+    cmp x5, x7
+    b.eq 265f
+26: mov w9, #DB_PLACE_EXTERNAL
+    strb w9, [x20, #SC_DB_PLACE]
+265: stp x21, x22, [x20, #SC_DB_FILE_P]
+    b .su_jsonl_resolve
+27: mov w9, #1
+    strb w9, [x20, #SC_DB_PAR_MISSING]
+    mov w9, #DB_PLACE_EXTERNAL
+    strb w9, [x20, #SC_DB_PLACE]
+    stp x21, x22, [x20, #SC_DB_FILE_P]
+    b .su_jsonl_resolve
 3:  ldp x0, x1, [x19, #SU_DIR]
     mov x2, x21
     mov x3, x22
@@ -8307,7 +9120,9 @@ s_setup_open_impl:
     b .su_guards
 
 .su_jsonl_db_or_def:
-    // Base dir is SC_DB_PARENT (same as SU_DIR when no db: override, or when --db names a file in there)
+    // Base dir is SU_DIR when BEADS_CACHE_DIR was used (no --db/db: override), else SC_DB_PARENT
+    ldrb w0, [x20, #SC_DB_FROM_CACHE]
+    cbnz w0, 31f
     ldrb w0, [x20, #SC_HAS_CLI_DB]
     cbz w0, 3f
     ldrb w0, [x20, #SC_DB_PLACE]
@@ -8315,7 +9130,11 @@ s_setup_open_impl:
     b.eq 3f
     ldp x0, x1, [x19, #SU_DIR]
     stp x0, x1, [x20, #SC_DB_PARENT_P]
-3:  ldp x0, x1, [x20, #SC_DB_PARENT_P]
+3:  ldp x23, x24, [x20, #SC_DB_PARENT_P]
+    b 32f
+31: ldp x23, x24, [x19, #SU_DIR]
+32: mov x0, x23
+    mov x1, x24
     ADDR x2, mval_issues_jsonl
     mov x3, #12
     add x4, sp, #112                // primary STR
@@ -8323,7 +9142,8 @@ s_setup_open_impl:
     ldr x0, [sp, #112]
     bl s_stat_is_reg_follow
     cbnz x0, 1f
-    ldp x0, x1, [x20, #SC_DB_PARENT_P]
+    mov x0, x23
+    mov x1, x24
     ADDR x2, mval_beads_jsonl
     mov x3, #11
     add x4, sp, #128                // fallback STR
@@ -8343,11 +9163,34 @@ s_setup_open_impl:
 
     // 7a. If config/env sets no_db: set F_NO_DB in g_ctx (cmd_show.S now checks F_NO_DB after setup_open!)
     ldrb w0, [x20, #SC_NO_DB]
-    cbz w0, .su_g_color
+    cbz w0, .su_g_db_par
     orr x22, x22, #F_NO_DB
     str x22, [sp, #200]
     ADDR x1, SYM(g_ctx)
     str x22, [x1, #CTX_FLAGS]
+
+.su_g_db_par:
+    // 7b. Missing DB parent dir (BEADS_CACHE_DIR, --db, config db: / BD_DB) & existing BEADS_CACHE_DIR write guard
+    ldrb w0, [x20, #SC_DB_PAR_MISSING]
+    cbz w0, 1f
+    tbz x22, #1, .su_fault_db_par_missing
+    cmp x21, #CMD_WHERE
+    b.eq .su_g_color                // where --no-db succeeds even when DB parent is absent!
+    ldrb w0, [x20, #SC_HAS_CLI_DB]
+    cbz w0, .su_fail
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbnz x0, .su_fault_db_par_missing       // a write takes its locks first, and that needs the folder
+    cmp x21, #CMD_SHOW
+    b.eq .su_fault_show_no_file
+    b .su_fault_jsonl_traverse
+1:  ldrb w0, [x20, #SC_DB_FROM_CACHE]
+    cbz w0, .su_g_color
+    cmp x21, #CMD_WHERE
+    b.eq .su_g_color
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbnz x0, .su_fail               // defer existing-cache writes until last_touched supports BEADS_CACHE_DIR
 
 .su_g_color:
     // 7c. display.color: true / BD_DISPLAY_COLOR=true on non-JSON/non-quiet/non-no-color text output:
@@ -8375,6 +9218,16 @@ s_setup_open_impl:
 
     // 7d. Probe SU_DB first (lstat + O_NOFOLLOW) so SU_HAS_DB / SC_DB_EXISTS / SC_DB_BAD are known
 .su_probe_db:
+    tbz x22, #1, .su_probe_db_go    // !F_NO_DB -> probe DB
+    mov x0, x21
+    bl s_cmd_is_pure_read
+    cbnz x0, .su_probe_jsonl        // read-only --no-db ignores beads.db completely!
+    cmp x21, #CMD_SYNC
+    b.ne .su_probe_db_go
+    bl s_sync_argv_mode
+    cmp x0, #2                      // sync --status --no-db skips DB probe (sy_beside reports SF_B_FOREIGN)
+    b.eq .su_probe_jsonl
+.su_probe_db_go:
     mov x0, #AT_FDCWD
     ldr x1, [x19, #SU_DB]
     add x2, sp, #448
@@ -8399,15 +9252,12 @@ s_setup_open_impl:
     mov x23, x0
     add x1, sp, #448
     bl SYM(sys_fstat)
-    mov x24, x0
-    mov x0, x23
-    bl SYM(sys_close)
-    tbnz x24, #63, .su_fail
+    tbnz x0, #63, .su_probe_db_close_fail
     add x9, sp, #448
     LOAD_MODE w2, x9
     and w3, w2, #S_IFMT
     cmp w3, #S_IFREG
-    b.ne .su_probe_db_bad
+    b.ne .su_probe_db_close_bad
     mov w0, #1
     str w0, [x19, #SU_HAS_DB]
     str w2, [x20, #SC_DB_MODE]
@@ -8419,14 +9269,40 @@ s_setup_open_impl:
     ldr w3, [x9, #STAT_LINKS_OFF]
 #endif
     cmp w3, #1
-    b.ne .su_probe_db_bad
+    b.eq .su_probe_db_close_ok
+    // nlink != 1: without F_NO_DB -> SC_DB_BAD. With F_NO_DB, br ignores non-SQLite (<16B or non-magic) files
+    tbz x22, #1, .su_probe_db_close_bad
+    mov x0, x23
+    add x1, sp, #448
+    mov x2, #16
+    bl SYM(sys_read)
+    tbnz x0, #63, .su_probe_db_close_bad
+    cmp x0, #16
+    b.lo .su_probe_db_close_ok
+    add x0, sp, #448
+    ADDR x1, s_sqlite_magic
+    mov x2, #16
+    bl SYM(k_equal)
+    cbnz x0, .su_probe_db_close_bad
+.su_probe_db_close_ok:
+    mov x0, x23
+    bl SYM(sys_close)
     // If BR_DISABLE_READ_ONLY_FAST_OPEN=1 and !F_NO_DB, DB must be writable (0600)
     ldrb w0, [x20, #SC_FAST_OPEN_DISABLED]
     cbz w0, .su_probe_jsonl
     tbnz x22, #1, .su_probe_jsonl
+    ldr w2, [x20, #SC_DB_MODE]
     and w3, w2, #0600
     cmp w3, #0600
     b.eq .su_probe_jsonl
+    b .su_probe_db_bad
+.su_probe_db_close_fail:
+    mov x0, x23
+    bl SYM(sys_close)
+    b .su_fail
+.su_probe_db_close_bad:
+    mov x0, x23
+    bl SYM(sys_close)
 .su_probe_db_bad:
     mov w0, #1
     strb w0, [x20, #SC_DB_BAD]
@@ -8453,15 +9329,38 @@ s_setup_open_impl:
     b.eq 11f
     tbnz x0, #63, .su_fail
     b .su_fault_jsonl_symlink
-11: // Dangling symlink: reject on ready/blocked/writes; treat as absent on list/show
-    // On sync --flush-only (with SC_EMIT_FAULT), route to file_setup_fault(FSF_DEAD_JSONL=64)
+11: // Dangling symlink at issues.jsonl:
     cmp x21, #CMD_SYNC
     b.ne 115f
+    bl s_sync_argv_mode
+    cmp x0, #2                      // sync --status treats dangling JSONL symlink as absent, but not with --no-db
+    b.ne 114f
+    tbnz x22, #1, .su_fault_jsonl_leaf
+    b .su_check_prefix
+114:
+    cmp x0, #1                      // sync --flush-only routes to file_setup_fault(FSF_DEAD_JSONL=64)
+    b.ne .su_fail
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     mov x3, #64
     b .su_call_file_fault
-115: mov x0, x21
+115: // Not sync. With --no-db every read that opens the tracker says that this may not be a link. With a database the file isn't there
+    tbz x22, #1, 116f
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_check_prefix
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbnz x0, .su_fail
+    b .su_fault_jsonl_leaf
+116: ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 117f
+    cmp x21, #CMD_CREATE
+    b.eq .su_fail
+    cmp x21, #CMD_Q
+    b.eq .su_fail
+    b .su_check_prefix
+117: mov x0, x21
     bl s_cmd_rejects_dead_jsonl
     cbnz x0, .su_fail
     b .su_check_prefix
@@ -8498,6 +9397,16 @@ s_setup_open_impl:
 
     // 7g. Without F_NO_DB: verify directory writability & s_beside_dir (matching write.rt::is_shut_to_a_read_at & S72.2)
 .su_check_dirs:
+    // Record DB snapshot for write commands before pre-lock probes so held.S::read_again can retry under HOLD_TWO on concurrent writer races
+    tbnz x22, #1, .su_cd_go
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .su_cd_go
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbz x0, .su_cd_go
+    mov x0, x19
+    bl SYM(read_watch)
+.su_cd_go:
     ldrb w9, [x20, #SC_FSQLITE_SHARED]
     cbnz w9, .su_fault_dirs
     ldrb w9, [x20, #SC_DB_BAD]
@@ -8626,6 +9535,8 @@ s_setup_open_impl:
     cbz w9, 00f
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 00f
+    ldrb w9, [x20, #SC_FAST_OPEN_DISABLED]
+    cbnz w9, 00f                    // BR_DISABLE_READ_ONLY_FAST_OPEN=1 disables observational_startup on non-sync reads
     bl s_is_fixed_ro
     cbz x0, 00f
     ldr x0, [sp, #192]
@@ -8654,7 +9565,17 @@ s_setup_open_impl:
     b.eq .su_ok_non_storage
     cmp x12, x10
     b.ne 1b
-    ADDR x9, SYM(g_ctx)
+    // CMD_GATE_LIST & CMD_EPIC_CLOSE_ELIGIBLE with empty .beads/ (no DB and no JSONL)
+    // initialize their empty cookie-61 DB in read_gate.S / cmd_epic.S
+    cmp x10, #CMD_GATE_LIST
+    b.eq 11f
+    cmp x10, #CMD_EPIC_CLOSE_ELIGIBLE
+    b.ne 12f
+11: ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 12f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, .su_ret
+12: ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
     bl SYM(write_makes_db)
@@ -8704,13 +9625,108 @@ s_setup_open_impl:
     cbz x0, 25f
     orr x24, x24, #128
 25: mov x3, x24
-    mov x0, x19
+    ldrb w10, [x20, #SC_FAST_OPEN_DISABLED]
+    cbz w10, 26f
+    orr x3, x3, #1
+26: mov x0, x19
     mov x1, x21
     mov x2, x22
     bl SYM(file_setup_fault)
     cbnz x0, .su_fail
     mov x0, #0
     b .su_ret
+
+.su_fault_db_par_missing:
+    // Missing DB parent dir without --no-db: take & drop .write.lock (HOLD_WRITE=1), then emit CONFIG_ERROR
+    // "Could not canonicalize database lock authority parent for <database-authority sha256=...>: No such file or directory (os error 2)"
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    cmp x21, #CMD_WHERE             // these don't open the database for good, but br locks for them, too
+    b.eq 1f
+    cmp x21, #CMD_CONFIG_LIST
+    b.eq 1f
+    cmp x21, #CMD_CONFIG_GET
+    b.eq 1f
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_fail
+1:  ldp x0, x1, [x20, #SC_DB_RAW_P]
+    cbz x0, .su_fail
+    ADDR x2, s_role_db_auth
+    add x3, sp, #112                // desc STR
+    bl s_desc_path
+    ADDR x0, err_db_par_pre
+    mov x1, #err_db_par_pre_len
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    ADDR x2, err_colon_sp
+    mov x3, #err_colon_sp_len
+    add x4, sp, #112
+    bl s_cat2
+    mov x0, #-AT_ENOENT
+    add x1, sp, #144
+    bl SYM(error_os)
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #144]
+    add x4, sp, #128
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    cmp x0, #0
+    b.le .su_restore_fail
+    mov x25, x0
+    mov x0, x19
+    mov x1, #1                      // HOLD_WRITE (.beads/.write.lock ONLY!)
+    bl s_touch_hold
+    cbnz x0, .su_restore_fail
+    mov x0, x25
+    b .su_keep_fault
+
+.su_fault_jsonl_traverse:
+    // Missing DB/JSONL parent dir with --db + --no-db: zero locks, emit CONFIG_ERROR
+    // "Could not securely traverse JSONL source <external-path sha256=...>: No such file or directory (os error 2)"
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_fail
+    ldp x0, x1, [x19, #SU_JSONL]
+    cbz x0, .su_fail
+    ADDR x2, s_role_ext_path
+    add x3, sp, #112                // desc STR
+    bl s_desc_path
+    ADDR x0, err_jsonl_trav_pre
+    mov x1, #err_jsonl_trav_pre_len
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    ADDR x2, err_colon_sp
+    mov x3, #err_colon_sp_len
+    add x4, sp, #112
+    bl s_cat2
+    mov x0, #-AT_ENOENT
+    add x1, sp, #144
+    bl SYM(error_os)
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #144]
+    add x4, sp, #128
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    b .su_keep_fault
 
 .su_fault_cli_db_dir:
     // --db <dir> on storage-opening command without --no-db: INTERNAL_ERROR (dbpath_db_is_beads_dir)
@@ -8864,15 +9880,57 @@ s_setup_open_impl:
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
     cmp w9, #1
     b.ne .su_fail
+    mov x28, #0                     // x28 = sync lock bits (0 if non-sync or zero-lock sync --status --no-db)
+    cmp x21, #CMD_SYNC
+    b.eq .su_fp_sync
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
-    cbz x0, .su_fail                // sync and non-storage commands handle prefix/locks per sub-mode
+    cbz x0, .su_fail                // non-storage commands handle prefix/locks themselves
     mov x0, x21
     bl SYM(setup_cmd_is_write)
     mov x27, x0                     // x27 = is_write
     cbnz x27, 05f                   // write commands acquire locks even with --no-db
     tbnz x22, #1, 1f                // read + F_NO_DB -> no locks, skip dir check
 05: mov x0, x19
+    mov x1, x21
+    bl s_check_dirs_ok
+    cbnz x0, .su_fail
+    b 1f
+.su_fp_sync:
+    bl s_sync_argv_flags
+    cmp x0, #2                      // sync --status alone
+    b.eq .su_fp_s_status
+    cmp x0, #1                      // sync --flush-only alone
+    b.eq .su_fp_s_flush
+    cmp x0, #4                      // sync --import-only alone
+    b.eq .su_fp_s_import
+    cmp x0, #12                     // sync --import-only --rename-prefix
+    b.ne .su_fail
+    tbnz x22, #1, .su_fail
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .su_fail
+    mov x28, #HOLD_THREE_OPEN_BITS  // .write.lock + .br-db-write + .br-jsonl-write + .br-db-openers
+    b .su_fp_s_chk
+.su_fp_s_status:
+    tbnz x22, #1, 1f                // sync --status --no-db -> zero locks!
+    mov x28, #HOLD_THREE_BITS       // sync --status (alone, !SU_HAS_DB) -> HOLD_THREE
+    b .su_fp_s_chk
+.su_fp_s_flush:
+    mov x28, #HOLD_THREE_BITS       // sync --flush-only (alone or --no-db)
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .su_fp_s_chk
+    mov x28, #HOLD_THREE_OPEN_BITS
+    b .su_fp_s_chk
+.su_fp_s_import:
+    tbnz x22, #1, .su_fp_s_imp_nodb
+    mov x28, #HOLD_THREE_BITS       // sync --import-only (!SU_HAS_DB && !F_NO_DB)
+    b .su_fp_s_chk
+.su_fp_s_imp_nodb:
+    mov x28, #HOLD_TWO_BITS         // sync --import-only --no-db -> HOLD_TWO (no jsonl lock!)
+    b 1f
+.su_fp_s_chk:
+    tbnz x22, #1, 1f
+    mov x0, x19
     mov x1, x21
     bl s_check_dirs_ok
     cbnz x0, .su_fail
@@ -8896,7 +9954,15 @@ s_setup_open_impl:
     cmp x0, #0
     b.le .su_restore_fail
     mov x25, x0                     // exit status
-    // Write commands: HOLD_TWO with existing DB (!F_NO_DB), else HOLD_THREE (no DB or --no-db).
+    cmp x21, #CMD_SYNC
+    b.ne 12f
+    cbz x28, 2f
+    mov x0, x19
+    mov x1, x28
+    bl s_touch_hold
+    cbnz x0, .su_restore_fail
+    b 2f
+12: // Write commands: HOLD_TWO with existing DB (!F_NO_DB), else HOLD_THREE (no DB or --no-db).
     // Read commands: HOLD_TWO only when !F_NO_DB && !SU_HAS_DB.
     cbz x27, 15f
     mov x1, #HOLD_THREE_BITS
@@ -8923,6 +9989,8 @@ s_setup_open_impl:
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
     cbnz w9, .su_fail
+    cmp x21, #CMD_SYNC
+    b.eq .su_fnr_sync
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
@@ -8930,19 +9998,29 @@ s_setup_open_impl:
     cmp x21, #CMD_SHOW
     b.ne 1f
     tbnz x22, #1, .su_fail
-1:  // Without F_NO_DB and without existing DB, br creates beads.db first -> leave plain NOT_MINE
-    tbnz x22, #1, 15f
-    ldr w9, [x19, #SU_HAS_DB]
-    cbz w9, .su_fail
-15: mov x0, x21
+1:  mov x0, x21
     bl SYM(setup_cmd_is_write)
     mov x27, x0                     // x27 = is_write
-    cbnz x27, 18f                   // write commands acquire HOLD_TWO even with --no-db
+    mov x28, #0                     // x28 = need_empty_db
+    tbnz x22, #1, 15f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 15f
+    mov x28, #1                     // !F_NO_DB && !SU_HAS_DB: br creates empty beads.db before failing!
+15: cbnz x27, 18f                   // write commands acquire HOLD_TWO even with --no-db
+    cbnz x28, 18f                   // creating empty DB needs clean dirs/locks
     tbnz x22, #1, 2f
 18: mov x0, x19
     mov x1, x21
     bl s_check_dirs_ok
     cbnz x0, .su_fail
+    b 2f
+.su_fnr_sync:
+    bl s_sync_argv_mode
+    mov x28, #0                     // CMD_SYNC never creates beads.db on non-reg JSONL
+    mov x27, #0
+    cmp x0, #2                      // sync --status -> zero locks!
+    b.eq 2f
+    mov x27, #1                     // sync --flush-only / --import-only -> HOLD_TWO!
 2:  mov x0, x19
     add x1, sp, #112                // canon_jsonl STR
     bl s_canon_jsonl_path
@@ -8964,7 +10042,14 @@ s_setup_open_impl:
     cmp x0, #0
     b.le .su_restore_fail
     mov x25, x0
-    cbnz x27, 25f
+    cbz x28, 24f
+    mov x0, x19
+    bl SYM(write_make_empty_db)
+    cbnz x0, .su_restore_fail
+    b 3f
+24: cbnz x27, 25f
+    cmp x21, #CMD_SYNC
+    b.eq 3f                         // sync --status -> zero locks
     tbnz x22, #1, 3f
 25: mov x0, x19
     mov x1, #HOLD_TWO_BITS
@@ -8973,11 +10058,61 @@ s_setup_open_impl:
 3:  mov x0, x25
     b .su_keep_fault
 
+.su_fault_jsonl_leaf:
+    // "JSONL source leaf for <external-path sha256=...> must not be a symlink", no lock
+    cmp x21, #CMD_SHOW
+    b.eq .su_fault_show_no_file
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    mov x0, x19
+    add x1, sp, #112
+    bl s_canon_jsonl_path           // the digest is over the whole path
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    ADDR x2, s_role_ext_path
+    add x3, sp, #112                // desc STR
+    bl s_desc_path
+    ADDR x0, err_jsonl_leaf_pre
+    mov x1, #err_jsonl_leaf_pre_len
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    ADDR x2, err_leaf_sym
+    mov x3, #err_leaf_sym_len
+    add x4, sp, #112
+    bl s_cat2
+    ldp x0, x1, [sp, #112]
+    bl SYM(error_config)
+    b .su_keep_fault
+
+.su_fault_show_no_file:
+    // show --no-db reads the file by its name, where every other command goes the safe way
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    mov x0, #-AT_ENOENT
+    add x1, sp, #144
+    bl SYM(error_os)
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #144]
+    bl SYM(error_io)
+    b .su_keep_fault
+
 .su_fault_jsonl_symlink:
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
     cbnz w9, .su_fail
+    cmp x21, #CMD_SYNC
+    b.eq .su_fsym_sync
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
@@ -8993,6 +10128,13 @@ s_setup_open_impl:
     mov x1, x21
     bl s_check_dirs_ok
     cbnz x0, .su_fail
+    b 2f
+.su_fsym_sync:
+    bl s_sync_argv_mode
+    mov x27, #0
+    cmp x0, #2                      // sync --status -> zero locks
+    b.eq 2f
+    mov x27, #1                     // sync --flush-only / --import-only -> HOLD_TWO
 2:  mov x0, x19
     add x1, sp, #112                // canon_jsonl STR
     bl s_canon_jsonl_path
@@ -9032,7 +10174,9 @@ s_setup_open_impl:
     bl s_cat2
     b .su_sym_emit
 .su_sym_out:
-    // Outside beads_dir -> Symlink '<canon_jsonl>' points outside beads directory to '<canon_tgt>'
+    cmp x21, #CMD_SYNC
+    b.eq .su_sym_out_sync
+    // Outside beads_dir (non-sync) -> Symlink '<canon_jsonl>' points outside beads directory to '<canon_tgt>'
     ADDR x0, err_sym_pre
     mov x1, #err_sym_pre_len
     ldp x2, x3, [sp, #112]
@@ -9052,6 +10196,23 @@ s_setup_open_impl:
     mov x3, #1
     add x4, sp, #144
     bl s_cat2
+    b .su_sym_emit
+.su_sym_out_sync:
+    // Outside beads_dir (CMD_SYNC) -> Refusing to use JSONL path through symlink escaping .beads: <canon_jsonl> -> <canon_tgt>
+    ADDR x0, err_sym_sync_pre
+    mov x1, #err_sym_sync_pre_len
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    ADDR x2, err_sym_arrow
+    mov x3, #err_sym_arrow_len
+    add x4, sp, #112
+    bl s_cat2
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #144]          // canon_tgt
+    add x4, sp, #144
+    bl s_cat2
 .su_sym_emit:
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
@@ -9061,6 +10222,8 @@ s_setup_open_impl:
     b.le .su_restore_fail
     mov x25, x0
     cbnz x27, 25f
+    cmp x21, #CMD_SYNC
+    b.eq 3f                         // sync --status -> zero locks
     tbnz x22, #1, 3f
 25: mov x0, x19
     mov x1, #HOLD_TWO_BITS
@@ -9089,6 +10252,1459 @@ s_setup_open_impl:
     ldp x29, x30, [sp]
     add sp, sp, #SO_FRAME
     ret
+
+// ============================================================================
+// Component 2B: YAML error diagnoser (doctordb.rt::diagnose_yaml_bytes)
+// ============================================================================
+
+// y_buf_push_c(x0 = YVEC *, x1 = const char *cstr)
+y_buf_push_c:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    mov x0, x1
+    bl s_c_len
+    mov x2, x0
+    mov x0, x19
+    mov x1, x20
+    bl y_buf_push
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// y_buf_push_u64(x0 = YVEC *, x1 = uint64_t val)
+y_buf_push_u64:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, x1
+    mov w1, #0
+    add x2, sp, #32                 // STR out
+    bl y_u64_to_str
+    mov x0, x19
+    ldp x1, x2, [sp, #32]
+    bl y_buf_push
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// y_u128_to_str(x0 = lo, x1 = hi, w2 = is_neg, x3 = STR *out)
+// Formats 128-bit unsigned (hi:lo), optionally prefixed by '-', into arena string.
+y_u128_to_str:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..95] = 48-byte reverse digit scratch
+    mov w19, w2                     // is_neg
+    mov x20, x3                     // out STR*
+    // Split (hi:lo) into four 32-bit limbs: w9=lo_lo, w10=lo_hi, w11=hi_lo, w12=hi_hi (zero-extended in x9..x12)
+    mov w9, w0
+    lsr x10, x0, #32
+    mov w11, w1
+    lsr x12, x1, #32
+    add x21, sp, #96                // write cursor (walks backward)
+    mov x13, #10
+    orr x14, x9, x10
+    orr x14, x14, x11
+    orr x14, x14, x12
+    cbnz x14, 1f
+    mov w15, #'0'
+    sub x21, x21, #1
+    strb w15, [x21]
+    b 2f
+1:  // Divide (x12, x11, x10, x9) by 10 -> remainder in x14
+    mov x14, #0
+    // limb 3
+    udiv x15, x12, x13
+    msub x14, x15, x13, x12
+    mov x12, x15
+    // limb 2
+    orr x11, x11, x14, lsl #32
+    udiv x15, x11, x13
+    msub x14, x15, x13, x11
+    mov x11, x15
+    // limb 1
+    orr x10, x10, x14, lsl #32
+    udiv x15, x10, x13
+    msub x14, x15, x13, x10
+    mov x10, x15
+    // limb 0
+    orr x9, x9, x14, lsl #32
+    udiv x15, x9, x13
+    msub x14, x15, x13, x9
+    mov x9, x15
+    add w14, w14, #'0'
+    sub x21, x21, #1
+    strb w14, [x21]
+    orr x14, x9, x10
+    orr x14, x14, x11
+    orr x14, x14, x12
+    cbnz x14, 1b
+2:  cbz w19, 3f
+    mov w15, #'-'
+    sub x21, x21, #1
+    strb w15, [x21]
+3:  add x9, sp, #96
+    sub x22, x9, x21                // len
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    stp x0, x22, [x20]
+    mov x1, x21
+    mov x2, x22
+    mov x19, x0
+    bl s_copy_n
+    strb wzr, [x19, x22]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// y_parse_int128_err_tok(x0 = p, x1 = n, x2 = STR *out_dec) -> 0 none, 1 u128 (>u64::MAX), 2 i128 (<i64::MIN).
+y_parse_int128_err_tok:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2                     // out_dec
+    mov x22, #0                     // is_neg
+    cbz x20, 8f
+    ldrb w9, [x19]
+    cmp w9, #'-'
+    b.ne 1f
+    mov x22, #1
+    add x19, x19, #1
+    sub x20, x20, #1
+    b 2f
+1:  cmp w9, #'+'
+    b.ne 2f
+    add x19, x19, #1
+    sub x20, x20, #1
+2:  cbz x20, 8f
+    cmp x20, #2
+    b.ls 3f
+    ldrb w9, [x19]
+    cmp w9, #'0'
+    b.ne 3f
+    ldrb w10, [x19, #1]
+    mov w2, #16
+    cmp w10, #'x'
+    b.eq 21f
+    mov w2, #8
+    cmp w10, #'o'
+    b.eq 21f
+    mov w2, #2
+    cmp w10, #'b'
+    b.ne 3f
+21: add x0, x19, #2
+    sub x1, x20, #2
+    bl y_parse_u128_rad
+    b 4f
+3:  cmp x20, #1
+    b.ls 31f
+    ldrb w9, [x19]
+    cmp w9, #'0'
+    b.eq 8f
+31: mov x0, x19
+    mov x1, x20
+    mov w2, #10
+    bl y_parse_u128_rad
+4:  cbnz x0, 8f
+    // Valid u128 in (x2:x1)
+    cbnz x22, 5f
+    cbz x2, 8f                      // <= u64::MAX
+    mov x0, x1
+    mov x1, x2
+    mov w2, #0
+    mov x3, x21
+    bl y_u128_to_str
+    mov x0, #1
+    b 9f
+5:  // Negative: rejected iff 2^63 < (x2:x1) <= 2^127
+    mov x9, #(1 << 63)
+    cbnz x2, 51f
+    cmp x1, x9
+    b.ls 8f
+    b 6f
+51: cmp x2, x9
+    b.lo 6f
+    b.hi 8f
+    cbnz x1, 8f
+6:  mov x0, x1
+    mov x1, x2
+    mov w2, #1
+    mov x3, x21
+    bl y_u128_to_str
+    mov x0, #2
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// y_find_colon_any(x0 = p, x1 = n) -> index of first ':' followed by EOL/' '/'\t' outside quotes & flow brackets, or -1.
+y_find_colon_any:
+    mov x2, #0                      // i
+    mov w3, #0                      // quote
+    mov x4, #0                      // bracket depth []
+    mov x5, #0                      // brace depth {}
+1:  cmp x2, x1
+    b.hs 9f
+    ldrb w6, [x0, x2]
+    cbz w3, 2f
+    cmp w3, #'"'
+    b.ne 11f
+    cmp w6, #'\\'
+    b.ne 11f
+    add x2, x2, #2
+    b 1b
+11: cmp w6, w3
+    b.ne 13f
+    cmp w3, #'\''
+    b.ne 12f
+    add x7, x2, #1
+    cmp x7, x1
+    b.hs 12f
+    ldrb w8, [x0, x7]
+    cmp w8, #'\''
+    b.ne 12f
+    add x2, x2, #2
+    b 1b
+12: mov w3, #0
+13: add x2, x2, #1
+    b 1b
+2:  cmp w6, #'"'
+    b.eq 20f
+    cmp w6, #'\''
+    b.ne 21f
+20: mov w3, w6
+    add x2, x2, #1
+    b 1b
+21: cmp w6, #'['
+    b.ne 22f
+    add x4, x4, #1
+    b 13b
+22: cmp w6, #']'
+    b.ne 23f
+    cbz x4, 9f
+    sub x4, x4, #1
+    b 13b
+23: cmp w6, #'{'
+    b.ne 24f
+    add x5, x5, #1
+    b 13b
+24: cmp w6, #'}'
+    b.ne 25f
+    cbz x5, 9f
+    sub x5, x5, #1
+    b 13b
+25: cmp w6, #':'
+    b.ne 13b
+    orr x7, x4, x5
+    cbnz x7, 13b
+    add x7, x2, #1
+    cmp x7, x1
+    b.hs 8f
+    ldrb w8, [x0, x7]
+    cmp w8, #' '
+    b.eq 8f
+    cmp w8, #'\t'
+    b.eq 8f
+    b 13b
+8:  mov x0, x2
+    ret
+9:  mov x0, #-1
+    ret
+
+// y_is_plain_str_key(x0 = p, x1 = n) -> 1 if plain string YAML key (doctordb.rt::is_plain_string_yaml_key), else 0.
+y_is_plain_str_key:
+    cbz x1, 9f
+    ldrb w2, [x0]
+    orr w3, w2, #0x20
+    sub w3, w3, #'a'
+    cmp w3, #26
+    b.lo 1f
+    cmp w2, #'_'
+    b.ne 9f
+1:  mov x4, #0
+2:  cmp x4, x1
+    b.hs 3f
+    ldrb w2, [x0, x4]
+    orr w3, w2, #0x20
+    sub w3, w3, #'a'
+    cmp w3, #26
+    b.lo 21f
+    sub w3, w2, #'0'
+    cmp w3, #10
+    b.lo 21f
+    cmp w2, #'_'
+    b.eq 21f
+    cmp w2, #'-'
+    b.eq 21f
+    cmp w2, #'.'
+    b.ne 9f
+21: add x4, x4, #1
+    b 2b
+3:  // Reject case-insensitive true / false / null
+    cmp x1, #4
+    b.eq 31f
+    cmp x1, #5
+    b.ne 8f
+    ldrb w2, [x0]
+    orr w2, w2, #0x20
+    cmp w2, #'f'
+    b.ne 8f
+    ldrb w2, [x0, #1]
+    orr w2, w2, #0x20
+    cmp w2, #'a'
+    b.ne 8f
+    ldrb w2, [x0, #2]
+    orr w2, w2, #0x20
+    cmp w2, #'l'
+    b.ne 8f
+    ldrb w2, [x0, #3]
+    orr w2, w2, #0x20
+    cmp w2, #'s'
+    b.ne 8f
+    ldrb w2, [x0, #4]
+    orr w2, w2, #0x20
+    cmp w2, #'e'
+    b.eq 9f
+    b 8f
+31: ldrb w2, [x0]
+    orr w2, w2, #0x20
+    cmp w2, #'t'
+    b.ne 32f
+    ldrb w2, [x0, #1]
+    orr w2, w2, #0x20
+    cmp w2, #'r'
+    b.ne 8f
+    ldrb w2, [x0, #2]
+    orr w2, w2, #0x20
+    cmp w2, #'u'
+    b.ne 8f
+    ldrb w2, [x0, #3]
+    orr w2, w2, #0x20
+    cmp w2, #'e'
+    b.eq 9f
+    b 8f
+32: cmp w2, #'n'
+    b.ne 8f
+    ldrb w2, [x0, #1]
+    orr w2, w2, #0x20
+    cmp w2, #'u'
+    b.ne 8f
+    ldrb w2, [x0, #2]
+    orr w2, w2, #0x20
+    cmp w2, #'l'
+    b.ne 8f
+    ldrb w2, [x0, #3]
+    orr w2, w2, #0x20
+    cmp w2, #'l'
+    b.eq 9f
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// y_diag_unquote_key(x0 = p, x1 = n, x2 = STR *out): trims and unquotes "..." or '...' if closed, else raw trimmed.
+y_diag_unquote_key:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x21, x2
+    bl s_strip_sp_tab
+    mov x19, x0
+    mov x20, x1
+    cmp x20, #2
+    b.lo 7f
+    ldrb w9, [x19]
+    sub x10, x20, #1
+    ldrb w11, [x19, x10]
+    cmp w9, #'"'
+    b.ne 2f
+    cmp w11, #'"'
+    b.ne 7f
+    add x0, x19, #1
+    sub x1, x20, #2
+    mov x2, x21
+    bl y_unescape_double
+    cbz x0, 8f
+    b 7f
+2:  cmp w9, #'\''
+    b.ne 7f
+    cmp w11, #'\''
+    b.ne 7f
+    add x0, x19, #1
+    sub x1, x20, #2
+    mov x2, x21
+    bl y_unescape_single
+    cbz x0, 8f
+7:  stp x19, x20, [x21]
+8:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// y_diag_push_path(x0 = YVEC *buf, x1 = stack_ptr, x2 = depth, x3 = has_idx, x4 = idx)
+// Emits "k0.k1[idx]: " (or "" if depth==0 && !has_idx).
+y_diag_push_path:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // buf
+    mov x20, x1                     // stack_ptr (24B per entry: indent, key.p, key.n)
+    mov x21, x2                     // depth
+    mov x22, x3                     // has_idx
+    mov x23, x4                     // idx
+    orr x9, x21, x22
+    cbz x9, 9f
+    mov x24, #0
+1:  cmp x24, x21
+    b.hs 2f
+    cbz x24, 11f
+    mov x0, x19
+    mov w1, #'.'
+    bl y_buf_push_b
+11: mov x9, #24
+    madd x9, x24, x9, x20
+    mov x0, x19
+    ldp x1, x2, [x9, #8]
+    bl y_buf_push
+    add x24, x24, #1
+    b 1b
+2:  cbz x22, 3f
+    mov x0, x19
+    mov w1, #'['
+    bl y_buf_push_b
+    mov x0, x19
+    mov x1, x23
+    bl y_buf_push_u64
+    mov x0, x19
+    mov w1, #']'
+    bl y_buf_push_b
+3:  mov x0, x19
+    ADDR x1, yd_colon_sp
+    bl y_buf_push_c
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// y_diag_push_int_err(x0 = YVEC *buf, x1 = kind (1=u128, 2=i128), x2 = const STR *val, x3 = line_no, x4 = col)
+y_diag_push_int_err:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    mov x0, x19
+    ADDR x1, yd_int_pre
+    bl y_buf_push_c
+    mov x0, x19
+    ldp x1, x2, [x21]
+    bl y_buf_push
+    mov x0, x19
+    cmp x20, #2
+    ADDR x1, yd_int_u128
+    ADDR x2, yd_int_i128
+    csel x1, x2, x1, eq
+    bl y_buf_push_c
+    mov x0, x19
+    mov x1, x22
+    bl y_buf_push_u64
+    mov x0, x19
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    mov x0, x19
+    mov x1, x23
+    bl y_buf_push_u64
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+#define YDF_DEPTH 512
+
+// What stands before a sign, for .yd_flow_eof
+#define YDT_LINE    0               // the start of a line outside of brackets
+#define YDT_WANTS   1               // an open bracket or a comma
+#define YDT_VALUE   2               // a colon, or the dash of a list
+#define YDT_WORD    3               // a word without quotes, which goes on behind blanks
+#define YDT_DONE    4               // a quoted word, or a closed bracket
+
+// ydf_top(x10 = the entries of the open brackets, x25 = how many) -> x10 = the innermost one's. Only x10 changes
+ydf_top:
+    add x10, x10, x25, lsl #5
+    sub x10, x10, #32
+    ret
+
+// int64_t yaml_diagnose_error(const uint8_t *p, uint64_t n, STR *out_msg):
+// Exact port of doctordb.rt::diagnose_yaml_bytes (u128/i128 >64-bit ints, tab indent,
+// mapping values not allowed, duplicate top-level key). Returns 1 if diagnosed, 0 otherwise.
+FN(yaml_diagnose_error)
+    sub sp, sp, #672
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..127]  = YVEC msg (32B)
+    // [sp, #128..159] = YVEC seen_top (32B)
+    // [sp, #160..167] = dup_check
+    // [sp, #168..175] = prev_plain_line
+    // [sp, #176..183] = prev_plain_col
+    // [sp, #184..191] = flow_doc (-1 unset, 0 false, 1 true)
+    // [sp, #192..199] = flow_depth
+    // [sp, #200..207] = flow_quote
+    // [sp, #208..215] = in_block (0/1)
+    // [sp, #216..223] = block_parent
+    // [sp, #224..231] = seq_idx
+    // [sp, #232..239] = stack_depth
+    // [sp, #240..255] = STR tmp1 (dec / key)
+    // [sp, #256..271] = STR tmp2 (val_tok)
+    // [sp, #272..279] = val_col
+    // [sp, #280..287] = scratch
+    // [sp, #288..671] = stack[16] * 24B ({ indent, key.p, key.n })
+    mov x19, x0                     // p
+    mov x20, x1                     // n
+    mov x21, x2                     // out_msg
+    // Skip UTF-8 BOM
+    cmp x20, #3
+    b.lo 0f
+    ldrb w9, [x19]
+    cmp w9, #0xEF
+    b.ne 0f
+    ldrb w9, [x19, #1]
+    cmp w9, #0xBB
+    b.ne 0f
+    ldrb w9, [x19, #2]
+    cmp w9, #0xBF
+    b.ne 0f
+    add x19, x19, #3
+    sub x20, x20, #3
+0:  add x9, sp, #96
+    stp xzr, xzr, [x9]
+    str xzr, [x9, #16]
+    str x19, [sp, #120]             // orig_p (post-BOM)
+    add x9, sp, #128
+    stp xzr, xzr, [x9]
+    str xzr, [x9, #16]
+    str x20, [sp, #152]             // orig_n (post-BOM)
+    mov x9, #1
+    str x9, [sp, #160]              // dup_check = 1
+    stp xzr, xzr, [sp, #168]        // prev_plain = none
+    mov x9, #-1
+    str x9, [sp, #184]              // flow_doc = -1
+    stp xzr, xzr, [sp, #192]        // flow_depth=0, flow_quote=0
+    stp xzr, xzr, [sp, #208]        // in_block=0, block_parent=0
+    stp xzr, xzr, [sp, #224]        // seq_idx=0, stack_depth=0
+    mov x22, #0                     // line_no
+    add x23, x19, x20               // end
+
+.yd_line:
+    cmp x19, x23
+    b.hs .yd_flow_eof
+    add x22, x22, #1
+    // Find '\n'
+    mov x0, x19
+    sub x1, x23, x19
+    bl SYM(k_line)
+    mov x24, x19                    // line_p
+    mov x25, x0                     // line_n
+    add x19, x19, x0
+    cmp x19, x23
+    b.hs 1f
+    add x19, x19, #1
+1:  // Strip trailing '\r'
+    cbz x25, 11f
+    sub x9, x25, #1
+    ldrb w10, [x24, x9]
+    cmp w10, #'\r'
+    b.ne 11f
+    sub x25, x25, #1
+11: // Count leading spaces -> x26 = indent
+    mov x26, #0
+12: cmp x26, x25
+    b.hs 13f
+    ldrb w9, [x24, x26]
+    cmp w9, #' '
+    b.ne 13f
+    add x26, x26, #1
+    b 12b
+13: // Inside block scalar?
+    ldr x9, [sp, #208]
+    cbz x9, 135f
+    cmp x26, x25
+    b.hs .yd_line                   // blank line inside block scalar
+    ldr x10, [sp, #216]             // block_parent
+    cmp x26, x10
+    b.hi .yd_line                   // indented content line inside block scalar
+    str xzr, [sp, #208]             // dedented out of block scalar
+135:
+    // Flow doc tracking
+    ldr x9, [sp, #192]              // flow_depth
+    ldr x10, [sp, #200]             // flow_quote
+    orr x27, x9, x10                // starts_inside
+    ldr x11, [sp, #184]             // flow_doc
+    cmn x11, #1
+    b.ne 14f
+    cmp x26, x25
+    b.hs 14f
+    ldrb w12, [x24, x26]
+    cmp w12, #'#'
+    b.eq 14f
+    mov x11, #0
+    cbnz x26, 131f
+    cmp w12, #'{'
+    b.eq 130f
+    cmp w12, #'['
+    b.ne 131f
+130: mov x11, #1
+131: str x11, [sp, #184]
+14: cmp x11, #1
+    b.ne 15f
+    mov x12, x26
+    ldr x9, [sp, #192]
+    ldr x10, [sp, #200]
+141: cmp x12, x25
+    b.hs 148f
+    ldrb w13, [x24, x12]
+    cbz x10, 143f
+    cmp x10, #'"'
+    b.ne 142f
+    cmp w13, #'\\'
+    b.ne 142f
+    add x12, x12, #2
+    b 141b
+142: cmp w13, w10
+    b.ne 147f
+    cmp x10, #'\''
+    b.ne 1421f
+    add x14, x12, #1
+    cmp x14, x25
+    b.hs 1421f
+    ldrb w15, [x24, x14]
+    cmp w15, #'\''
+    b.ne 1421f
+    add x12, x12, #2
+    b 141b
+1421: mov x10, #0
+    b 147f
+143: cmp w13, #'"'
+    b.eq 144f
+    cmp w13, #'\''
+    b.eq 144f
+    cmp w13, #'#'
+    b.ne 145f
+    cbz x12, 148f
+    sub x14, x12, #1
+    ldrb w15, [x24, x14]
+    cmp w15, #' '
+    b.eq 148f
+    cmp w15, #'\t'
+    b.eq 148f
+    b 147f
+144: uxtw x10, w13
+    b 147f
+145: cmp w13, #'{'
+    b.eq 1451f
+    cmp w13, #'['
+    b.ne 146f
+1451: add x9, x9, #1
+    b 147f
+146: cmp w13, #'}'
+    b.eq 1461f
+    cmp w13, #']'
+    b.ne 147f
+1461: cbz x9, 147f
+    sub x9, x9, #1
+147: add x12, x12, #1
+    b 141b
+148: str x9, [sp, #192]
+    str x10, [sp, #200]
+15: cbnz x27, .yd_line
+
+    // Empty line?
+    cmp x26, x25
+    b.hs .yd_line
+    // Tab indentation error?
+    ldrb w9, [x24, x26]
+    cmp w9, #'\t'
+    b.ne 2f
+    add x27, x26, #1                // col
+    ldr x9, [sp, #168]              // prev_plain_line
+    cbz x9, 16f
+    add x0, sp, #96
+    ADDR x1, yd_tab_plain1
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x22
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x27
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_tab_plain2
+    bl y_buf_push_c
+    add x0, sp, #96
+    ldr x1, [sp, #168]
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    add x0, sp, #96
+    ldr x1, [sp, #176]
+    bl y_buf_push_u64
+    b .yd_found
+16: add x0, sp, #96
+    ADDR x1, yd_tab_tok1
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x22
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x27
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_tab_tok2
+    bl y_buf_push_c
+    b .yd_found
+
+2:  add x27, x24, x26               // content_p
+    sub x28, x25, x26               // content_n
+    ldrb w9, [x27]
+    cmp w9, #'#'
+    b.ne 21f
+    str xzr, [sp, #168]
+    b .yd_line
+21: // --- / ... at indent 0
+    cbnz x26, 22f
+    mov x0, x27
+    mov x1, x28
+    ADDR x2, y_lit_docstart
+    mov x3, #3
+    bl s_starts_n
+    cbnz x0, 211f
+    mov x0, x27
+    mov x1, x28
+    ADDR x2, y_lit_docend
+    mov x3, #3
+    bl s_starts_n
+    cbz x0, 22f
+211: str xzr, [sp, #160]            // dup_check = 0
+    str xzr, [sp, #168]
+    b .yd_line
+
+22: // Block sequence item? ("-" or "- " or "-\t")
+    ldrb w9, [x27]
+    cmp w9, #'-'
+    b.ne 23f
+    cmp x28, #1
+    b.eq 221f
+    ldrb w10, [x27, #1]
+    cmp w10, #' '
+    b.eq 221f
+    cmp w10, #'\t'
+    b.ne 23f
+221: str xzr, [sp, #168]
+    // Pop stack entries strictly deeper than indent (keep parent mapping key at <= indent)
+    ldr x9, [sp, #232]
+    add x10, sp, #288
+222: cbz x9, 223f
+    sub x11, x9, #1
+    mov x12, #24
+    madd x12, x11, x12, x10
+    ldr x13, [x12]                  // entry.indent
+    cmp x13, x26
+    b.ls 223f
+    mov x9, x11
+    b 222b
+223: str x9, [sp, #232]
+    // Scan spaces after '-'
+    mov x25, #1                     // val_rel
+224: cmp x25, x28
+    b.hs 225f
+    ldrb w9, [x27, x25]
+    cmp w9, #' '
+    b.ne 225f
+    add x25, x25, #1
+    b 224b
+225: add x0, x27, x25
+    sub x1, x28, x25
+    bl y_uncommented
+    stp x0, x1, [sp, #256]
+    // Bail out on nested sequence or sequence-of-mappings so we never misreport nested paths
+    cbz x1, 229f
+    ldrb w9, [x0]
+    cmp w9, #'-'
+    b.ne 226f
+    cmp x1, #1
+    b.eq .yd_none
+    ldrb w10, [x0, #1]
+    cmp w10, #' '
+    b.eq .yd_none
+    cmp w10, #'\t'
+    b.eq .yd_none
+226: bl y_find_colon_any
+    tbz x0, #63, .yd_none
+    ldp x0, x1, [sp, #256]
+    add x2, sp, #240                // dec STR
+    bl y_parse_int128_err_tok
+    cbz x0, 229f
+    str x0, [sp, #280]              // kind
+    add x24, x26, x25
+    add x24, x24, #1                // col = indent + val_rel + 1
+    add x0, sp, #96
+    add x1, sp, #288
+    ldr x2, [sp, #232]
+    mov x3, #1                      // has_idx = 1
+    ldr x4, [sp, #224]              // seq_idx
+    bl y_diag_push_path
+    add x0, sp, #96
+    ldr x1, [sp, #280]
+    add x2, sp, #240
+    mov x3, x22
+    mov x4, x24
+    bl y_diag_push_int_err
+    b .yd_found
+229: ldr x9, [sp, #224]
+    add x9, x9, #1
+    str x9, [sp, #224]
+    b .yd_line
+
+23: // Flow collection at line start?
+    ldrb w9, [x27]
+    cmp w9, #'{'
+    b.eq 231f
+    cmp w9, #'['
+    b.ne 3f
+231: str xzr, [sp, #168]
+    b .yd_line
+
+3:  // Block mapping line: find colon
+    mov x0, x27
+    mov x1, x28
+    bl y_find_colon_any
+    tbnz x0, #63, 39f
+    mov x25, x0                     // colon pos c
+    // Pop stack entries with entry.indent >= indent
+    ldr x9, [sp, #232]
+    add x10, sp, #288
+301: cbz x9, 302f
+    sub x11, x9, #1
+    mov x12, #24
+    madd x12, x11, x12, x10
+    ldr x13, [x12]
+    cmp x13, x26
+    b.lo 302f
+    mov x9, x11
+    b 301b
+302: str x9, [sp, #232]
+    // Check raw_k = trimmed(content[0..c]) for int128 error
+    mov x0, x27
+    mov x1, x25
+    bl s_strip_sp_tab
+    add x2, sp, #240                // dec STR
+    bl y_parse_int128_err_tok
+    cbz x0, 305f
+    str x0, [sp, #280]
+    add x24, x26, #1                // col = indent + 1
+    add x0, sp, #96
+    add x1, sp, #288
+    ldr x2, [sp, #232]              // parent depth (0 if indent==0)
+    mov x3, #0
+    mov x4, #0
+    bl y_diag_push_path
+    add x0, sp, #96
+    ldr x1, [sp, #280]
+    add x2, sp, #240
+    mov x3, x22
+    mov x4, x24
+    bl y_diag_push_int_err
+    b .yd_found
+
+305: // Unquote key and push (indent, key) onto stack
+    mov x0, x27
+    mov x1, x25
+    add x2, sp, #240                // key_name STR
+    bl y_diag_unquote_key
+    ldr x9, [sp, #232]
+    cmp x9, #16
+    b.hs .yd_none                   // too deeply nested -> don't guess
+    add x10, sp, #288
+    mov x11, #24
+    madd x12, x9, x11, x10
+    str x26, [x12]
+    ldp x13, x14, [sp, #240]
+    stp x13, x14, [x12, #8]
+    add x9, x9, #1
+    str x9, [sp, #232]
+    str xzr, [sp, #224]             // seq_idx = 0
+
+    // Scan value after colon
+    add x9, x25, #1
+    add x0, x27, x9                 // after_p
+    sub x1, x28, x9                 // after_n
+    mov x10, #0                     // ws
+31: cmp x10, x1
+    b.hs 32f
+    ldrb w11, [x0, x10]
+    cmp w11, #' '
+    b.ne 32f
+    add x10, x10, #1
+    b 31b
+32: add x11, x26, x25
+    add x11, x11, #1
+    add x11, x11, x10
+    add x11, x11, #1                // val_col (1-based)
+    str x11, [sp, #272]
+    add x0, x0, x10
+    sub x1, x1, x10
+    bl y_uncommented
+    stp x0, x1, [sp, #256]          // val_tok
+    cbz x1, 35f
+    ldrb w9, [x0]
+    cmp w9, #'|'
+    b.eq 321f
+    cmp w9, #'>'
+    b.ne 322f
+321: mov x10, #1
+    str x10, [sp, #208]             // in_block = 1
+    str x26, [sp, #216]             // block_parent = indent
+    b 35f
+322: cmp w9, #'['
+    b.ne 33f
+    sub x10, x1, #1
+    ldrb w11, [x0, x10]
+    cmp w11, #']'
+    b.ne 35f
+    // Flow sequence `[...]`: scan comma-separated elements
+    str xzr, [sp, #168]
+    add x24, x0, #1                 // inner_p
+    sub x25, x1, #2                 // inner_n
+    mov x27, #0                     // elem_start
+    mov x28, #0                     // eidx
+    mov x12, #0                     // j
+    mov w13, #0                     // quote
+323: cmp x12, x25
+    b.hi 36f
+    cmp x12, x25
+    b.eq 325f
+    ldrb w14, [x24, x12]
+    cbz w13, 3231f
+    cmp w13, #'"'
+    b.ne 3230f
+    cmp w14, #'\\'
+    b.ne 3230f
+    add x12, x12, #2
+    b 323b
+3230: cmp w14, w13
+    b.ne 324f
+    mov w13, #0
+    b 324f
+3231: cmp w14, #'"'
+    b.eq 3232f
+    cmp w14, #'\''
+    b.ne 3233f
+3232: mov w13, w14
+    b 324f
+3233: cmp w14, #'['
+    b.eq .yd_none                   // nested flow -> bail out safely
+    cmp w14, #'{'
+    b.eq .yd_none
+    cmp w14, #','
+    b.eq 325f
+324: add x12, x12, #1
+    b 323b
+325: // Element inner[elem_start..j]
+    str x12, [sp, #280]
+    add x0, x24, x27                // raw_e_p
+    sub x1, x12, x27                // raw_e_n
+    mov x9, #0                      // lead spaces
+3251: cmp x9, x1
+    b.hs 3252f
+    ldrb w10, [x0, x9]
+    cmp w10, #' '
+    b.ne 3252f
+    add x9, x9, #1
+    b 3251b
+3252: str x9, [sp, #256]            // save lead
+    bl s_strip_sp_tab
+    add x2, sp, #240                // dec STR
+    bl y_parse_int128_err_tok
+    cbz x0, 326f
+    str x0, [sp, #264]              // kind
+    ldr x9, [sp, #272]              // val_col
+    add x9, x9, #1
+    add x9, x9, x27                 // + elem_start
+    ldr x10, [sp, #256]             // + lead
+    add x27, x9, x10                // ecol
+    add x0, sp, #96
+    add x1, sp, #288
+    ldr x2, [sp, #232]
+    mov x3, #1
+    mov x4, x28                     // eidx
+    bl y_diag_push_path
+    add x0, sp, #96
+    ldr x1, [sp, #264]
+    add x2, sp, #240
+    mov x3, x22
+    mov x4, x27
+    bl y_diag_push_int_err
+    b .yd_found
+326: ldr x12, [sp, #280]
+    add x28, x28, #1
+    add x27, x12, #1
+    add x12, x12, #1
+    mov w13, #0
+    b 323b
+
+33: cmp w9, #'"'
+    b.eq 35f
+    cmp w9, #'\''
+    b.eq 35f
+    cmp w9, #'{'
+    b.eq 35f
+    // Nested colon in plain value?
+    bl y_find_colon_any
+    tbnz x0, #63, 335f
+    ldr x11, [sp, #272]
+    add x25, x11, x0                // col2
+    add x0, sp, #96
+    ADDR x1, yd_mapval1
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x22
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x25
+    bl y_buf_push_u64
+    b .yd_found
+335: // Check plain value for int128 error
+    ldp x0, x1, [sp, #256]
+    add x2, sp, #240                // dec STR
+    bl y_parse_int128_err_tok
+    cbz x0, 34f
+    str x0, [sp, #280]
+    add x0, sp, #96
+    add x1, sp, #288
+    ldr x2, [sp, #232]
+    mov x3, #0
+    mov x4, #0
+    bl y_diag_push_path
+    add x0, sp, #96
+    ldr x1, [sp, #280]
+    add x2, sp, #240
+    mov x3, x22
+    ldr x4, [sp, #272]              // val_col
+    bl y_diag_push_int_err
+    b .yd_found
+34: str x22, [sp, #168]             // prev_plain_line
+    ldr x9, [sp, #272]
+    str x9, [sp, #176]              // prev_plain_col
+    b 36f
+35: str xzr, [sp, #168]
+36: // Duplicate top-level key check (indent == 0 && dup_check)
+    cbnz x26, .yd_line
+    ldr x9, [sp, #160]
+    cbz x9, .yd_line
+    // Key is at stack[0].key (sp + 288 + 8)
+    ldp x0, x1, [sp, #296]
+    bl y_is_plain_str_key
+    cbz x0, 38f
+    ldp x24, x25, [sp, #128]        // seen_top ptr, len
+    mov x26, #0
+37: cmp x26, x25
+    b.hs 375f
+    add x9, x24, x26, lsl #4
+    ldp x0, x1, [x9]
+    ldp x2, x3, [sp, #296]
+    bl s_memeq
+    cbz x0, 371f
+    add x0, sp, #96
+    ADDR x1, yd_dupkey1
+    bl y_buf_push_c
+    add x0, sp, #96
+    ldp x1, x2, [sp, #296]
+    bl y_buf_push
+    add x0, sp, #96
+    mov w1, #'"'
+    bl y_buf_push_b
+    b .yd_found
+371: add x26, x26, #1
+    b 37b
+375: add x0, sp, #128
+    mov x1, #16
+    bl y_vec_push
+    ldp x9, x10, [sp, #296]
+    stp x9, x10, [x0]
+    b .yd_line
+38: str xzr, [sp, #160]
+    b .yd_line
+39: str xzr, [sp, #168]
+    b .yd_line
+
+.yd_flow_eof:
+    // Brackets and quotes that aren't closed, as libyaml reads them. Where it may stop for another reason, there is no answer
+    ldr x19, [sp, #120]             // orig_p
+    ldr x20, [sp, #152]             // orig_n
+    mov x22, #1                     // line
+    mov x23, #1                     // column, in characters
+    mov x24, #0                     // i
+    mov x25, #0                     // open brackets
+    mov x26, #0                     // 0 outside, 1 in a comment, 2 in '..', 3 in ".."
+    mov x27, #1                     // 1 behind a blank or at the start of a line
+    mov x28, #YDT_LINE              // what stands before
+    NUMBER x0, (YDF_DEPTH * 32)
+    bl SYM(arena_alloc)
+    str x0, [sp, #120]              // {line, column, sign, 1 if a colon was in this entry} of each open bracket
+    str x22, [sp, #152]             // the line where the last word began
+.ydf_loop:
+    cmp x24, x20
+    b.hs .ydf_done
+    ldrb w9, [x19, x24]
+    and w10, w9, #0xC0
+    cmp w10, #0x80
+    cset x10, eq
+    sub x23, x23, x10
+    cmp w9, #'\n'
+    b.eq .ydf_newline
+    cmp x26, #1
+    b.eq .ydf_next
+    b.hi .ydf_quoted
+    cmp w9, #' '
+    b.eq .ydf_blank
+    cmp w9, #'\t'
+    b.eq .ydf_blank
+    cmp w9, #'\r'
+    b.eq .ydf_blank
+    cmp w9, #'#'
+    b.ne 1f
+    cbz x27, 1f
+    mov x26, #1
+    b .ydf_next
+1:  mov x27, #0
+    add x10, x24, #1                // x11 = 1 if a word ends behind this sign
+    mov x11, #1
+    cmp x10, x20
+    b.hs 3f
+    ldrb w12, [x19, x10]
+    cmp w12, #' '
+    b.ls 3f
+    mov x11, #0
+    cbz x25, 3f
+    ADDR x13, yd_flow_signs
+2:  ldrb w14, [x13], #1
+    cbz w14, 3f
+    cmp w14, w12
+    b.ne 2b
+    mov x11, #1
+3:  cbz x25, .ydf_block
+
+    // Inside of brackets
+    cmp w9, #','
+    b.eq .ydf_comma
+    cmp w9, #']'
+    b.eq .ydf_close
+    cmp w9, #'}'
+    b.eq .ydf_close
+    cmp w9, #':'
+    b.ne 4f
+    cmp x28, #YDT_DONE
+    b.eq .ydf_colon
+    cbnz x11, .ydf_colon
+4:  cmp x28, #YDT_DONE
+    b.eq .ydf_err_here
+    cmp w9, #'['
+    b.eq 5f
+    cmp w9, #'{'
+    b.ne 6f
+5:  cmp x28, #YDT_WORD
+    b.eq .ydf_err_here
+    b .ydf_open
+6:  cmp x28, #YDT_WORD
+    b.eq .ydf_next
+    b .ydf_begins
+
+.ydf_block:
+    cmp x28, #YDT_DONE
+    b.ne 1f
+    cmp w9, #':'
+    b.ne .yd_none
+    cbz x11, .yd_none
+    mov x28, #YDT_VALUE
+    b .ydf_next
+1:  cmp x28, #YDT_WORD
+    b.ne 2f
+    cmp w9, #':'
+    b.ne .ydf_next
+    cbz x11, .ydf_next
+    mov x28, #YDT_VALUE
+    b .ydf_next
+2:  cmp w9, #'['
+    b.eq .ydf_open
+    cmp w9, #'{'
+    b.eq .ydf_open
+    cmp w9, #'-'
+    b.eq 3f
+    cmp w9, #'?'
+    b.ne .ydf_begins
+3:  cbz x11, .ydf_begins
+    mov x28, #YDT_VALUE
+    b .ydf_next
+
+.ydf_begins:                        // a word
+    str x22, [sp, #152]
+    cmp w9, #'\''
+    b.eq 3f
+    cmp w9, #'"'
+    b.eq 4f
+    ADDR x13, yd_flow_unsure
+1:  ldrb w14, [x13], #1
+    cbz w14, 2f
+    cmp w14, w9
+    b.ne 1b
+    b .yd_none
+2:  mov x28, #YDT_WORD
+    cbz x11, .ydf_next
+    cmp w9, #'-'
+    b.eq .yd_none
+    cmp w9, #'?'
+    b.eq .yd_none
+    cmp w9, #':'
+    b.eq .yd_none
+    b .ydf_next
+3:  mov x26, #2
+    b 5f
+4:  mov x26, #3
+5:  stp x22, x23, [sp, #160]        // where the quotes began
+    b .ydf_next
+
+.ydf_open:
+    cmp x25, #YDF_DEPTH
+    b.hs .yd_none
+    ldr x10, [sp, #120]
+    add x10, x10, x25, lsl #5
+    stp x22, x23, [x10]
+    stp x9, xzr, [x10, #16]
+    add x25, x25, #1
+    mov x28, #YDT_WANTS
+    b .ydf_next
+
+.ydf_comma:
+    cmp x28, #YDT_WANTS
+    b.eq .ydf_node_here
+    ldr x10, [sp, #120]
+    bl ydf_top
+    str xzr, [x10, #24]
+    mov x28, #YDT_WANTS
+    b .ydf_next
+
+.ydf_colon:
+    cmp x28, #YDT_WANTS
+    b.eq .yd_none
+    cmp x28, #YDT_VALUE
+    b.eq .yd_none
+    ldr x10, [sp, #120]
+    bl ydf_top
+    ldr x11, [x10, #24]
+    cbnz x11, .ydf_err_here         // a second one in this entry
+    ldr x11, [sp, #152]
+    cmp x11, x22
+    b.ne .ydf_err_here              // a key has to stand on one line
+    mov x11, #1
+    str x11, [x10, #24]
+    mov x28, #YDT_VALUE
+    b .ydf_next
+
+.ydf_close:
+    ldr x10, [sp, #120]
+    bl ydf_top
+    ldr x11, [x10, #16]
+    add x11, x11, #2                // '[' + 2 is ']', and '{' + 2 is '}'
+    cmp x11, x9
+    b.ne .ydf_stops
+    ldr x11, [x10]
+    str x11, [sp, #152]
+    sub x25, x25, #1
+    mov x28, #YDT_DONE
+    b .ydf_next
+
+.ydf_quoted:
+    add x10, x24, #1
+    cmp x26, #3
+    b.eq 2f
+    cmp w9, #'\''
+    b.ne .ydf_next
+    cmp x10, x20
+    b.hs 1f
+    ldrb w11, [x19, x10]
+    cmp w11, #'\''
+    b.eq 3f
+1:  mov x26, #0
+    mov x27, #0
+    mov x28, #YDT_DONE
+    b .ydf_next
+2:  cmp w9, #'"'
+    b.eq 1b
+    cmp w9, #'\\'
+    b.ne .ydf_next
+    cmp x10, x20
+    b.hs .ydf_next
+    ldrb w11, [x19, x10]
+    cmp w11, #'\n'
+    b.eq .ydf_next
+3:  add x23, x23, #1
+    add x24, x24, #1
+    b .ydf_next
+
+.ydf_newline:
+    add x22, x22, #1
+    mov x23, #1
+    add x24, x24, #1
+    mov x27, #1
+    cmp x26, #2
+    b.hs 1f
+    mov x26, #0
+    cmp x25, #0
+    csel x28, xzr, x28, eq
+1:  // The marks between documents end everything
+    add x10, x24, #3
+    cmp x10, x20
+    b.hi .ydf_loop
+    ldrh w11, [x19, x24]
+    add x12, x19, x24
+    ldrb w12, [x12, #2]
+    orr w11, w11, w12, lsl #16
+    NUMBER w12, 0x2D2D2D
+    cmp w11, w12
+    b.eq .yd_none
+    NUMBER w12, 0x2E2E2E
+    cmp w11, w12
+    b.eq .yd_none
+    b .ydf_loop
+
+.ydf_blank:
+    mov x27, #1
+.ydf_next:
+    add x23, x23, #1
+    add x24, x24, #1
+    b .ydf_loop
+
+.ydf_done:
+    cmp x26, #2
+    b.lo 1f
+    ADDR x1, yd_quote1
+    ADDR x24, yd_quote2
+    ldp x25, x26, [sp, #160]
+    b .ydf_say
+1:  cbz x25, .yd_none
+    cmp x23, #1                     // libyaml ends the last line itself
+    b.ls .ydf_stops
+    add x22, x22, #1
+    mov x23, #1
+
+.ydf_stops:                         // x22, x23: where it stops. Behind a bracket, a comma or a colon it wants a value, and else a comma or the end
+    cmp x28, #YDT_WANTS
+    b.eq .ydf_node_here
+    cmp x28, #YDT_VALUE
+    b.eq .ydf_node_here
+.ydf_err_here:
+    ldr x10, [sp, #120]
+    bl ydf_top
+    ldp x25, x26, [x10]
+    ldr x11, [x10, #16]
+    ADDR x1, yd_map1
+    ADDR x24, yd_map2
+    cmp x11, #'['
+    b.ne .ydf_say
+    ADDR x1, yd_seq1
+    ADDR x24, yd_seq2
+    b .ydf_say
+.ydf_node_here:
+    ADDR x1, yd_flow1
+    ADDR x24, yd_flow2
+    mov x25, #1
+    mov x26, #1
+.ydf_say:                           // x1 "what at line ", x22, x23, x24 ", while ..", x25, x26 where that began: br leaves it out at the very start
+    add x0, sp, #96
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x22
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x23
+    bl y_buf_push_u64
+    add x0, sp, #96
+    mov x1, x24
+    bl y_buf_push_c
+    cmp x25, #1
+    ccmp x26, #1, #0, eq
+    b.eq .yd_found
+    cmp x25, x22
+    ccmp x26, x23, #0, eq
+    b.eq .yd_found
+    add x0, sp, #96
+    ADDR x1, yd_at_line
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x25
+    bl y_buf_push_u64
+    add x0, sp, #96
+    ADDR x1, yd_col
+    bl y_buf_push_c
+    add x0, sp, #96
+    mov x1, x26
+    bl y_buf_push_u64
+
+.yd_found:
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [x21]
+    mov x0, #1
+    b .yd_ret
+.yd_none:
+    mov x0, #0
+.yd_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #672
+    ret
+END(yaml_diagnose_error)
 
 // ============================================================================
 // Component 7: Exported setup_* getters (api.h)
@@ -9437,13 +12053,30 @@ exj_7:                  .asciz "beads.right.jsonl"
 exj_8:                  .asciz "merge-artifacts.jsonl"
 
 name_journal:           .asciz "-journal"
-name_ns:                .asciz "-fsqlite-ns-"
+name_wal:               .asciz "-wal"
+name_shm:               .asciz "-shm"
+name_wal_cert:          .asciz "-wal-cert"
+name_wal_cert_head:     .asciz "-wal-cert-head"
+name_ns_gate:           .asciz "-fsqlite-ns-gate"
+name_ns_use:            .asciz "-fsqlite-ns-use"
+name_mig_state:         .asciz ".fsqlite-migration-state"
+name_trans_suf:         .asciz ".transition.lock"
 name_recovery:          .asciz ".br_recovery"
 name_br:                .asciz ".br-"
 name_br_db_write:       .asciz ".br-db-write-"
 name_br_openers:        .asciz ".br-db-openers-"
 name_write_lock:        .asciz ".write.lock"
-name_sync_lock:         .asciz ".sync.lock"
+s_sqlite_magic:         .ascii "SQLite format 3\0"
+opt_s_status:           .asciz "--status"
+opt_s_flush:            .asciz "--flush-only"
+opt_s_import:           .asciz "--import-only"
+opt_s_rename_pfx:       .asciz "--rename-prefix"
+opt_s_merge:            .asciz "--merge"
+opt_s_reconcile:        .asciz "--reconcile"
+opt_s_rec_add:          .asciz "--reconcile-additive"
+opt_s_dry_run:          .asciz "--dry-run"
+opt_s_witness:          .asciz "--witness"
+opt_s_mig_src:          .asciz "--migrate-source-repo-path"
 TEXT_LIT err_redir_not_beads, "Redirect target must be a .beads or _beads directory: "
 TEXT_LIT err_redir_gone, "Redirect target not found: "
 TEXT_LIT su_who_db, "database override '"
@@ -9461,7 +12094,39 @@ TEXT_LIT err_path_pre,        "Path '"
 TEXT_LIT err_path_reg,        "' must be a regular file"
 TEXT_LIT err_sym_pre,         "Symlink '"
 TEXT_LIT err_sym_mid,         "' points outside beads directory to '"
+TEXT_LIT err_sym_sync_pre,    "Refusing to use JSONL path through symlink escaping .beads: "
+TEXT_LIT err_db_par_pre,      "Could not canonicalize database lock authority parent for "
+TEXT_LIT err_jsonl_trav_pre,  "Could not securely traverse JSONL source "
+TEXT_LIT err_jsonl_leaf_pre,  "JSONL source leaf for "
+TEXT_LIT err_leaf_sym,        " must not be a symlink"
+TEXT_LIT err_colon_sp,        ": "
+TEXT_LIT s_desc_mid,          " sha256="
+s_role_db_auth:               .asciz "database-authority"
+s_role_ext_path:              .asciz "external-path"
+TEXT_LIT err_sym_arrow,       " -> "
 err_squote:             .asciz "'"
+yd_colon_sp:            .asciz ": "
+yd_col:                 .asciz " column "
+yd_int_pre:             .asciz "invalid type: integer `"
+yd_int_u128:            .asciz "` as u128, expected any YAML value at line "
+yd_int_i128:            .asciz "` as i128, expected any YAML value at line "
+yd_mapval1:             .asciz "mapping values are not allowed in this context at line "
+yd_tab_plain1:          .asciz "found a tab character that violates indentation at line "
+yd_tab_plain2:          .asciz ", while scanning a plain scalar at line "
+yd_tab_tok1:            .asciz "found character that cannot start any token at line "
+yd_tab_tok2:            .asciz ", while scanning for the next token"
+yd_dupkey1:             .asciz "duplicate entry with key \""
+yd_flow1:               .asciz "did not find expected node content at line "
+yd_flow2:               .asciz ", while parsing a flow node"
+yd_seq1:                .asciz "did not find expected ',' or ']' at line "
+yd_map1:                .asciz "did not find expected ',' or '}' at line "
+yd_seq2:                .asciz ", while parsing a flow sequence"
+yd_map2:                .asciz ", while parsing a flow mapping"
+yd_quote1:              .asciz "found unexpected end of stream at line "
+yd_quote2:              .asciz ", while scanning a quoted scalar"
+yd_at_line:             .asciz " at line "
+yd_flow_signs:          .asciz ",[]{}"
+yd_flow_unsure:         .asciz "&*!|>%@`"
 
 RELRO
 .p2align 3

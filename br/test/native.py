@@ -14,6 +14,9 @@ touched  of the missing ones, those where the port gave up only after it had wri
 WRONG    it answered, and otherwise than br, or a signal ended it, whatever the golden says. A bug, always
 machine  the golden names the machine that it was recorded on (x86_64-unknown-linux-gnu), and the port, built for another one, names its own.
          But for that name, and the width of the blanks and lines around it, both are the same. Not compared with a br of that machine
+no_db    beads_rattle's oracle ran br with --no-db where `ready` or `blocked` is the first word, and the case doesn't say so. The port is asked
+         without it, as people ask. If that isn't the golden's answer, but the one with --no-db is, then the golden says nothing of the plain
+         command: it isn't native, and has to be compared beside br (pairs.py). --names lists these
 The goldens were recorded without a network, so the port has none here: its curl gets a proxy that isn't there.
 These numbers say nothing about standard error: the oracle drops it, so the goldens have none. beads_rattle's legacy/errors_gate.py compares it.
 A golden whose error begins with `oracle:` holds a word that the oracle itself refuses: no program ran, so the case is left out.
@@ -51,6 +54,12 @@ def without_machine(out):
 def is_asked(arguments, wanted):
     words = [word for word in arguments if not word.startswith(("@", "-"))]
     return command_of(arguments) in wanted or " ".join(words[:2]) in wanted
+
+
+def is_asked_without_database(arguments):
+    """oracle.py's own rule for br: --no-db where the first word behind the @WORDS is one of these two"""
+    words = [word for word in arguments if not word.startswith("@")]
+    return bool(words) and words[0] in ("ready", "blocked")
 
 
 def main():
@@ -103,17 +112,25 @@ def main():
             place = pathlib.Path(folder, f"w{number}")
             place.mkdir()
             marker, wrapper = place / "missing", place / "br"
-            wrapper.write_text(f"#!/bin/sh\nexport https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} \"$@\"\ns=$?\n"
-                               f"[ $s -lt 126 ] || {{ echo died $s >> {shlex.quote(str(marker))}; exit $s; }}\n[ $s = 97 ] || exit $s\nb={listing}\n"
-                               f"if [ \"$a\" = \"$b\" ]; then echo x; else echo touched; fi >> {shlex.quote(str(marker))}\nexit 7\n")
-            wrapper.chmod(0o755)
+            for name, more in (("br", ""), ("br-no-db", "--no-db ")):
+                (place / name).write_text(f"#!/bin/sh\nexport https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} {more}\"$@\"\ns=$?\n"
+                                                  f"[ $s -lt 126 ] || {{ echo died $s >> {shlex.quote(str(marker))}; exit $s; }}\n[ $s = 97 ] || exit $s\nb={listing}\n"
+                                                  f"if [ \"$a\" = \"$b\" ]; then echo x; else echo touched; fi >> {shlex.quote(str(marker))}\nexit 7\n")
+                (place / name).chmod(0o755)
             workers.put((marker, wrapper))
 
         def one(case):
+            kind, text = run(case, "br")
+            is_bug = text.startswith(("touched", "a signal", "over 60 s"))
+            if kind in ("missing", "WRONG") and not is_bug and is_asked_without_database(case.arguments) and run(case, "br-no-db")[0] == "native":
+                return "no_db", text
+            return kind, text
+
+        def run(case, name):
             marker, wrapper = workers.get()
             try:
                 before = marker.stat().st_size if marker.exists() else 0
-                got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper)], case, 60)
+                got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper.with_name(name))], case, 60)
                 if marker.exists() and marker.stat().st_size > before and " " in marker.read_bytes()[before:].decode():
                     return "WRONG", f"a signal ended it, or it didn't start: status {marker.read_bytes()[before:].decode().split()[1]}"
                 if marker.exists() and marker.stat().st_size > before:
@@ -150,7 +167,7 @@ def main():
         if row["native"] or row["WRONG"] or row["machine"]:
             print(f"{name:18} native {row['native']:6} missing {row['missing']:6} WRONG {row['WRONG']:5}" + (f" machine {row['machine']}" if row["machine"] else ""))
     print(json.dumps({"native": counts["native"], "missing": counts["missing"], "wrong": counts["WRONG"],
-                      "machine": counts["machine"], "touched": counts["touched"] if looks else None, "asked": len(asked),
+                      "machine": counts["machine"], "no_db": counts["no_db"], "touched": counts["touched"] if looks else None, "asked": len(asked),
                       "all_cases": total}))
     return 1 if counts["WRONG"] or counts["touched"] else 0
 

@@ -10,6 +10,7 @@
 #include "page.h"
 #include "hold.h"
 #include "line.h"
+#include "panel.h"
 
 #define S_IFMT   0xF000
 #define S_IFDIR  0x4000
@@ -169,6 +170,25 @@ TEXT_LIT cf_y_dash_sp,   "- "
 TEXT_LIT cf_y_pipe_p,    "|+\n"
 TEXT_LIT cf_y_pipe,      "|\n"
 TEXT_LIT cf_y_pipe_m,    "|-\n"
+
+// Rich TTY panel literals & YAML parse error strings
+TEXT_LIT cf_p_set_title,  "Config Set"
+TEXT_LIT cf_p_del_title,  "Config Delete"
+TEXT_LIT cf_p_updated,    "Configuration updated\n"
+TEXT_LIT cf_p_deleted,    "Configuration deleted\n"
+TEXT_LIT cf_p_l_key,      "Key: "
+TEXT_LIT cf_p_l_val,      "Value: "
+TEXT_LIT cf_p_l_prev,     "Previous: "
+TEXT_LIT cf_p_l_scope,    "Scope: "
+TEXT_LIT cf_p_l_path,     "Path: "
+TEXT_LIT cf_p_l_srcs,     "Sources: "
+TEXT_LIT cf_p_proj,       "project"
+TEXT_LIT cf_p_user,       "user"
+TEXT_LIT cf_p_empty_q,    "\"\""
+TEXT_LIT cf_ye_pfx,       "Failed to parse YAML config "
+TEXT_LIT cf_ye_colon_sp,  ": "
+TEXT_LIT cf_ye_mapval1,   "mapping values are not allowed in this context at line "
+TEXT_LIT cf_ye_col,       " column "
 
 // Known config key names (16 entries, in exact setting.rt order)
 cf_kn_0:  .asciz "issue_prefix"
@@ -3330,6 +3350,10 @@ cf_ensure_user_dirs:
     bl cf_c_len
     mov x20, x0
     cbz x20, 9f
+    // Create $HOME itself if missing (mirrors Rust fs::create_dir_all(parent))
+    mov x0, x19
+    mov x1, #0755
+    bl SYM(sys_mkdir)
     mov x0, x19
     mov x1, x20
     ADDR x2, cf_s_dot_cfg
@@ -3350,6 +3374,455 @@ cf_ensure_user_dirs:
     bl SYM(sys_mkdir)
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// cf_detect_rich(x0 = is_json, x1 = is_quiet) -> 0 plain, 1 rich panel, NOT_MINE unsure. display.color has no say here, as in br.
+// Must be called BEFORE any lock/write so rich_mode() / rich_width() never leave side effects on NOT_MINE.
+.p2align 2
+cf_detect_rich:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    orr x9, x0, x1
+    cbnz x9, 7f                     // json or quiet -> not rich
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    tst x10, #F_TOON
+    b.ne 7f                         // F_TOON -> OutputMode::Toon -> plain text (never panel)
+    bl SYM(rich_mode)
+    tbnz x0, #63, 9f
+    cbz x0, 7f
+    bl SYM(rich_width)
+    tbnz x0, #63, 9f
+    mov x0, #1
+    b 10f
+7:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// cf_node_to_old_str(x0 = const CN_NODE *, x1 = STR *out) -> 1 if scalar (bool/num/str), else 0.
+.p2align 2
+cf_node_to_old_str:
+    ldr x9, [x0, #CN_KIND]
+    cmp x9, #CN_BOOL
+    b.eq 1f
+    cmp x9, #CN_NUM
+    b.eq 2f
+    cmp x9, #CN_STR
+    b.eq 2f
+    mov x0, #0
+    ret
+1:  ldr x10, [x0, #CN_DATA]
+    cbz x10, 11f
+    ADDR x9, cf_s_true
+    mov x10, #4
+    stp x9, x10, [x1]
+    mov x0, #1
+    ret
+11: ADDR x9, cf_s_false
+    mov x10, #5
+    stp x9, x10, [x1]
+    mov x0, #1
+    ret
+2:  ldp x9, x10, [x0, #CN_DATA]
+    stp x9, x10, [x1]
+    mov x0, #1
+    ret
+
+// cf_map_get_old(x0 = CN_NODE *root, x1 = key_p, x2 = key_n, x3 = STR *old_out) -> 1 if scalar found, else 0.
+.p2align 2
+cf_map_get_old:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]   = trim
+    // [sp, #96..111]  = ext / canon
+    // [sp, #112..127] = parts, nparts
+    mov x19, x0                     // root
+    mov x20, x1                     // key_p
+    mov x21, x2                     // key_n
+    mov x22, x3                     // old_out
+    stp xzr, xzr, [x22]
+
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #80
+    bl cf_trim_utf8
+    ldp x0, x1, [sp, #80]
+    add x2, sp, #96
+    bl cf_ext_proj_name
+    cbz x0, 1f
+    // External project: check canonical key at root first
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #96
+    bl cf_canonical_key
+    mov x0, x19
+    ldp x1, x2, [sp, #96]
+    bl cf_map_find_exact
+    cbz x0, 8f
+    add x0, x0, #CK_VAL
+    mov x1, x22
+    bl cf_node_to_old_str
+    b 9f
+
+1:  // Normal dotted key lookup
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #112
+    add x3, sp, #120
+    bl cf_split_dot
+    ldp x23, x24, [sp, #112]
+    cbz x24, 8f
+    mov x25, x19
+    mov x26, #0
+2:  sub x9, x24, #1
+    cmp x26, x9
+    b.hs 4f
+    add x10, x23, x26, lsl #4
+    ldp x1, x2, [x10]
+    mov x0, x25
+    bl cf_map_find_exact
+    cbz x0, 8f
+    ldr x9, [x0, #(CK_VAL + CN_KIND)]
+    cmp x9, #CN_MAP
+    b.ne 8f
+    add x25, x0, #CK_VAL
+    add x26, x26, #1
+    b 2b
+4:  sub x9, x24, #1
+    add x10, x23, x9, lsl #4
+    ldp x1, x2, [x10]
+    mov x0, x25
+    bl cf_map_find_exact
+    cbz x0, 8f
+    add x0, x0, #CK_VAL
+    mov x1, x22
+    bl cf_node_to_old_str
+    b 9f
+8:  mov x0, #0
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// cf_fmt_cfg_val(x0 = p, x1 = n, x2 = STR *out): mirrors config.rs::format_config_value.
+.p2align 2
+cf_fmt_cfg_val:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..63] = trimmed STR
+    // [sp, #64..95] = CN_NODE tmp (32B)
+    mov x19, x2                     // out
+    add x2, sp, #48
+    bl cf_trim_utf8
+    ldp x20, x21, [sp, #48]         // p, n
+    cbnz x21, 1f
+    ADDR x9, cf_p_empty_q
+    mov x10, #2
+    stp x9, x10, [x19]
+    b 9f
+1:  // Already wrapped in "..." or '...' -> return trimmed
+    ldrb w9, [x20]
+    sub x10, x21, #1
+    ldrb w11, [x20, x10]
+    cmp w9, #'"'
+    b.ne 12f
+    cmp w11, #'"'
+    b.eq 7f
+12: cmp w9, #'\''
+    b.ne 2f
+    cmp w11, #'\''
+    b.eq 7f
+2:  // Check ASCII-ci true / false / null
+    cmp x21, #4
+    b.ne 22f
+    ldrb w9, [x20, #0]
+    orr w9, w9, #0x20
+    ldrb w10, [x20, #1]
+    orr w10, w10, #0x20
+    ldrb w11, [x20, #2]
+    orr w11, w11, #0x20
+    ldrb w12, [x20, #3]
+    orr w12, w12, #0x20
+    cmp w9, #'t'
+    b.ne 21f
+    cmp w10, #'r'
+    b.ne 21f
+    cmp w11, #'u'
+    b.ne 21f
+    cmp w12, #'e'
+    b.eq 7f
+21: cmp w9, #'n'
+    b.ne 23f
+    cmp w10, #'u'
+    b.ne 23f
+    cmp w11, #'l'
+    b.ne 23f
+    cmp w12, #'l'
+    b.eq 7f
+    b 23f
+22: cmp x21, #5
+    b.ne 23f
+    ldrb w9, [x20, #0]
+    orr w9, w9, #0x20
+    cmp w9, #'f'
+    b.ne 23f
+    ldrb w9, [x20, #1]
+    orr w9, w9, #0x20
+    cmp w9, #'a'
+    b.ne 23f
+    ldrb w9, [x20, #2]
+    orr w9, w9, #0x20
+    cmp w9, #'l'
+    b.ne 23f
+    ldrb w9, [x20, #3]
+    orr w9, w9, #0x20
+    cmp w9, #'s'
+    b.ne 23f
+    ldrb w9, [x20, #4]
+    orr w9, w9, #0x20
+    cmp w9, #'e'
+    b.eq 7f
+23: // Check numeric via cf_parse_scalar (CN_NUM -> unquoted)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #64
+    bl cf_parse_set_scalar
+    cbnz x0, 24f
+    ldr x9, [sp, #(64 + CN_KIND)]
+    cmp x9, #CN_NUM
+    b.eq 7f
+24: // Otherwise wrap in "..."
+    add x0, x21, #3
+    bl SYM(arena_alloc)
+    mov w9, #'"'
+    strb w9, [x0]
+    mov x10, #0
+3:  cmp x10, x21
+    b.hs 4f
+    ldrb w11, [x20, x10]
+    add x12, x10, #1
+    strb w11, [x0, x12]
+    add x10, x10, #1
+    b 3b
+4:  add x12, x21, #1
+    strb w9, [x0, x12]
+    add x12, x21, #2
+    strb wzr, [x0, x12]
+    stp x0, x12, [x19]
+    b 9f
+7:  stp x20, x21, [x19]
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// cf_yaml_diag_nested_colon(x0=p, x1=n, x2=STR *out_msg) -> 1 if matched, else 0.
+.p2align 2
+cf_yaml_diag_nested_colon:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..111] = CF_BUF
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #0                     // pos
+    mov x23, #0                     // line_no
+1:  cmp x22, x20
+    b.hs 90f
+    add x23, x23, #1
+    mov x24, x22
+2:  cmp x22, x20
+    b.hs 3f
+    ldrb w9, [x19, x22]
+    cmp w9, #'\n'
+    b.eq 25f
+    add x22, x22, #1
+    b 2b
+25: mov x25, x22
+    add x22, x22, #1
+    b 4f
+3:  mov x25, x22
+4:  cmp x25, x24
+    b.ls 1b
+    sub x9, x25, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #'\r'
+    b.ne 41f
+    mov x25, x9
+41: mov x26, x24
+42: cmp x26, x25
+    b.hs 1b
+    ldrb w9, [x19, x26]
+    cmp w9, #' '
+    b.ne 43f
+    add x26, x26, #1
+    b 42b
+43: cmp w9, #'#'
+    b.eq 1b
+    cmp w9, #'-'
+    b.eq 1b
+    cmp w9, #'.'
+    b.eq 1b
+    mov x9, x26
+44: cmp x9, x25
+    b.hs 1b
+    ldrb w10, [x19, x9]
+    cmp w10, #':'
+    b.eq 45f
+    sub w11, w10, #'a'
+    cmp w11, #26
+    b.lo 441f
+    sub w11, w10, #'A'
+    cmp w11, #26
+    b.lo 441f
+    sub w11, w10, #'0'
+    cmp w11, #10
+    b.lo 441f
+    cmp w10, #'_'
+    b.eq 441f
+    cmp w10, #'-'
+    b.eq 441f
+    cmp w10, #'.'
+    b.ne 1b
+441: add x9, x9, #1
+    b 44b
+45: cmp x9, x26
+    b.eq 1b
+    add x9, x9, #1
+    cmp x9, x25
+    b.hs 1b
+    ldrb w10, [x19, x9]
+    cmp w10, #' '
+    b.eq 46f
+    cmp w10, #'\t'
+    b.ne 1b
+46: cmp x9, x25
+    b.hs 1b
+    ldrb w10, [x19, x9]
+    cmp w10, #' '
+    b.eq 461f
+    cmp w10, #'\t'
+    b.ne 47f
+461: add x9, x9, #1
+    b 46b
+47: cmp w10, #'#'
+    b.eq 1b
+    cmp w10, #'['
+    b.eq 1b
+    cmp w10, #'{'
+    b.eq 1b
+    cmp w10, #'"'
+    b.eq 1b
+    cmp w10, #'\''
+    b.eq 1b
+    cmp w10, #'|'
+    b.eq 1b
+    cmp w10, #'>'
+    b.eq 1b
+    mov x11, x9
+48: cmp x11, x25
+    b.hs 1b
+    ldrb w10, [x19, x11]
+    cmp w10, #'#'
+    b.ne 481f
+    cmp x11, x9
+    b.ls 481f
+    sub x12, x11, #1
+    ldrb w12, [x19, x12]
+    cmp w12, #' '
+    b.eq 1b
+    cmp w12, #'\t'
+    b.eq 1b
+481: cmp w10, #':'
+    b.ne 489f
+    add x12, x11, #1
+    cmp x12, x25
+    b.hs 50f
+    ldrb w13, [x19, x12]
+    cmp w13, #' '
+    b.eq 50f
+    cmp w13, #'\t'
+    b.eq 50f
+489: add x11, x11, #1
+    b 48b
+
+50: sub x26, x11, x24
+    add x26, x26, #1
+    add x0, sp, #80
+    mov x1, #128
+    bl cf_buf_init
+    add x0, sp, #80
+    ADDR x1, cf_ye_mapval1
+    mov x2, #cf_ye_mapval1_len
+    bl cf_buf_push
+    add x0, sp, #80
+    mov x1, x23
+    bl cf_buf_u64
+    add x0, sp, #80
+    ADDR x1, cf_ye_col
+    mov x2, #cf_ye_col_len
+    bl cf_buf_push
+    add x0, sp, #80
+    mov x1, x26
+    bl cf_buf_u64
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [x21]
+    mov x0, #1
+    b 99f
+90: mov x0, #0
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// cf_emit_yaml_parse_err(x0 = path_STR *, x1 = err_STR *) -> exit status 7.
+.p2align 2
+cf_emit_yaml_parse_err:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63] = CF_BUF
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #256
+    bl cf_buf_init
+    add x0, sp, #32
+    ADDR x1, cf_ye_pfx
+    mov x2, #cf_ye_pfx_len
+    bl cf_buf_push
+    add x0, sp, #32
+    ldp x1, x2, [x19]
+    bl cf_buf_push
+    add x0, sp, #32
+    ADDR x1, cf_ye_colon_sp
+    mov x2, #cf_ye_colon_sp_len
+    bl cf_buf_push
+    add x0, sp, #32
+    ldp x1, x2, [x20]
+    bl cf_buf_push
+    ldp x0, x1, [sp, #32]
+    bl SYM(error_config)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
     ret
 
 // cf_clear_toon(): clears F_TOON in g_ctx.CTX_FLAGS so main.S toon_finish leaves our output untouched.
@@ -3605,7 +4078,12 @@ cf_cfg_walk_cb:
 #define CS_IS_QUIET 496
 #define CS_HELD     504
 #define CS_HOLD     512
-#define CS_FRAME    (512 + H_SIZE)
+#define CS_IS_RICH  640     // u64 (1 = rich TTY panel)
+#define CS_HAS_OLD  648     // u64 (1 = previous scalar value present)
+#define CS_OLD_VAL  656     // STR (16B)
+#define CS_FMT_VAL  672     // STR (16B)
+#define CS_FMT_OLD  688     // STR (16B)
+#define CS_FRAME    704
 
 FN(cmd_config_set)
     sub sp, sp, #CS_FRAME
@@ -3624,6 +4102,8 @@ FN(cmd_config_set)
     str xzr, [sp, #CS_TGT_EX]
     str xzr, [sp, #CS_TGT_MODE]
     str xzr, [sp, #CS_HELD]
+    str xzr, [sp, #CS_IS_RICH]
+    str xzr, [sp, #CS_HAS_OLD]
     stp xzr, xzr, [sp, #CS_WARN]
 
     // 1. Refuse non-empty RUST_LOG
@@ -3666,13 +4146,6 @@ FN(cmd_config_set)
     and x12, x10, #F_QUIET
     str x12, [sp, #CS_IS_QUIET]
 
-    // Refuse rich TTY plain output
-    cbnz x11, 2f
-    cbnz x12, 2f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .ccs_not_mine
-
 2:  // 2. Discover optional workspace (setup_open_base or verified no-tracker)
     add x0, sp, #CS_SETUP
     bl SYM(setup_open_base)
@@ -3683,13 +4156,21 @@ FN(cmd_config_set)
     str x9, [sp, #CS_HAS_TRK]
     // Pre-check DB if it exists (pending merge / unreadable -> NOT_MINE before taking locks)
     ldr w9, [sp, #(CS_SETUP + SU_HAS_DB)]
-    cbz w9, 25f
+    cbz w9, 24f
     add x0, sp, #CS_SETUP
     bl SYM(db_precheck)
     cbnz x0, .ccs_not_mine
-    b 25f
+    b 24f
 21: bl SYM(tracker_missing)
     cbz x0, .ccs_not_mine
+
+24: // Detect rich TTY panel mode BEFORE taking locks or mutating files
+    ldr x0, [sp, #CS_IS_JSON]
+    ldr x1, [sp, #CS_IS_QUIET]
+    ldr x2, [sp, #CS_HAS_TRK]
+    bl cf_detect_rich
+    tbnz x0, #63, .ccs_not_mine
+    str x0, [sp, #CS_IS_RICH]
 
 25: // 3. Parse arguments: 1 word ("key=val") or 2 words ("key" "val")
     ldr w20, [sp, #(CS_LINE + L_NWORDS)]
@@ -3894,7 +4375,14 @@ FN(cmd_config_set)
     mov x1, #8
     bl cf_map_init
 
-53: // Mutate map & serialize
+53: // Capture previous scalar value (for rich TTY panel) BEFORE mutating map
+    add x0, sp, #CS_ROOT
+    ldp x1, x2, [sp, #CS_KEY]
+    add x3, sp, #CS_OLD_VAL
+    bl cf_map_get_old
+    str x0, [sp, #CS_HAS_OLD]
+
+    // Mutate map & serialize
     add x0, sp, #CS_ROOT
     ldp x1, x2, [sp, #CS_KEY]
     add x3, sp, #CS_SCALAR
@@ -3986,6 +4474,8 @@ FN(cmd_config_set)
 
 70: ldr x9, [sp, #CS_IS_QUIET]
     cbnz x9, 79f
+    ldr x9, [sp, #CS_IS_RICH]
+    cbnz x9, 75f
     ADDR x0, cf_t_set1
     mov x1, #cf_t_set1_len
     bl SYM(out_bytes)
@@ -4004,6 +4494,118 @@ FN(cmd_config_set)
     ADDR x0, cf_t_nl
     mov x1, #1
     bl SYM(out_bytes)
+    b 79f
+
+75: // Rich TTY panel: "Config Set"
+    ldp x0, x1, [sp, #CS_VAL]
+    add x2, sp, #CS_FMT_VAL
+    bl cf_fmt_cfg_val
+    ldr x9, [sp, #CS_HAS_OLD]
+    cbz x9, 751f
+    add x9, sp, #CS_OLD_VAL
+    ldp x0, x1, [x9]
+    add x2, sp, #CS_FMT_OLD
+    bl cf_fmt_cfg_val
+751: mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0                     // body TXT *
+    mov x1, #ST_BOLD
+    ADDR x2, cf_p_updated
+    mov x3, #cf_p_updated_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_key
+    mov x3, #cf_p_l_key_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_BOLD
+    ldp x2, x3, [sp, #CS_KEY]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_val
+    mov x3, #cf_p_l_val_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    add x9, sp, #CS_FMT_VAL
+    ldp x2, x3, [x9]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    ldr x9, [sp, #CS_HAS_OLD]
+    cbz x9, 752f
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_prev
+    mov x3, #cf_p_l_prev_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    add x9, sp, #CS_FMT_OLD
+    ldp x2, x3, [x9]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+752: mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_scope
+    mov x3, #cf_p_l_scope_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ldr x9, [sp, #CS_HAS_TRK]
+    cbz x9, 753f
+    ADDR x2, cf_p_proj
+    mov x3, #cf_p_proj_len
+    b 754f
+753: ADDR x2, cf_p_user
+    mov x3, #cf_p_user_len
+754: bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_path
+    mov x3, #cf_p_l_path_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #CS_TPATH]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, #ST_BOLD
+    ADDR x1, cf_p_set_title
+    mov x2, #cf_p_set_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_MUTED
+    bl SYM(panel_out)
 79: mov x0, #0
     b .ccs_done
 
@@ -4064,14 +4666,16 @@ END(cmd_config_set)
 #define CD_FROM_DB    352     // u64
 #define CD_FROM_PROJ  360     // u64
 #define CD_FROM_USER  368     // u64
-#define CD_ERR_CODE   376     // u64 (1=sym, 2=nonreg)
+#define CD_ERR_CODE   376     // u64 (1=sym, 2=nonreg, 3=yaml_parse)
 #define CD_ERR_PATH   384     // STR (16)
 #define CD_HELD       400     // u64
 #define CD_HOLD       408     // HOLD (128)
 #define CD_DB         536     // DB (256)
 #define CD_PAGER      792     // PAGER (PG_SIZE)
 #define CD_DW         (792 + PG_SIZE)   // DW (48)
-#define CD_SIZE       (792 + PG_SIZE + 64)
+#define CD_IS_RICH    (792 + PG_SIZE + 48)   // u64
+#define CD_ERR_MSG    (792 + PG_SIZE + 56)   // STR (16)
+#define CD_SIZE       (792 + PG_SIZE + 80)
 
 // cf_del_prep_one(x0 = path_STR *, x1 = key_STR *, x2 = STR *out_file, x3 = uint64_t *out_mode, x4 = uint64_t *out_chg)
 // Returns: 0 ok, 1 symlink, 2 non-regular, NOT_MINE on parse/IO error.
@@ -4202,13 +4806,6 @@ FN(cmd_config_delete)
     and x12, x10, #F_QUIET
     str x12, [x19, #CD_IS_QUIET]
 
-    // Refuse rich TTY plain output
-    cbnz x11, 2f
-    cbnz x12, 2f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .ccd_not_mine
-
 2:  // 2. Discover optional workspace
     add x0, x19, #CD_SETUP
     bl SYM(setup_open_base)
@@ -4229,9 +4826,45 @@ FN(cmd_config_delete)
     mov x3, #11
     add x4, x19, #CD_P_PATH
     bl cf_path_join
-    b 25f
+    b 24f
 21: bl SYM(tracker_missing)
+    cbnz x0, 24f
+    // Tracker exists, but setup_open_base failed: check invalid YAML in .beads/config.yaml under --no-db
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    tbz x10, #1, .ccd_not_mine      // only --no-db (zero locks taken before YAML error)
+    ldr x0, [x19, #(CD_SETUP + SU_DIR)]
     cbz x0, .ccd_not_mine
+    ldr x9, [x19, #(CD_SETUP + SU_JSONL)]
+    cbnz x9, .ccd_not_mine
+    add x1, sp, #112
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .ccd_not_mine
+    ldp x0, x1, [sp, #112]
+    ADDR x2, cf_s_cfg_yaml
+    mov x3, #11
+    add x4, x19, #CD_P_PATH
+    bl cf_path_join
+    ldr x0, [x19, #CD_P_PATH]
+    add x1, sp, #112
+    bl SYM(file_map)
+    tbnz x0, #63, .ccd_not_mine
+    ldp x0, x1, [sp, #112]
+    add x2, sp, #128
+    bl cf_yaml_diag_nested_colon
+    cbz x0, .ccd_not_mine
+    add x0, x19, #CD_P_PATH
+    add x1, sp, #128
+    bl cf_emit_yaml_parse_err
+    b .ccd_done
+
+24: // Detect rich TTY panel mode BEFORE taking locks or mutating files
+    ldr x0, [x19, #CD_IS_JSON]
+    ldr x1, [x19, #CD_IS_QUIET]
+    ldr x2, [x19, #CD_HAS_TRK]
+    bl cf_detect_rich
+    tbnz x0, #63, .ccd_not_mine
+    str x0, [x19, #CD_IS_RICH]
 
 25: // Resolve user and legacy config paths (optional if HOME missing)
     add x0, x19, #CD_U_PATH
@@ -4588,6 +5221,8 @@ FN(cmd_config_delete)
     orr x9, x20, x21
     orr x9, x9, x22
     cbnz x9, 81f
+    ldr x9, [x19, #CD_IS_RICH]
+    cbnz x9, 805f
     ADDR x0, cf_t_nf
     mov x1, #cf_t_nf_len
     bl SYM(out_bytes)
@@ -4599,7 +5234,32 @@ FN(cmd_config_delete)
     mov x0, #0
     b .ccd_done
 
-81: ADDR x0, cf_t_del1
+805: // Rich TTY panel: "Config Delete" (not found)
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x23, x0
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nf
+    mov x3, #cf_t_nf_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [x19, #CD_KEY]
+    bl SYM(txt_add)
+    mov x0, #ST_BOLD
+    ADDR x1, cf_p_del_title
+    mov x2, #cf_p_del_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x23
+    mov x2, #ST_MUTED
+    bl SYM(panel_out)
+    mov x0, #0
+    b .ccd_done
+
+81: ldr x9, [x19, #CD_IS_RICH]
+    cbnz x9, 85f
+    ADDR x0, cf_t_del1
     mov x1, #cf_t_del1_len
     bl SYM(out_bytes)
     ldp x0, x1, [x19, #CD_KEY]
@@ -4633,6 +5293,86 @@ FN(cmd_config_delete)
 84: ADDR x0, cf_t_del3
     mov x1, #cf_t_del3_len
     bl SYM(out_bytes)
+    b 89f
+
+85: // Rich TTY panel: "Config Delete" (deleted)
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x24, x0
+    mov x1, #ST_BOLD
+    ADDR x2, cf_p_deleted
+    mov x3, #cf_p_deleted_len
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_key
+    mov x3, #cf_p_l_key_len
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #ST_BOLD
+    ldp x2, x3, [x19, #CD_KEY]
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #ST_DIM
+    ADDR x2, cf_p_l_srcs
+    mov x3, #cf_p_l_srcs_len
+    bl SYM(txt_add)
+    mov x23, #0
+    cbz x20, 86f
+    mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_src_db
+    mov x3, #cf_t_src_db_len
+    bl SYM(txt_add)
+    mov x23, #1
+86: cbz x21, 87f
+    cbz x23, 865f
+    mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_s_cspace
+    mov x3, #cf_s_cspace_len
+    bl SYM(txt_add)
+865: mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_src_proj
+    mov x3, #cf_t_src_proj_len
+    bl SYM(txt_add)
+    mov x23, #1
+87: cbz x22, 88f
+    cbz x23, 875f
+    mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_s_cspace
+    mov x3, #cf_s_cspace_len
+    bl SYM(txt_add)
+875: mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_src_user
+    mov x3, #cf_t_src_user_len
+    bl SYM(txt_add)
+88: mov x0, x24
+    mov x1, #PC_PLAIN
+    ADDR x2, cf_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, #ST_BOLD
+    ADDR x1, cf_p_del_title
+    mov x2, #cf_p_del_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x24
+    mov x2, #ST_MUTED
+    bl SYM(panel_out)
 89: mov x0, #0
     b .ccd_done
 
@@ -4665,10 +5405,72 @@ FN(cmd_config_delete)
 END(cmd_config_delete)
 
 // ============================================================================
+// Command: `br config edit` (symlink / non-regular target refusal before $EDITOR)
+// ============================================================================
+.p2align 2
+cmd_config_edit:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63]  = LINE (32)
+    // [sp, #64..79]  = STR path
+    // [sp, #80..87]  = exists
+    // [sp, #88..95]  = mode
+    ADDR x0, cf_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, .cce_not_mine
+1:  mov x0, #CMD_CONFIG_EDIT
+    add x1, sp, #32
+    bl SYM(line_command)
+    cbnz x0, .cce_not_mine
+    ldr w9, [sp, #(32 + L_NWORDS)]
+    cbnz w9, .cce_not_mine
+    add x0, sp, #32
+    mov w1, #OPT_VERBOSE
+    bl SYM(line_value)
+    cbnz x0, .cce_not_mine
+    add x0, sp, #32
+    mov w1, #OPT_DB
+    bl SYM(line_value)
+    cbnz x0, .cce_not_mine
+    add x0, sp, #32
+    mov w1, #OPT_PORT_JSONL
+    bl SYM(line_value)
+    cbnz x0, .cce_not_mine
+    add x0, sp, #32
+    mov w1, #OPT_ALLOW_STALE
+    bl SYM(line_value)
+    cbnz x0, .cce_not_mine
+
+    add x0, sp, #64
+    bl cf_user_config_path
+    cbz x0, .cce_not_mine
+    ldr x0, [sp, #64]
+    add x1, sp, #80
+    add x2, sp, #88
+    bl cf_validate_target
+    tbnz x0, #63, .cce_not_mine
+    cbz x0, .cce_not_mine           // missing or regular file -> needs $EDITOR (NOT_MINE)
+    ldp x1, x2, [sp, #64]
+    bl cf_emit_target_err
+    mov x19, x0
+    bl cf_clear_toon
+    mov x0, x19
+    b .cce_ret
+.cce_not_mine:
+    mov x0, #NOT_MINE
+.cce_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// ============================================================================
 // Top-level dispatcher: cmd_config
 // ============================================================================
 
-// int64_t cmd_config(void): dispatches `br config set` and `br config delete` / `unset`.
+// int64_t cmd_config(void): dispatches `br config set|delete|list|get|path|schema|edit`.
 FN(cmd_config)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -4685,6 +5487,8 @@ FN(cmd_config)
     b.eq 5f
     cmp x0, #CMD_CONFIG_SCHEMA
     b.eq 6f
+    cmp x0, #CMD_CONFIG_EDIT
+    b.eq 7f
     mov x0, #NOT_MINE
     ldp x29, x30, [sp], #16
     ret
@@ -4700,6 +5504,8 @@ FN(cmd_config)
     b SYM(cmd_config_path)
 6:  ldp x29, x30, [sp], #16
     b SYM(cmd_config_schema)
+7:  ldp x29, x30, [sp], #16
+    b cmd_config_edit
 END(cmd_config)
 
 NOTE_STACK

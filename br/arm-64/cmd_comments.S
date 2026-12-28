@@ -37,14 +37,22 @@
 #define CA_SETUP     176    // SETUP (128)
 #define CA_ISSUE     304    // ISSUE (640)
 #define CA_FAULT     944    // u64: what is wrong with the question, or 0. br tells it after it has looked for the issue
-#define CA_SIZE      960
+#define CA_ERR_MSG   952    // STR (16) (use ldr/str, >= 504)
+#define CA_IO_ERR    968    // i64 (neg errno for CF_IO)
+#define CA_ERR_IS_F  976    // u64 (1 if --file disk, 0 if stdin "-")
+#define CA_SIZE      992
 
 #define CF_NO_TEXT   1
 #define CF_BLANK     2
 #define CF_AUTHOR    3
 #define CF_ISSUE     4      // the issue: it isn't there, several are meant, or it is a tombstone
+#define CF_IO        5      // file/stdin open or read OS error
+#define CF_BAD_UTF8  6      // file/stdin invalid UTF-8
+#define CF_TOO_BIG   7      // file/stdin > 10 MiB
+#define CF_NUL       8      // comment text contains NUL byte
 
 #define S_IFMT       0170000
+#define S_IFDIR      0040000
 #define S_IFREG      0100000
 
 RODATA
@@ -68,12 +76,22 @@ TEXT_LIT ca_t_added,    "Comment added to "
 TEXT_LIT ca_t_nl,       "\n"
 TEXT_LIT ca_unknown,    "unknown"
 ca_f_text:       .asciz "text"
+ca_f_file:       .asciz "file"
+ca_f_content:    .asciz "content"
 ca_f_author:     .asciz "author"
 ca_f_issue:      .asciz "issue_id"
 TEXT_LIT ca_e_no_text,  "comment text required"
 TEXT_LIT ca_e_blank,    "comment text cannot be empty"
 TEXT_LIT ca_e_author,   "exceeds 200 characters"
+TEXT_LIT ca_e_nul,      "cannot contain NUL bytes"
 TEXT_LIT ca_e_tomb,     "cannot add comment to tombstone issue: "
+TEXT_LIT ca_e_big_t,    "text input exceeds maximum size of 10485760 bytes"
+TEXT_LIT ca_e_big_f,    "file input exceeds maximum size of 10485760 bytes"
+TEXT_LIT ca_e_u8_t,     "text input must be valid UTF-8: "
+TEXT_LIT ca_e_u8_f,     "file input must be valid UTF-8: "
+TEXT_LIT ca_e_u8_inv1,  "invalid utf-8 sequence of "
+TEXT_LIT ca_e_u8_inv2,  " bytes from index "
+TEXT_LIT ca_e_u8_inc,   "incomplete utf-8 byte sequence from index "
 
 RELRO
 .p2align 3
@@ -152,11 +170,6 @@ ca_resolve_id:
     cmn x0, #1
     b.eq .cr_fail
     cbnz x0, 20f
-    ldr w9, [x21, #I_BITS]
-    tbnz w9, #2, .cr_fail           // IB_WISP
-    ldp x0, x1, [x21, #I_ID]
-    bl SYM(id_is_wisp)
-    cbnz x0, .cr_fail
     mov x0, #0
     b .cr_ret
 
@@ -199,7 +212,198 @@ ca_resolve_id:
     ldp x29, x30, [sp], #144
     ret
 
-// ca_read_file_text(x0 = const char *path, x1 = STR *out) -> 0 on success, NOT_MINE on error / >10MiB / non-UTF-8.
+// ca_put_u64(x0 = dst, x1 = val) -> x0 = end ptr. Writes unsigned decimal digits. Leaf.
+.p2align 2
+ca_put_u64:
+    cbnz x1, 1f
+    mov w2, #'0'
+    strb w2, [x0], #1
+    ret
+1:  mov x2, x0
+    mov x3, #10
+2:  cbz x1, 3f
+    udiv x4, x1, x3
+    msub x5, x4, x3, x1
+    add w5, w5, #'0'
+    strb w5, [x0], #1
+    mov x1, x4
+    b 2b
+3:  sub x4, x0, #1
+4:  cmp x2, x4
+    b.hs 5f
+    ldrb w5, [x2]
+    ldrb w6, [x4]
+    strb w6, [x2], #1
+    strb w5, [x4], #-1
+    b 4b
+5:  ret
+
+// ca_build_utf8_err(x0 = p, x1 = n, x2 = is_file, x3 = STR *out):
+// Exact Rust String::from_utf8 error: "<field> input must be valid UTF-8: <Utf8Error>".
+.p2align 2
+ca_build_utf8_err:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // p
+    mov x20, x1                     // n
+    mov x21, x2                     // is_file
+    mov x22, x3                     // out
+    mov x23, #0                     // idx
+    mov x24, #0                     // err_len (0 = incomplete, 1..3 = invalid length)
+1:  cmp x23, x20
+    b.hs 90f                        // valid (caller shouldn't hit)
+    ldrb w9, [x19, x23]
+    cmp w9, #0x80
+    b.hs 2f
+    add x23, x23, #1
+    b 1b
+2:  cmp w9, #0xc2
+    b.lo 51f
+    cmp w9, #0xe0
+    b.hs 3f
+    // 2-byte: C2..DF
+    add x10, x23, #1
+    cmp x10, x20
+    b.hs 50f
+    ldrb w11, [x19, x10]
+    and w12, w11, #0xc0
+    cmp w12, #0x80
+    b.ne 51f
+    add x23, x23, #2
+    b 1b
+3:  cmp w9, #0xf0
+    b.hs 4f
+    // 3-byte: E0..EF
+    add x10, x23, #1
+    cmp x10, x20
+    b.hs 50f
+    ldrb w11, [x19, x10]
+    cmp w9, #0xe0
+    b.ne 31f
+    cmp w11, #0xa0
+    b.lo 51f
+    cmp w11, #0xbf
+    b.hi 51f
+    b 33f
+31: cmp w9, #0xed
+    b.ne 32f
+    cmp w11, #0x80
+    b.lo 51f
+    cmp w11, #0x9f
+    b.hi 51f
+    b 33f
+32: and w12, w11, #0xc0
+    cmp w12, #0x80
+    b.ne 51f
+33: add x10, x23, #2
+    cmp x10, x20
+    b.hs 50f
+    ldrb w11, [x19, x10]
+    and w12, w11, #0xc0
+    cmp w12, #0x80
+    b.ne 52f
+    add x23, x23, #3
+    b 1b
+4:  cmp w9, #0xf5
+    b.hs 51f
+    // 4-byte: F0..F4
+    add x10, x23, #1
+    cmp x10, x20
+    b.hs 50f
+    ldrb w11, [x19, x10]
+    cmp w9, #0xf0
+    b.ne 41f
+    cmp w11, #0x90
+    b.lo 51f
+    cmp w11, #0xbf
+    b.hi 51f
+    b 43f
+41: cmp w9, #0xf4
+    b.ne 42f
+    cmp w11, #0x80
+    b.lo 51f
+    cmp w11, #0x8f
+    b.hi 51f
+    b 43f
+42: and w12, w11, #0xc0
+    cmp w12, #0x80
+    b.ne 51f
+43: add x10, x23, #2
+    cmp x10, x20
+    b.hs 50f
+    ldrb w11, [x19, x10]
+    and w12, w11, #0xc0
+    cmp w12, #0x80
+    b.ne 52f
+    add x10, x23, #3
+    cmp x10, x20
+    b.hs 50f
+    ldrb w11, [x19, x10]
+    and w12, w11, #0xc0
+    cmp w12, #0x80
+    b.ne 53f
+    add x23, x23, #4
+    b 1b
+
+50: mov x24, #0                     // incomplete
+    b 60f
+51: mov x24, #1
+    b 60f
+52: mov x24, #2
+    b 60f
+53: mov x24, #3
+
+60: mov x0, #160
+    bl SYM(arena_alloc)
+    mov x19, x0                     // start
+    mov x20, x0                     // cur
+    cbz x21, 61f
+    ADDR x9, ca_e_u8_f
+    mov x10, #ca_e_u8_f_len
+    b 62f
+61: ADDR x9, ca_e_u8_t
+    mov x10, #ca_e_u8_t_len
+62: ldrb w11, [x9], #1
+    strb w11, [x20], #1
+    subs x10, x10, #1
+    b.ne 62b
+    cbz x24, 66f
+    ADDR x9, ca_e_u8_inv1
+    mov x10, #ca_e_u8_inv1_len
+63: ldrb w11, [x9], #1
+    strb w11, [x20], #1
+    subs x10, x10, #1
+    b.ne 63b
+    add w11, w24, #'0'
+    strb w11, [x20], #1
+    ADDR x9, ca_e_u8_inv2
+    mov x10, #ca_e_u8_inv2_len
+64: ldrb w11, [x9], #1
+    strb w11, [x20], #1
+    subs x10, x10, #1
+    b.ne 64b
+    b 68f
+66: ADDR x9, ca_e_u8_inc
+    mov x10, #ca_e_u8_inc_len
+67: ldrb w11, [x9], #1
+    strb w11, [x20], #1
+    subs x10, x10, #1
+    b.ne 67b
+68: mov x0, x20
+    mov x1, x23
+    bl ca_put_u64
+    sub x9, x0, x19
+    stp x19, x9, [x22]
+90: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// ca_read_file_text(x0 = const char *path, x1 = CA_CTX *ctx) -> 0 on success (sets CA_TEXT), 1 if CA_FAULT set, NOT_MINE otherwise.
 .p2align 2
 ca_read_file_text:
     stp x29, x30, [sp, #-(64 + STAT_STRUCT)]!
@@ -208,8 +412,8 @@ ca_read_file_text:
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     mov x19, x0                     // path
-    mov x20, x1                     // out
-    stp xzr, xzr, [x20]
+    mov x20, x1                     // ctx
+    stp xzr, xzr, [x20, #CA_TEXT]
 
     // Check "-" (stdin)
     ldrb w9, [x19]
@@ -219,6 +423,7 @@ ca_read_file_text:
     cbnz w9, .crf_disk
 
     // Stdin: reserve MOST_TEXT + 16 in demand-paged arena and read until EOF
+    str xzr, [x20, #CA_ERR_IS_F]
     movz x0, #0x0010
     movk x0, #0x00a0, lsl #16       // 10485776 = 10 MiB + 16
     bl SYM(arena_alloc)
@@ -227,30 +432,32 @@ ca_read_file_text:
     movz x23, #0x0001
     movk x23, #0x00a0, lsl #16      // MOST_TEXT + 1 = 10485761
 1:  sub x2, x23, x22
-    cbz x2, .crf_fail               // > MOST_TEXT bytes
+    cbz x2, .crf_too_big            // > MOST_TEXT bytes
     mov x0, #0                      // fd 0 (stdin)
     add x1, x21, x22
     bl SYM(sys_read)
-    tbnz x0, #63, .crf_fail
+    tbnz x0, #63, .crf_io_err
     cbz x0, 2f
     add x22, x22, x0
     b 1b
 2:  movz x9, #0x0000
     movk x9, #0x00a0, lsl #16       // 10485760 = MOST_TEXT
     cmp x22, x9
-    b.hi .crf_fail
+    b.hi .crf_too_big
     b .crf_utf8
 
 .crf_disk:
+    mov x9, #1
+    str x9, [x20, #CA_ERR_IS_F]
     mov x0, x19
     NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
-    tbnz x0, #63, .crf_fail
+    tbnz x0, #63, .crf_io_err
     mov x24, x0                     // fd
     add x1, sp, #64
     bl SYM(sys_fstat)
-    tbnz x0, #63, .crf_close_fail
+    tbnz x0, #63, .crf_close_io
     add x9, sp, #64
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
@@ -258,13 +465,17 @@ ca_read_file_text:
     ldr w10, [x9, #STAT_MODE_OFF]
 #endif
     and w10, w10, #S_IFMT
-    cmp w10, #S_IFREG
+    cmp w10, #S_IFDIR
+    b.ne 25f
+    mov x0, #-21                    // -EISDIR
+    b .crf_close_io
+25: cmp w10, #S_IFREG
     b.ne .crf_close_fail
     ldr x23, [x9, #STAT_SIZE_OFF]   // size
     movz x9, #0x0000
     movk x9, #0x00a0, lsl #16       // 10485760 = MOST_TEXT
     cmp x23, x9
-    b.hi .crf_close_fail
+    b.hi .crf_close_big
     cbz x23, 5f
     add x0, x23, #16
     bl SYM(arena_alloc)
@@ -275,7 +486,7 @@ ca_read_file_text:
     mov x0, x24
     add x1, x21, x22
     bl SYM(sys_read)
-    tbnz x0, #63, .crf_close_fail
+    tbnz x0, #63, .crf_close_io
     cbz x0, 4f
     add x22, x22, x0
     b 3b
@@ -292,9 +503,42 @@ ca_read_file_text:
     mov x0, x21
     mov x1, x22
     bl SYM(k_utf8)
-    cbz x0, .crf_fail
-8:  stp x21, x22, [x20]
+    cbnz x0, 8f
+    mov x0, x21
+    mov x1, x22
+    ldr x2, [x20, #CA_ERR_IS_F]
+    add x3, sp, #64                 // temp STR
+    bl ca_build_utf8_err
+    ldp x9, x10, [sp, #64]
+    str x9, [x20, #CA_ERR_MSG]
+    str x10, [x20, #(CA_ERR_MSG + 8)]
+    mov x9, #CF_BAD_UTF8
+    str x9, [x20, #CA_FAULT]
+    mov x0, #1
+    b .crf_ret
+8:  stp x21, x22, [x20, #CA_TEXT]
     mov x0, #0
+    b .crf_ret
+
+.crf_close_big:
+    mov x0, x24
+    bl SYM(sys_close)
+.crf_too_big:
+    mov x9, #CF_TOO_BIG
+    str x9, [x20, #CA_FAULT]
+    mov x0, #1
+    b .crf_ret
+
+.crf_close_io:
+    mov x21, x0
+    mov x0, x24
+    bl SYM(sys_close)
+    mov x0, x21
+.crf_io_err:
+    str x0, [x20, #CA_IO_ERR]
+    mov x9, #CF_IO
+    str x9, [x20, #CA_FAULT]
+    mov x0, #1
     b .crf_ret
 
 .crf_close_fail:
@@ -413,10 +657,18 @@ ca_refuse:
     bl SYM(id_emit_error)
     b 9f
 1:  ldr x9, [x19, #CA_FAULT]
+    cmp x9, #CF_IO
+    b.eq 21f
+    cmp x9, #CF_TOO_BIG
+    b.eq 22f
+    cmp x9, #CF_BAD_UTF8
+    b.eq 23f
     cmp x9, #CF_NO_TEXT
     b.eq 2f
     cmp x9, #CF_BLANK
     b.eq 3f
+    cmp x9, #CF_NUL
+    b.eq 24f
     cmp x9, #CF_AUTHOR
     b.eq 4f
     // a tombstone?
@@ -465,6 +717,42 @@ ca_refuse:
     mov x2, #ca_e_author_len
     bl SYM(error_validation)
     b 9f
+21: ldr x0, [x19, #CA_IO_ERR]
+    add x1, sp, #48                 // reuse ID_RES slot for STR os_msg
+    bl SYM(error_os)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_io)
+    b 9f
+22: ldr x9, [x19, #CA_ERR_IS_F]
+    cbz x9, 221f
+    ADDR x0, ca_f_file
+    ADDR x1, ca_e_big_f
+    mov x2, #ca_e_big_f_len
+    bl SYM(error_validation)
+    b 9f
+221:
+    ADDR x0, ca_f_text
+    ADDR x1, ca_e_big_t
+    mov x2, #ca_e_big_t_len
+    bl SYM(error_validation)
+    b 9f
+23: ldr x9, [x19, #CA_ERR_IS_F]
+    cbz x9, 231f
+    ADDR x0, ca_f_file
+    b 232f
+231:
+    ADDR x0, ca_f_text
+232:
+    ldr x1, [x19, #CA_ERR_MSG]
+    ldr x2, [x19, #(CA_ERR_MSG + 8)]
+    bl SYM(error_validation)
+    b 9f
+24: ADDR x0, ca_f_content
+    ADDR x1, ca_e_nul
+    mov x2, #ca_e_nul_len
+    bl SYM(error_validation)
+    b 9f
 8:  mov x0, #NOT_MINE
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -490,9 +778,7 @@ ca_apply:
     mov x20, x1                     // ch
     mov x21, x2                     // ctx
 
-    // Re-check not wisp and not tombstone under locks
-    ldr w9, [x19, #I_BITS]
-    tbnz w9, #2, .cap_fail
+    // Re-check not tombstone under locks
     mov x0, x19
     bl ca_is_tombstone
     cbnz x0, .cap_fail
@@ -687,14 +973,33 @@ FN(cmd_comments_add)
     cbz w21, .ca_not_mine
     ldr x22, [x19, #(CA_LINE + L_WORDS)]
 
+    // ---- Open tracker setup first (matches br: storage opens before reading --file/stdin) ----
+    add x0, x19, #CA_SETUP
+    bl SYM(setup_open)
+    cbnz x0, .ca_not_mine
+
+    // ---- Step 1 pre-lock resolve target issue (matches br: resolve_issue_id runs before read_comment_text) ----
+    add x0, x19, #CA_SETUP
+    ldr x1, [x22]                   // words[0] = raw issue id
+    add x2, x19, #CA_ISSUE
+    add x3, x19, #CA_ALL
+    bl ca_resolve_id
+    tbz x0, #63, 235f
+    add x0, x19, #CA_SETUP
+    bl SYM(damage_add_precheck_err)
+    b .ca_not_mine
+235:
+    cbnz x0, 26f
+
     // ---- Resolve comment text (S12.2): --file > --message > joined words[1..] ----
     add x0, x19, #CA_LINE
     mov w1, #OPT_FILE
     bl SYM(line_value)
     cbz x0, 10f
-    add x1, x19, #CA_TEXT
+    mov x1, x19
     bl ca_read_file_text
-    cbnz x0, .ca_not_mine
+    tbnz x0, #63, .ca_not_mine
+    cbnz x0, 26f                    // CA_FAULT set (IO / >10MiB / UTF-8) -> emit under locks
     b 20f
 
 10: add x0, x19, #CA_LINE
@@ -711,7 +1016,7 @@ FN(cmd_comments_add)
     b.hs 125f
     mov x9, #CF_NO_TEXT
     str x9, [x19, #CA_FAULT]
-    b 25f
+    b 26f
 125:
     // Pass 1: total length
     mov x23, #1                     // i = 1
@@ -745,7 +1050,7 @@ FN(cmd_comments_add)
 18: add x23, x23, #1
     b 15b
 
-20: // Validate comment text: not blank (Unicode White_Space), no NUL bytes (S12.2)
+20: // Validate comment text: not blank (Unicode White_Space), then resolve author, then NUL / author>200 / tombstone
     ldp x23, x24, [x19, #CA_TEXT]
     mov x0, x23
     mov x1, x24
@@ -753,37 +1058,29 @@ FN(cmd_comments_add)
     cbz x0, 205f
     mov x9, #CF_BLANK
     str x9, [x19, #CA_FAULT]
-    b 25f
+    b 26f
 205:
-    mov x9, #0
-21: cmp x9, x24
-    b.hs 25f
-    ldrb w10, [x23, x9]
-    cbz w10, .ca_not_mine           // embedded NUL byte
-    add x9, x9, #1
-    b 21b
-
-25: // ---- Open tracker setup ----
-    add x0, x19, #CA_SETUP
-    bl SYM(setup_open)
-    cbnz x0, .ca_not_mine
-
-    // ---- Resolve comment author (S12.3) ----
     mov x0, x19
     bl ca_resolve_author
     cbnz x0, .ca_not_mine
 
-    // ---- Step 1 pre-lock resolve target issue ----
-    add x0, x19, #CA_SETUP
-    ldr x1, [x22]                   // words[0] = raw issue id
-    add x2, x19, #CA_ISSUE
-    add x3, x19, #CA_ALL
-    bl ca_resolve_id
-    tbnz x0, #63, .ca_not_mine
-    ldr x9, [x19, #(CA_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, .ca_not_mine
-    cbnz x0, 26f
-    ldr x9, [x19, #CA_FAULT]
+    ldp x23, x24, [x19, #CA_TEXT]
+    mov x9, #0
+21: cmp x9, x24
+    b.hs 25f
+    ldrb w10, [x23, x9]
+    cbnz w10, 215f
+    // Embedded NUL byte: if author ALSO > 200 (CF_AUTHOR already set), multiple validation errors -> NOT_MINE
+    ldr x11, [x19, #CA_FAULT]
+    cbnz x11, .ca_not_mine
+    mov x11, #CF_NUL
+    str x11, [x19, #CA_FAULT]
+    b 26f
+215:
+    add x9, x9, #1
+    b 21b
+
+25: ldr x9, [x19, #CA_FAULT]
     cbnz x9, 26f
     add x0, x19, #CA_ISSUE
     bl ca_is_tombstone

@@ -6,6 +6,7 @@
 #include "sysdef.h"
 #include "line.h"
 #include "db.h"
+#include "panel.h"
 
 // POLICY_MOVE_CTX offsets (matching policy.S & api.h)
 #define PMC_ID          0
@@ -103,6 +104,7 @@
 #define DF_LINE         160     // LINE (32 bytes)
 #define DF_SETUP        192     // SETUP (128 bytes)
 #define DF_POLICY       320     // POLICY *
+#define DF_IS_RICH      328     // u64 (1 = rich TTY panel)
 #define DF_SIZE         336
 
 RODATA
@@ -184,6 +186,25 @@ TEXT_LIT df_t_colsp,        ": "
 TEXT_LIT df_t_indef,        " (indefinitely)\n"
 TEXT_LIT df_t_until1,       " (until "
 TEXT_LIT df_t_until2,       ")\n"
+
+// Rich TTY panel literals (defer.rs)
+TEXT_LIT df_p_def_1,        "Issue Deferred"
+TEXT_LIT df_p_def_n,        "Defer Results"
+TEXT_LIT df_p_undef_1,      "Issue Undeferred"
+TEXT_LIT df_p_undef_n,      "Undefer Results"
+TEXT_LIT df_p_no_def,       "No issues to defer.\n"
+TEXT_LIT df_p_no_undef,     "No issues to undefer.\n"
+TEXT_LIT df_p_icon_def,     "\xe2\x8f\xb1 "
+TEXT_LIT df_p_word_def,     "Deferred "
+TEXT_LIT df_p_icon_undef,   "\xe2\x9c\x93 "
+TEXT_LIT df_p_word_undef,   "Undeferred "
+TEXT_LIT df_p_icon_skip,    "\xe2\x8a\x98 "
+TEXT_LIT df_p_word_skip,    "Skipped "
+TEXT_LIT df_p_l_status,     "  Status: "
+TEXT_LIT df_p_l_until,      "  Until:  "
+TEXT_LIT df_p_arrow,        " \xe2\x86\x92 "
+TEXT_LIT df_p_unchanged,    " (unchanged)"
+TEXT_LIT df_p_indef_w,      "indefinitely"
 TEXT_LIT df_t_now1,         " (now "
 TEXT_LIT df_t_nl,           "\n"
 
@@ -526,9 +547,7 @@ df_is_rich_tty:
     ADDR x1, df_lit_dumb
     bl SYM(c_equal)
     cbnz x0, 8f                     // exact lowercase "dumb" -> plain
-2:  bl SYM(setup_display_color)
-    cbz x0, 8f                      // display.color: false -> plain
-    mov x0, #1
+2:  mov x0, #1
     b 9f
 8:  mov x0, #0
 9:  ldp x29, x30, [sp], #16
@@ -1104,7 +1123,7 @@ df_check_policy_batch:
 // df_write_cb(x0 = WRITE_CTX *wc, x1 = DF_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
 .p2align 2
 df_write_cb:
-    sub sp, sp, #464
+    sub sp, sp, #528
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1126,6 +1145,7 @@ df_write_cb:
     // [sp, #424..431] = STR *resolved_ids
     // [sp, #432..439] = WISH *wish
     // [sp, #440..447] = const ISSUE **after_ptrs
+    // [sp, #448..511] = STR attr4[4] (64B)
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
 
@@ -1486,16 +1506,21 @@ df_write_cb:
 33: add x23, x23, #1
     b 29b
 
-34: // 5d. Out-of-range --until year (DATE_ERR_YEAR): in DB mode br writes before failing -> NOT_MINE; in --no-db emit CONFIG_ERROR
+34: // 5d. Out-of-range --until year (DATE_ERR_YEAR):
+    // - In --no-db mode: emit CONFIG_ERROR immediately (no JSONL written).
+    // - In DB mode: br writes the chrono string into SQLite `issues.defer_until` + `dirty_issues` + `events`,
+    //   commits DB, and then fails reading back the row (no auto-flush, no last-touched). Support single-issue cleanly.
     ldr x9, [x20, #DF_UNTIL_OOR]
     cbz x9, 35f
     ldr x9, [x19, #WC_IS_NO_DB]
-    cbz x9, .dwc_not_mine
+    cbz x9, 345f
     mov x0, #DATE_ERR_YEAR
     ADDR x1, df_f_defer_until
     add x2, x20, #DF_UNTIL_DT
     bl SYM(date_emit_error)
     b .dwc_ret
+345: cmp x22, #1
+    b.ne .dwc_not_mine
 
 35: // 6. Hydrate all before & after ISSUEs BEFORE any DB mutation
     lsl x0, x22, #3
@@ -1540,10 +1565,16 @@ df_write_cb:
     stp x9, x10, [x26, #I_STATUS]
     ldr x9, [x20, #DF_HAS_UNTIL]
     cbz x9, 37f
+    ldr x10, [x20, #DF_UNTIL_OOR]
+    cbnz x10, 365f
     add x0, x20, #DF_UNTIL_DT
     add x1, x26, #I_DEFER_UNTIL
     bl SYM(write_date_str)
-    ldr x9, [x20, #DF_UNTIL_DT]
+    b 366f
+365: add x0, x20, #DF_UNTIL_DT
+    add x1, x26, #I_DEFER_UNTIL
+    bl SYM(date_format_chrono)
+366: ldr x9, [x20, #DF_UNTIL_DT]
     str x9, [x26, #I_DEFER_SEC]
     b 39f
 37: stp xzr, xzr, [x26, #I_DEFER_UNTIL]
@@ -1588,6 +1619,13 @@ df_write_cb:
 42: // 7. Apply DB mutations (or --no-db comment appends)
     ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 55f
+
+    add x0, x20, #DF_LINE
+    mov x1, #3
+    add x2, sp, #448
+    bl SYM(change_resolve_attr)
+    add x0, sp, #448
+    bl SYM(change_set_attribution)
 
     mov x0, #WH_SIZE
     bl SYM(arena_alloc)
@@ -1650,7 +1688,9 @@ df_write_cb:
 
 46: add x23, x23, #1
     b 43b
-50: str xzr, [x19, #WC_CH_WISH]
+50: mov x0, #0
+    bl SYM(change_set_attribution)
+    str xzr, [x19, #WC_CH_WISH]
     b 60f
 
 55: // --no-db mode: append transition comments where status transitions
@@ -1688,11 +1728,18 @@ df_write_cb:
 57: add x23, x23, #1
     b 56b
 
-60: // Set WC_CHANGED, WC_NCHANGED, and WC_TOUCHED = last planned ID
+60: // Set WC_CHANGED, WC_NCHANGED, and WC_TOUCHED = last planned ID (or DB-only commit if DF_UNTIL_OOR)
     ldr x9, [sp, #440]
     str x9, [x19, #WC_CHANGED]
     str x22, [x19, #WC_NCHANGED]
-    sub x9, x22, #1
+    ldr x9, [x20, #DF_UNTIL_OOR]
+    cbz x9, 61f
+    mov x9, #1
+    str x9, [x19, #WC_NO_FLUSH]
+    stp xzr, xzr, [x19, #WC_TOUCHED]
+    mov x0, #0
+    b .dwc_ret
+61: sub x9, x22, #1
     mov x10, #DP_SIZE
     madd x9, x9, x10, x21
     ldp x10, x11, [x9, #DP_ID]
@@ -1701,6 +1748,8 @@ df_write_cb:
     b .dwc_ret
 
 .dwc_not_mine:
+    mov x0, #0
+    bl SYM(change_set_attribution)
     mov x0, #NOT_MINE
 .dwc_ret:
     ldp x27, x28, [sp, #80]
@@ -1709,7 +1758,7 @@ df_write_cb:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #464
+    add sp, sp, #528
     ret
 
 // ============================================================================
@@ -1823,33 +1872,6 @@ df_run:
     ubfx x11, x21, #2, #1           // F_QUIET (only if not JSON)
 4:  str x11, [x20, #DF_IS_QUIET]
 
-    // In DB mode, refuse non-blank Tier-1 CLI attribution options (tables.S does not store them yet)
-    tbnz x21, #1, 5f                // F_NO_DB -> attribution flags are no-ops
-    add x0, x20, #DF_LINE
-    mov w1, #OPT_AGENT_NAME
-    bl df_check_attr_opt
-    cbnz x0, .dfr_not_mine
-    add x0, x20, #DF_LINE
-    mov w1, #OPT_HARNESS
-    bl df_check_attr_opt
-    cbnz x0, .dfr_not_mine
-    add x0, x20, #DF_LINE
-    mov w1, #OPT_MODEL
-    bl df_check_attr_opt
-    cbnz x0, .dfr_not_mine
-    ADDR x0, df_env_agent
-    bl df_check_attr_env
-    cbnz x0, .dfr_not_mine
-    ADDR x0, df_env_harness
-    bl df_check_attr_env
-    cbnz x0, .dfr_not_mine
-    ADDR x0, df_env_model
-    bl df_check_attr_env
-    cbnz x0, .dfr_not_mine
-    ADDR x0, df_env_session
-    bl df_check_attr_env
-    cbnz x0, .dfr_not_mine
-
 5:  // Pre-check --until date before locking so DATE_ERR_NO_ZONE / DB DATE_ERR_YEAR never touch locks
     cbz x19, 55f
     ldr x9, [x20, #DF_HAS_UNTIL]
@@ -1861,23 +1883,27 @@ df_run:
     bl SYM(date_parse_flexible)
     cmp x0, #DATE_ERR_NO_ZONE
     b.eq .dfr_not_mine
-    cmp x0, #DATE_ERR_YEAR
-    b.ne 55f
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbz x9, #1, .dfr_not_mine       // DB mode DATE_ERR_YEAR -> NOT_MINE untouched
 
 55: mov x0, x20
     bl df_open_setup
     cbnz x0, .dfr_not_mine
 
-    // If plain TTY panel would be printed -> NOT_MINE (panel.S not in HEAD yet)
+    // Detect rich TTY panel mode BEFORE taking locks or mutating files
     ldr x9, [x20, #DF_IS_JSON]
     ldr x10, [x20, #DF_IS_QUIET]
     orr x9, x9, x10
     cbnz x9, 6f
-    bl df_is_rich_tty
-    cbnz x0, .dfr_not_mine
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_TOON
+    b.ne 6f
+    bl SYM(rich_mode)
+    tbnz x0, #63, .dfr_not_mine
+    cbz x0, 6f
+    bl SYM(rich_width)
+    tbnz x0, #63, .dfr_not_mine
+    mov x9, #1
+    str x9, [x20, #DF_IS_RICH]
 
 6:  add x0, x20, #DF_SETUP
     ldr w9, [x20, #(DF_LINE + L_NWORDS)]
@@ -1889,7 +1915,24 @@ df_run:
     bl SYM(write_run)
     cbnz x0, .dfr_ret
 
-    // ---- Render output ----
+    // If DB-mode DATE_ERR_YEAR updated the DB row, emit br's exact CONFIG_ERROR now (no auto-flush/last-touched)
+    ldr x9, [x20, #DF_UNTIL_OOR]
+    cbz x9, 65f
+    ldr x9, [x20, #DF_NPLANNED]
+    cbz x9, 65f
+    mov x0, #DATE_ERR_YEAR
+    ADDR x1, df_f_defer_until
+    add x2, x20, #DF_UNTIL_DT
+    bl SYM(date_emit_error)
+    mov x21, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    mov x0, x21
+    b .dfr_ret
+
+65: // ---- Render output ----
     ldr x9, [x20, #DF_IS_QUIET]
     cbnz x9, .dfr_ok
     ldr x21, [x20, #DF_PLANNED]
@@ -1965,7 +2008,9 @@ df_run:
 25: DPUT df_j_end
     b .dfr_ok
 
-40: // Plain text output
+40: // Plain text or Rich TTY panel output
+    ldr x9, [x20, #DF_IS_RICH]
+    cbnz x9, 60f
     mov x23, #0
 41: cmp x23, x22
     b.hs 50f
@@ -2024,6 +2069,11 @@ df_run:
     add x23, x23, #1
     b 51b
 
+60: // Rich TTY panel output (defer.rs render_defer_rich / render_undefer_rich, border = ST_NONE)
+    mov x0, x20
+    bl df_emit_rich
+    b .dfr_ok
+
 .dfr_ok:
     mov x0, #0
     b .dfr_ret
@@ -2047,5 +2097,292 @@ FN(cmd_undefer)
     mov x0, #0
     b df_run
 END(cmd_undefer)
+
+// df_clean_str(x0 = p, x1 = n, x2 = STR *out): sanitizes text via out_clean into arena.
+.p2align 2
+df_clean_str:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x2
+    ADDR x20, SYM(g_ctx)
+    ldr x21, [x20, #CTX_OUT_LEN]
+    mov x2, #0
+    bl SYM(out_clean)
+    ldr x9, [x20, #CTX_OUT_LEN]
+    sub x22, x9, x21
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    ldr x9, [x20, #CTX_OUT_PTR]
+    add x9, x9, x21
+    mov x10, #0
+1:  cmp x10, x22
+    b.hs 2f
+    ldrb w11, [x9, x10]
+    strb w11, [x0, x10]
+    add x10, x10, #1
+    b 1b
+2:  strb wzr, [x0, x22]
+    str x21, [x20, #CTX_OUT_LEN]
+    stp x0, x22, [x19]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// df_emit_rich(x0 = DF_CTX *ctx): renders Defer Results / Issue Deferred / Undefer Results / Issue Undeferred panel.
+.p2align 2
+df_emit_rich:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95] = STR cleaned
+    mov x19, x0                     // ctx
+    ldr x20, [x19, #DF_IS_DEFER]
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x21, x0                     // body TXT *
+
+    ldr x22, [x19, #DF_NPLANNED]
+    ldr x23, [x19, #DF_NSKIPPED]
+    orr x9, x22, x23
+    cbnz x9, 10f
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    cbz x20, 1f
+    ADDR x2, df_p_no_def
+    mov x3, #df_p_no_def_len
+    b 2f
+1:  ADDR x2, df_p_no_undef
+    mov x3, #df_p_no_undef_len
+2:  bl SYM(txt_add)
+    b 50f
+
+10: // Loop planned items
+    ldr x24, [x19, #DF_PLANNED]
+    mov x25, #0
+11: cmp x25, x22
+    b.hs 30f
+    mov x9, #DP_SIZE
+    madd x26, x25, x9, x24
+    cbz x20, 20f
+    // Deferred item
+    mov x0, x21
+    mov x1, #ST_WARNING
+    ADDR x2, df_p_icon_def
+    mov x3, #df_p_icon_def_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_WARNING
+    ADDR x2, df_p_word_def
+    mov x3, #df_p_word_def_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_BOLD
+    ldp x2, x3, [x26, #DP_ID]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_colsp
+    mov x3, #df_t_colsp_len
+    bl SYM(txt_add)
+    ldp x0, x1, [x26, #DP_TITLE]
+    add x2, sp, #80
+    bl df_clean_str
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #80]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_l_status
+    mov x3, #df_p_l_status_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_SUCCESS
+    ldp x2, x3, [x26, #DP_PREV_STATUS]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_p_arrow
+    mov x3, #df_p_arrow_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_WARNING
+    ADDR x2, df_lit_deferred
+    mov x3, #8
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_l_until
+    mov x3, #df_p_l_until_len
+    bl SYM(txt_add)
+    ldr x9, [x19, #DF_HAS_UNTIL]
+    cbz x9, 12f
+    mov x0, x21
+    mov x1, #ST_ACCENT
+    ldp x2, x3, [x19, #DF_UNTIL_PLUS]
+    bl SYM(txt_add)
+    b 13f
+12: mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_indef_w
+    mov x3, #df_p_indef_w_len
+    bl SYM(txt_add)
+13: mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    b 29f
+
+20: // Undeferred item
+    mov x0, x21
+    mov x1, #ST_SUCCESS
+    ADDR x2, df_p_icon_undef
+    mov x3, #df_p_icon_undef_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_SUCCESS
+    ADDR x2, df_p_word_undef
+    mov x3, #df_p_word_undef_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_BOLD
+    ldp x2, x3, [x26, #DP_ID]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_colsp
+    mov x3, #df_t_colsp_len
+    bl SYM(txt_add)
+    ldp x0, x1, [x26, #DP_TITLE]
+    add x2, sp, #80
+    bl df_clean_str
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #80]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_l_status
+    mov x3, #df_p_l_status_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_WARNING
+    ldp x2, x3, [x26, #DP_PREV_STATUS]
+    bl SYM(txt_add)
+    ldr x9, [x26, #DP_WAS_DEFERRED]
+    cbnz x9, 21f
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_unchanged
+    mov x3, #df_p_unchanged_len
+    bl SYM(txt_add)
+    b 22f
+21: mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_p_arrow
+    mov x3, #df_p_arrow_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_SUCCESS
+    ADDR x2, df_lit_open
+    mov x3, #4
+    bl SYM(txt_add)
+22: mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+29: add x25, x25, #1
+    b 11b
+
+30: // Loop skipped items
+    ldr x24, [x19, #DF_SKIPPED]
+    mov x25, #0
+31: cmp x25, x23
+    b.hs 50f
+    mov x9, #DS_SIZE
+    madd x26, x25, x9, x24
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_icon_skip
+    mov x3, #df_p_icon_skip_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_DIM
+    ADDR x2, df_p_word_skip
+    mov x3, #df_p_word_skip_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_BOLD
+    ldp x2, x3, [x26, #DS_ID]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_colsp
+    mov x3, #df_t_colsp_len
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #ST_DIM
+    ldp x2, x3, [x26, #DS_REASON]
+    bl SYM(txt_add)
+    mov x0, x21
+    mov x1, #PC_PLAIN
+    ADDR x2, df_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    add x25, x25, #1
+    b 31b
+
+50: // Pick title
+    cmp x22, #1
+    b.ne 52f
+    cbnz x23, 52f
+    cbz x20, 51f
+    ADDR x1, df_p_def_1
+    mov x2, #df_p_def_1_len
+    b 54f
+51: ADDR x1, df_p_undef_1
+    mov x2, #df_p_undef_1_len
+    b 54f
+52: cbz x20, 53f
+    ADDR x1, df_p_def_n
+    mov x2, #df_p_def_n_len
+    b 54f
+53: ADDR x1, df_p_undef_n
+    mov x2, #df_p_undef_n_len
+54: mov x0, #ST_BOLD
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x21
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
 
 NOTE_STACK

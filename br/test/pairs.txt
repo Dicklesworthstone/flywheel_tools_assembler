@@ -3927,3 +3927,90 @@
  -- sync --import-only --rename-prefix --rebuild
 --put '.beads/config.yaml=issue_prefix: zz\n' -- sync --import-only --rename-prefix -q + list --json --all
  -- sync --import-only --rename-prefix -q
+
+# ready and blocked as they are typed: beads_rattle's goldens of these states are of `br --no-db`, so native.py can't judge them (its number no_db)
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz -- ready --json
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz -- ready
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz -- blocked --json
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz -- blocked
+--put .beads/config.yaml=issue_prefix:\ zz --link .beads/issues.jsonl=none.jsonl -- ready --json
+--put .beads/config.yaml=issue_prefix:\ zz --link .beads/issues.jsonl=none.jsonl -- ready
+--put .beads/config.yaml=issue_prefix:\ zz --link .beads/issues.jsonl=none.jsonl -- blocked --json
+--put .beads/config.yaml=issue_prefix:\ zz --link .beads/issues.jsonl=none.jsonl -- blocked
+--put .beads/other= --link .beads/.write.lock=other -- ready --json
+--put .beads/other= --link .beads/.write.lock=other -- ready
+--put .beads/other= --link .beads/.write.lock=other -- blocked --json
+--put .beads/other= --link .beads/.write.lock=other -- blocked
+--env FSQLITE_TRUSTED_UNIX_DATABASE=x -- ready --json
+--env FSQLITE_TRUSTED_UNIX_DATABASE=x -- ready
+--env FSQLITE_TRUSTED_UNIX_DATABASE=x -- blocked --json
+--env FSQLITE_TRUSTED_UNIX_DATABASE=x -- blocked
+--env FSQLITE_TRUSTED_UNIX_GID=1000 -- ready --json
+--env FSQLITE_TRUSTED_UNIX_GID=1000 -- ready
+--env FSQLITE_TRUSTED_UNIX_GID=1000 -- blocked --json
+--env FSQLITE_TRUSTED_UNIX_GID=1000 -- blocked
+--env FSQLITE_TRUSTED_UNIX_GID=0 -- ready --json
+--env FSQLITE_TRUSTED_UNIX_GID=0 -- ready
+--env FSQLITE_TRUSTED_UNIX_GID=0 -- blocked --json
+--env FSQLITE_TRUSTED_UNIX_GID=0 -- blocked
+--mode .beads=555 -- ready --json
+--mode .beads=555 -- ready
+--mode .beads=555 -- blocked --json
+--mode .beads=555 -- blocked
+--db --after --mode .beads=555 -- ready --json
+--db --after --mode .beads=555 -- ready
+--db --after --mode .beads=555 -- blocked --json
+--db --after --mode .beads=555 -- blocked
+--put .beads/.write.lock= --put .beads/.sync.lock= --mode .beads=555 -- ready --json
+--put .beads/.write.lock= --put .beads/.sync.lock= --mode .beads=555 -- ready
+--put .beads/.write.lock= --put .beads/.sync.lock= --mode .beads=555 -- blocked --json
+--put .beads/.write.lock= --put .beads/.sync.lock= --mode .beads=555 -- blocked
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz --mode .beads=555 -- ready --json
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz --mode .beads=555 -- ready
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz --mode .beads=555 -- blocked --json
+--no-jsonl --put .beads/config.yaml=issue_prefix:\ zz --mode .beads=555 -- blocked
+--put .beads/.write.lock= --after --mode .beads/.write.lock=444 -- ready --json
+--put .beads/.write.lock= --after --mode .beads/.write.lock=444 -- ready
+--put .beads/.write.lock= --after --mode .beads/.write.lock=444 -- blocked --json
+--put .beads/.write.lock= --after --mode .beads/.write.lock=444 -- blocked
+--mode .beads/.write.lock=755 -- ready --json
+--mode .beads/.write.lock=755 -- ready
+--mode .beads/.write.lock=755 -- blocked --json
+--mode .beads/.write.lock=755 -- blocked
+--db --after --put .beads/.write.lock= --mode .beads/.write.lock=444 -- ready --json
+--db --after --put .beads/.write.lock= --mode .beads/.write.lock=444 -- ready
+--db --after --put .beads/.write.lock= --mode .beads/.write.lock=444 -- blocked --json
+--db --after --put .beads/.write.lock= --mode .beads/.write.lock=444 -- blocked
+--db --after --mode .beads/issues.jsonl=444 -- ready --json
+--db --after --mode .beads/issues.jsonl=444 -- ready
+--db --after --mode .beads/issues.jsonl=444 -- blocked --json
+--db --after --mode .beads/issues.jsonl=444 -- blocked
+--after --mode .beads/issues.jsonl=444 -- ready --json
+--after --mode .beads/issues.jsonl=444 -- ready
+--after --mode .beads/issues.jsonl=444 -- blocked --json
+--after --mode .beads/issues.jsonl=444 -- blocked
+--after --mode .beads/issues.jsonl=000 -- ready --json
+--after --mode .beads/issues.jsonl=000 -- ready
+--after --mode .beads/issues.jsonl=000 -- blocked --json
+--after --mode .beads/issues.jsonl=000 -- blocked
+--db --after --mode .beads/issues.jsonl=000 -- ready --json
+--db --after --mode .beads/issues.jsonl=000 -- ready
+--db --after --mode .beads/issues.jsonl=000 -- blocked --json
+--db --after --mode .beads/issues.jsonl=000 -- blocked
+--db --later-add '{"id":"zz-4","title":"Later","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00Z"}' --after --mode .beads=555 -- ready --json
+--db --later-add '{"id":"zz-4","title":"Later","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00Z"}' --after --mode .beads=555 -- ready
+--db --later-add '{"id":"zz-4","title":"Later","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00Z"}' --after --mode .beads=555 -- blocked --json
+--db --later-add '{"id":"zz-4","title":"Later","status":"open","priority":2,"issue_type":"task","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00Z"}' --after --mode .beads=555 -- blocked
+--db --after --link .beads/issues.jsonl=gone.jsonl -- ready
+--db --after --link .beads/issues.jsonl=gone.jsonl -- blocked --json
+--after --link .beads/issues.jsonl=gone.jsonl -- ready
+--after --link .beads/issues.jsonl=gone.jsonl -- blocked
+--after --link .beads/issues.jsonl=gone.jsonl -- ready --json
+--after --link .beads/issues.jsonl=gone.jsonl -- list
+--after --link .beads/issues.jsonl=gone.jsonl -- update zz-1 --title x
+--db --after --link .beads/issues.jsonl=gone.jsonl -- update zz-1 --title x
+--db --after --link .beads/issues.jsonl=gone.jsonl -- update zz-1 --title x --no-auto-flush
+--after --link .beads/issues.jsonl=gone.jsonl -- update zz-1 --title x --no-db
+--after --link .beads/issues.jsonl=gone.jsonl -- create x --no-db
+--after --link .beads/issues.jsonl=gone.jsonl -- create x
+--after --link .beads/issues.jsonl=gone.jsonl -- close zz-1 --no-db --json

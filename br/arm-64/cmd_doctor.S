@@ -27,14 +27,55 @@
 #define DWS_SIZE     64
 
 // Flat doctor flag bits passed to doc_run_flat
-#define DFB_JSON     1
-#define DFB_QUIET    2
-#define DFB_QUICK    4
-#define DFB_NO_DB    8
-#define DFB_GIT_RF   16
-#define DFB_TRIAGE   32
-#define DFB_RICH     64
-#define DFB_COLLECT  128
+#define DFB_JSON        1
+#define DFB_QUIET       2
+#define DFB_QUICK       4
+#define DFB_NO_DB       8
+#define DFB_GIT_RF      16
+#define DFB_TRIAGE      32
+#define DFB_RICH        64
+#define DFB_COLLECT     128
+#define DFB_PRESERV_RPT 256
+#define DFB_REPAIR_TEXT 512
+#define DFB_ALLOW_REP   1024
+#define DFB_REPAIR_SNAP 2048
+
+// REPAIR_RPT (144 bytes) returned by doc_collect_repair_report
+#define RR_CHECKS_PTR   0
+#define RR_CHECKS_LEN   8
+#define RR_CHECKS_CAP   16
+#define RR_ANO_PTR      24
+#define RR_ANO_LEN      32
+#define RR_ANO_CAP      40
+#define RR_TEXT_P       48
+#define RR_TEXT_N       56
+#define RR_JSON_P       64
+#define RR_JSON_N       72
+#define RR_SELJL_P      80
+#define RR_SELJL_N      88
+#define RR_OK           96
+#define RR_NO_DB        104
+#define RR_HAS_NON_OK   112
+#define RR_HAS_ERR      120
+#define RR_ENG_PTR      128
+#define RR_SIZE         144
+
+// PRESERV_RPT (128 bytes) returned by doc_build_repair_preservation_report
+#define PRPT_JSON_P    0
+#define PRPT_JSON_N    8
+#define PRPT_MK_PTR    16
+#define PRPT_MK_LEN    24
+#define PRPT_MK_CAP    32
+#define PRPT_DW_PTR    40
+#define PRPT_DW_LEN    48
+#define PRPT_DW_CAP    56
+#define PRPT_HW_PTR    64
+#define PRPT_HW_LEN    72
+#define PRPT_HW_CAP    80
+#define PRPT_ART_CNT   88
+#define PRPT_NO_DB     96
+#define PRPT_OTHER_ERR 104
+#define PRPT_SIZE      128
 
 // CHECK_ITEM (64 bytes)
 #define CHK_NAME_P 0
@@ -1747,7 +1788,7 @@ doc_env_format:
     ret
 
 // doc_env_is_json() -> 1 or 0
-doc_env_is_json:
+FN(doc_env_is_json)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     ADDR x0, doc_env_br_out_fmt
@@ -1762,9 +1803,10 @@ doc_env_is_json:
     cset x0, eq
 9:  ldp x29, x30, [sp], #16
     ret
+END(doc_env_is_json)
 
 // doc_env_is_toon() -> 1 or 0
-doc_env_is_toon:
+FN(doc_env_is_toon)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     ADDR x0, doc_env_br_out_fmt
@@ -1779,6 +1821,7 @@ doc_env_is_toon:
     cset x0, eq
 9:  ldp x29, x30, [sp], #16
     ret
+END(doc_env_is_toon)
 
 // doc_is_startup_cache_enabled() -> 1 or 0 (BR_STARTUP_CACHE = 1/true/yes/y/on)
 doc_is_startup_cache_enabled:
@@ -4743,6 +4786,57 @@ doc_gi_ignores:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// FN(doc_inner_gitignore_missing)(x0=p, x1=n, x2=DVEC* out_strs)
+// Evaluates all 15 canonical inner .gitignore probe groups and appends missing patterns to out_strs.
+FN(doc_inner_gitignore_missing)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // p
+    mov x20, x1                     // n
+    mov x21, x2                     // out DVEC*
+    ADDR x22, doc_inner_gi_groups
+1:  ldr x23, [x22, #0]              // pat_cstr
+    cbz x23, 9f
+    ldr x24, [x22, #8]              // is_dir
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    ldr x3, [x22, #16]
+    bl doc_gi_ignores
+    cbz x0, 5f
+    ldr x3, [x22, #24]
+    cbz x3, 6f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    bl doc_gi_ignores
+    cbz x0, 5f
+    ldr x3, [x22, #32]
+    cbz x3, 6f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x24
+    bl doc_gi_ignores
+    cbnz x0, 6f
+5:  mov x0, x23
+    bl doc_c_len
+    mov x24, x0
+    mov x0, x21
+    mov x1, #16
+    bl doc_vec_grow
+    stp x23, x24, [x0]
+6:  add x22, x22, #40
+    b 1b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(doc_inner_gitignore_missing)
 
 // doc_check_inner_gitignore_present(x0=const PREP* prep, x1=DVEC* checks)
 // Runs all 15 probe groups from inner_gitignore_missing.
@@ -10747,8 +10841,17 @@ doc_check_jsonl_parse:
     add x0, sp, #128
     add x1, sp, #240
     bl SYM(jsonl_read)
-    cbnz x0, 97f
-    ldr x9, [sp, #(240 + S_COUNT)]
+    cbz x0, 12f
+    // jsonl_read failed -> try jsonv_parse for exact serde_json syntax error message
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #432                // JSONV (24B)
+    add x3, sp, #456                // JSONV_ERR (32B)
+    bl SYM(jsonv_parse)
+    cbz x0, 97f
+    ldp x9, x10, [sp, #456]         // JVE_MSG (already includes " at line 1 column C")
+    stp x9, x10, [sp, #320]         // err_msg STR
+    b 25f
+12: ldr x9, [sp, #(240 + S_COUNT)]
     cmp x9, #1
     b.ne 97f
     ldr x0, [sp, #(240 + S_ISSUES)]
@@ -12066,63 +12169,550 @@ FN(doc_recovery_artifacts_for_db)
     ret
 END(doc_recovery_artifacts_for_db)
 
-// doc_check_recovery_preservation(x0=const DVEC* artifacts, x1=const STR* db_path, x2=DVEC* checks) -> 0 or NOT_MINE
-// Checks for any `{prefix}.*.verification-failed.json` preservation marker; returns NOT_MINE if any marker exists
-// (so we never misformat marker JSON errors without full marker validation; healthy trackers have 0 markers!).
-doc_check_recovery_preservation:
-    sub sp, sp, #128
+// doc_json_closing_brace_pos(x0=p, x1=n, x2=u64* ln_out, x3=u64* col_out)
+// Exact match to examining.rt::json_closing_brace_pos (1-based line & UTF-8 char col of last non-ws byte).
+doc_json_closing_brace_pos:
+    mov x9, x1
+1:  cbz x9, 2f
+    sub x10, x9, #1
+    ldrb w11, [x0, x10]
+    cmp w11, #32
+    b.eq 11f
+    cmp w11, #9
+    b.eq 11f
+    cmp w11, #10
+    b.eq 11f
+    cmp w11, #13
+    b.eq 11f
+    b 2f
+11: mov x9, x10
+    b 1b
+2:  mov x10, #1                     // line
+    mov x11, #0                     // col
+    mov x12, #0                     // i
+3:  cmp x12, x9
+    b.hs 4f
+    ldrb w13, [x0, x12]
+    cmp w13, #10
+    b.ne 31f
+    add x10, x10, #1
+    mov x11, #0
+    b 39f
+31: and w14, w13, #0xC0
+    cmp w14, #0x80
+    b.eq 39f
+    add x11, x11, #1
+39: add x12, x12, #1
+    b 3b
+4:  str x10, [x2]
+    str x11, [x3]
+    ret
+
+// doc_dvec_str_sort_dedup(x0=DVEC* v): sorts STR[] ascending and deduplicates adjacent equals in place.
+doc_dvec_str_sort_dedup:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    ldp x20, x21, [x19, #DV_PTR]    // arr, n
+    cmp x21, #2
+    b.lo 9f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(strs_sort)
+    mov x22, #1                     // dst_n = 1
+    mov x20, #1                     // i = 1
+1:  cmp x20, x21
+    b.hs 8f
+    ldr x9, [x19, #DV_PTR]
+    add x10, x9, x20, lsl #4        // &arr[i]
+    sub x11, x22, #1
+    add x11, x9, x11, lsl #4        // &arr[dst_n - 1]
+    ldp x0, x1, [x10]
+    ldp x2, x3, [x11]
+    bl doc_str_eq
+    cbnz x0, 2f
+    ldr x9, [x19, #DV_PTR]
+    add x10, x9, x20, lsl #4
+    add x11, x9, x22, lsl #4
+    ldp x0, x1, [x10]
+    stp x0, x1, [x11]
+    add x22, x22, #1
+2:  add x20, x20, #1
+    b 1b
+8:  str x22, [x19, #DV_LEN]
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// doc_extract_jv_str_arr(x0=const JSONV* arr_val, x1=DVEC* out) -> 1 ok, 0 invalid
+doc_extract_jv_str_arr:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldr x9, [x0, #JV_KIND]
+    cmp x9, #JV_ARRAY
+    b.ne 9f
+    ldp x19, x20, [x0, #JV_A]       // elems, count
+    mov x21, x1                     // out
+    mov x22, #0
+1:  cmp x22, x20
+    b.hs 8f
+    mov x9, #JV_SIZE
+    madd x10, x22, x9, x19
+    ldr x11, [x10, #JV_KIND]
+    cmp x11, #JV_STR
+    b.ne 9f
+    mov x0, x21
+    mov x1, #16
+    bl doc_vec_grow
+    mov x9, #JV_SIZE
+    madd x10, x22, x9, x19
+    ldp x11, x12, [x10, #JV_A]
+    stp x11, x12, [x0]
+    add x22, x22, #1
+    b 1b
+8:  mov x0, #1
+    b 99f
+9:  mov x0, #0
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// doc_read_preservation_marker(x0=const STR* path, x1=u64* preserv_false_out, x2=DVEC* dirty_out, x3=DVEC* hist_out, x4=STR* err_out)
+// Exact port of examining.rt::read_preservation_marker. Returns 0 ok, 1 error (*err_out filled).
+doc_read_preservation_marker:
+    sub sp, sp, #(288 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..63] prefix, [sp, #64..79] mpfx, [sp, #80..103] SBUF, [sp, #104..119] fname
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #96..111]  bytes STR
+    // [sp, #112..135] JSONV root (24B)
+    // [sp, #136..167] JSONV_ERR (32B)
+    // [sp, #168..191] SBUF (24B)
+    // [sp, #192..207] tmp STR
+    // [sp, #208..215] ln, [sp, #216..223] col
+    // [sp, #224..255] out ptrs (preserv_false, dirty, hist, err)
+    // [sp, #288..]    stat buf
+    mov x19, x0                     // path STR*
+    stp x1, x2, [sp, #224]
+    stp x3, x4, [sp, #240]
+    str xzr, [x1]
+    stp xzr, xzr, [x4]
+
+    // lstat(path)
+    ldr x0, [x19]
+    add x1, sp, #288
+    bl doc_lstat
+    tbz x0, #63, 1f
+    add x1, sp, #192
+    bl SYM(error_os)
+    ldp x9, x10, [sp, #192]
+    ldr x11, [sp, #248]
+    stp x9, x10, [x11]
+    mov x0, #1
+    b 99f
+
+1:  add x9, sp, #288
+    DOC_LOAD_MODE w10, x9
+    and w11, w10, #S_IFMT
+    cmp w11, #S_IFREG
+    b.ne 81f
+    ldr x12, [x9, #STAT_SIZE_OFF]
+    mov x13, #16
+    lsl x13, x13, #20               // 16 MiB
+    cmp x12, x13
+    b.hi 81f
+
+    // Read file
+    ldr x0, [x19]
+    add x1, sp, #96
+    bl doc_read_file
+    tbz x0, #63, 2f
+    add x1, sp, #192
+    bl SYM(error_os)
+    add x0, sp, #168
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #168
+    ADDR x1, doc_s_pm_io_pfx
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #168
+    ldp x1, x2, [sp, #192]
+    bl SYM(doc_sb_put)
+    add x0, sp, #168
+    ldr x1, [sp, #248]
+    bl doc_sb_to_str
+    mov x0, #1
+    b 99f
+
+2:  ldr x12, [sp, #104]
+    mov x13, #16
+    lsl x13, x13, #20
+    cmp x12, x13
+    b.hi 82f
+
+    // Strict JSON parse
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #112
+    add x3, sp, #136
+    bl SYM(jsonv_parse)
+    cbnz x0, 83f
+    ldr x9, [sp, #(112 + JV_KIND)]
+    cmp x9, #JV_OBJECT
+    b.ne 83f
+
+    // Check "outcome" field
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_k_outcome
+    mov x2, #7
+    bl SYM(jsonv_get)
+    cbnz x0, 3f
+    // Missing outcome -> "JSON error: missing field `outcome` at line L column C"
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #208
+    add x3, sp, #216
+    bl doc_json_closing_brace_pos
+    add x0, sp, #168
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #168
+    ADDR x1, doc_s_pm_miss_out1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #168
+    ldr x1, [sp, #208]
+    bl SYM(doc_sb_u64)
+    add x0, sp, #168
+    ADDR x1, doc_s_pm_col
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #168
+    ldr x1, [sp, #216]
+    bl SYM(doc_sb_u64)
+    add x0, sp, #168
+    ldr x1, [sp, #248]
+    bl doc_sb_to_str
+    mov x0, #1
+    b 99f
+
+3:  ldr x9, [x0, #JV_KIND]
+    cmp x9, #JV_STR
+    b.ne 84f
+    ldp x0, x1, [x0, #JV_A]
+    ADDR x2, doc_s_pm_v_verfail
+    bl doc_str_eq_c
+    cbz x0, 84f
+
+    // preservation_verified == false?
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_k_pver
+    mov x2, #21
+    bl SYM(jsonv_get)
+    cbz x0, 4f
+    ldr x9, [x0, #JV_KIND]
+    cmp x9, #JV_BOOL
+    b.ne 4f
+    ldr x9, [x0, #JV_A]
+    cbnz x9, 4f
+    ldr x10, [sp, #224]
+    mov x9, #1
+    str x9, [x10]
+
+4:  // dirty_preservation_warnings
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_k_dw
+    mov x2, #27
+    bl SYM(jsonv_get)
+    cbz x0, 5f
+    ldr x1, [sp, #232]
+    bl doc_extract_jv_str_arr
+    cbz x0, 85f
+
+5:  // history_preservation_warnings
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_k_hw
+    mov x2, #29
+    bl SYM(jsonv_get)
+    cbz x0, 80f
+    ldr x1, [sp, #240]
+    bl doc_extract_jv_str_arr
+    cbz x0, 86f
+
+80: mov x0, #0
+    b 99f
+
+81: ADDR x20, doc_s_pm_notreg
+    b 89f
+82: ADDR x20, doc_s_pm_toobig
+    b 89f
+83: ADDR x20, doc_s_pm_invjson
+    b 89f
+84: ADDR x20, doc_s_pm_notfail
+    b 89f
+85: ADDR x20, doc_s_pm_baddw
+    b 89f
+86: ADDR x20, doc_s_pm_badhw
+89: mov x0, x20
+    bl doc_c_len
+    ldr x11, [sp, #248]
+    stp x20, x0, [x11]
+    mov x0, #1
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(288 + STAT_STRUCT)
+    ret
+
+// FN(doc_collect_preservation_info)(x0=const DVEC* artifacts, x1=const STR* db_path, x2=DVEC* markers_out, x3=DVEC* dirty_out, x4=DVEC* hist_out)
+FN(doc_collect_preservation_info)
+    sub sp, sp, #272
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]   prefix STR
+    // [sp, #96..111]  mpfx STR
+    // [sp, #112..135] SBUF
+    // [sp, #136..151] fname STR
+    // [sp, #152..159] preserv_false (u64)
+    // [sp, #160..183] tmp_dw DVEC
+    // [sp, #184..207] tmp_hw DVEC
+    // [sp, #208..223] err STR
+    // [sp, #224..239] msg STR
     ldp x19, x20, [x0, #DV_PTR]     // arr, count
-    cbz x20, 80f
+    mov x21, x2                     // markers_out
+    mov x22, x3                     // dirty_out
+    mov x23, x4                     // hist_out
+    stp xzr, xzr, [x21]
+    str xzr, [x21, #16]
+    stp xzr, xzr, [x22]
+    str xzr, [x22, #16]
+    stp xzr, xzr, [x23]
+    str xzr, [x23, #16]
+    cbz x20, 99f
+
     mov x0, x1
-    add x1, sp, #48
+    add x1, sp, #80
     bl doc_file_name
     cbnz x0, 1f
     ADDR x9, doc_s_beads_db
     mov x0, x9
     bl doc_c_len
-    stp x9, x0, [sp, #48]
-1:  add x0, sp, #80
+    stp x9, x0, [sp, #80]
+1:  add x0, sp, #112
     mov x1, #64
     bl SYM(doc_sb_init)
-    add x0, sp, #80
-    ldp x1, x2, [sp, #48]
+    add x0, sp, #112
+    ldp x1, x2, [sp, #80]
     bl SYM(doc_sb_put)
-    add x0, sp, #80
+    add x0, sp, #112
     mov w1, #'.'
     bl SYM(doc_sb_byte)
-    add x0, sp, #80
-    add x1, sp, #64
+    add x0, sp, #112
+    add x1, sp, #96
     bl doc_sb_to_str
 
 2:  cbz x20, 80f
     mov x0, x19
-    add x1, sp, #104
+    add x1, sp, #136
     bl doc_file_name
-    cbz x0, 3f
-    ldp x0, x1, [sp, #104]
-    ldp x2, x3, [sp, #64]
+    cbz x0, 39f
+    ldp x0, x1, [sp, #136]
+    ldp x2, x3, [sp, #96]
     bl doc_starts_with
-    cbz x0, 3f
-    ldp x0, x1, [sp, #104]
+    cbz x0, 39f
+    ldp x0, x1, [sp, #136]
     ADDR x2, doc_s_ver_fail_suf
     bl doc_ends_with_c
-    cbnz x0, 97f
-3:  add x19, x19, #16
+    cbz x0, 39f
+
+    // Matching verification-failed marker at x19 (STR*)
+    stp xzr, xzr, [sp, #160]
+    str xzr, [sp, #176]
+    stp xzr, xzr, [sp, #184]
+    str xzr, [sp, #200]
+    mov x0, x19
+    add x1, sp, #152
+    add x2, sp, #160
+    add x3, sp, #184
+    add x4, sp, #208
+    bl doc_read_preservation_marker
+    cbnz x0, 30f
+
+    // Ok: check preserv_false || !tmp_dw.empty() || !tmp_hw.empty()
+    ldr x9, [sp, #152]
+    ldr x10, [sp, #(160 + DV_LEN)]
+    ldr x11, [sp, #(184 + DV_LEN)]
+    orr x9, x9, x10
+    orr x9, x9, x11
+    cbz x9, 39f
+
+    mov x0, x21
+    mov x1, #16
+    bl doc_vec_grow
+    ldp x9, x10, [x19]
+    stp x9, x10, [x0]
+
+    // Append tmp_dw -> dirty_out
+    ldp x24, x25, [sp, #(160 + DV_PTR)]
+21: cbz x25, 22f
+    mov x0, x22
+    mov x1, #16
+    bl doc_vec_grow
+    ldp x9, x10, [x24], #16
+    stp x9, x10, [x0]
+    sub x25, x25, #1
+    b 21b
+22: // Append tmp_hw -> hist_out
+    ldp x24, x25, [sp, #(184 + DV_PTR)]
+23: cbz x25, 39f
+    mov x0, x23
+    mov x1, #16
+    bl doc_vec_grow
+    ldp x9, x10, [x24], #16
+    stp x9, x10, [x0]
+    sub x25, x25, #1
+    b 23b
+
+30: // Error reading/parsing marker: push marker + synthetic dirty warning
+    mov x0, x21
+    mov x1, #16
+    bl doc_vec_grow
+    ldp x9, x10, [x19]
+    stp x9, x10, [x0]
+
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_unr1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_unr2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #208]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    ADDR x1, doc_s_pm_unr3
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    add x1, sp, #224
+    bl doc_sb_to_str
+    mov x0, x22
+    mov x1, #16
+    bl doc_vec_grow
+    ldp x9, x10, [sp, #224]
+    stp x9, x10, [x0]
+
+39: add x19, x19, #16
     sub x20, x20, #1
     b 2b
 
-80: mov x0, #0
-    b 99f
-97: mov x0, #NOT_MINE
-99: ldp x21, x22, [sp, #32]
+80: ldr x9, [x21, #DV_LEN]
+    cbz x9, 99f
+    mov x0, x22
+    bl doc_dvec_str_sort_dedup
+    mov x0, x23
+    bl doc_dvec_str_sort_dedup
+
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #128
+    add sp, sp, #272
+    ret
+END(doc_collect_preservation_info)
+
+// doc_check_recovery_preservation(x0=const DVEC* artifacts, x1=const STR* db_path, x2=DVEC* checks) -> 0
+doc_check_recovery_preservation:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55]   markers DVEC
+    // [sp, #56..79]   dirty DVEC
+    // [sp, #80..103]  hist DVEC
+    // [sp, #104..127] SBUF
+    // [sp, #128..143] msg STR
+    // [sp, #144..159] det STR
+    mov x19, x2                     // checks
+    add x2, sp, #32
+    add x3, sp, #56
+    add x4, sp, #80
+    bl SYM(doc_collect_preservation_info)
+
+    ldr x20, [sp, #(32 + DV_LEN)]
+    cbz x20, 80f
+
+    // Build message
+    add x0, sp, #104
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #104
+    ADDR x1, doc_s_pm_chk1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    mov x1, x20
+    bl SYM(doc_sb_u64)
+    add x0, sp, #104
+    ADDR x1, doc_s_pm_chk2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    add x1, sp, #128
+    bl doc_sb_to_str
+
+    // Build details JSON
+    add x0, sp, #104
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #104
+    ADDR x1, doc_s_j_pm_1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    ldp x1, x2, [sp, #(32 + DV_PTR)]
+    bl SYM(doc_sb_jstr_arr)
+    add x0, sp, #104
+    ADDR x1, doc_s_j_pm_2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    ldp x1, x2, [sp, #(56 + DV_PTR)]
+    bl SYM(doc_sb_jstr_arr)
+    add x0, sp, #104
+    ADDR x1, doc_s_j_pm_3
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    ldp x1, x2, [sp, #(80 + DV_PTR)]
+    bl SYM(doc_sb_jstr_arr)
+    add x0, sp, #104
+    add x1, sp, #144
+    bl doc_sb_to_str
+
+    mov x0, x19
+    ADDR x1, doc_chk_rec_pres
+    mov x2, #2
+    add x3, sp, #128
+    add x4, sp, #144
+    bl SYM(doc_push_check_fid)
+
+80: mov x0, #0
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
     ret
 
 // doc_check_recovery_and_debris(x0=const PREP* prep, x1=DVEC* checks) -> 0 or NOT_MINE
@@ -13054,7 +13644,14 @@ doc_render_report:
     bl doc_vec_grow
     str x22, [x0]
     ldr x9, [x22, #CHK_STATUS]
-    cbz x9, 3f
+    ldr x10, [sp, #144]
+    cmp x10, #3
+    b.ne 25f
+    cmp x9, #2
+    b.ne 3f
+    mov x21, #0
+    b 3f
+25: cbz x9, 3f
     mov x21, #0
 3:  add x22, x22, #CHK_SIZE
     sub x23, x23, #1
@@ -13075,8 +13672,10 @@ doc_render_report:
     bl doc_severity_word
     mov x24, x0                     // health_word cstr
 
-    ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich
+    ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich, 3 repair-json
     cmp x9, #1
+    b.eq 20f
+    cmp x9, #3
     b.eq 20f
     cmp x9, #2
     b.ne 8f
@@ -13685,19 +14284,25 @@ doc_run_flat:
     add x4, x23, #PR_CFGJL_P
     bl doc_join_path
 
-6:  // PR_WLOCK_HELD = (!PR_NO_DB && !(flags & DFB_COLLECT))
-    ldr x9, [x23, #PR_NO_DB]
+6:  // PR_WLOCK_HELD = (flags & (DFB_PRESERV_RPT | DFB_REPAIR_SNAP)) ? 1 : (!PR_NO_DB && !(flags & DFB_COLLECT))
     ldr x10, [sp, #880]
+    mov x11, #(DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
+    tst x10, x11
+    b.eq 61f
+    mov x9, #1
+    b 62f
+61: ldr x9, [x23, #PR_NO_DB]
     tst x10, #DFB_COLLECT
     cset x10, ne
     orr x9, x9, x10
     cmp x9, #0
     cset x9, eq
-    str x9, [x23, #PR_WLOCK_HELD]
+62: str x9, [x23, #PR_WLOCK_HELD]
 
-    // Read-only startup lock precheck if !no_db && !collect_only
+    // Read-only startup lock precheck if !no_db && !collect_only && !preserv_rpt && !repair_snap
     ldr x9, [sp, #880]
-    tst x9, #DFB_COLLECT
+    mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
+    tst x9, x11
     b.ne 10f
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 10f
@@ -13727,10 +14332,10 @@ doc_run_flat:
     bl doc_stat_exists
     str x0, [x23, #PR_DB_EXISTS]
     cbz x0, 11f
-    // If !no_db && !collect_only and DB exists, br opens DB O_RDWR|O_NOFOLLOW to bind database write authority.
-    // Probe read-only (open + immediate close without writing): if denied/symlink/dir -> NOT_MINE.
+    // If !no_db && !collect_only && !preserv_rpt && !repair_snap and DB exists, probe O_RDWR|O_NOFOLLOW.
     ldr x9, [sp, #880]
-    tst x9, #DFB_COLLECT
+    mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
+    tst x9, x11
     b.ne 101f
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 101f
@@ -13746,16 +14351,39 @@ doc_run_flat:
     bl SYM(ddb_open_walk)
 
 11: // now from g_ctx
-    ADDR x9, SYM(g_ctx)
+    // 2b. Snapshot current wall clock (fresh sys_clock for DFB_REPAIR_SNAP so newly created locks never look in-future)
+    ldr x9, [sp, #880]
+    tst x9, #DFB_REPAIR_SNAP
+    b.eq 1105f
+    add x0, x23, #PR_NOW_SEC
+    bl SYM(sys_clock)
+    b 1106f
+1105: ADDR x9, SYM(g_ctx)
     ldp x10, x11, [x9, #CTX_NOW_SEC]
     str x10, [x23, #PR_NOW_SEC]
     str x11, [x23, #PR_NOW_NS]
+1106:
 
-    // 3. engine_look (via committed engine.S; skipped in collect_only)
+    // 3. engine_look (via committed engine.S; skipped in collect_only and preserv_rpt; cached in RR_ENG_PTR for repair_snap)
     ldr x9, [sp, #880]
-    tst x9, #DFB_COLLECT
+    tst x9, #(DFB_COLLECT | DFB_PRESERV_RPT)
     b.ne 115f
+    tst x9, #DFB_REPAIR_SNAP
+    b.eq 112f
+    ldr x27, [sp, #896]
+    ldr x10, [x27, #RR_ENG_PTR]
+    cbnz x10, 115f
+    mov x0, #ENG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x27, #RR_ENG_PTR]
+    mov x3, x0
     add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    mov x2, #0
+    mov x4, #1
+    bl SYM(engine_look)
+    b 115f
+112: add x0, x23, #PR_BD_P
     add x1, x23, #PR_DBPATH_P
     mov x2, #0
     add x3, sp, #368
@@ -14169,7 +14797,7 @@ doc_run_flat:
     // If collect_only (for `doctor explain`), return checks DVEC without locks or rendering
     ldr x9, [sp, #880]
     tst x9, #DFB_COLLECT
-    b.eq 508f
+    b.eq 506f
     ldr x10, [sp, #896]
     ldp x11, x12, [x24, #0]
     ldr x13, [x24, #16]
@@ -14178,11 +14806,239 @@ doc_run_flat:
     mov x0, #0
     b 99f
 
+506:
+    // If DFB_PRESERV_RPT (for `doctor --repair --json` preservation envelope):
+    // capture compact JSON report (engine=0) + markers/warnings/has_other_err without locks or stdout.
+    ldr x9, [sp, #880]
+    tst x9, #DFB_PRESERV_RPT
+    b.eq 507f
+    ldr x28, [sp, #896]             // PRESERV_RPT *prpt
+    // Compute has_other_err across checks
+    mov x26, #0
+    ldp x25, x27, [x24, #DV_PTR]    // arr, cnt
+5061:
+    cbz x27, 5063f
+    ldr x9, [x25, #CHK_STATUS]
+    cmp x9, #2
+    b.ne 5062f
+    ldp x0, x1, [x25, #CHK_NAME_P]
+    ADDR x2, doc_chk_rec_pres
+    bl doc_str_eq_c
+    cbnz x0, 5062f
+    mov x26, #1
+5062:
+    add x25, x25, #CHK_SIZE
+    sub x27, x27, #1
+    b 5061b
+5063:
+    str x26, [x28, #PRPT_OTHER_ERR]
+    ldr x9, [x23, #PR_NO_DB]
+    str x9, [x28, #PRPT_NO_DB]
+
+    // Collect recovery artifacts & preservation markers/warnings
+    str xzr, [sp, #664]
+    str xzr, [sp, #672]
+    str xzr, [sp, #680]
+    add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    add x2, sp, #664
+    bl SYM(doc_recovery_artifacts_for_db)
+    ldr x9, [sp, #(664 + DV_LEN)]
+    str x9, [x28, #PRPT_ART_CNT]
+    add x0, sp, #664
+    add x1, x23, #PR_DBPATH_P
+    add x2, x28, #PRPT_MK_PTR
+    add x3, x28, #PRPT_DW_PTR
+    add x4, x28, #PRPT_HW_PTR
+    bl SYM(doc_collect_preservation_info)
+
+    // Collect anomalies and render compact JSON report (engine=0) into prpt->report_json via out_taken
+    add x25, sp, #504               // anomalies DVEC*
+    mov x0, x23
+    mov x1, x25
+    bl doc_classify_file_state
+    mov x0, x25
+    mov x1, x24
+    bl SYM(ddb_append_check_anomalies)
+    mov x0, x25
+    mov x1, x24
+    bl doc_add_check_anomalies
+
+    ADDR x9, SYM(g_ctx)
+    ldr x27, [x9, #CTX_OUT_LEN]
+    mov x0, #1                      // JSON mode
+    mov x1, #0                      // is_quiet = 0
+    mov x2, #0                      // is_quick = 0
+    mov x3, #0                      // engine = None
+    mov x4, x25                     // anomalies
+    mov x5, x24                     // checks
+    bl doc_render_report
+    cmn x0, #1
+    b.eq 97f
+    mov x0, x27
+    add x1, x28, #PRPT_JSON_P
+    bl SYM(out_taken)
+    // Strip trailing '\n' bytes
+    ldp x9, x10, [x28, #PRPT_JSON_P]
+5064:
+    cbz x10, 5065f
+    sub x11, x10, #1
+    ldrb w12, [x9, x11]
+    cmp w12, #10
+    b.ne 5065f
+    mov x10, x11
+    b 5064b
+5065:
+    str x10, [x28, #PRPT_JSON_N]
+    mov x0, #0
+    b 99f
+
+507:
+    // If DFB_REPAIR_SNAP (for live `doctor --repair`): collect full checks + anomalies + JSON & plain text reports!
+    ldr x9, [sp, #880]
+    tst x9, #DFB_REPAIR_SNAP
+    b.eq 5070f
+    ldr x28, [sp, #896]             // REPAIR_RPT *rr
+    ldp x9, x10, [x24, #0]
+    ldr x11, [x24, #16]
+    stp x9, x10, [x28, #RR_CHECKS_PTR]
+    str x11, [x28, #RR_CHECKS_CAP]
+    ldp x9, x10, [x23, #PR_SELJL_P]
+    stp x9, x10, [x28, #RR_SELJL_P]
+    ldr x9, [x23, #PR_NO_DB]
+    str x9, [x28, #RR_NO_DB]
+
+    // Compute has_err and has_non_ok
+    mov x26, #0                     // has_err
+    mov x27, #0                     // has_non_ok
+    ldp x9, x10, [x24, #DV_PTR]
+5066: cbz x10, 5067f
+    ldr x11, [x9, #CHK_STATUS]
+    cbz x11, 50665f
+    mov x27, #1
+    cmp x11, #2
+    b.ne 50665f
+    mov x26, #1
+50665: add x9, x9, #CHK_SIZE
+    sub x10, x10, #1
+    b 5066b
+5067: str x26, [x28, #RR_HAS_ERR]
+    str x27, [x28, #RR_HAS_NON_OK]
+    eor x9, x26, #1
+    str x9, [x28, #RR_OK]
+
+    // Collect anomalies
+    add x25, sp, #504
+    mov x0, x23
+    mov x1, x25
+    bl doc_classify_file_state
+    mov x0, x25
+    mov x1, x24
+    bl SYM(ddb_append_check_anomalies)
+    mov x0, x25
+    mov x1, x24
+    bl doc_add_check_anomalies
+    ldp x9, x10, [x25, #0]
+    ldr x11, [x25, #16]
+    stp x9, x10, [x28, #RR_ANO_PTR]
+    str x11, [x28, #RR_ANO_CAP]
+
+    // Render repair-mode JSON DoctorReport (mode=3: ok = !has_error, engine=0) into RR_JSON_P/N
+    ADDR x9, SYM(g_ctx)
+    ldr x27, [x9, #CTX_OUT_LEN]
+    mov x0, #3                      // repair-json mode
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0                      // engine = None
+    mov x4, x25
+    mov x5, x24
+    bl doc_render_report
+    cmn x0, #1
+    b.eq 97f
+    mov x0, x27
+    add x1, x28, #RR_JSON_P
+    bl SYM(out_taken)
+    ldp x9, x10, [x28, #RR_JSON_P]
+5068: cbz x10, 5069f
+    sub x11, x10, #1
+    ldrb w12, [x9, x11]
+    cmp w12, #10
+    b.ne 5069f
+    mov x10, x11
+    b 5068b
+5069: str x10, [x28, #RR_JSON_N]
+
+    // Render plain text report (mode=0, is_quiet=x20, engine=RR_ENG_PTR) into RR_TEXT_P/N
+    ADDR x9, SYM(g_ctx)
+    ldr x27, [x9, #CTX_OUT_LEN]
+    mov x0, #0
+    mov x1, x20                     // is_quiet
+    mov x2, #0
+    ldr x3, [x28, #RR_ENG_PTR]
+    mov x4, x25
+    mov x5, x24
+    bl doc_render_report
+    cmn x0, #1
+    b.eq 97f
+    mov x0, x27
+    add x1, x28, #RR_TEXT_P
+    bl SYM(out_taken)
+    mov x0, #0
+    b 99f
+
+5070:
+    // If DFB_REPAIR_TEXT, pre-verify preservation marker outcome BEFORE touching locks or stdout!
+    ldr x9, [sp, #880]
+    tst x9, #DFB_REPAIR_TEXT
+    b.eq 508f
+    mov x26, #0                     // has_preserv_err
+    mov x27, #0                     // has_other_err
+    ldp x25, x28, [x24, #DV_PTR]
+5071:
+    cbz x28, 5074f
+    ldr x9, [x25, #CHK_STATUS]
+    cmp x9, #2
+    b.ne 5073f
+    ldp x0, x1, [x25, #CHK_NAME_P]
+    ADDR x2, doc_chk_rec_pres
+    bl doc_str_eq_c
+    cbz x0, 5072f
+    mov x26, #1
+    b 5073f
+5072:
+    mov x27, #1
+5073:
+    add x25, x25, #CHK_SIZE
+    sub x28, x28, #1
+    b 5071b
+5074:
+    cbz x26, 97f                    // no preservation err -> NOT_MINE before touching anything!
+    ldr x9, [sp, #880]
+    tst x9, #DFB_ALLOW_REP
+    b.eq 5076f
+    cbnz x27, 97f                   // allow_rep && has_other_err -> live repair -> NOT_MINE!
+    b 508f
+5076:
+    // !allow_rep: ensure at least one evidence artifact exists
+    str xzr, [sp, #664]
+    str xzr, [sp, #672]
+    str xzr, [sp, #680]
+    add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    add x2, sp, #664
+    bl SYM(doc_recovery_artifacts_for_db)
+    ldr x9, [sp, #(664 + DV_LEN)]
+    cbz x9, 97f
+
 508:
     // ALL CHECKS SUCCEEDED! No more NOT_MINE possible!
-    // Acquire final lock files (if !no_db) so workspace files match br exactly
+    // Acquire final lock files (if !no_db || DFB_REPAIR_TEXT) so workspace files match br exactly
+    ldr x9, [sp, #880]
+    tst x9, #DFB_REPAIR_TEXT
+    b.ne 5085f
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 51f
+5085:
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_DBNAME_P
     bl SYM(doc_acquire_final_locks)
@@ -14223,6 +15079,72 @@ doc_run_flat:
     mov x4, x25                     // anomalies
     mov x5, x24                     // checks
     bl doc_render_report
+    ldr x9, [sp, #880]
+    tst x9, #DFB_REPAIR_TEXT
+    b.eq 99f
+
+    // Text-mode --repair/--fix post-report preservation message on stderr (exit 4 or 2)
+    tst x9, #DFB_ALLOW_REP
+    b.ne 54f
+    // Find first artifact whose filename contains ".rebuild-failed" or ends with ".verification-failed.json"
+    add x11, sp, #664
+    ldp x25, x26, [x11, #DV_PTR]
+    mov x27, x26                    // total artifact count
+    mov x28, #0                     // matched STR*
+531:
+    cbz x26, 535f
+    mov x0, x25
+    add x1, sp, #616
+    bl doc_file_name
+    cbz x0, 533f
+    add x11, sp, #616
+    ldp x0, x1, [x11]
+    ADDR x2, doc_s_pm_rebfail_mid
+    bl doc_contains_c
+    cbnz x0, 532f
+    add x11, sp, #616
+    ldp x0, x1, [x11]
+    ADDR x2, doc_s_ver_fail_suf
+    bl doc_ends_with_c
+    cbz x0, 533f
+532:
+    mov x28, x25
+    b 535f
+533:
+    add x25, x25, #16
+    sub x26, x26, #1
+    b 531b
+535:
+    cbz x28, 97f
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ADDR x0, doc_s_rep_pres_err1
+    mov x1, #doc_s_rep_pres_err1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x28]
+    bl SYM(out_bytes)
+    ADDR x0, doc_s_rep_pres_err2
+    mov x1, #doc_s_rep_pres_err2_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    bl SYM(out_u64)
+    ADDR x0, doc_s_rep_pres_err3
+    mov x1, #doc_s_rep_pres_err3_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    bl SYM(out_as_note)
+    mov x0, #4
+    b 99f
+
+54: // --allow-repeated-repair && !has_other_err -> Warning on stderr + exit 2
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ADDR x0, doc_s_rep_pres_warn
+    mov x1, #doc_s_rep_pres_warn_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    bl SYM(out_as_note)
+    mov x0, #2
     b 99f
 
 97: mov x0, #NOT_MINE
@@ -14270,11 +15192,86 @@ FN(doc_collect_flat_checks)
     ret
 END(doc_collect_flat_checks)
 
+// FN(doc_build_repair_preservation_report)(x0=no_db_flag, x1=const char* cli_db_or_0, x2=PRESERV_RPT* out) -> 0 or NOT_MINE
+FN(doc_build_repair_preservation_report)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // no_db
+    mov x20, x1                     // cli_db_or_0
+    mov x21, x2                     // PRESERV_RPT *out
+    bl doc_is_startup_cache_enabled
+    cbnz x0, 97f
+    cbnz x20, 1f
+    ADDR x0, doc_env_bd_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_bd_database
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_beads_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+1:  mov x0, #(DFB_JSON | DFB_PRESERV_RPT)
+    cbz x19, 2f
+    orr x0, x0, #DFB_NO_DB
+2:  mov x1, x20
+    mov x2, x21
+    bl doc_run_flat
+    b 99f
+97: mov x0, #NOT_MINE
+99: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(doc_build_repair_preservation_report)
+
+// FN(doc_collect_repair_report)(x0=flags (bit0=no_db, bit1=git_rf, bit2=is_quiet), x1=const char* cli_db_or_0, x2=REPAIR_RPT* out) -> 0 or NOT_MINE
+// Caller initializes out (zeroed except optional cached RR_ENG_PTR).
+FN(doc_collect_repair_report)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // flags
+    mov x20, x1                     // cli_db_or_0
+    mov x21, x2                     // REPAIR_RPT *out
+    bl doc_is_startup_cache_enabled
+    cbnz x0, 97f
+    cbnz x20, 1f
+    ADDR x0, doc_env_bd_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_bd_database
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_beads_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+1:  mov x0, #DFB_REPAIR_SNAP
+    tbz x19, #0, 2f
+    orr x0, x0, #DFB_NO_DB
+2:  tbz x19, #1, 3f
+    orr x0, x0, #DFB_GIT_RF
+3:  tbz x19, #2, 4f
+    orr x0, x0, #DFB_QUIET
+4:  mov x1, x20
+    mov x2, x21
+    bl doc_run_flat
+    b 99f
+97: mov x0, #NOT_MINE
+99: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(doc_collect_repair_report)
+
 // ============================================================================
 // FN(cmd_doctor)(void) -> exit status or NOT_MINE
-// Dispatches `br doctor` (flat) and all read-only subcommands:
-//   health, capabilities, robot-docs (robot_docs), explain, ls.
-// Any unported subcommand or mutating option returns NOT_MINE before anything is touched.
+// Dispatches `br doctor` (flat + --repair/--fix/--repair-indexes) and all subcommands:
+//   health, capabilities, robot-docs, explain, ls, undo, migrate-schema {plan,heal,apply,recover,undo}.
+// Any unported path returns NOT_MINE before anything is touched.
 // ============================================================================
 FN(cmd_doctor)
     sub sp, sp, #240
@@ -14299,6 +15296,8 @@ FN(cmd_doctor)
     cmp x19, #CMD_DOCTOR_EXPLAIN
     b.eq 1f
     cmp x19, #CMD_DOCTOR_LS
+    b.eq 1f
+    cmp x19, #CMD_DOCTOR_UNDO
     b.eq 1f
     cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
     b.eq 1f
@@ -14390,8 +15389,14 @@ FN(cmd_doctor)
     bl SYM(doc_run_explain)
     b 99f
 
-38: // ---- Dispatch doctor migrate-schema undo (takes 1 positional word: RUN_ID) ----
-    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_UNDO
+38: // ---- Dispatch doctor undo / doctor migrate-schema undo (1 positional word: RUN_ID) ----
+    cmp x19, #CMD_DOCTOR_UNDO
+    b.ne 39f
+    add x0, sp, #80
+    mov x1, x24
+    bl SYM(doc_run_undo)
+    b 99f
+39: cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_UNDO
     b.ne 40f
     add x0, sp, #80
     mov x1, x24
@@ -14418,7 +15423,7 @@ FN(cmd_doctor)
     cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
     b.ne 41f
     cbnz x20, 405f
-    bl doc_env_is_json
+    bl SYM(doc_env_is_json)
     mov x20, x0
 405: mov x0, x20
     mov x1, x24
@@ -14428,7 +15433,7 @@ FN(cmd_doctor)
 41: cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
     b.ne 42f
     cbnz x20, 415f
-    bl doc_env_is_json
+    bl SYM(doc_env_is_json)
     mov x20, x0
 415: add x0, sp, #80
     mov w1, #OPT_DRY_RUN
@@ -14484,36 +15489,8 @@ FN(cmd_doctor)
     bl doc_run_health
     b 99f
 
-50: // ---- Flat `br doctor` ----
-    // Refuse mutating flags (--repair, --fix, --repair-indexes -> Part 3)
-    add x0, sp, #80
-    mov w1, #OPT_REPAIR
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #80
-    mov w1, #OPT_FIX
-    bl SYM(line_flag)
-    cbnz x0, 97f
-    add x0, sp, #80
-    mov w1, #OPT_REPAIR_INDEXES
-    bl SYM(line_flag)
-    cbnz x0, 97f
-
-    // Startup cache or DB env overrides (when --db absent) -> NOT_MINE
-    bl doc_is_startup_cache_enabled
-    cbnz x0, 97f
-    cbnz x24, 52f
-    ADDR x0, doc_env_bd_db
-    bl doc_env_nonempty
-    cbnz x0, 97f
-    ADDR x0, doc_env_bd_database
-    bl doc_env_nonempty
-    cbnz x0, 97f
-    ADDR x0, doc_env_beads_db
-    bl doc_env_nonempty
-    cbnz x0, 97f
-
-52: // Build DFB_* flags in x25
+50: // ---- Flat `br doctor` (including --repair, --fix, --repair-indexes) ----
+    // Gather common flags first
     add x0, sp, #80
     mov w1, #OPT_QUIET
     bl SYM(line_flag)
@@ -14533,22 +15510,112 @@ FN(cmd_doctor)
     cset x23, ne                    // no_db
 
     add x0, sp, #80
-    mov w1, #OPT_GIT_RUNTIME_FILES
-    bl SYM(line_flag)
-    cmp x0, #0
-    cset x25, ne                    // git_rf
-
-    add x0, sp, #80
     mov w1, #OPT_ROBOT_TRIAGE
     bl SYM(line_flag)
     cmp x0, #0
     cset x26, ne                    // robot_triage
 
+    // Check mutating flags: repair, fix, repair-indexes
+    add x0, sp, #80
+    mov w1, #OPT_REPAIR
+    bl SYM(line_flag)
+    mov x25, x0
+    add x0, sp, #80
+    mov w1, #OPT_FIX
+    bl SYM(line_flag)
+    orr x25, x25, x0
+    cmp x25, #0
+    cset x25, ne                    // mutating (repair || fix)
+
+    add x0, sp, #80
+    mov w1, #OPT_REPAIR_INDEXES
+    bl SYM(line_flag)
+    cbz x0, 502f
+    cbnz x25, 502f                  // repair_indexes && !mutating
+    // Dispatch doctor --repair-indexes
+    add x0, sp, #80
+    mov w1, #OPT_DRY_RUN
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x19, ne                    // dry_run
+    mov x9, x20                     // cli_json
+    cbnz x9, 501f
+    bl SYM(doc_env_is_json)
+    mov x9, x0
+501:
+    orr x0, x9, x21, lsl #1         // bit0=is_json, bit1=is_quiet
+    orr x0, x0, x19, lsl #2         // bit2=dry_run
+    mov x1, x24                     // cli_db_or_0
+    bl SYM(doc_run_repair_indexes)
+    b 99f
+
+502:
+    // If mutating && !robot_triage -> dispatch doctor --repair / --fix
+    str xzr, [sp, #192]             // extra_dfb (DFB_REPAIR_TEXT | DFB_ALLOW_REP)
+    cbz x25, 506f
+    cbnz x26, 506f
+    add x0, sp, #80
+    mov w1, #OPT_DRY_RUN
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x19, ne                    // dry_run
+    add x0, sp, #80
+    mov w1, #OPT_ALLOW_REPEATED_REPAIR
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x25, ne                    // allow_repeated_repair
+    // is_json = cli_json || (!is_quiet && env_is_json())
+    mov x9, x20
+    cbnz x9, 503f
+    cbnz x21, 503f
+    bl SYM(doc_env_is_json)
+    mov x9, x0
+503:
+    orr x0, x9, x21, lsl #1         // bit0=is_json, bit1=is_quiet
+    orr x0, x0, x19, lsl #2         // bit2=dry_run
+    orr x0, x0, x23, lsl #3         // bit3=no_db
+    orr x0, x0, x25, lsl #4         // bit4=allow_repeated_repair
+    mov x1, x24                     // cli_db_or_0
+    add x2, sp, #80                 // LINE* line
+    bl SYM(doc_run_repair)
+    cmn x0, #1
+    b.eq 97f
+    cmn x0, #2
+    b.ne 99f
+    // -2: text-mode preservation marker fallthrough into doc_run_flat!
+    mov x9, #DFB_REPAIR_TEXT
+    cbz x25, 504f
+    orr x9, x9, #DFB_ALLOW_REP
+504:
+    str x9, [sp, #192]
+
+506:
+    // Startup cache or DB env overrides (when --db absent) -> NOT_MINE
+    bl doc_is_startup_cache_enabled
+    cbnz x0, 97f
+    cbnz x24, 52f
+    ADDR x0, doc_env_bd_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_bd_database
+    bl doc_env_nonempty
+    cbnz x0, 97f
+    ADDR x0, doc_env_beads_db
+    bl doc_env_nonempty
+    cbnz x0, 97f
+
+52: // Build DFB_* flags in x25
+    add x0, sp, #80
+    mov w1, #OPT_GIT_RUNTIME_FILES
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x25, ne                    // git_rf
+
     // Effective is_json = cli_json || robot_triage || (!is_quiet && env_is_json())
     orr x20, x20, x26
     cbnz x20, 54f
     cbnz x21, 54f
-    bl doc_env_is_json
+    bl SYM(doc_env_is_json)
     mov x20, x0
 
 54: // Pack DFB_* into x25
@@ -14558,11 +15625,13 @@ FN(cmd_doctor)
     orr x25, x25, x22, lsl #2       // DFB_QUICK
     orr x25, x25, x23, lsl #3       // DFB_NO_DB
     orr x25, x25, x26, lsl #5       // DFB_TRIAGE
+    ldr x9, [sp, #192]
+    orr x25, x25, x9                // optional DFB_REPAIR_TEXT | DFB_ALLOW_REP
 
     // Check Rich TTY (!is_json && !is_quiet && !env_is_toon() && rich_mode() > 0)
     cbnz x20, 56f
     cbnz x21, 56f
-    bl doc_env_is_toon
+    bl SYM(doc_env_is_toon)
     cbnz x0, 56f
     bl SYM(rich_mode)
     tbnz x0, #63, 97f               // NOT_MINE (non-ASCII TERM)
@@ -15199,6 +16268,33 @@ doc_s_wal_msg2:             .asciz "MB (>32MB threshold); SQLite auto-checkpoint
 doc_s_j_wal_tail:           .asciz ",\"threshold_bytes\":33554432,\"remediation\":\"Run `br doctor --repair --only fm-state_files-wal-oversized` or manually run `PRAGMA wal_checkpoint(TRUNCATE)` against the selected SQLite database\""
 doc_s_rec_art1:             .asciz "Preserved recovery artifacts remain for this database family ("
 doc_s_rec_art2:             .asciz " item(s))"
+doc_s_pm_io_pfx:            .asciz "I/O error: "
+doc_s_pm_notreg:            .asciz "Configuration error: verification marker is not a regular file within the 16 MiB limit"
+doc_s_pm_toobig:            .asciz "Configuration error: verification marker exceeds the 16 MiB limit"
+doc_s_pm_invjson:           .asciz "JSON error: invalid marker JSON"
+doc_s_pm_notfail:           .asciz "Configuration error: verification marker does not describe a failed verification"
+doc_s_pm_baddw:             .asciz "invalid dirty_preservation_warnings"
+doc_s_pm_badhw:             .asciz "invalid history_preservation_warnings"
+doc_s_pm_k_outcome:         .asciz "outcome"
+doc_s_pm_v_verfail:         .asciz "verification_failed"
+doc_s_pm_k_pver:            .asciz "preservation_verified"
+doc_s_pm_k_dw:              .asciz "dirty_preservation_warnings"
+doc_s_pm_k_hw:              .asciz "history_preservation_warnings"
+doc_s_pm_miss_out1:         .asciz "JSON error: missing field `outcome` at line "
+doc_s_pm_col:               .asciz " column "
+doc_s_pm_unr1:              .asciz "prior verification evidence '"
+doc_s_pm_unr2:              .asciz "' could not be read ("
+doc_s_pm_unr3:              .asciz "); preservation of earlier local state could not be established"
+doc_s_pm_chk1:              .asciz "Local-state preservation remains unverified from "
+doc_s_pm_chk2:              .asciz " previous repair attempt(s). Inspect the retained recovery files and resolve the preservation failures before retiring their verification markers; --allow-repeated-repair does not establish preservation."
+doc_s_j_pm_1:               .asciz "\"markers\":"
+doc_s_j_pm_2:               .asciz ",\"preservation_verified\":false,\"dirty_preservation_warnings\":"
+doc_s_j_pm_3:               .asciz ",\"history_preservation_warnings\":"
+doc_s_pm_rebfail_mid:       .asciz ".rebuild-failed"
+TEXT_LIT doc_s_rep_pres_err1, "Error: Cannot repair: previous JSONL rebuild verification failed: prior failed recovery evidence remains at '"
+TEXT_LIT doc_s_rep_pres_err2, "' among "
+TEXT_LIT doc_s_rep_pres_err3, " preserved database-family artifact(s). Inspect and preserve the recovery evidence before rerunning with --allow-repeated-repair.\n"
+TEXT_LIT doc_s_rep_pres_warn, "Warning: Prior local-state preservation remains unverified; inspect the retained recovery files. --allow-repeated-repair does not recover or verify the missing state. No repair writes were applied.\n"
 doc_s_j_rec_arts:           .asciz "\"artifacts\":"
 doc_s_rec_aged_msg:         .asciz " recovery artifact(s) older than 30 days — eligible for quarantine via --repair"
 doc_s_j_ttl_30:             .asciz ",\"ttl_days\":30"

@@ -154,6 +154,8 @@ FN(br_main)
     cmn x0, #1
     b.eq 8f
     mov x20, x0
+    bl SYM(wal_settle)              // mend loose namespace sidecars only once the command has its answer
+    cbnz x0, 8f
 46: mov x0, x20
     bl SYM(sync_settle)             // behind those: orphans --fix has both
     cbnz x0, 47f

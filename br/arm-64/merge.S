@@ -11531,6 +11531,103 @@ mg_rc_emit_pending_warn:
     ldp x29, x30, [sp], #128
     ret
 
+BSS_SYM(mg_ro_pend_warned, 8, 3)
+TEXT
+
+// mg_ro_pend_cb(x0 = DB_ROW *row, x1 = M_CTX *mc): collects sync_merge_pending_v1/v2 counts & first values.
+.p2align 2
+mg_ro_pend_cb:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #(2 * DV_SIZE)
+    bl mg_memzero
+    mov x0, x19
+    add x1, sp, #32
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_mp1
+    mov x3, #mg_mk_mp1_len
+    bl mg_str_eq
+    cbz x0, 2f
+    ldr x9, [x20, #MC_MP_V1_CNT]
+    cbnz x9, 15f
+    ldr x10, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 15f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x20, #MC_MP_V1_VAL
+    bl mg_str_dup
+15: ldr x9, [x20, #MC_MP_V1_CNT]
+    add x9, x9, #1
+    str x9, [x20, #MC_MP_V1_CNT]
+    b 8f
+2:  ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, mg_mk_mp2
+    mov x3, #mg_mk_mp2_len
+    bl mg_str_eq
+    cbz x0, 8f
+    ldr x9, [x20, #MC_MP_V2_CNT]
+    cbnz x9, 25f
+    ldr x10, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 25f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    add x2, x20, #MC_MP_V2_VAL
+    bl mg_str_dup
+25: ldr x9, [x20, #MC_MP_V2_CNT]
+    add x9, x9, #1
+    str x9, [x20, #MC_MP_V2_CNT]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t merge_warn_pending_ro(const DB *db):
+// Inspects metadata for sync_merge_pending_v1/v2 and queues br's read-only warning once in g_notice.
+// Returns 0 if handled, or NOT_MINE if receipt format is unhandled.
+FN(merge_warn_pending_ro)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // db
+    ADDR x9, SYM(mg_ro_pend_warned)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    mov x0, #MC_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, mg_ro_pend_cb
+    mov x3, x20
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    mov x0, x20
+    bl mg_rc_emit_pending_warn
+    cbnz x0, 9f
+    ADDR x9, SYM(mg_ro_pend_warned)
+    mov x10, #1
+    str x10, [x9]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(merge_warn_pending_ro)
+
 // mg_eh_roots_cb(x0=DB_ROW*, x1=uint32_t roots[2]) -> 0 or NOT_MINE
 .p2align 2
 mg_eh_roots_cb:

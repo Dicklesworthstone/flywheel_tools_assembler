@@ -2630,12 +2630,22 @@ jl_parse_comments:
     mov x0, x19
     mov x1, x20
     mov x3, #1
-    lsl x3, x3, #62
-    sub x3, x3, #1                  // < 2^62
+    lsl x3, x3, #63
+    sub x3, x3, #1                  // i64::MAX (read-only allows full i64; mutating capped at < 2^62 below)
     neg x2, x3
     bl jl_parse_i64
     cbz x0, .Lcm_err
     mov x19, x0
+    mov x9, #1
+    lsl x9, x9, #62
+    cmp x1, x9
+    b.lt .Lcm_cid_ok
+    mov x26, x1
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.ne .Lcm_err
+    mov x1, x26
+.Lcm_cid_ok:
     str x1, [x24, #C_NUMBER]
     b .Lcm_kv_next
 

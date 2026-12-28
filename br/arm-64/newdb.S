@@ -922,7 +922,7 @@ FN(newdb_empty)
 END(newdb_empty)
 
 // int64_t newdb_fresh(PAGER *pager_out, DB *db_out) -> 0 or NOT_MINE.
-// A database without issues as br makes it where there is none: newdb_empty, and the 7 metadata rows of a tracker with nothing to export.
+// A database without issues as br makes it where there is none: newdb_empty with the cookie 61, and the 7 metadata rows of a tracker with nothing to export.
 // It has no issue_prefix: br stores that only for init, or when it imports.
 FN(newdb_fresh)
     stp x29, x30, [sp, #-48]!
@@ -945,11 +945,23 @@ FN(newdb_fresh)
     tbnz x0, #63, 9f
     add x21, x21, #32
     b 1b
-2:  // the size in page 1, in case a table grew
+2:  // br counts one change of the schema less where it imports nothing: the cookie, and the witness of it
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, nd_mk_witness
+    mov x3, #nd_mk_witness_len
+    ADDR x4, nd_mv_witness61
+    mov x5, #nd_mv_witness61_len
+    bl SYM(newdb_set_metadata)
+    tbnz x0, #63, 9f
+    // the size in page 1, in case a table grew
     mov x0, x19
     mov w1, #1
     bl SYM(pager_write)
     cbz x0, 8f
+    mov w9, #61
+    rev w9, w9
+    str w9, [x0, #40]
     ldr w9, [x19, #PG_PAGE_COUNT]
     str x9, [x20, #DB_PAGE_COUNT]
     rev w9, w9
@@ -2341,6 +2353,86 @@ nd_emit_init_rich:
     ldp x29, x30, [sp], #96
     ret
 
+// nd_db_is_set() -> 1 if BD_DB or a db: in the settings names another database, where br then locks first; else 0. Settings that can't be read count
+// as none: this command goes on without them
+nd_db_is_set:
+    sub sp, sp, #(48 + SU_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    // [sp, #16]: STR. [sp, #32]: the output's length. [sp, #40]: the flags, which reading the settings sets, too. [sp, #48]: SETUP
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    ldr x11, [x9, #CTX_FLAGS]
+    stp x10, x11, [sp, #32]
+    add x0, sp, #48
+    bl SYM(setup_settings)
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [sp, #32]
+    str x10, [x9, #CTX_OUT_LEN]
+    str x11, [x9, #CTX_FLAGS]
+    str xzr, [x9, #CTX_FAULT]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    cbnz x0, 8f
+    add x0, sp, #16
+    bl SYM(setup_db_setting)
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp]
+    add sp, sp, #(48 + SU_SIZE)
+    ret
+
+// nd_db_is_here(x0 = the text of --db) -> 1 if its folder is there, and is no other tracker than the one in ./.beads; else 0.
+// Beside another one br locks that, and where there is no folder it says so (7)
+nd_db_is_here:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR of its folder. [sp, #48]: STR of ./.beads
+    mov x19, x0
+    bl nd_c_len
+    mov x20, x0
+1:  cbz x20, 7f                     // only a name
+    sub x20, x20, #1
+    ldrb w9, [x19, x20]
+    cmp w9, #'/'
+    b.ne 1b
+    add x0, x20, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #32]
+    mov x1, x19
+    add x2, x20, #1                 // with its slash
+    bl nd_memcpy
+    ldr x0, [sp, #32]
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    cbnz x0, 8f
+    ldp x9, x10, [sp, #32]
+    subs x10, x10, #6
+    b.lo 7f
+    add x0, x9, x10
+    ADDR x1, nd_f_dot_beads         // ".beads"
+    mov x2, #6
+    bl SYM(k_equal)
+    cbz x0, 7f                      // no tracker's folder
+    ADDR x0, nd_disp_dot_beads
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #32]
+    ldp x2, x3, [sp, #48]
+    cmp x1, x3
+    b.ne 8f
+    mov x1, x2
+    mov x2, x3
+    bl SYM(k_equal)
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ============================================================================
 // `cmd_init(void)` — full `br init` command handler (S33.1..S33.3, S50.2)
 // ============================================================================
@@ -2399,7 +2491,14 @@ FN(cmd_init)
     bl nd_trim_ascii
     cbnz x1, .Lci_notmine
 
-2:  // 2. Determine output mode and flags
+2:  mov w0, #OPT_DB                 // the locks that br takes first lie beside this database
+    bl SYM(line_global)
+    cbz x0, 20f
+    bl nd_db_is_here
+    cbz x0, .Lci_notmine
+20: bl nd_db_is_set
+    cbnz x0, .Lci_notmine
+    // 2. Determine output mode and flags
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_FLAGS]       // F_JSON=1, F_NO_DB=2, F_QUIET=4, F_NO_COLOR=8
     // Also check --robot and --format json
@@ -2998,6 +3097,7 @@ nd_sc_7: .asciz ".fsqlite-migration-state"
 // Schema-19 witness & init metadata/config keys
 TEXT_LIT nd_mk_witness,      "runtime_schema_witness_v1"
 TEXT_LIT nd_mv_witness,      "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-62"
+TEXT_LIT nd_mv_witness61,    "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-61"
 TEXT_LIT nd_mk_merge_v1,     "sync_merge_pending_v1"
 TEXT_LIT nd_mk_merge_v2,     "sync_merge_pending_v2"
 TEXT_LIT nd_ck_issue_prefix, "issue_prefix"

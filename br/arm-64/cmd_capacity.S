@@ -2362,8 +2362,6 @@ cap_run:
     mov x0, #1
     bl SYM(sys_isatty)
     cbz x0, 10f
-    bl SYM(setup_display_color)
-    cbz x0, 10f                     // display.color: false -> plain
     tbnz x22, #3, 10f               // F_NO_COLOR
     ADDR x0, cp_env_no_color
     bl SYM(env_find)

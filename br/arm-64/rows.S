@@ -19,7 +19,8 @@
 #define M_RECEIPT 48
 #define M_WAITS 64
 #define M_FAST 80
-#define M_SIZE 96
+#define M_PENDING 96
+#define M_SIZE 112
 
 // The headers of beads.db (100 bytes), its -wal (32) and its -shm (136), before the first read and at the end
 #define SN_SETUP 0
@@ -285,8 +286,6 @@ FN(row_issue)
     cbz x9, 8f
     cmp x9, #1
     b.ne 9f
-    cmp w23, #IB_WISP
-    b.eq 9f
     ldr w10, [x19, #I_BITS]
     orr w10, w10, w23
     str w10, [x19, #I_BITS]
@@ -421,8 +420,11 @@ rw_meta_row:
 2:  add x22, x22, x23
     b 1b
 3:  cmp w24, #255
-    b.eq 9f
-    add x24, x19, x24
+    b.ne 31f
+    mov x9, #1
+    str x9, [x19, #M_PENDING]
+    b 8f
+31: add x24, x19, x24
     ldr x9, [x24]
     cbnz x9, 9f
     ldr x9, [sp, #(64 + DV_SIZE)]
@@ -674,11 +676,12 @@ FN(store_ready)
     stp xzr, xzr, [x21, #48]
     stp xzr, xzr, [x21, #64]
     stp xzr, xzr, [x21, #80]
+    stp xzr, xzr, [x21, #96]
     ldr w1, [x19, #DB_ROOT_METADATA]
     ADDR x2, rw_meta_row
     mov x3, x21
     bl SYM(tree_walk)
-    cbz x0, 11f
+    cbz x0, 105f
     // Check pending-merge failure first (in case idx_metadata_key has a pending key), else direct page error
     mov x0, x20
     mov x1, #0
@@ -688,6 +691,11 @@ FN(store_ready)
     mov x2, #0
     bl SYM(damage_page_tree_err)
     b 9f
+105: ldr x9, [x21, #M_PENDING]
+    cbz x9, 11f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY proceeds with warning & no auto-import; writes stop!
+    b.ne 9f
 11: mov x0, x19                     // `br` opens these two at its start
     ldr w1, [x19, #DB_ROOT_SEQUENCE]
     mov w2, #0
@@ -726,7 +734,14 @@ FN(store_ready)
     bl rw_is
     eor x0, x0, #1
     str x0, [x20, #SU_ASKS_WAITS]
-    // Changes of its own: then the file doesn't matter
+    // Pending sync merge on read-only command: emit warning once and proceed without auto-import!
+    ldr x9, [x21, #M_PENDING]
+    cbz x9, 132f
+    mov x0, x19
+    bl SYM(merge_warn_pending_ro)
+    cbnz x0, 9f
+    b 8f
+132: // Changes of its own: then the file doesn't matter
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_DIRTY]
     ADDR x2, rw_has_row
@@ -746,6 +761,8 @@ FN(store_ready)
     ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 8f
     bl SYM(setup_no_auto_import)    // then br answers from the database as it is
+    cbnz x0, 8f
+    bl SYM(open_refused_warned)     // pending-merge inspection warned: auto-import is disabled
     cbnz x0, 8f
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
@@ -955,7 +972,12 @@ rw_db:
 05: // Diagnose damaged database / malformed pending sync-merge before auto-import
     mov x0, x19
     mov x1, #0
-    bl SYM(damage_open_failed)
+    cbnz x22, 055f
+    ADDR x9, SYM(rw_need_import)
+    ldr x9, [x9]
+    cbz x9, 055f
+    mov x1, #4                      // DMG_NEED_IMPORT
+055: bl SYM(damage_open_failed)
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 8f
@@ -1194,11 +1216,8 @@ rw_link:
     ldr w9, [sp, #56]
     str w9, [x19, #D_CREATED_NS]
     ldp x0, x1, [x19, #D_TYPE]
-    cbz x1, 3f
+    cbz x1, 4f
     bl rw_is_word
-    cbz x0, 9f
-    b 4f
-3:  bl SYM(setup_only_reads)
     cbz x0, 9f
 4:
     mov x0, #0
@@ -1721,6 +1740,9 @@ FN(rows_set)
     bl rw_index
 
     // Labels: the table and its index. If they are sound and agree, each of br's ways to read them finds the same
+    ldr w9, [x19, #DB_FLAGS]
+    tst w9, #DBF_LABELS_ALIAS
+    b.ne 3f                         // labels.rootpage aliases sqlite_master leaf & autoindex verified empty -> 0 labels
     mov x0, x21
     ldr w1, [x19, #DB_ROOT_LABELS]
     ADDR x2, rw_label_row
@@ -2187,6 +2209,66 @@ rw_one_comment:
     ldp x29, x30, [sp], #224
     ret
 
+// rw_scan_comment(x0 = DB_ROW, x1 = RO_*): table scan of `comments` filtering by RO_ID (used by read-only `comments <id>` when idx_comments_issue is damaged).
+rw_scan_comment:
+    stp x29, x30, [sp, #-208]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40..55] = STR issue_id scratch, [sp, #64..183] = DB_VAL[5] (120B), [sp, #184..199] = DATE scratch
+    mov x19, x1                     // RO *
+    ldr x20, [x0, #DR_ROWID]        // comment rowid
+    add x1, sp, #64
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #(5 * DV_SIZE)
+    b.lo 1b
+    mov x2, #5
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    add x0, sp, #(64 + DV_SIZE)
+    add x1, sp, #40
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #40
+    ldp x1, x2, [x19, #RO_ID]
+    bl rw_is
+    cbz x0, 8f                      // different issue -> skip
+    add x0, x19, #RO_LIST
+    mov x1, #COMMENT_SIZE
+    bl rw_room
+    mov x21, x0
+    str x20, [x21, #C_NUMBER]
+    ldp x9, x10, [sp, #40]
+    stp x9, x10, [x21, #C_ISSUE_ID]
+    add x0, sp, #(64 + 2 * DV_SIZE)
+    add x1, x21, #C_AUTHOR
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(64 + 3 * DV_SIZE)
+    add x1, x21, #C_TEXT
+    bl rw_text
+    cbnz x0, 9f
+    add x0, sp, #(64 + 4 * DV_SIZE)
+    add x1, x21, #C_CREATED_AT
+    bl rw_text
+    cbnz x0, 9f
+    ldp x9, x10, [x21, #C_CREATED_AT]
+    stp x9, x10, [x21, #C_ORDER]
+    add x0, x21, #C_CREATED_AT
+    add x1, sp, #184
+    bl rw_date
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #208
+    ret
+
 // rw_seek(x0 = RO_*, w1 = root of the index, x2 = what takes an entry): the list is empty first
 rw_seek:
     stp xzr, xzr, [x0, #RO_LIST]
@@ -2345,22 +2427,47 @@ FN(row_one)
     ldr w1, [x19, #DB_ROOT_IDX_DEPS_ISSUE]
     ADDR x2, rw_one_link
     bl rw_seek
+    cbz x0, 146f
+    // For comments add (Use::Add): if idx_dependencies_issue is damaged and dependencies table is empty, tolerate it
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 9f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_DEPS]
+    ADDR x2, rw_has_row
+    mov x3, #0
+    bl SYM(tree_walk)
     cbnz x0, 9f
-    ldp x9, x10, [x22, #RO_LIST]
+    b 15f
+146: ldp x9, x10, [x22, #RO_LIST]
     str x9, [x20, #I_DEPS]
     str w10, [x20, #I_NDEPS]
     b 15f
-135: // Read-only `comments <id>`: only reads comments table & index
+135: // Read-only `comments <id>`: reads `comments` table (does NOT drop comments on damaged idx_comments_issue)
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     mov w2, #0
     bl SYM(root_check)
-    cbz x0, 15f
+    cbz x0, 136f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     mov x2, #0
     bl SYM(damage_page_tree_err)
     b 9f
+136: mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    mov w2, #1
+    bl SYM(root_check)
+    cbz x0, 151f
+    stp xzr, xzr, [x22, #RO_LIST]
+    str xzr, [x22, #(RO_LIST + V_CAP)]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_COMMENTS]
+    ADDR x2, rw_scan_comment
+    mov x3, x22
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    b 152f
 15: mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
     bl rw_looks_empty
@@ -2379,7 +2486,7 @@ FN(row_one)
     ADDR x2, rw_one_comment
     bl rw_seek
     cbnz x0, 9f
-    ldp x0, x1, [x22, #RO_LIST]
+152: ldp x0, x1, [x22, #RO_LIST]
     str x0, [x20, #I_COMMENTS]
     str w1, [x20, #I_NCOMMENTS]
     ADDR x2, rw_cmp_comment

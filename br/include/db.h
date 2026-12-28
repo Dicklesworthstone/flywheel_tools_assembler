@@ -28,7 +28,11 @@
 #define DR_SIZE  24
 
 /* ---- DB flags */
-#define DBF_HAS_WAL 1
+#define DBF_HAS_WAL            1
+#define DBF_ADDED_IDX          16   /* schema has >= 1 user-added index (store.rt::is_added_index) */
+#define DBF_LABELS_ALIAS       32   /* labels.rootpage aliases a non-root sqlite_master page */
+#define DBF_ADDED_FLUSH_UNSAFE 64   /* added index touches metadata/dirty_issues/export_hashes */
+#define DBF_ADDED_ADD_UNSAFE   128  /* added index touches comments/events/dirty_issues/metadata/sqlite_sequence/issues(updated_at) */
 
 /* ---- DB offsets (256 bytes) */
 #define DB_MAIN          0   /* STR: mapped beads.db */

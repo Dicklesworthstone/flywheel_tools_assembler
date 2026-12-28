@@ -6,22 +6,25 @@
 
 The goldens show an answer and the files. They don't show what a write leaves in the database: 21 of 30 forms of `update` had wrong rows in
 `events` or `labels` while each of its goldens passed. So this runs the same commands in both and compares each answer (both streams and the
-status), the names in .beads, issues.jsonl, last-touched, and every row of every table. Dates of this run are masked.
+status), the names in .beads, issues.jsonl, the small texts beside it, and every row of every table. Dates of this run are masked.
 
 A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, all optional:
   --db                 br makes the database first; else each program finds only issues.jsonl
-  --jsonl FILE         another issues.jsonl; --add LINE one more line; --swap 'OLD=>NEW' in its text
+  --jsonl FILE         another issues.jsonl; --add LINE one more line; --swap 'OLD=>NEW' in its text; --no-jsonl: there is none
   --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
   --sql TEXT           SQL that another program runs on the database that br has made (--db), for rows that this br wouldn't write itself
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT, --link PATH=TARGET, --mode PATH=755 (a folder): something else in the tracker's folder.
+  --after              what stands behind it of these three is put there last, when br has made the database, and in the place of what is there;
+                       --mode then changes a file, too
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
   --git 'DATE WORDS'   runs git with these words in the tracker's folder, as somebody at this date
   @NAME                the settings that a line `@NAME SETTING ..` further up in the file gives this name
 
 Not compared, since it is known and stands in the beads: row numbers of metadata, config and export_hashes, the three rows jsonl_mtime,
 jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database, and the order of rows that varies in br itself
-(blocked_issues_cache, dirty_issues). Needs br 0.7.6 in PATH. exit: 0 all the same, 1 something isn't, 2 wrong use
+(blocked_issues_cache, dirty_issues, child_counters). An id that a program made up is random: it is shown as NEW, its number among the new
+ones by title, and its length, and then the order of the lines in issues.jsonl isn't compared. Needs br 0.7.6 in PATH. exit: 0 all the same, 1 something isn't, 2 wrong use
 """
 import concurrent.futures
 import json
@@ -46,11 +49,13 @@ ISSUES = [
      "comments": [{"id": 1, "issue_id": "zz-2", "author": "bob", "text": "hello", "created_at": "2025-03-04T10:00:00Z"}]},
     {"id": "zz-3", "title": "Closed", "status": "closed", "priority": 3, "issue_type": "task", "created_at": "2025-03-01T12:00:00Z",
      "created_by": "ann", "updated_at": "2025-03-05T10:00:00Z", "closed_at": "2025-03-05T10:00:00Z", "close_reason": "done", **COMMON}]
+TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitignore")
 ENGINE = re.compile(r"\.br-db-openers-|beads\.db-|beads\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)")     # a process and its time in the name of a file, a file's age
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)")     # a process and its time in the name of a file, a file's age
 HASH = re.compile(r'("content_hash":")[0-9a-f]{64}')          # over this run's dates
+UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
 WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--env", "--put", "--link", "--mode", "--git")
 
@@ -72,11 +77,47 @@ def tables_of(file, mask):
             out[name] = [tuple(mask(v) for v in row) for row in con.execute(f'select rowid, * from "{name}"')]
     for name in ("metadata", "config", "export_hashes"):
         out[name] = sorted(r[1:] for r in out.get(name, []) if r[1] not in ("jsonl_mtime", "jsonl_size", "jsonl_fast_witness"))
-    for name in ("blocked_issues_cache", "dirty_issues"):
+    for name in UNORDERED:
         out[name] = sorted(r[1:] for r in out.get(name, []))
     out["metadata"] = [r if r[0] not in ("jsonl_content_hash", "jsonl_row_hashes") else (r[0], "HASH") for r in out["metadata"]]
     con.close()
     return out
+
+
+def text_of(file, mask):
+    """the masked text, None without a file, and in words what can't be read as one"""
+    if not file.exists():
+        return "a dead link" if file.is_symlink() else None
+    if not file.is_file():
+        return "not a file"
+    try:
+        return mask(file.read_text(errors="replace"))
+    except OSError as error:
+        return f"unreadable: {error.strerror}"
+
+
+def new_ids(left, given):
+    """id -> the name that it is shown by, for the issues with an id that nobody gave"""
+    titles = {}
+    for line in (left["issues.jsonl"] or "").splitlines():
+        try:
+            issue = json.loads(line)
+            titles[issue["id"]] = str(issue.get("title"))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
+    titles |= {row[1]: row[3] for row in (left["db"] or {}).get("issues", [])}
+    made = sorted((title, id) for id, title in titles.items() if re.search(r"-[0-9a-z]{3,}$", str(id)) and id not in given)
+    return {id: f"NEW{n}of{len(id)}" for n, (_, id) in enumerate(made, 1)}
+
+
+def renamed(value, names):
+    if isinstance(value, str):
+        for id, name in names.items():
+            value = value.replace(id, name)
+        return value
+    if isinstance(value, dict):
+        return {k: renamed(v, names) for k, v in value.items()}
+    return type(value)(renamed(v, names) for v in value) if isinstance(value, (list, tuple)) else value
 
 
 def apart(a, b):
@@ -96,13 +137,18 @@ def compare(port, words, base):
     text = "".join(json.dumps(i, separators=(",", ":")) + "\n" for i in ISSUES)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
-    place_it, later, sql, has_db, at = [], None, [], False, 0
+    place_it, place_after, later, sql, has_db, has_file, at = [], [], None, [], False, True, 0
+    where = place_it
     while at < len(head):
         word = head[at]
         value = head[at + 1] if word in WITH_VALUE and at + 1 < len(head) else ""
         at += 2 if word in WITH_VALUE else 1
         if word == "--db":
             has_db = True
+        elif word == "--after":
+            where = place_after
+        elif word == "--no-jsonl":
+            has_file = False
         elif word == "--jsonl":
             text = pathlib.Path(value).read_text()
         elif word == "--add":
@@ -126,9 +172,9 @@ def compare(port, words, base):
         elif word == "--env":
             env[value.partition("=")[0]] = value.partition("=")[2]
         elif word == "--git":
-            place_it.append((word, *value.partition(" ")[::2]))
+            where.append((word, *value.partition(" ")[::2]))
         elif word in WITH_VALUE:
-            place_it.append((word, *value.partition("=")[::2]))
+            where.append((word, *value.partition("=")[::2]))
         else:
             wrong(f"unknown setting {word}")
     runs = [[]]
@@ -141,28 +187,36 @@ def compare(port, words, base):
 
     def mask(value):
         out = LOCK.sub(r"\1HASH", HASH.sub(r"\1HASH", STAMP.sub("STAMP", NOW.sub("NOW", str(value)))))
-        return out.replace(str(base / "br"), "PLACE").replace(str(base / "port"), "PLACE")
+        return out.replace(str(base / "at"), "PLACE")
 
     for side, program in (("br", shutil.which("br")), ("port", port)):
-        place = base / side / "w"
+        place = base / "at" / "w"      # the same path for both, one behind the other: br's words can hold a digest of it
         (place / ".beads").mkdir(parents=True)
-        (base / side / "home").mkdir()
-        (place / ".beads/issues.jsonl").write_text(text)
-        for kind, path, what in place_it:
+        (base / "at" / "home").mkdir()
+        if has_file:
+            (place / ".beads/issues.jsonl").write_text(text)
+
+        def put(kind, path, what):
             if kind == "--git":
                 me = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
                 me |= {f"GIT_{who}_{key}": v for who in ("AUTHOR", "COMMITTER") for key, v in (("DATE", path), ("NAME", "ann"), ("EMAIL", "ann@a.example"))}
                 subprocess.run(["git", *shlex.split(what)], cwd=place, env=os.environ | me, capture_output=True, check=True)
-                continue
+                return
             to = place / path
             to.parent.mkdir(parents=True, exist_ok=True)
             if kind == "--put":
                 to.write_bytes(ESCAPE.sub(lambda m: ESCAPES[m[1]], what).encode(errors="surrogateescape"))
             elif kind == "--link":
-                to.symlink_to(what)
+                link = to.with_name("link.new")
+                link.symlink_to(what)
+                os.replace(link, to)
             else:
-                to.mkdir(exist_ok=True)
+                if not to.exists():
+                    to.mkdir()
                 to.chmod(int(what, 8))
+
+        for one in place_it:
+            put(*one)
         here = {k: v.replace("HERE", str(place)) for k, v in env.items()}
         if has_db:
             subprocess.run([shutil.which("br"), "list", "--json"], cwd=place, env=here, capture_output=True, check=True)
@@ -173,19 +227,28 @@ def compare(port, words, base):
             con.close()
         if later is not None:
             (place / ".beads/issues.jsonl").write_text(later)
+        for one in place_after:
+            put(*one)
         said[side] = []
         for run in runs:
             done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)
             said[side].append((done.returncode, mask(done.stdout), mask(done.stderr)))
         beads = place / ".beads"
-        read = lambda f: mask((beads / f).read_text(errors="replace")) if (beads / f).exists() else None
+        read = lambda f: text_of(beads / f, mask)
         left[side] = {"files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
-                      "last-touched": read("last-touched"), "db": tables_of(beads / "beads.db", mask)}
+                      **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask)}
+        (base / "at").rename(base / side)
+        if names := new_ids(left[side], repr((text, later, words))):
+            said[side], left[side] = renamed(said[side], names), renamed(left[side], names)
+            left[side]["issues.jsonl"] = "\n".join(sorted((left[side]["issues.jsonl"] or "").splitlines()))
+            for name in (*UNORDERED, "export_hashes"):
+                if left[side]["db"]:
+                    left[side]["db"][name] = sorted(left[side]["db"][name])
     out = []
     for run, a, b in zip(runs, said["br"], said["port"]):
         if a != b:
             out += [f"answer of {shlex.join(run)}", *apart(a, b)]
-    for what in ("files", "issues.jsonl", "last-touched"):
+    for what in ("files", "issues.jsonl", *TEXTS):
         a, b = left["br"][what], left["port"][what]
         if a != b:
             out += [what, *apart(a, b)]
@@ -206,7 +269,7 @@ def tried(port, words, base):
     """a tracker that can't be made is this line's fault, and doesn't stop the others. It counts as different"""
     try:
         return compare(port, words, base)
-    except (subprocess.CalledProcessError, sqlite3.Error) as error:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, sqlite3.Error, OSError) as error:
         return [f"no tracker: {error}", *str(getattr(error, "stderr", None) or b"").splitlines()[:3]]
 
 
@@ -266,4 +329,5 @@ def main():
     sys.exit(0 if same == len(lines) else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()

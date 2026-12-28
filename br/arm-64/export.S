@@ -2056,12 +2056,13 @@ END(line_id)
 // flags_out: bit 0 = status is "tombstone" (ASCII case-insensitive), bit 1 = wisp (ephemeral:true or "-wisp-" in id).
 .p2align 2
 ex_scan_line:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    // [sp, #80..95] = STR scratch (unescaped status)
 
     mov x20, x1                     // end
     mov x21, x2                     // id_out
@@ -2192,13 +2193,27 @@ ex_scan_line:
     sub x1, x20, x25
     bl SYM(k_plain)
     mov x26, x0                     // status.n
-    add x19, x25, x26
-    cmp x19, x20
+    add x10, x25, x26
+    cmp x10, x20
     b.hs .Lsl_err
-    ldrb w9, [x19]
+    ldrb w9, [x10]
     cmp w9, #'"'
-    b.ne .Lsl_err                   // escaped status -> NOT_MINE
-    add x19, x19, #1
+    b.ne .Lsl_k6_esc
+    add x19, x10, #1
+    b .Lsl_k6_chk
+.Lsl_k6_esc:
+    mov x0, x19
+    mov x1, x20
+    bl ex_scan_string
+    cbz x0, .Lsl_err
+    mov x19, x0
+    mov x0, x1
+    mov x1, x2
+    add x2, sp, #80
+    bl SYM(json_unescape)
+    cbnz x0, .Lsl_err
+    ldp x25, x26, [sp, #80]
+.Lsl_k6_chk:
     cmp x26, #9
     b.ne .Lsl_next
     // Case-insensitive ASCII compare with "tombstone"
@@ -2346,7 +2361,7 @@ ex_scan_line:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #96
     ret
 
 // ---- what `br` certifies before it exports the changed rows alone: the line of each issue in the file is the one that the database has a
@@ -2367,9 +2382,13 @@ ex_scan_line:
 #define XF_RECS     160
 #define XF_OLD_HASH 176 // and the mask behind it
 #define XF_DB       232
+#define XF_OMIT     264
+#define XF_OMIT_CNT 272
+#define XF_SKIP_CERT 280
 
 RODATA
 TEXT_LIT ex_mk_rhash, "jsonl_row_hashes"
+TEXT_LIT ex_mk_omit,  "import_omitted_ids"
 TEXT
 
 // ex_meta_cb(const DB_ROW *, EM_*): 1 at the row of the key, with its value
@@ -2630,6 +2649,229 @@ ex_is_in:
 // makes `br` write the file sorted by id, and so does one that is past its days, which it takes out. It puts one in that the file misses: that
 // one isn't here yet, nor is the taking out.
 .p2align 2
+// ex_omitted_json(x0 = const DB *db, x1 = {const STR **ptrs, u64 cnt} *out) -> 0 ok, NOT_MINE on invalid metadata.
+.p2align 2
+ex_omitted_json:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..95]   = EM_* (48B)
+    // [sp, #96..119]  = JSONV (24B)
+    // [sp, #128..159] = JSONV_ERR (32B)
+    mov x19, x1
+    stp xzr, xzr, [x19]
+    ADDR x9, ex_mk_omit
+    mov x10, #ex_mk_omit_len
+    stp x9, x10, [sp, #(48 + EM_KEY)]
+    str xzr, [sp, #(48 + EM_HAS)]
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    ADDR x2, ex_meta_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    tbnz x0, #63, .Leoj_bad
+    cbz x0, .Leoj_ok                // absent -> empty set
+    ldp x0, x1, [sp, #(48 + EM_VAL)]
+    add x2, sp, #96
+    add x3, sp, #128
+    bl SYM(jsonv_parse)
+    cbnz x0, .Leoj_bad
+    ldr x9, [sp, #96]
+    cmp x9, #EX_JV_ARRAY
+    b.ne .Leoj_bad
+    ldp x20, x21, [sp, #104]        // JSONV *arr, count
+    cbz x21, .Leoj_ok
+    lsl x0, x21, #3
+    bl SYM(arena_alloc)
+    mov x22, x0                     // const STR **ptrs
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    mov x10, #24                    // JSONV_SIZE
+    madd x11, x9, x10, x20          // &arr[i]
+    ldr x12, [x11, #0]              // kind
+    cmp x12, #5                     // JV_STR
+    b.ne .Leoj_bad
+    ldr x12, [x11, #16]             // str len
+    cbz x12, .Leoj_bad
+    add x11, x11, #8                // &arr[i].a (STR {p, n})
+    str x11, [x22, x9, lsl #3]
+    add x9, x9, #1
+    b 1b
+2:  cmp x21, #1
+    b.ls 4f
+    mov x0, x22
+    mov x1, x21
+    ADDR x2, ex_cmp_str
+    bl ex_mergesort
+    // Verify unique entries
+    mov x20, #0
+    sub x12, x21, #1
+3:  cmp x20, x12
+    b.hs 4f
+    ldr x0, [x22, x20, lsl #3]
+    add x9, x20, #1
+    ldr x1, [x22, x9, lsl #3]
+    bl SYM(k_compare)
+    cbz x0, .Leoj_bad
+    add x20, x20, #1
+    sub x12, x21, #1
+    b 3b
+4:  stp x22, x21, [x19]
+.Leoj_ok:
+    mov x0, #0
+    b .Leoj_ret
+.Leoj_bad:
+    mov x0, #NOT_MINE
+.Leoj_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+// ex_omitted_has(x0 = const STR **ptrs, x1 = cnt, x2 = const STR *id) -> 1 if found, else 0.
+.p2align 2
+ex_omitted_has:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // ptrs
+    mov x20, #0                     // lo
+    mov x21, x1                     // hi
+    mov x22, x2                     // id
+1:  cmp x20, x21
+    b.hs 8f
+    add x23, x20, x21
+    lsr x23, x23, #1                // mid
+    ldr x0, [x19, x23, lsl #3]
+    mov x1, x22
+    bl SYM(k_compare)
+    cbz x0, 7f
+    tbz x0, #63, 2f
+    add x20, x23, #1
+    b 1b
+2:  mov x21, x23
+    b 1b
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ex_tomb_scan_cb(x0 = const DB_ROW *row, x1 = frame_sp):
+// Fallback scan of `issues` table when idx_issues_status is damaged (add_db_page_issues_status).
+.p2align 2
+ex_tomb_scan_cb:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL, [sp, #56..79] = DB_ROW copy, [sp, #80..95] = STR id, [sp, #96..111] = DATE, [sp, #112] = days
+    mov x19, x1                     // frame_sp
+    mov x20, x0                     // row
+    mov x1, #7                      // status
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    cmp x1, #9
+    b.ne 8f
+    ADDR x1, ex_s_tombstone
+    mov x2, #9
+    bl ex_bytes_eq
+    cbz x0, 8f
+    // Copy *row into [sp, #56] and check same rules as ex_tomb_cb
+    ldp x9, x10, [x20]
+    ldr x11, [x20, #16]
+    stp x9, x10, [sp, #56]
+    str x11, [sp, #72]
+    add x0, sp, #56
+    mov x1, #0                      // id
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    stp x0, x1, [sp, #80]
+    ADDR x2, ex_s_wisp
+    mov x3, #6
+    bl SYM(k_has)
+    cbnz x0, 8f
+    add x0, sp, #56
+    mov x1, #33                     // ephemeral
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cbz x9, 1f
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + DV_INT)]
+    cbnz x9, 8f
+1:  mov x9, #1
+    str x9, [x19, #XF_SORT]
+    add x0, sp, #112
+    bl SYM(setup_retention_days)
+    cbz x0, 2f
+    ldr x9, [sp, #112]
+    cbz x9, 2f
+    lsr x10, x9, #20
+    cbnz x10, 9f
+    add x0, sp, #56
+    mov x1, #24
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cbz x9, 2f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    add x2, sp, #96
+    bl SYM(date_read)
+    cbnz x0, 9f
+    ldr x9, [sp, #112]
+    mov x10, #0x5180
+    movk x10, #1, lsl #16
+    mul x9, x9, x10
+    ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_NOW_SEC]
+    sub x10, x10, x9
+    ldr x9, [sp, #96]
+    cmp x9, x10
+    b.le 9f
+2:  ldp x0, x1, [x19, #XF_OLD_HASH]
+    ldr x2, [x19, #XF_RECS]
+    mov x3, #LR_SIZE
+    add x4, sp, #80
+    bl ex_is_in
+    cbnz x0, 8f
+    ldp x0, x1, [x19, #XF_CH_HASH]
+    ldr x2, [x19, #XF_CH_RECS]
+    mov x3, #CH_SIZE
+    add x4, sp, #80
+    bl ex_is_in
+    cbnz x0, 8f
+    ldp x0, x1, [x19, #XF_OMIT]
+    add x2, sp, #80
+    bl ex_omitted_has
+    cbz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
 ex_tomb_cb:
     stp x29, x30, [sp, #-128]!
     mov x29, sp
@@ -2705,7 +2947,7 @@ ex_tomb_cb:
     sub x10, x10, x9
     ldr x9, [sp, #96]
     cmp x9, x10
-    b.le 9f
+    b.le 3f
 2:  ldp x0, x1, [x19, #XF_OLD_HASH]
     ldr x2, [x19, #XF_RECS]
     mov x3, #LR_SIZE
@@ -2717,7 +2959,50 @@ ex_tomb_cb:
     mov x3, #CH_SIZE
     add x4, sp, #80
     bl ex_is_in
+    cbnz x0, 8f
+    ldp x0, x1, [x19, #XF_OMIT]
+    add x2, sp, #80
+    bl ex_omitted_has
     cbz x0, 9f
+    b 8f
+3:  // Expired tombstone: safe no-op (besides XF_SORT=1) if already absent from old, changed, and jsonl_row_hashes
+    ldr x9, [x19, #XF_SKIP_CERT]
+    cbz x9, 9f
+    ldp x0, x1, [x19, #XF_OLD_HASH]
+    ldr x2, [x19, #XF_RECS]
+    mov x3, #LR_SIZE
+    add x4, sp, #80
+    bl ex_is_in
+    cbnz x0, 9f
+    ldp x0, x1, [x19, #XF_CH_HASH]
+    ldr x2, [x19, #XF_CH_RECS]
+    mov x3, #CH_SIZE
+    add x4, sp, #80
+    bl ex_is_in
+    cbnz x0, 9f
+    ldr x0, [x19, #XF_DB]
+    add x1, sp, #112                // reuse [sp, #112..127] for { ptrs, cnt }
+    bl ex_receipts_json
+    cbnz x0, 9f
+    ldp x20, x9, [sp, #112]         // ptrs, hi = cnt
+    mov x10, #0                     // lo
+31: cmp x10, x9
+    b.hs 8f                         // absent from receipts too -> already pruned!
+    add x11, x10, x9
+    lsr x11, x11, #1
+    ldr x0, [x20, x11, lsl #3]
+    add x1, sp, #80
+    stp x9, x10, [sp, #96]
+    str x11, [sp, #112]
+    bl SYM(k_compare)
+    ldp x9, x10, [sp, #96]
+    ldr x11, [sp, #112]
+    cbz x0, 9f                      // still has receipt -> needs removal -> NOT_MINE
+    tbz x0, #63, 32f
+    add x10, x11, #1
+    b 31b
+32: mov x9, x11
+    b 31b
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -2737,7 +3022,12 @@ FN(export_file)
     b SYM(export_file_db)
 END(export_file)
 
-// Stack layout for export_file_db (256 bytes):
+FN(export_file_db_certified)
+    mov x5, #1
+    b ex_file_db_impl
+END(export_file_db_certified)
+
+// Stack layout for export_file_db (272 bytes):
 //   [sp, #96]  = const STR *old
 //   [sp, #104] = const ISSUE *const *changed
 //   [sp, #112] = uint64_t count
@@ -2756,8 +3046,12 @@ END(export_file)
 //   [sp, #224] = uint64_t byp_cnt
 //   [sp, #232] = const DB *db
 //   [sp, #240] = the receipts of the lines, #248 = their number, #256 = does a line change?
+//   [sp, #264] = the ids that the import left out, #272 = their number
+//   [sp, #280] = skip_cert (0 for export_file_db, 1 for export_file_db_certified)
 FN(export_file_db)
-    stp x29, x30, [sp, #-272]!
+    mov x5, #0
+ex_file_db_impl:
+    stp x29, x30, [sp, #-288]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -2772,6 +3066,7 @@ FN(export_file_db)
     str x2, [sp, #112]              // count
     str x4, [sp, #120]              // out
     str x3, [sp, #232]              // db
+    str x5, [sp, #XF_SKIP_CERT]
     stp xzr, xzr, [sp, #128]        // ch_recs, ch_hash
     stp xzr, xzr, [sp, #144]        // ch_mask, need_sort
     stp xzr, xzr, [sp, #160]        // recs, rec_cnt
@@ -2779,7 +3074,9 @@ FN(export_file_db)
     stp xzr, xzr, [sp, #216]        // byp_arr, byp_cnt
     stp xzr, xzr, [sp, #240]
     str xzr, [sp, #256]
+    stp xzr, xzr, [sp, #264]        // XF_OMIT, XF_OMIT_CNT
     cbz x3, .Lef_no_receipts
+    cbnz x5, .Lef_no_receipts
     mov x0, x3
     add x1, sp, #240
     bl ex_receipts
@@ -3084,6 +3381,8 @@ FN(export_file_db)
 
     ldr x9, [sp, #232]
     cbz x9, .Lef_certified
+    ldr x9, [sp, #XF_SKIP_CERT]
+    cbnz x9, .Lef_certified
     ldp x0, x1, [sp, #240]
     mov x2, x19
     mov x3, x26
@@ -3155,10 +3454,17 @@ FN(export_file_db)
 .Lef_append_new:
     ldr x0, [sp, #232]
     cbz x0, .Lef_no_tombs
+    ldr x9, [sp, #XF_SKIP_CERT]
+    cbnz x9, .Lef_chk_tombs
     ldr x9, [sp, #168]              // a line for each receipt
     ldr x10, [sp, #248]
     cmp x9, x10
     b.ne .Lef_fail
+.Lef_chk_tombs:
+    add x1, sp, #XF_OMIT
+    bl ex_omitted_json
+    cbnz x0, .Lef_fail
+    ldr x0, [sp, #232]
     ldr w1, [x0, #DB_ROOT_IDX_ISSUES_STATUS]
     cbz w1, .Lef_fail
     ADDR x2, ex_s_tombstone
@@ -3166,6 +3472,18 @@ FN(export_file_db)
     ADDR x4, ex_tomb_cb
     mov x5, sp
     bl SYM(index_seek)
+    cbz x0, .Lef_no_tombs
+    // If idx_issues_status itself is damaged, fall back to scanning DB_ROOT_ISSUES
+    ldr x0, [sp, #232]
+    ldr w1, [x0, #DB_ROOT_IDX_ISSUES_STATUS]
+    mov w2, #1
+    bl SYM(root_check)
+    cbz x0, .Lef_fail               // index was sound -> ex_tomb_cb genuinely refused
+    ldr x0, [sp, #232]
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    ADDR x2, ex_tomb_scan_cb
+    mov x3, sp
+    bl SYM(tree_walk)
     cbnz x0, .Lef_fail
 .Lef_no_tombs:
     ldr x19, [sp, #112]             // count
@@ -3308,7 +3626,7 @@ FN(export_file_db)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #272
+    ldp x29, x30, [sp], #288
     ret
 END(export_file_db)
 
@@ -4127,7 +4445,107 @@ FN(export_certify_incremental)
     b .Lci_ck_l
 
 .Lci_ok:
+    // Compute source_has_unimported_changes = (published != baseline_after):
+    // Returns 0 if every non-changed entry matches between current and baseline (and counts match),
+    // or 2 if any untouched line differs, was added, or was removed.
+    ldr x19, [sp, #192]             // cur_recs
+    ldr x20, [sp, #200]             // cur_cnt
+    mov x21, #0                     // i over cur_recs
+    mov x22, #0                     // cur_unmatched count
+.Lci_u_cur:
+    cmp x21, x20
+    b.hs .Lci_u_base_init
+    mov x9, #EC_SIZE
+    madd x23, x21, x9, x19          // EC *rec
+    // Binary search rec->EC_ID in sorted item_ptrs[0..count)
+    ldr x24, [sp, #184]             // item_ptrs
+    mov x25, #0                     // lo
+    ldr x26, [sp, #112]             // hi = count
+.Lci_u_ci:
+    cmp x25, x26
+    b.hs .Lci_u_chk_b
+    add x27, x25, x26
+    lsr x27, x27, #1
+    ldr x0, [x24, x27, lsl #3]
+    mov x1, x23
+    bl SYM(k_compare)
+    cbz x0, .Lci_u_cur_n            // in changed[] -> skip
+    tbz x0, #63, 1f
+    add x25, x27, #1
+    b .Lci_u_ci
+1:  mov x26, x27
+    b .Lci_u_ci
+.Lci_u_chk_b:
+    // Not in changed[]: must exist in baseline with matching 64-byte hex
+    add x22, x22, #1
+    ldp x24, x26, [sp, #136]        // baseline ptrs, hi = rcpt_cnt
+    mov x25, #0                     // lo
+.Lci_u_cb:
+    cmp x25, x26
+    b.hs .Lci_ok_unimp              // absent from baseline -> unimported!
+    add x27, x25, x26
+    lsr x27, x27, #1
+    ldr x0, [x24, x27, lsl #3]      // &kv->key
+    mov x1, x23
+    bl SYM(k_compare)
+    cbz x0, .Lci_u_cb_f
+    tbz x0, #63, 2f
+    add x25, x27, #1
+    b .Lci_u_cb
+2:  mov x26, x27
+    b .Lci_u_cb
+.Lci_u_cb_f:
+    ldr x9, [x24, x27, lsl #3]      // JSONV_KV *kv
+    ldp x0, x10, [x9, #24]          // val.a, val.b
+    cmp x10, #64
+    b.ne .Lci_ok_unimp
+    add x1, x23, #EC_HEX
+    mov x2, #64
+    bl SYM(k_equal)
+    cbz x0, .Lci_ok_unimp
+.Lci_u_cur_n:
+    add x21, x21, #1
+    b .Lci_u_cur
+
+.Lci_u_base_init:
+    // Count baseline entries not in changed[]
+    ldp x19, x20, [sp, #136]        // baseline ptrs, rcpt_cnt
+    mov x21, #0                     // j
+    mov x23, #0                     // base_unmatched
+.Lci_u_bl:
+    cmp x21, x20
+    b.hs .Lci_u_done
+    ldr x28, [x19, x21, lsl #3]     // JSONV_KV *kv (key at offset 0)
+    ldr x24, [sp, #184]             // item_ptrs
+    mov x25, #0                     // lo
+    ldr x26, [sp, #112]             // hi = count
+.Lci_u_bi:
+    cmp x25, x26
+    b.hs .Lci_u_b_inc
+    add x27, x25, x26
+    lsr x27, x27, #1
+    ldr x0, [x24, x27, lsl #3]
+    mov x1, x28
+    bl SYM(k_compare)
+    cbz x0, .Lci_u_bn               // in changed[] -> skip
+    tbz x0, #63, 3f
+    add x25, x27, #1
+    b .Lci_u_bi
+3:  mov x26, x27
+    b .Lci_u_bi
+.Lci_u_b_inc:
+    add x23, x23, #1
+.Lci_u_bn:
+    add x21, x21, #1
+    b .Lci_u_bl
+
+.Lci_u_done:
+    cmp x22, x23
+    b.ne .Lci_ok_unimp
     mov x0, #0
+    b .Lci_ret
+.Lci_ok_unimp:
+    mov x0, #2
     b .Lci_ret
 .Lci_fail:
     mov x0, #NOT_MINE

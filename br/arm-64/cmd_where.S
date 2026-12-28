@@ -4,6 +4,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "db.h"
+#include "hold.h"
 #include "line.h"
 #include "panel.h"
 
@@ -64,6 +65,7 @@ TEXT_LIT wh_id, "id"
 TEXT_LIT wh_git, ".git"
 wh_git_name: .asciz ".git"
 wh_env_jsonl: .asciz "BEADS_JSONL="
+wh_env_cache: .asciz "BEADS_CACHE_DIR="
 wh_key: .asciz "issue_prefix"
 wh_key_short: .asciz "prefix"
 TEXT_LIT wh_bad_1, "Configuration error: issue_prefix "
@@ -85,6 +87,7 @@ wh_merges:
     .byte 21
     .ascii "sync_merge_pending_v2"
     .byte 0
+wh_s_wlock: .asciz "/.write.lock"
 
 RELRO
 .p2align 3
@@ -113,8 +116,11 @@ FN(cmd_where)
     cbnz x0, 9f
     add x0, x19, #WH_SETUP
     bl SYM(setup_open)
-    cbnz x0, 9f
-    add x0, x19, #WH_SETUP
+    cbz x0, 05f
+    mov x0, x19
+    bl wh_ro_lock_fault
+    b 9f
+05: add x0, x19, #WH_SETUP
     bl SYM(read_watch)
     mov x0, x19
     bl wh_places
@@ -241,6 +247,80 @@ FN(cmd_where)
     ldp x29, x30, [sp], #48
     ret
 END(cmd_where)
+
+// wh_ro_lock_fault(x0 = WH *) -> >0 (emitted CONFIG_ERROR when .beads/ is unwritable and .write.lock is absent), or NOT_MINE.
+.p2align 2
+wh_ro_lock_fault:
+    sub sp, sp, #(64 + H_SIZE + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    ldr x10, [x9, #CTX_FLAGS]
+    tbnz x10, #1, 9f                // F_NO_DB
+    ldr x20, [x19, #(WH_SETUP + SU_DIR)]
+    cbz x20, 9f
+    ldr x21, [x19, #(WH_SETUP + SU_DIR + 8)]
+    cbz x21, 9f
+    ldr x9, [x19, #(WH_SETUP + SU_JSONL)]
+    cbz x9, 9f
+    mov x0, x20
+    add x1, sp, #(48 + H_SIZE)
+    bl SYM(sys_stat)
+    tbnz x0, #63, 9f
+#ifdef OS_MAC
+    ldrh w9, [sp, #(48 + H_SIZE + STAT_MODE_OFF)]
+#else
+    ldr w9, [sp, #(48 + H_SIZE + STAT_MODE_OFF)]
+#endif
+    tst w9, #0200
+    b.ne 9f
+    add x0, x21, #16
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    b 1b
+2:  ADDR x11, wh_s_wlock
+    add x12, x22, x21
+3:  ldrb w10, [x11], #1
+    strb w10, [x12], #1
+    cbnz w10, 3b
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #(48 + H_SIZE)
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 9f
+    add x0, x19, #WH_SETUP
+    mov x1, #HOLD_TWO
+    add x2, sp, #48
+    bl SYM(hold_take)
+    cbnz x0, 4f
+    add x0, sp, #48
+    bl SYM(hold_drop)
+    b 9f
+4:  cmn x0, #1
+    b.eq 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + H_SIZE + STAT_STRUCT)
+    ret
 
 // int64_t where_places(const SETUP *setup, STR out[SAYS]): all of them but the prefix. 0 or NOT_MINE
 FN(where_places)
@@ -614,17 +694,19 @@ wh_same:
     ret
 
 // wh_database(WH): the database's path. 0 or NOT_MINE
-//   x19 WH  x20 what --db says, or 0  x21 its length
+//   x19 WH  x20 what --db says, or 0  x21 its length  x22 1 if --db given
 .p2align 2
 wh_database:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    stp x21, x22, [sp, #32]
     mov x19, x0
     mov w0, #OPT_DB
     bl SYM(line_global)
     mov x20, x0
+    cmp x0, #0
+    cset x22, ne
     cbnz x0, 1f
     ldr x20, [x19, #(WH_SETUP + SU_DB)]
 1:  mov x0, x20
@@ -638,7 +720,14 @@ wh_database:
     cbz w9, 3f
     add x21, x21, #1
     b 2b
-3:  mov x0, x20
+3:  // When BEADS_CACHE_DIR is set (without --db), br's canonicalize_lossy returns raw "<cache>/beads.db" verbatim when absent!
+    cbnz x22, 31f
+    ADDR x0, wh_env_cache
+    bl SYM(env_find)
+    cbz x0, 31f
+    ldrb w9, [x0]
+    cbnz w9, 55f
+31: mov x0, x20
     mov x1, x21
     bl wh_split
     cbz x0, 5f
@@ -647,13 +736,17 @@ wh_database:
     add x2, x19, #WH_DB
     bl wh_beside
     cbz x0, 9f
+    // If parent dir doesn't exist and path is already absolute (e.g. canonical beads_dir + relative BD_DB), keep verbatim!
+    ldrb w9, [x20]
+    cmp w9, #'/'
+    b.eq 55f
 4:  mov x0, #NOT_MINE
     b 9f
 5:  ldr w9, [x19, #(WH_SETUP + SU_HAS_JSONL)]
     cbz w9, 4b                      // `--db new.db`: how the other path is spelled then depends on more
-    stp x20, x21, [x19, #WH_DB]
+55: stp x20, x21, [x19, #WH_DB]
     mov x0, #0
-9:  ldr x21, [sp, #32]
+9:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -724,6 +817,11 @@ wh_jsonl:
     add x2, x19, #WH_JSONL
     bl wh_beside
     cbz x0, 9f
+    ldrb w9, [x20]
+    cmp w9, #'/'
+    b.ne 7f
+    stp x20, x21, [x19, #WH_JSONL]
+    b 8f
 7:  mov x0, #NOT_MINE
     b 9f
 8:  mov x0, #0

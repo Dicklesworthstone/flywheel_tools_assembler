@@ -1946,9 +1946,7 @@ co_compute:
     cmp x24, x20
     b.hs .Lcc_ws_done
 
-    // Skip wisps (jsonl_read drops them; DB may still have IB_WISP)
     ldr w25, [x23, #I_BITS]
-    tbnz w25, #2, .Lcc_ws_next      // IB_WISP
 
     // workspace.blocked: any non-wisp issue with (bmarks[i] & 3) != 0
     ldr x9, [x19, #CS_BMARKS]
@@ -2007,7 +2005,9 @@ co_compute:
     str x9, [x19, #CS_WS_CLOSED]
 
 5:  // workspace.ready: !pinned && !wisp-id && !(bmarks & 3) && status in rdy_st && defer <= ready_now
-    tbnz w25, #0, 6f                // IB_PINNED
+    mov w9, #(IB_PINNED | IB_WISP)
+    tst w25, w9
+    b.ne 6f
     tst w26, #3
     b.ne 6f
     ldp x0, x1, [x23, #I_ID]
@@ -2797,8 +2797,6 @@ co_emit_cap_json:
     mov x27, #0                     // i
 2:  cmp x27, x26
     b.hs 8f
-    ldr w9, [x25, #I_BITS]
-    tbnz w9, #2, 7f                 // IB_WISP
 
     // Issue status -> trimmed ascii lower in [sp, #112]
     mov x0, x25

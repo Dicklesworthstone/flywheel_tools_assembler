@@ -2212,7 +2212,16 @@ FN(ddb_open_walk)
     bl ddb_find_idx_spec
     cbz x0, 859f
     mov x23, x0                     // spec
-    mov x0, x20
+    // For schema < 19, sqlite_autoindex_dependencies_1 has 2-col PK (issue_id, depends_on_id)
+    ldr w9, [x20, #DDB_EFF_UVER]
+    cmp w9, #19
+    b.hs 852f
+    ldr x9, [x23, #0]
+    ADDR x10, ddb_in_23
+    cmp x9, x10
+    b.ne 852f
+    ADDR x23, ddb_dep_pk2_spec
+852: mov x0, x20
     ldr x1, [x23, #8]               // tbl_cstr
     bl ddb_find_table
     cbz x0, 859f
@@ -10205,6 +10214,9 @@ ddb_null_specs:
 .endm
 
 .p2align 3
+ddb_dep_pk2_spec:
+    IDX_SPEC ddb_in_23, ddb_s_dependencies,  2, TAKES_ALL,       0, 1
+
 ddb_indexes_tbl:
     IDX_SPEC ddb_in_01, ddb_s_blocked_cache, 1, TAKES_ALL,       2
     IDX_SPEC ddb_in_02, ddb_s_blocked_cache, 1, TAKES_ALL,       0

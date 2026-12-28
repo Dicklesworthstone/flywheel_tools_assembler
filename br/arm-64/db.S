@@ -4,6 +4,7 @@
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
+#include "line.h"
 #include "db.h"
 
 #define S_IFMT  0xf000
@@ -27,15 +28,19 @@
 #define BF_SIZE  32
 
 // Schema walk context (passed to L_schema_cb)
-#define SC_DB     0   // DB *
-#define SC_BITMAP 8   // uint8_t *
-#define SC_NAMES  16  // STR * (73 entries)
-#define SC_COUNT  24  // uint64_t
-#define SC_BUF    32  // uint8_t * (4096-byte scratch buffer for sha256 input)
-#define SC_OLD    40  // u64: 1 for an older schema
-#define SC_SIZE   48
-#define SC_ROWS   48  // DB_VAL[5] of each row, for an older schema only
-#define SC_ROW    (5 * DV_SIZE)
+#define SC_DB          0   // DB *
+#define SC_BITMAP      8   // uint8_t * (rootpage uniqueness bitmap)
+#define SC_NAMES       16  // STR * (seen names)
+#define SC_COUNT       24  // uint64_t (total recorded non-trigger rows)
+#define SC_BUF         32  // uint8_t * (4096-byte scratch buffer for sha256 input)
+#define SC_OLD         40  // u64: 1=older schema, 2=v19 --no-db, 3=v19 normal
+#define SC_ROWS        48  // DB_VAL[5] * (up to OLD_MOST rows)
+#define SC_OWN         56  // uint64_t (count of L_own_rows matched)
+#define SC_ADDED       64  // uint64_t (count of added user indexes)
+#define SC_ADDED_ROOTS 72  // uint32_t * (up to OLD_MOST rootpages of added indexes)
+#define SC_ADDED_FLAGS 80  // uint64_t (bit 0 = flush-unsafe tbl, bit 1 = add-unsafe tbl)
+#define SC_SIZE        96
+#define SC_ROW         (5 * DV_SIZE)
 
 TEXT
 
@@ -255,11 +260,11 @@ L_check_header:
 3:  // largest_root_btree_page at 52: must be 0
     ldr w3, [x0, #52]
     cbnz w3, 9f
-    // text encoding at 56: must be 1 (UTF-8)
+    // text encoding at 56: must be 0 or 1 (UTF-8; store.rt:1633)
     ldr w3, [x0, #56]
     rev w3, w3
     cmp w3, #1
-    b.ne 9f
+    b.hi 9f
     // engine version at 72: must be <= 1
     ldr w3, [x0, #72]
     rev w3, w3
@@ -305,8 +310,141 @@ L_bit_set:
     strb w12, [x0, x9]
     ret
 
-// L_tree_cb(const DB_ROW *row, uint64_t more[3]): a row of the schema. more: the DB, the bitmap that gets the row's root page, and whether
-// that page has to be sound. 0 or NOT_MINE.
+// L_str_eq_lit(x0 = p, x1 = n, x2 = lit, x3 = lit_len) -> 1 if equal, else 0 (leaf)
+.p2align 2
+L_str_eq_lit:
+    cmp x1, x3
+    b.ne 9f
+    mov x4, #0
+1:  cmp x4, x1
+    b.hs 8f
+    ldrb w5, [x0, x4]
+    ldrb w6, [x2, x4]
+    cmp w5, w6
+    b.ne 9f
+    add x4, x4, #1
+    b 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+RODATA
+L_tc_s_config:      .ascii "config"
+L_tc_s_occ:         .ascii "capacity_occupancy"
+L_tc_s_dep_auto:    .ascii "sqlite_autoindex_dependencies_1"
+L_tc_s_dep_iss:     .ascii "idx_dependencies_issue"
+L_tc_s_dep_on:      .ascii "idx_dependencies_depends_on"
+L_tc_s_iss_stat:    .ascii "idx_issues_status"
+L_tc_s_lbl_auto:    .ascii "sqlite_autoindex_labels_1"
+L_tc_s_cmt_cr:      .ascii "idx_comments_created_at"
+TEXT
+
+// L_tree_skip(x0 = mode, x1 = name_p, x2 = name_n, x3 = tbl_p, x4 = tbl_n) -> 1 if this root header may be skipped
+.p2align 2
+L_tree_skip:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // mode
+    mov x20, x1                     // name_p
+    mov x21, x2                     // name_n
+    mov x22, x3                     // tbl_p
+    mov x23, x4                     // tbl_n
+
+    cmp x19, #2                     // Use::Import (!has_links)
+    b.eq 20f
+    cmp x19, #3                     // Use::Import (has_links)
+    b.eq 20f
+    cmp x19, #4                     // Use::Add (comments add)
+    b.eq 40f
+    cmp x19, #5                     // Non-comment mutation
+    b.eq 50f
+    b 9f
+
+20: // Use::Import: skip tbl in {"config", "capacity_occupancy"}
+    mov x0, x22
+    mov x1, x23
+    ADDR x2, L_tc_s_config
+    mov x3, #6
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x22
+    mov x1, x23
+    ADDR x2, L_tc_s_occ
+    mov x3, #18
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    cmp x19, #3
+    b.eq 9f
+    // !has_links: also skip sqlite_autoindex_dependencies_1 & idx_dependencies_issue
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_dep_auto
+    mov x3, #31
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_dep_iss
+    mov x3, #22
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    b 9f
+
+40: // Use::Add (comments add): skip config*, idx_issues_status, dep indexes, sqlite_autoindex_labels_1
+    mov x0, x22
+    mov x1, x23
+    ADDR x2, L_tc_s_config
+    mov x3, #6
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_iss_stat
+    mov x3, #17
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_dep_auto
+    mov x3, #31
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_dep_iss
+    mov x3, #22
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_lbl_auto
+    mov x3, #25
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    b 9f
+
+50: // Non-comment mutations: skip idx_comments_created_at
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_tc_s_cmt_cr
+    mov x3, #23
+    bl L_str_eq_lit
+    cbnz x0, 8f
+9:  mov x0, #0
+    b 10f
+8:  mov x0, #1
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// L_tree_cb(const DB_ROW *row, uint64_t more[3]): a row of the schema. more: the DB, the bitmap that gets the row's root page, and mode
+// (0=freelist only, 1=strict all 73, 2=Use::Import no links, 3=Use::Import with links, 4=Use::Add, 5=non-comment write). 0 or NOT_MINE.
 .p2align 2
 L_tree_cb:
     stp x29, x30, [sp, #-176]!
@@ -332,10 +470,23 @@ L_tree_cb:
     bl L_bit_set
     ldr x9, [x19, #16]
     cbz x9, 8f
-    ldr x9, [sp, #(40 + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
+    ldr x10, [sp, #(40 + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
     b.ne 9f
-    ldr x9, [sp, #(40 + DV_PTR)]
+    cmp x9, #1
+    b.eq 7f
+    ldr x10, [sp, #(40 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x10, [sp, #(40 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 9f
+    mov x0, x9
+    ldp x1, x2, [sp, #(40 + 1 * DV_SIZE + DV_PTR)]
+    ldp x3, x4, [sp, #(40 + 2 * DV_SIZE + DV_PTR)]
+    bl L_tree_skip
+    cbnz x0, 8f
+7:  ldr x9, [sp, #(40 + DV_PTR)]
     ldrb w9, [x9]
     cmp w9, #'i'                    // "index", or else "table"
     cset w2, eq
@@ -1816,7 +1967,27 @@ L_schema_cb:
     ldr x22, [x21, #(3*DV_SIZE + DV_INT)]   // x22 = rootpage
     ldr x23, [x19, #SC_DB]                  // x23 = db
     ldr x0, [x19, #SC_OLD]
-    cbz x0, 0f
+    cmp x0, #2
+    b.ne 00f
+    // Under --no-db (SC_OLD == 2): triggers (rootpage == 0) are ignored by br (store.rt:2924)
+    cbnz x22, 0f
+    ldr x0, [x21, #(0*DV_SIZE + DV_LEN)]
+    cmp x0, #7
+    b.ne 9f
+    ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]
+    ADDR x1, L_s_trigger
+    mov x2, #7
+    bl L_mem_eq
+    cbz x0, 9f
+    ldr x0, [x21, #(4*DV_SIZE + DV_TYPE)]
+    cbz x0, 7f
+    cmp x0, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x0, [x21, #(4*DV_SIZE + DV_LEN)]
+    cbz x0, 9f
+    b 7f
+00: cmp x0, #1
+    b.ne 0f
     cbnz x22, 0f
     ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]    // only a view has no page
     ldr x1, [x21, #(0*DV_SIZE + DV_LEN)]
@@ -1928,13 +2099,39 @@ L_schema_cb:
     ldr x0, [sp, #240]
     rev x0, x0
     bl L_bsearch_own
-    cbnz x0, 611f
+    cbz x0, 610f
+    ldr x9, [x19, #SC_OWN]
+    add x9, x9, #1
+    str x9, [x19, #SC_OWN]
+    mov x28, #1                     // is_own = 1
+    b 611f
+610:
+    mov x28, #0                     // is_own = 0
     ldr x9, [x19, #SC_OLD]
     cbz x9, 9f
+    cmp x9, #1
+    b.ne 6105f
     ldr x0, [sp, #240]
     rev x0, x0
     bl L_bsearch_old
     cbz x0, 9f
+    b 611f
+6105:
+    // SC_OLD == 2 (--no-db) or 3 (normal v19): permit plain user-added indexes (store.rt::is_added_index)
+    mov x0, x21
+    bl L_is_added_index
+    cbz x0, 9f
+    ldr x9, [x19, #SC_ADDED]
+    ldr x10, [x19, #SC_ADDED_ROOTS]
+    str w22, [x10, x9, lsl #2]
+    add x9, x9, #1
+    str x9, [x19, #SC_ADDED]
+    ldp x0, x1, [x21, #(2*DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x21, #(4*DV_SIZE + DV_PTR)]
+    bl L_added_tbl_flags
+    ldr x9, [x19, #SC_ADDED_FLAGS]
+    orr x9, x9, x0
+    str x9, [x19, #SC_ADDED_FLAGS]
 611:
     ldr x9, [x19, #SC_OLD]
     cbz x9, 613f
@@ -1950,6 +2147,7 @@ L_schema_cb:
     cmp x10, #SC_ROW
     b.lo 612b
 613:
+    cbz x28, 7f                     // added user index cannot be one of br's 35 tracked schema objects
     // Match against our 35 tracked schema objects
     // Determine is_table (col0 == "table") vs is_index (col0 == "index")
     ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]
@@ -2193,32 +2391,63 @@ FN(db_open_image)
     ldr x2, [x20, #DB_USABLE]
     cmp x1, x2
     b.ne 9f
-    // user_version at offset 60 MUST be 19
+    // user_version at offset 60 MUST be 19 (except `br info --no-db` which displays non-zero schema versions)
     ldr w0, [x21, #60]
     rev w0, w0
     cmp w0, #SCHEMA_VER
+    b.eq 601f
+    cbz w0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 9f
+    mov x27, x0
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_INFO
     b.ne 9f
-    str w0, [x20, #DB_USER_VERSION]
+    mov w0, w27
+601: str w0, [x20, #DB_USER_VERSION]
     // schema_cookie at offset 40
     ldr w0, [x21, #40]
     rev w0, w0
     str w0, [x20, #DB_SCHEMA_COOKIE]
 
-    // 11. Walk sqlite_master (root = 1) with shared page bitmap
+    // 11. Walk sqlite_master (root = 1) with separate schema-page bitmap and row-rootpage bitmap
     ldr x0, [x20, #DB_PAGE_COUNT]
     add x0, x0, #8
-    lsr x0, x0, #3
+    lsr x24, x0, #3                 // x24 = bmp_bytes
+    mov x0, x24
     bl SYM(arena_alloc)
-    mov x22, x0                     // schema_bitmap
-    add x23, sp, #112               // SC *sctx
+    mov x22, x0                     // x22 = schema_pages_bmp
+    mov x0, x24
+    bl SYM(arena_alloc)
+    mov x25, x0                     // x25 = row_roots_bmp
+    mov x0, #SC_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0                     // x23 = SC *sctx
     str x20, [x23, #SC_DB]
-    str x22, [x23, #SC_BITMAP]
-    add x0, sp, #160                // seen_names[73]
+    str x25, [x23, #SC_BITMAP]
+    mov x0, #(OLD_MOST * 16)
+    bl SYM(arena_alloc)
     str x0, [x23, #SC_NAMES]
     str xzr, [x23, #SC_COUNT]
     add x0, sp, #1328               // sha_buf[4096]
     str x0, [x23, #SC_BUF]
-    str xzr, [x23, #SC_OLD]
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    mov x10, #3                     // normal v19
+    mov x11, #2                     // --no-db v19
+    tst x9, #F_NO_DB
+    csel x10, x11, x10, ne
+    str x10, [x23, #SC_OLD]
+    mov x0, #(OLD_MOST * SC_ROW)
+    bl SYM(arena_alloc)
+    str x0, [x23, #SC_ROWS]
+    str xzr, [x23, #SC_OWN]
+    str xzr, [x23, #SC_ADDED]
+    mov x0, #(OLD_MOST * 4)
+    bl SYM(arena_alloc)
+    str x0, [x23, #SC_ADDED_ROOTS]
+    str xzr, [x23, #SC_ADDED_FLAGS]
     mov x0, x20
     mov w1, #1
     ADDR x2, L_schema_cb
@@ -2227,7 +2456,7 @@ FN(db_open_image)
     bl L_tree_walk_impl
     cbnz x0, 9f
     // Must have seen all 73 OWN rows
-    ldr x0, [x23, #SC_COUNT]
+    ldr x0, [x23, #SC_OWN]
     cmp x0, #OWN_TOTAL
     b.ne 9f
     // Verify all 35 tracked rootpages (offsets 104..240) are non-zero
@@ -2237,7 +2466,85 @@ FN(db_open_image)
     add x1, x1, #4
     cmp x1, #(DB_ROOT_IDX_DEPS_TARGET_TYPE + 4)
     b.lo 61b
-    mov x0, #0
+
+    // Check overlap between sqlite_master pages (x22) and schema row rootpages (x25):
+    // Only labels.rootpage (!= 1, non-private-WAL) may alias a sqlite_master leaf page (store.rt:2964).
+    ldr w26, [x20, #DB_ROOT_LABELS]
+    lsr x27, x26, #3                // lbl_byte
+    and w9, w26, #7
+    mov w28, #1
+    lsl w28, w28, w9                // lbl_mask
+    mov x10, #0                     // has_lbl_alias
+    mov x11, #0                     // byte index
+62: cmp x11, x24
+    b.hs 63f
+    ldrb w12, [x22, x11]
+    ldrb w13, [x25, x11]
+    and w12, w12, w13
+    cbz w12, 625f
+    cmp x11, x27
+    b.ne 9f
+    tst w12, w28
+    b.eq 9f
+    bic w12, w12, w28
+    cbnz w12, 9f
+    mov x10, #1
+625: add x11, x11, #1
+    b 62b
+63: cbz x10, 64f
+    cmp w26, #1
+    b.eq 9f
+    ldr w9, [x20, #DB_FLAGS]
+    tbnz w9, #2, 9f                 // DBF_PRIVATE_WAL -> disallow labels aliasing schema
+    orr w9, w9, #DBF_LABELS_ALIAS
+    str w9, [x20, #DB_FLAGS]
+    ldr x9, [x23, #SC_OLD]
+    cmp x9, #2
+    b.eq 64f                        // --no-db allows labels alias directly
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY only (writes fail with 5-col payload error in damage.S)
+    b.ne 9f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_LABELS_AUTO]
+    ADDR x2, L_has_any_cb
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, 9f                     // sqlite_autoindex_labels_1 must be valid and empty (store.rt:3181)
+
+64: // If any user-added indexes were present: verify L_is_fitting, and for non---no-db verify witness & index roots
+    ldr x26, [x23, #SC_ADDED]
+    cbz x26, 66f
+    ldr x0, [x23, #SC_ROWS]
+    ldr x1, [x23, #SC_COUNT]
+    bl L_is_fitting
+    cbz x0, 9f
+    ldr w9, [x20, #DB_FLAGS]
+    orr w9, w9, #DBF_ADDED_IDX
+    ldr x10, [x23, #SC_ADDED_FLAGS]
+    tbz x10, #0, 641f
+    orr w9, w9, #DBF_ADDED_FLUSH_UNSAFE
+641: tbz x10, #1, 642f
+    orr w9, w9, #DBF_ADDED_ADD_UNSAFE
+642: str w9, [x20, #DB_FLAGS]
+    ldr x9, [x23, #SC_OLD]
+    cmp x9, #2
+    b.eq 66f                        // --no-db skips witness check (sync_flush_db_indexed_no_db, add_db_indexed_no_db)
+    mov x0, x20
+    bl L_check_witness
+    cbnz x0, 9f
+    ldr x27, [x23, #SC_ADDED_ROOTS]
+    mov x28, #0
+65: cmp x28, x26
+    b.hs 66f
+    mov x0, x20
+    ldr w1, [x27, x28, lsl #2]
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 9f
+    add x28, x28, #1
+    b 65b
+
+66: mov x0, #0
     b 8f
 9:  mov x0, #NOT_MINE
 8:  ldp x27, x28, [sp, #80]
@@ -2618,12 +2925,14 @@ END(rows_check)
 // first page of its own, and they fit each other, else NOT_MINE. `br`'s engine reads all of the schema before anything else, and fails at a
 // row that it can't read
 FN(db_old_schema)
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-144]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..87] = SC_*
+    // [sp, #32..127] = SC_* (96 bytes)
     mov x19, x0
     add x20, sp, #32
+    stp xzr, xzr, [x20, #SC_OWN]
+    stp xzr, xzr, [x20, #SC_ADDED_ROOTS]
     ldr x0, [x19, #DB_PAGE_COUNT]
     add x0, x0, #8
     lsr x0, x0, #3
@@ -2655,9 +2964,420 @@ FN(db_old_schema)
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #144
     ret
 END(db_old_schema)
+
+// ============================================================================
+// User-added index validation (store.rt::is_added_index, WITNESS) and alias helpers
+// ============================================================================
+
+// L_is_ident(x0=p, x1=n) -> 1 if [a-z][a-z0-9_]*, else 0.
+.p2align 2
+L_is_ident:
+    cbz x1, 9f
+    ldrb w9, [x0]
+    sub w9, w9, #'a'
+    cmp w9, #26
+    b.hs 9f
+    mov x10, #1
+1:  cmp x10, x1
+    b.hs 8f
+    ldrb w9, [x0, x10]
+    sub w11, w9, #'a'
+    cmp w11, #26
+    b.lo 2f
+    sub w11, w9, #'0'
+    cmp w11, #10
+    b.lo 2f
+    cmp w9, #'_'
+    b.ne 9f
+2:  add x10, x10, #1
+    b 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// L_is_digits(x0=p, x1=n) -> 1 if [0-9]+, else 0.
+.p2align 2
+L_is_digits:
+    cbz x1, 9f
+    mov x10, #0
+1:  cmp x10, x1
+    b.hs 8f
+    ldrb w9, [x0, x10]
+    sub w9, w9, #'0'
+    cmp w9, #10
+    b.hs 9f
+    add x10, x10, #1
+    b 1b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// L_is_sql_word(x0=p, x1=n) -> 1 if in store.rt WORDS[58], else 0.
+.p2align 2
+L_is_sql_word:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, L_sql_words
+1:  ldrb w22, [x21], #1
+    cbz w22, 9f
+    cmp x22, x20
+    b.ne 2f
+    mov x0, x19
+    mov x1, x21
+    mov x2, x20
+    bl L_mem_eq
+    cbnz x0, 8f
+2:  add x21, x21, x22
+    b 1b
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// L_is_added_index(x0=DB_VAL vals[5]) -> 1 if plain CREATE INDEX name ON tbl(col,...), else 0.
+.p2align 2
+L_is_added_index:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0
+    // col0 == "index"
+    ldr x9, [x19, #(0*DV_SIZE + DV_LEN)]
+    cmp x9, #5
+    b.ne 9f
+    ldr x0, [x19, #(0*DV_SIZE + DV_PTR)]
+    ADDR x1, L_s_index
+    mov x2, #5
+    bl L_mem_eq
+    cbz x0, 9f
+    // col1 (name): is_ident && !is_sql_word
+    ldp x20, x21, [x19, #(1*DV_SIZE + DV_PTR)]
+    mov x0, x20
+    mov x1, x21
+    bl L_is_ident
+    cbz x0, 9f
+    mov x0, x20
+    mov x1, x21
+    bl L_is_sql_word
+    cbnz x0, 9f
+    // col4 (sql): non-empty TEXT
+    ldr x9, [x19, #(4*DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x22, x23, [x19, #(4*DV_SIZE + DV_PTR)]  // sql_p, sql_n
+    ldp x24, x25, [x19, #(2*DV_SIZE + DV_PTR)]  // tbl_p, tbl_n
+    // Need sql_n >= 13 + name_n + 4 + tbl_n + 2
+    add x9, x21, x25
+    add x9, x9, #19
+    cmp x23, x9
+    b.lo 9f
+    // Starts with "CREATE INDEX "
+    mov x0, x22
+    ADDR x1, L_s_create_idx
+    mov x2, #13
+    bl L_mem_eq
+    cbz x0, 9f
+    add x26, x22, #13
+    // Followed by name
+    mov x0, x26
+    mov x1, x20
+    mov x2, x21
+    bl L_mem_eq
+    cbz x0, 9f
+    add x26, x26, x21
+    // Followed by " ON " or " on "
+    mov x0, x26
+    ADDR x1, L_s_on_up
+    mov x2, #4
+    bl L_mem_eq
+    cbnz x0, 1f
+    mov x0, x26
+    ADDR x1, L_s_on_lo
+    mov x2, #4
+    bl L_mem_eq
+    cbz x0, 9f
+1:  add x26, x26, #4
+    // Followed by tbl_name
+    mov x0, x26
+    mov x1, x24
+    mov x2, x25
+    bl L_mem_eq
+    cbz x0, 9f
+    add x26, x26, x25
+    // Followed by '(' and ends with ')'
+    ldrb w9, [x26], #1
+    cmp w9, #'('
+    b.ne 9f
+    add x24, x22, x23               // sql_end
+    sub x24, x24, #1
+    ldrb w9, [x24]
+    cmp w9, #')'
+    b.ne 9f
+    // Split [x26 .. x24) on ',', each trimmed part must be is_ident || is_digits
+2:  mov x20, x26                    // part start
+3:  cmp x26, x24
+    b.hs 4f
+    ldrb w9, [x26]
+    cmp w9, #','
+    b.eq 4f
+    add x26, x26, #1
+    b 3b
+4:  mov x21, x26                    // part end
+    // trim leading ASCII whitespace (0x20, 0x09, 0x0a, 0x0c, 0x0d)
+5:  cmp x20, x21
+    b.hs 9f                         // empty column -> invalid
+    ldrb w9, [x20]
+    cmp w9, #0x20
+    b.eq 51f
+    cmp w9, #0x09
+    b.eq 51f
+    cmp w9, #0x0a
+    b.eq 51f
+    cmp w9, #0x0c
+    b.eq 51f
+    cmp w9, #0x0d
+    b.ne 6f
+51: add x20, x20, #1
+    b 5b
+6:  // trim trailing ASCII whitespace
+    cmp x21, x20
+    b.ls 9f
+    ldrb w9, [x21, #-1]
+    cmp w9, #0x20
+    b.eq 61f
+    cmp w9, #0x09
+    b.eq 61f
+    cmp w9, #0x0a
+    b.eq 61f
+    cmp w9, #0x0c
+    b.eq 61f
+    cmp w9, #0x0d
+    b.ne 7f
+61: sub x21, x21, #1
+    b 6b
+7:  mov x0, x20
+    sub x1, x21, x20
+    bl L_is_ident
+    cbnz x0, 75f
+    mov x0, x20
+    sub x1, x21, x20
+    bl L_is_digits
+    cbz x0, 9f
+75: cmp x26, x24
+    b.hs 8f
+    add x26, x26, #1                // skip ','
+    b 2b
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// L_added_tbl_flags(x0=tbl_p, x1=tbl_n, x2=sql_p, x3=sql_n) -> bit0=flush-unsafe, bit1=add-unsafe.
+.p2align 2
+L_added_tbl_flags:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, #0
+    // Flush-unsafe (bit 0) AND add-unsafe (bit 1): metadata, dirty_issues
+    ADDR x2, L_nm_metadata
+    mov x3, #L_nm_metadata_len
+    bl L_str_eq_lit
+    cbnz x0, 1f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, L_nm_dirty
+    mov x3, #L_nm_dirty_len
+    bl L_str_eq_lit
+    cbz x0, 2f
+1:  orr x23, x23, #3
+    b 8f
+2:  // Flush-unsafe only (bit 0): export_hashes
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, L_s_export_hashes
+    mov x3, #13
+    bl L_str_eq_lit
+    cbz x0, 3f
+    orr x23, x23, #1
+    b 8f
+3:  // Add-unsafe only (bit 1): comments, events, sqlite_sequence
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, L_nm_comments
+    mov x3, #L_nm_comments_len
+    bl L_str_eq_lit
+    cbnz x0, 35f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, L_nm_events
+    mov x3, #L_nm_events_len
+    bl L_str_eq_lit
+    cbnz x0, 35f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, L_nm_sequence
+    mov x3, #L_nm_sequence_len
+    bl L_str_eq_lit
+    cbz x0, 4f
+35: orr x23, x23, #2
+    b 8f
+4:  // issues: add-unsafe iff sql mentions "updated_at" (comments add only updates issues.updated_at in place)
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, L_nm_issues
+    mov x3, #L_nm_issues_len
+    bl L_str_eq_lit
+    cbz x0, 8f
+    cmp x22, #10
+    b.lo 8f
+    sub x19, x22, #10
+    mov x20, #0
+41: cmp x20, x19
+    b.hi 8f
+    add x0, x21, x20
+    ADDR x1, L_s_updated_at
+    mov x2, #10
+    bl L_mem_eq
+    cbz x0, 42f
+    orr x23, x23, #2
+    b 8f
+42: add x20, x20, #1
+    b 41b
+8:  mov x0, x23
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// L_has_any_cb(row, ctx) -> NOT_MINE (verifies index is empty during tree_walk)
+.p2align 2
+L_has_any_cb:
+    mov x0, #NOT_MINE
+    ret
+
+// L_witness_cb(x0=DB_ROW*, x1=ctx { STR exp; u64 seen; }) -> 0 or NOT_MINE
+.p2align 2
+L_witness_cb:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79] = DB_VAL[2]
+    mov x19, x0
+    mov x20, x1
+    add x1, sp, #32
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, L_s_witness_key
+    mov x3, #25
+    bl L_str_eq_lit
+    cbz x0, 8f
+    ldr x9, [x20, #16]
+    cbnz x9, 9f                     // duplicate witness key
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x20, #0]
+    cmp x1, x3
+    b.ne 9f
+    mov x1, x2
+    mov x2, x3
+    bl L_mem_eq
+    cbz x0, 9f
+    mov x9, #1
+    str x9, [x20, #16]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// L_check_witness(x0=DB *db) -> 0 if metadata['runtime_schema_witness_v1'] == WITNESS + cookie, else NOT_MINE.
+.p2align 2
+L_check_witness:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..159]  = expected witness string buffer (128 bytes)
+    // [sp, #160..183] = ctx { STR exp; u64 seen; }
+    mov x19, x0
+    add x0, sp, #32
+    ADDR x1, L_s_witness_pfx
+    mov x2, #88                     // L_s_witness_pfx_len
+    bl L_memcpy
+    // Format u32 schema_cookie as decimal behind prefix
+    add x20, sp, #(32 + 88)
+    ldr w9, [x19, #DB_SCHEMA_COOKIE]
+    mov x10, #0                     // digit count
+    add x11, sp, #144               // temp reversed digits
+1:  mov w12, #10
+    udiv w13, w9, w12
+    msub w14, w13, w12, w9
+    add w14, w14, #'0'
+    strb w14, [x11, x10]
+    add x10, x10, #1
+    mov w9, w13
+    cbnz w9, 1b
+2:  sub x10, x10, #1
+    ldrb w14, [x11, x10]
+    strb w14, [x20], #1
+    cbnz x10, 2b
+    add x9, sp, #32
+    sub x10, x20, x9                // total len
+    stp x9, x10, [sp, #160]
+    str xzr, [sp, #176]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, L_witness_cb
+    add x3, sp, #160
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr x9, [sp, #176]
+    cmp x9, #1
+    b.ne 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
 
 // ============================================================================
 // Constants and Tables
@@ -2672,6 +3392,75 @@ L_checked_roots:
 L_w_unique:  .ascii "UNIQUE"
 L_w_primary: .ascii "PRIMARY KEY"
 L_w_integer: .ascii "INTEGER "
+L_s_trigger: .ascii "trigger"
+L_s_index:   .ascii "index"
+L_s_create_idx: .ascii "CREATE INDEX "
+L_s_on_up:   .ascii " ON "
+L_s_on_lo:   .ascii " on "
+L_s_export_hashes: .ascii "export_hashes"
+L_s_updated_at: .ascii "updated_at"
+L_s_witness_key: .ascii "runtime_schema_witness_v1"
+TEXT_LIT L_s_witness_pfx, "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-"
+L_sql_words:
+    .byte 3; .ascii "add"
+    .byte 3; .ascii "all"
+    .byte 5; .ascii "alter"
+    .byte 3; .ascii "and"
+    .byte 2; .ascii "as"
+    .byte 13; .ascii "autoincrement"
+    .byte 7; .ascii "between"
+    .byte 4; .ascii "case"
+    .byte 5; .ascii "check"
+    .byte 7; .ascii "collate"
+    .byte 6; .ascii "commit"
+    .byte 10; .ascii "constraint"
+    .byte 6; .ascii "create"
+    .byte 7; .ascii "default"
+    .byte 10; .ascii "deferrable"
+    .byte 6; .ascii "delete"
+    .byte 8; .ascii "distinct"
+    .byte 4; .ascii "drop"
+    .byte 4; .ascii "else"
+    .byte 6; .ascii "escape"
+    .byte 6; .ascii "except"
+    .byte 6; .ascii "exists"
+    .byte 7; .ascii "foreign"
+    .byte 4; .ascii "from"
+    .byte 5; .ascii "group"
+    .byte 6; .ascii "having"
+    .byte 2; .ascii "in"
+    .byte 5; .ascii "index"
+    .byte 6; .ascii "insert"
+    .byte 9; .ascii "intersect"
+    .byte 4; .ascii "into"
+    .byte 2; .ascii "is"
+    .byte 6; .ascii "isnull"
+    .byte 4; .ascii "join"
+    .byte 5; .ascii "limit"
+    .byte 3; .ascii "not"
+    .byte 7; .ascii "nothing"
+    .byte 7; .ascii "notnull"
+    .byte 4; .ascii "null"
+    .byte 2; .ascii "on"
+    .byte 2; .ascii "or"
+    .byte 5; .ascii "order"
+    .byte 7; .ascii "primary"
+    .byte 10; .ascii "references"
+    .byte 9; .ascii "returning"
+    .byte 6; .ascii "select"
+    .byte 3; .ascii "set"
+    .byte 5; .ascii "table"
+    .byte 4; .ascii "then"
+    .byte 2; .ascii "to"
+    .byte 11; .ascii "transaction"
+    .byte 5; .ascii "union"
+    .byte 6; .ascii "unique"
+    .byte 6; .ascii "update"
+    .byte 5; .ascii "using"
+    .byte 6; .ascii "values"
+    .byte 4; .ascii "when"
+    .byte 5; .ascii "where"
+    .byte 0
 L_env_db:  .asciz "FSQLITE_TRUSTED_UNIX_DATABASE="
 L_env_gid: .asciz "FSQLITE_TRUSTED_UNIX_GID="
 

@@ -701,8 +701,6 @@ sc_compute:
 .Lcmp_in_outer:
     cmp x24, x20
     b.hs .Lcmp_domains
-    ldr w9, [x23, #I_BITS]
-    tbnz w9, #2, .Lcmp_in_next      // IB_WISP
     ldr w26, [x23, #I_NDEPS]
     cbz w26, .Lcmp_in_next
     ldr x27, [x23, #I_DEPS]

@@ -8,7 +8,9 @@
 #include "sysdef.h"
 #include "db.h"
 #include "page.h"
+#include "hold.h"
 #include "line.h"
+#include "panel.h"
 
 // CHANGE & WISH offsets (matching api.h & tables.S)
 #define CH_PAGER        0
@@ -74,6 +76,7 @@
 #define EC_IS_JSON      56      // u32
 #define EC_IS_QUIET     60      // u32
 #define EC_IS_NO_DB     64      // u32
+#define EC_IS_RICH      68      // u32 (1 = rich TTY panel)
 #define EC_LINE         80      // LINE (32)
 #define EC_SETUP        112     // SETUP (128)
 #define EC_SET          240     // SET (64) used by --dry-run --no-db
@@ -130,6 +133,34 @@ TEXT_LIT ec_t_nl,        "\n"
 TEXT_LIT ec_t_done_1,    "\xe2\x9c\x93 Closed "
 TEXT_LIT ec_t_done_2,    " epic(s)\n"
 TEXT_LIT ec_t_none,      "No epics eligible for closure\n"
+
+// Rich TTY panel literals (epic.rs) & empty-DB bootstrap metadata
+TEXT_LIT ec_p_title,     "Epic Close"
+TEXT_LIT ec_p_dry_title, "Epic Close (Dry Run)"
+TEXT_LIT ec_p_none_txt,  "No epics eligible for closure"
+TEXT_LIT ec_p_dry_hdr1,  "\xe2\x9a\xa1 Dry-run mode "
+TEXT_LIT ec_p_dry_hdr2,  "(no changes will be made)\n\n"
+TEXT_LIT ec_p_dry_w1,    "Would close "
+TEXT_LIT ec_p_epic_sg,   " epic:\n\n"
+TEXT_LIT ec_p_epic_pl,   " epics:\n\n"
+TEXT_LIT ec_p_cls_chk,   "\xe2\x9c\x93 "
+TEXT_LIT ec_p_cls_1,     "Closed "
+TEXT_LIT ec_p_cls_sg,    " epic\n"
+TEXT_LIT ec_p_cls_pl,    " epics\n"
+TEXT_LIT ec_p_bul,       "  \xe2\x80\xa2 "
+TEXT_LIT ec_p_sp,        " "
+ec_leftovers:
+    .asciz "/beads.db-wal"
+    .asciz "/beads.db-journal"
+    .asciz "/beads.db-shm"
+    .asciz "/beads.db-wal-cert"
+    .asciz "/beads.db-wal-cert-head"
+    .asciz "/beads.db-fsqlite-ns-gate"
+    .asciz "/beads.db-fsqlite-ns-use"
+    .asciz "/beads.db.fsqlite-migration-state"
+    .asciz "/.br_recovery"
+    .asciz "/.fsqlite-migration-state"
+    .byte 0
 
 TEXT
 
@@ -748,9 +779,11 @@ ec_emit_dry_page:
     mov x0, #0
     b .edp_ret
 
-20: // Plain text (unless -q)
+20: // Plain text or Rich TTY panel (unless -q)
     ldr w9, [x19, #EC_IS_QUIET]
     cbnz w9, 29f
+    ldr w9, [x19, #EC_IS_RICH]
+    cbnz w9, 30f
     ADDR x0, ec_t_dry_1
     mov x1, #ec_t_dry_1_len
     bl SYM(out_bytes)
@@ -792,6 +825,96 @@ ec_emit_dry_page:
     bl SYM(out_bytes)
     add x22, x22, #1
     b 21b
+
+30: // Rich TTY panel for dry-run (border = ST_NONE)
+    cbnz x21, 31f
+    bl ec_emit_none_rich
+    b 29f
+31: mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x23, x0                     // body TXT *
+    mov x1, #ST_WARNING
+    ADDR x2, ec_p_dry_hdr1
+    mov x3, #ec_p_dry_hdr1_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, ec_p_dry_hdr2
+    mov x3, #ec_p_dry_hdr2_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, ec_p_dry_w1
+    mov x3, #ec_p_dry_w1_len
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, x21
+    bl SYM(txt_number)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    cmp x21, #1
+    b.ne 32f
+    ADDR x2, ec_p_epic_sg
+    mov x3, #ec_p_epic_sg_len
+    b 33f
+32: ADDR x2, ec_p_epic_pl
+    mov x3, #ec_p_epic_pl_len
+33: bl SYM(txt_add)
+    mov x22, #0
+34: cmp x22, x21
+    b.hs 36f
+    mov x9, #EE_SIZE
+    madd x9, x22, x9, x20
+    ldr x24, [x9, #EE_ISSUE]
+    mov x0, x23
+    mov x1, #ST_DIM
+    ADDR x2, ec_p_bul
+    mov x3, #ec_p_bul_len
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #I_ID
+    add x2, sp, #64
+    bl SYM(issue_text)
+    cbnz x0, .edp_fail
+    ldp x0, x1, [sp, #64]
+    add x2, sp, #64
+    bl ec_clean_str
+    mov x0, x23
+    mov x1, #ST_SECTION
+    ldp x2, x3, [sp, #64]
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, ec_p_sp
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x24
+    mov x1, #I_TITLE
+    add x2, sp, #64
+    bl SYM(issue_text)
+    cbnz x0, .edp_fail
+    ldp x0, x1, [sp, #64]
+    add x2, sp, #64
+    bl ec_clean_str
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #64]
+    bl SYM(txt_add)
+    mov x0, x23
+    mov x1, #PC_PLAIN
+    ADDR x2, ec_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    add x22, x22, #1
+    b 34b
+36: mov x0, #ST_BOLD
+    ADDR x1, ec_p_dry_title
+    mov x2, #ec_p_dry_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x23
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
 29: mov x0, #0
     b .edp_ret
 .edp_fail:
@@ -1080,11 +1203,9 @@ ec_apply:
     bl ec_emit_val_errors
     b .eca_ret
 
-15: // Check --no-db wisp guard & compute max_cmt_id for --no-db comments
+15: // Compute max_cmt_id for --no-db comments (write_run handles WC_HAS_WISP via w_nodb_wisp_fail)
     ldr x9, [x19, #WC_IS_NO_DB]
     cbz x9, 20f
-    ldr x9, [x19, #WC_HAS_WISP]
-    cbnz x9, .eca_not_mine
     str xzr, [sp, #160]
     ldr w9, [x20, #EC_HAS_CMT]
     cbz w9, 20f
@@ -1312,6 +1433,162 @@ ec_apply:
     add sp, sp, #ECA_FRAME
     ret
 
+// ec_clean_str(x0 = p, x1 = n, x2 = STR *out): sanitizes text via out_clean into arena.
+.p2align 2
+ec_clean_str:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x2
+    ADDR x20, SYM(g_ctx)
+    ldr x21, [x20, #CTX_OUT_LEN]
+    mov x2, #0
+    bl SYM(out_clean)
+    ldr x9, [x20, #CTX_OUT_LEN]
+    sub x22, x9, x21
+    add x0, x22, #1
+    bl SYM(arena_alloc)
+    ldr x9, [x20, #CTX_OUT_PTR]
+    add x9, x9, x21
+    mov x10, #0
+1:  cmp x10, x22
+    b.hs 2f
+    ldrb w11, [x9, x10]
+    strb w11, [x0, x10]
+    add x10, x10, #1
+    b 1b
+2:  strb wzr, [x0, x22]
+    str x21, [x20, #CTX_OUT_LEN]
+    stp x0, x22, [x19]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ec_emit_none_rich(void): renders "No epics eligible for closure" panel (border = ST_NONE).
+.p2align 2
+ec_emit_none_rich:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x19, x0
+    mov x1, #ST_DIM
+    ADDR x2, ec_p_none_txt
+    mov x3, #ec_p_none_txt_len
+    bl SYM(txt_add)
+    mov x0, x19
+    mov x1, #PC_PLAIN
+    ADDR x2, ec_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, #ST_BOLD
+    ADDR x1, ec_p_title
+    mov x2, #ec_p_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x19
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ec_make_empty_db(x0 = SETUP *su) -> 0 ok (DB created, SU_HAS_DB=1), >0 emitted err, or NOT_MINE.
+.p2align 2
+ec_make_empty_db:
+    sub sp, sp, #(112 + H_SIZE + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    str xzr, [sp, #80]
+    ldp x20, x21, [x19, #SU_DIR]
+    add x0, x21, #64
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    b 1b
+2:  ADDR x23, ec_leftovers
+3:  ldrb w10, [x23]
+    cbz w10, 5f
+    add x11, x22, x21
+4:  ldrb w10, [x23], #1
+    strb w10, [x11], #1
+    cbnz w10, 4b
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #(96 + H_SIZE)
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 3b
+    b .Leme_nm
+5:  mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #64]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #72]
+    ldr x0, [sp, #64]
+    ldr x1, [sp, #72]
+    bl SYM(newdb_fresh)
+    cbnz x0, .Leme_nm
+    mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    add x2, sp, #96
+    bl SYM(hold_take)
+    cbnz x0, .Leme_ret
+    mov x9, #1
+    str x9, [sp, #80]
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #(96 + H_SIZE)
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne .Leme_nm
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_JSONL]
+    add x2, sp, #(96 + H_SIZE)
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne .Leme_nm
+    ldr x0, [sp, #64]
+    mov x1, x19
+    add x2, sp, #96
+    bl SYM(pager_commit)
+    cbnz x0, .Leme_nm
+    add x0, sp, #96
+    bl SYM(hold_drop)
+    str xzr, [sp, #80]
+    mov w9, #1
+    str w9, [x19, #SU_HAS_DB]
+    str xzr, [x19, #SU_CACHE]
+    str xzr, [x19, #SU_OPENED]
+    mov x0, #0
+    b .Leme_ret
+.Leme_nm:
+    ldr x9, [sp, #80]
+    cbz x9, 9f
+    add x0, sp, #96
+    bl SYM(hold_drop)
+9:  mov x0, #NOT_MINE
+.Leme_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + H_SIZE + STAT_STRUCT)
+    ret
+
 // ============================================================================
 // Public entry points: cmd_epic, cmd_epic_close_eligible
 // ============================================================================
@@ -1421,14 +1698,33 @@ FN(cmd_epic_close_eligible)
     ubfx w12, w21, #1, #1           // F_NO_DB
     str w12, [x19, #EC_IS_NO_DB]
 
-    // Refuse rich TTY plain output (epic_close_rich panel)
+    // Detect rich TTY panel mode BEFORE taking locks or mutating files
     cbnz w10, 3f
     cbnz w11, 3f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cbnz x0, .cec_not_mine
+    tst x21, #F_TOON
+    b.ne 3f
+    bl SYM(rich_mode)
+    tbnz x0, #63, .cec_not_mine
+    cbz x0, 3f
+    bl SYM(rich_width)
+    tbnz x0, #63, .cec_not_mine
+    mov w9, #1
+    str w9, [x19, #EC_IS_RICH]
 
-3:  // Special read-only path for --dry-run --no-db (no lock files created!)
+3:  // Empty .beads/ (no DB and no JSONL, !--no-db): create empty schema-19 cookie-61 DB first
+    ldr w9, [x19, #EC_IS_NO_DB]
+    cbnz w9, 35f
+    ldr w9, [x19, #(EC_SETUP + SU_HAS_DB)]
+    cbnz w9, 35f
+    ldr w9, [x19, #(EC_SETUP + SU_HAS_JSONL)]
+    cbnz w9, 35f
+    add x0, x19, #EC_SETUP
+    bl ec_make_empty_db
+    cmn x0, #1
+    b.eq .cec_not_mine
+    cbnz x0, .cec_ret
+
+35: // Special read-only path for --dry-run --no-db (no lock files created!)
     ldr w9, [x19, #EC_DRY_RUN]
     cbz w9, 10f
     ldr w10, [x19, #EC_IS_NO_DB]
@@ -1509,9 +1805,11 @@ FN(cmd_epic_close_eligible)
     mov x0, #0
     b .cec_ret
 
-40: // Plain text output (unless -q)
+40: // Plain text or Rich TTY panel output (unless -q)
     ldr w9, [x19, #EC_IS_QUIET]
     cbnz w9, 49f
+    ldr w9, [x19, #EC_IS_RICH]
+    cbnz w9, 45f
     cbnz x21, 41f
     ADDR x0, ec_t_none
     mov x1, #ec_t_none_len
@@ -1548,6 +1846,78 @@ FN(cmd_epic_close_eligible)
     bl SYM(out_bytes)
     add x22, x22, #1
     b 42b
+
+45: // Rich TTY panel: "Epic Close" (border = ST_NONE)
+    cbnz x21, 46f
+    bl ec_emit_none_rich
+    b 49f
+46: mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0                     // body TXT *
+    mov x1, #ST_SUCCESS
+    ADDR x2, ec_p_cls_chk
+    mov x3, #ec_p_cls_chk_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #ST_SUCCESS
+    ADDR x2, ec_p_cls_1
+    mov x3, #ec_p_cls_1_len
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, x21
+    bl SYM(txt_number)
+    mov x0, x20
+    cmp x21, #1
+    b.ne 461f
+    ADDR x1, ec_p_cls_sg
+    mov x2, #ec_p_cls_sg_len
+    b 462f
+461: ADDR x1, ec_p_cls_pl
+    mov x2, #ec_p_cls_pl_len
+462: bl SYM(txt_put)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, ec_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x22, #0
+47: cmp x22, x21
+    b.hs 48f
+    mov x0, x20
+    mov x1, #ST_DIM
+    ADDR x2, ec_p_bul
+    mov x3, #ec_p_bul_len
+    bl SYM(txt_add)
+    ldr x9, [x19, #EC_ENTRIES]
+    mov x10, #EE_SIZE
+    madd x9, x22, x10, x9
+    ldr x0, [x9, #EE_ISSUE]
+    mov x1, #I_ID
+    add x2, sp, #48
+    bl SYM(issue_text)
+    cbnz x0, .cec_not_mine
+    ldp x0, x1, [sp, #48]
+    add x2, sp, #48
+    bl ec_clean_str
+    mov x0, x20
+    mov x1, #ST_SECTION
+    ldp x2, x3, [sp, #48]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, ec_t_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    add x22, x22, #1
+    b 47b
+48: mov x0, #ST_BOLD
+    ADDR x1, ec_p_title
+    mov x2, #ec_p_title_len
+    bl SYM(txt_styled)
+    mov x1, x0
+    mov x0, x20
+    mov x2, #ST_NONE
+    bl SYM(panel_out)
 49: mov x0, #0
     b .cec_ret
 

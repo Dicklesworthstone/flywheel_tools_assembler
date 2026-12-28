@@ -22,6 +22,7 @@
 #define E_EXIST 17
 #define E_NODEV 19
 #define E_NOTDIR 20
+#define E_ISDIR 21
 #define E_INVAL 22
 #define SIG_KILL 9
 #define SIG_PIPE 13
@@ -33,6 +34,7 @@
 
 #ifdef OS_MAC
 #define O_NONBLOCK 0x4
+#define O_APPEND 0x8
 #define O_CREAT 0x200
 #define O_TRUNC 0x400
 #define O_EXCL 0x800
@@ -61,8 +63,11 @@
 #define DE_TYPE 20
 #define DE_NAME 21
 #define STAT_STRUCT 144
+#define RENAME_F_EXCHANGE 2
+#define RENAME_F_NOREPLACE 4
 #else
 #define O_NONBLOCK 0x800
+#define O_APPEND 0x400
 #define O_CREAT 0x40
 #define O_TRUNC 0x200
 #define O_EXCL 0x80
@@ -86,6 +91,8 @@
 #define DE_INO 0
 #define DE_TYPE 18
 #define DE_NAME 19
+#define RENAME_F_NOREPLACE 1
+#define RENAME_F_EXCHANGE 2
 #if defined(__aarch64__) && !defined(BR_FOR_X64)
 #define O_DIRECTORY 0x4000
 #define O_NOFOLLOW 0x8000
@@ -109,6 +116,7 @@
 #define NR_flock 32
 #define NR_mkdirat 34
 #define NR_unlinkat 35
+#define NR_symlinkat 36
 #define NR_renameat 38
 #define NR_ftruncate 46
 #define NR_fchmodat 53
@@ -130,6 +138,7 @@
 #define NR_munmap 215
 #define NR_execve 221
 #define NR_mmap 222
+#define NR_renameat2 276
 #define NR_getrandom 278
 #else
 #define O_DIRECTORY 0x10000
@@ -169,6 +178,7 @@
 #define NR_rename 82
 #define NR_mkdir 83
 #define NR_unlink 87
+#define NR_symlink 88
 #define NR_readlink 89
 #define NR_chmod 90
 #define NR_getdents64 217
@@ -179,6 +189,7 @@
 #define NR_unlinkat 263
 #define NR_renameat 264
 #define NR_readlinkat 267
+#define NR_renameat2 316
 #define NR_getrandom 318
 #endif
 #define AT_FDCWD (-100)

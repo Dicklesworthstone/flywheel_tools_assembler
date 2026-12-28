@@ -988,7 +988,21 @@ gr_apply:
     add x2, x20, #GR_NOTE
     bl gr_trim_utf8
 
-21: // 6. Locate the 6 gate B-tree rootpages from sqlite_master (page 1)
+21: // 6. In --no-db mode, br builds an ephemeral in-memory DB from issues.jsonl (rev=0, id=1)
+    // and discards it on exit; no DB B-tree writes and no JSONL flush, only last-touched.
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbz x9, 210f
+    str xzr, [x20, #GR_REV]
+    mov x9, #1
+    str x9, [x20, #GR_NEXT_ID]
+    str xzr, [x19, #WC_NCHANGED]
+    add x0, x20, #GR_ISSUE_ID
+    add x1, x19, #WC_TOUCHED
+    bl SYM(text_lower)
+    mov x0, #0
+    b .gra_ret
+
+210: // Locate the 6 gate B-tree rootpages from sqlite_master (page 1)
     ldr x21, [x19, #(WC_CHANGE + CH_DB)]     // DB *db
     ldr x22, [x19, #(WC_CHANGE + CH_PAGER)]  // PAGER *pager
     cbz x21, .gra_not_mine
@@ -1548,7 +1562,6 @@ FN(cmd_gate_report)
     // Read flags after setup_open_base (config/env may set F_NO_DB)
     ADDR x9, SYM(g_ctx)
     ldr x21, [x9, #CTX_FLAGS]
-    tbnz x21, #1, .cgr_not_mine     // --no-db needs write_run WRF_DB_ONLY (HOLD_TWO without HOLD_JSONL)
     and w10, w21, #F_JSON
     str w10, [x19, #GR_IS_JSON]
     and w11, w21, #F_QUIET
@@ -1560,8 +1573,6 @@ FN(cmd_gate_report)
     mov x0, #1
     bl SYM(sys_isatty)
     cbz x0, 10f
-    bl SYM(setup_display_color)
-    cbz x0, .cgr_not_mine           // explicit display.color: false on TTY -> conservative NOT_MINE
     tbnz x21, #3, 10f               // F_NO_COLOR
     ADDR x0, gr_env_no_color
     bl SYM(env_find)
@@ -1589,9 +1600,14 @@ FN(cmd_gate_report)
 7:  mov w9, #1
     str w9, [x19, #GR_TTY_COLOR]
 
-10: // Execute transactional DB-only write under write_run
+10: // Execute transactional DB-only write under write_run.
+    // Under --no-db pass WRF_EARLY (2) so write_run takes HOLD_TWO without HOLD_JSONL.
     add x0, x19, #GR_SETUP
-    mov x1, #0
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    mov x1, #WRF_EARLY
+    csel x1, x1, xzr, ne
     ADDR x2, gr_apply
     mov x3, x19
     bl SYM(write_run)

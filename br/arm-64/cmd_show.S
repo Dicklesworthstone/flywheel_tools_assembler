@@ -1050,8 +1050,6 @@ sh_resolve_one:
     cmn x0, #1
     b.eq 95f
     cbnz x0, 10f
-    ldr w9, [x21, #I_BITS]
-    tbnz w9, #2, 95f                // IB_WISP -> NOT_MINE
     mov x0, #0
     b 99f
 
@@ -1127,8 +1125,6 @@ sh_resolve_one:
     cmn x0, #1
     b.eq 95f
     cbnz x0, 20f
-    ldr w9, [x21, #I_BITS]
-    tbnz w9, #2, 95f                // IB_WISP
     mov x0, #0
     b 99f
 
@@ -1152,8 +1148,6 @@ sh_resolve_one:
     mov x9, #ISSUE_SIZE
     mul x9, x27, x9
     add x28, x25, x9                // &issues[idx]
-    ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, 95f                // IB_WISP in set -> NOT_MINE (wisp SYNC_CONFLICT / --no-db rules)
     ldp x10, x11, [x28, #I_ID]      // cand.p, cand.n
     mov x12, #0
     cmp x11, x24
@@ -1245,8 +1239,6 @@ sh_resolve_one:
     mov x9, #ISSUE_SIZE
     mul x9, x27, x9
     add x28, x25, x9                // &issues[idx]
-    ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, 59f                // skip IB_WISP
     ldp x10, x11, [x28, #I_ID]      // cand.p, cand.n
     // Lowercase cand into arena? Wait: most IDs are already lowercase; check if any uppercase!
     // Even simpler: lowercase onto arena only if needed, OR allocate small buf? Wait: let's check for uppercase first!
@@ -1544,9 +1536,6 @@ sh_rollup_collect:
     cmn x0, #1
     b.eq 95f
     cbnz x0, 50f                    // missing -> skip
-    ldr x9, [sp, #152]              // scratch_iss
-    ldr w10, [x9, #I_BITS]
-    tbnz w10, #2, 50f               // skip IB_WISP
     // Grow vis if vis_len == vis_cap
     cmp x24, x25
     b.lo 28f
@@ -1758,9 +1747,7 @@ sh_ties:
     str w9, [x24, #TI_PRIO]
     str w10, [x24, #TI_EXT]
     b 5f
-3:  ldr w9, [x25, #I_BITS]
-    tbnz w9, #2, 9f                 // IB_WISP
-    ldr q0, [x25, #I_ID]
+3:  ldr q0, [x25, #I_ID]
     str q0, [x24, #TI_ID]
     ldr q0, [x25, #I_STATUS]
     str q0, [x24, #TI_STATUS]
@@ -3454,9 +3441,11 @@ sh_has_temp:
 // diagnose via error_jsonl. Returns exit status or NOT_MINE.
 .p2align 2
 sh_try_jsonl_err:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR mapped file
+    // [sp, #48..63] = STR abs jsonl path
     mov x19, x0
     ldr x9, [x19, #SU_CACHE]
     cbnz x9, 9f
@@ -3480,14 +3469,20 @@ sh_try_jsonl_err:
     add x1, sp, #32
     bl SYM(file_map)
     cbnz x0, 9f
-    add x0, sp, #32
-    add x1, x19, #SU_JSONL
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(jsonl_full_path)
+    cbz x0, 3f
+    ldp x9, x10, [x19, #SU_JSONL]
+    stp x9, x10, [sp, #48]
+3:  add x0, sp, #32
+    add x1, sp, #48
     mov x2, x20
     bl SYM(error_jsonl)
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // sh_panel(SW *, const ISSUE *): the issue as a panel. 0 or NOT_MINE
@@ -6835,8 +6830,14 @@ sh_run_no_db:
     tbnz x0, #63, 95f
     cbz x0, 1f
     // JSONL parse error -> diagnose with error_jsonl (direct mode, use_preflight=0)
-    add x0, sp, #96
-    add x1, x19, #(SW_SETUP + SU_JSONL)
+    add x0, x19, #SW_SETUP
+    add x1, sp, #112
+    bl SYM(jsonl_full_path)
+    cbz x0, 0f
+    ldp x9, x10, [x19, #(SW_SETUP + SU_JSONL)]
+    stp x9, x10, [sp, #112]
+0:  add x0, sp, #96
+    add x1, sp, #112
     mov x2, #0
     bl SYM(error_jsonl)
     b 99f

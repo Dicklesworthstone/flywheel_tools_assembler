@@ -67,6 +67,9 @@ int64_t yaml_parse(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 (s
 int64_t yaml_parse_policy(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 parser keeping dup/non-str map keys for policy.yaml BTreeMaps; 0 or -1 */
 uint64_t yaml_flatten(const YAML_NODE *doc, YAML_KV **out);      /* flattens Map/Scalar/Bool to dot-joined keys (as br's flatten_yaml) */
 int64_t yaml_is_int128_rejected(const uint8_t *p, uint64_t n);   /* 1 if 65..128-bit integer rejected by serde_norway, else 0 */
+int64_t yaml_diagnose_error(const uint8_t *p, uint64_t n, STR *out_msg); /* 1 if exact serde_yml YAML error diagnosed, else 0 */
+int64_t yaml_to_json(const uint8_t *p, uint64_t n, STR *out);    /* YAML 1.2 -> canonical JSON (yaml_json.S); 0 ok, -1 err */
+int64_t yaml_diagnose_agent_ctx_err(const uint8_t *p, uint64_t n, STR *out_msg); /* 1 if exact serde_yml error detail for agent-context YAML, else 0 */
 int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br normalizes a non-empty issue_prefix from p[0..n], else 0 */
 #define DB_PLACE_STANDARD 0
 #define DB_PLACE_NAMED    1
@@ -404,6 +407,7 @@ void sys_clock(uint64_t now[2]);                                 /* seconds and 
 int64_t write_all(int64_t fd, const uint8_t *p, uint64_t n);     /* all of it. 0 or -errno */
 int64_t sys_stat(const char *path, void *stat);                  /* follows links. sys_statat(AT_FDCWD, ..) doesn't */
 int64_t sys_rename(const char *from, const char *to);
+int64_t sys_rename_ex(const char *from, const char *to, uint64_t flags); /* RENAME_F_NOREPLACE or RENAME_F_EXCHANGE */
 int64_t sys_unlink(const char *path);
 int64_t sys_mkdir(const char *path, uint64_t mode);
 int64_t sys_chmod(const char *path, uint64_t mode);
@@ -416,6 +420,8 @@ int64_t sys_getcwd(char *p, uint64_t cap);                       /* Linux only: 
 int64_t sys_flock(int64_t fd, uint64_t how);                     /* LOCK_*. With LOCK_NB: -EWOULDBLOCK if somebody has it */
 int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   /* fcntl(F_SETLK) on bytes, as SQLite does: F_RDLCK, F_WRLCK, F_UNLCK. Doesn't wait. On macOS it and a flock of the same file see each other */
 int64_t sys_readlink(const char *path, char *p, uint64_t cap);
+int64_t sys_symlink(const char *target, const char *linkpath);
+int64_t sys_self_exe(char *buf, uint64_t cap);                   /* NUL-terminated path to own executable: len or -errno */
 int64_t sys_getpid(void);
 int64_t line_id(const uint8_t *p, uint64_t n, STR *id);              /* export.S: the id of a line of issues.jsonl, as it stands there. 0 or NOT_MINE */
 void stamp_text(const DATE *when, uint8_t out[25]);               /* file.S: YYYYMMDD_HHMMSS_NNNNNNNNN, as in the names of copies */
@@ -435,6 +441,9 @@ typedef struct HOLD HOLD;
 int64_t hold_take(SETUP *setup, uint64_t kind, HOLD *out);       /* br's locks in br's order, waiting as --lock-timeout says (S12.10, S13.7). 0, NOT_MINE, or a status after br's own error is put out */
 void hold_drop(HOLD *hold);
 int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra); /* preflight lock/folder/recovery fault via fault_keep; 1 if kept, 0 if untouched */
+int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readable regular orphan DB sidecars to .br_recovery/*.orphaned-sidecar when DB is absent; 0 ok, -1 if .br_recovery blocks */
+int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg); /* 1 + "Configuration error: ..." if .br-jsonl-write-*.lock is unsafe/unwritable, else 0 */
+int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if br can't lock the database file itself, else 0 */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
 int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
 int64_t history_failed(SETUP *setup, int64_t rc);                /* with --no-db: br's error behind a history_keep that failed. -> the exit status */
@@ -458,6 +467,8 @@ int64_t index_drop(PAGER *pager, uint32_t root, const STR *key);
 
 /* commit.S: lane 2. The new pages take the place of the old database, so that a stop at any point leaves one of the two (fta-fyk.3.2) */
 int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold);       /* 0 or -errno */
+void    commit_tighten_ns(const char *db_path);                     /* tightens loose -fsqlite-ns-{gate,use} sidecars to (mode & 07700) under locks */
+int64_t commit_write_file(PAGER *pager, const char *path, uint64_t mode); /* writes standalone pager DB image to new path (O_EXCL) and fsyncs; 0 or -errno */
 int64_t sync_lock(SETUP *setup, HOLD *hold);                        /* .sync.lock for the export behind a command. 0: held, or this command has none; 1: somebody else has it; -errno: it can't be opened. Before anything is written */
 void log_given(void);                                                /* main.S: RUST_LOG in the environment again as it was given, before a program is started */
 uint64_t setup_only_reads(void);                                     /* setup.S: 1 if this command changes no issue and no file of issues. sync isn't one of them */
@@ -493,14 +504,20 @@ void export_pager_view(const DB *db, const PAGER *pager, DB *view_out);
 int64_t export_line_extra(const ISSUE *issue, const STR *extra);
 int64_t export_line_db(const ISSUE *issue, const DB *db);
 int64_t export_file_db(const STR *old, const ISSUE *const *changed, uint64_t count, const DB *db, STR *out);
+int64_t export_file_db_certified(const STR *old, const ISSUE *const *changed, uint64_t count, const DB *db, STR *out);
 int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count, STR *out);   /* the old file with these lines anew, in br's order */
 
 /* write.S: lane 6. What all write commands share */
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
+int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold); /* like write_ready, plus settled-DB corrupt-cert KEEP_REBUILT recovery for update */
+int64_t write_ready_import(SETUP *setup, const DB *db, uint64_t has_links); /* Use::Import variant for auto-import */
 typedef struct { const ISSUE *const *p; uint64_t n; } ISSUES;
 int64_t write_dirty(SETUP *setup, const ISSUE *const *changed, uint64_t count, ISSUES *out);   /* under the locks, with a database: `changed`, and behind them the issues that waited for an export before. 0 or NOT_MINE */
 int64_t write_makes_db(SETUP *setup);                            /* setup_open calls it. Before the locks: makes the database of issues.jsonl, or takes over a file that has changed, as br does. 0 or NOT_MINE */
+int64_t write_make_empty_db(SETUP *setup);                       /* creates empty cookie-61 schema-19 DB under HOLD_TWO|HOLD_OPENERS_EX (+ .sync.lock if write); 0 or -1 */
+void    write_prep_orphan_rebuild(const SETUP *setup);           /* sets g_keep = KEEP_REBUILT when !SU_HAS_DB && SU_HAS_JSONL and orphan sidecars exist */
+int64_t write_stage_rebuilt_db(const SETUP *setup, const char *dst_path); /* builds schema-19 DB from issues.jsonl into dst_path (0600); 0 or -1 */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
 
 /* errors.S: lane 5. br's structured errors (JSON on stdout or sanitized text on stderr) and JSONL error diagnostics.
@@ -553,6 +570,7 @@ int64_t error_close_incomplete(int64_t closed, int64_t skipped, const uint8_t *s
 int64_t error_update_precondition(const STR *id, const STR *expected, const STR *actual);
 int64_t jsonl_salvage(const STR *file, void *salvage);              /* SG_* of page.h: what --skip-invalid-records keeps. 0 every line is good, 1 filled, 2 error_jsonl has something to say of the whole file, or NOT_MINE */
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE */
+int64_t error_metadata_json(const uint8_t *p, uint64_t n); /* jsonlerr.rt: diagnose metadata.json serde_json/UTF-8 error and emit it, or NOT_MINE */
 
 /* uni.S: what characters are. A text here is UTF-8 */
 uint64_t uni_kind(uint32_t c);                                   /* the word of uni.h for a character: UN_* in uni.S */
@@ -682,6 +700,7 @@ int64_t engine_own(const STR *db);                               /* does that, a
 int64_t lease_path(const STR *real, STR *out);                   /* the lease of a database whose path has no links in it. 0 or NOT_MINE */
 int64_t where_places(const SETUP *setup, STR out[5]);            /* the folder, how it was found or 0, (the prefix: nothing), the database, the JSONL file. 0 or NOT_MINE */
 uint64_t where_setting(const char *key, STR *out);               /* 1 if the settings have more than blanks there, and that, trimmed */
+int64_t id_parent(const uint8_t *id, uint64_t n, STR *parent, uint64_t *number);   /* of a child as br reads it: 1, or 0 when it is none */
 uint64_t id_prefix(const uint8_t *id, uint64_t n);               /* how long its prefix is, or 0 if it is no id */
 int64_t config_is_refused(const SETUP *setup, STR *what);          /* 1 if br stops at the prefix in the open database once it loads the whole configuration, 0, or NOT_MINE */
 int64_t config_refused(const SETUP *setup);                      /* the same, with br's error: the status, 0, or NOT_MINE. Before anything is put out */
@@ -729,6 +748,10 @@ SETUP *open_tracker(void);                                       /* whose databa
 int64_t damage_open_failed(SETUP *setup, uint64_t flags);        /* behind a db_open or store_ready that failed: finds out why */
 int64_t damage_btree_page_err(const DB *db, uint32_t page, uint64_t is_index);
 int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   /* walks the whole tree for the first fault */
+int64_t damage_import_page_err_any(const DB *db);                /* like damage_import_page_err, for both read-only and write under locks */
+int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B-tree page error under HOLD_TWO (non-LATE roots + CMD_Q) */
+int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
+int64_t merge_warn_pending_ro(const DB *db);                     /* emit sync_merge_pending warning once for read-only command; 0 or NOT_MINE */
 int64_t damage_is_phantom_empty(const DB *db, uint32_t root);    /* 1 if the engine takes this page's kind for an empty table */
 int64_t damage_is_zero_page(const DB *db, uint32_t root);
 int64_t damage_openread_err(const DB *db, uint32_t root);
@@ -744,16 +767,26 @@ int64_t heal_on_dir_fail(SETUP *setup, int64_t emit_fault);
 int64_t heal_open_any_schema(const char *path, DB *out);         /* reads only, and changes nothing. 0 or NOT_MINE */
 int64_t heal_doctor_audit(SETUP *setup, void *info);
 int64_t heal_doctor_rebuild(void *heal, const STR *jsonl, const STR *dirty_ids, uint64_t n_dirty, const DATE *now);   /* 0, 1 try again: the tracker changed before the locks, NOT_MINE */
+int64_t heal_emit_pending_merge_ro(const DB *db);                /* 0 none, 1 emitted sync_merge_pending warning into g_notice, NOT_MINE */
+int64_t heal_emit_pm_unknown_for_db(const char *db_path);        /* 0 emitted sync_merge_pending_unknown warning into g_notice, NOT_MINE */
 int64_t projection_counts(const char *db_path, uint64_t out[8]);   /* doctordb.S: for info --projections. 0 or NOT_MINE */
 
 /* wal.S */
 int64_t wal_load(DB *db, uint8_t *page, uint64_t n, uint32_t main_mode);
 int64_t wal_check_no_header(const SETUP *setup);                 /* a file that is no database, beside a -wal */
 int64_t wal_take(int64_t fd, uint64_t n);                        /* the file's first n bytes in new memory, and closes it. Their address, or NOT_MINE. Never mapped: somebody else may shorten it */
+int64_t wal_settle(void);                                        /* main.S: mends loose namespace sidecars under HOLD_TWO only after the command has its answer. 0 or NOT_MINE */
+void    wal_emit_empty_schema_warn(SETUP *setup);                /* write.S: emits sync_merge_pending_unknown schema warning for 0-byte DB read-only open */
+int64_t wal_quarantine_torn_locked(SETUP *setup);                /* heal.S: quarantines 1..31B torn -wal (+ -shm) into .br_recovery while caller holds HOLD_ALL_WRITE. 0 or NOT_MINE */
 
 /* tables.S, jsonl.S */
 int64_t change_clear_dirty(CHANGE *change);                      /* an export that had only wisps to write */
 void    change_set_bypass(const STR *reason);                    /* the next change of a status gets the event of a bypassed policy, too. 0: no more */
+void    change_set_unimported(uint64_t mode);                    /* bit 0: set jsonl_unimported_source="true"; bit 1: exact incremental receipts (empty if absent) */
+void    change_set_attribution(const STR *attr4);                /* 4 STRs: agent_name, harness, model, session; 0 clears */
+void    change_resolve_attr(const LINE *line, uint64_t flags, STR out4[4]); /* bit 0: CLI/BR_* agent,harness,model; bit 1: BR_SESSION */
+int64_t change_read_cap_state(const DB *db, POLICY_CAP_OCC **occ_out, uint64_t *nocc_out, POLICY_CAP_EXEMPT **ex_out, uint64_t *nex_out);
+uint64_t change_has_leaving_exemption(const POLICY_CAP_EXEMPT *ex, uint64_t nex, const POLICY_CAP_MOVE *moves, uint64_t nmoves);
 int64_t change_close_metadata(CHANGE *change, const STR *issue_id, const STR *reason, const STR *gates, uint64_t n);
 int64_t jsonl_seq_full(void);                                    /* 1 if the last jsonl_read met a comment's id at the end of the numbers */
 

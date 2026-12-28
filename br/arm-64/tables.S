@@ -6,8 +6,29 @@
 // Maintains every schema-19 table and index via btree.S so PRAGMA integrity_check always says ok.
 #include "asm.h"
 #include "layout.h"
+#include "line.h"
 #include "db.h"
 #include "page.h"
+
+// ---- POLICY_CAP_OCC / POLICY_CAP_EXEMPT / POLICY_CAP_MOVE offsets (matching api.h)
+#define PCO_ID          0
+#define PCO_ACTOR       16
+#define PCO_HARNESS     32
+#define PCO_SESSION     48
+#define PCO_SIZE        64
+
+#define PCE_ID          0
+#define PCE_KIND        16
+#define PCE_NAME        32
+#define PCE_PROV        48
+#define PCE_EXPIRES     64
+#define PCE_ENDED       72
+#define PCE_SIZE        80
+
+#define PCM_ID          0
+#define PCM_FROM        16
+#define PCM_TO          32
+#define PCM_SIZE        96
 
 // ---- CHANGE struct offsets (matching api.h)
 #define CH_PAGER 0
@@ -350,8 +371,15 @@ tb_s_parent_blocked:    .ascii ":parent-blocked"
 tb_s_child_open:        .ascii ":child-open"
 tb_s_colon:             .ascii ":"
 tb_s_false:             .ascii "false"
+tb_s_true:              .ascii "true"
 tb_s_one:               .ascii "1"
 tb_s_stale:             .ascii "stale"
+TEXT_LIT tb_et_gr,      "gate_results"
+TEXT_LIT tb_et_grh,     "gate_result_history"
+TEXT_LIT tb_et_co,      "capacity_occupancy"
+TEXT_LIT tb_et_ce,      "capacity_exemptions"
+TEXT_LIT tb_et_ceh,     "capacity_exemption_history"
+TEXT_LIT tb_s_status_w, "status"
 // Event types
 tb_ev_created:          .ascii "created"
 tb_ev_updated:          .ascii "updated"
@@ -833,16 +861,21 @@ tb_concat_dep_msg:
 
 // tb_valid_date(x0 = const DATE *d) -> x0 (0 or NOT_MINE). Leaf.
 tb_valid_date:
-    ldr x1, [x0]                    // sec
+    ldr x1, [x0]                    // sec (signed, 0000-01-01 .. 9999-12-31)
     ldr w2, [x0, #8]                // ns
-    tbnz x1, #63, 9f
+    movz x3, #0x8400
+    movk x3, #0x868b, lsl #16
+    movk x3, #0xfff1, lsl #32
+    movk x3, #0xffff, lsl #48       // -62167219200 (0000-01-01T00:00:00Z)
+    cmp x1, x3
+    b.lt 9f
     movz x3, #0x417f
     movk x3, #0xfff4, lsl #16
     movk x3, #0x003a, lsl #32       // 253402300799 (9999-12-31T23:59:59Z)
     cmp x1, x3
-    b.hi 9f
-    movz x3, #0xca00
-    movk x3, #0x3b9a, lsl #16       // 1000000000
+    b.gt 9f
+    movz x3, #0x9400
+    movk x3, #0x7735, lsl #16       // 2000000000 (supports leap second :60)
     cmp x2, x3
     b.hs 9f
     mov x0, #0
@@ -2045,9 +2078,10 @@ tb_bv_str:
 tb_bv_opt_date:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     // [sp, #32..47] = STR raw, [sp, #48..63] = STR formatted
     mov x19, x2
+    mov x20, x1                     // field offset
     add x2, sp, #32
     bl tb_issue_str
     cbnz x0, 9f
@@ -2056,8 +2090,24 @@ tb_bv_opt_date:
     cbz x1, 1f
     add x2, sp, #48
     bl tb_date_to_rfc_plus
-    cbnz x0, 9f
-    mov x0, x19
+    cbz x0, 05f
+    // Allow chrono out-of-range RFC 3339 string ([+-]YYYY... +00:00) on I_DEFER_UNTIL
+    cmp x20, #I_DEFER_UNTIL
+    b.ne 9f
+    ldp x9, x10, [sp, #32]
+    cmp x10, #16
+    b.lo 9f
+    ldrb w11, [x9]
+    cmp w11, #'+'
+    b.eq 04f
+    cmp w11, #'-'
+    b.ne 9f
+04: sub x11, x10, #6
+    ldrb w12, [x9, x11]
+    cmp w12, #'+'
+    b.ne 9f
+    stp x9, x10, [sp, #48]
+05: mov x0, x19
     ldp x1, x2, [sp, #48]
     bl tb_set_text
     mov x0, #0
@@ -2067,7 +2117,7 @@ tb_bv_opt_date:
     mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldr x19, [sp, #16]
+10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
 
@@ -2104,16 +2154,29 @@ tb_issue_build_vals:
     ldp x1, x2, [sp, #48]
     bl tb_set_text
 
-    // 2: title (non-empty, length <= 500 bytes — note SQLite length() counts chars <= bytes)
+    // 2: title (non-empty, Unicode char count <= 500 matching SQLite length(title))
     mov x0, x20
     mov x1, #I_TITLE
     add x2, x21, #(2 * DV_SIZE)
     mov x3, #0
     bl tb_bv_str
     cbnz x0, 9f
+    ldr x10, [x21, #(2 * DV_SIZE + DV_PTR)]
     ldr x9, [x21, #(2 * DV_SIZE + DV_LEN)]
     cbz x9, 9f
-    cmp x9, #500
+    mov x11, #0                     // char count (non-continuation UTF-8 bytes)
+    mov x12, #0
+101:
+    cmp x12, x9
+    b.hs 102f
+    ldrb w13, [x10, x12]
+    and w13, w13, #0xc0
+    cmp w13, #0x80
+    cinc x11, x11, ne
+    add x12, x12, #1
+    b 101b
+102:
+    cmp x11, #500
     b.hi 9f
 
     // 3..6: description, design, acceptance_criteria, notes (TEXT, "" if absent)
@@ -2142,15 +2205,13 @@ tb_issue_build_vals:
     bl tb_bv_str
     cbnz x0, 9f
 
-    // 7: status (non-empty)
+    // 7: status (TEXT, "" allowed by SQLite schema)
     mov x0, x20
     mov x1, #I_STATUS
     add x2, x21, #(7 * DV_SIZE)
     mov x3, #0
     bl tb_bv_str
     cbnz x0, 9f
-    ldr x9, [x21, #(7 * DV_SIZE + DV_LEN)]
-    cbz x9, 9f
 
     // 8: priority (0..4)
     ldr w9, [x20, #I_PRIORITY]
@@ -2160,15 +2221,13 @@ tb_issue_build_vals:
     mov x1, x9
     bl tb_set_int
 
-    // 9: issue_type (non-empty)
+    // 9: issue_type (TEXT, "" allowed by SQLite schema)
     mov x0, x20
     mov x1, #I_TYPE
     add x2, x21, #(9 * DV_SIZE)
     mov x3, #0
     bl tb_bv_str
     cbnz x0, 9f
-    ldr x9, [x21, #(9 * DV_SIZE + DV_LEN)]
-    cbz x9, 9f
 
     // 10: assignee (NULL if empty), 11: owner ("" if empty)
     mov x0, x20
@@ -2948,13 +3007,17 @@ bl tb_set_text_opt
     add x0, sp, #(64 + 7 * DV_SIZE)
     ldp x1, x2, [x19, #TC_NOW_RFC]
     bl tb_set_text
-    // col 8..10: agent_name, harness, model (NULL)
+    // col 8..10: agent_name, harness, model (from tb_pending_attr, NULL if empty)
+    ADDR x24, SYM(tb_pending_attr)
     add x0, sp, #(64 + 8 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x24, #0]
+    bl tb_set_text_nonempty
     add x0, sp, #(64 + 9 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x24, #16]
+    bl tb_set_text_nonempty
     add x0, sp, #(64 + 10 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x24, #32]
+    bl tb_set_text_nonempty
 
     add x0, sp, #64
     mov x1, #11
@@ -3614,10 +3677,11 @@ bl SYM(table_drop)
 cbnz x0, 9f
     b 1b
 
-2:  // Insert new row: (issue_id, trimmed_actor or NULL, NULL, NULL, NULL, now_rfc)
+2:  // Insert new row: (issue_id, trimmed_actor or NULL, agent_name, harness, session, now_rfc)
     mov x0, x21
     add x1, sp, #248
     bl tb_trim_str
+    ADDR x21, SYM(tb_pending_attr)
     add x0, sp, #104
     ldp x1, x2, [x20]
     bl tb_set_text
@@ -3625,11 +3689,14 @@ cbnz x0, 9f
     ldp x1, x2, [sp, #248]
     bl tb_set_text_nonempty
     add x0, sp, #(104 + 2 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x21, #0]
+    bl tb_set_text_nonempty
     add x0, sp, #(104 + 3 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x21, #16]
+    bl tb_set_text_nonempty
     add x0, sp, #(104 + 4 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x21, #48]
+    bl tb_set_text_nonempty
     add x0, sp, #(104 + 5 * DV_SIZE)
     ldp x1, x2, [x19, #TC_NOW_RFC]
     bl tb_set_text
@@ -3659,10 +3726,28 @@ cbnz x0, 9f
     bl tb_idx1
     cbnz x0, 9f
     ldr x9, [sp, #(104 + 1 * DV_SIZE + DV_TYPE)]
-    cbz x9, 8f
+    cbz x9, 5f
     ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_CO_ACTOR)]
     add x2, sp, #(104 + 1 * DV_SIZE)
+    mov x3, x22
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+5:  ldr x9, [sp, #(104 + 3 * DV_SIZE + DV_TYPE)]
+    cbz x9, 6f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CO_HARNESS)]
+    add x2, sp, #(104 + 3 * DV_SIZE)
+    mov x3, x22
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+6:  ldr x9, [sp, #(104 + 4 * DV_SIZE + DV_TYPE)]
+    cbz x9, 8f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CO_SESSION)]
+    add x2, sp, #(104 + 4 * DV_SIZE)
     mov x3, x22
     mov x4, #1
     bl tb_idx1
@@ -5169,14 +5254,57 @@ tb_fill_issue_from_vals:
     add x28, x28, #1
     b 20b
 
-30: // Hydrate dependencies via TR_D_ISSUE
+// tb_dep_scan_cb(x0 = const DB_ROW *row, x1 = {const STR *iss_id, VEC *rowids} *ctx):
+// Fallback scan of `dependencies` table when idx_dependencies_issue is damaged.
+.p2align 2
+tb_dep_scan_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL col 0 (issue_id)
+    mov x19, x0                     // row
+    mov x20, x1                     // ctx
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + DV_PTR)
+    ldr x1, [x20, #0]
+    bl tb_str_eq_str
+    cbz x0, 8f
+    ldr x0, [x20, #8]               // VEC *rowids
+    mov x1, #8
+    bl tb_vec_push
+    ldr x9, [x19, #0]               // row->rowid
+    str x9, [x0]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+30: // Hydrate dependencies via TR_D_ISSUE (fallback to full scan of TR_DEPS if index is damaged)
     mov x0, x19
     ldr w1, [x19, #(TC_ROOTS + TR_D_ISSUE)]
     mov x2, x20
     add x3, sp, #128
     bl tb_find_all_text
+    cbz x0, 305f
+    stp xzr, xzr, [sp, #128]
+    str xzr, [sp, #144]
+    add x9, sp, #128
+    stp x20, x9, [sp, #160]
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
+    ADDR x2, tb_dep_scan_cb
+    add x3, sp, #160
+    bl SYM(tree_walk)
     cbnz x0, 99f
-    ldp x25, x26, [sp, #128]
+305: ldp x25, x26, [sp, #128]
     cbz x26, 40f
     lsl x0, x26, #7                 // DEP_SIZE = 128
     bl SYM(arena_alloc)
@@ -5642,15 +5770,22 @@ tb_update_jsonl_row_hashes:
     add x3, sp, #80
     bl tb_meta_get
     tbnz x0, #63, 99f
-    cbnz x0, 20f                    // not found -> build full map
+    cbz x0, 10f
+    // Absent: in exact incremental mode (bit 1 of tb_pending_unimported), start from {} instead of backfilling DB
+    ADDR x9, SYM(tb_pending_unimported)
+    ldr x9, [x9]
+    tbz x9, #1, 20f
+    stp xzr, xzr, [sp, #96]
+    str xzr, [sp, #112]
+    b 15f
 
-    // Parse existing map
+10: // Parse existing map
     add x0, sp, #80
     add x1, sp, #96
     bl tb_parse_kv_map
     cbnz x0, 20f                    // unparseable -> rebuild full map
 
-    // Merge dirty_kvs into map_kvs
+15: // Merge dirty_kvs into map_kvs
     ldp x21, x22, [x20, #V_P]       // dirty_kvs ptr, count
     mov x23, #0                     // di
 1:  cmp x23, x22
@@ -6018,34 +6153,92 @@ tb_validate_labels:
     ret
 
 // Helper for change_issue: validate deps array (non-empty UTF-8, no self-dep, no duplicates, local targets exist, valid dates).
-// tb_validate_deps(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const DEP *deps, w3 = ndeps) -> 0 or NOT_MINE.
+// Existing deps already present in `before` (on UPDATE) may carry legacy empty types or dangling targets and are kept as-is.
+// tb_validate_deps(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const DEP *deps, w3 = ndeps, x4 = const ISSUE *before) -> 0 or NOT_MINE.
 tb_validate_deps:
-    stp x29, x30, [sp, #-112]!
+    stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79] = { rowid, cnt }
-    // [sp, #80..95] = DATE tmp
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]  = { rowid, cnt }
+    // [sp, #96..111] = DATE tmp
+    // [sp, #112..119] = inner loop index spill
     mov x19, x0                     // tc
     mov x20, x1                     // iss_id
     mov x21, x2                     // deps
     mov w22, w3                     // ndeps
+    mov x25, x4                     // before (0 on create)
     mov x23, #0                     // i
 1:  cmp x23, x22
     b.hs 8f
     add x24, x21, x23, lsl #7       // &deps[i]
-    // Validate target and type non-empty UTF-8
+    // Validate target non-empty UTF-8
     ldp x0, x1, [x24, #D_TARGET]
     cbz x0, 9f
     cbz x1, 9f
     bl SYM(k_utf8)
     cbz x0, 9f
+    // Check if (D_TARGET, D_TYPE) already exists in before->deps (unchanged legacy DB dep)
+    mov x26, #0
+    cbz x25, 105f
+    ldr w9, [x25, #I_NDEPS]
+    mov x10, #0
+101: cmp x10, x9
+    b.hs 105f
+    str x10, [sp, #112]
+    ldr x11, [x25, #I_DEPS]
+    add x0, x11, x10, lsl #7
+    add x0, x0, #D_TARGET
+    add x1, x24, #D_TARGET
+    bl tb_str_eq_str
+    ldr x10, [sp, #112]
+    cbz x0, 102f
+    ldr x11, [x25, #I_DEPS]
+    add x0, x11, x10, lsl #7
+    add x0, x0, #D_TYPE
+    add x1, x24, #D_TYPE
+    bl tb_str_eq_str
+    ldr x10, [sp, #112]
+    cbz x0, 102f
+    mov x26, #1
+    b 105f
+102: ldr w9, [x25, #I_NDEPS]
+    add x10, x10, #1
+    b 101b
+105:
+    // Validate D_TYPE: UTF-8 (must be non-empty for newly added deps)
     ldp x0, x1, [x24, #D_TYPE]
-    cbz x0, 9f
-    cbz x1, 9f
+    cbnz x1, 106f
+    cbz x26, 9f
+    b 107f
+106: cbz x0, 9f
     bl SYM(k_utf8)
     cbz x0, 9f
+107:
+    // Check no duplicate (target, type) in deps[0..i-1]
+    mov x9, #0
+2:  cmp x9, x23
+    b.hs 22f
+    str x9, [sp, #112]
+    add x0, x21, x9, lsl #7
+    add x0, x0, #D_TARGET
+    add x1, x24, #D_TARGET
+    bl tb_str_eq_str
+    ldr x9, [sp, #112]
+    cbz x0, 21f
+    add x0, x21, x9, lsl #7
+    add x0, x0, #D_TYPE
+    add x1, x24, #D_TYPE
+    str x9, [sp, #112]
+    bl tb_str_eq_str
+    ldr x9, [sp, #112]
+    cbnz x0, 9f                     // duplicate dep!
+21: add x9, x9, #1
+    b 2b
+22: // Existing unchanged dep from DB does not get re-inserted or re-checked for dangling target
+    cbnz x26, 4f
     // Optional created_by, metadata, thread_id UTF-8
     ldp x0, x1, [x24, #D_CREATED_BY]
     cbz x0, 11f
@@ -6066,7 +6259,7 @@ cbz x0, 9f
     ldp x0, x1, [x24, #D_CREATED_AT]
     cbz x0, 14f
     cbz x1, 14f
-    add x2, sp, #80
+    add x2, sp, #96
     bl tb_parse_date_any
     cbnz x0, 9f
 14: // No self-dependency
@@ -6074,26 +6267,6 @@ cbz x0, 9f
     mov x1, x20
     bl tb_str_eq_str
     cbnz x0, 9f
-    // Check no duplicate (target, type) in deps[0..i-1]
-    mov x9, #0
-2:  cmp x9, x23
-    b.hs 3f
-    str x9, [sp, #96]
-    add x0, x21, x9, lsl #7
-    add x0, x0, #D_TARGET
-    add x1, x24, #D_TARGET
-    bl tb_str_eq_str
-    ldr x9, [sp, #96]
-    cbz x0, 21f
-    add x0, x21, x9, lsl #7
-    add x0, x0, #D_TYPE
-    add x1, x24, #D_TYPE
-    str x9, [sp, #96]
-    bl tb_str_eq_str
-    ldr x9, [sp, #96]
-    cbnz x0, 9f                     // duplicate dep!
-21: add x9, x9, #1
-    b 2b
 3:  // Unless external:, verify target exists in issues
     ldp x0, x1, [x24, #D_TARGET]
     bl tb_starts_external
@@ -6101,21 +6274,22 @@ cbz x0, 9f
     mov x0, x19
     ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
     add x2, x24, #D_TARGET
-    add x3, sp, #64
-    add x4, sp, #72
+    add x3, sp, #80
+    add x4, sp, #88
     bl tb_find_one_text
     cbnz x0, 9f
-    ldr x9, [sp, #72]
+    ldr x9, [sp, #88]
     cbz x9, 9f                      // dependency target does not exist!
 4:  add x23, x23, #1
     b 1b
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x23, x24, [sp, #48]
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp], #128
     ret
 
 // Work struct for change_issue (allocated in arena to keep stack frame small)
@@ -6150,7 +6324,7 @@ cbz x0, 9f
 #define DBD_VALS  8
 #define DBD_SIZE  176
 
-// tb_remove_all_deps(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const STR *actor) -> 0 or NOT_MINE.
+// tb_remove_all_deps(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const STR *actor, x3 = uint64_t *out_removed) -> 0 or NOT_MINE.
 // Drops all outgoing and incoming dependencies of iss_id (updating affected dependents' updated_at + dirty_issues)
 // and emits one 'dependency_removed' event "Removed <total> dependency links" when total > 0 (matching remove_all_dependencies).
 tb_remove_all_deps:
@@ -6168,9 +6342,11 @@ tb_remove_all_deps:
     // [sp, #192..215] = DB_ROW (24B)
     // [sp, #216..231] = STR ev_type / rec
     // [sp, #232..263] = { rowid, cnt } / misc
+    // [sp, #264..271] = uint64_t *out_removed
     mov x19, x0                     // tc
     mov x20, x1                     // iss_id
     mov x21, x2                     // actor
+    str x3, [sp, #264]              // out_removed
     mov x22, #0                     // total_removed
     stp xzr, xzr, [sp, #160]
     str xzr, [sp, #176]             // affected_ids VEC
@@ -6402,7 +6578,10 @@ tb_remove_all_deps:
     bl tb_event_put
     cbnz x0, 99f
 
-8:  mov x0, #0
+8:  ldr x9, [sp, #264]
+    cbz x9, 85f
+    str x22, [x9]
+85: mov x0, #0
     b 100f
 99: mov x0, #NOT_MINE
 100:
@@ -6435,10 +6614,6 @@ FN(change_issue)
     mov x21, x2                     // after
     cbz x19, .ci_fail
     cbz x21, .ci_fail
-
-    // Refuse if Tier-1 attribution env vars are set & non-blank
-    bl tb_check_attr_envs
-    cbnz x0, .ci_fail
 
     // Allocate CI work struct in arena
     mov x0, #CI_SIZE
@@ -6478,6 +6653,7 @@ FN(change_issue)
     add x1, x22, #CI_ISS_ID
     ldr x2, [x21, #I_DEPS]
     ldr w3, [x21, #I_NDEPS]
+    mov x4, x20
     bl tb_validate_deps
     cbnz x0, .ci_fail
 
@@ -6794,7 +6970,7 @@ mov x5, #0
     bl SYM(record_decode)
     cbnz x0, .ci_fail
 
-    // 5. If status changed, verify capacity_exemptions is empty (else NOT_MINE)
+    // 5. If status changed, verify no active capacity_exemptions row for this issue leaves its exempted status/group
     mov x0, x20
     mov x1, #I_STATUS
     add x2, x22, #CI_TMP1
@@ -6804,12 +6980,12 @@ mov x5, #0
     add x1, x24, #(7 * DV_SIZE + DV_PTR)
     bl tb_str_eq_str
     cbnz x0, 15f
-    add x0, x23, #TC_VIEW
-    ldr w1, [x23, #(TC_ROOTS + TR_CAP_EXEMPT)]
-    ADDR x2, tb_has_any_row_cb
-    mov x3, #0
-    bl SYM(tree_walk)
-    cbnz x0, .ci_fail               // non-empty capacity_exemptions or error -> NOT_MINE
+    mov x0, x23
+    add x1, x22, #CI_ISS_ID
+    add x2, x22, #CI_TMP1
+    add x3, x24, #(7 * DV_SIZE + DV_PTR)
+    bl tb_check_leaving_exempt_db
+    cbnz x0, .ci_fail               // active exemption would be left (left_status) -> NOT_MINE
 
 15: // ==== UPDATE mutations ====
     // When clearing deleted_at (old!=NULL -> new==NULL): after->I_DELETED_BY.p==0 (close) stores NULL; p!=0,n==0 (reopen) stores ''.
@@ -6921,6 +7097,7 @@ mov x5, #0
     mov x0, x23
     add x1, x22, #CI_ISS_ID
     add x2, x22, #CI_ACTOR
+    mov x3, #0
     bl tb_remove_all_deps
     cbnz x0, .ci_fail
 205:
@@ -7518,8 +7695,22 @@ tb_rows_read:                       // x3 = index's place in TB_ROOTS, x4 = tabl
     add x2, sp, #144
     add x3, sp, #80
     bl tb_find_all_text
+    cbz x0, 10f
+    cmp x24, #TR_D_ISSUE
+    b.ne 9f
+    // Fallback to scanning TR_DEPS when idx_dependencies_issue is damaged
+    stp xzr, xzr, [sp, #80]
+    str xzr, [sp, #96]
+    add x9, sp, #144
+    add x10, sp, #80
+    stp x9, x10, [sp, #160]
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_DEPS)]
+    ADDR x2, tb_dep_scan_cb
+    add x3, sp, #160
+    bl SYM(tree_walk)
     cbnz x0, 9f
-    ldp x25, x26, [sp, #80]
+10: ldp x25, x26, [sp, #80]
 1:  cbz x26, 8f
     ldr x2, [x25]
     add x0, x19, #TC_VIEW
@@ -8077,6 +8268,168 @@ tb_dirty_walk_cb:
 // (jsonl_content_hash, last_export_time, needs_flush, jsonl_row_receipt_version, jsonl_unimported_source,
 // blocked_cache_state, clearing stale fast-witness/mtime/size). Without a hash nothing was exported: then blocked_issues_cache is all.
 // Returns 0 or NOT_MINE (-1).
+// tb_update_import_omitted(x0 = TB_CTX *tc, x1 = VEC *dirty_kvs):
+// Mirrors br v0.7.6 finalize_incremental_auto_flush: removes flushed/removed dirty IDs from metadata['import_omitted_ids'].
+// Deletes the key if empty, leaves untouched if absent or unchanged. Returns 0 or NOT_MINE.
+.p2align 2
+tb_update_import_omitted:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR existing_json
+    // [sp, #112..135] = JSONV (24B)
+    // [sp, #144..175] = JSONV_ERR (32B)
+    // [sp, #176]      = byte scratch
+    mov x19, x0                     // tc
+    mov x20, x1                     // dirty_kvs
+    mov x0, x19
+    ADDR x1, tb_mk_omitted
+    mov x2, #tb_mk_omitted_len
+    add x3, sp, #96
+    bl tb_meta_get
+    tbnz x0, #63, .tuio_fail
+    cbnz x0, .tuio_ok               // absent -> nothing to update
+
+    ldp x0, x1, [sp, #96]
+    add x2, sp, #112
+    add x3, sp, #144
+    bl SYM(jsonv_parse)
+    cbnz x0, .tuio_fail
+    ldr x9, [sp, #112]
+    cmp x9, #6                      // JV_ARRAY
+    b.ne .tuio_fail
+    ldp x21, x22, [sp, #120]        // JSONV *arr, cnt
+    cbz x22, .tuio_ok
+
+    lsl x0, x22, #3
+    bl SYM(arena_alloc)
+    mov x23, x0                     // const STR **kept
+    mov x24, #0                     // kept_cnt
+    mov x25, #0                     // i
+1:  cmp x25, x22
+    b.hs 4f
+    mov x9, #24
+    madd x26, x25, x9, x21          // &arr[i]
+    ldr x9, [x26, #0]
+    cmp x9, #5                      // JV_STR
+    b.ne .tuio_fail
+    ldr x9, [x26, #16]
+    cbz x9, .tuio_fail
+    add x26, x26, #8                // &arr[i].a (STR)
+    // Skip if present in dirty_kvs
+    ldp x27, x28, [x20, #V_P]
+    mov x9, #0
+2:  cmp x9, x28
+    b.hs 3f
+    add x0, x27, x9, lsl #5         // &dirty_kvs[j].KV_KEY
+    mov x1, x26
+    str x9, [sp, #176]
+    bl tb_str_eq_str
+    ldr x9, [sp, #176]
+    cbnz x0, 35f                    // found in dirty_kvs -> omit!
+    add x9, x9, #1
+    b 2b
+3:  str x26, [x23, x24, lsl #3]
+    add x24, x24, #1
+35: add x25, x25, #1
+    b 1b
+
+4:  cmp x24, x22
+    b.eq .tuio_ok                   // unchanged!
+    cbnz x24, 5f
+    // Now empty -> delete key
+    mov x0, x19
+    ADDR x1, tb_mk_omitted
+    mov x2, #tb_mk_omitted_len
+    bl tb_meta_delete
+    cbnz x0, .tuio_fail
+    b .tuio_ok
+
+5:  // Insertion-sort kept[0..kept_cnt) by k_compare
+    mov x25, #1
+51: cmp x25, x24
+    b.hs 6f
+    ldr x26, [x23, x25, lsl #3]     // key
+    mov x27, x25
+52: cbz x27, 53f
+    sub x28, x27, #1
+    ldr x0, [x23, x28, lsl #3]
+    mov x1, x26
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.le 53f
+    ldr x9, [x23, x28, lsl #3]
+    str x9, [x23, x27, lsl #3]
+    mov x27, x28
+    b 52b
+53: str x26, [x23, x27, lsl #3]
+    add x25, x25, #1
+    b 51b
+
+6:  // Format JSON array ["id1","id2",...] via out_bytes / out_quoted
+    ADDR x25, SYM(g_ctx)
+    ldr x26, [x25, #CTX_OUT_LEN]
+    mov w9, #'['
+    strb w9, [sp, #176]
+    add x0, sp, #176
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x27, #0
+61: cmp x27, x24
+    b.hs 65f
+    cbz x27, 62f
+    mov w9, #','
+    strb w9, [sp, #176]
+    add x0, sp, #176
+    mov x1, #1
+    bl SYM(out_bytes)
+62: ldr x9, [x23, x27, lsl #3]
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x27, x27, #1
+    b 61b
+65: mov w9, #']'
+    strb w9, [sp, #176]
+    add x0, sp, #176
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x9, [x25, #CTX_OUT_LEN]
+    sub x22, x9, x26
+    str x26, [x25, #CTX_OUT_LEN]
+    mov x0, x22
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x1, [x25, #CTX_OUT_PTR]
+    add x1, x1, x26
+    mov x2, x22
+    bl tb_memcpy
+    mov x0, x19
+    ADDR x1, tb_mk_omitted
+    mov x2, #tb_mk_omitted_len
+    mov x3, x21
+    mov x4, x22
+    bl tb_meta_upsert
+    cbnz x0, .tuio_fail
+.tuio_ok:
+    mov x0, #0
+    b .tuio_ret
+.tuio_fail:
+    mov x0, #NOT_MINE
+.tuio_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
+
 FN(change_done)
     sub sp, sp, #288
     stp x29, x30, [sp]
@@ -8250,9 +8603,25 @@ FN(change_done)
     mov x0, x21
     ADDR x1, tb_mk_unimported
     mov x2, #23
+    ADDR x9, SYM(tb_pending_unimported)
+    ldr x9, [x9]
     ADDR x3, tb_s_false
     mov x4, #5
-    bl tb_meta_upsert
+    tbz x9, #0, 55f
+    ADDR x3, tb_s_true
+    mov x4, #4
+55: bl tb_meta_upsert
+    cbnz x0, .cd_fail
+
+    // 5b. Clear purged_ids_pending_export and remove flushed IDs from import_omitted_ids
+    mov x0, x21
+    ADDR x1, tb_mk_purged
+    mov x2, #tb_mk_purged_len
+    bl tb_meta_delete
+    cbnz x0, .cd_fail
+    mov x0, x21
+    add x1, sp, #136
+    bl tb_update_import_omitted
     cbnz x0, .cd_fail
 
     // 6. The file's times and size come with the file itself: commit_export (commit.S)
@@ -8263,6 +8632,8 @@ FN(change_done)
 .cd_fail:
     mov x0, #NOT_MINE
 .cd_ret:
+    ADDR x9, SYM(tb_pending_unimported)
+    str xzr, [x9]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -10299,6 +10670,634 @@ END(change_done_all)
 // ============================================================================
 
 BSS_SYM(tb_pending_bypass, 16, 3)
+BSS_SYM(tb_pending_unimported, 8, 3)
+BSS_SYM(tb_pending_attr, 64, 3)
+
+// void change_set_attribution(const STR *attr4)
+// Arms (non-null: 4 STRs [agent_name, harness, model, session]) or clears (0) pending Tier-1 attribution.
+FN(change_set_attribution)
+    ADDR x9, SYM(tb_pending_attr)
+    cbz x0, 1f
+    ldp x10, x11, [x0, #0]
+    stp x10, x11, [x9, #0]
+    ldp x10, x11, [x0, #16]
+    stp x10, x11, [x9, #16]
+    ldp x10, x11, [x0, #32]
+    stp x10, x11, [x9, #32]
+    ldp x10, x11, [x0, #48]
+    stp x10, x11, [x9, #48]
+    ret
+1:  stp xzr, xzr, [x9, #0]
+    stp xzr, xzr, [x9, #16]
+    stp xzr, xzr, [x9, #32]
+    stp xzr, xzr, [x9, #48]
+    ret
+END(change_set_attribution)
+
+// tb_resolve_one_attr(x0 = const LINE *line, w1 = uint32_t opt_slot, x2 = const char *env_name, x3 = STR *out)
+// Precedence matches clap env = "BR_*": if CLI option present (even blank), use CLI; else read env;
+// UTF-8 lossy normalize if needed, trim Unicode whitespace; empty -> {0, 0}.
+tb_resolve_one_attr:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR raw
+    // [sp, #64..79] = STR lossy
+    mov x19, x2                     // env_name
+    mov x20, x3                     // out
+    stp xzr, xzr, [x20]
+    cbz x0, 1f
+    cbz w1, 1f
+    bl SYM(line_value)
+    cbnz x0, 2f
+1:  mov x0, x19
+    bl SYM(env_find)
+    cbz x0, 9f
+2:  mov x21, x0                     // C string ptr
+    mov x22, #0
+3:  ldrb w9, [x21, x22]
+    cbz w9, 4f
+    add x22, x22, #1
+    b 3b
+4:  cbz x22, 9f
+    stp x21, x22, [sp, #48]
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_utf8)
+    cbnz x0, 5f
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #64
+    bl SYM(text_lossy)
+    ldp x9, x10, [sp, #64]
+    stp x9, x10, [sp, #48]
+5:  add x0, sp, #48
+    mov x1, x20
+    bl tb_trim_str
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// void change_resolve_attr(const LINE *line, uint64_t flags, STR out4[4])
+// bit 0: resolve [0]=agent_name, [1]=harness, [2]=model (CLI > BR_* env)
+// bit 1: resolve [3]=session (BR_SESSION env only)
+FN(change_resolve_attr)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // line
+    mov x20, x1                     // flags
+    mov x21, x2                     // out4
+    stp xzr, xzr, [x21, #0]
+    stp xzr, xzr, [x21, #16]
+    stp xzr, xzr, [x21, #32]
+    stp xzr, xzr, [x21, #48]
+    tbz x20, #0, 1f
+    mov x0, x19
+    mov w1, #OPT_AGENT_NAME
+    ADDR x2, tb_env_agent
+    add x3, x21, #0
+    bl tb_resolve_one_attr
+    mov x0, x19
+    mov w1, #OPT_HARNESS
+    ADDR x2, tb_env_harness
+    add x3, x21, #16
+    bl tb_resolve_one_attr
+    mov x0, x19
+    mov w1, #OPT_MODEL
+    ADDR x2, tb_env_model
+    add x3, x21, #32
+    bl tb_resolve_one_attr
+1:  tbz x20, #1, 2f
+    mov x0, #0
+    mov w1, #0
+    ADDR x2, tb_env_session
+    add x3, x21, #48
+    bl tb_resolve_one_attr
+2:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(change_resolve_attr)
+
+// ---- Capacity state reader (capacity_occupancy + capacity_exemptions) & leaving-exemption check ----
+
+// tb_cap_master_cb(x0 = DB_ROW *, x1 = uint32_t roots[2]) -> 0 or NOT_MINE.
+// roots[0] = capacity_occupancy rootpage, roots[1] = capacity_exemptions rootpage.
+tb_cap_master_cb:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..151] = DB_VAL vals[5]
+    // [sp, #160]     = ncols
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #120
+    b.lo 1b
+    mov x2, #5
+    add x3, sp, #160
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #160]
+    cmp x9, #5
+    b.lo 8f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + 0 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_table
+    mov x2, #5
+    bl tb_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldr x20, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    cbz x20, 8f
+    add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_et_co
+    mov x2, #tb_et_co_len
+    bl tb_str_eq
+    cbz x0, 2f
+    str w20, [x19, #0]
+    b 8f
+2:  add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_et_ce
+    mov x2, #tb_et_ce_len
+    bl tb_str_eq
+    cbz x0, 8f
+    str w20, [x19, #4]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
+
+// tb_cap_occ_row_cb(x0 = DB_ROW *, x1 = VEC *occ_vec) -> 0 or NOT_MINE.
+tb_cap_occ_row_cb:
+    sub sp, sp, #208
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..175] = DB_VAL vals[6] (144B)
+    // [sp, #176]     = ncols
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #144
+    b.lo 1b
+    mov x2, #6
+    add x3, sp, #176
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #176]
+    cmp x9, #1
+    b.lo 8f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    mov x0, x19
+    mov x1, #PCO_SIZE
+    bl tb_vec_push
+    mov x20, x0
+    stp xzr, xzr, [x20, #0]
+    stp xzr, xzr, [x20, #16]
+    stp xzr, xzr, [x20, #32]
+    stp xzr, xzr, [x20, #48]
+    // col 0: issue_id
+    add x0, sp, #(32 + 0 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCO_ID
+    bl tb_dup_str
+    // col 1: actor
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 2f
+    add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCO_ACTOR
+    bl tb_dup_str
+2:  // col 3: harness
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 3f
+    add x0, sp, #(32 + 3 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCO_HARNESS
+    bl tb_dup_str
+3:  // col 4: session
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + 4 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCO_SESSION
+    bl tb_dup_str
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #208
+    ret
+
+// tb_cap_ex_row_cb(x0 = DB_ROW *, x1 = VEC *ex_vec) -> 0 or NOT_MINE.
+tb_cap_ex_row_cb:
+    sub sp, sp, #304
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..247] = DB_VAL vals[9] (216B)
+    // [sp, #256]     = ncols
+    // [sp, #272..287]= DATE exp_dt
+    mov x19, x1
+    add x1, sp, #32
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #216
+    b.lo 1b
+    mov x2, #9
+    add x3, sp, #256
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #256]
+    cmp x9, #4
+    b.lo 8f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    mov x0, x19
+    mov x1, #PCE_SIZE
+    bl tb_vec_push
+    mov x20, x0
+    stp xzr, xzr, [x20, #0]
+    stp xzr, xzr, [x20, #16]
+    stp xzr, xzr, [x20, #32]
+    stp xzr, xzr, [x20, #48]
+    mov x9, #1
+    lsl x9, x9, #63                 // INT64_MIN = no expiry
+    stp x9, xzr, [x20, #64]
+    // col 0..3: issue_id, capacity_kind, capacity_name, provider
+    add x0, sp, #(32 + 0 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCE_ID
+    bl tb_dup_str
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 2f
+    add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCE_KIND
+    bl tb_dup_str
+2:  ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 3f
+    add x0, sp, #(32 + 2 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCE_NAME
+    bl tb_dup_str
+3:  ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 4f
+    add x0, sp, #(32 + 3 * DV_SIZE + DV_PTR)
+    add x1, x20, #PCE_PROV
+    bl tb_dup_str
+4:  // col 7: expires_at (NULL/empty -> INT64_MIN; valid date -> sec [+1 if ns>0]; unparseable -> INT64_MIN+1 expired)
+    ldr x9, [sp, #(32 + 7 * DV_SIZE + DV_TYPE)]
+    cbz x9, 6f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 5f
+    ldp x0, x1, [sp, #(32 + 7 * DV_SIZE + DV_PTR)]
+    cbz x1, 6f
+    add x2, sp, #272
+    bl tb_parse_date_any
+    cbnz x0, 5f
+    ldr x9, [sp, #272]              // sec
+    ldr w10, [sp, #280]             // ns
+    cbz w10, 45f
+    add x9, x9, #1
+45: str x9, [x20, #PCE_EXPIRES]
+    b 6f
+5:  mov x9, #1
+    lsl x9, x9, #63
+    add x9, x9, #1                  // INT64_MIN + 1 (always <= now_sec -> expired)
+    str x9, [x20, #PCE_EXPIRES]
+6:  // col 8: ended_at (non-NULL -> ended = 1)
+    ldr x9, [sp, #256]
+    cmp x9, #9
+    b.lo 8f
+    ldr x9, [sp, #(32 + 8 * DV_SIZE + DV_TYPE)]
+    cbz x9, 8f
+    mov x9, #1
+    str x9, [x20, #PCE_ENDED]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #304
+    ret
+
+// int64_t change_read_cap_state(const DB *db, POLICY_CAP_OCC **occ_out, uint64_t *nocc_out,
+//                               POLICY_CAP_EXEMPT **ex_out, uint64_t *nex_out)
+// Reads capacity_occupancy and capacity_exemptions rows from `db` into arena arrays (db==0 -> empty).
+// Returns 0 on success or NOT_MINE on read/decode error.
+FN(change_read_cap_state)
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..71]   = uint32_t roots[2]
+    // [sp, #80..111]  = VEC occ_vec (32B)
+    // [sp, #112..143] = VEC ex_vec (32B)
+    mov x19, x0                     // db
+    mov x20, x1                     // occ_out
+    mov x21, x2                     // nocc_out
+    mov x22, x3                     // ex_out
+    mov x23, x4                     // nex_out
+    str xzr, [x20]
+    str xzr, [x21]
+    str xzr, [x22]
+    str xzr, [x23]
+    cbz x19, 8f
+
+    str xzr, [sp, #64]
+    stp xzr, xzr, [sp, #80]
+    str xzr, [sp, #96]
+    stp xzr, xzr, [sp, #112]
+    str xzr, [sp, #128]
+
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, tb_cap_master_cb
+    add x3, sp, #64
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+    ldr w1, [sp, #64]               // capacity_occupancy root
+    cbz w1, 1f
+    mov x0, x19
+    ADDR x2, tb_cap_occ_row_cb
+    add x3, sp, #80
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+1:  ldr w1, [sp, #68]               // capacity_exemptions root
+    cbz w1, 2f
+    mov x0, x19
+    ADDR x2, tb_cap_ex_row_cb
+    add x3, sp, #112
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+
+2:  ldp x9, x10, [sp, #80]
+    str x9, [x20]
+    str x10, [x21]
+    ldp x9, x10, [sp, #112]
+    str x9, [x22]
+    str x10, [x23]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+END(change_read_cap_state)
+
+// tb_norm_cap_str(x0 = const STR *in, x1 = STR *out): trims whitespace and Unicode-lowercases into arena.
+tb_norm_cap_str:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR trimmed
+    mov x19, x1
+    add x1, sp, #32
+    bl tb_trim_str
+    ldp x0, x1, [sp, #32]
+    cbz x1, 1f
+    mov x2, x19
+    bl SYM(policy_uni_lower)
+    b 2f
+1:  stp xzr, xzr, [x19]
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// uint64_t change_has_leaving_exemption(const POLICY_CAP_EXEMPT *ex, uint64_t nex,
+//                                       const POLICY_CAP_MOVE *moves, uint64_t nmoves)
+// Returns 1 if any move leaves an active exemption (status or group), else 0.
+FN(change_has_leaving_exemption)
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..95]   = STR from_low
+    // [sp, #96..111]  = STR to_low
+    // [sp, #112..127] = STR kind_low
+    // [sp, #128..143] = STR name_low
+    mov x19, x0                     // ex
+    mov x20, x1                     // nex
+    mov x21, x2                     // moves
+    mov x22, x3                     // nmoves
+    cbz x20, 8f
+    cbz x22, 8f
+
+    mov x23, #0                     // mi
+1:  cmp x23, x22
+    b.hs 8f
+    mov x9, #PCM_SIZE
+    madd x24, x23, x9, x21          // move*
+    ldr x9, [x24, #(PCM_FROM + 8)]
+    cbz x9, 5f                      // initial creation cannot leave a status
+    add x0, x24, #PCM_FROM
+    add x1, sp, #80
+    bl tb_norm_cap_str
+    add x0, x24, #PCM_TO
+    add x1, sp, #96
+    bl tb_norm_cap_str
+    add x0, sp, #80
+    add x1, sp, #96
+    bl tb_str_eq_str
+    cbnz x0, 5f                     // same status -> not leaving
+
+    mov x25, #0                     // ei
+2:  cmp x25, x20
+    b.hs 5f
+    mov x9, #PCE_SIZE
+    madd x26, x25, x9, x19          // ex*
+    ldr x9, [x26, #PCE_ENDED]
+    cbnz x9, 4f
+    add x0, x26, #PCE_ID
+    add x1, x24, #PCM_ID
+    bl tb_str_eq_str
+    cbz x0, 4f
+    add x0, x26, #PCE_KIND
+    add x1, sp, #112
+    bl tb_norm_cap_str
+    add x0, sp, #112
+    ADDR x1, tb_s_status_w
+    mov x2, #tb_s_status_w_len
+    bl tb_str_eq
+    cbz x0, 7f                      // non-"status" (e.g. "group") active exemption on moving issue -> conservative 1
+    add x0, x26, #PCE_NAME
+    add x1, sp, #128
+    bl tb_norm_cap_str
+    add x0, sp, #128
+    add x1, sp, #80                 // name == from_low?
+    bl tb_str_eq_str
+    cbz x0, 4f
+    add x0, sp, #128
+    add x1, sp, #96                 // name != to_low?
+    bl tb_str_eq_str
+    cbz x0, 7f
+4:  add x25, x25, #1
+    b 2b
+5:  add x23, x23, #1
+    b 1b
+
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+END(change_has_leaving_exemption)
+
+// tb_ce_leave_cb(x0 = DB_ROW *, x1 = state [0:iss_id, 16:old_low, 32:new_low, 48:hit]) -> 0 or 1 or NOT_MINE.
+tb_ce_leave_cb:
+    sub sp, sp, #304
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..247] = DB_VAL vals[9] (216B)
+    // [sp, #256]     = ncols
+    // [sp, #272..287]= STR tmp1
+    mov x19, x1                     // state
+    add x1, sp, #32
+    mov x9, #0
+1:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #216
+    b.lo 1b
+    mov x2, #9
+    add x3, sp, #256
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #256]
+    cmp x9, #9
+    b.lo 2f
+    ldr x9, [sp, #(32 + 8 * DV_SIZE + DV_TYPE)]
+    cbnz x9, 8f                     // ended_at IS NOT NULL -> inactive
+2:  ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + 0 * DV_SIZE + DV_PTR)
+    add x1, x19, #0                 // iss_id
+    bl tb_str_eq_str
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f
+    add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    add x1, sp, #272
+    bl tb_norm_cap_str
+    add x0, sp, #272
+    ADDR x1, tb_s_status_w
+    mov x2, #tb_s_status_w_len
+    bl tb_str_eq
+    cbz x0, 7f                      // group or unknown kind -> conservative hit
+    ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f
+    add x0, sp, #(32 + 2 * DV_SIZE + DV_PTR)
+    add x1, sp, #272
+    bl tb_norm_cap_str
+    add x0, sp, #272
+    add x1, x19, #16                // old_low
+    bl tb_str_eq_str
+    cbz x0, 8f
+    add x0, sp, #272
+    add x1, x19, #32                // new_low
+    bl tb_str_eq_str
+    cbnz x0, 8f
+7:  mov x9, #1
+    str x9, [x19, #48]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #304
+    ret
+
+// tb_check_leaving_exempt_db(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const STR *old_st, x3 = const STR *new_st)
+// -> 0 if no active exemption in DB leaves its status/group, else NOT_MINE.
+tb_check_leaving_exempt_db:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..103] = state (56B): [0]=iss_id, [16]=old_low, [32]=new_low, [48]=hit
+    mov x19, x0                     // tc
+    mov x20, x1                     // iss_id
+    mov x21, x2                     // old_st
+    mov x22, x3                     // new_st
+    ldr w9, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
+    cbz w9, 8f
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #48]
+    mov x0, x21
+    add x1, sp, #64
+    bl tb_norm_cap_str
+    mov x0, x22
+    add x1, sp, #80
+    bl tb_norm_cap_str
+    add x0, sp, #64
+    add x1, sp, #80
+    bl tb_str_eq_str
+    cbnz x0, 8f
+    str xzr, [sp, #96]              // hit = 0
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
+    ADDR x2, tb_ce_leave_cb
+    add x3, sp, #48
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    ldr x9, [sp, #96]
+    cbnz x9, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// void change_set_unimported(uint64_t mode)
+// Arms jsonl_unimported_source mode for the next change_done (bit 0 = "true", bit 1 = exact v0.7.6 incremental receipts).
+FN(change_set_unimported)
+    ADDR x9, SYM(tb_pending_unimported)
+    str x0, [x9]
+    ret
+END(change_set_unimported)
 
 // void change_set_bypass(const STR *trimmed_reason)
 // Arm (non-null) or clear (null) the pending workflow_policy_bypassed event for the next status-changing change_issue.
@@ -10398,13 +11397,17 @@ FN(change_close_metadata)
     add x0, sp, #104
     ldp x1, x2, [x20]
     bl tb_set_text
-    // col 1..3: closed_by_agent_name, closed_by_harness, closed_by_model (NULL)
+    // col 1..3: closed_by_agent_name, closed_by_harness, closed_by_model (from tb_pending_attr)
+    ADDR x27, SYM(tb_pending_attr)
     add x0, sp, #(104 + 1 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x27, #0]
+    bl tb_set_text_nonempty
     add x0, sp, #(104 + 2 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x27, #16]
+    bl tb_set_text_nonempty
     add x0, sp, #(104 + 3 * DV_SIZE)
-    bl tb_set_null
+    ldp x1, x2, [x27, #32]
+    bl tb_set_text_nonempty
     // col 4: bypassed_policy (INT 0/1)
     add x0, sp, #(104 + 4 * DV_SIZE)
     ldr x1, [sp, #336]
@@ -10488,5 +11491,920 @@ FN(change_close_metadata)
     add sp, sp, #384
     ret
 END(change_close_metadata)
+
+// ============================================================================
+// Delete unlink & hard-delete purge hooks (lane 5, additive)
+// ============================================================================
+
+// tb_bump_updated_dirty(x0 = TB_CTX *tc, x1 = const STR *issue_id) -> 0 or NOT_MINE.
+// Updates issue_id's updated_at (col 15 + TR_I_UPDATED) to tc->now_rfc and marks it in dirty_issues.
+tb_bump_updated_dirty:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..71]  = DB_ROW (24B)
+    // [sp, #72..87]  = STR rec (16B)
+    // [sp, #88..95]  = rowid
+    // [sp, #96..103] = cnt
+    // [sp, #104..111]= ncols
+    mov x19, x0                     // tc
+    mov x20, x1                     // issue_id
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    mov x2, x20
+    add x3, sp, #88
+    add x4, sp, #96
+    bl tb_find_one_text
+    cbnz x0, 9f
+    ldr x9, [sp, #96]
+    cmp x9, #1
+    b.ne 8f                         // absent -> ok
+    ldr x21, [sp, #88]              // rowid
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x22, x0                     // vals[39]
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    mov x2, x21
+    add x3, sp, #48
+    bl SYM(tree_seek)
+    cbnz x0, 9f
+    add x0, sp, #48
+    mov x1, x22
+    mov x2, #ISSUE_COLS
+    add x3, sp, #104
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_I_UPDATED)]
+    add x2, x22, #(15 * DV_SIZE)
+    mov x3, x21
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, 9f
+    add x0, x22, #(15 * DV_SIZE)
+    ldp x1, x2, [x19, #TC_NOW_RFC]
+    bl tb_set_text
+    mov x0, x22
+    ldr x1, [sp, #104]
+    add x2, sp, #72
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    mov x2, x21
+    add x3, sp, #72
+    bl SYM(table_put)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_I_UPDATED)]
+    add x2, x22, #(15 * DV_SIZE)
+    mov x3, x21
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    bl tb_dirty_mark
+    cbnz x0, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// int64_t change_unlink_all(CHANGE *ch, const STR *issue_id, uint64_t *out_removed)
+// Removes all outgoing & incoming dependencies of issue_id in DB, updates affected dependents' AND issue_id's
+// updated_at + dirty_issues (when total_removed > 0), emits one 'dependency_removed' event on issue_id,
+// and marks blocked_cache_state = 'stale'. Returns 0 or NOT_MINE.
+FN(change_unlink_all)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..55] = TB_CTX *tc
+    // [sp, #56..63] = uint64_t removed
+    mov x19, x0                     // ch
+    mov x20, x1                     // issue_id
+    mov x21, x2                     // out_removed
+    cbz x19, 9f
+    cbz x20, 9f
+    mov x0, x19
+    add x1, sp, #48
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr x22, [sp, #48]              // tc
+    str xzr, [sp, #56]
+    mov x0, x22
+    mov x1, x20
+    add x2, x19, #CH_ACTOR
+    add x3, sp, #56
+    bl tb_remove_all_deps
+    cbnz x0, 9f
+    ldr x9, [sp, #56]
+    cbz x9, 8f
+    mov x0, x22
+    mov x1, x20
+    bl tb_bump_updated_dirty
+    cbnz x0, 9f
+    mov x0, x22
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_stale
+    mov x4, #5
+    bl tb_meta_upsert
+    cbnz x0, 9f
+8:  cbz x21, 85f
+    ldr x9, [sp, #56]
+    str x9, [x21]
+85: mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(change_unlink_all)
+
+// tb_parse_str_array(x0 = const STR *json, x1 = VEC *out) -> 0 or NOT_MINE.
+// Parses JSON string array ["a","b",...] into VEC of STR (16B).
+tb_parse_str_array:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR item
+    ldp x19, x20, [x0]
+    mov x21, x1
+    cbz x19, 9f
+    add x20, x19, x20               // end
+    mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19], #1
+    cmp w9, #'['
+    b.ne 9f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #']'
+    b.ne 1f
+    add x19, x19, #1
+    b 7f
+1:  mov x0, x19
+    mov x1, x20
+    add x2, sp, #48
+    bl tb_parse_json_str
+    cbz x0, 9f
+    mov x19, x0
+    mov x0, x21
+    mov x1, #16
+    bl tb_vec_push
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [x0]
+    mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19], #1
+    cmp w9, #']'
+    b.eq 7f
+    cmp w9, #','
+    b.ne 9f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    mov x19, x0
+    b 1b
+7:  mov x0, x19
+    mov x1, x20
+    bl SYM(skip_white)
+    cmp x0, x20
+    b.ne 9f
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// Extra-table check state (32B):
+//   +0  = uint32_t roots[4] (0=gate_results, 1=gate_result_history, 2=capacity_exemptions, 3=capacity_exemption_history)
+//   +16 = const STR *ids
+//   +24 = uint64_t nids
+//   +32 = uint64_t col_idx (0 or 1)
+//   +40 = uint64_t hit (0 or 1)
+
+tb_extra_master_cb:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..151] = DB_VAL vals[5]
+    // [sp, #160]     = ncols
+    mov x19, x1                     // state
+    add x1, sp, #32
+    mov x9, #0
+0:  str xzr, [x1, x9]
+    add x9, x9, #8
+    cmp x9, #120
+    b.lo 0b
+    mov x2, #5
+    add x3, sp, #160
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #160]
+    cmp x9, #5
+    b.ne 8f
+    ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, sp, #(32 + 0 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_table
+    mov x2, #5
+    bl tb_str_eq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldr x20, [sp, #(32 + 3 * DV_SIZE + DV_INT)]
+    cbz x20, 8f
+    add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_et_gr
+    mov x2, #tb_et_gr_len
+    bl tb_str_eq
+    cbz x0, 1f
+    str w20, [x19, #0]
+    b 8f
+1:  add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_et_grh
+    mov x2, #tb_et_grh_len
+    bl tb_str_eq
+    cbz x0, 2f
+    str w20, [x19, #4]
+    b 8f
+2:  add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_et_ce
+    mov x2, #tb_et_ce_len
+    bl tb_str_eq
+    cbz x0, 3f
+    str w20, [x19, #8]
+    b 8f
+3:  add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_et_ceh
+    mov x2, #tb_et_ceh_len
+    bl tb_str_eq
+    cbz x0, 8f
+    str w20, [x19, #12]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
+
+tb_extra_row_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..71] = DB_VAL (24B)
+    mov x19, x1                     // state
+    ldr x1, [x19, #32]              // col_idx
+    add x2, sp, #48
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x20, x21, [x19, #16]        // ids, nids
+    mov x22, #0
+1:  cmp x22, x21
+    b.hs 8f
+    add x0, sp, #(48 + DV_PTR)
+    add x1, x20, x22, lsl #4
+    bl tb_str_eq_str
+    cbnz x0, 7f
+    add x22, x22, #1
+    b 1b
+7:  mov x9, #1
+    str x9, [x19, #40]              // hit = 1
+    mov x0, #1                      // stop walk
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// tb_check_extra_tables(x0 = TB_CTX *tc, x1 = const STR *ids, x2 = uint64_t nids) -> 0 (ok) or NOT_MINE.
+tb_check_extra_tables:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..79] = extra state (48B)
+    mov x19, x0                     // tc
+    stp xzr, xzr, [sp, #32]
+    stp x1, x2, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    add x0, x19, #TC_VIEW
+    mov w1, #1
+    ADDR x2, tb_extra_master_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    mov x20, #0                     // slot 0..3
+1:  cmp x20, #4
+    b.hs 8f
+    add x9, sp, #32
+    ldr w1, [x9, x20, lsl #2]
+    cbz w1, 2f
+    and x10, x20, #1                // slot 0,2 -> col 0; slot 1,3 -> col 1
+    str x10, [sp, #64]
+    add x0, x19, #TC_VIEW
+    ADDR x2, tb_extra_row_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    ldr x9, [sp, #72]
+    cbnz x9, 9f
+2:  add x20, x20, #1
+    b 1b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// int64_t change_purge_issues(CHANGE *ch, const STR *ids, uint64_t nids, uint64_t *out_events_deleted)
+// Hard-deletes ids[0..nids-1] across all 11 issue-scoped tables (+ all indexes) without modifying sqlite_sequence,
+// merges ids into metadata['purged_ids_pending_export'], and sets needs_flush='true' & blocked_cache_state='stale'.
+// Returns 0 on success or NOT_MINE (-1) with pager untouched if pre-checks fail.
+FN(change_purge_issues)
+    sub sp, sp, #336
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]       = TB_CTX *tc
+    // [sp, #104]      = uint64_t *out_events_deleted
+    // [sp, #112]      = uint64_t ev_total
+    // [sp, #120..151] = VEC purged_vec (32B of STR)
+    // [sp, #152..183] = VEC tmp_vec (32B)
+    // [sp, #184..207] = DB_ROW (24B)
+    // [sp, #208..231] = DB_VAL tmp_dv (24B)
+    // [sp, #232..247] = STR meta_val / tmp_str
+    // [sp, #248..255] = rowid
+    // [sp, #256..263] = cnt
+    // [sp, #264..271] = DB_VAL *iss_vals (ISSUE_COLS * DV_SIZE)
+    // [sp, #272..279] = uint64_t saved_out_len
+    // [sp, #280..287] = const STR *ids
+    // [sp, #288..295] = uint64_t nids
+    // [sp, #296..303] = uint64_t loop_i
+    cbz x2, .cpi_empty
+    cbz x0, .cpi_fail
+    cbz x1, .cpi_fail
+    mov x19, x0                     // ch
+    str x1, [sp, #280]              // ids
+    str x2, [sp, #288]              // nids
+    str x3, [sp, #104]              // out_events_deleted
+    str xzr, [sp, #112]             // ev_total = 0
+    stp xzr, xzr, [sp, #120]
+    str xzr, [sp, #136]             // purged_vec = {}
+
+    mov x0, x19
+    add x1, sp, #96
+    bl tb_init_ctx
+    cbnz x0, .cpi_fail
+    ldr x20, [sp, #96]              // tc
+
+    // ---- Pre-check 1: every id exists in issues ----
+    ldp x21, x22, [sp, #280]        // ids, nids
+    mov x23, #0
+1:  cmp x23, x22
+    b.hs 2f
+    mov x0, x20
+    ldr w1, [x20, #(TC_ROOTS + TR_I_ID)]
+    add x2, x21, x23, lsl #4
+    add x3, sp, #248
+    add x4, sp, #256
+    bl tb_find_one_text
+    cbnz x0, .cpi_fail
+    ldr x9, [sp, #256]
+    cmp x9, #1
+    b.ne .cpi_fail
+    add x23, x23, #1
+    b 1b
+
+2:  // ---- Pre-check 2: no rows for purged ids in extra schema-19 tables ----
+    mov x0, x20
+    mov x1, x21
+    mov x2, x22
+    bl tb_check_extra_tables
+    cbnz x0, .cpi_fail
+
+    // ---- Pre-check 3: parse existing metadata['purged_ids_pending_export'] if present ----
+    mov x0, x20
+    ADDR x1, tb_mk_purged
+    mov x2, #tb_mk_purged_len
+    add x3, sp, #232
+    bl tb_meta_get
+    tbnz x0, #63, .cpi_fail
+    cbnz x0, 3f                     // absent -> empty purged_vec
+    ldr x9, [sp, #240]
+    cbz x9, 3f
+    add x0, sp, #232
+    add x1, sp, #120
+    bl tb_parse_str_array
+    cbnz x0, .cpi_fail
+
+3:  // Allocate scratch DB_VAL[ISSUE_COLS] once
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    str x0, [sp, #264]
+
+    // ---- Main purge loop over ids[0..nids-1] ----
+    str xzr, [sp, #296]             // loop_i = 0
+.cpi_loop:
+    ldr x23, [sp, #296]
+    ldr x22, [sp, #288]             // nids
+    cmp x23, x22
+    b.hs .cpi_meta
+    ldr x21, [sp, #280]
+    add x21, x21, x23, lsl #4       // x21 = const STR *id
+
+    // 1. issues (+ 17 indexes)
+    mov x0, x20
+    bl tb_sync_view
+    mov x0, x20
+    ldr w1, [x20, #(TC_ROOTS + TR_I_ID)]
+    mov x2, x21
+    add x3, sp, #248
+    add x4, sp, #256
+    bl tb_find_one_text
+    cbnz x0, .cpi_fail
+    ldr x9, [sp, #256]
+    cmp x9, #1
+    b.ne .cpi_fail
+    ldr x24, [sp, #248]             // iss rowid
+    add x0, x20, #TC_VIEW
+    ldr w1, [x20, #(TC_ROOTS + TR_ISSUES)]
+    mov x2, x24
+    add x3, sp, #184
+    bl SYM(tree_seek)
+    cbnz x0, .cpi_fail
+    ldr x25, [sp, #264]             // iss_vals
+    mov x9, #0
+10: str xzr, [x25, x9]
+    add x9, x9, #8
+    cmp x9, #(ISSUE_COLS * DV_SIZE)
+    b.lo 10b
+    add x0, sp, #184
+    mov x1, x25
+    mov x2, #ISSUE_COLS
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, .cpi_fail
+    mov x0, x25
+    mov x1, #ISSUE_COLS
+    bl tb_dup_vals
+    ldr x0, [x20, #TC_PAGER]
+    add x1, x20, #TC_ROOTS
+    mov x2, x25
+    mov x3, x24
+    mov x4, #0
+    bl tb_issue_indexes
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_ISSUES)]
+    mov x2, x24
+    bl SYM(table_drop)
+    cbnz x0, .cpi_fail
+
+    // 2. labels (+ 3 indexes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    bl tb_labels_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]
+12: cbz x25, 13f
+    mov x0, x20
+    ldr x1, [x24, #DBL_ROWID]
+    add x2, x24, #DBL_VALS
+    bl tb_label_drop
+    cbnz x0, .cpi_fail
+    add x24, x24, #DBL_SIZE
+    sub x25, x25, #1
+    b 12b
+
+13: // 3a. dependencies outgoing (TR_D_ISSUE, + 7 indexes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    bl tb_deps_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]
+14: cbz x25, 15f
+    mov x0, x20
+    ldr x1, [x24, #DBD_ROWID]
+    add x2, x24, #DBD_VALS
+    bl tb_dep_drop
+    cbnz x0, .cpi_fail
+    add x24, x24, #DBD_SIZE
+    sub x25, x25, #1
+    b 14b
+
+15: // 3b. dependencies incoming (TR_D_TARGET, + 7 indexes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    mov x3, #TR_D_TARGET
+    mov x4, #TR_DEPS
+    mov x5, #7
+    bl tb_rows_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]
+16: cbz x25, 17f
+    mov x0, x20
+    ldr x1, [x24, #DBD_ROWID]
+    add x2, x24, #DBD_VALS
+    bl tb_dep_drop
+    cbnz x0, .cpi_fail
+    add x24, x24, #DBD_SIZE
+    sub x25, x25, #1
+    b 16b
+
+17: // 4. comments (+ 2 indexes)
+    mov x0, x20
+    mov x1, x21
+    bl tb_comments_clear
+    cbnz x0, .cpi_fail
+
+    // 5. events (+ 4 indexes; count deleted rows into ev_total; do NOT touch sqlite_sequence)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    mov x3, #TR_E_ISSUE
+    mov x4, #TR_EVENTS
+    mov x5, #11
+    bl tb_rows_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]        // item stride = (8 + 11*24 + 15) & ~15 = 272
+18: cbz x25, 20f
+    ldr x26, [x24]                  // rowid
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_E_ISSUE)]
+    add x2, x24, #(8 + 1 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_E_TYPE)]
+    add x2, x24, #(8 + 2 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_E_CREATED)]
+    add x2, x24, #(8 + 7 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x9, [x24, #(8 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 185f
+    ldr x9, [x24, #(8 + 3 * DV_SIZE + DV_LEN)]
+    cbz x9, 185f
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_E_ACTOR)]
+    add x2, x24, #(8 + 3 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+185:
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_EVENTS)]
+    mov x2, x26
+    bl SYM(table_drop)
+    cbnz x0, .cpi_fail
+    ldr x9, [sp, #112]
+    add x9, x9, #1
+    str x9, [sp, #112]
+    add x24, x24, #272
+    sub x25, x25, #1
+    b 18b
+
+20: // 6. dirty_issues (+ 2 indexes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    mov x3, #TR_DI_AUTO
+    mov x4, #TR_DIRTY
+    mov x5, #2
+    bl tb_rows_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]        // stride = 64
+21: cbz x25, 22f
+    mov x0, x20
+    ldr x1, [x24]
+    add x2, x24, #(8 + 0 * DV_SIZE + DV_PTR)
+    add x3, x24, #(8 + 1 * DV_SIZE + DV_PTR)
+    bl tb_dirty_drop_row
+    cbnz x0, .cpi_fail
+    add x24, x24, #64
+    sub x25, x25, #1
+    b 21b
+
+22: // 7. export_hashes (+ 1 index)
+    mov x0, x20
+    bl tb_sync_view
+    mov x0, x20
+    ldr w1, [x20, #(TC_ROOTS + TR_EH_AUTO)]
+    mov x2, x21
+    add x3, sp, #152
+    bl tb_find_all_text
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]
+23: cbz x25, 24f
+    ldr x26, [x24], #8
+    add x0, sp, #208
+    ldp x1, x2, [x21]
+    bl tb_set_text
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_EH_AUTO)]
+    add x2, sp, #208
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_EXPORT_HASHES)]
+    mov x2, x26
+    bl SYM(table_drop)
+    cbnz x0, .cpi_fail
+    sub x25, x25, #1
+    b 23b
+
+24: // 8. blocked_issues_cache (+ 2 indexes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    mov x3, #TR_B_AUTO
+    mov x4, #TR_BLOCKED
+    mov x5, #3
+    bl tb_rows_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]        // stride = (8 + 3*24 + 15) & ~15 = 80
+25: cbz x25, 26f
+    ldr x26, [x24]
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_B_AUTO)]
+    add x2, x24, #(8 + 0 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_B_AT)]
+    add x2, x24, #(8 + 2 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_BLOCKED)]
+    mov x2, x26
+    bl SYM(table_drop)
+    cbnz x0, .cpi_fail
+    add x24, x24, #80
+    sub x25, x25, #1
+    b 25b
+
+26: // 9. child_counters (+ 1 index)
+    mov x0, x20
+    bl tb_sync_view
+    mov x0, x20
+    ldr w1, [x20, #(TC_ROOTS + TR_CC_AUTO)]
+    mov x2, x21
+    add x3, sp, #152
+    bl tb_find_all_text
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]
+27: cbz x25, 28f
+    ldr x26, [x24], #8
+    add x0, sp, #208
+    ldp x1, x2, [x21]
+    bl tb_set_text
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CC_AUTO)]
+    add x2, sp, #208
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CHILD_COUNTERS)]
+    mov x2, x26
+    bl SYM(table_drop)
+    cbnz x0, .cpi_fail
+    sub x25, x25, #1
+    b 27b
+
+28: // 10. close_metadata (+ 3 indexes)
+    mov x0, x20
+    mov x1, x21
+    bl tb_close_meta_delete
+    cbnz x0, .cpi_fail
+
+    // 11. capacity_occupancy (+ 4 indexes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #152
+    mov x3, #TR_CO_AUTO
+    mov x4, #TR_CAP_OCC
+    mov x5, #6
+    bl tb_rows_read
+    cbnz x0, .cpi_fail
+    ldp x24, x25, [sp, #152]        // stride = (8 + 6*24 + 15) & ~15 = 160
+29: cbz x25, 30f
+    ldr x26, [x24]
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CO_AUTO)]
+    add x2, x24, #(8 + 0 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+    ldr x9, [x24, #(8 + 1 * DV_SIZE + DV_TYPE)]
+    cbz x9, 291f
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CO_ACTOR)]
+    add x2, x24, #(8 + 1 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+291:
+    ldr x9, [x24, #(8 + 3 * DV_SIZE + DV_TYPE)]
+    cbz x9, 292f
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CO_HARNESS)]
+    add x2, x24, #(8 + 3 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+292:
+    ldr x9, [x24, #(8 + 4 * DV_SIZE + DV_TYPE)]
+    cbz x9, 293f
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CO_SESSION)]
+    add x2, x24, #(8 + 4 * DV_SIZE)
+    mov x3, x26
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .cpi_fail
+293:
+    ldr x0, [x20, #TC_PAGER]
+    ldr w1, [x20, #(TC_ROOTS + TR_CAP_OCC)]
+    mov x2, x26
+    bl SYM(table_drop)
+    cbnz x0, .cpi_fail
+    add x24, x24, #160
+    sub x25, x25, #1
+    b 29b
+
+30: // Append id to purged_vec
+    add x0, sp, #120
+    mov x1, #16
+    bl tb_vec_push
+    ldp x9, x10, [x21]
+    stp x9, x10, [x0]
+
+    ldr x9, [sp, #296]
+    add x9, x9, #1
+    str x9, [sp, #296]
+    b .cpi_loop
+
+.cpi_meta:
+    // Sort + dedup purged_vec and serialize JSON array ["id1","id2",...]
+    ldp x21, x22, [sp, #120]
+    mov x0, x21
+    mov x1, x22
+    bl tb_sort_strs
+    mov x0, x21
+    mov x1, x22
+    bl tb_dedup_strs
+    mov x22, x0
+
+    ADDR x25, SYM(g_ctx)
+    ldr x26, [x25, #CTX_OUT_LEN]
+    str x26, [sp, #272]
+    ADDR x0, tb_s_lbrack
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x27, #0
+40: cmp x27, x22
+    b.hs 41f
+    cbz x27, 405f
+    ADDR x0, tb_s_jcomma
+    mov x1, #1
+    bl SYM(out_bytes)
+405:
+    add x9, x21, x27, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(out_quoted)
+    add x27, x27, #1
+    b 40b
+41: ADDR x0, tb_s_rbrack
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x9, [x25, #CTX_OUT_LEN]
+    sub x28, x9, x26
+    str x26, [x25, #CTX_OUT_LEN]
+    mov x0, x28
+    bl SYM(arena_alloc)
+    mov x24, x0
+    ldr x1, [x25, #CTX_OUT_PTR]
+    add x1, x1, x26
+    mov x2, x28
+    bl tb_memcpy
+
+    mov x0, x20
+    ADDR x1, tb_mk_purged
+    mov x2, #tb_mk_purged_len
+    mov x3, x24
+    mov x4, x28
+    bl tb_meta_upsert
+    cbnz x0, .cpi_fail
+
+    mov x0, x20
+    ADDR x1, tb_mk_needs_flush
+    mov x2, #11
+    ADDR x3, tb_s_true
+    mov x4, #4
+    bl tb_meta_upsert
+    cbnz x0, .cpi_fail
+
+    mov x0, x20
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_stale
+    mov x4, #5
+    bl tb_meta_upsert
+    cbnz x0, .cpi_fail
+
+    ldr x9, [sp, #104]
+    cbz x9, .cpi_ok
+    ldr x10, [sp, #112]
+    str x10, [x9]
+    b .cpi_ok
+
+.cpi_empty:
+    cbz x3, .cpi_ok
+    str xzr, [x3]
+.cpi_ok:
+    mov x0, #0
+    b .cpi_ret
+.cpi_fail:
+    mov x0, #NOT_MINE
+.cpi_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #336
+    ret
+END(change_purge_issues)
 
 NOTE_STACK

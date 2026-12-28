@@ -140,6 +140,9 @@ FN(sys_rename)
     CHANGES
     CALL_LIBC32 _rename
 END(sys_rename)
+FN(sys_rename_ex)
+    CALL_LIBC32 _renamex_np
+END(sys_rename_ex)
 FN(sys_unlink)
     CHANGES
     CALL_LIBC32 _unlink
@@ -169,6 +172,36 @@ END(sys_flock)
 FN(sys_readlink)
     CALL_LIBC _readlink
 END(sys_readlink)
+FN(sys_symlink)
+    CALL_LIBC32 _symlink
+END(sys_symlink)
+// sys_self_exe(char *buf, uint64_t cap): NUL-terminated own executable path, returns len or -errno
+FN(sys_self_exe)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    cmp x1, #2
+    b.lo 2f
+    mov x19, x0
+    mov w9, #0x7fffffff
+    cmp x1, x9
+    csel x1, x9, x1, hi
+    str w1, [sp, #32]
+    add x1, sp, #32
+    bl __NSGetExecutablePath
+    cbnz w0, 3f
+    mov x0, #0
+1:  ldrb w9, [x19, x0]
+    cbz w9, 4f
+    add x0, x0, #1
+    b 1b
+2:  mov x0, #-22
+    b 4f
+3:  mov x0, #-63
+4:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(sys_self_exe)
 // sys_realpath(path, 1024 bytes): 0 or -errno
 FN(sys_realpath)
     stp x29, x30, [sp, #-16]!
@@ -446,6 +479,14 @@ FN(sys_rename)
     mov x2, #AT_FDCWD
     CALL_KERNEL NR_renameat
 END(sys_rename)
+FN(sys_rename_ex)
+    mov x4, x2
+    mov x3, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    mov x2, #AT_FDCWD
+    CALL_KERNEL NR_renameat2
+END(sys_rename_ex)
 FN(sys_unlink)
     CHANGES
     mov x2, #0
@@ -474,6 +515,33 @@ FN(sys_readlink)
     mov x0, #AT_FDCWD
     CALL_KERNEL NR_readlinkat
 END(sys_readlink)
+FN(sys_symlink)
+    mov x2, x1
+    mov x1, #AT_FDCWD
+    CALL_KERNEL NR_symlinkat
+END(sys_symlink)
+RODATA
+rt_proc_self_exe: .asciz "/proc/self/exe"
+TEXT
+FN(sys_self_exe)
+    cmp x1, #2
+    b.lo 2f
+    sub x3, x1, #1
+    mov x2, x0
+    ADDR x1, rt_proc_self_exe
+    mov x0, #AT_FDCWD
+    mov x8, #NR_readlinkat
+    svc #0
+    tbnz x0, #63, 4f
+    cmp x0, x3
+    b.hs 3f
+    strb wzr, [x2, x0]
+    ret
+2:  mov x0, #-22
+    ret
+3:  mov x0, #-36
+4:  ret
+END(sys_self_exe)
 FN(sys_fsync)
     CALL_KERNEL NR_fsync
 END(sys_fsync)

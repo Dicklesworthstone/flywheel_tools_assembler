@@ -3507,11 +3507,17 @@ TEXT_LIT je_e_str,       "a string"
 TEXT_LIT je_e_bool,      "a boolean"
 TEXT_LIT je_e_i32,       "i32"
 TEXT_LIT je_e_i64,       "i64"
+TEXT_LIT je_e_u64,       "u64"
 TEXT_LIT je_e_seq,       "a sequence"
 TEXT_LIT je_e_dt,        "an RFC 3339 formatted date and time string"
 TEXT_LIT je_e_issue,     "struct Issue"
 TEXT_LIT je_e_dep,       "struct Dependency"
 TEXT_LIT je_e_cmt,       "struct Comment"
+TEXT_LIT je_e_metadata,  "struct Metadata"
+jf_meta_db:              .asciz "database"
+jf_meta_jsonl:           .asciz "jsonl_export"
+jf_meta_backend:         .asciz "backend"
+jf_meta_ret:             .asciz "deletions_retention_days"
 TEXT_LIT je_len0_iss,    "invalid length 0, expected struct Issue with 44 elements"
 TEXT_LIT je_len0_dep,    "invalid length 0, expected struct Dependency with 7 elements"
 TEXT_LIT je_len0_cmt,    "invalid length 0, expected struct Comment with 5 elements"
@@ -5403,14 +5409,14 @@ jr_parse_opt_bool:
     ldp x29, x30, [sp], #32
     ret
 
-// jr_parse_int(x0 = JR*, x1 = is_i64 (0=i32, 1=i64), x2 = i64 *out) -> 0 ok, 1 err, NOT_MINE
+// jr_parse_int(x0 = JR*, x1 = kind (0=i32, 1=i64, 2=u64), x2 = i64 *out) -> 0 ok, 1 err, NOT_MINE
 jr_parse_int:
     stp x29, x30, [sp, #-176]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
     mov x19, x0                     // jr
-    mov x20, x1                     // is_i64
+    mov x20, x1                     // kind (0=i32, 1=i64, 2=u64)
     mov x21, x2                     // out
     bl jr_skip_ws
     tbnz x0, #63, 80f
@@ -5420,6 +5426,8 @@ jr_parse_int:
     cmp w9, #9
     b.ls 2f
     mov x0, x19
+    cmp x20, #2
+    b.eq 82f
     cbnz x20, 81f
     ADDR x1, je_e_i32
     mov x2, #je_e_i32_len
@@ -5427,6 +5435,10 @@ jr_parse_int:
     b 99f
 81: ADDR x1, je_e_i64
     mov x2, #je_e_i64_len
+    bl jr_unexpected_type
+    b 99f
+82: ADDR x1, je_e_u64
+    mov x2, #je_e_u64_len
     bl jr_unexpected_type
     b 99f
 1:  ldr x9, [x19, #JR_POS]
@@ -5465,19 +5477,25 @@ jr_parse_int:
     str x10, [x21]
 16: mov x0, #0
     b 99f
-20: // i64 check
+20: // i64 or u64 check
+    cmp x20, #2
+    b.eq 25f
     cmp x9, #PN_U64
     b.ne 15b
     mov x11, #0x7fffffffffffffff
     cmp x10, x11
     b.hi 30f
     b 15b
-30: // u64 out of range: "invalid value: integer `<u64>`, expected i32/i64"
+25: // u64 check: PN_U64 ok, PN_I64 (negative) -> invalid value
+    cmp x9, #PN_U64
+    b.eq 15b
+    b 31f
+30: // u64 out of range: "invalid value: integer `<u64>`, expected i32/i64/u64"
     mov x0, x10
     add x1, sp, #80
     bl jr_u64_str
     b 32f
-31: // i64 out of range for i32
+31: // i64 out of range for i32/u64
     mov x0, x10
     add x1, sp, #80
     bl e_i64_str
@@ -5491,9 +5509,16 @@ jr_parse_int:
     stp x9, x10, [sp, #128]
     ADDR x9, je_e_i32
     mov x10, #je_e_i32_len
-    cbz x20, 33f
+    cmp x20, #1
+    b.ne 325f
     ADDR x9, je_e_i64
     mov x10, #je_e_i64_len
+    b 33f
+325:
+    cmp x20, #2
+    b.ne 33f
+    ADDR x9, je_e_u64
+    mov x10, #je_e_u64_len
 33: stp x9, x10, [sp, #144]
     add x0, sp, #96
     mov x1, #4
@@ -5552,9 +5577,16 @@ jr_parse_int:
     stp x9, x10, [sp, #112]
     ADDR x9, je_e_i32
     mov x10, #je_e_i32_len
-    cbz x20, 44f
+    cmp x20, #1
+    b.ne 435f
     ADDR x9, je_e_i64
     mov x10, #je_e_i64_len
+    b 44f
+435:
+    cmp x20, #2
+    b.ne 44f
+    ADDR x9, je_e_u64
+    mov x10, #je_e_u64_len
 44: stp x9, x10, [sp, #128]
     add x0, sp, #96
     mov x1, #3
@@ -10447,5 +10479,250 @@ FN(issue_parses)
 9:  ldp x29, x30, [sp], #112
     ret
 END(issue_parses)
+
+// jr_parse_opt_u64(x0 = JR*) -> 0 ok, 1 err, NOT_MINE
+jr_parse_opt_u64:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl jr_skip_ws
+    tbnz x0, #63, 8f
+    cmp w0, #'n'
+    b.ne 2f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    ADDR x1, je_id_ull
+    mov x2, #3
+    bl jr_parse_ident
+    b 10f
+2:  mov x0, x19
+    mov x1, #2
+    mov x2, #0
+    bl jr_parse_int
+    b 10f
+8:  mov x0, x19
+    ADDR x1, je_eof_val
+    mov x2, #je_eof_val_len
+    bl jr_peek_err
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// jr_parse_metadata_struct(x0 = JR*) -> 0 ok, 1 err, NOT_MINE
+// Exact serde_json::from_str::<Metadata> error reproduction (jsonlerr.rt::METADATA).
+jr_parse_metadata_struct:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = key STR
+    mov x19, x0                     // jr
+    mov x21, #0                     // seen_mask (bits 0..3)
+    bl jr_skip_ws
+    tbnz x0, #63, 80f
+    cmp w0, #'['
+    b.eq 95f
+    cmp w0, #'{'
+    b.eq 2f
+    mov x0, x19
+    ADDR x1, je_e_metadata
+    mov x2, #je_e_metadata_len
+    bl jr_unexpected_type
+    b 99f
+2:  ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    bl jr_skip_ws
+    tbnz x0, #63, 81f
+    cmp w0, #'}'
+    b.ne 3f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    bl jr_expect_eof
+    b 99f
+3:  mov x0, x19
+    bl jr_skip_ws
+    tbnz x0, #63, 81f
+    cmp w0, #'"'
+    b.ne 82f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #48                 // key STR
+    bl jr_parse_str_body
+    cbnz x0, 99f
+    ldr x22, [x19, #JR_POS]         // key_end
+    mov x0, x19
+    bl jr_skip_ws
+    tbnz x0, #63, 81f
+    cmp w0, #':'
+    b.ne 83f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+
+    // Dispatch Metadata fields: database (String), jsonl_export (String), backend (Option<String>), deletions_retention_days (Option<u64>)
+    ldp x0, x1, [sp, #48]
+    ADDR x2, jf_meta_db
+    bl e_str_eq_c
+    cbz x0, 11f
+    tbnz x21, #0, 70f
+    orr x21, x21, #1
+    mov x0, x19
+    mov x1, #0
+    bl jr_parse_string
+    cbnz x0, 99f
+    b 50f
+11: ldp x0, x1, [sp, #48]
+    ADDR x2, jf_meta_jsonl
+    bl e_str_eq_c
+    cbz x0, 12f
+    tbnz x21, #1, 71f
+    orr x21, x21, #2
+    mov x0, x19
+    mov x1, #0
+    bl jr_parse_string
+    cbnz x0, 99f
+    b 50f
+12: ldp x0, x1, [sp, #48]
+    ADDR x2, jf_meta_backend
+    bl e_str_eq_c
+    cbz x0, 13f
+    tbnz x21, #2, 72f
+    orr x21, x21, #4
+    mov x0, x19
+    mov x1, #0
+    bl jr_parse_opt_string
+    cbnz x0, 99f
+    b 50f
+13: ldp x0, x1, [sp, #48]
+    ADDR x2, jf_meta_ret
+    bl e_str_eq_c
+    cbz x0, 14f
+    tbnz x21, #3, 73f
+    orr x21, x21, #8
+    mov x0, x19
+    bl jr_parse_opt_u64
+    cbnz x0, 99f
+    b 50f
+14: mov x0, x19
+    bl jr_ignore_value
+    cbnz x0, 99f
+
+50: mov x0, x19
+    bl jr_skip_ws
+    tbnz x0, #63, 81f
+    cmp w0, #','
+    b.ne 51f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    bl jr_skip_ws
+    cmp w0, #'}'
+    b.eq 84f
+    b 3b
+51: cmp w0, #'}'
+    b.ne 85f
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x0, x19
+    bl jr_expect_eof
+    b 99f
+
+70: ADDR x3, jf_meta_db
+    b 79f
+71: ADDR x3, jf_meta_jsonl
+    b 79f
+72: ADDR x3, jf_meta_backend
+    b 79f
+73: ADDR x3, jf_meta_ret
+79: mov x0, x19
+    ADDR x1, je_dup_f1
+    mov x2, #je_dup_f1_len
+    mov x4, x22
+    bl jr_dup_or_miss
+    b 99f
+80: mov x0, x19
+    ADDR x1, je_eof_val
+    mov x2, #je_eof_val_len
+    bl jr_peek_err
+    b 99f
+81: mov x0, x19
+    ADDR x1, je_eof_obj
+    mov x2, #je_eof_obj_len
+    bl jr_peek_err
+    b 99f
+82: mov x0, x19
+    ADDR x1, je_key_str
+    mov x2, #je_key_str_len
+    bl jr_peek_err
+    b 99f
+83: mov x0, x19
+    ADDR x1, je_exp_colon
+    mov x2, #je_exp_colon_len
+    bl jr_peek_err
+    b 99f
+84: mov x0, x19
+    ADDR x1, je_trail_c
+    mov x2, #je_trail_c_len
+    bl jr_peek_err
+    b 99f
+85: mov x0, x19
+    ADDR x1, je_exp_c_rc
+    mov x2, #je_exp_c_rc_len
+    bl jr_peek_err
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// int64_t error_metadata_json(const uint8_t *p, uint64_t n):
+// Diagnoses metadata.json UTF-8 / serde_json error and emits exact br IO_ERROR or JSON_ERROR; returns status or NOT_MINE.
+FN(error_metadata_json)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..95]  = JR (64B)
+    // [sp, #96..111] = STR msg
+    mov x19, x0
+    mov x20, x1
+    cbz x20, 1f
+    bl SYM(k_utf8)
+    cbnz x0, 1f
+    ADDR x0, je_bad_utf8
+    mov x1, #je_bad_utf8_len
+    bl SYM(error_io)
+    b 9f
+1:  stp x19, x20, [sp, #32]
+    stp xzr, xzr, [sp, #48]
+    stp xzr, xzr, [sp, #64]
+    stp xzr, xzr, [sp, #80]
+    add x0, sp, #32
+    bl jr_parse_metadata_struct
+    cmp x0, #1
+    b.ne 8f
+    add x0, sp, #32
+    add x1, sp, #96
+    bl jr_format_serde
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_json)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+END(error_metadata_json)
 
 NOTE_STACK

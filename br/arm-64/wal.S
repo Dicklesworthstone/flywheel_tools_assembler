@@ -73,9 +73,18 @@
 #endif
 .endm
 
+// Pending loose-sidecar mend state (deferred to wal_settle so nothing on disk is touched before certainty)
+#define WMEND_ACTIVE   0            // u64: 1 if pending
+#define WMEND_PBUF     8            // uint8_t * (arena copy with >= 32 spare bytes)
+#define WMEND_PLEN     16           // u64
+#define WMEND_CMODE    24           // u64 (call_mode)
+#define WMEND_MODES    32           // u64 (gate_mode lo32 | use_mode hi32)
+#define WMEND_SIZE     48
+
 BSS_SYM(g_wal_ro_lenient, 8, 3)     // 1 once a read-only open relied on ignored_wal / private_wal / empty_done_beyond
 BSS_SYM(g_wal_opened_ok, 8, 3)      // 1 once wal_load succeeded in this process (later opens may hold HOLD_TWO)
 BSS_SYM(g_wal_import_probe, 8, 3)   // 1 if direct db_open_image() probe (import_locks) ran before commit open
+BSS_SYM(g_wal_mend, WMEND_SIZE, 3)  // deferred loose-sidecar chmod state for wal_settle()
 
 RODATA
 w_env_rust_log:  .asciz "RUST_LOG="
@@ -118,6 +127,12 @@ TEXT_LIT w_s_ar4,         "'. Run `br doctor` to inspect the damage, then use `b
 
 TEXT_LIT w_s_db_pfx,      "Database error: "
 TEXT_LIT w_s_io_isdir,    "Database error: I/O error: Is a directory (os error 21)"
+TEXT_LIT w_s_io_isdir_b,  "I/O error: Is a directory (os error 21)"
+TEXT_LIT w_s_io_eperm_b,  "I/O error: Permission denied (os error 13)"
+TEXT_LIT w_s_jrn_trunc1,  "Database error: database disk image is malformed: rollback journal has a nonzero truncated magic: "
+TEXT_LIT w_s_jrn_trunc2,  " bytes"
+TEXT_LIT w_s_loose_w1,    "Pending sync-merge state is unknown because an fsqlite namespace sidecar beside database '"
+TEXT_LIT w_s_loose_w2,    "' is group/other accessible; the repair to owner-only (0600) runs once the database-family authority is held"
 TEXT_LIT w_s_cert_garb,   "WAL file is corrupt: parallel WAL certificate sidecar starts with non-record garbage"
 TEXT_LIT w_s_cert_magic,  "WAL file is corrupt: parallel WAL certificate newest record is invalid: durable certificate record magic mismatch"
 TEXT_LIT w_s_cert_bound,  "WAL file is corrupt: parallel WAL certificate suffix does not start at a record boundary"
@@ -138,6 +153,10 @@ TEXT_LIT w_s_head_crc,    "WAL file is corrupt: parallel WAL checkpoint certific
 
 TEXT_LIT w_s_eng_refused, "engine recovery refused before opening: WAL contains frames that may hold committed, uncheckpointed changes; close other database readers/writers and have the owning SQLite engine complete a truncating checkpoint before retrying; do not delete or replace the WAL or rebuild this database from JSONL"
 TEXT_LIT w_s_no_hdr,      "Refusing writable database open because committed WAL frames exist without a stable readable main-database header"
+TEXT_LIT w_s_pend_sch,    "Pending sync-merge state is unknown because the database schema is missing or unreadable"
+TEXT_LIT w_s_hdr_small1,  "Database error: database disk image is malformed: database file too small for header: "
+TEXT_LIT w_s_hdr_small2,  " bytes (< 100)"
+TEXT_LIT w_s_hdr_magic,   "Database error: database disk image is malformed: invalid database header: invalid database header magic"
 TEXT_LIT w_s_pf_magic1,   "Refusing schema preflight because WAL magic 0x"
 TEXT_LIT w_s_pf_magic2,   " is invalid"
 TEXT_LIT w_s_pf_ver1,     "Refusing schema preflight because WAL format version "
@@ -177,6 +196,24 @@ w_arg_reconcile: .asciz "--reconcile"
 w_arg_rec_add:   .asciz "--reconcile-additive"
 w_arg_migrate:   .asciz "--migrate-source-repo-path"
 w_arg_witness:   .asciz "--witness"
+
+// Read-only commands that open storage (config::open_storage_with_cli / sync --status / --reconcile) in br v0.7.6.
+// Commands NOT listed here (config list/get/path/schema, where, info, history list/diff, agents list, version, etc.)
+// either never open the database or only take an opportunistic snapshot that ignores open errors.
+// Terminated by 255.
+.p2align 2
+w_ro_storage_cmds:
+    .byte CMD_BLOCKED, CMD_CHANGELOG, CMD_COMMENTS, CMD_COMMENTS_LIST
+    .byte CMD_COUNT, CMD_DEP_LIST, CMD_DEP_TREE, CMD_DEP_CYCLES
+    .byte CMD_EPIC_STATUS, CMD_EPIC_CLOSE_ELIGIBLE, CMD_GATE_LIST, CMD_GRAPH
+    .byte CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_LINT, CMD_LIST, CMD_ORPHANS
+    .byte CMD_QUERY, CMD_QUERY_RUN, CMD_QUERY_LIST
+    .byte CMD_READY, CMD_SCHEDULER, CMD_SEARCH, CMD_SHOW, CMD_STALE, CMD_STATS, CMD_STATUS
+    .byte CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY
+    .byte CMD_CAPACITY, CMD_CAPACITY_EXEMPTIONS
+    .byte CMD_COORDINATION, CMD_COORDINATION_STATUS
+    .byte CMD_SYNC
+    .byte 255
 
 // Pure read commands (matches store.rt !is_write_use(how); CMD_SYNC is handled separately via --status).
 // Terminated by 255.
@@ -658,10 +695,12 @@ w_check_not_loose:
     and w10, w10, w11
     add w10, w10, w10, lsl #3
 2:  bic w19, w19, w10
-    cbnz w19, 7f
+    cbnz w19, 6f
     mov x0, #0
     b 9f
-7:  mov x0, #NOT_MINE
+6:  mov x0, #1                      // loose sidecar (group/other looser than main DB)
+    b 9f
+7:  mov x0, #NOT_MINE               // stat error
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(48 + STAT_STRUCT)
@@ -1231,20 +1270,35 @@ w_quarantine_torn:
 // Step 3: Exact WAL / SHM / preflight refusal helpers (calling refuse.S & errors.S)
 // ============================================================================
 
-// w_can_fault() -> disposition (1=REFUSE, 2=READONLY), or 0 if RUST_LOG is non-empty or command is doctor/sync --merge.
+// w_can_fault() -> disposition (1=REFUSE, 2=READONLY), or 0 if RUST_LOG is non-empty, command is doctor/sync --merge,
+// or command is a read-only command that does not fail on DB open in br v0.7.6 (e.g. config list/get, where, info, history list/diff).
 .p2align 2
 w_can_fault:
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
+    str x19, [sp, #16]
     ADDR x0, w_env_rust_log
     bl SYM(env_find)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, 8f
 1:  bl SYM(open_refused_disposition)
+    cmp x0, #RF_DISP_READONLY
+    b.ne 9f
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    tbnz x0, #63, 8f
+    ADDR x9, w_ro_storage_cmds
+2:  ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 8f
+    cmp x0, x10
+    b.ne 2b
+    mov x0, x19
     b 9f
 8:  mov x0, #0
-9:  ldp x29, x30, [sp], #16
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // w_make_tmp_setup(x0 = pbuf, x1 = plen, x2 = STR *out_canon_db_or_0) -> x0 = SETUP * (or 0 on error)
@@ -1392,11 +1446,19 @@ w_touch_hold_two:
     bl w_make_tmp_setup
     cbz x0, 9f
     mov x1, #HOLD_TWO
+    str x0, [sp, #48]               // SETUP *
     add x2, sp, #64
     bl SYM(hold_take)
     cbnz x0, 1f
     add x0, sp, #64
     bl SYM(hold_drop)
+    ldr x0, [sp, #48]
+    add x1, sp, #64                 // STR
+    bl SYM(file_check_db_lock_err)
+    cbz x0, 8f
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_config)
+    b 1f
 8:  mov x0, #0
     b 10f
 1:  cmn x0, #1
@@ -2059,6 +2121,7 @@ FN(wal_check_no_header)
     mov x0, x22                     // &tmp_db
     mov x1, x23                     // pbuf
     mov x2, x21                     // plen
+    mov x4, #0                      // allow_no_wal_err = 0 (only WAL preflight before 2B.4/2B.5)
     bl w_refuse_no_header
 
     ADDR x9, SYM(g_ctx)
@@ -2081,14 +2144,17 @@ FN(wal_check_no_header)
     ret
 END(wal_check_no_header)
 
-// w_refuse_no_header(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode) -> NOT_MINE
-// Handles non-SQLite (< 16 bytes or bad magic) main DB files when a -wal sidecar exists:
+// w_refuse_no_header(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode, x4 = allow_no_wal_err) -> NOT_MINE
+// Handles non-SQLite (< 100 bytes or bad magic) main DB files (conflict.rt::diagnose_read_non_sqlite / diagnose_write_non_sqlite):
 //   - Valid WAL > 32B with stale SHM -> ENGINE_RECOVERY_REFUSED_MSG (no warning)
+//   - If allow_no_wal_err && is_sqlite && db_len < 100 && RF_DISP_READONLY -> schema warn + PENDING_SCHEMA_MISSING_MSG
 //   - Invalid WAL header -> [read-only schema warn +] wal_preflight_conflict_msg
 //   - Valid WAL with committed frames -> [read-only schema warn +] WRITABLE_WAL_NO_HEADER_MSG
+//   - If allow_no_wal_err && !is_sqlite && db_len > 0 && has_jsonl -> [schema warn +] auto_recovery_open_err
 .p2align 2
 w_refuse_no_header:
-    stp x29, x30, [sp, #-144]!
+    sub sp, sp, #(160 + STAT_STRUCT)
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -2099,27 +2165,38 @@ w_refuse_no_header:
     // [sp, #104]: u32 big, [sp, #108]: u32 wal_ps
     // [sp, #112..127]: STR msg
     // [sp, #128]: u64 packed_sum
+    // [sp, #136]: u32 flags (bit 0 = is_sqlite, bit 1 = allow_no_wal_err)
+    // [sp, #144]: u64 db_len
+    // [sp, #160..]: STAT_STRUCT
     mov x19, x0                     // db
     mov x20, x1                     // pbuf
     mov x21, x2                     // plen
     mov x22, x3                     // call_mode
+    lsl w23, w4, #1                 // bit 1 = allow_no_wal_err
 
     // Skip --no-db (diagnose_write_non_sqlite returns None for no_db)
     tbnz x22, #0, .Lrnh_ret
     bl w_can_fault
     cbz x0, .Lrnh_ret
 
-    // Only handle main DBs that do NOT have "SQLite format 3\0" magic
+    // Classify main DB: is_sqlite = (db_len >= 16 && magic == "SQLite format 3\0")
     ldp x9, x10, [x19, #DB_MAIN]
+    str x10, [sp, #144]             // save db_len
     cmp x10, #16
-    b.lo 1f
+    b.lo 91f
     mov x0, x9
     ADDR x1, w_sqlite_magic
     mov x2, #16
     bl w_mem_eq
-    cbnz x0, .Lrnh_ret              // valid SQLite magic (< 100B or bad header fields) -> leave to damage.S
+    cbz x0, 91f
+    // Has SQLite magic: if db_len >= 100 -> bad header field -> leave to damage.S!
+    ldr x10, [sp, #144]
+    cmp x10, #100
+    b.hs .Lrnh_ret
+    orr w23, w23, #1                // bit 0 = is_sqlite
+91: str w23, [sp, #136]
 
-1:  // Open & map -wal (regular, nlink==1, >= 32 bytes)
+1:  // Open & read -wal (optional; if present must be regular nlink==1; < 32B treated as absent in preflight)
     add x0, x20, x21
     ADDR x1, w_suf_wal
     mov x2, #w_suf_wal_len
@@ -2130,21 +2207,23 @@ w_refuse_no_header:
     add x3, sp, #96
     mov x4, #0
     bl w_open_reg
-    tbnz x0, #63, .Lrnh_ret         // absent or non-regular -> leave to damage.S / setup.S
+    cmn x0, #AT_ENOENT
+    b.eq .Lrnh_no_wal
+    tbnz x0, #63, .Lrnh_ret         // non-regular / hardlink -> leave to damage.S / setup.S
     mov x23, x0                     // fd
     ldr x24, [sp, #96]              // wal_n
     cmp x24, #W_WAL_HDR_SZ
     b.hs 2f
     mov x0, x23
     bl SYM(sys_close)
-    b .Lrnh_ret
+    b .Lrnh_no_wal
 2:  mov x0, x23
     mov x1, x24
     bl SYM(wal_take)
     mov x25, x0                     // wal_p
     tbnz x25, #63, .Lrnh_ret
 
-    // Open & map -shm (optional)
+    // Open & read -shm (optional)
     mov x27, #0                     // shm_p
     mov x28, #0                     // shm_n
     add x0, x20, x21
@@ -2224,7 +2303,7 @@ w_refuse_no_header:
 
     // If wal_n > 32 && shm_p != 0 && shm_n >= 32768 && is_stale_index -> ENGINE_RECOVERY_REFUSED_MSG (no warn!)
     cmp x24, #W_WAL_HDR_SZ
-    b.ls .Lrnh_ret
+    b.ls .Lrnh_no_wal
     cbz x27, 5f
     cmp x28, #W_SHM_MIN_SZ
     b.lo 5f
@@ -2245,7 +2324,11 @@ w_refuse_no_header:
     bl w_emit_direct_conflict
     b .Lrnh_ret
 
-5:  // Check if WAL has committed frames -> [read-only schema warn +] WRITABLE_WAL_NO_HEADER_MSG
+5:  // If is_sqlite && db_len < 100: PENDING_SCHEMA_MISSING_MSG precedes WAL committed-frames check (conflict.rt:1380)
+    ldr w9, [sp, #136]
+    tbnz w9, #0, .Lrnh_sqlite_short
+
+    // Check if WAL has committed frames -> [read-only schema warn +] WRITABLE_WAL_NO_HEADER_MSG
     mov x0, x25
     mov x1, x24
     ldr w2, [sp, #108]
@@ -2253,7 +2336,7 @@ w_refuse_no_header:
     ldr w3, [sp, #104]
     ldr x4, [sp, #128]
     bl w_wal_has_committed_frames
-    cbz x0, .Lrnh_ret
+    cbz x0, .Lrnh_no_wal
     mov x0, x20
     mov x1, x21
     bl w_emit_schema_warn
@@ -2281,6 +2364,8 @@ w_refuse_no_header:
     mov w0, #WPF_CHECKSUM
     mov w1, #0
 .Lrnh_pf_emit:
+    ldr w9, [sp, #136]
+    tbnz w9, #0, .Lrnh_sqlite_short
     add x2, sp, #112
     bl w_format_preflight
     mov x0, x20
@@ -2291,6 +2376,95 @@ w_refuse_no_header:
     mov x2, x22
     ldp x3, x4, [sp, #112]
     bl w_emit_direct_conflict
+    b .Lrnh_ret
+
+.Lrnh_sqlite_short:
+    // is_sqlite && db_len < 100 (head_cut_16, head_cut_99): read-only emits schema warn + PENDING_SCHEMA_MISSING_MSG.
+    // Writes defer to damage.S ("Refusing storage open because pending sync-merge state could not be inspected...").
+    ldr w9, [sp, #136]
+    tbz w9, #1, .Lrnh_ret
+    bl w_can_fault
+    cmp x0, #RF_DISP_READONLY
+    b.ne .Lrnh_ret
+    mov x0, x20
+    mov x1, x21
+    bl w_emit_schema_warn
+    mov x0, x20
+    mov x1, x21
+    mov x2, x22
+    ADDR x3, w_s_pend_sch
+    mov x4, #w_s_pend_sch_len
+    bl w_emit_direct_conflict
+    b .Lrnh_ret
+
+.Lrnh_no_wal:
+    // No WAL preflight / stale-SHM / committed-frames conflict!
+    ldr w9, [sp, #136]
+    tbz w9, #1, .Lrnh_ret           // allow_no_wal_err == 0 (wal_check_no_header) -> stop here
+    tbnz w9, #0, .Lrnh_sqlite_short // is_sqlite && db_len < 100
+    // !is_sqlite: 0-byte DB (nothing_wal_gone / empty) is NOT a refusal (br rebuilds it -> exit 0)!
+    ldr x23, [sp, #144]             // db_len
+    cbz x23, .Lrnh_ret
+    // Check <parent>/issues.jsonl exists as a regular file (conflict.rt:970, 1399)
+    mov x0, x20
+    mov x1, x21
+    mov x2, #0
+    bl w_make_tmp_setup
+    cbz x0, .Lrnh_ret
+    ldp x24, x25, [x0, #SU_DIR]
+    mov x9, #w_suf_jsonl_len
+    add x0, x25, x9
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x1, x24
+    mov x2, x25
+    bl w_memcpy
+    add x0, x26, x25
+    ADDR x1, w_suf_jsonl
+    mov x2, #w_suf_jsonl_len
+    bl w_memcpy
+    mov x0, x26
+    add x1, sp, #160
+    bl SYM(sys_stat)
+    tbnz x0, #63, .Lrnh_ret
+    add x9, sp, #160
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #W_S_IFREG
+    b.ne .Lrnh_ret
+
+    // Format open_err into [sp, #112]:
+    //   db_len < 100: "...database file too small for header: <db_len> bytes (< 100)"
+    //   db_len >= 100: "...invalid database header: invalid database header magic"
+    cmp x23, #100
+    b.hs 60f
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_s_hdr_small1
+    mov x1, #w_s_hdr_small1_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    bl SYM(out_u64)
+    ADDR x0, w_s_hdr_small2
+    mov x1, #w_s_hdr_small2_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #112
+    bl SYM(out_taken)
+    b 61f
+60: ADDR x9, w_s_hdr_magic
+    mov x10, #w_s_hdr_magic_len
+    stp x9, x10, [sp, #112]
+
+61: // Emit read-only schema warning (no-op on writes) + auto_recovery_open_err!
+    mov x0, x20
+    mov x1, x21
+    bl w_emit_schema_warn
+    mov x0, x20
+    mov x1, x21
+    mov x2, x22
+    add x3, sp, #112
+    bl w_emit_auto_rec_open_err
 
 .Lrnh_ret:
     mov x0, #NOT_MINE
@@ -2299,7 +2473,8 @@ w_refuse_no_header:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp]
+    add sp, sp, #(160 + STAT_STRUCT)
     ret
 
 // ============================================================================
@@ -2479,7 +2654,7 @@ w_cert_is_torn_at:
     ldp x29, x30, [sp], #48
     ret
 
-// w_map_reg_follow(x0 = path, x1 = STR *out, x2 = uint32_t *out_mode_or_0) -> 0 ok (out={0,0} if ENOENT or empty), 1 if not regular, -1 on err.
+// w_map_reg_follow(x0 = path, x1 = STR *out, x2 = uint32_t *out_mode_or_0) -> 0 ok (out={0,0} if ENOENT or empty), 1 if not regular, -2 on EACCES, -1 on other err.
 .p2align 2
 w_map_reg_follow:
     stp x29, x30, [sp, #-(64 + STAT_STRUCT)]!
@@ -2497,6 +2672,8 @@ w_map_reg_follow:
     bl SYM(sys_stat)
     cmn x0, #AT_ENOENT
     b.eq 80f                        // absent -> ok with {0, 0}
+    cmn x0, #E_ACCES
+    b.eq 98f                        // permission denied
     tbnz x0, #63, 99f
     add x9, sp, #64
     W_LOAD_MODE w10, x9
@@ -2506,14 +2683,19 @@ w_map_reg_follow:
     cmp w11, #W_S_IFREG
     b.ne 81f                        // dir / FIFO / non-regular!
     ldr x22, [x9, #STAT_SIZE_OFF]
-    cbz x22, 80f                    // empty regular file -> ok with {0, 0}
     mov x0, x19
     NUMBER w1, (O_RDONLY | O_NONBLOCK)
     mov x2, #0
     bl SYM(sys_open)
+    cmn x0, #E_ACCES
+    b.eq 98f                        // mode 0000 / EACCES (even if 0-byte!)
     tbnz x0, #63, 99f
     mov x19, x0                     // fd
+    cbnz x22, 2f
     mov x0, x19
+    bl SYM(sys_close)
+    b 80f                           // empty readable regular file -> ok with {0, 0}
+2:  mov x0, x19
     mov x1, x22
     bl SYM(wal_take)
     mov x21, x0
@@ -2522,6 +2704,8 @@ w_map_reg_follow:
 80: mov x0, #0
     b 100f
 81: mov x0, #1
+    b 100f
+98: mov x0, #-2
     b 100f
 99: mov x0, #-1
 100:
@@ -2771,8 +2955,16 @@ w_diagnose_cert_commit:
     add x1, sp, #80
     add x2, sp, #96
     bl w_map_reg_follow
-    cbnz x0, .Ldcc_head             // non-regular / error -> skip to head (keep NOT_MINE for dirs)
-    ldp x22, x23, [sp, #80]         // p, n
+    cmn x0, #2
+    b.eq .Ldcc_eperm
+    tbnz x0, #63, .Ldcc_head
+    cbz x0, 10f
+    ldr w9, [sp, #96]
+    and w9, w9, #W_S_IFMT
+    cmp w9, #W_S_IFDIR
+    b.eq .Ldcc_isdir
+    b .Ldcc_head
+10: ldp x22, x23, [sp, #80]         // p, n
     cbz x23, .Ldcc_head
     mov x0, x22
     mov x1, x23
@@ -2905,16 +3097,32 @@ w_diagnose_cert_commit:
     add x1, sp, #80
     add x2, sp, #96
     bl w_map_reg_follow
+    cmn x0, #2
+    b.eq .Ldcc_eperm
     tbnz x0, #63, .Ldcc_none
     cbz x0, 30f
-    // Non-regular: if FIFO -> "parallel WAL checkpoint certificate handoff has invalid size 0"
+    // Non-regular: dir -> Is a directory; FIFO -> invalid size 0
     ldr w9, [sp, #96]
     and w9, w9, #W_S_IFMT
+    cmp w9, #W_S_IFDIR
+    b.eq .Ldcc_isdir
     cmp w9, #W_S_IFIFO
     b.ne .Ldcc_none
 .Ldcc_h_zero:
     ADDR x9, w_s_head_zero
     mov x10, #w_s_head_zero_len
+    stp x9, x10, [x21]
+    mov x0, #1
+    b .Ldcc_ret
+.Ldcc_isdir:
+    ADDR x9, w_s_io_isdir_b
+    mov x10, #w_s_io_isdir_b_len
+    stp x9, x10, [x21]
+    mov x0, #1
+    b .Ldcc_ret
+.Ldcc_eperm:
+    ADDR x9, w_s_io_eperm_b
+    mov x10, #w_s_io_eperm_b_len
     stp x9, x10, [x21]
     mov x0, #1
     b .Ldcc_ret
@@ -3421,6 +3629,590 @@ w_check_certs_on_ok:
     ldp x29, x30, [sp], #(112 + STAT_STRUCT)
     ret
 
+// void wal_emit_empty_schema_warn(SETUP *setup):
+// Emits sync_merge_pending_unknown warning on read-only open of a 0-byte empty database.
+FN(wal_emit_empty_schema_warn)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldp x0, x1, [x0, #SU_DB]
+    bl w_emit_schema_warn
+    ldp x29, x30, [sp], #16
+    ret
+END(wal_emit_empty_schema_warn)
+
+// int64_t wal_quarantine_torn_locked(SETUP *setup):
+// Quarantines a 1..31 byte torn -wal (and -shm if present) into <canon_parent>/.br_recovery/<base>-{wal,shm}.<stamp>.truncated-wal
+// while the caller ALREADY holds HOLD_ALL_WRITE (e.g. heal.S::hl_rebuild_from_jsonl on aged DB + torn WAL),
+// fsyncs both dirs, and appends the torn_wal_quarantined warning to g_notice. Returns 0 or NOT_MINE.
+FN(wal_quarantine_torn_locked)
+    sub sp, sp, #(208 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // Stack layout:
+    //   [sp, #96..111]:  STR canon_parent
+    //   [sp, #112..127]: DATE now (16B)
+    //   [sp, #128..159]: uint8_t stamp[25] (32B)
+    //   [sp, #160..175]: STR wal_dst
+    //   [sp, #176..191]: STR shm_dst
+    //   [sp, #192..207]: STR rec_dir
+    //   [sp, #208..]:    STAT_STRUCT
+    mov x19, x0                     // setup
+    ldp x22, x21, [x19, #SU_DB]     // raw db_p, db_n
+    cbz x21, .Lqtl_nm
+    add x0, x21, #32
+    bl SYM(arena_alloc)
+    mov x20, x0                     // pbuf (writable, +32B spare for suffix)
+    mov x1, x22
+    mov x2, x21
+    bl w_memcpy
+    strb wzr, [x20, x21]
+
+    // Split pbuf[0..x21] into parent_cstr (x22, x23) and base (x24, x25)
+    mov x9, x21
+1:  cbz x9, 2f
+    sub x9, x9, #1
+    ldrb w10, [x20, x9]
+    cmp w10, #'/'
+    b.ne 1b
+    cbnz x9, 15f
+    ADDR x22, w_str_slash
+    mov x23, #1
+    b 16f
+15: mov x23, x9
+    add x0, x23, #1
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x1, x20
+    mov x2, x23
+    bl w_memcpy
+    strb wzr, [x22, x23]
+16: add x10, x23, #1
+    sub x25, x21, x10
+    cbz x25, .Lqtl_nm
+    add x0, x25, #1
+    bl SYM(arena_alloc)
+    mov x24, x0
+    add x1, x20, x23
+    add x1, x1, #1
+    mov x2, x25
+    bl w_memcpy
+    strb wzr, [x24, x25]
+    b 3f
+2:  ADDR x22, w_str_dot
+    mov x23, #1
+    mov x25, x21
+    add x0, x25, #1
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x1, x20
+    mov x2, x25
+    bl w_memcpy
+    strb wzr, [x24, x25]
+
+3:  // Re-stat <db>-wal under caller's HOLD_ALL_WRITE; must be S_IFREG with 1 <= size < 32
+    add x0, x20, x21
+    ADDR x1, w_suf_wal
+    mov x2, #w_suf_wal_len
+    bl w_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #208
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lqtl_nm
+    add x9, sp, #208
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #W_S_IFREG
+    b.ne .Lqtl_nm
+    ldr x26, [x9, #STAT_SIZE_OFF]   // x26 = verified wal_len
+    cbz x26, .Lqtl_nm
+    cmp x26, #W_WAL_HDR_SZ
+    b.hs .Lqtl_nm
+
+    // Canonicalize parent folder -> [sp, #96..111]
+    mov x0, x22
+    add x1, sp, #96
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .Lqtl_nm
+
+    // Build timestamp (25B) at [sp, #128]
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    str x10, [sp, #112]
+    str w11, [sp, #120]
+    str wzr, [sp, #124]
+    cbnz x10, 4f
+    add x0, sp, #112
+    bl SYM(sys_clock)
+4:  add x0, sp, #112
+    add x1, sp, #128
+    bl SYM(stamp_text)
+
+    // Build rec_dir = "<canon_parent>/.br_recovery" -> [sp, #192..207]
+    ldp x9, x10, [sp, #96]
+    add x27, x10, #13
+    add x0, x27, #1
+    bl SYM(arena_alloc)
+    stp x0, x27, [sp, #192]
+    ldp x1, x2, [sp, #96]
+    mov x27, x0
+    bl w_memcpy
+    ldr x10, [sp, #104]
+    add x0, x27, x10
+    ADDR x1, w_suf_recdir
+    mov x2, #w_suf_recdir_len
+    bl w_memcpy
+
+    // Ensure rec_dir exists and is a directory
+    mov x0, #AT_FDCWD
+    mov x1, x27
+    add x2, sp, #208
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 5f
+    tbnz x0, #63, .Lqtl_nm
+    add x9, sp, #208
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #W_S_IFDIR
+    b.ne .Lqtl_nm
+    b 6f
+5:  mov x0, x27
+    mov x1, #0777
+    bl SYM(sys_mkdir)
+    tbnz x0, #63, .Lqtl_nm
+
+6:  // Build wal_dst and verify absent
+    ldp x0, x1, [sp, #192]
+    mov x2, x24
+    mov x3, x25
+    ADDR x4, w_suf_wal
+    add x5, sp, #128
+    add x6, sp, #160
+    bl w_build_trunc_path
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #160]
+    add x2, sp, #208
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne .Lqtl_nm
+
+    // Check if <db>-shm exists; if so build shm_dst and verify absent
+    stp xzr, xzr, [sp, #176]
+    add x0, x20, x21
+    ADDR x1, w_suf_shm
+    mov x2, #w_suf_shm_len
+    bl w_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #208
+    bl SYM(sys_statat)
+    tbnz x0, #63, 7f
+    ldp x0, x1, [sp, #192]
+    mov x2, x24
+    mov x3, x25
+    ADDR x4, w_suf_shm
+    add x5, sp, #128
+    add x6, sp, #176
+    bl w_build_trunc_path
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #176]
+    add x2, sp, #208
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    stp xzr, xzr, [sp, #176]
+
+7:  // Rename <db>-wal -> wal_dst
+    add x0, x20, x21
+    ADDR x1, w_suf_wal
+    mov x2, #w_suf_wal_len
+    bl w_memcpy
+    mov x0, x20
+    ldr x1, [sp, #160]
+    bl SYM(sys_rename)
+    tbnz x0, #63, .Lqtl_nm
+
+    // Rename <db>-shm -> shm_dst (if shm present & dest free)
+    ldr x9, [sp, #176]
+    cbz x9, 8f
+    add x0, x20, x21
+    ADDR x1, w_suf_shm
+    mov x2, #w_suf_shm_len
+    bl w_memcpy
+    mov x0, x20
+    ldr x1, [sp, #176]
+    bl SYM(sys_rename)
+    tbz x0, #63, 8f
+    stp xzr, xzr, [sp, #176]
+
+8:  // Fsync recovery dir and parent dir
+    ldr x0, [sp, #192]
+    bl w_fsync_dir
+    ldr x0, [sp, #96]
+    bl w_fsync_dir
+
+    // Append torn_wal_quarantined warning (JSON or text) into g_notice
+    ADDR x22, SYM(g_ctx)
+    ldr x23, [x22, #CTX_OUT_LEN]
+    ADDR x9, SYM(g_notice)
+    ldp x0, x1, [x9]
+    cbz x1, 91f
+    bl SYM(out_bytes)
+91: ldr x9, [x22, #CTX_FLAGS]
+    tbz x9, #0, 95f                 // F_JSON?
+    ADDR x0, w_tw_j1
+    mov x1, #w_tw_j1_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    bl SYM(out_u64)
+    ADDR x0, w_tw_j2
+    mov x1, #w_tw_j2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #160]
+    bl SYM(out_quoted)
+    ldp x0, x1, [sp, #176]
+    cbz x0, 92f
+    ADDR x0, w_tw_comma
+    mov x1, #w_tw_comma_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #176]
+    bl SYM(out_quoted)
+92: ADDR x0, w_tw_j3
+    mov x1, #w_tw_j3_len
+    bl SYM(out_bytes)
+    b 98f
+95: ADDR x0, w_tw_t1
+    mov x1, #w_tw_t1_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    bl SYM(out_u64)
+    ADDR x0, w_tw_t2
+    mov x1, #w_tw_t2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #160]
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #176]
+    cbz x0, 96f
+    ADDR x0, w_tw_csp
+    mov x1, #w_tw_csp_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #176]
+    bl SYM(out_bytes)
+96: ADDR x0, w_tw_nl
+    mov x1, #w_tw_nl_len
+    bl SYM(out_bytes)
+98: mov x0, x23
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    mov x0, #0
+    b .Lqtl_ret
+.Lqtl_nm:
+    mov x0, #NOT_MINE
+.Lqtl_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(208 + STAT_STRUCT)
+    ret
+END(wal_quarantine_torn_locked)
+
+// w_mend_loose_on_ok(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode, x4 = gate_mode | (use_mode << 32)) -> 0 ok, NOT_MINE
+// Handles loose -fsqlite-ns-{gate,use} sidecars on schema-19 read-only commands (br sqlite.rs:18643, store.rt:208-268, lib.rt:505-590):
+// verifies main_v == 19 && eff_v == 19, records deferred mend state in g_wal_mend (zero disk/lock side effects here!),
+// and queues sync_merge_pending_unknown warning into g_notice (setting open_refused_warned() = 1).
+// The actual HOLD_TWO + no-follow recheck + chmod runs in wal_settle() ONLY once the command has its answer.
+.p2align 2
+w_mend_loose_on_ok:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80..95]   = STR canon_db
+    // [sp, #96..111]  = STR warn_msg
+    mov x19, x0                     // db
+    mov x20, x1                     // pbuf
+    mov x21, x2                     // plen
+    mov x22, x3                     // call_mode
+    mov x23, x4                     // packed_modes (lo32=gate, hi32=use)
+
+    // Never mend on --no-db
+    tbnz x22, #0, .Lwml_nm          // WM_NO_DB
+
+    // Require main_v == 19 AND effective page-1 user_version == 19
+    ldr x9, [x19, #DB_MAIN]
+    cbz x9, .Lwml_nm
+    ldr w10, [x9, #60]
+    rev w10, w10
+    cmp w10, #19
+    b.ne .Lwml_nm
+    mov x0, x19
+    mov x1, #1
+    bl SYM(db_page)
+    cbz x0, .Lwml_nm
+    ldr w10, [x0, #60]
+    rev w10, w10
+    cmp w10, #19
+    b.ne .Lwml_nm
+
+    // Mutating commands (RF_DISP_REFUSE): allow pre-lock open without touching disk;
+    // commit_tighten_ns repairs loose sidecars under database-family locks!
+    bl w_can_fault
+    cmp x0, #RF_DISP_REFUSE
+    b.ne 0f
+    mov x0, #0
+    b .Lwml_ret
+
+0:  // Read-only commands: only during db_open (not direct db_open_image probes) with mends == true && warns == true
+    cmp x0, #RF_DISP_READONLY
+    b.ne .Lwml_nm
+    ADDR x9, SYM(g_in_db_open)
+    ldr x9, [x9]
+    cbz x9, .Lwml_nm
+    bl SYM(line_cmd_id)
+    tbnz x0, #63, .Lwml_nm
+    cmp x0, #CMD_SYNC
+    b.ne 1f
+    tbz x22, #1, .Lwml_nm           // WM_IS_STATUS required for CMD_SYNC
+
+1:  mov x0, x20
+    mov x1, x21
+    add x2, sp, #80                 // &canon_db
+    bl w_make_tmp_setup
+    cbz x0, .Lwml_nm
+
+    // Copy pbuf[0..plen] into dedicated arena buffer (+ 32 spare bytes) for wal_settle()
+    add x0, x21, #32
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x1, x20
+    mov x2, x21
+    bl w_memcpy
+    strb wzr, [x24, x21]
+
+    ADDR x9, SYM(g_wal_mend)
+    mov x10, #1
+    str x10, [x9, #WMEND_ACTIVE]
+    str x24, [x9, #WMEND_PBUF]
+    str x21, [x9, #WMEND_PLEN]
+    str x22, [x9, #WMEND_CMODE]
+    str x23, [x9, #WMEND_MODES]
+
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_s_loose_w1
+    mov x1, #w_s_loose_w1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]           // canon_db
+    bl SYM(out_bytes)
+    ADDR x0, w_s_loose_w2
+    mov x1, #w_s_loose_w2_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    add x1, sp, #96
+    bl SYM(out_taken)
+    mov x0, #0
+    mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY)
+    add x2, sp, #96
+    bl SYM(open_refused)
+    mov x0, #0
+    b .Lwml_ret
+
+.Lwml_nm:
+    mov x0, #NOT_MINE
+.Lwml_ret:
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t wal_settle(void):
+// Called by main.S only once the command has produced its answer and passed read_settle.
+// If g_wal_mend is active, takes HOLD_TWO, re-verifies each loose namespace sidecar (O_NOFOLLOW, regular,
+// nlink==1, still looser than live beads.db), strips group/other bits (mode & 0o7700), and drops HOLD_TWO.
+// Returns 0 on success, or NOT_MINE on error (with fault_keep if hold_take emitted a real br error).
+FN(wal_settle)
+    sub sp, sp, #(128 + H_SIZE + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80]       = saved_out_len
+    // [sp, #88..103]  = saved_note STR
+    // [sp, #104]      = took_hold (0 or 1)
+    // [sp, #112]      = u32 cur_side_mode, [sp, #116] = u32 cur_side_gid
+    // [sp, #120]      = u32 live_db_mode,  [sp, #124] = u32 pad
+    // [sp, #128 .. 128+H_SIZE-1] = HOLD
+    // [sp, #128+H_SIZE ..]       = STAT_STRUCT
+    ADDR x9, SYM(g_wal_mend)
+    ldr x10, [x9, #WMEND_ACTIVE]
+    cbz x10, .Lws_ok
+    str xzr, [x9, #WMEND_ACTIVE]    // clear immediately so error paths never re-enter
+    ldr x19, [x9, #WMEND_PBUF]
+    ldr x20, [x9, #WMEND_PLEN]
+    ldr x21, [x9, #WMEND_CMODE]
+    ldr x22, [x9, #WMEND_MODES]
+
+    mov x0, x19
+    mov x1, x20
+    mov x2, #0
+    bl w_make_tmp_setup
+    cbz x0, .Lws_nm
+    mov x23, x0                     // tmp_setup
+
+    // Save CTX_OUT_LEN and CTX_NOTE across hold_take so lock errors replace output cleanly
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #80]
+    ldp x11, x12, [x9, #CTX_NOTE]
+    stp x11, x12, [sp, #88]
+    str xzr, [sp, #104]             // took_hold = 0
+
+    tbnz x21, #5, 1f                // WM_ALREADY_LOCKED
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    mov x0, x23
+    mov x1, #HOLD_TWO
+    add x2, sp, #128
+    bl SYM(hold_take)
+    cbz x0, 05f
+    cmn x0, #1
+    b.eq .Lws_restore_nm
+    ldr x1, [sp, #80]
+    bl SYM(fault_keep)
+    b .Lws_nm
+05: ADDR x9, SYM(g_ctx)
+    ldp x11, x12, [sp, #88]
+    stp x11, x12, [x9, #CTX_NOTE]
+    mov x9, #1
+    str x9, [sp, #104]
+
+1:  // Re-stat live main DB under HOLD_TWO (what was decided before locks is checked again under them)
+    strb wzr, [x19, x20]
+    mov x0, #AT_FDCWD
+    mov x1, x19
+    add x2, sp, #(128 + H_SIZE)
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lws_drop_ok
+    add x9, sp, #(128 + H_SIZE)
+    W_LOAD_MODE w10, x9
+    and w11, w10, #W_S_IFMT
+    cmp w11, #W_S_IFREG
+    b.ne .Lws_drop_ok
+    str w10, [sp, #120]             // live_db_mode
+
+    // Re-check and mend -fsqlite-ns-gate if originally loose
+    ubfx x24, x22, #0, #32
+    cbz x24, 2f
+    add x0, x19, x20
+    ADDR x1, w_suf_gate
+    mov x2, #w_suf_gate_len
+    bl w_memcpy
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    add x2, sp, #112                // &cur_side_mode
+    mov x3, #0
+    add x4, sp, #116                // &cur_side_gid
+    bl w_open_reg
+    tbnz x0, #63, 2f                // absent or changed -> skip
+    bl SYM(sys_close)
+    mov x0, x19
+    mov x1, x20
+    ldr w2, [sp, #112]
+    ldr w3, [sp, #116]
+    ldr w4, [sp, #120]
+    bl w_check_not_loose
+    cmp x0, #1
+    b.ne 2f                         // already mended by another process
+    add x0, x19, x20
+    ADDR x1, w_suf_gate
+    mov x2, #w_suf_gate_len
+    bl w_memcpy
+    mov x0, x19
+    ldr w25, [sp, #112]
+    and x1, x25, #0xfc0             // mode & 0o7700
+    bl SYM(sys_chmod)
+    tbnz x0, #63, .Lws_drop_nm
+
+2:  // Re-check and mend -fsqlite-ns-use if originally loose
+    ubfx x24, x22, #32, #32
+    cbz x24, .Lws_drop_ok
+    add x0, x19, x20
+    ADDR x1, w_suf_use
+    mov x2, #w_suf_use_len
+    bl w_memcpy
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
+    add x2, sp, #112                // &cur_side_mode
+    mov x3, #0
+    add x4, sp, #116                // &cur_side_gid
+    bl w_open_reg
+    tbnz x0, #63, .Lws_drop_ok
+    bl SYM(sys_close)
+    mov x0, x19
+    mov x1, x20
+    ldr w2, [sp, #112]
+    ldr w3, [sp, #116]
+    ldr w4, [sp, #120]
+    bl w_check_not_loose
+    cmp x0, #1
+    b.ne .Lws_drop_ok
+    add x0, x19, x20
+    ADDR x1, w_suf_use
+    mov x2, #w_suf_use_len
+    bl w_memcpy
+    mov x0, x19
+    ldr w25, [sp, #112]
+    and x1, x25, #0xfc0             // mode & 0o7700
+    bl SYM(sys_chmod)
+    tbnz x0, #63, .Lws_drop_nm
+
+.Lws_drop_ok:
+    ldr x9, [sp, #104]
+    cbz x9, .Lws_ok
+    add x0, sp, #128
+    bl SYM(hold_drop)
+.Lws_ok:
+    mov x0, #0
+    b .Lws_ret
+
+.Lws_drop_nm:
+    ldr x9, [sp, #104]
+    cbz x9, .Lws_nm
+    add x0, sp, #128
+    bl SYM(hold_drop)
+    b .Lws_nm
+.Lws_restore_nm:
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [sp, #80]
+    str x10, [x9, #CTX_OUT_LEN]
+    ldp x11, x12, [sp, #88]
+    stp x11, x12, [x9, #CTX_NOTE]
+.Lws_nm:
+    mov x0, #NOT_MINE
+.Lws_ret:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + H_SIZE + STAT_STRUCT)
+    ret
+END(wal_settle)
+
 // int64_t wal_take(int64_t fd, uint64_t n): the first n bytes of the file, in new memory, and closes it. Their address, or NOT_MINE if it is
 // shorter. A -wal, a -shm or a certificate is never mapped: a checkpoint by somebody else makes it shorter, and then the bytes behind the
 // new end of a map are a SIGBUS.
@@ -3463,7 +4255,7 @@ END(wal_take)
 // Returns 0 on success, NOT_MINE (-1) otherwise.
 // ============================================================================
 FN(wal_load)
-    stp x29, x30, [sp, #-(176 + STAT_STRUCT)]!
+    stp x29, x30, [sp, #-(192 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -3482,7 +4274,8 @@ FN(wal_load)
     //   [sp, #144]: u64 saved_plen
     //   [sp, #152..167]: STR scratch (for formatted messages)
     //   [sp, #168]: u32 saved_wal_ver, [sp, #172]: u32 hdr_sum_ok / has_shm (bit 0=hdr_sum_ok, bit 1=has_shm)
-    //   [sp, #176..]: STAT_STRUCT
+    //   [sp, #176]: u32 loose_gate_mode (0 if not loose), [sp, #180]: u32 loose_use_mode (0 if not loose)
+    //   [sp, #192..]: STAT_STRUCT
     mov x19, x0                     // DB *db
     mov x20, x1                     // pbuf
     mov x21, x2                     // plen
@@ -3490,6 +4283,7 @@ FN(wal_load)
     str x20, [sp, #136]             // saved_pbuf
     str x21, [sp, #144]             // saved_plen
     str wzr, [sp, #172]             // clear flags (hdr_sum_ok=0, has_shm=0)
+    str xzr, [sp, #176]             // clear loose_gate_mode & loose_use_mode
 
     // Guard 0: if a fault was already kept earlier in this process, fail fast without double-warning!
     ADDR x9, SYM(g_ctx)
@@ -3500,19 +4294,20 @@ FN(wal_load)
     bl w_call_mode
     str x0, [sp, #120]
 
-    // Guard 1: main DB header invalid or < 100 bytes (DB_PAGE_SIZE == 0) -> diagnose WAL/SHM refusals only!
+    // Guard 1: main DB header invalid or < 100 bytes (DB_PAGE_SIZE == 0) -> diagnose WAL/SHM/header refusals only!
     ldr x9, [x19, #DB_PAGE_SIZE]
     cbnz x9, .Lwl_journal
     mov x0, x19
     mov x1, x20
     mov x2, x21
     ldr x3, [sp, #120]
+    mov x4, #1                      // allow_no_wal_err = 1 (called after setup.S checks)
     bl w_refuse_no_header
     b .Lwl_nm
 
 .Lwl_journal:
     // 1. Check -journal: absent, dangling symlink (-ENOENT), FIFO (treated as empty, store.rt:196),
-    //    or 0-byte regular file. Anything else -> NOT_MINE.
+    //    or 0-byte regular file. If 1..7-byte regular file with any nonzero byte -> rollback journal truncated magic refusal (conflict.rt:696-736).
     add x0, x20, x21
     ADDR x1, w_suf_journal
     mov x2, #w_suf_journal_len
@@ -3525,24 +4320,68 @@ FN(wal_load)
     b.eq .Lwl_ns_gate
     tbnz x0, #63, .Lwl_nm
     mov x22, x0                     // fd
-    add x1, sp, #176
+    add x1, sp, #192
     bl SYM(sys_fstat)
-    mov x23, x0
-    mov x0, x22
-    bl SYM(sys_close)
-    tbnz x23, #63, .Lwl_nm
-    add x9, sp, #176
+    tbnz x0, #63, 71f
+    add x9, sp, #192
     W_LOAD_MODE w10, x9
     and w10, w10, #W_S_IFMT
     cmp w10, #W_S_IFIFO
-    b.eq .Lwl_ns_gate               // FIFO treated as empty!
+    b.eq 70f                        // FIFO treated as empty!
     cmp w10, #W_S_IFREG
+    b.ne 71f
+    ldr x23, [x9, #STAT_SIZE_OFF]
+    cbz x23, 70f                    // empty journal -> ok
+    cmp x23, #8
+    b.hs 71f                        // >= 8 bytes -> NOT_MINE
+    // 1..7 bytes: read into [sp, #152] and check if any byte is nonzero
+    mov x0, x22
+    add x1, sp, #152
+    mov x2, x23
+    bl SYM(sys_read)
+    mov x24, x0                     // nread
+    mov x0, x22
+    bl SYM(sys_close)
+    cmp x24, x23
     b.ne .Lwl_nm
-    ldr x10, [x9, #STAT_SIZE_OFF]
-    cbnz x10, .Lwl_nm               // non-empty journal -> NOT_MINE
+    mov x9, #0
+    add x10, sp, #152
+72: cmp x9, x23
+    b.hs .Lwl_nm                    // all zeros -> NOT_MINE
+    ldrb w11, [x10, x9]
+    cbnz w11, 73f
+    add x9, x9, #1
+    b 72b
+73: // Nonzero truncated rollback journal magic! Emit via w_emit_refused(REFUSE_KIND_DB)
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_s_jrn_trunc1
+    mov x1, #w_s_jrn_trunc1_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    bl SYM(out_u64)
+    ADDR x0, w_s_jrn_trunc2
+    mov x1, #w_s_jrn_trunc2_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #152
+    bl SYM(out_taken)
+    ldr x0, [sp, #136]
+    ldr x1, [sp, #144]
+    ldr x2, [sp, #120]
+    mov x3, #REFUSE_KIND_DB
+    add x4, sp, #152
+    bl w_emit_refused
+    b .Lwl_nm
+70: mov x0, x22
+    bl SYM(sys_close)
+    b .Lwl_ns_gate
+71: mov x0, x22
+    bl SYM(sys_close)
+    b .Lwl_nm
 
 .Lwl_ns_gate:
-    // 2. Check -fsqlite-ns-gate: absent, or regular nlink==1 O_RDWR file, not looser than main DB
+    // 2. Check -fsqlite-ns-gate: absent, or regular nlink==1 O_RDWR file; record mode if looser than main DB
     add x0, x20, x21
     ADDR x1, w_suf_gate
     mov x2, #w_suf_gate_len
@@ -3563,10 +4402,13 @@ FN(wal_load)
     ldr w3, [sp, #104]
     ldr w4, [sp, #96]
     bl w_check_not_loose
-    cbnz x0, .Lwl_nm
+    tbnz x0, #63, .Lwl_nm
+    cbz x0, .Lwl_ns_use
+    ldr w9, [sp, #100]
+    str w9, [sp, #176]              // save loose gate_mode for .Lwl_ok
 
 .Lwl_ns_use:
-    // 3. Check -fsqlite-ns-use: absent, or regular nlink==1 O_RDWR file <= 40 bytes, not loose
+    // 3. Check -fsqlite-ns-use: absent, or regular nlink==1 O_RDWR file <= 40 bytes; record mode if looser than main DB
     add x0, x20, x21
     ADDR x1, w_suf_use
     mov x2, #w_suf_use_len
@@ -3590,7 +4432,10 @@ FN(wal_load)
     ldr w3, [sp, #104]
     ldr w4, [sp, #96]
     bl w_check_not_loose
-    cbnz x0, .Lwl_nm
+    tbnz x0, #63, .Lwl_nm
+    cbz x0, .Lwl_open_shm
+    ldr w9, [sp, #100]
+    str w9, [sp, #180]              // save loose use_mode for .Lwl_ok
 
 .Lwl_open_shm:
     // 4. Open & read -shm, before the -wal, so that every frame that it names is there (optional; regular nlink==1 O_RDWR|O_NOFOLLOW; of any size)
@@ -4378,7 +5223,18 @@ FN(wal_load)
     b.ne .Lwl_ref_busy
 
 .Lwl_ok:
-    mov x0, x19
+    ldr x4, [sp, #176]              // packed loose_gate_mode | (loose_use_mode << 32)
+    cbnz x4, 645f
+    ADDR x9, SYM(g_wal_mend)
+    str xzr, [x9, #WMEND_ACTIVE]    // clear stale pending mend on READ_AGAIN retry
+    b 650f
+645: mov x0, x19
+    ldr x1, [sp, #136]
+    ldr x2, [sp, #144]
+    ldr x3, [sp, #120]
+    bl w_mend_loose_on_ok
+    cbnz x0, .Lwl_nm
+650: mov x0, x19
     ldr x1, [sp, #136]
     ldr x2, [sp, #144]
     ldr x3, [sp, #120]
@@ -4433,7 +5289,7 @@ FN(wal_load)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #(176 + STAT_STRUCT)
+    ldp x29, x30, [sp], #(192 + STAT_STRUCT)
     ret
 END(wal_load)
 

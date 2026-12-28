@@ -204,7 +204,9 @@
 #define CC_IMPORT_FAIL  416     // u64 (1 if Phase 2 dropped any edge -> exit 5)
 #define CC_IMPORT_EMPTY 424     // u64 (1 if markdown file had 0 issues)
 #define CC_POLICY       432     // POLICY * (loaded inside write_run callback)
-#define CC_SIZE         448
+#define CC_PROB_P12     448     // u64 (max_collision_prob scaled by 10^12, default 250_000_000_000)
+#define CC_HASH_SEEN    456     // u64 (bit 0=min_hash_length, 1=max_hash_length, 2=max_collision_prob)
+#define CC_SIZE         464
 
 // MD_ITEM: parsed markdown issue (224 bytes)
 #define MI_TITLE        0       // STR (16)
@@ -257,11 +259,33 @@ c_dot_cstr:         .asciz "."
 c_ck_def_prio:      .asciz "default_priority"
 c_ck_def_type:      .asciz "default_type"
 c_ck_min_hash:      .asciz "min_hash_length"
+c_ck_min_hash_d:    .asciz "min-hash-length"
 c_ck_max_hash:      .asciz "max_hash_length"
+c_ck_max_hash_d:    .asciz "max-hash-length"
 c_ck_max_prob:      .asciz "max_collision_prob"
+c_ck_max_prob_d:    .asciz "max-collision-prob"
 c_ck_issue_pfx:     .asciz "issue_prefix"
 c_ck_issue_pfx_d:   .asciz "issue-prefix"
 c_ck_prefix:        .asciz "prefix"
+
+.p2align 3
+c_c_p12:            .quad 1000000000000
+c_c_def_prob:       .quad 250000000000
+c_c_scale:          .quad 1000000000000000000
+c_c_r_lim:          .quad 62500000000000000
+c_c_45e18_lo:       .quad 8106511852580896768
+c_c_45e18_hi:       .quad 2
+c_c_1e6:            .quad 1000000
+c_c_1e9:            .quad 1000000000
+c_pow10_12:
+    .quad 100000000000, 10000000000, 1000000000, 100000000
+    .quad 10000000, 1000000, 100000, 10000
+    .quad 1000, 100, 10, 1
+c_pow36:
+    .quad 1, 36, 1296, 46656
+    .quad 1679616, 60466176, 2176782336, 78364164096
+    .quad 2821109907456, 101559956668416, 3656158440062976, 131621703842267136
+    .quad 4738381338321616896
 
 // Standard statuses & types & dep kinds
 c_s_open:           .ascii "open"
@@ -363,6 +387,7 @@ TEXT_LIT c_e_actx_in2,      " (hint: use `--agent-context @path/to/instructions.
 TEXT_LIT c_e_actx_f1,       "agent-context: cannot read "
 TEXT_LIT c_e_actx_f2,       ": "
 TEXT_LIT c_e_actx_fj1,      "agent-context: JSON parse failed for "
+TEXT_LIT c_e_actx_fy1,      "agent-context: YAML parse failed for "
 TEXT_LIT c_e_actx_utf8,     "stream did not contain valid UTF-8"
 TEXT_LIT c_e_ve_open,       "Validation errors: ["
 TEXT_LIT c_e_ve_sep,        ", "
@@ -1242,38 +1267,419 @@ c_is_dep_kind:
     ldp x29, x30, [sp], #32
     ret
 
-// c_norm_status(x0 = p, x1 = n, x2 = STR *out) -> 0 ok, NOT_MINE if non-ASCII.
-// Lowercases ASCII; maps "inprogress" -> "in_progress".
+// c_norm_status(x0 = p, x1 = n, x2 = STR *out) -> 0 ok.
+// Exact Unicode lowercase + "inprogress" -> "in_progress" via policy_norm_status.
 .p2align 2
 c_norm_status:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(policy_norm_status)
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+
+// c_parse_hash_len(x0 = p, x1 = n, x2 = default_val) -> x0 = parsed u64 in 1..254 or default_val.
+.p2align 2
+c_parse_hash_len:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR trimmed
+    mov x19, x2                     // default_val
+    add x2, sp, #32
+    bl c_trim_utf8
+    ldp x9, x10, [sp, #32]
+    cbz x10, 9f
+    mov x11, #0                     // acc
+    mov x12, #0                     // i
+    mov x13, #10
+1:  cmp x12, x10
+    b.hs 2f
+    ldrb w14, [x9, x12]
+    sub w14, w14, #'0'
+    cmp w14, #9
+    b.hi 9f
+    cmp x11, #255
+    b.hs 15f
+    uxtw x14, w14
+    madd x11, x11, x13, x14
+    cmp x11, #255
+    b.ls 15f
+    mov x11, #255
+15: add x12, x12, #1
+    b 1b
+2:  cbz x11, 9f
+    cmp x11, #254
+    b.hi 9f
+    mov x0, x11
+    b 10f
+9:  mov x0, x19
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// c_parse_prob_p12(x0 = p, x1 = n, x2 = uint64_t *out) -> x0 = 1 if valid, 0 if invalid.
+// Matches setup_more.rt::parse_prob_p12 (decimal + optional scientific exponent).
+.p2align 2
+c_parse_prob_p12:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    bl SYM(k_ascii)
-    cmp x0, x20
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79] = STR trimmed
+    mov x19, x2                     // out
+    add x2, sp, #64
+    bl c_trim_utf8
+    ldp x20, x21, [sp, #64]         // p, n
+    cbz x21, .cp12_bad
+    mov x9, #0                      // i = 0
+    mov x22, #0                     // neg = 0
+    ldrb w10, [x20]
+    cmp w10, #'-'
+    b.ne 1f
+    mov x22, #1
+    mov x9, #1
+    b 2f
+1:  cmp w10, #'+'
+    b.ne 2f
+    mov x9, #1
+2:  cmp x9, x21
+    b.hs .cp12_bad
+    mov x23, x9                     // mant_start
+    mov x11, #0                     // int_len
+3:  cmp x9, x21
+    b.hs 4f
+    ldrb w10, [x20, x9]
+    sub w12, w10, #'0'
+    cmp w12, #9
+    b.hi 4f
+    add x11, x11, #1
+    add x9, x9, #1
+    b 3b
+4:  mov x12, #0                     // frac_len
+    cmp x9, x21
+    b.hs 6f
+    ldrb w10, [x20, x9]
+    cmp w10, #'.'
+    b.ne 6f
+    add x9, x9, #1
+5:  cmp x9, x21
+    b.hs 6f
+    ldrb w10, [x20, x9]
+    sub w13, w10, #'0'
+    cmp w13, #9
+    b.hi 6f
+    add x12, x12, #1
+    add x9, x9, #1
+    b 5b
+6:  add x13, x11, x12
+    cbz x13, .cp12_bad              // no digits in mantissa
+    mov x14, x9                     // mant_end
+    mov x15, #0                     // signed_exp = 0
+    cmp x9, x21
+    b.hs 12f
+    ldrb w10, [x20, x9]
+    cmp w10, #'e'
+    b.eq 7f
+    cmp w10, #'E'
+    b.ne .cp12_bad
+7:  add x9, x9, #1
+    cmp x9, x21
+    b.hs .cp12_bad
+    mov x13, #0                     // exp_neg
+    ldrb w10, [x20, x9]
+    cmp w10, #'-'
+    b.ne 8f
+    mov x13, #1
+    add x9, x9, #1
+    b 9f
+8:  cmp w10, #'+'
     b.ne 9f
+    add x9, x9, #1
+9:  cmp x9, x21
+    b.hs .cp12_bad
+    mov x15, #0                     // exp_abs
+    mov x0, #0                      // exp_digits
+    mov x1, #10
+10: cmp x9, x21
+    b.hs 11f
+    ldrb w10, [x20, x9]
+    sub w2, w10, #'0'
+    cmp w2, #9
+    b.hi .cp12_bad
+    add x0, x0, #1
+    cmp x15, #1000
+    b.hs 105f
+    uxtw x2, w2
+    madd x15, x15, x1, x2
+105:
+    add x9, x9, #1
+    b 10b
+11: cbz x0, .cp12_bad
+    cbz x13, 12f
+    neg x15, x15
+12: cmp x9, x21
+    b.ne .cp12_bad
+    // Valid float/int! If negative -> 0.
+    cbz x22, 13f
+    str xzr, [x19]
+    mov x0, #1
+    b .cp12_ret
+13: // Walk mantissa [x23..x14), pos starts at int_len + signed_exp - 1
+    add x0, x11, x15
+    sub x0, x0, #1                  // pos (signed)
+    mov x1, #0                      // whole_one
+    mov x2, #0                      // frac_acc
+    ADDR x3, c_pow10_12
+    ADDR x4, c_c_p12
+    ldr x4, [x4]                    // P12
+    mov x9, x23                     // j
+14: cmp x9, x14
+    b.hs 20f
+    ldrb w10, [x20, x9]
+    add x9, x9, #1
+    cmp w10, #'.'
+    b.eq 14b
+    sub w10, w10, #'0'
+    uxtw x10, w10                   // digit d
+    cmp x0, #0
+    b.gt 15f
+    b.eq 16f
+    // pos < 0: check pos >= -12
+    cmn x0, #12
+    b.lt 17f
+    // idx = -(pos + 1) in 0..11
+    add x5, x0, #1
+    neg x5, x5
+    ldr x6, [x3, x5, lsl #3]
+    madd x2, x10, x6, x2
+    b 18f
+15: // pos > 0: any nonzero digit -> > 1.0
+    cbnz x10, .cp12_over
+    b 18f
+16: // pos == 0: d >= 2 -> > 1.0; d == 1 -> whole_one = 1
+    cmp x10, #2
+    b.hs .cp12_over
+    cbz x10, 18f
+    mov x1, #1
+    b 18f
+17: // pos < -12: if whole_one && d != 0 -> > 1.0
+    cbz x1, 18f
+    cbnz x10, .cp12_over
+18: sub x0, x0, #1
+    b 14b
+20: cbz x1, 21f
+    cbnz x2, .cp12_over
+    str x4, [x19]                   // exact 1.0 = P12
+    mov x0, #1
+    b .cp12_ret
+21: str x2, [x19]
+    mov x0, #1
+    b .cp12_ret
+.cp12_over:
+    add x4, x4, #1
+    str x4, [x19]                   // P12 + 1 (> 1.0)
+    mov x0, #1
+    b .cp12_ret
+.cp12_bad:
+    mov x0, #0
+.cp12_ret:
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// c_u128_div_u64(x0 = hi, x1 = lo, x2 = d [d > 0]) -> x0 = q_lo, x1 = q_hi. Leaf.
+.p2align 2
+c_u128_div_u64:
+    udiv x3, x0, x2                 // q_hi = hi / d
+    msub x4, x3, x2, x0             // rem = hi % d (< d)
+    mov x5, #0                      // q_lo = 0
+    mov x6, #64
+1:  lsr x7, x4, #63                 // carry = rem >> 63
+    lsr x8, x1, #63                 // top bit of lo
+    lsl x4, x4, #1
+    orr x4, x4, x8
+    lsl x1, x1, #1
+    lsl x5, x5, #1
+    cbnz x7, 2f
+    cmp x4, x2
+    b.lo 3f
+2:  sub x4, x4, x2
+    orr x5, x5, #1
+3:  subs x6, x6, #1
+    b.ne 1b
+    mov x0, x5
+    mov x1, x3
+    ret
+
+// c_prob_at_len(x0 = count, x1 = len) -> x0 = scaled prob in 0..SCALE (10^18).
+// Exact integer port of setup_more.rt::prob_at_len.
+.p2align 2
+c_prob_at_len:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    cbz x0, .cpal_zero
+    cmp x1, #12
+    b.hi .cpal_zero
+    ADDR x25, c_c_scale
+    ldr x25, [x25]                  // SCALE = 10^18
+    ADDR x9, c_c_1e9
+    ldr x9, [x9]
+    cmp x0, x9
+    b.hs .cpal_one
+    mul x19, x0, x0                 // c2 = count^2 (< 10^18)
+    ADDR x9, c_pow36
+    ldr x20, [x9, x1, lsl #3]       // p = 36^len
+    cmp x1, #10
+    b.hi 1f
+    mov x9, #90
+    mul x9, x20, x9                 // 90 * p (fits in u64 for len <= 10)
+    cmp x9, x19
+    b.ls .cpal_one
+1:  // x = ((c2 * SCALE) / (2 * p))
+    mul x1, x19, x25                // lo = c2 * SCALE
+    umulh x0, x19, x25              // hi = umulh(c2, SCALE)
+    lsl x2, x20, #1                 // d = 2 * p (<= 2 * 36^12 < 2^64)
+    bl c_u128_div_u64               // x0 = x_lo, x1 = x_hi
+    // If x >= 45e18 -> exp_neg = 0 -> prob = SCALE
+    ADDR x9, c_c_45e18_hi
+    ldr x9, [x9]
+    cmp x1, x9
+    b.hi .cpal_one
+    b.lo 2f
+    ADDR x9, c_c_45e18_lo
+    ldr x9, [x9]
+    cmp x0, x9
+    b.hs .cpal_one
+2:  // Halve (x_hi, x_lo) up to 12 times while >= 62500000000000000
+    mov x19, #0                     // h = 0
+    mov x9, #12                     // left = 12
+    ADDR x10, c_c_r_lim
+    ldr x10, [x10]
+3:  cbz x9, 4f
+    cbnz x1, 35f
+    cmp x0, x10
+    b.lo 4f
+35: lsr x0, x0, #1
+    lsl x11, x1, #63
+    orr x0, x0, x11
+    lsr x1, x1, #1
+    add x19, x19, #1
+    sub x9, x9, #1
+    b 3b
+4:  // taylor_exp_neg(r = x0): 12 steps, k = 1..12
+    mov x20, x0                     // r
+    mov x21, x25                    // term = SCALE
+    mov x22, x25                    // sum = SCALE
+    mov x23, #1                     // k = 1
+    mov x24, #1                     // sub = 1
+5:  cmp x23, #12
+    b.hi 6f
+    mul x1, x21, x20                // lo = term * r
+    umulh x0, x21, x20              // hi
+    mul x2, x25, x23                // SCALE * k
+    bl c_u128_div_u64               // x0 = next
+    cbz x24, 52f
+    cmp x22, x0
+    b.ls 51f
+    sub x22, x22, x0
+    b 53f
+51: mov x22, #0
+    b 53f
+52: add x22, x22, x0
+53: mov x21, x0                     // term = next
+    add x23, x23, #1
+    eor x24, x24, #1
+    b 5b
+6:  // square_n(h = x19, cur = x22)
+    cbz x19, 7f
+    mul x1, x22, x22
+    umulh x0, x22, x22
+    mov x2, x25
+    bl c_u128_div_u64
+    mov x22, x0
+    sub x19, x19, #1
+    b 6b
+7:  cmp x25, x22
+    b.ls .cpal_zero
+    sub x0, x25, x22
+    b .cpal_ret
+.cpal_zero:
+    mov x0, #0
+    b .cpal_ret
+.cpal_one:
+    mov x0, x25
+.cpal_ret:
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// c_optimal_hash_len(x0 = count, x1 = min_len, x2 = max_len, x3 = prob_p12) -> x0 = optimal len.
+// Exact integer port of setup_more.rt::optimal_hash_len.
+.p2align 2
+c_optimal_hash_len:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // count
+    mov x20, x1                     // len = min_len
+    mov x21, x2                     // max_len
+    cmp x21, x20
+    b.lo 8f                         // max_len < min_len -> max_len
+    cbz x3, 8f                      // prob_p12 == 0 -> max_len
+    ADDR x9, c_c_p12
+    ldr x9, [x9]
+    cmp x3, x9
+    b.hi 7f                         // prob_p12 > P12 -> min_len
+    ADDR x9, c_c_1e6
+    ldr x9, [x9]
+    mul x22, x3, x9                 // threshold = prob_p12 * 10^6
+1:  cmp x20, x21
+    b.hi 8f
     mov x0, x19
     mov x1, x20
-    mov x2, x21
-    bl c_ascii_lower
-    ldp x0, x1, [x21]
-    ADDR x2, c_s_inprogress
-    mov x3, #10
-    bl c_str_eq
-    cbz x0, 8f
-    ADDR x9, c_s_in_progress
-    mov x10, #11
-    stp x9, x10, [x21]
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldr x21, [sp, #32]
+    bl c_prob_at_len
+    cmp x0, x22
+    b.lo 7f
+    add x20, x20, #1
+    b 1b
+7:  mov x0, x20
+    b 9f
+8:  mov x0, x21
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
+    ret
+
+// c_non_wisp_count(x0 = const SET *set_or_0) -> x0 = count of non-wisp issues. Leaf.
+.p2align 2
+c_non_wisp_count:
+    cbz x0, 9f
+    ldp x1, x2, [x0, #S_ISSUES]     // issues, count
+    mov x0, #0
+    mov x3, #ISSUE_SIZE
+1:  cbz x2, 8f
+    ldr w4, [x1, #I_BITS]
+    tbnz w4, #2, 2f                 // skip IB_WISP
+    add x0, x0, #1
+2:  add x1, x1, x3
+    sub x2, x2, #1
+    b 1b
+8:  ret
+9:  mov x0, #0
     ret
 
 // c_folder_of_beads(x0 = const STR *beads_dir, x1 = STR *repo_name, x2 = STR *repo_path) -> 0 ok, NOT_MINE err.
@@ -2051,9 +2457,37 @@ c_parse_agent_ctx:
 8:  mov x0, x21
     mov x1, x22
     bl c_is_yaml_ext
-    cbnz x0, .cpac_nm
-
+    cbz x0, 9f
     mov x0, x26
+    mov x1, x25
+    add x2, x20, #CV_ACTX_CANON
+    bl SYM(yaml_to_json)
+    cbz x0, .cpac_ok
+    mov x0, x26
+    mov x1, x25
+    add x2, sp, #128
+    bl SYM(yaml_diagnose_agent_ctx_err)
+    cbz x0, .cpac_nm
+    mov x0, #(4 * 16)
+    bl SYM(arena_alloc)
+    ADDR x9, c_e_actx_fy1
+    mov x10, #c_e_actx_fy1_len
+    stp x9, x10, [x0]
+    stp x21, x22, [x0, #16]
+    ADDR x9, c_e_actx_f2
+    mov x10, #c_e_actx_f2_len
+    stp x9, x10, [x0, #32]
+    ldp x9, x10, [sp, #128]
+    stp x9, x10, [x0, #48]
+    mov x1, #4
+    add x2, x20, #CV_ACTX_ERR
+    bl c_cat
+    mov x9, #1
+    str x9, [x19, #CC_ACTX_HAS_ERR]
+    mov x0, #0
+    b .cpac_ret
+
+9:  mov x0, x26
     mov x1, x25
     add x2, x20, #CV_ACTX_CANON
     add x3, sp, #96
@@ -2214,27 +2648,79 @@ c_db_cfg_cb:
     str x9, [x19, #CC_FLAGS]
     b 8f
 
-4:  // min_hash_length / max_hash_length / max_collision_prob -> mark CC_CFG_ERR if non-default in DB
+4:  // min_hash_length / min-hash-length
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_min_hash
     mov x3, #15
     bl c_str_eq_ci_lit
-    cbnz x0, 5f
+    cbnz x0, 41f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, c_ck_min_hash_d
+    mov x3, #15
+    bl c_str_eq_ci_lit
+    cbz x0, 5f
+41: ldr x9, [x19, #CC_HASH_SEEN]
+    tbnz x9, #0, 8f
+    orr x9, x9, #1
+    str x9, [x19, #CC_HASH_SEEN]
+    mov x0, x22
+    mov x1, x23
+    mov x2, #3
+    bl c_parse_hash_len
+    str w0, [x19, #CC_MIN_LEN]
+    b 8f
+
+5:  // max_hash_length / max-hash-length
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_max_hash
     mov x3, #15
     bl c_str_eq_ci_lit
-    cbnz x0, 5f
+    cbnz x0, 51f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, c_ck_max_hash_d
+    mov x3, #15
+    bl c_str_eq_ci_lit
+    cbz x0, 6f
+51: ldr x9, [x19, #CC_HASH_SEEN]
+    tbnz x9, #1, 8f
+    orr x9, x9, #2
+    str x9, [x19, #CC_HASH_SEEN]
+    mov x0, x22
+    mov x1, x23
+    mov x2, #8
+    bl c_parse_hash_len
+    str w0, [x19, #CC_MAX_LEN]
+    b 8f
+
+6:  // max_collision_prob / max-collision-prob
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_max_prob
     mov x3, #18
     bl c_str_eq_ci_lit
+    cbnz x0, 61f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, c_ck_max_prob_d
+    mov x3, #18
+    bl c_str_eq_ci_lit
     cbz x0, 8f
-5:  mov x9, #1
-    str x9, [x19, #CC_CFG_ERR]
+61: ldr x9, [x19, #CC_HASH_SEEN]
+    tbnz x9, #2, 8f
+    orr x9, x9, #4
+    str x9, [x19, #CC_HASH_SEEN]
+    mov x0, x22
+    mov x1, x23
+    add x2, x19, #CC_PROB_P12
+    bl c_parse_prob_p12
+    cbnz x0, 8f
+    ADDR x9, c_c_def_prob
+    ldr x9, [x9]
+    str x9, [x19, #CC_PROB_P12]
 
 8:  mov x0, #0
     ldp x23, x24, [sp, #48]
@@ -2261,6 +2747,10 @@ c_load_creation_config:
     str w9, [x19, #CC_MIN_LEN]
     mov w9, #8
     str w9, [x19, #CC_MAX_LEN]
+    ADDR x9, c_c_def_prob
+    ldr x9, [x9]
+    str x9, [x19, #CC_PROB_P12]
+    str xzr, [x19, #CC_HASH_SEEN]
     str xzr, [x19, #CC_CFG_ERR]
     mov x9, #2
     str x9, [x19, #CC_DEF_PRIO]
@@ -2289,19 +2779,44 @@ c_load_creation_config:
     orr x9, x9, #(1 << CB_HAS_CFG_TYPE)
     str x9, [x19, #CC_FLAGS]
 
-2:  // Custom hash length/prob settings in config.yaml -> NOT_MINE for now (rare; avoids wrong optimal_hash_len)
+2:  // Hash length & collision probability settings from 4-layer config (precedence over DB config table)
     ADDR x0, c_ck_min_hash
     add x1, sp, #48
     bl SYM(setup_config_get)
-    cbnz x0, .clcc_nm
-    ADDR x0, c_ck_max_hash
+    cbz x0, 21f
+    ldr x9, [x19, #CC_HASH_SEEN]
+    orr x9, x9, #1
+    str x9, [x19, #CC_HASH_SEEN]
+    ldp x0, x1, [sp, #48]
+    mov x2, #3
+    bl c_parse_hash_len
+    str w0, [x19, #CC_MIN_LEN]
+21: ADDR x0, c_ck_max_hash
     add x1, sp, #48
     bl SYM(setup_config_get)
-    cbnz x0, .clcc_nm
-    ADDR x0, c_ck_max_prob
+    cbz x0, 22f
+    ldr x9, [x19, #CC_HASH_SEEN]
+    orr x9, x9, #2
+    str x9, [x19, #CC_HASH_SEEN]
+    ldp x0, x1, [sp, #48]
+    mov x2, #8
+    bl c_parse_hash_len
+    str w0, [x19, #CC_MAX_LEN]
+22: ADDR x0, c_ck_max_prob
     add x1, sp, #48
     bl SYM(setup_config_get)
-    cbnz x0, .clcc_nm
+    cbz x0, 23f
+    ldr x9, [x19, #CC_HASH_SEEN]
+    orr x9, x9, #4
+    str x9, [x19, #CC_HASH_SEEN]
+    ldp x0, x1, [sp, #48]
+    add x2, x19, #CC_PROB_P12
+    bl c_parse_prob_p12
+    cbnz x0, 23f
+    ADDR x9, c_c_def_prob
+    ldr x9, [x9]
+    str x9, [x19, #CC_PROB_P12]
+23:
 
     // Walk DB config table if DB is open
     cbz x20, 3f
@@ -2349,13 +2864,11 @@ c_load_creation_config:
     bl c_has_nul
     cbnz x0, .clcc_nm
     ldp x0, x1, [sp, #48]
-    bl SYM(k_ascii)
-    ldr x9, [sp, #56]
-    cmp x0, x9
-    b.ne .clcc_nm
+    bl SYM(k_utf8)
+    cbz x0, .clcc_nm
     ldp x0, x1, [sp, #48]
     add x2, sp, #64
-    bl c_ascii_lower
+    bl SYM(policy_uni_lower)
     ldp x0, x1, [sp, #64]
     bl c_is_std_type
     cbnz x0, 45f
@@ -3473,7 +3986,7 @@ c_master_exempt_cb:
 // c_check_single_capacity(x0 = WRITE_CTX *wc, x1 = C_CTX *cc, x2 = const POLICY *pol) -> 0 ok, >0 emitted err, or NOT_MINE.
 .p2align 2
 c_check_single_capacity:
-    sub sp, sp, #368
+    sub sp, sp, #464
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -3481,37 +3994,32 @@ c_check_single_capacity:
     // [sp, #48..135]  = POLICY_CAP_INFO (88B)
     // [sp, #144..239] = POLICY_CAP_MOVE (96B)
     // [sp, #240..351] = POLICY_CAP_CTX (112B)
-    // [sp, #352..367] = { warns, nwarns } / root+last scratch
+    // [sp, #352..367] = { warns, nwarns }
+    // [sp, #368..431] = STR attr4[4] (64B)
+    // [sp, #432..463] = { occ, nocc, ex, nex } (32B)
     mov x19, x0                     // wc
     mov x20, x1                     // cc
     mov x21, x2                     // pol
     ldr x22, [x20, #CC_VALS]        // vals
 
-    mov x0, x21
-    add x1, sp, #48
-    bl SYM(policy_capacity_info)
-    ldr x9, [sp, #(48 + PCI_HAS_ACTING)]
-    cbnz x9, 95f                    // actor/harness/session scopes need capacity_occupancy rows
-
-    // In DB mode, refuse conservatively if capacity_exemptions table is non-empty
+    // Resolve acting attribution (create: flags=3; q: flags=0) and read DB capacity tables
+    add x0, x20, #CC_LINE
+    ldr x9, [x20, #CC_FLAGS]
+    mov x1, #3
+    tbz x9, #CB_IS_Q, 10f
+    mov x1, #0
+10: add x2, sp, #368
+    bl SYM(change_resolve_attr)
+    mov x0, #0
     ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, 1f
+    cbnz x9, 11f
     ldr x0, [x19, #WC_CH_DB]
-    cbz x0, 1f
-    str wzr, [sp, #352]
-    mov w1, #1
-    ADDR x2, c_master_exempt_cb
-    add x3, sp, #352
-    bl SYM(tree_walk)
-    tbnz x0, #63, 95f
-    ldr w1, [sp, #352]
-    cbz w1, 1f
-    ldr x0, [x19, #WC_CH_PAGER]
-    add x2, sp, #360
-    bl SYM(table_last)
+11: add x1, sp, #432
+    add x2, sp, #440
+    add x3, sp, #448
+    add x4, sp, #456
+    bl SYM(change_read_cap_state)
     cbnz x0, 95f
-    ldr x9, [sp, #360]
-    cbnz x9, 95f
 
 1:  // Zero & fill POLICY_CAP_MOVE (96B) and POLICY_CAP_CTX (112B)
     add x9, sp, #144
@@ -3537,8 +4045,16 @@ c_check_single_capacity:
     str x9, [sp, #(240 + PCC_MOVES)]
     mov x9, #1
     str x9, [sp, #(240 + PCC_NMOVES)]
+    ldp x9, x10, [sp, #432]         // occ, nocc
+    stp x9, x10, [sp, #(240 + PCC_OCC)]
+    ldp x9, x10, [sp, #448]         // ex, nex
+    stp x9, x10, [sp, #(240 + PCC_EXEMPTS)]
     ldp x9, x10, [x20, #CC_ACTOR]
     stp x9, x10, [sp, #(240 + PCC_ACTOR)]
+    ldp x9, x10, [sp, #384]         // attr4[1] = harness
+    stp x9, x10, [sp, #(240 + PCC_HARNESS)]
+    ldp x9, x10, [sp, #416]         // attr4[3] = session
+    stp x9, x10, [sp, #(240 + PCC_SESSION)]
     ldr x9, [x20, #CC_NOW]
     str x9, [sp, #(240 + PCC_NOW_SEC)]
 
@@ -3557,7 +4073,7 @@ c_check_single_capacity:
 99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #368
+    add sp, sp, #464
     ret
 
 // c_single_cb(x0 = WRITE_CTX *wc, x1 = void *more [C_CTX *cc]):
@@ -3566,7 +4082,7 @@ c_check_single_capacity:
 // Returns 0 on success, >0 br error status already emitted, or NOT_MINE.
 .p2align 2
 c_single_cb:
-    sub sp, sp, #464
+    sub sp, sp, #528
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -3574,6 +4090,7 @@ c_single_cb:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    // [sp, #464..527] = STR attr4[4] (64B)
     // [sp, #96..111]  = STR tmp1
     // [sp, #112..127] = STR tmp2
     // [sp, #128..143] = STR pfx (effective prefix)
@@ -3753,13 +4270,8 @@ c_single_cb:
 
 62: tbz x22, #CB_HAS_TYPE, 63f
     ldp x0, x1, [x21, #CV_TYPE_RAW]
-    bl SYM(k_ascii)
-    ldr x9, [x21, #(CV_TYPE_RAW + 8)]
-    cmp x0, x9
-    b.ne .csc_nm
-    ldp x0, x1, [x21, #CV_TYPE_RAW]
     add x2, x21, #CV_TYPE_NORM
-    bl c_ascii_lower
+    bl SYM(policy_uni_lower)
     b 64f
 63: ADDR x9, c_s_task
     mov x10, #4
@@ -4362,8 +4874,14 @@ c_single_cb:
 912:
     ldp x9, x10, [x20, #CC_NOW]
     stp x9, x10, [x26, #IDS_NOW]
-    // min_len = 0 -> id_make_hash uses id_size_for(set->count); max_len = 8
-    str wzr, [x26, #IDS_MIN_LEN]
+    // Compute optimal hash length from non-wisp issue count and configured min/max/prob
+    ldr x0, [sp, #320]
+    bl c_non_wisp_count
+    ldr w1, [x20, #CC_MIN_LEN]
+    ldr w2, [x20, #CC_MAX_LEN]
+    ldr x3, [x20, #CC_PROB_P12]
+    bl c_optimal_hash_len
+    str w0, [x26, #IDS_MIN_LEN]
     ldr w9, [x20, #CC_MAX_LEN]
     str w9, [x26, #IDS_MAX_LEN]
 
@@ -4683,11 +5201,27 @@ c_single_cb:
 98: // 20. Apply DB write via tables.S::change_issue(ch, before=0, after=iss) unless --no-db!
     ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 980f
+    ldr x9, [sp, #344]              // is_q?
+    cbnz x9, 978f
+    add x0, x20, #CC_LINE
+    mov x1, #3
+    add x2, sp, #464
+    bl SYM(change_resolve_attr)
+    add x0, sp, #464
+    bl SYM(change_set_attribution)
+    b 979f
+978:
+    mov x0, #0
+    bl SYM(change_set_attribution)
+979:
     add x0, x19, #WC_CHANGE
     mov x1, #0
     mov x2, x26
     bl SYM(change_issue)
-    cbnz x0, .csc_nm
+    mov x23, x0
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    cbnz x23, .csc_nm
 
 980: // 21. For `br q`: append skipped-label warnings now that creation succeeded
     ldr x9, [sp, #344]
@@ -4760,7 +5294,7 @@ c_single_cb:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #464
+    add sp, sp, #528
     ret
 
 // ============================================================================
@@ -6712,7 +7246,7 @@ c_md_resolve_storage_dep:
 // write_run callback for `br create -f FILE` (S31.9).
 .p2align 2
 c_import_cb:
-    sub sp, sp, #624
+    sub sp, sp, #688
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -6720,6 +7254,7 @@ c_import_cb:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
+    // [sp, #624..687] = STR attr4[4] (64B)
     // [sp, #96..111]  = STR tmp1 / md
     // [sp, #112..127] = STR tmp2 / err_msg
     // [sp, #128..143] = STR eff_pfx
@@ -7319,8 +7854,12 @@ c_import_cb:
     // IDS_ACTOR stays {0, 0} (import_seed uses empty actor!)
     ldp x9, x10, [x20, #CC_NOW]
     stp x9, x10, [x26, #IDS_NOW]
-    ldr x0, [sp, #424]              // work_count
-    bl SYM(id_size_for)
+    add x0, sp, #320                // work_set
+    bl c_non_wisp_count
+    ldr w1, [x20, #CC_MIN_LEN]
+    ldr w2, [x20, #CC_MAX_LEN]
+    ldr x3, [x20, #CC_PROB_P12]
+    bl c_optimal_hash_len
     str w0, [x26, #IDS_MIN_LEN]
     ldr w9, [x20, #CC_MAX_LEN]
     str w9, [x26, #IDS_MAX_LEN]
@@ -8039,6 +8578,15 @@ c_import_cb:
     cbnz x9, .cic_nm
 
 62: // Commit all Phase 1 issues via tables.S::change_issue(ch, 0, made[i].issue) unless --no-db
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 625f
+    add x0, x20, #CC_LINE
+    mov x1, #3
+    add x2, sp, #624
+    bl SYM(change_resolve_attr)
+    add x0, sp, #624
+    bl SYM(change_set_attribution)
+625:
     lsl x0, x23, #3
     bl SYM(arena_alloc)
     mov x26, x0                     // const ISSUE **changed_ptrs
@@ -8061,7 +8609,9 @@ c_import_cb:
     add x24, x24, #1
     b 63b
 
-64: // Register changed_ptrs, nmade, and last created ID for last-touched
+64: // Clear attribution and register changed_ptrs, nmade, and last created ID for last-touched
+    mov x0, #0
+    bl SYM(change_set_attribution)
     str x26, [x19, #WC_CHANGED]
     str x23, [x19, #WC_NCHANGED]
     ldr x9, [sp, #400]
@@ -8076,6 +8626,8 @@ c_import_cb:
     b .cic_ret
 
 .cic_nm:
+    mov x0, #0
+    bl SYM(change_set_attribution)
     mov x0, #NOT_MINE
 .cic_ret:
     ldp x27, x28, [sp, #80]
@@ -8084,7 +8636,7 @@ c_import_cb:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #624
+    add sp, sp, #688
     ret
 
 // ============================================================================
@@ -8130,16 +8682,13 @@ FN(cmd_create)
     stp x23, x24, [sp, #48]
     // [sp, #64..71] = const char **arr scratch
 
-    // Refuse RUST_LOG and Tier-1 attribution envs
+    // Refuse RUST_LOG
     ADDR x0, c_env_rust_log
     bl SYM(env_find)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .cc_nm
-1:  bl c_check_attr_envs
-    cbnz x0, .cc_nm
-
-    // Allocate C_CTX + C_VALS
+1:  // Allocate C_CTX + C_VALS
     mov x0, #CC_SIZE
     bl SYM(arena_alloc)
     mov x19, x0                     // cc
@@ -8166,38 +8715,6 @@ FN(cmd_create)
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .cc_nm
-
-    // Refuse non-blank CLI attribution flags (--agent-name, --harness, --model)
-    add x0, x19, #CC_LINE
-    mov w1, #OPT_AGENT_NAME
-    bl SYM(line_value)
-    cbz x0, 2f
-    mov x21, x0
-    bl c_c_len
-    mov x1, x0
-    mov x0, x21
-    bl SYM(write_is_blank)
-    cbz x0, .cc_nm
-2:  add x0, x19, #CC_LINE
-    mov w1, #OPT_HARNESS
-    bl SYM(line_value)
-    cbz x0, 3f
-    mov x21, x0
-    bl c_c_len
-    mov x1, x0
-    mov x0, x21
-    bl SYM(write_is_blank)
-    cbz x0, .cc_nm
-3:  add x0, x19, #CC_LINE
-    mov w1, #OPT_MODEL
-    bl SYM(line_value)
-    cbz x0, 4f
-    mov x21, x0
-    bl c_c_len
-    mov x1, x0
-    mov x0, x21
-    bl SYM(write_is_blank)
-    cbz x0, .cc_nm
 
 4:  // Collect CTX_FLAGS & CLI boolean flags
     ADDR x9, SYM(g_ctx)
@@ -8660,10 +9177,7 @@ FN(cmd_q)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .cq_nm
-1:  bl c_check_attr_envs
-    cbnz x0, .cq_nm
-
-    mov x0, #CC_SIZE
+1:  mov x0, #CC_SIZE
     bl SYM(arena_alloc)
     mov x19, x0
     mov x0, #CV_SIZE

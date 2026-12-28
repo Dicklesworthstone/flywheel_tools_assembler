@@ -133,6 +133,9 @@ FN(sys_rename)
     CHANGES
     CALL_LIBC32 _rename
 END(sys_rename)
+FN(sys_rename_ex)
+    CALL_LIBC32 _renamex_np
+END(sys_rename_ex)
 FN(sys_unlink)
     CHANGES
     CALL_LIBC32 _unlink
@@ -162,6 +165,39 @@ END(sys_flock)
 FN(sys_readlink)
     CALL_LIBC _readlink
 END(sys_readlink)
+FN(sys_symlink)
+    CALL_LIBC32 _symlink
+END(sys_symlink)
+// sys_self_exe(char *buf, uint64_t cap): NUL-terminated own executable path, returns len or -errno
+FN(sys_self_exe)
+    push rbp
+    mov rbp, rsp
+    push rbx
+    sub rsp, 24
+    cmp rsi, 2
+    jb 2f
+    mov rbx, rdi
+    mov eax, 0x7fffffff
+    cmp rsi, rax
+    cmova rsi, rax
+    mov dword ptr [rsp], esi
+    mov rsi, rsp
+    call __NSGetExecutablePath
+    test eax, eax
+    jnz 3f
+    xor eax, eax
+1:  cmp byte ptr [rbx + rax], 0
+    je 4f
+    inc rax
+    jmp 1b
+2:  mov rax, -22
+    jmp 4f
+3:  mov rax, -63
+4:  add rsp, 24
+    pop rbx
+    pop rbp
+    ret
+END(sys_self_exe)
 // sys_realpath(path, 1024 bytes): 0 or -errno
 FN(sys_realpath)
     push rbp
@@ -462,6 +498,14 @@ FN(sys_rename)
     CHANGES
     CALL_KERNEL NR_rename
 END(sys_rename)
+FN(sys_rename_ex)
+    mov r8, rdx
+    mov r10, rsi
+    mov rsi, rdi
+    mov rdi, AT_FDCWD
+    mov rdx, AT_FDCWD
+    CALL_KERNEL NR_renameat2
+END(sys_rename_ex)
 FN(sys_unlink)
     CHANGES
     CALL_KERNEL NR_unlink
@@ -477,6 +521,31 @@ END(sys_chmod)
 FN(sys_readlink)
     CALL_KERNEL NR_readlink
 END(sys_readlink)
+FN(sys_symlink)
+    CALL_KERNEL NR_symlink
+END(sys_symlink)
+RODATA
+rt_proc_self_exe: .asciz "/proc/self/exe"
+TEXT
+FN(sys_self_exe)
+    cmp rsi, 2
+    jb 2f
+    lea rdx, [rsi - 1]
+    mov rsi, rdi
+    lea rdi, [rip + rt_proc_self_exe]
+    mov eax, NR_readlink
+    syscall
+    test rax, rax
+    js 4f
+    cmp rax, rdx
+    jae 3f
+    mov byte ptr [rsi + rax], 0
+    ret
+2:  mov rax, -22
+    ret
+3:  mov rax, -36
+4:  ret
+END(sys_self_exe)
 FN(sys_pread)
     mov r10, rcx
     CALL_KERNEL NR_pread64

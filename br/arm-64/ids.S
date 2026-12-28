@@ -1268,8 +1268,6 @@ FN(id_resolve)
     ldr x9, [x19, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x11, x0, x10, x9
-    ldr w12, [x11, #I_BITS]
-    tbnz w12, #2, .ir_not_mine
     ldp x12, x13, [x11, #I_ID]
     stp x12, x13, [x21, #IDR_ID]
     str x0, [x21, #IDR_INDEX]
@@ -1326,8 +1324,6 @@ FN(id_resolve)
     ldr x9, [x19, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x11, x0, x10, x9
-    ldr w12, [x11, #I_BITS]
-    tbnz w12, #2, .ir_not_mine
     ldp x12, x13, [x11, #I_ID]
     stp x12, x13, [x21, #IDR_ID]
     str x0, [x21, #IDR_INDEX]
@@ -1460,9 +1456,6 @@ FN(id_resolve)
     mov x3, x13
     bl id_contains_bytes
     cbz x0, 49f
-    // Matched! Reject if IB_WISP
-    ldr w9, [x28, #I_BITS]
-    tbnz w9, #2, .ir_not_mine
     // Append I_ID to match_arr (growable arena array)
     ldr x9, [sp, #200]              // cnt
     ldr x10, [sp, #208]             // cap
@@ -1897,5 +1890,151 @@ FN(id_route_lookup)
     ldp x29, x30, [sp], #144
     ret
 END(id_route_lookup)
+
+// id_parent(x0 = p, x1 = n, x2 = STR *parent, x3 = uint64_t *number) -> 1 and both of them, if br's parse_id reads a child in it, else 0:
+// a prefix of 1..64 signs before the last '-', a name of 1..40 signs in base 36, and numbers of 32 bits. The parent is put together from what
+// was read, so that of `a-1.02.3` is `a-1.2`.
+FN(id_parent)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x9, x1
+1:  cbz x9, 9f
+    sub x9, x9, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #'-'
+    b.ne 1b
+    cbz x9, 9f
+    cmp x9, #64
+    b.hi 9f
+    mov x10, #0
+2:  ldrb w11, [x19, x10]
+    sub w12, w11, #'a'
+    cmp w12, #25
+    b.ls 3f
+    sub w12, w11, #'0'
+    cmp w12, #10                    // the digits, and ':' behind them
+    b.ls 3f
+    cmp w11, #'_'
+    b.eq 3f
+    cmp w11, #'-'
+    b.eq 3f
+    cmp w11, #'.'
+    b.eq 3f
+    cmp w11, #'#'
+    b.ne 9f
+3:  add x10, x10, #1
+    cmp x10, x9
+    b.lo 2b
+    add x10, x9, #1                 // the name
+    mov x13, x10
+4:  cmp x10, x20
+    b.hs 9f                         // no dot behind it: no child
+    ldrb w11, [x19, x10]
+    cmp w11, #'.'
+    b.eq 6f
+    sub w12, w11, #'a'
+    cmp w12, #25
+    b.ls 5f
+    sub w12, w11, #'0'
+    cmp w12, #9
+    b.hi 9f
+5:  add x10, x10, #1
+    b 4b
+6:  sub x12, x10, x13
+    cbz x12, 9f
+    cmp x12, #40
+    b.hi 9f
+    mov x23, x10                    // the first dot
+    mov x24, #0                     // has a number of the parent a zero in front?
+    mov x14, #0                     // has the one that was read last?
+    mov x9, #10
+7:  orr x24, x24, x14               // at a dot
+    mov x13, x10                    // the last dot
+    mov x12, #0
+    mov x14, #0
+    add x10, x10, #1
+    cmp x10, x20
+    b.hs 9f
+    ldrb w11, [x19, x10]
+    cmp w11, #'0'
+    cset x14, eq
+71: cmp x10, x20
+    b.hs 72f
+    ldrb w11, [x19, x10]
+    cmp w11, #'.'
+    b.eq 72f
+    sub w11, w11, #'0'
+    cmp w11, #9
+    b.hi 9f
+    madd x12, x12, x9, x11
+    lsr x11, x12, #32
+    cbnz x11, 9f
+    add x10, x10, #1
+    b 71b
+72: sub x11, x10, x13               // the dot and the digits
+    cmp x11, #1
+    b.eq 9f
+    cmp x11, #2
+    csel x14, x14, xzr, hi          // 0 alone is as it should be
+    cmp x10, x20
+    b.lo 7b
+    str x12, [x22]
+    stp x19, x13, [x21]
+    mov x0, #1
+    cbz x24, 10f
+    mov x24, x13                    // where the parent ends
+    mov x0, x20
+    bl SYM(arena_alloc)
+    mov x9, #0
+    mov x10, #0
+81: ldrb w11, [x19, x9]
+    strb w11, [x0, x10]
+    add x9, x9, #1
+    add x10, x10, #1
+    cmp x9, x23
+    b.lo 81b
+82: cmp x9, x24                     // at a dot, or at the end
+    b.hs 86f
+    mov w11, #'.'
+    strb w11, [x0, x10]
+    add x9, x9, #1
+    add x10, x10, #1
+83: ldrb w11, [x19, x9]             // no zero in front of another digit
+    cmp w11, #'0'
+    b.ne 84f
+    add x12, x9, #1
+    cmp x12, x24
+    b.hs 84f
+    ldrb w13, [x19, x12]
+    cmp w13, #'.'
+    b.eq 84f
+    mov x9, x12
+    b 83b
+84: cmp x9, x24
+    b.hs 86f
+    ldrb w11, [x19, x9]
+    cmp w11, #'.'
+    b.eq 82b
+    strb w11, [x0, x10]
+    add x9, x9, #1
+    add x10, x10, #1
+    b 84b
+86: stp x0, x10, [x21]
+    mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(id_parent)
 
 NOTE_STACK

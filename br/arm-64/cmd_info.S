@@ -3,6 +3,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "db.h"
+#include "hold.h"
 #include "line.h"
 #include "panel.h"
 #include "engine.h"
@@ -93,7 +94,8 @@ TEXT_LIT in_j_file, "{\"file\":"
 TEXT_LIT in_j_bytes, ",\"bytes\":"
 TEXT_LIT in_j_age, ",\"age_s\":"
 TEXT_LIT in_j_null, "null"
-TEXT_LIT in_j_schema, ",\"schema\":{\"tables\":[\"blocked_issues_cache\",\"capacity_exemption_history\",\"capacity_exemptions\",\"capacity_occupancy\",\"child_counters\",\"close_metadata\",\"comments\",\"config\",\"dependencies\",\"dirty_issues\",\"events\",\"export_hashes\",\"gate_result_history\",\"gate_results\",\"issues\",\"labels\",\"metadata\"],\"schema_version\":\"19\""
+TEXT_LIT in_j_schema, ",\"schema\":{\"tables\":[\"blocked_issues_cache\",\"capacity_exemption_history\",\"capacity_exemptions\",\"capacity_occupancy\",\"child_counters\",\"close_metadata\",\"comments\",\"config\",\"dependencies\",\"dirty_issues\",\"events\",\"export_hashes\",\"gate_result_history\",\"gate_results\",\"issues\",\"labels\",\"metadata\"],\"schema_version\":\""
+TEXT_LIT in_j_quote, "\""
 TEXT_LIT in_j_samples, ",\"sample_issue_ids\":["
 TEXT_LIT in_j_bracket, "]"
 TEXT_LIT in_j_found, ",\"detected_prefix\":"
@@ -114,7 +116,8 @@ TEXT_LIT in_l_more, "+"
 TEXT_LIT in_l_daemon, "\nDaemon: not connected (no-daemon)\n  br runs in direct mode only\n"
 TEXT_LIT in_l_count, "Issue count: "
 TEXT_LIT in_l_prefix, "Issue prefix: "
-TEXT_LIT in_l_schema, "\nSchema:\n  Version: 19\n  Tables: "
+TEXT_LIT in_l_schema, "\nSchema:\n  Version: "
+TEXT_LIT in_l_tables, "\n  Tables: "
 TEXT_LIT in_tables, "blocked_issues_cache, capacity_exemption_history, capacity_exemptions, capacity_occupancy, child_counters, close_metadata, comments, config, dependencies, dirty_issues, events, export_hashes, gate_result_history, gate_results, issues, labels, metadata"
 TEXT_LIT in_l_found, "\n  Detected prefix: "
 TEXT_LIT in_l_samples, "\n  Sample IDs: "
@@ -177,6 +180,10 @@ FN(cmd_info)
     add x0, x19, #IN_SETUP
     bl SYM(setup_open)
     cbz x0, 1f
+    mov x0, x19
+    bl in_ro_lock_fault
+    cmn x0, #1
+    b.ne 9f
     cbz x20, 9f                     // --whats-new and --thanks don't need a tracker, and nobody hears why there is none
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FAULT]
@@ -243,6 +250,90 @@ FN(cmd_info)
     ldp x29, x30, [sp], #48
     ret
 END(cmd_info)
+
+// in_ro_lock_fault(x0 = IN *) -> >0 (emitted CONFIG_ERROR when .beads/ is unwritable and .write.lock is absent), or NOT_MINE.
+// br's main.rs acquires .write.lock for `info` whenever initialized && !no_db.
+.p2align 2
+in_ro_lock_fault:
+    sub sp, sp, #(64 + H_SIZE + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: HOLD (H_SIZE = 128)
+    // [sp, #(48 + H_SIZE)]: stat buf (STAT_STRUCT)
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    ldr x10, [x9, #CTX_FLAGS]
+    tbnz x10, #1, 9f                // F_NO_DB -> no write lock
+    ldr x20, [x19, #(IN_SETUP + SU_DIR)]
+    cbz x20, 9f
+    ldr x21, [x19, #(IN_SETUP + SU_DIR + 8)]
+    cbz x21, 9f
+    ldr x9, [x19, #(IN_SETUP + SU_JSONL)]
+    cbz x9, 9f                      // setup_open failed before dir check (e.g. bad config.yaml)
+    // Verify SU_DIR lacks owner-write (S_IWUSR = 0200)
+    mov x0, x20
+    add x1, sp, #(48 + H_SIZE)
+    bl SYM(sys_stat)
+    tbnz x0, #63, 9f
+#ifdef OS_MAC
+    ldrh w9, [sp, #(48 + H_SIZE + STAT_MODE_OFF)]
+#else
+    ldr w9, [sp, #(48 + H_SIZE + STAT_MODE_OFF)]
+#endif
+    tst w9, #0200
+    b.ne 9f
+    // Verify <SU_DIR>/.write.lock does not exist (guarantees hold_take cannot touch disk)
+    add x0, x21, #16
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    b 1b
+2:  ADDR x11, in_s_wlock
+    add x12, x22, x21
+3:  ldrb w10, [x11], #1
+    strb w10, [x12], #1
+    cbnz w10, 3b
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #(48 + H_SIZE)
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 9f
+    // Call hold_take(HOLD_TWO): fails with E_ACCES and emits exact CONFIG_ERROR
+    add x0, x19, #IN_SETUP
+    mov x1, #HOLD_TWO
+    add x2, sp, #48
+    bl SYM(hold_take)
+    cbnz x0, 4f
+    add x0, sp, #48
+    bl SYM(hold_drop)
+    b 9f
+4:  cmn x0, #1
+    b.eq 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + H_SIZE + STAT_STRUCT)
+    ret
+
+RODATA
+in_s_wlock: .asciz "/.write.lock"
+TEXT
 
 // in_message(IN) -> 0 or NOT_MINE: --whats-new, or --thanks
 //   x19, x20 the text  x21, x22 how it begins in JSON
@@ -990,6 +1081,9 @@ in_json:
     bl SYM(line_flag)
     cbz x0, 7f
     SAY in_j_schema
+    ldr w0, [x19, #(IN_DATABASE + DB_USER_VERSION)]
+    bl SYM(out_u64)
+    SAY in_j_quote
     mov x0, x19
     bl in_config_json
     ldr x9, [x19, #IN_NIDS]
@@ -1186,6 +1280,9 @@ in_plain:
     bl SYM(line_flag)
     cbz x0, 9f
     SAY in_l_schema
+    ldr w0, [x19, #(IN_DATABASE + DB_USER_VERSION)]
+    bl SYM(out_u64)
+    SAY in_l_tables
     SAY in_tables
     ldr x9, [x19, #(IN_FOUND + 8)]
     cbz x9, 71f
@@ -1314,7 +1411,13 @@ in_panel:
     PIECE PC_PLAIN, in_new_line
     PIECE ST_SECTION, in_p_schema
     PIECE ST_DIM, in_p_version
-    PIECE PC_PLAIN, in_p_nineteen
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    bl SYM(txt_open)
+    mov x0, x20
+    ldr w1, [x19, #(IN_DATABASE + DB_USER_VERSION)]
+    bl SYM(txt_number)
+    PIECE PC_PLAIN, in_new_line
     PIECE ST_DIM, in_p_tables
     PIECE PC_PLAIN, in_tables
     PIECE PC_PLAIN, in_new_line

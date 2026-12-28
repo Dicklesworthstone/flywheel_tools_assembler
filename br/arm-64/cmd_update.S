@@ -326,6 +326,7 @@
 
 // File stat constants
 #define U_S_IFMT            0170000
+#define U_S_IFDIR           0040000
 #define U_S_IFREG           0100000
 
 RODATA
@@ -465,6 +466,13 @@ TEXT_LIT u_e_ifu_res2,      ": "
 TEXT_LIT u_e_ifu_hint,      "Run one `br update --if-unchanged` per issue, each with that issue's own updated_at."
 TEXT_LIT u_e_ifu_empty,     "--if-unchanged needs the updated_at you read; it was empty"
 TEXT_LIT u_e_ifu_ehint,     "Take it from `br show <id> --json` (the `updated_at` field)."
+TEXT_LIT u_e_ifu_bad1,      "--if-unchanged value "
+TEXT_LIT u_e_ifu_bad2,      " is not an RFC 3339 timestamp: "
+TEXT_LIT u_e_ifu_bhint,     "Pass the `updated_at` from `br show <id> --json` verbatim, e.g. 2026-09-17T02:22:26.950413390Z."
+TEXT_LIT u_e_ch_prem,       "premature end of input"
+TEXT_LIT u_e_ch_inv,        "input contains invalid characters"
+TEXT_LIT u_e_ch_oor,        "input is out of range"
+TEXT_LIT u_e_ch_trail,      "trailing input"
 TEXT_LIT u_e_app_empty,     "text to append must not be empty"
 TEXT_LIT u_e_ext_multi1,    "cannot set external_ref '"
 TEXT_LIT u_e_ext_multi2,    "' on multiple issues in a single update"
@@ -505,6 +513,7 @@ TEXT_LIT u_e_actx_in2,      " (hint: use `--agent-context @path/to/instructions.
 TEXT_LIT u_e_actx_f1,       "agent-context: cannot read "
 TEXT_LIT u_e_actx_f2,       ": "
 TEXT_LIT u_e_actx_fj1,      "agent-context: JSON parse failed for "
+TEXT_LIT u_e_actx_fy1,      "agent-context: YAML parse failed for "
 TEXT_LIT u_e_actx_atline,   " at line "
 TEXT_LIT u_e_actx_col,      " column "
 TEXT_LIT u_e_actx_utf8,     "stream did not contain valid UTF-8"
@@ -1008,17 +1017,9 @@ u_parse_priority:
     mov x20, x3                     // bad_val_out
     add x2, sp, #48
     bl u_trim_utf8
-    ldp x21, x22, [sp, #48]
-    // Refuse non-ASCII (Unicode to_uppercase) cleanly
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_ascii)
-    cmp x0, x22
-    b.ne .upp_not_mine
-    mov x0, x21
-    mov x1, x22
-    add x2, sp, #64
-    bl u_ascii_upper
+    add x0, sp, #48
+    add x1, sp, #64
+    bl SYM(text_upper)
     ldp x21, x22, [sp, #64]
     cbz x22, 1f
     ldrb w9, [x21]
@@ -2939,8 +2940,6 @@ u_is_parent_reached:
     mov x20, x1                     // from_idx
     mov x21, x2                     // goal_idx
     ldr x22, [x19, #S_COUNT]
-    cmp x22, #500
-    b.hi .uipr_not_mine
     cbz x22, .uipr_no
 
     // Build flat arc list (from_u32, to_u32) = 8 bytes/arc
@@ -3016,7 +3015,10 @@ u_is_parent_reached:
     ldr x9, [sp, #96]
     mov w10, #1
     strb w10, [x9, x20]             // cur[from_idx] = 1
-    mov x27, x22                    // remaining hops
+    // Exact br DEPENDENCY_TRAVERSAL_MAX_DEPTH = 500 hops cap
+    mov x27, #500
+    cmp x22, x27
+    csel x27, x22, x27, lo          // remaining hops = min(S_COUNT, 500)
 11: cbz x27, 20f
     ldr x9, [sp, #96]
     ldr x10, [sp, #104]
@@ -3411,13 +3413,41 @@ u_parse_agent_context:
     mov x0, #0
     b .upac_ret
 
-8:  // Check YAML extension -> NOT_MINE for now (YAML->JSON)
+8:  // Check YAML extension -> YAML-to-JSON via yaml_json.S
     mov x0, x21
     mov x1, x22
     bl u_is_yaml_ext
-    cbnz x0, .upac_not_mine
+    cbz x0, 9f
+    mov x0, x26
+    mov x1, x25
+    add x2, x20, #UE_AGENT_CANON
+    bl SYM(yaml_to_json)
+    cbz x0, .upac_ok
+    mov x0, x26
+    mov x1, x25
+    add x2, sp, #128                // STR detail
+    bl SYM(yaml_diagnose_agent_ctx_err)
+    cbz x0, .upac_not_mine
+    mov x0, #(4 * 16)
+    bl SYM(arena_alloc)
+    ADDR x9, u_e_actx_fy1
+    mov x10, #u_e_actx_fy1_len
+    stp x9, x10, [x0]
+    stp x21, x22, [x0, #16]
+    ADDR x9, u_e_actx_f2
+    mov x10, #u_e_actx_f2_len
+    stp x9, x10, [x0, #32]
+    ldp x9, x10, [sp, #128]
+    stp x9, x10, [x0, #48]
+    mov x1, #4
+    add x2, x20, #UE_AGENT_ERR
+    bl u_cat
+    mov x9, #1
+    str x9, [x20, #UE_AGENT_HAS_ERR]
+    mov x0, #0
+    b .upac_ret
 
-    // JSON file: canonicalize via jsonv.S
+9:  // JSON file: canonicalize via jsonv.S
     mov x0, x26
     mov x1, x25
     add x2, x20, #UE_AGENT_CANON
@@ -3668,7 +3698,11 @@ u_read_desc_file:
     ldr w10, [x9, #STAT_MODE_OFF]
 #endif
     and w10, w10, #U_S_IFMT
-    cmp w10, #U_S_IFREG
+    cmp w10, #U_S_IFDIR
+    b.ne 25f
+    mov x0, #-21                    // -EISDIR
+    b .urdf_close_io
+25: cmp w10, #U_S_IFREG
     b.ne .urdf_close_not_mine
     ldr x23, [x9, #STAT_SIZE_OFF]
     movz x9, #0x0000
@@ -3773,6 +3807,203 @@ u_read_desc_file:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(144 + STAT_STRUCT)
+    ret
+
+// u_rfc_2d(x0 = p, x1 = n, x2 = pos) -> x0 = 0..99, or -1 if fewer than 2 ASCII digits remain. Leaf.
+.p2align 2
+u_rfc_2d:
+    add x3, x2, #2
+    cmp x3, x1
+    b.hi 9f
+    ldrb w4, [x0, x2]
+    sub w4, w4, #'0'
+    cmp w4, #9
+    b.hi 9f
+    add x5, x2, #1
+    ldrb w5, [x0, x5]
+    sub w5, w5, #'0'
+    cmp w5, #9
+    b.hi 9f
+    mov w3, #10
+    madd w0, w4, w3, w5
+    uxtw x0, w0
+    ret
+9:  mov x0, #-1
+    ret
+
+// u_chrono_rfc3339_err(x0 = p, x1 = n, x2 = STR *out):
+// Exact chrono::DateTime::parse_from_rfc3339 error string (jsonlerr.rt::chrono_rfc3339_err).
+.p2align 2
+u_chrono_rfc3339_err:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // p
+    mov x20, x1                     // n
+    mov x21, x2                     // out
+    cbz x20, .ucr_prem
+    mov x22, #0                     // pos
+    // 4 year digits
+1:  cmp x22, #4
+    b.hs 2f
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    sub w9, w9, #'0'
+    cmp w9, #9
+    b.hi .ucr_prem
+    add x22, x22, #1
+    b 1b
+2:  // '-' + MM
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #'-'
+    b.ne .ucr_inv
+    add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    add x22, x22, #2
+    // '-' + DD
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #'-'
+    b.ne .ucr_inv
+    add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    add x22, x22, #2
+    // 'T' | 't' | ' ' + HH
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #'T'
+    b.eq 3f
+    cmp w9, #'t'
+    b.eq 3f
+    cmp w9, #' '
+    b.ne .ucr_inv
+3:  add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    add x22, x22, #2
+    // ':' + MM
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #':'
+    b.ne .ucr_inv
+    add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    add x22, x22, #2
+    // ':' + SS
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #':'
+    b.ne .ucr_inv
+    add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    add x22, x22, #2
+    // Optional '.' + 1+ digits
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #'.'
+    b.ne 5f
+    add x22, x22, #1
+    mov x10, x22
+4:  cmp x22, x20
+    b.hs 45f
+    ldrb w9, [x19, x22]
+    sub w9, w9, #'0'
+    cmp w9, #9
+    b.hi 45f
+    add x22, x22, #1
+    b 4b
+45: cmp x22, x10
+    b.eq .ucr_prem
+5:  // Timezone: 'Z'/'z' or ('+'/'-') HH ':' MM
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #'Z'
+    b.eq 51f
+    cmp w9, #'z'
+    b.ne 52f
+51: add x22, x22, #1
+    b 6f
+52: cmp w9, #'+'
+    b.eq 53f
+    cmp w9, #'-'
+    b.ne .ucr_inv
+53: add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    mov x23, x0                     // off_h
+    add x22, x22, #2
+    cmp x22, x20
+    b.hs .ucr_prem
+    ldrb w9, [x19, x22]
+    cmp w9, #':'
+    b.ne .ucr_inv
+    add x22, x22, #1
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_prem
+    add x22, x22, #2
+    cmp x23, #23
+    b.hi .ucr_oor
+    cmp x0, #59
+    b.hi .ucr_oor
+6:  cmp x22, x20
+    b.lo .ucr_trail
+.ucr_oor:
+    ADDR x9, u_e_ch_oor
+    mov x10, #u_e_ch_oor_len
+    b .ucr_done
+.ucr_prem:
+    ADDR x9, u_e_ch_prem
+    mov x10, #u_e_ch_prem_len
+    b .ucr_done
+.ucr_inv:
+    ADDR x9, u_e_ch_inv
+    mov x10, #u_e_ch_inv_len
+    b .ucr_done
+.ucr_trail:
+    ADDR x9, u_e_ch_trail
+    mov x10, #u_e_ch_trail_len
+.ucr_done:
+    stp x9, x10, [x21]
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // u_read_last_touched(x0 = SETUP *su, x1 = STR *id_out, x2 = STR *actor_out):
@@ -4085,7 +4316,7 @@ u_check_policy_early:
 // (storing soft-limit warnings into ext->UE_CAP_WARNS / UE_NCAP_WARNS).
 .p2align 2
 u_check_policy_late:
-    sub sp, sp, #496
+    sub sp, sp, #592
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -4096,7 +4327,9 @@ u_check_policy_late:
     // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
     // [sp, #288..375] = POLICY_CAP_INFO (88B)
     // [sp, #376..487] = POLICY_CAP_CTX (112B)
-    // [sp, #488..495] = pm_flags (u64)
+    // [sp, #488..495] = pm_flags / nmoves (u64)
+    // [sp, #496..559] = STR attr4[4] (64B)
+    // [sp, #560..591] = { occ, nocc, ex, nex } (32B)
     mov x19, x0                     // ctx
     ldr x20, [x19, #UC_HAS]
     mov x9, #(UH_CLAIM | UH_STATUS)
@@ -4283,19 +4516,6 @@ u_check_policy_late:
     bl SYM(policy_has_capacity)
     cbz x0, 80f
 
-    mov x0, x22
-    add x1, sp, #288
-    bl SYM(policy_capacity_info)
-    ldr x9, [sp, #(288 + PCI_HAS_ACTING)]
-    cbnz x9, 95f
-
-    ldr x0, [x21, #UE_DB]
-    cbz x0, 41f
-    ADDR x1, u_s_cap_ex
-    mov x2, #19
-    bl u_table_nonempty
-    cbnz x0, 95f
-
 41: // Build POLICY_CAP_MOVE[] for moving atomic targets
     mov x9, #PCM_SIZE
     mul x0, x24, x9
@@ -4405,6 +4625,26 @@ u_check_policy_late:
 
 50: ldr x26, [sp, #488]             // nmoves
     cbz x26, 80f
+    // Resolve acting attribution (harness + session) and read DB capacity tables
+    ldr x0, [x19, #UC_VALS]
+    add x0, x0, #UV_LINE
+    mov x1, #3
+    add x2, sp, #496
+    bl SYM(change_resolve_attr)
+    ldr x0, [x21, #UE_DB]
+    add x1, sp, #560
+    add x2, sp, #568
+    add x3, sp, #576
+    add x4, sp, #584
+    bl SYM(change_read_cap_state)
+    cbnz x0, 95f
+    add x12, sp, #496
+    ldp x0, x1, [x12, #80]          // ex, nex
+    mov x2, x23                     // moves
+    mov x3, x26                     // nmoves
+    bl SYM(change_has_leaving_exemption)
+    cbnz x0, 95f
+
     add x9, sp, #376
     stp xzr, xzr, [x9, #0]
     stp xzr, xzr, [x9, #16]
@@ -4417,8 +4657,17 @@ u_check_policy_late:
     str x10, [x9, #PCC_SET]
     str x23, [x9, #PCC_MOVES]
     str x26, [x9, #PCC_NMOVES]
+    add x12, sp, #496
+    ldp x10, x11, [x12, #64]        // occ, nocc
+    stp x10, x11, [x9, #PCC_OCC]
+    ldp x10, x11, [x12, #80]        // ex, nex
+    stp x10, x11, [x9, #PCC_EXEMPTS]
     ldp x10, x11, [x19, #UC_ACTOR]
     stp x10, x11, [x9, #PCC_ACTOR]
+    ldp x10, x11, [x12, #16]        // attr4[1] = harness
+    stp x10, x11, [x9, #PCC_HARNESS]
+    ldp x10, x11, [x12, #48]        // attr4[3] = session
+    stp x10, x11, [x9, #PCC_SESSION]
     ldr x10, [x19, #UC_NOW]
     str x10, [x9, #PCC_NOW_SEC]
 
@@ -4439,7 +4688,7 @@ u_check_policy_late:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #496
+    add sp, sp, #592
     ret
 
 // u_has_nonblank_attr(x0 = LINE *line) -> x0 = 1 if any CLI or env attribution var is non-blank.
@@ -5358,13 +5607,6 @@ u_validate_and_plan:
     str x12, [x25, #UT_SET_IDX]
     mov x13, #-1
     str x13, [x25, #UT_DUP_OF]
-    // Verify not wisp
-    ldr x9, [x19, #UC_SET]
-    ldr x9, [x9, #S_ISSUES]
-    mov x10, #ISSUE_SIZE
-    madd x9, x12, x10, x9
-    ldr w10, [x9, #I_BITS]
-    tbnz w10, #2, .uv_not_mine
     // Check if duplicate of an earlier resolved target
     mov x26, #0
 13: cmp x26, x24
@@ -5576,7 +5818,39 @@ u_validate_and_plan:
     b .uv_ret
 19: add x2, x22, #UE_IF_UNC_DT
     bl SYM(date_parse_rfc3339)
-    cbnz x0, .uv_not_mine           // invalid RFC3339 chrono detail -> NOT_MINE cleanly
+    cbz x0, 195f
+    ldr x9, [sp, #384]
+    cbz x9, .uv_probe_err
+    // Build: "--if-unchanged value " + debug_quote(trimmed) + " is not an RFC 3339 timestamp: " + chrono_rfc3339_err(trimmed)
+    ldp x0, x1, [sp, #144]
+    add x2, sp, #160                // quoted STR
+    bl SYM(err_debug_quote)
+    ldp x0, x1, [sp, #144]
+    add x2, sp, #176                // why STR
+    bl u_chrono_rfc3339_err
+    ADDR x9, u_e_ifu_bad1
+    mov x10, #u_e_ifu_bad1_len
+    stp x9, x10, [sp, #192]
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [sp, #208]
+    ADDR x9, u_e_ifu_bad2
+    mov x10, #u_e_ifu_bad2_len
+    stp x9, x10, [sp, #224]
+    ldp x9, x10, [sp, #176]
+    stp x9, x10, [sp, #240]
+    add x0, sp, #192
+    mov x1, #4
+    add x2, sp, #144                // full msg STR
+    bl u_cat
+    ADDR x9, u_e_ifu_bhint
+    mov x10, #u_e_ifu_bhint_len
+    stp x9, x10, [sp, #160]
+    ADDR x0, u_f_if_unchanged
+    ldp x1, x2, [sp, #144]
+    add x3, sp, #160
+    bl SYM(error_validation_hint)
+    b .uv_ret
+195:
     add x0, x22, #UE_IF_UNC_DT
     add x1, x22, #UE_IF_UNC_STR
     bl SYM(write_date_str)
@@ -6318,13 +6592,6 @@ u_validate_and_plan:
     stp x10, x11, [x26, #UE_PARENT_ID]
     ldr x12, [sp, #(96 + IDR_INDEX)]
     str x12, [x26, #UE_PARENT_IDX]
-    // Verify parent is not a wisp
-    ldr x9, [x19, #UC_SET]
-    ldr x9, [x9, #S_ISSUES]
-    mov x10, #ISSUE_SIZE
-    madd x9, x12, x10, x9
-    ldr w10, [x9, #I_BITS]
-    tbnz w10, #2, .uv_not_mine
 
     ldr x22, [x19, #UC_NTARGETS]
     ldr x23, [x19, #UC_TARGETS]
@@ -7994,7 +8261,7 @@ u_wish_rest:
 // Called by write.S::write_one under locks for single-ID mutating writes.
 .p2align 2
 u_write_one_cb:
-    stp x29, x30, [sp, #-224]!
+    stp x29, x30, [sp, #-288]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -8002,6 +8269,7 @@ u_write_one_cb:
     // [sp, #64..79]   = DATE whole_now (16)
     // [sp, #80..175]  = COMMENT cmt (96)
     // [sp, #176..183] = uint64_t new_cmt_id
+    // [sp, #192..255] = STR attr4[4] (64B)
     mov x19, x0                     // iss (freshly reloaded under locks!)
     mov x20, x1                     // ch
     mov x21, x2                     // ctx
@@ -8066,7 +8334,19 @@ u_write_one_cb:
     // If DB mode (ch->pager != 0), write SQLite tables & indexes via tables.S
     ldr x9, [x20, #CH_PAGER]
     cbz x9, 5f
-    ldr x23, [x21, #UC_TARGETS]
+    ldr x9, [x21, #UC_IS_BULK_LBL]
+    cbnz x9, 31f
+    ldr x0, [x21, #UC_VALS]
+    add x0, x0, #UV_LINE
+    mov x1, #3
+    add x2, sp, #192
+    bl SYM(change_resolve_attr)
+    add x0, sp, #192
+    bl SYM(change_set_attribution)
+    b 32f
+31: mov x0, #0
+    bl SYM(change_set_attribution)
+32: ldr x23, [x21, #UC_TARGETS]
     mov x0, x21
     bl u_wish
     str x0, [x20, #CH_WISH]
@@ -8080,6 +8360,9 @@ u_write_one_cb:
     ldr x2, [x23, #UT_HAS_SET]
     bl u_wish_labels
     cbnz x0, .uwoc_ret
+    // Parent updates are unattributed in br (events.rt::push_updated)
+    mov x0, #0
+    bl SYM(change_set_attribution)
     ldr x9, [x21, #UC_HAS]
     tbz x9, #UB_PARENT, 4f
     mov x0, x20
@@ -8145,10 +8428,14 @@ u_write_one_cb:
 .uwoc_not_mine:
     mov x0, #NOT_MINE
 .uwoc_ret:
+    mov x19, x0
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    mov x0, x19
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #224
+    ldp x29, x30, [sp], #288
     ret
 
 // ---- Helpers for u_exec_txn (multi-ID, no-op, --no-auto-flush, under-lock errors) ----
@@ -8337,7 +8624,7 @@ u_emit_io_err:
 // with exact br lock sets (HOLD_NO_DB for --no-db; HOLD_TWO|HOLD_OPENERS_EX + HOLD_ADD|HOLD_JSONL on flush for DB).
 .p2align 2
 u_exec_txn:
-    sub sp, sp, #480
+    sub sp, sp, #544
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -8352,6 +8639,7 @@ u_exec_txn:
     //   [sp, #320..335] = STR empty / DATE whole_now (16)
     //   [sp, #336..343] = scratch u64 (nflush flag / new_cmt_id)
     //   [sp, #352..447] = COMMENT cmt (96)
+    //   [sp, #480..543] = STR attr4[4] (64)
     mov x19, x0                     // ctx
     ldr x20, [x19, #UC_HAS]
     ldr x21, [x19, #UC_VALS]
@@ -8461,12 +8749,15 @@ u_exec_txn:
     mov x1, x22
     bl SYM(store_ready)
     cbnz x0, .uet_drop_not_mine
-    ldr x9, [x22, #SU_BAD_PREFIX]
-    cbnz x9, .uet_drop_not_mine
     mov x0, x22
     mov x1, x24
-    bl SYM(write_ready)
+    add x2, sp, #96
+    bl SYM(write_ready_settled)
     cbnz x0, .uet_drop_not_mine
+    str x24, [x22, #SU_OPENED]
+    mov x0, x22
+    bl SYM(config_refused)
+    cbnz x0, .uet_drop_rc
     tbnz x20, #UB_NO_FLUSH, 105f    // what follows is about the export alone
     // No close_metadata, and needs_flush != "true": both aren't here yet
     ldr w1, [x24, #DB_ROOT_CLOSE_META]
@@ -8673,6 +8964,20 @@ u_exec_txn:
     cbnz x0, .uet_drop_not_mine
     str x24, [sp, #(224 + CH_PAGER)]
 
+    // Arm Tier-1 attribution unless bulk label-only route (events.rt::push_updated)
+    ldr x9, [x19, #UC_IS_BULK_LBL]
+    cbnz x9, 405f
+    add x0, x21, #UV_LINE
+    mov x1, #3
+    add x2, sp, #480
+    bl SYM(change_resolve_attr)
+    add x0, sp, #480
+    bl SYM(change_set_attribution)
+    b 406f
+405:
+    mov x0, #0
+    bl SYM(change_set_attribution)
+406:
     ldr x25, [x19, #UC_NTARGETS]
     ldr x26, [x19, #UC_TARGETS]
     // Collect array of changed ISSUE * for export_file
@@ -8737,7 +9042,10 @@ u_exec_txn:
 42: add x23, x23, #1
     b 41b
 
-45: ldr x9, [x19, #UC_NCHANGED]
+45: // Bulk label-only and parent updates are unattributed in br
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    ldr x9, [x19, #UC_NCHANGED]
     cbz x9, 455f
     mov x0, x19
     add x1, sp, #224
@@ -8853,7 +9161,14 @@ u_exec_txn:
     b .uet_drop_common
 .uet_drop_rc:
     mov x25, x0
+    tbnz x25, #63, .uet_drop_common
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
 .uet_drop_common:
+    mov x0, #0
+    bl SYM(change_set_attribution)
     add x0, sp, #96
     bl SYM(hold_drop)
     mov x0, x25
@@ -8864,7 +9179,7 @@ u_exec_txn:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #480
+    add sp, sp, #544
     ret
 
 // ============================================================================
@@ -10328,8 +10643,6 @@ FN(cmd_update)
 32: str x22, [x19, #UC_HAS]
 
     // Guard: unusable prefix, inherited context (policy.yaml now enforced in u_exec_txn)
-    ldr x9, [x23, #SU_BAD_PREFIX]
-    cbnz x9, .cu_not_mine
     bl SYM(setup_prefix_unusable)
     cbnz x0, .cu_not_mine
     tbz x22, #UB_IS_START, 33f
@@ -10342,10 +10655,6 @@ FN(cmd_update)
     tbnz x22, #UB_NO_DB, 34f
     ldr w9, [x23, #SU_HAS_JSONL]
     cbz w9, .cu_not_mine
-    // In DB mode, refuse non-blank attribution vars (tables.S returns NOT_MINE)
-    mov x0, x21
-    bl u_has_nonblank_attr
-    cbnz x0, .cu_not_mine
     b 35f
 34: ldr w9, [x23, #SU_HAS_JSONL]
     cbz w9, .cu_not_mine
@@ -10600,22 +10909,15 @@ FN(cmd_update)
     cmp x9, #1
     b.ne .cu_via_txn                // no-op (nchanged == 0) -> run in u_exec_txn
 
-    // Single-ID valid mutating write: if DB mode with same timestamp as updated_at (possible FlushOutcome::NoChange),
-    // route through u_exec_txn which skips history_keep/file_put when exported JSONL == old JSONL.
+    // Single-ID valid mutating write: route through write.S::write_one first (handles auto-import,
+    // needs_flush full export, close_metadata, AUTO_FLUSH_FAILED). If DB mode hits FlushOutcome::NoChange
+    // (same timestamp as updated_at and write_one returns NOT_MINE without keeping a fault or pending import),
+    // fall back to u_exec_txn which skips history_keep/file_put when exported JSONL == old JSONL.
     ldr x26, [x19, #UC_TARGETS]
     ldr x12, [x26, #UT_SET_IDX]
     ldr x9, [x24, #S_ISSUES]
     mov x10, #ISSUE_SIZE
     madd x27, x12, x10, x9          // target ISSUE *
-    tbnz x22, #UB_NO_DB, 47f
-    ldr x9, [x27, #I_UPDATED_SEC]
-    ldr x10, [x19, #UC_NOW]
-    cmp x9, x10
-    b.ne 47f
-    ldr w9, [x27, #I_UPDATED_NS]
-    ldr w10, [x19, #(UC_NOW + 8)]
-    cmp w9, w10
-    b.eq .cu_via_txn
 
 47: // Route through write.S::write_one!
     mov x0, #ISSUE_SIZE
@@ -10631,8 +10933,25 @@ FN(cmd_update)
     ADDR x2, u_write_one_cb         // callback
     mov x3, x19                     // U_CTX *more
     bl SYM(write_one)
-    cbnz x0, .cu_ret                // NOT_MINE or emitted br error status
-    b .cu_emit
+    cbz x0, .cu_emit
+    cmn x0, #1                      // NOT_MINE?
+    b.ne .cu_ret                    // emitted br error status
+    tbnz x22, #UB_NO_DB, .cu_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .cu_ret
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, .cu_ret
+    ldr x9, [x27, #I_UPDATED_SEC]
+    ldr x10, [x19, #UC_NOW]
+    cmp x9, x10
+    b.ne .cu_ret
+    ldr w9, [x27, #I_UPDATED_NS]
+    ldr w10, [x19, #(UC_NOW + 8)]
+    cmp w9, w10
+    b.eq .cu_via_txn
+    b .cu_ret
 
 .cu_via_txn:
     // If --no-db and SU_HAS_DB != 0, refuse in u_exec_txn cleanly for now (waits on write.S::write_many)
