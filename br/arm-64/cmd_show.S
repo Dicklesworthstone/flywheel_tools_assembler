@@ -4582,7 +4582,13 @@ nd_read_num:
     b 2b
 3:  cmp x0, x11
     b.eq 9f
-    cmp x0, x1
+    ldrb w10, [x11]
+    cmp w10, #'0'
+    b.ne 35f
+    sub x12, x0, x11
+    cmp x12, #1
+    b.ne 9f                         // 01 is no number
+35: cmp x0, x1
     b.hs 4f
     ldrb w10, [x0]
     cmp w10, #'.'
@@ -5318,8 +5324,8 @@ nd_parse_row:
     sub x10, x10, #1
     sub w11, w11, #'0'
     madd x12, x12, x13, x11
-    cmp x12, #4
-    b.hi 90f
+    lsr x11, x12, #31
+    cbnz x11, 90f
     b 141b
 142:
     str w12, [x21, #NDR_PRIO]
@@ -6525,6 +6531,8 @@ nd_text_one:
     bl SYM(out_clean)
     SAY lit_hdr_brack
     ldr w0, [x20, #NDR_PRIO]
+    cmp w0, #4
+    b.hi 95f
     ldr w1, [x19, #SW_COLORED]
     bl sh_out_prio_col
     SAY lit_dot_sep
@@ -6823,13 +6831,20 @@ sh_run_no_db:
     add x1, sp, #96
     bl SYM(file_map)
     cbnz x0, 95f
-    ldp x0, x1, [sp, #96]
+    ldr w9, [x19, #(SW_LINE + L_NWORDS)]
+    cbnz w9, 02f                    // `br` asks for the id before it reads the file
+    add x0, x19, #SW_SETUP
+    add x1, sp, #112
+    bl sh_read_last_touched
+    tbnz x0, #63, 95f
+    cbz x0, 56f
+02: ldp x0, x1, [sp, #96]
     add x2, sp, #128
     add x3, sp, #136
     bl nd_parse_file
     tbnz x0, #63, 95f
     cbz x0, 1f
-    // JSONL parse error -> diagnose with error_jsonl (direct mode, use_preflight=0)
+    // JSONL parse error -> diagnose with error_jsonl
     add x0, x19, #SW_SETUP
     add x1, sp, #112
     bl SYM(jsonl_full_path)
@@ -6838,7 +6853,7 @@ sh_run_no_db:
     stp x9, x10, [sp, #112]
 0:  add x0, sp, #96
     add x1, sp, #112
-    mov x2, #0
+    mov x2, #2
     bl SYM(error_jsonl)
     b 99f
 
@@ -6918,7 +6933,7 @@ sh_run_no_db:
     bl sh_read_last_touched
     tbnz x0, #63, 95f
     cbnz x0, 6f
-    ADDR x0, fld_ids
+56: ADDR x0, fld_ids
     ADDR x1, msg_no_ids
     mov x2, #msg_no_ids_len
     bl SYM(error_validation)

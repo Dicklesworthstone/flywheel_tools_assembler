@@ -8724,7 +8724,13 @@ u_exec_txn:
     add x0, x19, #UC_OLD_JSONL
     mov x1, x23
     bl SYM(jsonl_read)
-    cbnz x0, .uet_drop_not_mine
+    cbz x0, 9f
+    mov x0, x22
+    add x1, x19, #UC_OLD_JSONL
+    mov x2, #1
+    bl SYM(nodb_refused)
+    b .uet_drop_not_mine
+9:
     // Check for wisps in --no-db (S12.11 -> NOT_MINE for now)
     ldp x0, x1, [x19, #UC_OLD_JSONL]
     bl u_count_nonblank
@@ -10881,8 +10887,12 @@ FN(cmd_update)
     add x0, sp, #96
     mov x1, x24
     bl SYM(jsonl_read)
-    cbnz x0, .cu_not_mine
-    b 458f
+    cbz x0, 458f
+    mov x0, x23
+    add x1, sp, #96
+    mov x2, #0
+    bl SYM(nodb_refused)
+    b .cu_not_mine
 455:
     mov x0, x23
     mov x1, x24

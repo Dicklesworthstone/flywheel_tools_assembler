@@ -3870,7 +3870,12 @@ FN(cmd_search)
     add x0, x19, #LS_SETUP
     bl SYM(setup_open)
     cbnz x0, 99f
-12: add x0, x19, #LS_SETUP
+12: cbz x25, 13f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 16f                        // `br` looks at the words first
+13: add x0, x19, #LS_SETUP
     add x1, x19, #LS_SET
     bl SYM(issue_all)
     cbz x0, 15f
@@ -3878,7 +3883,7 @@ FN(cmd_search)
     bl SYM(read_failed)
     b 100f
 15: cbz x25, 21f
-    ADDR x0, ls_fld_query
+16: ADDR x0, ls_fld_query
     ADDR x1, ls_err_qemp
     mov x2, #ls_err_qemp_len
     bl SYM(error_validation)
@@ -4182,8 +4187,12 @@ FN(read_failed)
     add x1, sp, #32
     bl SYM(file_map)
     cbnz x0, 9f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(jsonl_full_path)
+    cbnz x0, 9f
     add x0, sp, #32
-    add x1, x19, #SU_JSONL
+    add x1, sp, #48
     mov x2, x20
     bl SYM(error_jsonl)
     b 10f

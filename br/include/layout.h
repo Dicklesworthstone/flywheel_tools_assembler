@@ -106,6 +106,7 @@
 #define IB_WISP 4
 #define IB_MINUTES 8
 #define IB_TERMINAL 16     /* closed or tombstone */
+#define IB_NO_VALUE 128    /* a line of the file that `br` reads as an issue, but not as JSON of any kind (jsonl.S), so it has no prefix to tell */
 #define IB_ODD 64          /* from a row that `br` reads, but wouldn't take from a file (rows.S) */
 #define IB_OPEN_TOMB_NULL 32 /* a tombstone from a row without closed_at, as `br delete` leaves it. With IB_ODD: nothing else is odd */
 
@@ -142,6 +143,7 @@
 #define SU_BAD_PREFIX 96   /* rows.S, u64: 1 if `config` has a prefix that br can't use, with which show, comments and writes fail */
 #define WRF_NO_EXPORT 1  // flags of write_run
 #define WRF_EARLY     2
+#define WRF_ARGS      4
 #define SU_SIZE 128
 
 /* g_keep: why the next commit takes the place of the database that is there, so that this is kept in .br_recovery. 0: it is changed */

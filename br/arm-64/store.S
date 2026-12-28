@@ -83,7 +83,11 @@ st_set:
     cmp x0, #2                      // RF_DISP_READONLY
     b.ne 65f
     bl SYM(damage_seq_full_err)
-65: mov x20, #0
+65: mov x0, x19
+    add x1, sp, #32
+    mov x2, #0
+    bl SYM(nodb_refused)
+    mov x20, #0
     b 8f
 7:  str x20, [x19, #SU_CACHE]
 8:  mov x0, x20

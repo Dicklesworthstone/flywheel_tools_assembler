@@ -788,6 +788,10 @@ void    change_resolve_attr(const LINE *line, uint64_t flags, STR out4[4]); /* b
 int64_t change_read_cap_state(const DB *db, POLICY_CAP_OCC **occ_out, uint64_t *nocc_out, POLICY_CAP_EXEMPT **ex_out, uint64_t *nex_out);
 uint64_t change_has_leaving_exemption(const POLICY_CAP_EXEMPT *ex, uint64_t nex, const POLICY_CAP_MOVE *moves, uint64_t nmoves);
 int64_t change_close_metadata(CHANGE *change, const STR *issue_id, const STR *reason, const STR *gates, uint64_t n);
+const uint8_t *json_pass(const uint8_t *p, const uint8_t *end);                  /* behind a JSON value as serde passes over it, or 0 */
+const uint8_t *json_skip(const uint8_t *p, const uint8_t *end, uint64_t open);   /* behind one that serde_json::Value takes, or 0 */
+int64_t nodb_refused(SETUP *setup, const STR *file, uint64_t locked);             /* import.S: with --no-db, keeps what br says of a file that jsonl_read refused. NOT_MINE */
+int64_t jsonl_no_value(void);                 /* not 0 if the last jsonl_read met a line with IB_NO_VALUE */
 int64_t jsonl_seq_full(void);                                    /* 1 if the last jsonl_read met a comment's id at the end of the numbers */
 
 /* cmd_config.S: a tracker that isn't there, and one whose database can't be read, before a command that needs neither */

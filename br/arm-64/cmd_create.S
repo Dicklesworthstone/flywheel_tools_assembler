@@ -7285,6 +7285,7 @@ c_import_cb:
 
     ubfx x9, x22, #CB_IS_DRY, #1
     str x9, [sp, #416]
+    cbz x19, 05f                    // WRF_ARGS
 
     // Copy clock & actor, format NOW
     ldp x9, x10, [x19, #WC_CH_NOW]
@@ -7350,7 +7351,13 @@ c_import_cb:
     bl SYM(error_validation)
     b .cic_ret
 
-22: // 3. Load creation config (4-layer + DB config table)
+22: cbnz x19, 225f
+    ldr x9, [sp, #392]
+    cbz x9, 23f
+    mov x0, #0
+    b .cic_ret
+225:
+    // 3. Load creation config (4-layer + DB config table)
     mov x0, x20
     ldr x1, [x19, #WC_CH_DB]
     bl c_load_creation_config
@@ -7370,6 +7377,8 @@ c_import_cb:
     cbnz x9, 24f
     mov x9, #1
     str x9, [x20, #CC_IMPORT_EMPTY]
+    mov x0, #-2
+    cbz x19, .cic_ret
     str xzr, [x19, #WC_NCHANGED]
     stp xzr, xzr, [x19, #WC_TOUCHED]
     mov x0, #0
@@ -9034,7 +9043,7 @@ FN(cmd_create)
 
 90: // ---- Markdown bulk import (`-f / --file`) ----
     add x0, x19, #CC_SETUP
-    mov x1, #0
+    mov x1, #WRF_ARGS
     ADDR x2, c_import_cb
     mov x3, x19
     bl SYM(write_run)

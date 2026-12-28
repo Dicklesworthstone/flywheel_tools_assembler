@@ -4367,7 +4367,13 @@ FN(write_one)
     add x0, x23, #WW_OLD
     add x1, x23, #WW_SET
     bl SYM(jsonl_read)
-    cbnz x0, .wo_drop_not_mine
+    cbz x0, 105f
+    mov x0, x19
+    add x1, x23, #WW_OLD
+    mov x2, #1
+    bl SYM(nodb_refused)
+    b .wo_drop_not_mine
+105:
     ldp x0, x1, [x23, #WW_OLD]
     bl w_count_nonblank_lines
     ldr x9, [x23, #(WW_SET + S_COUNT)]
@@ -5203,7 +5209,8 @@ w_nodb_wisp_fail:
 
 // int64_t write_run(SETUP *setup, uint64_t flags, int64_t (*cb)(WRITE_CTX *wc, void *more), void *more)
 // flags: WRF_NO_EXPORT: a command that `br` exports nothing behind, not even what waited. WRF_EARLY: the command will fail before `br` gets to
-// issues.jsonl, so that with --no-db its lock isn't taken.
+// issues.jsonl, so that with --no-db its lock isn't taken. WRF_ARGS: with --no-db, `br` looks at the arguments before it reads issues.jsonl:
+// cb(0, more) looks at them alone, and answers 0 (go on), a status with its error said, NOT_MINE, or -2: well done, and no need of the tracker.
 // General 5-step write driver supporting multi-issue updates, no-ops (nchanged==0), optional last-touched,
 // and exact lock staging (HOLD_TWO [+ HOLD_OPENERS_SH] initially; HOLD_ADD | HOLD_JSONL [+ HOLD_OPENERS_EX] only when nchanged > 0).
 FN(write_run)
@@ -5297,6 +5304,33 @@ FN(write_run)
     bl w_precheck_ready
     cbnz x0, .wr_not_mine
 35:
+    tbz x20, #2, 354f               // WRF_ARGS
+    cbz x24, 354f
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ldr x26, [x9, #CTX_FLAGS]
+    mov x0, #0
+    mov x1, x22
+    blr x21
+    cbz x0, 354f
+    cmn x0, #1
+    b.eq .wr_not_mine
+    ADDR x9, SYM(g_ctx)             // the lock comes first: it is said again behind it
+    str x25, [x9, #CTX_OUT_LEN]
+    str x26, [x9, #CTX_FLAGS]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, x23, #WR_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .wr_ret
+    mov x0, #0
+    mov x1, x22
+    blr x21
+    cmn x0, #2
+    b.eq 32f
+    b .wr_drop_rc
+354:
     // ---- Step 2: initial locks (HOLD_NO_DB for --no-db, HOLD_TWO | HOLD_OPENERS_SH for DB) ----
     mov x0, x19
     mov x9, #(HOLD_TWO | HOLD_OPENERS_SH)
@@ -5340,7 +5374,13 @@ FN(write_run)
     add x0, x23, #WR_OLD
     add x1, x23, #WR_SET
     bl SYM(jsonl_read)
-    cbnz x0, .wr_drop_not_mine
+    cbz x0, 105f
+    mov x0, x19
+    add x1, x23, #WR_OLD
+    mov x2, #1
+    bl SYM(nodb_refused)
+    b .wr_drop_not_mine
+105:
     ldp x0, x1, [x23, #WR_OLD]
     bl w_count_nonblank_lines
     ldr x9, [x23, #(WR_SET + S_COUNT)]

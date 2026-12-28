@@ -450,6 +450,9 @@ FN(id_first_prefix)
     b.hs 9f
     mov x9, #ISSUE_SIZE
     madd x23, x22, x9, x20
+    ldr w9, [x23, #I_BITS]
+    tst w9, #IB_NO_VALUE            // `br` reads the line as JSON of any kind here, and passes over what is none
+    b.ne 5f
     // Skip tombstone issues
     ldp x0, x1, [x23, #I_STATUS]
     cmp x1, #9

@@ -2245,28 +2245,22 @@ out_u_brace_hex:
     ldp x29, x30, [sp], #32
     ret
 
-// out_issue_date_created(const ISSUE *it) -> 0 or NOT_MINE (rejects leap ns >= 1e9)
+// out_issue_date_created(const ISSUE *it) -> 0
 out_issue_date_created:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     ldr x9, [x0, #I_CREATED_SEC]
     ldr w10, [x0, #I_CREATED_NS]
-    movz w11, #0xca00
-    movk w11, #0x3b9a, lsl #16          // 1000000000
-    cmp w10, w11
-    b.hs 9f
     str x9, [sp, #16]
     str w10, [sp, #24]
     str wzr, [sp, #28]
     add x0, sp, #16
     bl SYM(out_date)
     mov x0, #0
-    b 8f
-9:  mov x0, #NOT_MINE
-8:  ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #32
     ret
 
-// out_issue_date_updated(const ISSUE *it) -> 0 or NOT_MINE.
+// out_issue_date_updated(const ISSUE *it) -> 0
 // S2.6.4: max(updated_at, created_at).
 out_issue_date_updated:
     stp x29, x30, [sp, #-32]!
@@ -2284,19 +2278,13 @@ out_issue_date_updated:
     b.hs 1f
 2:  mov x9, x11
     mov w10, w12
-1:  movz w13, #0xca00
-    movk w13, #0x3b9a, lsl #16          // 1000000000
-    cmp w10, w13
-    b.hs 9f
-    str x9, [sp, #16]
+1:  str x9, [sp, #16]
     str w10, [sp, #24]
     str wzr, [sp, #28]
     add x0, sp, #16
     bl SYM(out_date)
     mov x0, #0
-    b 8f
-9:  mov x0, #NOT_MINE
-8:  ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #32
     ret
 
 // run_ready(RSTATE *st) -> 0 or NOT_MINE.

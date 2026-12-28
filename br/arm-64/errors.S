@@ -4317,7 +4317,7 @@ jr_ignore_number:
     b jr_peek_err
 
 // jr_parse_num(x0 = JR*, x1 = positive (1/0), x2 = uint64_t *kind_out, x3 = uint64_t *val_out, x4 = STR *raw_out)
-// Returns 0 ok, 1 SerdeErr, NOT_MINE if float needs exact canonical formatting or borderline f64 range check.
+// Returns 0 ok, 1 SerdeErr
 jr_parse_num:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
@@ -4510,7 +4510,12 @@ jr_parse_num:
     cmp x12, #309
     b.ge 85f                        // definitely > f64::MAX -> number out of range!
     cmp x12, #307
-    b.ge 95f                        // borderline 1e307..1e308 -> NOT_MINE (honest)
+    b.lt 55f
+    add x0, x9, x24                 // about 1e307 to 1e309
+    sub x1, x11, x24
+    add x2, sp, #80
+    bl SYM(f64_parse)
+    tbnz x0, #63, 85f
 55: mov x9, #PN_FLOAT
     str x9, [x21]
     mov x0, #0
@@ -4549,10 +4554,6 @@ jr_parse_num:
     ADDR x1, je_num_oor
     mov x2, #je_num_oor_len
     bl jr_err
-    b 99f
-95: mov x9, #1
-    str x9, [x19, #JR_BAIL]
-    mov x0, #NOT_MINE
 99: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -6202,7 +6203,8 @@ jr_odd_blanks:
 
 // jr_parse_datetime(x0 = JR*, x1 = PDATE *out) -> 0 ok, 1 err, NOT_MINE
 jr_parse_datetime:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
+    // [sp, #64] = DATE
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
@@ -6224,7 +6226,36 @@ jr_parse_datetime:
     add x3, sp, #48                 // chrono err STR
     bl jr_parse_chrono
     cbz x0, 10f
-    ldp x0, x1, [sp, #32]           // chrono takes blanks around it, and between day and time
+    ldp x0, x1, [sp, #32]           // chrono takes more than that
+    add x2, sp, #64
+    bl SYM(date_read)
+    cbnz x0, 6f
+    ldr x9, [sp, #64]
+    ldr w10, [sp, #72]
+    str w10, [x20, #PD_NANO]
+    mov w10, #1
+    str w10, [x20, #PD_HAS]
+    mov x11, #(86400 & 0xffff)
+    movk x11, #(86400 >> 16), lsl #16
+    mov x0, #(146816468 & 0xffff)   // 1970-01-01 for jr_biased_to_civil
+    movk x0, #(146816468 >> 16), lsl #16
+    madd x9, x0, x11, x9
+    udiv x0, x9, x11
+    msub x9, x0, x11, x9
+    mov x11, #3600
+    udiv x10, x9, x11
+    msub x9, x10, x11, x9
+    str w10, [x20, #PD_HOUR]
+    mov x11, #60
+    udiv x10, x9, x11
+    msub x9, x10, x11, x9
+    str w10, [x20, #PD_MIN]
+    str w9, [x20, #PD_SEC]
+    mov x1, x20
+    bl jr_biased_to_civil
+    mov x0, #0
+    b 10f
+6:  ldp x0, x1, [sp, #32]           // and it takes blanks around it, and between day and time
     bl jr_odd_blanks
     cbnz x0, 7f
     mov x0, x19
@@ -6245,7 +6276,7 @@ jr_parse_datetime:
     mov x2, #je_e_dt_len
     bl jr_unexpected_type
 10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // jr_parse_opt_datetime(x0 = JR*, x1 = PDATE *out) -> 0 ok, 1 err, NOT_MINE
@@ -8969,7 +9000,8 @@ FN(jsonl_salvage)
     ret
 END(jsonl_salvage)
 
-// int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight)
+// int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight): 0 as an import says it, 1 as the check before an import, 2 as
+// `show --no-db`, which only wants issues and each id once
 // Full JSONL error diagnostics matching jsonlerr.rt::diagnose_jsonl.
 // Emits the exact br error and returns its exit status (4/5/6/7/8), or NOT_MINE if no error or unhandled edge.
 FN(error_jsonl)
@@ -9019,6 +9051,8 @@ FN(error_jsonl)
 
     ldr x9, [sp, #112]              // use_preflight
     cbz x9, 30f
+    cmp x9, #2
+    b.eq 35f
 
     // =========================================================================
     // 3. Preflight mode (no_conflict_markers + json_valid)
@@ -9342,7 +9376,12 @@ FN(error_jsonl)
     mov x23, #0                     // seen_cnt
     mov x24, #0                     // line idx (0-based)
 36: cmp x24, x21
-    b.hs 50f
+    b.lo 365f
+    ldr x9, [sp, #112]
+    cmp x9, #2
+    b.ne 50f
+    b 95f                           // as show reads them, each line is good
+365:
     ldr x10, [sp, #120]
     add x10, x10, x24, lsl #4
     ldp x0, x1, [x10]
@@ -9389,6 +9428,9 @@ FN(error_jsonl)
 37: mov x0, x27
     bl je_normalize_issue
     cbnz x0, 95f
+    ldr x9, [sp, #112]
+    cmp x9, #2
+    b.eq 38f
     mov x0, x27
     add x1, sp, #232
     bl je_validate_issue

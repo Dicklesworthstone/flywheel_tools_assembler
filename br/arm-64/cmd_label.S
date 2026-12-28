@@ -787,7 +787,7 @@ lbl_has_label:
 // SECTION 2: `br label add` and `br label remove`
 // ============================================================================
 
-// lbl_change_cb(x0 = WRITE_CTX *wc, x1 = LC_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
+// lbl_change_cb(x0 = WRITE_CTX *wc or 0 for the arguments alone, x1 = LC_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
 .p2align 2
 lbl_change_cb:
     sub sp, sp, #464
@@ -981,7 +981,9 @@ lbl_change_cb:
     add x23, x23, #1
     b 20b
 
-22: // ---- 3. Resolve all issue IDs & build unique targets table ----
+22: mov x0, #0
+    cbz x19, .lcc_ret               // WRF_ARGS
+    // ---- 3. Resolve all issue IDs & build unique targets table ----
     ldr x21, [sp, #96]              // raw_ids
     ldr x22, [sp, #104]             // nraw_ids
     mov x9, #RES_SIZE
@@ -1437,10 +1439,7 @@ lbl_cmd_change:
     cbnz x0, .lcmd_not_mine
 
 2:  add x0, x20, #LC_SETUP
-    ldr w9, [x20, #(LC_LINE + L_NWORDS)]
-    cmp w9, #0
-    mov x9, #WRF_EARLY
-    csel x1, x9, xzr, eq
+    mov x1, #WRF_ARGS
     ADDR x2, lbl_change_cb
     mov x3, x20
     bl SYM(write_run)

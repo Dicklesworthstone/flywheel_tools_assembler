@@ -1120,7 +1120,7 @@ df_check_policy_batch:
 // SECTION 2: Shared write_run callback for `defer` and `undefer`
 // ============================================================================
 
-// df_write_cb(x0 = WRITE_CTX *wc, x1 = DF_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
+// df_write_cb(x0 = WRITE_CTX *wc or 0 for the arguments alone, x1 = DF_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
 .p2align 2
 df_write_cb:
     sub sp, sp, #528
@@ -1158,7 +1158,9 @@ df_write_cb:
     bl SYM(error_validation)
     b .dwc_ret
 
-1:  // 1b. Load & validate policy.yaml (emits GH #515 unknown-key warning once)
+1:  mov x0, #0
+    cbz x19, .dwc_ret               // WRF_ARGS
+    // 1b. Load & validate policy.yaml (emits GH #515 unknown-key warning once)
     str xzr, [x20, #DF_POLICY]
     add x0, x20, #DF_SETUP
     add x1, x20, #DF_POLICY
@@ -1906,10 +1908,7 @@ df_run:
     str x9, [x20, #DF_IS_RICH]
 
 6:  add x0, x20, #DF_SETUP
-    ldr w9, [x20, #(DF_LINE + L_NWORDS)]
-    cmp w9, #0
-    mov x9, #WRF_EARLY
-    csel x1, x9, xzr, eq
+    mov x1, #WRF_ARGS
     ADDR x2, df_write_cb
     mov x3, x20
     bl SYM(write_run)

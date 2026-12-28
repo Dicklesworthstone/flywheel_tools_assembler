@@ -1,7 +1,7 @@
 // jsonl.S (arm64): issues.jsonl to a SET of ISSUEs (layout.h), and set_find by id.
 // SPEC.md S2 & S3, specs/Issues.antt, Fields.antt, Json.antt; fast.rt, issues.rt.
-// Never guesses: any malformed line, validation failure, or rare form (wisp, escaped key,
-// non-UTC date, duplicate comment id, lone surrogate, NUL) returns NOT_MINE (-1).
+// Never guesses: any malformed line, validation failure, or rare form (duplicate comment id, NUL in a value)
+// returns NOT_MINE (-1).
 #include "asm.h"
 #include "layout.h"
 #include "db.h"
@@ -47,6 +47,9 @@
 #define FK_GATES       19
 
 BSS_SYM(jl_seq_full, 8, 3)
+#define JL_OPEN_SIZE 4096
+BSS_SYM(jl_open, JL_OPEN_SIZE, 4)
+BSS_SYM(jl_no_value, 8, 3)
 
 // byte_class[0..127] bit masks
 #define BC_JSON_WS   0x01
@@ -135,6 +138,8 @@ FN(jsonl_read)
     stp x27, x28, [sp, #80]
     // [sp, #96 .. #207] = PSTATE (112 bytes), in it [sp, #176] = is there a wisp
     ADDR x9, SYM(jl_seq_full)
+    str xzr, [x9]
+    ADDR x9, SYM(jl_no_value)
     str xzr, [x9]
     str xzr, [sp, #176]
     str xzr, [sp, #(96 + PS_DUP_CMTS)]
@@ -342,6 +347,13 @@ FN(jsonl_seq_full)
     ret
 END(jsonl_seq_full)
 
+// int64_t jsonl_no_value(void): not 0 if the last jsonl_read met a line with IB_NO_VALUE
+FN(jsonl_no_value)
+    ADDR x9, SYM(jl_no_value)
+    ldr x0, [x9]
+    ret
+END(jsonl_no_value)
+
 // jl_drop_wisps(x0 = PSTATE *): the issues without the wisps, closed up, and their table made again
 jl_drop_wisps:
     stp x29, x30, [sp, #-64]!
@@ -448,14 +460,22 @@ jl_hex4:
 // ============================================================================
 // jl_scan_string(x0=p, x1=end) -> x0=next_p (0 on err), x1=raw_start, x2=raw_len, x3=had_escape
 // Strict RFC 8259 string scanner using SIMD k_plain. Rejects control < 0x20,
-// invalid escapes, \u0000, and lone surrogates.
+// invalid escapes, \u0000, and lone surrogates. jl_scan_any lets \u0000 through.
 // ============================================================================
+.p2align 2
+jl_scan_any:
+    mov x2, #1
+    b jl_scan
+.p2align 2
 jl_scan_string:
+    mov x2, #0
+jl_scan:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
+    mov x24, x2                     // is \u0000 fine?
 
     cmp x0, x1
     b.hs .Lss_err
@@ -502,7 +522,8 @@ jl_scan_string:
     mov x0, x20
     bl jl_hex4
     tbnz x0, #63, .Lss_err
-    cbz x0, .Lss_err                // reject \u0000
+    orr x9, x0, x24
+    cbz x9, .Lss_err                // reject \u0000
     add x20, x20, #4
     // Check surrogate range 0xD800..0xDFFF
     lsr x9, x0, #10
@@ -961,13 +982,14 @@ jl_parse_null:
 // ============================================================================
 // jl_skip_value(x0=p, x1=end, x2=depth, x3=check_f64) -> x0=next_p (0 on err)
 // Strict RFC 8259 JSON value skipper (depth <= 127). If check_f64 != 0,
-// rejects exponents and numbers > 300 bytes (conservative f64 finiteness -> NOT_MINE).
+// a number has to have an f64, which 1e309 hasn't.
 // ============================================================================
 jl_skip_value:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    // [sp, #48] = f64
 
     mov x20, x1                     // end
     mov x21, x2                     // depth
@@ -1068,7 +1090,6 @@ jl_skip_value:
     orr w11, w9, #0x20
     cmp w11, #'e'
     b.ne .Lsv_nfin
-    cbnz x22, .Lsv_err              // check_f64: exponent -> NOT_MINE
     add x19, x19, #1
     cmp x19, x20
     b.hs .Lsv_err
@@ -1108,9 +1129,11 @@ jl_skip_value:
     tbz w9, #5, .Lsv_err
 .Lsv_nf64:
     cbz x22, .Lsv_nok
-    sub x11, x19, x10
-    cmp x11, #300
-    b.hi .Lsv_err
+    mov x0, x10
+    sub x1, x19, x10
+    add x2, sp, #48
+    bl SYM(f64_parse)
+    cbnz x0, .Lsv_err
 .Lsv_nok:
     mov x0, x19
     b .Lsv_ret
@@ -1211,7 +1234,7 @@ jl_skip_value:
 .Lsv_ret:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // ============================================================================
@@ -1428,6 +1451,236 @@ jl_parse_date:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// jl_text(x0=p, x1=end) -> x0=next_p (0 on err), x1, x2 = what the JSON string there stands for. jl_key: the same, and \u0000 is a letter as others
+.p2align 2
+jl_key:
+    mov x2, #1
+    b jl_plain_text
+.p2align 2
+jl_text:
+    mov x2, #0
+jl_plain_text:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] = STR
+    bl jl_scan
+    cbz x0, 9f
+    cbz x3, 9f
+    mov x19, x0
+    mov x0, x1
+    mov x1, x2
+    add x2, sp, #32
+    bl SYM(json_unescape)
+    cbnz x0, 8f
+    mov x0, x19
+    ldp x1, x2, [sp, #32]
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// jl_pass_string(x0=p, x1=end) -> behind a string that nobody looks at, or 0. serde wants four hex digits after \u, whatever they are
+//   x19 p  x20 end
+.p2align 2
+jl_pass_string:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    cmp x19, x20
+    b.hs 8f
+    ldrb w9, [x19], #1
+    cmp w9, #'"'
+    b.ne 8f
+1:  mov x0, x19
+    sub x1, x20, x19
+    bl SYM(k_plain)
+    add x19, x19, x0
+    cmp x19, x20
+    b.hs 8f
+    ldrb w9, [x19], #1
+    cmp w9, #'"'
+    b.eq 7f
+    cmp w9, #'\\'
+    b.ne 8f
+    cmp x19, x20
+    b.hs 8f
+    ldrb w9, [x19], #1
+    cmp w9, #'u'
+    b.eq 2f
+    cmp w9, #127
+    b.hi 8f
+    ADDR x10, byte_class
+    ldrb w10, [x10, x9]
+    tbz w10, #6, 8f                 // BC_SHORT_ESC
+    b 1b
+2:  sub x9, x20, x19
+    cmp x9, #4
+    b.lo 8f
+    mov x0, x19
+    bl jl_hex4
+    tbnz x0, #63, 8f
+    add x19, x19, #4
+    b 1b
+7:  mov x0, x19
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// const uint8_t *json_pass(const uint8_t *p, const uint8_t *end): behind a value that nobody looks at, however deep it goes, or 0
+//   x19 p  x20 end  x21 what is open, one byte each  x22 how many  x23 room for so many
+FN(json_pass)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, SYM(jl_open)
+    mov x22, #0
+    mov x23, #JL_OPEN_SIZE
+1:  mov x0, x19                     // a value
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19]
+    cmp w9, #'['
+    b.eq 3f
+    cmp w9, #'{'
+    b.eq 3f
+    mov x0, x19
+    mov x1, x20
+    cmp w9, #'"'
+    b.ne 2f
+    bl jl_pass_string
+    b 21f
+2:  mov x2, #0
+    mov x3, #0
+    bl jl_skip_value
+21: cbz x0, 9f
+    mov x19, x0
+    b 6f
+3:  cmp x22, x23
+    b.lo 5f
+    lsl x0, x23, #1                 // more room
+    bl SYM(arena_alloc)
+    mov x9, #0
+4:  ldr x10, [x21, x9]
+    str x10, [x0, x9]
+    add x9, x9, #8
+    cmp x9, x23
+    b.lo 4b
+    mov x21, x0
+    lsl x23, x23, #1
+    ldrb w9, [x19]
+5:  strb w9, [x21, x22]
+    add x22, x22, #1
+    add x0, x19, #1
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    sub x9, x22, #1
+    ldrb w9, [x21, x9]
+    ldrb w10, [x19]
+    add w11, w9, #2                 // ] is two behind [, and } two behind {
+    cmp w10, w11
+    b.eq 7f
+    cmp w9, #'['
+    b.eq 1b
+    b 8f
+6:  cbz x22, 10f                    // behind a value
+    mov x0, x19
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    sub x9, x22, #1
+    ldrb w9, [x21, x9]
+    ldrb w10, [x19]
+    cmp w10, #','
+    b.eq 75f
+    add w11, w9, #2
+    cmp w10, w11
+    b.ne 9f
+7:  add x19, x19, #1
+    sub x22, x22, #1
+    b 6b
+75: add x19, x19, #1
+    cmp w9, #'['
+    b.eq 1b
+    mov x0, x19
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+8:  mov x0, x19                     // a key
+    mov x1, x20
+    bl jl_pass_string
+    cbz x0, 9f
+    mov x1, x20
+    bl jl_skip_ws
+    mov x19, x0
+    cmp x19, x20
+    b.hs 9f
+    ldrb w9, [x19], #1
+    cmp w9, #':'
+    b.eq 1b
+9:  mov x0, #0
+    b 11f
+10: mov x0, x19
+11: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(json_pass)
+
+// const uint8_t *json_skip(const uint8_t *p, const uint8_t *end, uint64_t open): behind a value that serde_json::Value takes, in so many open
+// arrays and objects, or 0
+FN(json_skip)
+    mov x3, #1
+    b jl_skip_value
+END(json_skip)
+
+// jl_unknown(x0=p, x1=end, x2=how many are open around it, x3=ISSUE *) -> behind the value of a key that an issue doesn't have, or 0. serde skips it
+// without a look, but where `br` reads the line as JSON of any kind, such a line may be none: IB_NO_VALUE
+//   x19 p  x20 end  x21 ISSUE *
+.p2align 2
+jl_unknown:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    mov x3, #1
+    bl jl_skip_value
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(json_pass)
+    cbz x0, 9f
+    ldr w9, [x21, #I_BITS]
+    orr w9, w9, #IB_NO_VALUE
+    str w9, [x21, #I_BITS]
+    ADDR x9, SYM(jl_no_value)
+    str x0, [x9]
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // ============================================================================
@@ -2040,9 +2293,8 @@ jl_parse_labels:
 .Lpl_elem:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Lpl_err
-    cbnz x3, .Lpl_err               // escape in label -> NOT_MINE
     mov x19, x0
     // Validate label: 1 <= len <= 50, all bytes BC_LABEL (bit 4)
     cbz x2, .Lpl_err
@@ -2234,9 +2486,8 @@ jl_parse_deps:
 .Ldp_kv:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_key
     cbz x0, .Ldp_err
-    cbnz x3, .Ldp_err               // escape in key -> NOT_MINE
     mov x27, x1                     // key.p
     mov x28, x2                     // key.n
     mov x1, x20
@@ -2276,9 +2527,8 @@ jl_parse_deps:
     orr x26, x26, #(1 << 2)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Ldp_err
-    cbnz x3, .Ldp_err               // escape in dep.type -> NOT_MINE
     mov x19, x0
     mov x0, x1
     mov x1, x2
@@ -2309,9 +2559,8 @@ jl_parse_deps:
     orr x26, x26, #(1 << 0)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Ldp_err
-    cbnz x3, .Ldp_err
     mov x19, x0
     stp x1, x2, [x25, #D_ISSUE_ID]
     b .Ldp_kv_next
@@ -2348,9 +2597,8 @@ jl_parse_deps:
     orr x26, x26, #(1 << 3)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Ldp_err
-    cbnz x3, .Ldp_err
     mov x19, x0
     mov x0, x1
     mov x1, x2
@@ -2374,9 +2622,8 @@ jl_parse_deps:
     orr x26, x26, #(1 << 1)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Ldp_err
-    cbnz x3, .Ldp_err
     mov x19, x0
     // Another project's is fine, but external: in other letters isn't: `br` asks with LIKE in some places and exactly in others
     cmp x2, #9
@@ -2432,9 +2679,9 @@ jl_parse_deps:
 .Ldp_kunk:
     mov x0, x19
     mov x1, x20
-    mov x2, #0
-    mov x3, #0
-    bl jl_skip_value
+    mov x2, #3
+    mov x3, x21
+    bl jl_unknown
     cbz x0, .Ldp_err
     mov x19, x0
 
@@ -2586,9 +2833,8 @@ jl_parse_comments:
 .Lcm_kv:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_key
     cbz x0, .Lcm_err
-    cbnz x3, .Lcm_err               // escape in key -> NOT_MINE
     mov x26, x1                     // key.p
     mov x27, x2                     // key.n
     mov x1, x20
@@ -2719,9 +2965,8 @@ jl_parse_comments:
     orr x25, x25, #(1 << 1)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Lcm_err
-    cbnz x3, .Lcm_err
     mov x19, x0
     stp x1, x2, [x24, #C_ISSUE_ID]
     b .Lcm_kv_next
@@ -2736,9 +2981,8 @@ jl_parse_comments:
     orr x25, x25, #(1 << 4)
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Lcm_err
-    cbnz x3, .Lcm_err
     mov x19, x0
     mov x0, x1
     mov x1, x2
@@ -2753,9 +2997,9 @@ jl_parse_comments:
 .Lcm_kunk:
     mov x0, x19
     mov x1, x20
-    mov x2, #0
-    mov x3, #0
-    bl jl_skip_value
+    mov x2, #3
+    ldr x3, [sp, #104]
+    bl jl_unknown
     cbz x0, .Lcm_err
     mov x19, x0
 
@@ -3030,9 +3274,8 @@ jl_parse_issue:
 .Lpi_kv:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_key
     cbz x0, .Lpi_fail
-    cbnz x3, .Lpi_fail              // escape in key -> NOT_MINE
     mov x23, x1                     // key.p
     mov x24, x2                     // key.n
     mov x1, x20
@@ -3144,9 +3387,8 @@ jl_parse_issue:
 .Lfk_id:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Lpi_fail
-    cbnz x3, .Lpi_fail              // escape in id -> NOT_MINE
     mov x19, x0
     mov x24, x1
     mov x25, x2
@@ -3410,9 +3652,8 @@ jl_parse_issue:
 .Lfk_date_req:
     mov x0, x19
     mov x1, x20
-    bl jl_scan_string
+    bl jl_text
     cbz x0, .Lpi_fail
-    cbnz x3, .Lpi_fail              // escape in date -> NOT_MINE
     mov x19, x0
     mov x0, x1
     mov x1, x2
@@ -3613,9 +3854,9 @@ jl_parse_issue:
 .Lpi_unknown:
     mov x0, x19
     mov x1, x20
-    mov x2, #0
-    mov x3, #0
-    bl jl_skip_value
+    mov x2, #1
+    mov x3, x21
+    bl jl_unknown
     cbz x0, .Lpi_fail
     mov x19, x0
 

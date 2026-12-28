@@ -1767,253 +1767,6 @@ ex_parse_bool:
 9:  mov x0, #0
     ret
 
-// ex_parse_null(x0=p, x1=end) -> x0=next_p (0 err). Leaf.
-.p2align 2
-ex_parse_null:
-    sub x2, x1, x0
-    cmp x2, #4
-    b.lo 9f
-    ldrb w2, [x0]
-    cmp w2, #'n'
-    b.ne 9f
-    ldrb w2, [x0, #1]
-    cmp w2, #'u'
-    b.ne 9f
-    ldrb w2, [x0, #2]
-    cmp w2, #'l'
-    b.ne 9f
-    ldrb w2, [x0, #3]
-    cmp w2, #'l'
-    b.ne 9f
-    add x0, x0, #4
-    cmp x0, x1
-    b.hs 1f
-    ldrb w2, [x0]
-    cmp w2, #127
-    b.hi 9f
-    ADDR x3, ex_byte_class
-    ldrb w2, [x3, x2]
-    tbz w2, #1, 9f
-1:  ret
-9:  mov x0, #0
-    ret
-
-// ex_skip_value(x0=p, x1=end, x2=depth) -> x0=next_p (0 err)
-// Strict RFC 8259 JSON value skipper (depth <= 64, conservative f64 check: no exponents or >300-byte numbers).
-.p2align 2
-ex_skip_value:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x20, x1
-    mov x21, x2
-    bl ex_skip_ws
-    mov x19, x0
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-    cmp w9, #'"'
-    b.eq .Lxv_str
-    cmp w9, #'{'
-    b.eq .Lxv_obj
-    cmp w9, #'['
-    b.eq .Lxv_arr
-    cmp w9, #'t'
-    b.eq .Lxv_bool
-    cmp w9, #'f'
-    b.eq .Lxv_bool
-    cmp w9, #'n'
-    b.eq .Lxv_null
-    b .Lxv_num
-
-.Lxv_str:
-    mov x0, x19
-    mov x1, x20
-    bl ex_scan_string
-    b .Lxv_ret
-.Lxv_bool:
-    mov x0, x19
-    mov x1, x20
-    bl ex_parse_bool
-    b .Lxv_ret
-.Lxv_null:
-    mov x0, x19
-    mov x1, x20
-    bl ex_parse_null
-    b .Lxv_ret
-
-.Lxv_num:
-    mov x10, x19
-    ldrb w9, [x19]
-    cmp w9, #'-'
-    b.ne .Lxv_ni
-    add x19, x19, #1
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-.Lxv_ni:
-    cmp w9, #'0'
-    b.ne .Lxv_nnz
-    add x19, x19, #1
-    b .Lxv_nf
-.Lxv_nnz:
-    sub w11, w9, #'1'
-    cmp w11, #8
-    b.hi .Lxv_err
-    add x19, x19, #1
-.Lxv_nid:
-    cmp x19, x20
-    b.hs .Lxv_nfin
-    ldrb w9, [x19]
-    sub w11, w9, #'0'
-    cmp w11, #9
-    b.hi .Lxv_nf
-    add x19, x19, #1
-    b .Lxv_nid
-.Lxv_nf:
-    cmp x19, x20
-    b.hs .Lxv_nfin
-    ldrb w9, [x19]
-    cmp w9, #'.'
-    b.ne .Lxv_ne
-    add x19, x19, #1
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-    sub w11, w9, #'0'
-    cmp w11, #9
-    b.hi .Lxv_err
-    add x19, x19, #1
-.Lxv_nfd:
-    cmp x19, x20
-    b.hs .Lxv_nfin
-    ldrb w9, [x19]
-    sub w11, w9, #'0'
-    cmp w11, #9
-    b.hi .Lxv_ne
-    add x19, x19, #1
-    b .Lxv_nfd
-.Lxv_ne:
-    cmp x19, x20
-    b.hs .Lxv_nfin
-    ldrb w9, [x19]
-    orr w11, w9, #0x20
-    cmp w11, #'e'
-    b.eq .Lxv_err                   // conservative: reject exponents -> NOT_MINE
-.Lxv_nfin:
-    cmp x19, x20
-    b.hs .Lxv_nlen
-    ldrb w9, [x19]
-    cmp w9, #127
-    b.hi .Lxv_err
-    ADDR x11, ex_byte_class
-    ldrb w9, [x11, x9]
-    tbz w9, #1, .Lxv_err
-.Lxv_nlen:
-    sub x11, x19, x10
-    cmp x11, #300
-    b.hi .Lxv_err
-    mov x0, x19
-    b .Lxv_ret
-
-.Lxv_obj:
-    cmp x21, #64
-    b.hs .Lxv_err
-    add x0, x19, #1
-    mov x1, x20
-    bl ex_skip_ws
-    mov x19, x0
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-    cmp w9, #'}'
-    b.ne .Lxv_okv
-    add x0, x19, #1
-    b .Lxv_ret
-.Lxv_okv:
-    mov x0, x19
-    mov x1, x20
-    bl ex_scan_string
-    cbz x0, .Lxv_err
-    mov x1, x20
-    bl ex_skip_ws
-    cmp x0, x20
-    b.hs .Lxv_err
-    ldrb w9, [x0]
-    cmp w9, #':'
-    b.ne .Lxv_err
-    add x0, x0, #1
-    mov x1, x20
-    add x2, x21, #1
-    bl ex_skip_value
-    cbz x0, .Lxv_err
-    mov x1, x20
-    bl ex_skip_ws
-    mov x19, x0
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-    cmp w9, #','
-    b.eq .Lxv_onext
-    cmp w9, #'}'
-    b.ne .Lxv_err
-    add x0, x19, #1
-    b .Lxv_ret
-.Lxv_onext:
-    add x0, x19, #1
-    mov x1, x20
-    bl ex_skip_ws
-    mov x19, x0
-    b .Lxv_okv
-
-.Lxv_arr:
-    cmp x21, #64
-    b.hs .Lxv_err
-    add x0, x19, #1
-    mov x1, x20
-    bl ex_skip_ws
-    mov x19, x0
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-    cmp w9, #']'
-    b.ne .Lxv_ael
-    add x0, x19, #1
-    b .Lxv_ret
-.Lxv_ael:
-    mov x0, x19
-    mov x1, x20
-    add x2, x21, #1
-    bl ex_skip_value
-    cbz x0, .Lxv_err
-    mov x1, x20
-    bl ex_skip_ws
-    mov x19, x0
-    cmp x19, x20
-    b.hs .Lxv_err
-    ldrb w9, [x19]
-    cmp w9, #','
-    b.eq .Lxv_anext
-    cmp w9, #']'
-    b.ne .Lxv_err
-    add x0, x19, #1
-    b .Lxv_ret
-.Lxv_anext:
-    add x0, x19, #1
-    mov x1, x20
-    bl ex_skip_ws
-    mov x19, x0
-    b .Lxv_ael
-
-.Lxv_err:
-    mov x0, #0
-.Lxv_ret:
-    ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
 // ex_is_conflict(x0=p, x1=end) -> x0 (1 if line starts with <<<<<<<, =======, >>>>>>>, or |||||||)
 .p2align 2
 ex_is_conflict:
@@ -2052,17 +1805,38 @@ FN(line_id)
     ret
 END(line_id)
 
+// ex_escaped(x0=p, x1=end) -> behind the string there, or 0, and what it says in x1 and x2
+.p2align 2
+ex_escaped:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    bl ex_scan_string
+    mov x19, x0
+    cbz x0, 9f
+    mov x0, x1
+    mov x1, x2
+    add x2, sp, #32
+    bl SYM(json_unescape)
+    cbnz x0, 8f
+    mov x0, x19
+    ldp x1, x2, [sp, #32]
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // ex_scan_line(x0=p, x1=end, x2=STR* id_out, x3=uint64_t* flags_out) -> x0 (0 ok, NOT_MINE err)
 // flags_out: bit 0 = status is "tombstone" (ASCII case-insensitive), bit 1 = wisp (ephemeral:true or "-wisp-" in id).
 .p2align 2
 ex_scan_line:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..95] = STR scratch (unescaped status)
 
     mov x20, x1                     // end
     mov x21, x2                     // id_out
@@ -2090,7 +1864,7 @@ ex_scan_line:
     b.eq .Lsl_err                   // empty object lacks "id"
 
 .Lsl_kv:
-    // Fast inline unescaped key scan via k_plain (rejects escaped keys)
+    // Fast inline unescaped key scan via k_plain
     cmp x19, x20
     b.hs .Lsl_err
     ldrb w9, [x19]
@@ -2106,7 +1880,15 @@ ex_scan_line:
     b.hs .Lsl_err
     ldrb w9, [x19]
     cmp w9, #'"'
-    b.ne .Lsl_err                   // escaped key or control byte -> NOT_MINE
+    b.eq .Lsl_key_end
+    sub x0, x25, #1
+    mov x1, x20
+    bl ex_escaped
+    cbz x0, .Lsl_err
+    mov x25, x1
+    mov x26, x2
+    sub x19, x0, #1
+.Lsl_key_end:
     add x19, x19, #1
     cmp x19, x20
     b.hs .Lsl_err
@@ -2162,14 +1944,22 @@ ex_scan_line:
     sub x1, x20, x25
     bl SYM(k_plain)
     mov x26, x0                     // id.n
-    cbz x26, .Lsl_err               // empty id -> NOT_MINE
     add x19, x25, x26
     cmp x19, x20
     b.hs .Lsl_err
     ldrb w9, [x19]
     cmp w9, #'"'
-    b.ne .Lsl_err                   // escaped id or control -> NOT_MINE
+    b.eq .Lsl_id_end
+    sub x0, x25, #1
+    mov x1, x20
+    bl ex_escaped
+    cbz x0, .Lsl_err
+    mov x25, x1
+    mov x26, x2
+    sub x19, x0, #1
+.Lsl_id_end:
     add x19, x19, #1
+    cbz x26, .Lsl_err               // empty id -> NOT_MINE
     stp x25, x26, [x21]
     mov x23, #1
     mov x0, x25
@@ -2204,15 +1994,11 @@ ex_scan_line:
 .Lsl_k6_esc:
     mov x0, x19
     mov x1, x20
-    bl ex_scan_string
+    bl ex_escaped
     cbz x0, .Lsl_err
     mov x19, x0
-    mov x0, x1
-    mov x1, x2
-    add x2, sp, #80
-    bl SYM(json_unescape)
-    cbnz x0, .Lsl_err
-    ldp x25, x26, [sp, #80]
+    mov x25, x1
+    mov x26, x2
 .Lsl_k6_chk:
     cmp x26, #9
     b.ne .Lsl_next
@@ -2282,9 +2068,6 @@ ex_scan_line:
     cmp w9, #'}'
     b.ne .Lsl_kskip_slow
 .Lsl_kskip_dok:
-    sub x11, x10, x19
-    cmp x11, #300
-    b.hi .Lsl_err
     mov x19, x10
     b .Lsl_next
 .Lsl_kskip_da:
@@ -2302,8 +2085,7 @@ ex_scan_line:
 .Lsl_kskip_slow:
     mov x0, x19
     mov x1, x20
-    mov x2, #0
-    bl ex_skip_value
+    bl SYM(json_pass)
     cbz x0, .Lsl_err
     mov x19, x0
 
@@ -2361,7 +2143,7 @@ ex_scan_line:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #80
     ret
 
 // ---- what `br` certifies before it exports the changed rows alone: the line of each issue in the file is the one that the database has a

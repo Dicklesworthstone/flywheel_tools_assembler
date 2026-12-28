@@ -1769,8 +1769,8 @@ sy_j_skip_val:
     ldp x29, x30, [sp], #48
     ret
 
-// sy_line_extract_id(x0=p, x1=n, x2=STR *id_out) -> 0 ok (id_out filled; p==0 if blank line), -1 invalid.
-// Validates top-level JSON object and extracts last string value for key "id".
+// sy_line_extract_id(x0=p, x1=n, x2=STR *id_out, x3=as) -> 0 ok (id_out filled; p==0 if blank line), -1 invalid.
+// as 0: the line is JSON of any kind, and the last "id" counts. as 1: it is a PartialId, with one "id", and nobody looks at the rest.
 sy_line_extract_id:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
@@ -1780,6 +1780,7 @@ sy_line_extract_id:
     // [sp, #64..79]: STR raw_val
     // [sp, #80..95]: STR unesc_key
     mov x19, x2                     // id_out
+    mov x22, x3
     stp xzr, xzr, [x19]
     add x20, x0, x1                 // end
     mov x1, x20
@@ -1826,11 +1827,22 @@ sy_line_extract_id:
     ldrb w11, [x9, #1]
     cmp w11, #'d'
     b.ne 2f
-    // Key is "id": value MUST be a string (if not, fail!)
+    // Key is "id": its value has to be a string, unless another "id" follows
+    cbz x22, 15f
+    ldr x9, [x19]
+    cbnz x9, 9f
+15: stp xzr, xzr, [x19]
     mov x0, x21
     mov x1, x20
     bl sy_j_ws
-    mov x1, x20
+    cmp x0, x20
+    b.hs 9f
+    ldrb w9, [x0]
+    cmp w9, #'"'
+    b.eq 16f
+    cbz x22, 2f
+    b 9f
+16: mov x1, x20
     add x2, sp, #64
     bl sy_j_skip_str
     cbz x0, 9f
@@ -1842,9 +1854,12 @@ sy_line_extract_id:
     b 3f
 2:  mov x0, x21
     mov x1, x20
-    mov x2, #127
-    bl sy_j_skip_val
-    cbz x0, 9f
+    cbz x22, 25f
+    bl SYM(json_pass)
+    b 26f
+25: mov x2, #1
+    bl SYM(json_skip)
+26: cbz x0, 9f
     mov x21, x0
 3:  mov x0, x21
     mov x1, x20
@@ -1874,6 +1889,7 @@ sy_line_extract_id:
     ret
 
 // sy_lenient_jsonl_ids(x0=p, x1=n, x2=SV *ids_out, x3=uint64_t *nonblank_out [or 0]) -> 0 ok, -1 err.
+// With nonblank_out as an export reads the lines, without it as `coverage` does (sy_line_extract_id).
 sy_lenient_jsonl_ids:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
@@ -1909,6 +1925,8 @@ sy_lenient_jsonl_ids:
     add x0, x19, x23
     mov x1, x25
     add x2, sp, #80
+    cmp x22, #0
+    cset x3, ne
     bl sy_line_extract_id
     tbnz x0, #63, 9f
     ldr x9, [sp, #80]
@@ -6441,6 +6459,7 @@ sy_analyze_partial_ids:
     mov x0, x25
     sub x1, x24, x25
     add x2, sp, #96
+    mov x3, #1
     bl sy_line_extract_id
     tbnz x0, #63, 70f
     // Check duplicate ID!
@@ -8843,12 +8862,13 @@ sy_run_status:
     add x2, sp, #48
     mov x3, #0
     bl sy_lenient_jsonl_ids
-    tbnz x0, #63, 54f
+    cbnz x0, 53f                    // no `coverage`
     ldr x9, [sp, #(48 + SV_N)]
     str x9, [x20, #SM_JSONL_IDS]
     ldr x22, [x20, #SM_FLAGS]
     orr x22, x22, #(1 << SF_B_HAS_COV)
     str x22, [x20, #SM_FLAGS]
+53:
     // Hash & imported timestamp = SY_NOW_RFC
     ldp x0, x1, [x19, #SY_OLD_JSONL]
     add x2, sp, #72
@@ -8983,8 +9003,9 @@ sy_run_status:
     add x2, sp, #48
     mov x3, #0
     bl sy_lenient_jsonl_ids
-    tbnz x0, #63, .Ls_notmine
-    add x0, x19, #(SY_SETUP + SU_PREFIX)
+    cbz x0, 781f
+    str x0, [sp, #(48 + SV_N)]      // -1: no `coverage` then
+781: add x0, x19, #(SY_SETUP + SU_PREFIX)
     ldr x1, [x19, #(SY_SETUP + SU_DIR)]
     add x2, x19, #SY_OLD_JSONL
     add x3, sp, #128
@@ -9043,8 +9064,6 @@ sy_run_status:
 786: // Populate SY_META_REC from imported DB result
     ldr x9, [sp, #(144 + IR_CREATED)]
     str x9, [x20, #SM_OUTGOING_CNT]
-    ldr x9, [sp, #(48 + SV_N)]
-    str x9, [x20, #SM_JSONL_IDS]
     ldp x0, x1, [x19, #SY_OLD_JSONL]
     add x2, sp, #72
     bl SYM(jsonl_content_hash)
@@ -9057,9 +9076,12 @@ sy_run_status:
     ldp x9, x10, [x19, #SY_NOW_RFC]
     stp x9, x10, [x20, #SM_LAST_IMPORT]
     ldr x9, [x20, #SM_FLAGS]
-    orr x9, x9, #(1 << SF_B_HAS_COV)
     orr x9, x9, #(1 << SF_B_FROM_DB)
-    str x9, [x20, #SM_FLAGS]
+    ldr x10, [sp, #(48 + SV_N)]
+    tbnz x10, #63, 787f
+    str x10, [x20, #SM_JSONL_IDS]
+    orr x9, x9, #(1 << SF_B_HAS_COV)
+787: str x9, [x20, #SM_FLAGS]
 
 55: add x0, x19, #SY_SETUP
     ubfx x1, x21, #SO_B_HAS_JSONL, #1

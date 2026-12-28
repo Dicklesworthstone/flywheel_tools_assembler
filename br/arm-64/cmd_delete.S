@@ -1202,7 +1202,7 @@ dl_open_setup:
     ldp x29, x30, [sp], #144
     ret
 
-// dl_write_cb(x0 = WRITE_CTX *wc, x1 = DL_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
+// dl_write_cb(x0 = WRITE_CTX *wc or 0 for the arguments alone, x1 = DL_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
 .p2align 2
 dl_write_cb:
     sub sp, sp, #304
@@ -1236,6 +1236,7 @@ dl_write_cb:
     str xzr, [x20, #DL_EVENTS_REM]
 
     // ---- 0. Load & validate .beads/policy.yaml (before ID resolution, emitting GH #515 warnings) ----
+    cbz x19, 05f                    // WRF_ARGS
     ldr x9, [x20, #DL_PRECHECK]
     cbz x9, 02f
     ldr x0, [x19, #WC_CH_SETUP]
@@ -1330,7 +1331,12 @@ dl_write_cb:
 
 10: // ---- 2. Handle empty raw_ids ----
     ldr x21, [sp, #184]             // nraw
-    cbnz x21, 20f
+    cbz x21, 115f
+    cbnz x19, 20f
+.dlc_args_ok:
+    mov x0, #0
+    b .dlc_ret
+115:
     ldr x9, [x20, #DL_HARD]
     cbnz x9, 12f
     ADDR x0, dl_f_ids
@@ -1340,6 +1346,7 @@ dl_write_cb:
     b .dlc_ret
 
 12: // `delete --hard` with no IDs: collect all tombstone IDs
+    cbz x19, .dlc_args_ok
     ldr x22, [x19, #WC_SET]
     ldp x23, x24, [x22, #S_ISSUES]  // issues, count
     add x0, x24, #1
@@ -2113,8 +2120,8 @@ dl_precheck:
     add x0, sp, #64
     mov x1, x23
     bl SYM(jsonl_read)
-    cbnz x0, .dpre_nm
-    b 4f
+    cbz x0, 4f
+    b .dpre_ok                      // write_run says what's wrong with the file
 3:  add x0, x19, #DL_SETUP
     mov x1, x23
     bl SYM(issue_all)
@@ -2248,22 +2255,8 @@ FN(cmd_delete)
     bl dl_precheck
     cbnz x0, .cdel_not_mine
 
-    mov x21, #0                     // without an id (and not --hard purge), or if --from-file can't be read, it fails before br opens storage
-    ldr x0, [x19, #DL_FROM_FILE]
-    cbz x0, 41f
-    NUMBER w1, (O_RDONLY | O_NONBLOCK)
-    mov x2, #0
-    bl SYM(sys_open)
-    tbnz x0, #63, 42f
-    bl SYM(sys_close)
-    b 43f
-41: ldr w9, [x19, #(DL_LINE + L_NWORDS)]
-    cbnz w9, 43f
-    ldr x9, [x19, #DL_HARD]
-    cbnz x9, 43f                    // `delete --hard` with no IDs purges tombstones (not early error!)
-42: mov x21, #WRF_EARLY
-43: add x0, x19, #DL_SETUP
-    mov x1, x21
+    add x0, x19, #DL_SETUP
+    mov x1, #WRF_ARGS
     ADDR x2, dl_write_cb
     mov x3, x19
     bl SYM(write_run)

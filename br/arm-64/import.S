@@ -408,6 +408,68 @@ FN(jsonl_full_path)
     ret
 END(jsonl_full_path)
 
+// int64_t nodb_refused(SETUP *setup, const STR *file, uint64_t locked) -> NOT_MINE: with --no-db jsonl_read refused the file. What `br` says of it
+// goes to main.S. `update` and `comments add` have .write.lock by then, and leave it: locked is 1 if the caller has it already.
+FN(nodb_refused)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR the file's whole name
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ADDR x22, SYM(g_ctx)
+    ldr x9, [x22, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.eq 9f
+    ldr x9, [x22, #CTX_FAULT]
+    cbnz x9, 9f
+    bl SYM(jsonl_seq_full)          // each line is good, and the comments' numbers are at their end
+    cbnz x0, 9f
+    ldr x23, [x22, #CTX_OUT_LEN]
+    mov x0, x19
+    add x1, sp, #64
+    bl SYM(jsonl_full_path)
+    cbnz x0, 9f
+    mov x0, x20
+    add x1, sp, #64
+    mov x2, #0
+    bl SYM(error_jsonl)
+    mov x24, x0
+    cmn x0, #1
+    b.eq 8f
+    cbnz x21, 2f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_UPDATE
+    b.eq 1f
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 2f
+1:  mov x0, #H_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x2, x0
+    mov x0, x19
+    mov x1, #HOLD_NO_DB
+    bl SYM(hold_take)
+    cbnz x0, 8f
+    mov x0, x20
+    bl SYM(hold_drop)
+2:  mov x0, x24
+    mov x1, x23
+    bl SYM(fault_keep)
+    b 85f
+8:  stp xzr, xzr, [x22, #CTX_NOTE]
+85: str x23, [x22, #CTX_OUT_LEN]
+9:  mov x0, #NOT_MINE
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(nodb_refused)
+
 // imp_bad_file(x0 = SETUP *, x1 = const STR *file, x2 = IMPF_*) -> NOT_MINE: jsonl_read refused the file. What `br` says of it goes to main.S,
 // and the locks that `br` took are left. Nothing of it if this isn't the reason for which `br` stops.
 .p2align 2
@@ -450,12 +512,6 @@ imp_bad_file:
     b.eq 12f
     cbz w22, 8f                    // `br` leaves an empty database there
 12: eor w2, w22, #1                 // before it makes a new database, `br` goes over the whole file and says it in other words
-    str x2, [sp, #80]
-    cbz w2, 13f
-    bl imp_reads_first
-    ldr x2, [sp, #80]
-    eor w2, w2, w0                  // but not before `ready` and `blocked`
-13:
     ubfx x9, x21, #1, #1            // IMPF_REBUILD
     orr w2, w2, w9
     str x2, [sp, #80]
@@ -523,36 +579,6 @@ imp_bad_file:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
-    ret
-
-// imp_reads_first(): 1 if the command is `ready` or `blocked`: `br` reads issues.jsonl for these before it makes a database
-.p2align 2
-imp_reads_first:
-    ADDR x9, SYM(g_ctx)
-    ldr x10, [x9, #CTX_CMD]
-    cbz x10, 8f
-    ldr x9, [x9, #CTX_ARGV]
-    ldr x9, [x9, x10, lsl #3]
-    ADDR x10, imp_s_ready
-    mov x0, #0
-1:  ldrb w11, [x9, x0]
-    ldrb w12, [x10, x0]
-    cmp w11, w12
-    b.ne 2f
-    add x0, x0, #1
-    cbnz w11, 1b
-    b 7f
-2:  ADDR x10, imp_s_blocked
-    mov x0, #0
-3:  ldrb w11, [x9, x0]
-    ldrb w12, [x10, x0]
-    cmp w11, w12
-    b.ne 8f
-    add x0, x0, #1
-    cbnz w11, 3b
-7:  mov x0, #1
-    ret
-8:  mov x0, #0
     ret
 
 // imp_notice_old(x0 = SETUP *, x1 = the version of its schema): what `br` says of an older database that it makes again. 0 or NOT_MINE
@@ -11395,12 +11421,14 @@ imp_db_is_current_for_sync:
     add x1, sp, #176
     bl SYM(jsonl_read)
     cbnz x0, 8f
+    bl SYM(jsonl_no_value)          // jsonl_unique_id_count reads the lines as JSON of any kind. Without a count nothing speaks against the hash
+    cbnz x0, 7f
     mov x0, x20
     bl imp_count_nonblank_lines
     ldr x10, [sp, #(48 + CS_OUT)]
     cmp x0, x10
     b.ne 8f
-    mov x0, #1
+7:  mov x0, #1
     b 10f
 8:  mov x0, #0
     b 10f
@@ -13837,8 +13865,6 @@ TEXT_LIT imp_mk_fast,    "jsonl_fast_witness"
 TEXT_LIT imp_mk_mtime,   "jsonl_mtime"
 TEXT_LIT imp_mk_rhash,   "jsonl_row_hashes"
 imp_suf_shm: .asciz "-shm"
-imp_s_ready:   .asciz "ready"
-imp_s_blocked: .asciz "blocked"
 TEXT_LIT imp_s_old1, "br: tracker database was on schema "
 TEXT_LIT imp_s_old2, " (this br uses 19); rebuilt it from the JSONL \342\200\224 backup at "
 TEXT_LIT imp_s_old3, "/.br_recovery\n"
