@@ -2912,6 +2912,23 @@ sh_text_later:
     ldp x29, x30, [sp], #48
     ret
 
+// sh_out_upper(STR *text): a status in capitals: control characters become escapes first, and those get capitals, too. Changes *text
+.p2align 2
+sh_out_upper:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(text_clean)
+    mov x0, x19
+    mov x1, x19
+    bl SYM(text_upper)
+    ldp x0, x1, [x19]
+    bl SYM(out_bytes)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // sh_text_head(SW *, const ISSUE *): the lines up to the texts. 0 or NOT_MINE
 .p2align 2
 sh_text_head:
@@ -2941,24 +2958,14 @@ sh_text_head:
     ldr w1, [x19, #SW_COLORED]
     bl sh_out_prio_col
     SAY lit_dot_sep
-    ldp x21, x22, [x20, #I_STATUS]  // in capitals
-    cbz x22, 15f
-1:  ldrb w9, [x21], #1
-    cmp w9, #' '
-    b.lo 9f
-    cmp w9, #126
-    b.hi 9f
-    sub w10, w9, #'a'
-    sub w11, w9, #32
-    cmp w10, #26
-    csel w9, w11, w9, lo
-    strb w9, [sp, #64]
-    add x0, sp, #64
-    mov x1, #1
-    bl SYM(out_bytes)
-    subs x22, x22, #1
-    b.ne 1b
-15: SAY lit_rbrack_n
+    mov x0, x20
+    mov x1, #I_STATUS
+    add x2, sp, #48
+    bl SYM(issue_text)
+    cbnz x0, 9f
+    add x0, sp, #48
+    bl sh_out_upper
+    SAY lit_rbrack_n
     // Owner and type
     SAY lit_owner
     mov x0, x20
@@ -5708,6 +5715,66 @@ nd_find_exact:
     ldp x29, x30, [sp], #64
     ret
 
+// nd_direct(x0 = rows, x1 = nrows, x2 = prefix STR *, x3 = raw C str) -> the index or -1: br first tries every word as a whole id, where one
+// without '-' gets the prefix, also if there is an issue with just that id. Only when one of the words fails does it resolve them (direct_jsonl_target_ids)
+.p2align 2
+nd_direct:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x23, x2
+    mov x0, x3
+    add x1, sp, #64
+    add x2, sp, #80
+    bl sh_trim_ascii_lower
+    ldp x21, x22, [sp, #80]
+    cbz x22, 8f
+    mov x9, #0
+1:  ldrb w10, [x21, x9]
+    cmp w10, #'-'
+    b.eq 5f
+    add x9, x9, #1
+    cmp x9, x22
+    b.lo 1b
+    ldr x9, [x23, #8]
+    add x0, x9, x22
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x23]
+    mov x11, x0
+    cbz x10, 3f
+2:  ldrb w12, [x9], #1
+    strb w12, [x11], #1
+    subs x10, x10, #1
+    b.ne 2b
+3:  mov w12, #'-'
+    strb w12, [x11], #1
+    mov x10, x22
+4:  ldrb w12, [x21], #1
+    strb w12, [x11], #1
+    subs x10, x10, #1
+    b.ne 4b
+    ldr x9, [x23, #8]
+    mov x21, x0
+    add x22, x22, x9
+    add x22, x22, #1
+5:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl nd_find_exact
+    b 9f
+8:  mov x0, #-1
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // nd_resolve_one(x0 = rows, x1 = nrows, x2 = pfx STR*, x3 = raw C str, x4 = idx_out*,
 //                x5 = err_trimmed STR*, x6 = ambig_out STR***, x7 = ambig_cnt*)
 // Returns 0=found, 1=not_found, 2=ambiguous, 3=empty, NOT_MINE
@@ -5747,39 +5814,6 @@ nd_resolve_one:
     mov x3, x22
     bl nd_find_exact
     tbz x0, #63, 70f
-    // 2. Case-insensitive exact match (also verify all IDs are ASCII)
-    mov x23, #0
-2:  cmp x23, x20
-    b.hs 10f
-    mov x9, #NDR_SIZE
-    madd x24, x23, x9, x19
-    ldp x10, x11, [x24, #NDR_ID]
-    cmp x11, x22
-    cset x12, eq
-    mov x13, #0
-21: cmp x13, x11
-    b.hs 22f
-    ldrb w14, [x10, x13]
-    tbnz w14, #7, 95f               // non-ASCII ID -> NOT_MINE
-    cbz x12, 215f
-    sub w15, w14, #'A'
-    cmp w15, #25
-    b.hi 212f
-    add w14, w14, #32
-212:
-    ldrb w15, [x21, x13]
-    cmp w14, w15
-    cset x16, eq
-    and x12, x12, x16
-215:
-    add x13, x13, #1
-    b 21b
-22: cbnz x12, 71f
-    add x23, x23, #1
-    b 2b
-71: mov x0, x23
-    b 70f
-
 10: // 3. If no '-' in norm and default_prefix non-empty: try prefix + '-' + norm
     mov x9, #0
 11: cmp x9, x22
@@ -5815,31 +5849,12 @@ nd_resolve_one:
     add x11, x11, #1
     add x9, x9, #1
     b 15b
-16: // Case-insensitive compare with_pfx (x28, x27) against all rows
-    mov x23, #0
-17: cmp x23, x20
-    b.hs 20f
-    mov x9, #NDR_SIZE
-    madd x24, x23, x9, x19
-    ldp x10, x11, [x24, #NDR_ID]
-    cmp x11, x27
-    b.ne 19f
-    mov x12, #0
-18: cmp x12, x11
-    b.hs 71b
-    ldrb w13, [x10, x12]
-    sub w14, w13, #'A'
-    cmp w14, #25
-    b.hi 185f
-    add w13, w13, #32
-185:
-    ldrb w14, [x28, x12]
-    cmp w13, w14
-    b.ne 19f
-    add x12, x12, #1
-    b 18b
-19: add x23, x23, #1
-    b 17b
+16: mov x0, x19
+    mov x1, x20
+    mov x2, x28
+    mov x3, x27
+    bl nd_find_exact
+    tbz x0, #63, 70f
 
 20: // 4. Partial / child ID match (exact resolve_one_id logic)
     // Find last '-' in norm
@@ -5892,11 +5907,7 @@ nd_resolve_one:
     b.hs 50f
     mov x9, #NDR_SIZE
     madd x24, x23, x9, x19          // row*
-    ldp x0, x1, [x24, #NDR_ID]
-    add x2, sp, #96                 // reuse? NO! x21/x22 hold norm.p/n! Allocate lower cand in arena?
-    // Find last '-' directly on case-folded bytes!
-    mov x10, x0
-    mov x11, x1
+    ldp x10, x11, [x24, #NDR_ID]    // the stored bytes: br lowers only what was typed
     mov x12, x11
 31: cbz x12, 39f
     sub x12, x12, #1
@@ -5907,7 +5918,7 @@ nd_resolve_one:
     add x13, x12, #1
     cmp x13, x11
     b.hs 39f
-    // Check prefix if pfx_with_dash_len > 0 (case-insensitive)
+    // Check prefix if pfx_with_dash_len > 0
     ldr x14, [sp, #144]
     cbz x14, 33f
     cmp x11, x14
@@ -5916,11 +5927,6 @@ nd_resolve_one:
 32: cmp x15, x14
     b.hs 33f
     ldrb w0, [x10, x15]
-    sub w1, w0, #'A'
-    cmp w1, #25
-    b.hi 325f
-    add w0, w0, #32
-325:
     ldrb w1, [x21, x15]
     cmp w0, w1
     b.ne 39f
@@ -5929,14 +5935,7 @@ nd_resolve_one:
 33: // rem = cand[d+1..cand_len]
     add x14, x10, x13
     sub x15, x11, x13
-    // Lowercase rem into arena for sh_contains & child compare
-    mov x0, x14
-    mov x1, x15
-    add x2, sp, #96                 // safe: norm still in x21/x22
-    bl nd_ascii_lower_str
-    cbnz x0, 95f
-    ldp x14, x15, [sp, #96]
-    // Find first '.' in low_rem
+    // Find first '.' in rem
     mov x9, #0
 34: cmp x9, x15
     b.hs 35f
@@ -6633,24 +6632,11 @@ nd_text_one:
     ldr w1, [x19, #SW_COLORED]
     bl sh_out_prio_col
     SAY lit_dot_sep
-    ldp x21, x22, [x20, #NDR_STATUS]
-    cbz x22, 15f
-1:  ldrb w9, [x21], #1
-    cmp w9, #' '
-    b.lo 95f
-    cmp w9, #126
-    b.hi 95f
-    sub w10, w9, #'a'
-    sub w11, w9, #32
-    cmp w10, #26
-    csel w9, w11, w9, lo
-    strb w9, [sp, #64]
+    ldp x9, x10, [x20, #NDR_STATUS]
+    stp x9, x10, [sp, #64]
     add x0, sp, #64
-    mov x1, #1
-    bl SYM(out_bytes)
-    subs x22, x22, #1
-    b.ne 1b
-15: SAY lit_rbrack_n
+    bl sh_out_upper
+    SAY lit_rbrack_n
 
     // Owner (honoring Some("")!) & Type
     SAY lit_owner
@@ -7126,6 +7112,17 @@ sh_run_no_db:
     bl SYM(arena_alloc)
     mov x25, x0                     // u64 targets[]
     mov x26, #0                     // i
+105: cmp x26, x24
+    b.hs 20f
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #112
+    ldr x3, [x23, x26, lsl #3]
+    bl nd_direct
+    str x0, [x25, x26, lsl #3]
+    add x26, x26, #1
+    tbz x0, #63, 105b
+    mov x26, #0
 11: cmp x26, x24
     b.hs 20f
     mov x0, x20                     // rows

@@ -7192,3 +7192,1347 @@
 --db -- create New --parent zz-2 --deps blocKed-by:zz-1
 --db -- create New --parent zz-2 --deps rélated:zz-1
 --db -- create New --parent zz-2 -t ÜBUNG --json
+@FULL --add {"id":"zz-7","title":"Full","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","labels":["l00","l01","l02","l03","l04","l05","l06","l07","l08","l09","l10","l11","l12","l13","l14","l15","l16","l17","l18","l19","l20","l21","l22","l23","l24","l25","l26","l27","l28","l29","l30","l31","l32","l33","l34","l35","l36","l37","l38","l39","l40","l41","l42","l43","l44","l45","l46","l47","l48","l49","l50","l51","l52","l53","l54","l55","l56","l57","l58","l59","l60","l61","l62"]}
+@TOMB --add {"id":"zz-8","title":"Gone","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","status":"tombstone","deleted_at":"2026-01-03T03:04:05Z","delete_reason":"gone"}
+@KID --add {"id":"zz-9","title":"Kid","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-9","depends_on_id":"zz-8","type":"parent-child","created_at":"2026-01-02T03:04:05Z","created_by":"me"}]}
+@FULL -- update zz-7 --add-label x --add-label y
+@FULL -- update zz-7 --add-label x --add-label y --json
+@FULL -- update zz-7 zz-1 --add-label x --add-label y
+@FULL -- update zz-1 zz-7 --add-label x --add-label y --json
+@FULL -- update zz-7 --add-label l00 --add-label l01
+@FULL -- update zz-7 --add-label x --add-label l01 --add-label x
+@FULL -- update zz-7 --add-label x --add-label l01 --add-label y --add-label z
+@FULL -- update zz-7 --add-label l00 --add-label x --add-label y
+@FULL -- update zz-7 zz-1 zz-7 --add-label x --add-label y
+@FULL -- update zz-7 --add-label x --add-label y --remove-label l00
+@FULL -- update zz-7 --add-label x --add-label y --title New
+@FULL -- --no-db update zz-7 --add-label x --add-label y
+@FULL -- update zz-7 --add-label x --add-label y --no-auto-flush
+@FULL -- update zz-7 --add-label x --add-label y + update zz-1 --title Next
+@FULL -- update zz-7 --add-label x --add-label y + show zz-7 --json
+@FULL -- update zz-7 --add-label x --add-label y + sync --flush-only
+@FULL -- update zz-7 --add-label x --add-label y --actor me --format toon
+@FULL -- label add zz-7 -l x -l y
+@FULL -- label add zz-7 -l x,y --json
+@FULL -- label add zz-1 zz-7 zz-2 -l x,y
+@FULL -- label add zz-7 zz-1 -l x,y
+@FULL -- label add zz-7 zz-1 -l l00,x,y,z
+@FULL -- label add zz-7 -l l00,l01
+@FULL -- --no-db label add zz-7 -l x,y
+@FULL -- label add zz-7 -l x,y + label add zz-1 later
+@FULL -- label add zz-7 -l x,y --quiet
+@FULL -- label add zz-7 -l x,y --format toon
+@FULL -- label add zz-7 -l x,y --no-auto-flush + list --json
+@TOMB -- label add zz-1 zz-8 urgent
+@TOMB -- label add zz-1 zz-8 urgent --json
+@TOMB -- label add zz-1 zz-2 zz-8 zz-3 -l a,b
+@TOMB -- label remove zz-1 zz-8 urgent
+@TOMB @FULL -- label remove zz-7 zz-8 l00
+@TOMB @FULL -- label remove zz-7 zz-8 -l l00,l01 + show zz-7 --json
+@TOMB @FULL -- label add zz-1 zz-7 -l l62,l61,q,r + label list zz-1
+@TOMB -- label add zz-8 zz-1 urgent
+@TOMB -- --no-db label add zz-1 zz-8 urgent
+@TOMB -- update zz-1 --title New --parent zz-8
+@TOMB -- update zz-1 --title New --parent zz-8 --json
+@TOMB -- update zz-1 --title New --parent zz-8 --json + show zz-1 --json
+@TOMB -- update zz-1 zz-3 --title New --parent zz-8
+@TOMB -- update zz-1 zz-3 --priority 0 --add-label q --parent zz-8
+@TOMB -- update zz-1 --add-label q --parent zz-8
+@TOMB -- update zz-1 --status in_progress --parent zz-8
+@TOMB -- update zz-2 --status in_progress --parent zz-8
+@TOMB -- update zz-1 --status blocked --parent zz-8 + ready --json
+@TOMB -- update zz-1 --claim --parent zz-8 --actor me
+@TOMB -- update zz-1 --title New --transition-comment why --status in_progress --parent zz-8
+@TOMB -- update zz-1 --title First --parent zz-8
+@TOMB -- update zz-1 --parent zz-8
+@TOMB -- update zz-1 zz-2 --parent zz-8 --json
+@TOMB -- --no-db update zz-1 --title New --parent zz-8
+@TOMB -- update zz-1 --title New --parent zz-8 --no-auto-flush
+@TOMB -- update zz-1 --title New --parent zz-8 + update zz-2 --title Other
+@TOMB -- update zz-1 --title New --parent zz-8 --quiet
+@TOMB -- update zz-1 --title New --parent zz-8 --format toon
+@TOMB -- update zz-1 --append-notes more --parent zz-8
+@TOMB -- update zz-1 --set-labels a,b --parent zz-8
+@TOMB @KID -- update zz-9 --parent zz-8
+@TOMB @KID -- update zz-9 --parent zz-8 --title New
+@TOMB @KID -- update zz-9 zz-1 --parent zz-8 --title New
+@TOMB @KID -- update zz-1 zz-9 --parent zz-8 --title New
+@TOMB @KID -- update zz-9 zz-1 --parent zz-8
+@TOMB @KID -- --no-db update zz-9 --parent zz-8 --title New
+@TOMB @KID -- update zz-9 --parent zz-8 --json
+-- update zz-1 --due +3000000d
+-- update zz-1 --due +3000000d --json
+-- update zz-1 --defer +3000000d --json
+-- update zz-1 --due +3000000d --defer +3100000d --json
+-- update zz-1 --due +3000000d --defer +1d --title New --json
+-- update zz-1 --due -800000d --json
+-- update zz-1 zz-3 --due +3000000d --json
+-- update zz-1 zz-3 --due +3000000d --parent zz-2
+-- update zz-1 --due +3000000d --parent zz-3
+-- update zz-1 --due +3000000d --status in_progress
+-- update zz-1 --due +3000000d + show zz-1
+-- update zz-1 --due +3000000d + show zz-1 --json
+-- update zz-1 --due +3000000d + list
+-- update zz-1 --due +3000000d + list --json
+-- update zz-1 --due +3000000d + ready
+-- update zz-1 --due +3000000d + update zz-1 --title New
+-- update zz-1 --due +3000000d + update zz-1 --due ""
+-- update zz-1 --due +3000000d + update zz-2 --title New
+-- update zz-1 --due +3000000d + sync --flush-only
+-- update zz-1 --due +3000000d + close zz-1
+-- update zz-1 --due +3000000d + comments add zz-1 hello
+-- --no-db update zz-1 --due +3000000d
+-- update zz-1 --due +3000000d --title New --add-label q
+-- update zz-1 --due +3000000d --add-label q --parent zz-3 --json
+-- update zz-1 --due +3000000d + sync --import-only
+-- update zz-1 --due +3000000d + stats --json
+-- update zz-1 --due +3000000d + search First
+-- update zz-1 --due +3000000d + blocked --json
+-- update zz-1 --due +3000000d + dep list zz-1
+-- update zz-1 --due +3000000d + dep tree zz-2
+-- update zz-1 --due +3000000d + delete zz-1
+-- update zz-1 --due +3000000d + label add zz-1 later
+-- update zz-1 --due +3000000d + dep add zz-3 zz-1
+-- update zz-1 --due +3000000d + epic status
+-- update zz-1 --due +3000000d + comments list zz-1
+-- update zz-1 --due +3000000d + defer zz-1 --until +1d
+-- update zz-1 --due +3000000d + undefer zz-1
+-- update zz-1 --due +3000000d + reopen zz-3
+-- update zz-1 --due +3000000d + create Another --parent zz-2
+-- update zz-1 --due +3000000d + q Another
+-- update zz-1 --due +3000000d + stale
+-- update zz-1 --due +3000000d + count
+-- update zz-1 --due +3000000d + graph zz-1
+-- update zz-1 --due +3000000d + lint
+@TOMB -- update zz-1 --status in_progress --parent zz-8 + ready --json
+@TOMB -- update zz-1 --status in_progress --parent zz-8 + update zz-1 --title New
+@TOMB -- update zz-1 --status in_progress --parent zz-8 + sync --flush-only
+@TOMB -- update zz-1 zz-2 --status blocked --title T --parent zz-8
+@TOMB -- update zz-3 --status open --parent zz-8
+@TOMB -- update zz-1 --claim --parent zz-8 --add-label q --actor me
+@TOMB -- update zz-1 --due +3000000d --parent zz-8
+@TOMB -- --no-db update zz-1 --due +3000000d --parent zz-8
+-- update zz-1 zz-3 --due +3000000d --title X --parent zz-2
+-- update zz-1 --due +3000000d --status in_progress --transition-comment why
+-- update zz-1 --due +3000000d --title New --remove-label q
+-- update zz-1 --due +3000000d --title New --set-labels a,b
+-- update zz-1 --due +3000000d --title New --set-labels ""
+-- update zz-1 --due +3000000d --claim --actor me
+-- update zz-1 --due +3000000d --estimate 5 --priority 0 --json
+-- update zz-1 --description shorter --transition-comment x
+-- update zz-2 --description "Another text of it" --transition-comment x
+-- update zz-2 zz-2 --description "Another text of it"
+-- update zz-2 --description "Another text of it" --add-label a --set-labels b
+-- update zz-2 --description "Another text of it" --if-unchanged 2024-01-01T00:00:00Z
+-- update zz-2 --description "Another text of it" --claim --actor me
+-- update zz-2 --description "Another text of it" --estimate -4
+-- update zz-2 --description "Another text of it" --due +3000000d
+@TOMB -- update zz-2 --description "Another text of it" --parent zz-8
+@TOMB -- --no-db update zz-2 --description "Another text of it" --parent zz-8
+@TOMB -- update zz-2 --description "Another text of it" --parent zz-8 --json
+-- --no-db update zz-2 --description "Another text of it" --estimate -4
+-- --no-db update zz-2 --description "Another text of it" --due +3000000d
+-- update zz-2 --description "Another text of it" --external-ref "a b"
+-- update zz-1 zz-2 --description "Another text of it" --external-ref gh-1
+@CAP --add '{"id":"ZZ-Ab1","title":"T ZZ-Ab1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"ZZ-cd2","title":"T ZZ-cd2","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"ZZ-cd2","depends_on_id":"ZZ-Ab1","type":"blocks","created_at":"2026-01-02T03:04:05Z","created_by":"x"}]}' --add '{"id":"zz-EF3.1","title":"T zz-EF3.1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-éé4","title":"T zz-éé4","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}'
+@TWO --add '{"id":"zz-AB1","title":"T zz-AB1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-ab1","title":"T zz-ab1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-xab","title":"T zz-xab","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-ABx","title":"T zz-ABx","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"ab1","title":"T ab1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}'
+@DOT --add '{"id":"zz-ab.1","title":"T zz-ab.1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-AB.1","title":"T zz-AB.1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-ab.1.2","title":"T zz-ab.1.2","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"a-b-c.1","title":"T a-b-c.1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"A-b-c.2","title":"T A-b-c.2","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}'
+@CAP -- show ZZ-Ab1 --json --no-db
+@CAP -- show ZZ-Ab1 --json
+@CAP -- show ZZ-Ab1 --no-db
+@CAP -- show ZZ-Ab1
+@CAP -- show zz-ab1 --json --no-db
+@CAP -- show zz-ab1 --json
+@CAP -- show zz-ab1 --no-db
+@CAP -- show zz-ab1
+@CAP -- show ZZ-cd2 --json --no-db
+@CAP -- show ZZ-cd2 --json
+@CAP -- show ZZ-cd2 --no-db
+@CAP -- show ZZ-cd2
+@CAP -- show cd2 --json --no-db
+@CAP -- show cd2 --json
+@CAP -- show cd2 --no-db
+@CAP -- show cd2
+@CAP -- show CD2 --json --no-db
+@CAP -- show CD2 --json
+@CAP -- show CD2 --no-db
+@CAP -- show CD2
+@CAP -- show EF3.1 --json --no-db
+@CAP -- show EF3.1 --json
+@CAP -- show EF3.1 --no-db
+@CAP -- show EF3.1
+@CAP -- show ef3.1 --json --no-db
+@CAP -- show ef3.1 --json
+@CAP -- show ef3.1 --no-db
+@CAP -- show ef3.1
+@CAP -- show zz-éé4 --json --no-db
+@CAP -- show zz-éé4 --json
+@CAP -- show zz-éé4 --no-db
+@CAP -- show zz-éé4
+@CAP -- show ÉÉ4 --json --no-db
+@CAP -- show ÉÉ4 --json
+@CAP -- show ÉÉ4 --no-db
+@CAP -- show ÉÉ4
+@CAP -- show éé --json --no-db
+@CAP -- show éé --json
+@CAP -- show éé --no-db
+@CAP -- show éé
+@CAP -- show b1 --json --no-db
+@CAP -- show b1 --json
+@CAP -- show b1 --no-db
+@CAP -- show b1
+@CAP -- comments list ZZ-Ab1 --json
+@CAP -- comments list ZZ-Ab1 --json --no-db
+@CAP -- dep list ZZ-Ab1 --json
+@CAP -- dep list ZZ-Ab1 --json --no-db
+@CAP -- dep tree ZZ-Ab1
+@CAP -- dep tree ZZ-Ab1 --no-db
+@CAP -- label list ZZ-Ab1 --json
+@CAP -- label list ZZ-Ab1 --json --no-db
+@CAP -- graph ZZ-Ab1 --json
+@CAP -- graph ZZ-Ab1 --json --no-db
+@CAP -- history ZZ-Ab1
+@CAP -- history ZZ-Ab1 --no-db
+@CAP -- update ZZ-Ab1 --title new --json
+@CAP -- close ZZ-Ab1 --json
+@CAP -- comments add ZZ-Ab1 hello --json
+@CAP -- label add ZZ-Ab1 l1
+@CAP -- delete ZZ-Ab1 --force --json
+@CAP -- dep add zz-1 ZZ-Ab1 --json
+@CAP -- defer ZZ-Ab1 --until 2030-01-01 --json
+@CAP -- reopen ZZ-Ab1
+@CAP -- create kid --parent ZZ-Ab1 --json
+@CAP -- comments list zz-ab1 --json
+@CAP -- comments list zz-ab1 --json --no-db
+@CAP -- dep list zz-ab1 --json
+@CAP -- dep list zz-ab1 --json --no-db
+@CAP -- dep tree zz-ab1
+@CAP -- dep tree zz-ab1 --no-db
+@CAP -- label list zz-ab1 --json
+@CAP -- label list zz-ab1 --json --no-db
+@CAP -- graph zz-ab1 --json
+@CAP -- graph zz-ab1 --json --no-db
+@CAP -- history zz-ab1
+@CAP -- history zz-ab1 --no-db
+@CAP -- update zz-ab1 --title new --json
+@CAP -- close zz-ab1 --json
+@CAP -- comments add zz-ab1 hello --json
+@CAP -- label add zz-ab1 l1
+@CAP -- delete zz-ab1 --force --json
+@CAP -- dep add zz-1 zz-ab1 --json
+@CAP -- defer zz-ab1 --until 2030-01-01 --json
+@CAP -- reopen zz-ab1
+@CAP -- create kid --parent zz-ab1 --json
+@CAP -- comments list ZZ-cd2 --json
+@CAP -- comments list ZZ-cd2 --json --no-db
+@CAP -- dep list ZZ-cd2 --json
+@CAP -- dep list ZZ-cd2 --json --no-db
+@CAP -- dep tree ZZ-cd2
+@CAP -- dep tree ZZ-cd2 --no-db
+@CAP -- label list ZZ-cd2 --json
+@CAP -- label list ZZ-cd2 --json --no-db
+@CAP -- graph ZZ-cd2 --json
+@CAP -- graph ZZ-cd2 --json --no-db
+@CAP -- history ZZ-cd2
+@CAP -- history ZZ-cd2 --no-db
+@CAP -- update ZZ-cd2 --title new --json
+@CAP -- close ZZ-cd2 --json
+@CAP -- comments add ZZ-cd2 hello --json
+@CAP -- label add ZZ-cd2 l1
+@CAP -- delete ZZ-cd2 --force --json
+@CAP -- dep add zz-1 ZZ-cd2 --json
+@CAP -- defer ZZ-cd2 --until 2030-01-01 --json
+@CAP -- reopen ZZ-cd2
+@CAP -- create kid --parent ZZ-cd2 --json
+@CAP -- comments list cd2 --json
+@CAP -- comments list cd2 --json --no-db
+@CAP -- dep list cd2 --json
+@CAP -- dep list cd2 --json --no-db
+@CAP -- dep tree cd2
+@CAP -- dep tree cd2 --no-db
+@CAP -- label list cd2 --json
+@CAP -- label list cd2 --json --no-db
+@CAP -- graph cd2 --json
+@CAP -- graph cd2 --json --no-db
+@CAP -- history cd2
+@CAP -- history cd2 --no-db
+@CAP -- update cd2 --title new --json
+@CAP -- close cd2 --json
+@CAP -- comments add cd2 hello --json
+@CAP -- label add cd2 l1
+@CAP -- delete cd2 --force --json
+@CAP -- dep add zz-1 cd2 --json
+@CAP -- defer cd2 --until 2030-01-01 --json
+@CAP -- reopen cd2
+@CAP -- create kid --parent cd2 --json
+@CAP -- comments list CD2 --json
+@CAP -- comments list CD2 --json --no-db
+@CAP -- dep list CD2 --json
+@CAP -- dep list CD2 --json --no-db
+@CAP -- dep tree CD2
+@CAP -- dep tree CD2 --no-db
+@CAP -- label list CD2 --json
+@CAP -- label list CD2 --json --no-db
+@CAP -- graph CD2 --json
+@CAP -- graph CD2 --json --no-db
+@CAP -- history CD2
+@CAP -- history CD2 --no-db
+@CAP -- update CD2 --title new --json
+@CAP -- close CD2 --json
+@CAP -- comments add CD2 hello --json
+@CAP -- label add CD2 l1
+@CAP -- delete CD2 --force --json
+@CAP -- dep add zz-1 CD2 --json
+@CAP -- defer CD2 --until 2030-01-01 --json
+@CAP -- reopen CD2
+@CAP -- create kid --parent CD2 --json
+@CAP -- comments list EF3.1 --json
+@CAP -- comments list EF3.1 --json --no-db
+@CAP -- dep list EF3.1 --json
+@CAP -- dep list EF3.1 --json --no-db
+@CAP -- dep tree EF3.1
+@CAP -- dep tree EF3.1 --no-db
+@CAP -- label list EF3.1 --json
+@CAP -- label list EF3.1 --json --no-db
+@CAP -- graph EF3.1 --json
+@CAP -- graph EF3.1 --json --no-db
+@CAP -- history EF3.1
+@CAP -- history EF3.1 --no-db
+@CAP -- update EF3.1 --title new --json
+@CAP -- close EF3.1 --json
+@CAP -- comments add EF3.1 hello --json
+@CAP -- label add EF3.1 l1
+@CAP -- delete EF3.1 --force --json
+@CAP -- dep add zz-1 EF3.1 --json
+@CAP -- defer EF3.1 --until 2030-01-01 --json
+@CAP -- reopen EF3.1
+@CAP -- create kid --parent EF3.1 --json
+@CAP -- update ZZ-Ab1 --title new --json --no-db
+@CAP -- close ZZ-Ab1 --json --no-db
+@CAP -- comments add ZZ-Ab1 hello --json --no-db
+@CAP -- label add ZZ-Ab1 l1 --no-db
+@CAP -- delete ZZ-Ab1 --force --json --no-db
+@CAP -- dep add zz-1 ZZ-Ab1 --json --no-db
+@CAP -- defer ZZ-Ab1 --until 2030-01-01 --json --no-db
+@CAP -- reopen ZZ-Ab1 --no-db
+@CAP -- create kid --parent ZZ-Ab1 --json --no-db
+@CAP -- update zz-ab1 --title new --json --no-db
+@CAP -- close zz-ab1 --json --no-db
+@CAP -- comments add zz-ab1 hello --json --no-db
+@CAP -- label add zz-ab1 l1 --no-db
+@CAP -- delete zz-ab1 --force --json --no-db
+@CAP -- dep add zz-1 zz-ab1 --json --no-db
+@CAP -- defer zz-ab1 --until 2030-01-01 --json --no-db
+@CAP -- reopen zz-ab1 --no-db
+@CAP -- create kid --parent zz-ab1 --json --no-db
+@CAP -- update ZZ-cd2 --title new --json --no-db
+@CAP -- close ZZ-cd2 --json --no-db
+@CAP -- comments add ZZ-cd2 hello --json --no-db
+@CAP -- label add ZZ-cd2 l1 --no-db
+@CAP -- delete ZZ-cd2 --force --json --no-db
+@CAP -- dep add zz-1 ZZ-cd2 --json --no-db
+@CAP -- defer ZZ-cd2 --until 2030-01-01 --json --no-db
+@CAP -- reopen ZZ-cd2 --no-db
+@CAP -- create kid --parent ZZ-cd2 --json --no-db
+@TWO -- show zz-AB1 --json --no-db
+@TWO -- show zz-AB1 --json
+@TWO -- show zz-AB1 --no-db
+@TWO -- show zz-AB1
+@TWO -- show zz-ab1 --json --no-db
+@TWO -- show zz-ab1 --json
+@TWO -- show zz-ab1 --no-db
+@TWO -- show zz-ab1
+@TWO -- show AB1 --json --no-db
+@TWO -- show AB1 --json
+@TWO -- show AB1 --no-db
+@TWO -- show AB1
+@TWO -- show ab1 --json --no-db
+@TWO -- show ab1 --json
+@TWO -- show ab1 --no-db
+@TWO -- show ab1
+@TWO -- show ab --json --no-db
+@TWO -- show ab --json
+@TWO -- show ab --no-db
+@TWO -- show ab
+@TWO -- show ABX --json --no-db
+@TWO -- show ABX --json
+@TWO -- show ABX --no-db
+@TWO -- show ABX
+@TWO -- show abx --json --no-db
+@TWO -- show abx --json
+@TWO -- show abx --no-db
+@TWO -- show abx
+@TWO -- show xAB --json --no-db
+@TWO -- show xAB --json
+@TWO -- show xAB --no-db
+@TWO -- show xAB
+@TWO -- comments list zz-AB1 --json
+@TWO -- comments list zz-AB1 --json --no-db
+@TWO -- dep list zz-AB1 --json
+@TWO -- dep list zz-AB1 --json --no-db
+@TWO -- dep tree zz-AB1
+@TWO -- dep tree zz-AB1 --no-db
+@TWO -- label list zz-AB1 --json
+@TWO -- label list zz-AB1 --json --no-db
+@TWO -- graph zz-AB1 --json
+@TWO -- graph zz-AB1 --json --no-db
+@TWO -- history zz-AB1
+@TWO -- history zz-AB1 --no-db
+@TWO -- update zz-AB1 --title new --json
+@TWO -- close zz-AB1 --json
+@TWO -- comments add zz-AB1 hello --json
+@TWO -- label add zz-AB1 l1
+@TWO -- delete zz-AB1 --force --json
+@TWO -- dep add zz-1 zz-AB1 --json
+@TWO -- defer zz-AB1 --until 2030-01-01 --json
+@TWO -- comments list zz-ab1 --json
+@TWO -- comments list zz-ab1 --json --no-db
+@TWO -- dep list zz-ab1 --json
+@TWO -- dep list zz-ab1 --json --no-db
+@TWO -- dep tree zz-ab1
+@TWO -- dep tree zz-ab1 --no-db
+@TWO -- label list zz-ab1 --json
+@TWO -- label list zz-ab1 --json --no-db
+@TWO -- graph zz-ab1 --json
+@TWO -- graph zz-ab1 --json --no-db
+@TWO -- history zz-ab1
+@TWO -- history zz-ab1 --no-db
+@TWO -- update zz-ab1 --title new --json
+@TWO -- close zz-ab1 --json
+@TWO -- comments add zz-ab1 hello --json
+@TWO -- label add zz-ab1 l1
+@TWO -- delete zz-ab1 --force --json
+@TWO -- dep add zz-1 zz-ab1 --json
+@TWO -- defer zz-ab1 --until 2030-01-01 --json
+@TWO -- comments list AB1 --json
+@TWO -- comments list AB1 --json --no-db
+@TWO -- dep list AB1 --json
+@TWO -- dep list AB1 --json --no-db
+@TWO -- dep tree AB1
+@TWO -- dep tree AB1 --no-db
+@TWO -- label list AB1 --json
+@TWO -- label list AB1 --json --no-db
+@TWO -- graph AB1 --json
+@TWO -- graph AB1 --json --no-db
+@TWO -- history AB1
+@TWO -- history AB1 --no-db
+@TWO -- update AB1 --title new --json
+@TWO -- close AB1 --json
+@TWO -- comments add AB1 hello --json
+@TWO -- label add AB1 l1
+@TWO -- delete AB1 --force --json
+@TWO -- dep add zz-1 AB1 --json
+@TWO -- defer AB1 --until 2030-01-01 --json
+@TWO -- comments list ab1 --json
+@TWO -- comments list ab1 --json --no-db
+@TWO -- dep list ab1 --json
+@TWO -- dep list ab1 --json --no-db
+@TWO -- dep tree ab1
+@TWO -- dep tree ab1 --no-db
+@TWO -- label list ab1 --json
+@TWO -- label list ab1 --json --no-db
+@TWO -- graph ab1 --json
+@TWO -- graph ab1 --json --no-db
+@TWO -- history ab1
+@TWO -- history ab1 --no-db
+@TWO -- update ab1 --title new --json
+@TWO -- close ab1 --json
+@TWO -- comments add ab1 hello --json
+@TWO -- label add ab1 l1
+@TWO -- delete ab1 --force --json
+@TWO -- dep add zz-1 ab1 --json
+@TWO -- defer ab1 --until 2030-01-01 --json
+@TWO -- comments list ab --json
+@TWO -- comments list ab --json --no-db
+@TWO -- dep list ab --json
+@TWO -- dep list ab --json --no-db
+@TWO -- dep tree ab
+@TWO -- dep tree ab --no-db
+@TWO -- label list ab --json
+@TWO -- label list ab --json --no-db
+@TWO -- graph ab --json
+@TWO -- graph ab --json --no-db
+@TWO -- history ab
+@TWO -- history ab --no-db
+@TWO -- update ab --title new --json
+@TWO -- close ab --json
+@TWO -- comments add ab hello --json
+@TWO -- label add ab l1
+@TWO -- delete ab --force --json
+@TWO -- dep add zz-1 ab --json
+@TWO -- defer ab --until 2030-01-01 --json
+@TWO -- comments list ABX --json
+@TWO -- comments list ABX --json --no-db
+@TWO -- dep list ABX --json
+@TWO -- dep list ABX --json --no-db
+@TWO -- dep tree ABX
+@TWO -- dep tree ABX --no-db
+@TWO -- label list ABX --json
+@TWO -- label list ABX --json --no-db
+@TWO -- graph ABX --json
+@TWO -- graph ABX --json --no-db
+@TWO -- history ABX
+@TWO -- history ABX --no-db
+@TWO -- update ABX --title new --json
+@TWO -- close ABX --json
+@TWO -- comments add ABX hello --json
+@TWO -- label add ABX l1
+@TWO -- delete ABX --force --json
+@TWO -- dep add zz-1 ABX --json
+@TWO -- defer ABX --until 2030-01-01 --json
+@TWO -- update zz-AB1 --title new --json --no-db
+@TWO -- close zz-AB1 --json --no-db
+@TWO -- comments add zz-AB1 hello --json --no-db
+@TWO -- label add zz-AB1 l1 --no-db
+@TWO -- delete zz-AB1 --force --json --no-db
+@TWO -- dep add zz-1 zz-AB1 --json --no-db
+@TWO -- defer zz-AB1 --until 2030-01-01 --json --no-db
+@TWO -- reopen zz-AB1 --no-db
+@TWO -- create kid --parent zz-AB1 --json --no-db
+@TWO -- update zz-ab1 --title new --json --no-db
+@TWO -- close zz-ab1 --json --no-db
+@TWO -- comments add zz-ab1 hello --json --no-db
+@TWO -- label add zz-ab1 l1 --no-db
+@TWO -- delete zz-ab1 --force --json --no-db
+@TWO -- dep add zz-1 zz-ab1 --json --no-db
+@TWO -- defer zz-ab1 --until 2030-01-01 --json --no-db
+@TWO -- reopen zz-ab1 --no-db
+@TWO -- create kid --parent zz-ab1 --json --no-db
+@TWO -- update AB1 --title new --json --no-db
+@TWO -- close AB1 --json --no-db
+@TWO -- comments add AB1 hello --json --no-db
+@TWO -- label add AB1 l1 --no-db
+@TWO -- delete AB1 --force --json --no-db
+@TWO -- dep add zz-1 AB1 --json --no-db
+@TWO -- defer AB1 --until 2030-01-01 --json --no-db
+@TWO -- reopen AB1 --no-db
+@TWO -- create kid --parent AB1 --json --no-db
+@DOT -- show zz-ab.1 --json --no-db
+@DOT -- show zz-ab.1 --json
+@DOT -- show zz-ab.1 --no-db
+@DOT -- show zz-ab.1
+@DOT -- show ZZ-AB.1 --json --no-db
+@DOT -- show ZZ-AB.1 --json
+@DOT -- show ZZ-AB.1 --no-db
+@DOT -- show ZZ-AB.1
+@DOT -- show ab.1 --json --no-db
+@DOT -- show ab.1 --json
+@DOT -- show ab.1 --no-db
+@DOT -- show ab.1
+@DOT -- show AB --json
+@DOT -- show AB --no-db
+@DOT -- show AB
+@DOT -- show b.1 --json --no-db
+@DOT -- show b.1 --json
+@DOT -- show b.1 --no-db
+@DOT -- show b.1
+@DOT -- show b.2 --json --no-db
+@DOT -- show b.2 --json
+@DOT -- show b.2 --no-db
+@DOT -- show b.2
+@DOT -- show 1.2 --json --no-db
+@DOT -- show 1.2 --json
+@DOT -- show 1.2 --no-db
+@DOT -- show 1.2
+@DOT -- show ab.1.2 --json --no-db
+@DOT -- show ab.1.2 --json
+@DOT -- show ab.1.2 --no-db
+@DOT -- show ab.1.2
+@DOT -- show a-b-c.1 --json --no-db
+@DOT -- show a-b-c.1 --json
+@DOT -- show a-b-c.1 --no-db
+@DOT -- show a-b-c.1
+@DOT -- show A-b-c.2 --json --no-db
+@DOT -- show A-b-c.2 --json
+@DOT -- show A-b-c.2 --no-db
+@DOT -- show A-b-c.2
+@DOT -- show c.2 --json --no-db
+@DOT -- show c.2 --json
+@DOT -- show c.2 --no-db
+@DOT -- show c.2
+@DOT -- comments list zz-ab.1 --json
+@DOT -- comments list zz-ab.1 --json --no-db
+@DOT -- dep list zz-ab.1 --json
+@DOT -- dep list zz-ab.1 --json --no-db
+@DOT -- dep tree zz-ab.1
+@DOT -- dep tree zz-ab.1 --no-db
+@DOT -- label list zz-ab.1 --json
+@DOT -- label list zz-ab.1 --json --no-db
+@DOT -- graph zz-ab.1 --json
+@DOT -- graph zz-ab.1 --json --no-db
+@DOT -- history zz-ab.1
+@DOT -- history zz-ab.1 --no-db
+@DOT -- update zz-ab.1 --title new --json
+@DOT -- close zz-ab.1 --json
+@DOT -- comments add zz-ab.1 hello --json
+@DOT -- label add zz-ab.1 l1
+@DOT -- delete zz-ab.1 --force --json
+@DOT -- dep add zz-1 zz-ab.1 --json
+@DOT -- defer zz-ab.1 --until 2030-01-01 --json
+@DOT -- comments list ZZ-AB.1 --json
+@DOT -- comments list ZZ-AB.1 --json --no-db
+@DOT -- dep list ZZ-AB.1 --json
+@DOT -- dep list ZZ-AB.1 --json --no-db
+@DOT -- dep tree ZZ-AB.1
+@DOT -- dep tree ZZ-AB.1 --no-db
+@DOT -- label list ZZ-AB.1 --json
+@DOT -- label list ZZ-AB.1 --json --no-db
+@DOT -- graph ZZ-AB.1 --json
+@DOT -- graph ZZ-AB.1 --json --no-db
+@DOT -- history ZZ-AB.1
+@DOT -- history ZZ-AB.1 --no-db
+@DOT -- update ZZ-AB.1 --title new --json
+@DOT -- close ZZ-AB.1 --json
+@DOT -- comments add ZZ-AB.1 hello --json
+@DOT -- label add ZZ-AB.1 l1
+@DOT -- delete ZZ-AB.1 --force --json
+@DOT -- dep add zz-1 ZZ-AB.1 --json
+@DOT -- defer ZZ-AB.1 --until 2030-01-01 --json
+@DOT -- comments list ab.1 --json
+@DOT -- comments list ab.1 --json --no-db
+@DOT -- dep list ab.1 --json
+@DOT -- dep list ab.1 --json --no-db
+@DOT -- dep tree ab.1
+@DOT -- dep tree ab.1 --no-db
+@DOT -- label list ab.1 --json
+@DOT -- label list ab.1 --json --no-db
+@DOT -- graph ab.1 --json
+@DOT -- graph ab.1 --json --no-db
+@DOT -- history ab.1
+@DOT -- history ab.1 --no-db
+@DOT -- update ab.1 --title new --json
+@DOT -- close ab.1 --json
+@DOT -- comments add ab.1 hello --json
+@DOT -- label add ab.1 l1
+@DOT -- delete ab.1 --force --json
+@DOT -- dep add zz-1 ab.1 --json
+@DOT -- defer ab.1 --until 2030-01-01 --json
+@DOT -- comments list AB --json
+@DOT -- comments list AB --json --no-db
+@DOT -- dep list AB --json
+@DOT -- dep list AB --json --no-db
+@DOT -- dep tree AB
+@DOT -- dep tree AB --no-db
+@DOT -- label list AB --json
+@DOT -- label list AB --json --no-db
+@DOT -- graph AB --json
+@DOT -- graph AB --json --no-db
+@DOT -- history AB
+@DOT -- history AB --no-db
+@DOT -- update AB --title new --json
+@DOT -- close AB --json
+@DOT -- comments add AB hello --json
+@DOT -- label add AB l1
+@DOT -- delete AB --force --json
+@DOT -- dep add zz-1 AB --json
+@DOT -- defer AB --until 2030-01-01 --json
+@DOT -- comments list b.1 --json
+@DOT -- comments list b.1 --json --no-db
+@DOT -- dep list b.1 --json
+@DOT -- dep list b.1 --json --no-db
+@DOT -- dep tree b.1
+@DOT -- dep tree b.1 --no-db
+@DOT -- label list b.1 --json
+@DOT -- label list b.1 --json --no-db
+@DOT -- graph b.1 --json
+@DOT -- graph b.1 --json --no-db
+@DOT -- history b.1
+@DOT -- history b.1 --no-db
+@DOT -- update b.1 --title new --json
+@DOT -- close b.1 --json
+@DOT -- comments add b.1 hello --json
+@DOT -- label add b.1 l1
+@DOT -- delete b.1 --force --json
+@DOT -- dep add zz-1 b.1 --json
+@DOT -- defer b.1 --until 2030-01-01 --json
+@DOT -- comments list b.2 --json
+@DOT -- comments list b.2 --json --no-db
+@DOT -- dep list b.2 --json
+@DOT -- dep list b.2 --json --no-db
+@DOT -- dep tree b.2
+@DOT -- dep tree b.2 --no-db
+@DOT -- label list b.2 --json
+@DOT -- label list b.2 --json --no-db
+@DOT -- graph b.2 --json
+@DOT -- graph b.2 --json --no-db
+@DOT -- history b.2
+@DOT -- history b.2 --no-db
+@DOT -- update b.2 --title new --json
+@DOT -- close b.2 --json
+@DOT -- comments add b.2 hello --json
+@DOT -- label add b.2 l1
+@DOT -- delete b.2 --force --json
+@DOT -- dep add zz-1 b.2 --json
+@DOT -- defer b.2 --until 2030-01-01 --json
+@DOT -- update zz-ab.1 --title new --json --no-db
+@DOT -- close zz-ab.1 --json --no-db
+@DOT -- comments add zz-ab.1 hello --json --no-db
+@DOT -- label add zz-ab.1 l1 --no-db
+@DOT -- delete zz-ab.1 --force --json --no-db
+@DOT -- dep add zz-1 zz-ab.1 --json --no-db
+@DOT -- defer zz-ab.1 --until 2030-01-01 --json --no-db
+@DOT -- reopen zz-ab.1 --no-db
+@DOT -- create kid --parent zz-ab.1 --json --no-db
+@DOT -- update ZZ-AB.1 --title new --json --no-db
+@DOT -- close ZZ-AB.1 --json --no-db
+@DOT -- comments add ZZ-AB.1 hello --json --no-db
+@DOT -- label add ZZ-AB.1 l1 --no-db
+@DOT -- delete ZZ-AB.1 --force --json --no-db
+@DOT -- dep add zz-1 ZZ-AB.1 --json --no-db
+@DOT -- defer ZZ-AB.1 --until 2030-01-01 --json --no-db
+@DOT -- reopen ZZ-AB.1 --no-db
+@DOT -- create kid --parent ZZ-AB.1 --json --no-db
+@DOT -- update ab.1 --title new --json --no-db
+@DOT -- close ab.1 --json --no-db
+@DOT -- comments add ab.1 hello --json --no-db
+@DOT -- label add ab.1 l1 --no-db
+@DOT -- delete ab.1 --force --json --no-db
+@DOT -- dep add zz-1 ab.1 --json --no-db
+@DOT -- defer ab.1 --until 2030-01-01 --json --no-db
+@DOT -- reopen ab.1 --no-db
+@DOT -- create kid --parent ab.1 --json --no-db
+@TWO2 --add '{"id":"zz-AB1","title":"T1","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"zz-ab1","title":"T2","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"ab1","title":"T3","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}' --add '{"id":"ab7","title":"T4","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}'
+@TWO2 -- show ab1 ab7 --no-db
+@TWO2 -- show ab7 ab1 --no-db --json
+@TWO2 -- show ab1 zz-1 --no-db --json
+@TWO2 -- show ab7 --no-db --json
+@TWO2 -- show ab1 nix --no-db --json
+@TWO2 -- show " " ab1 --no-db --json
+@TWO2 -- show ab1 2 --no-db --json
+@TWO2 -- show ab1 AB1 --json
+@TWO2 -- show ab1 --no-db --format toon
+--put '.beads/policy.yaml=a: [' -- list --json
+--put '.beads/policy.yaml=a: [' -- list --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- list --json
+--put '.beads/policy.yaml=a: [' -- ready
+--put '.beads/policy.yaml=a: [' -- ready --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- ready
+--put '.beads/policy.yaml=a: [' -- show zz-1
+--put '.beads/policy.yaml=a: [' -- show zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- show zz-1
+--put '.beads/policy.yaml=a: [' -- blocked
+--put '.beads/policy.yaml=a: [' -- blocked --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- blocked
+--put '.beads/policy.yaml=a: [' -- count
+--put '.beads/policy.yaml=a: [' -- count --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- count
+--put '.beads/policy.yaml=a: [' -- stats
+--put '.beads/policy.yaml=a: [' -- stats --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- stats
+--put '.beads/policy.yaml=a: [' -- search zz
+--put '.beads/policy.yaml=a: [' -- search zz --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- search zz
+--put '.beads/policy.yaml=a: [' -- stale
+--put '.beads/policy.yaml=a: [' -- stale --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- stale
+--put '.beads/policy.yaml=a: [' -- lint
+--put '.beads/policy.yaml=a: [' -- lint --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- lint
+--put '.beads/policy.yaml=a: [' -- graph zz-1 --json
+--put '.beads/policy.yaml=a: [' -- graph zz-1 --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- graph zz-1 --json
+--put '.beads/policy.yaml=a: [' -- graph --all
+--put '.beads/policy.yaml=a: [' -- graph --all --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- graph --all
+--put '.beads/policy.yaml=a: [' -- orphans
+--put '.beads/policy.yaml=a: [' -- orphans --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- orphans
+--put '.beads/policy.yaml=a: [' -- changelog
+--put '.beads/policy.yaml=a: [' -- changelog --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- changelog
+--put '.beads/policy.yaml=a: [' -- history zz-1
+--put '.beads/policy.yaml=a: [' -- history zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- history zz-1
+--put '.beads/policy.yaml=a: [' -- comments list zz-1
+--put '.beads/policy.yaml=a: [' -- comments list zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- comments list zz-1
+--put '.beads/policy.yaml=a: [' -- dep list zz-2
+--put '.beads/policy.yaml=a: [' -- dep list zz-2 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- dep list zz-2
+--put '.beads/policy.yaml=a: [' -- dep tree zz-2
+--put '.beads/policy.yaml=a: [' -- dep tree zz-2 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- dep tree zz-2
+--put '.beads/policy.yaml=a: [' -- dep cycles
+--put '.beads/policy.yaml=a: [' -- dep cycles --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- dep cycles
+--put '.beads/policy.yaml=a: [' -- label list zz-1
+--put '.beads/policy.yaml=a: [' -- label list zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- label list zz-1
+--put '.beads/policy.yaml=a: [' -- label list-all
+--put '.beads/policy.yaml=a: [' -- label list-all --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- label list-all
+--put '.beads/policy.yaml=a: [' -- query list
+--put '.beads/policy.yaml=a: [' -- query list --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- query list
+--put '.beads/policy.yaml=a: [' -- gate list
+--put '.beads/policy.yaml=a: [' -- gate list --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- gate list
+--put '.beads/policy.yaml=a: [' -- gate check zz-1
+--put '.beads/policy.yaml=a: [' -- gate check zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- gate check zz-1
+--put '.beads/policy.yaml=a: [' -- epic status
+--put '.beads/policy.yaml=a: [' -- epic status --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- epic status
+--put '.beads/policy.yaml=a: [' -- capacity
+--put '.beads/policy.yaml=a: [' -- capacity --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- capacity
+--put '.beads/policy.yaml=a: [' -- scheduler
+--put '.beads/policy.yaml=a: [' -- scheduler --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- scheduler
+--put '.beads/policy.yaml=a: [' -- coordination status
+--put '.beads/policy.yaml=a: [' -- coordination status --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- coordination status
+--put '.beads/policy.yaml=a: [' -- audit log zz-1
+--put '.beads/policy.yaml=a: [' -- audit log zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- audit log zz-1
+--put '.beads/policy.yaml=a: [' -- audit summary
+--put '.beads/policy.yaml=a: [' -- audit summary --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- audit summary
+--put '.beads/policy.yaml=a: [' -- where
+--put '.beads/policy.yaml=a: [' -- where --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- where
+--put '.beads/policy.yaml=a: [' -- info
+--put '.beads/policy.yaml=a: [' -- info --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- info
+--put '.beads/policy.yaml=a: [' -- config list
+--put '.beads/policy.yaml=a: [' -- config list --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- config list
+--put '.beads/policy.yaml=a: [' -- config get issue_prefix
+--put '.beads/policy.yaml=a: [' -- config get issue_prefix --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- config get issue_prefix
+--put '.beads/policy.yaml=a: [' -- version
+--put '.beads/policy.yaml=a: [' -- version --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- version
+--put '.beads/policy.yaml=a: [' -- history list
+--put '.beads/policy.yaml=a: [' -- history list --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- history list
+--put '.beads/policy.yaml=a: [' -- vcs-status
+--put '.beads/policy.yaml=a: [' -- vcs-status --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- vcs-status
+--put '.beads/policy.yaml=a: [' -- agents --check
+--put '.beads/policy.yaml=a: [' -- agents --check --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- agents --check
+--put '.beads/policy.yaml=a: [' -- sync --status --json
+--put '.beads/policy.yaml=a: [' -- sync --status --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --status --json
+--put '.beads/policy.yaml=a: [' -- sync --flush-only
+--put '.beads/policy.yaml=a: [' -- sync --flush-only --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --flush-only
+--put '.beads/policy.yaml=a: [' -- sync --import-only
+--put '.beads/policy.yaml=a: [' -- sync --import-only --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --import-only
+--put '.beads/policy.yaml=a: [' -- sync --merge
+--put '.beads/policy.yaml=a: [' -- sync --merge --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --merge
+--put '.beads/policy.yaml=a: [' -- sync --rebuild
+--put '.beads/policy.yaml=a: [' -- sync --rebuild --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --rebuild
+--put '.beads/policy.yaml=a: [' -- sync --witness --json
+--put '.beads/policy.yaml=a: [' -- sync --witness --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --witness --json
+--put '.beads/policy.yaml=a: [' -- sync --reconcile --dry-run
+--put '.beads/policy.yaml=a: [' -- sync --reconcile --dry-run --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --reconcile --dry-run
+--put '.beads/policy.yaml=a: [' -- sync --reconcile
+--put '.beads/policy.yaml=a: [' -- sync --reconcile --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --reconcile
+--put '.beads/policy.yaml=a: [' -- sync --rename-prefix
+--put '.beads/policy.yaml=a: [' -- sync --rename-prefix --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- sync --rename-prefix
+--put '.beads/policy.yaml=a: [' -- create new --parent zz-2 --json
+--put '.beads/policy.yaml=a: [' -- create new --parent zz-2 --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- create new --parent zz-2 --json
+--put '.beads/policy.yaml=a: [' -- q new
+--put '.beads/policy.yaml=a: [' -- q new --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- q new
+--put '.beads/policy.yaml=a: [' -- update zz-1 --title x --json
+--put '.beads/policy.yaml=a: [' -- update zz-1 --title x --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- update zz-1 --title x --json
+--put '.beads/policy.yaml=a: [' -- update zz-1 zz-2 --priority 1
+--put '.beads/policy.yaml=a: [' -- update zz-1 zz-2 --priority 1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- update zz-1 zz-2 --priority 1
+--put '.beads/policy.yaml=a: [' -- close zz-1 --json
+--put '.beads/policy.yaml=a: [' -- close zz-1 --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- close zz-1 --json
+--put '.beads/policy.yaml=a: [' -- reopen zz-1
+--put '.beads/policy.yaml=a: [' -- reopen zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- reopen zz-1
+--put '.beads/policy.yaml=a: [' -- delete zz-1 --force
+--put '.beads/policy.yaml=a: [' -- delete zz-1 --force --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- delete zz-1 --force
+--put '.beads/policy.yaml=a: [' -- defer zz-1 --until 2030-01-01
+--put '.beads/policy.yaml=a: [' -- defer zz-1 --until 2030-01-01 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- defer zz-1 --until 2030-01-01
+--put '.beads/policy.yaml=a: [' -- undefer zz-1
+--put '.beads/policy.yaml=a: [' -- undefer zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- undefer zz-1
+--put '.beads/policy.yaml=a: [' -- dep add zz-1 zz-3 --json
+--put '.beads/policy.yaml=a: [' -- dep add zz-1 zz-3 --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- dep add zz-1 zz-3 --json
+--put '.beads/policy.yaml=a: [' -- dep remove zz-2 zz-1
+--put '.beads/policy.yaml=a: [' -- dep remove zz-2 zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- dep remove zz-2 zz-1
+--put '.beads/policy.yaml=a: [' -- label add zz-1 l
+--put '.beads/policy.yaml=a: [' -- label add zz-1 l --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- label add zz-1 l
+--put '.beads/policy.yaml=a: [' -- label remove zz-1 l
+--put '.beads/policy.yaml=a: [' -- label remove zz-1 l --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- label remove zz-1 l
+--put '.beads/policy.yaml=a: [' -- label rename a b
+--put '.beads/policy.yaml=a: [' -- label rename a b --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- label rename a b
+--put '.beads/policy.yaml=a: [' -- comments add zz-1 hi --json
+--put '.beads/policy.yaml=a: [' -- comments add zz-1 hi --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- comments add zz-1 hi --json
+--put '.beads/policy.yaml=a: [' -- epic close-eligible
+--put '.beads/policy.yaml=a: [' -- epic close-eligible --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- epic close-eligible
+--put '.beads/policy.yaml=a: [' -- orphans --fix
+--put '.beads/policy.yaml=a: [' -- orphans --fix --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- orphans --fix
+--put '.beads/policy.yaml=a: [' -- query save n --status open
+--put '.beads/policy.yaml=a: [' -- query save n --status open --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- query save n --status open
+--put '.beads/policy.yaml=a: [' -- gate report zz-1 --gate g --pass
+--put '.beads/policy.yaml=a: [' -- gate report zz-1 --gate g --pass --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- gate report zz-1 --gate g --pass
+--put '.beads/policy.yaml=a: [' -- config set display.color never
+--put '.beads/policy.yaml=a: [' -- config set display.color never --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- config set display.color never
+--put '.beads/policy.yaml=a: [' -- capacity --json
+--put '.beads/policy.yaml=a: [' -- capacity --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' -- capacity --json
+--put '.beads/policy.yaml=a: [' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/policy.yaml=a: [' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --no-db
+--db --after --put '.beads/policy.yaml=a: [' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/policy.yaml=a: 1' -- list --json
+--put '.beads/policy.yaml=a: 1' -- list --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- list --json
+--put '.beads/policy.yaml=a: 1' -- ready
+--put '.beads/policy.yaml=a: 1' -- ready --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- ready
+--put '.beads/policy.yaml=a: 1' -- show zz-1
+--put '.beads/policy.yaml=a: 1' -- show zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- show zz-1
+--put '.beads/policy.yaml=a: 1' -- blocked
+--put '.beads/policy.yaml=a: 1' -- blocked --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- blocked
+--put '.beads/policy.yaml=a: 1' -- count
+--put '.beads/policy.yaml=a: 1' -- count --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- count
+--put '.beads/policy.yaml=a: 1' -- stats
+--put '.beads/policy.yaml=a: 1' -- stats --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- stats
+--put '.beads/policy.yaml=a: 1' -- search zz
+--put '.beads/policy.yaml=a: 1' -- search zz --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- search zz
+--put '.beads/policy.yaml=a: 1' -- stale
+--put '.beads/policy.yaml=a: 1' -- stale --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- stale
+--put '.beads/policy.yaml=a: 1' -- lint
+--put '.beads/policy.yaml=a: 1' -- lint --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- lint
+--put '.beads/policy.yaml=a: 1' -- graph zz-1 --json
+--put '.beads/policy.yaml=a: 1' -- graph zz-1 --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- graph zz-1 --json
+--put '.beads/policy.yaml=a: 1' -- graph --all
+--put '.beads/policy.yaml=a: 1' -- graph --all --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- graph --all
+--put '.beads/policy.yaml=a: 1' -- orphans
+--put '.beads/policy.yaml=a: 1' -- orphans --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- orphans
+--put '.beads/policy.yaml=a: 1' -- changelog
+--put '.beads/policy.yaml=a: 1' -- changelog --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- changelog
+--put '.beads/policy.yaml=a: 1' -- history zz-1
+--put '.beads/policy.yaml=a: 1' -- history zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- history zz-1
+--put '.beads/policy.yaml=a: 1' -- comments list zz-1
+--put '.beads/policy.yaml=a: 1' -- comments list zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- comments list zz-1
+--put '.beads/policy.yaml=a: 1' -- dep list zz-2
+--put '.beads/policy.yaml=a: 1' -- dep list zz-2 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- dep list zz-2
+--put '.beads/policy.yaml=a: 1' -- dep tree zz-2
+--put '.beads/policy.yaml=a: 1' -- dep tree zz-2 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- dep tree zz-2
+--put '.beads/policy.yaml=a: 1' -- dep cycles
+--put '.beads/policy.yaml=a: 1' -- dep cycles --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- dep cycles
+--put '.beads/policy.yaml=a: 1' -- label list zz-1
+--put '.beads/policy.yaml=a: 1' -- label list zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- label list zz-1
+--put '.beads/policy.yaml=a: 1' -- label list-all
+--put '.beads/policy.yaml=a: 1' -- label list-all --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- label list-all
+--put '.beads/policy.yaml=a: 1' -- query list
+--put '.beads/policy.yaml=a: 1' -- query list --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- query list
+--put '.beads/policy.yaml=a: 1' -- gate list
+--put '.beads/policy.yaml=a: 1' -- gate list --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- gate list
+--put '.beads/policy.yaml=a: 1' -- gate check zz-1
+--put '.beads/policy.yaml=a: 1' -- gate check zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- gate check zz-1
+--put '.beads/policy.yaml=a: 1' -- epic status
+--put '.beads/policy.yaml=a: 1' -- epic status --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- epic status
+--put '.beads/policy.yaml=a: 1' -- capacity
+--put '.beads/policy.yaml=a: 1' -- capacity --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- capacity
+--put '.beads/policy.yaml=a: 1' -- scheduler
+--put '.beads/policy.yaml=a: 1' -- scheduler --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- scheduler
+--put '.beads/policy.yaml=a: 1' -- coordination status
+--put '.beads/policy.yaml=a: 1' -- coordination status --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- coordination status
+--put '.beads/policy.yaml=a: 1' -- audit log zz-1
+--put '.beads/policy.yaml=a: 1' -- audit log zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- audit log zz-1
+--put '.beads/policy.yaml=a: 1' -- audit summary
+--put '.beads/policy.yaml=a: 1' -- audit summary --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- audit summary
+--put '.beads/policy.yaml=a: 1' -- where
+--put '.beads/policy.yaml=a: 1' -- where --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- where
+--put '.beads/policy.yaml=a: 1' -- info
+--put '.beads/policy.yaml=a: 1' -- info --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- info
+--put '.beads/policy.yaml=a: 1' -- config list
+--put '.beads/policy.yaml=a: 1' -- config list --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- config list
+--put '.beads/policy.yaml=a: 1' -- config get issue_prefix
+--put '.beads/policy.yaml=a: 1' -- config get issue_prefix --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- config get issue_prefix
+--put '.beads/policy.yaml=a: 1' -- version
+--put '.beads/policy.yaml=a: 1' -- version --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- version
+--put '.beads/policy.yaml=a: 1' -- history list
+--put '.beads/policy.yaml=a: 1' -- history list --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- history list
+--put '.beads/policy.yaml=a: 1' -- vcs-status
+--put '.beads/policy.yaml=a: 1' -- vcs-status --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- vcs-status
+--put '.beads/policy.yaml=a: 1' -- agents --check
+--put '.beads/policy.yaml=a: 1' -- agents --check --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- agents --check
+--put '.beads/policy.yaml=a: 1' -- sync --status --json
+--put '.beads/policy.yaml=a: 1' -- sync --status --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --status --json
+--put '.beads/policy.yaml=a: 1' -- sync --flush-only
+--put '.beads/policy.yaml=a: 1' -- sync --flush-only --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --flush-only
+--put '.beads/policy.yaml=a: 1' -- sync --import-only
+--put '.beads/policy.yaml=a: 1' -- sync --import-only --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --import-only
+--put '.beads/policy.yaml=a: 1' -- sync --merge
+--put '.beads/policy.yaml=a: 1' -- sync --merge --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --merge
+--put '.beads/policy.yaml=a: 1' -- sync --rebuild
+--put '.beads/policy.yaml=a: 1' -- sync --rebuild --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --rebuild
+--put '.beads/policy.yaml=a: 1' -- sync --witness --json
+--put '.beads/policy.yaml=a: 1' -- sync --witness --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --witness --json
+--put '.beads/policy.yaml=a: 1' -- sync --reconcile --dry-run
+--put '.beads/policy.yaml=a: 1' -- sync --reconcile --dry-run --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --reconcile --dry-run
+--put '.beads/policy.yaml=a: 1' -- sync --reconcile
+--put '.beads/policy.yaml=a: 1' -- sync --reconcile --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --reconcile
+--put '.beads/policy.yaml=a: 1' -- sync --rename-prefix
+--put '.beads/policy.yaml=a: 1' -- sync --rename-prefix --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- sync --rename-prefix
+--put '.beads/policy.yaml=a: 1' -- create new --parent zz-2 --json
+--put '.beads/policy.yaml=a: 1' -- create new --parent zz-2 --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- create new --parent zz-2 --json
+--put '.beads/policy.yaml=a: 1' -- q new
+--put '.beads/policy.yaml=a: 1' -- q new --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- q new
+--put '.beads/policy.yaml=a: 1' -- update zz-1 --title x --json
+--put '.beads/policy.yaml=a: 1' -- update zz-1 --title x --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- update zz-1 --title x --json
+--put '.beads/policy.yaml=a: 1' -- update zz-1 zz-2 --priority 1
+--put '.beads/policy.yaml=a: 1' -- update zz-1 zz-2 --priority 1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- update zz-1 zz-2 --priority 1
+--put '.beads/policy.yaml=a: 1' -- close zz-1 --json
+--put '.beads/policy.yaml=a: 1' -- close zz-1 --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- close zz-1 --json
+--put '.beads/policy.yaml=a: 1' -- reopen zz-1
+--put '.beads/policy.yaml=a: 1' -- reopen zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- reopen zz-1
+--put '.beads/policy.yaml=a: 1' -- delete zz-1 --force
+--put '.beads/policy.yaml=a: 1' -- delete zz-1 --force --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- delete zz-1 --force
+--put '.beads/policy.yaml=a: 1' -- defer zz-1 --until 2030-01-01
+--put '.beads/policy.yaml=a: 1' -- defer zz-1 --until 2030-01-01 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- defer zz-1 --until 2030-01-01
+--put '.beads/policy.yaml=a: 1' -- undefer zz-1
+--put '.beads/policy.yaml=a: 1' -- undefer zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- undefer zz-1
+--put '.beads/policy.yaml=a: 1' -- dep add zz-1 zz-3 --json
+--put '.beads/policy.yaml=a: 1' -- dep add zz-1 zz-3 --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- dep add zz-1 zz-3 --json
+--put '.beads/policy.yaml=a: 1' -- dep remove zz-2 zz-1
+--put '.beads/policy.yaml=a: 1' -- dep remove zz-2 zz-1 --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- dep remove zz-2 zz-1
+--put '.beads/policy.yaml=a: 1' -- label add zz-1 l
+--put '.beads/policy.yaml=a: 1' -- label add zz-1 l --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- label add zz-1 l
+--put '.beads/policy.yaml=a: 1' -- label remove zz-1 l
+--put '.beads/policy.yaml=a: 1' -- label remove zz-1 l --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- label remove zz-1 l
+--put '.beads/policy.yaml=a: 1' -- label rename a b
+--put '.beads/policy.yaml=a: 1' -- label rename a b --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- label rename a b
+--put '.beads/policy.yaml=a: 1' -- comments add zz-1 hi --json
+--put '.beads/policy.yaml=a: 1' -- comments add zz-1 hi --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- comments add zz-1 hi --json
+--put '.beads/policy.yaml=a: 1' -- epic close-eligible
+--put '.beads/policy.yaml=a: 1' -- epic close-eligible --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- epic close-eligible
+--put '.beads/policy.yaml=a: 1' -- orphans --fix
+--put '.beads/policy.yaml=a: 1' -- orphans --fix --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- orphans --fix
+--put '.beads/policy.yaml=a: 1' -- query save n --status open
+--put '.beads/policy.yaml=a: 1' -- query save n --status open --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- query save n --status open
+--put '.beads/policy.yaml=a: 1' -- gate report zz-1 --gate g --pass
+--put '.beads/policy.yaml=a: 1' -- gate report zz-1 --gate g --pass --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- gate report zz-1 --gate g --pass
+--put '.beads/policy.yaml=a: 1' -- config set display.color never
+--put '.beads/policy.yaml=a: 1' -- config set display.color never --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- config set display.color never
+--put '.beads/policy.yaml=a: 1' -- capacity --json
+--put '.beads/policy.yaml=a: 1' -- capacity --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' -- capacity --json
+--put '.beads/policy.yaml=a: 1' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/policy.yaml=a: 1' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --no-db
+--db --after --put '.beads/policy.yaml=a: 1' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- list --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- list --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- list --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- ready
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- ready --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- ready
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- show zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- show zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- show zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- blocked
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- blocked --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- blocked
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- count
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- count --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- count
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- stats
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- stats --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- stats
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- search zz
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- search zz --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- search zz
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- stale
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- stale --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- stale
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- lint
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- lint --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- lint
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- graph zz-1 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- graph zz-1 --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- graph zz-1 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- graph --all
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- graph --all --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- graph --all
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- orphans
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- orphans --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- orphans
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- changelog
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- changelog --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- changelog
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- history zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- history zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- history zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- comments list zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- comments list zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- comments list zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep list zz-2
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep list zz-2 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep list zz-2
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep tree zz-2
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep tree zz-2 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep tree zz-2
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep cycles
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep cycles --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep cycles
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label list zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label list zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label list zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label list-all
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label list-all --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label list-all
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- query list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- query list --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- query list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate list --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate check zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate check zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate check zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- epic status
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- epic status --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- epic status
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- capacity
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- capacity --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- capacity
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- scheduler
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- scheduler --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- scheduler
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- coordination status
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- coordination status --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- coordination status
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- audit log zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- audit log zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- audit log zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- audit summary
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- audit summary --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- audit summary
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- where
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- where --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- where
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- info
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- info --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- info
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config list --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config get issue_prefix
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config get issue_prefix --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config get issue_prefix
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- version
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- version --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- version
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- history list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- history list --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- history list
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- vcs-status
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- vcs-status --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- vcs-status
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- agents --check
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- agents --check --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- agents --check
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --status --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --status --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --status --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --flush-only
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --flush-only --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --flush-only
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --import-only
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --import-only --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --import-only
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --merge
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --merge --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --merge
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --rebuild
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --rebuild --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --rebuild
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --witness --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --witness --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --witness --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --reconcile --dry-run
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --reconcile --dry-run --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --reconcile --dry-run
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --reconcile
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --reconcile --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --reconcile
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --rename-prefix
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --rename-prefix --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- sync --rename-prefix
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- create new --parent zz-2 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- create new --parent zz-2 --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- create new --parent zz-2 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- q new
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- q new --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- q new
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- update zz-1 --title x --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- update zz-1 --title x --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- update zz-1 --title x --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- update zz-1 zz-2 --priority 1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- update zz-1 zz-2 --priority 1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- update zz-1 zz-2 --priority 1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- close zz-1 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- close zz-1 --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- close zz-1 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- reopen zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- reopen zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- reopen zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- delete zz-1 --force
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- delete zz-1 --force --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- delete zz-1 --force
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- defer zz-1 --until 2030-01-01
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- defer zz-1 --until 2030-01-01 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- defer zz-1 --until 2030-01-01
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- undefer zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- undefer zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- undefer zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep add zz-1 zz-3 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep add zz-1 zz-3 --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep add zz-1 zz-3 --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep remove zz-2 zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep remove zz-2 zz-1 --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- dep remove zz-2 zz-1
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label add zz-1 l
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label add zz-1 l --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label add zz-1 l
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label remove zz-1 l
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label remove zz-1 l --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label remove zz-1 l
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label rename a b
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label rename a b --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- label rename a b
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- comments add zz-1 hi --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- comments add zz-1 hi --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- comments add zz-1 hi --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- epic close-eligible
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- epic close-eligible --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- epic close-eligible
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- orphans --fix
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- orphans --fix --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- orphans --fix
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- query save n --status open
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- query save n --status open --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- query save n --status open
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate report zz-1 --gate g --pass
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate report zz-1 --gate g --pass --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- gate report zz-1 --gate g --pass
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config set display.color never
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config set display.color never --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- config set display.color never
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- capacity --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- capacity --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' -- capacity --json
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --no-db
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, stauses: [open]}' --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}'
+@EDGE_OLD --put '.beads/e.jsonl={"issue_id":"zz-2","depends_on_id":"zz-1","type":"blocks"}'
+@EDGE -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE --db --later 'zz-3=>zz-9' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE --db --later-add '{"id":"zz-7","title":"t","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE_OLD -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE_OLD --db -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE -- dep import .beads/e.jsonl --json --lock-timeout 700 --no-auto-flush
+@EDGE -- dep import .beads/e.jsonl --json --lock-timeout 700 --no-auto-import
+@EDGE -- dep import .beads/e.jsonl --json --no-db
+@EDGE -- dep import .beads/none.jsonl --json --lock-timeout 700
+--put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-77","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/e.jsonl={"issue_id":' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE --put '.beads/config.yaml=no-auto-flush: true' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE -- create Neu --parent zz-2 --json --lock-timeout 700
+@EDGE -- create Neu --parent zz-2 --lock-timeout 700
+@EDGE -- dep add zz-1 zz-3 --json --lock-timeout 700
+@EDGE -- label add zz-1 x --json --lock-timeout 700
+@EDGE -- comments add zz-1 hi --json --lock-timeout 700
+@EDGE -- delete zz-1 --json --lock-timeout 700
+@EDGE --put .beads/beads.db= -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE_OLD --put .beads/beads.db= -- dep import .beads/e.jsonl --json --lock-timeout 700
+@EDGE --put '.beads/policy.yaml=a: [' -- dep import .beads/e.jsonl --json --lock-timeout 700

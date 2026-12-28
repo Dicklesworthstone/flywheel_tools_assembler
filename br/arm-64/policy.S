@@ -5,6 +5,7 @@
 #include "asm.h"
 #include "layout.h"
 #include "line.h"
+#include "hold.h"
 #include "sysdef.h"
 
 #define S_IFMT   0xF000
@@ -8978,6 +8979,111 @@ p_find_gate_ra_pos:
     ldp x29, x30, [sp], #144
     ret
 
+// p_only_open(x0 = p, x1 = n) -> 1 if nothing is wrong in this text but a bracket of its last line that is never closed: lines `key: word` with
+// keys that aren't br's, blank lines and comments, and then `key: [..` or `key: {..` of plain words, commas and brackets. Else 0. What br says of
+// other broken files depends on what its readers of the policy meet first, and isn't known here. Changes x0-x17
+p_only_open:
+    add x1, x0, x1                  // the end
+    mov x2, x0
+1:  cmp x2, x1                      // a line begins
+    b.hs 8f
+    ldrb w3, [x2]
+    cmp w3, #'\n'
+    b.ne 2f
+    add x2, x2, #1
+    b 1b
+2:  cmp w3, #'#'
+    b.ne 4f
+3:  add x2, x2, #1                  // a comment
+    cmp x2, x1
+    b.hs 8f
+    ldrb w3, [x2]
+    cmp w3, #'\n'
+    b.ne 3b
+    b 1b
+4:  mov x4, x2                      // the key
+41: orr w5, w3, #0x20
+    sub w5, w5, #'a'
+    cmp w5, #26
+    b.hs 42f
+    add x2, x2, #1
+    cmp x2, x1
+    b.hs 8f
+    ldrb w3, [x2]
+    b 41b
+42: cmp w3, #':'
+    b.ne 8f
+    sub x5, x2, x4
+    cbz x5, 8f
+    cmp x5, #8                      // "workflow", and the names of the others have a line below in them
+    b.eq 8f
+    add x2, x2, #1
+    cmp x2, x1
+    b.hs 8f
+    ldrb w3, [x2]
+    cmp w3, #' '
+    b.ne 8f
+    add x2, x2, #1
+    cmp x2, x1
+    b.hs 8f
+    ldrb w3, [x2]
+    cmp w3, #'['
+    b.eq 6f
+    cmp w3, #'{'
+    b.eq 6f
+5:  orr w5, w3, #0x20               // its word
+    sub w5, w5, #'a'
+    cmp w5, #26
+    b.lo 51f
+    sub w5, w3, #'0'
+    cmp w5, #10
+    b.hs 8f
+51: add x2, x2, #1
+    cmp x2, x1
+    b.hs 8f
+    ldrb w3, [x2]
+    cmp w3, #'\n'
+    b.eq 1b
+    b 5b
+6:  mov x6, #0                      // how many are open
+7:  cmp x2, x1
+    b.hs 79f
+    ldrb w3, [x2], #1
+    cmp w3, #'['
+    b.eq 71f
+    cmp w3, #'{'
+    b.eq 71f
+    cmp w3, #']'
+    b.eq 72f
+    cmp w3, #'}'
+    b.eq 72f
+    cmp w3, #','
+    b.eq 7b
+    cmp w3, #' '
+    b.eq 7b
+    orr w5, w3, #0x20
+    sub w5, w5, #'a'
+    cmp w5, #26
+    b.lo 7b
+    sub w5, w3, #'0'
+    cmp w5, #10
+    b.lo 7b
+    cmp w3, #'\n'                   // the last line, but for more line ends
+    b.ne 8f
+    b 79f
+71: add x6, x6, #1
+    b 7b
+72: subs x6, x6, #1
+    b.le 8f
+    b 7b
+79: cbz x6, 8f
+    cmp x2, x1
+    b.ne 8f
+    mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
 // p_diagnose_policy_err(x0 = bytes_p, x1 = bytes_n, x2 = abs_path STR*, x3 = parsed_doc_or_0) -> exit code 7 or NOT_MINE
 p_diagnose_policy_err:
     stp x29, x30, [sp, #-240]!
@@ -9050,7 +9156,18 @@ p_diagnose_policy_err:
     mov x24, x9
     mov x25, x27
 3:  cbnz x25, .pdpe_emit
-    mov x0, #NOT_MINE
+    cbnz x22, 4f
+    // Not a YAML file at all: what config.yaml's reader says of such a text, where that is sure
+    mov x0, x19
+    mov x1, x20
+    bl p_only_open
+    cbz x0, 4f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    bl SYM(yaml_diagnose_error)
+    cbnz x0, .pdpe_emit_buf1
+4:  mov x0, #NOT_MINE
     b .pdpe_ret
 
 .pdpe_emit_buf1:
@@ -16920,6 +17037,70 @@ p_policy_is_default_empty:
 9:  mov x0, #0
     ret
 
+// int64_t policy_sync(SETUP *setup): policy.yaml for `sync`, whose tracker is open: 0, or br's error with its status (> 0), or NOT_MINE. Before that
+// error br has made the database if there was none (with the locks for that), and has else taken its locks, but not for --status and --dry-run.
+FN(policy_sync)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    add x1, sp, #80
+    bl SYM(policy_load_quiet)
+    cmp x0, #1
+    b.eq 1f
+    cbnz x0, 9f
+    ldr x0, [sp, #80]
+    bl SYM(policy_warn_unknown)
+    mov x0, #0
+    b 9f
+1:  ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]       // line_command sets them back to those of the line alone
+    mov x0, #CMD_SYNC
+    add x1, sp, #48                 // LINE
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    bl SYM(setup_no_db)
+    mov x20, x0
+    cbnz x20, 2f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 2f
+    mov x0, x19
+    bl SYM(write_makes_db)
+    cbnz x0, 9f
+    b 4f
+2:  add x0, sp, #48
+    mov w1, #OPT_STATUS
+    bl SYM(line_flag)
+    cbnz x0, 4f
+    add x0, sp, #48
+    mov w1, #OPT_DRY_RUN
+    bl SYM(line_flag)
+    cbnz x0, 4f
+    mov x0, #H_SIZE
+    bl SYM(arena_alloc)
+    mov x2, x0
+    str x0, [sp, #88]
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    mov x9, #(HOLD_TWO | HOLD_JSONL)
+    cmp x20, #0
+    csel x1, x9, x1, ne
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    ldr x0, [sp, #88]
+    bl SYM(hold_drop)
+4:  mov x0, x19
+    add x1, sp, #80
+    bl SYM(policy_load)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(policy_sync)
+
 // int64_t policy_setup_compat(const SETUP *setup):
 // Compatibility guard called by setup_open for legacy commands not yet calling policy_load / routes_load directly.
 // Validates policy.yaml and (if routed) routes.jsonl/town.json; emits exact br errors via fault_keep when safe,
@@ -16974,7 +17155,7 @@ FN(policy_setup_compat)
     cmp x0, #1
     b.ne .psc_nm                    // NOT_MINE -> don't emit
     ldr x9, [sp, #224]
-    cbz x9, .psc_nm
+    cbz x9, 105f
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_OUT_LEN]
     str x10, [sp, #232]
@@ -16982,6 +17163,18 @@ FN(policy_setup_compat)
     add x1, sp, #160
     bl SYM(policy_load)
     b .psc_keep_fault
+105: cmp x21, #CMD_SYNC
+    b.ne .psc_nm
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    str x10, [sp, #232]
+    mov x0, x19
+    bl SYM(policy_sync)
+    cmp x0, #0
+    b.le 91f
+    ldr x1, [sp, #232]
+    bl SYM(fault_keep)
+    b .psc_nm
 11: ldr x20, [sp, #160]             // pol
 
     // 2. Check if policy affects this unaware command
@@ -16989,7 +17182,7 @@ FN(policy_setup_compat)
     bl p_policy_is_default_empty
     cbnz x0, .psc_routes
 
-    // Those that only read, and ask for the rules themselves where they need them
+    // Those that only read, or ask for the rules themselves where they need them, or don't need them
     ADDR x9, p_readers
 21: ldrb w10, [x9], #1
     cmp w10, #0xff
@@ -17148,6 +17341,7 @@ RODATA
 p_readers:
     .byte CMD_LIST, CMD_SEARCH, CMD_SHOW, CMD_BLOCKED, CMD_READY, CMD_COMMENTS, CMD_COMMENTS_LIST, CMD_DEP_LIST, CMD_DEP_TREE, CMD_DEP_CYCLES
     .byte CMD_GRAPH, CMD_COUNT, CMD_STALE, CMD_STATS, CMD_STATUS, CMD_LINT, CMD_ORPHANS, CMD_CHANGELOG, CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY, CMD_CAPACITY_EXEMPTIONS
+    .byte CMD_COMMENTS_ADD, CMD_DEP_ADD, CMD_DEP_REMOVE, CMD_DEP_IMPORT       // these change no status, and br asks the policy nothing for them
     .byte CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_RENAME, CMD_QUERY_LIST, CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_QUERY_DELETE, CMD_SYNC, 0xff
 p_cap_hint: .asciz "Drain the named queue before admitting fresh work; inspect it with `br list --status <status>`."
 p_ce_adm_dup1: .asciz "capacity admission rule name '"

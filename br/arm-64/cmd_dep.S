@@ -7209,6 +7209,52 @@ FN(cmd_dep)
     ret
 END(cmd_dep)
 
+// dep_import_waits(x0 = const SETUP *) -> 1 if this is a `dep import` that would wait for itself, else 0. For write_makes_db, before its locks.
+// Where br has to make the database first, it holds the lock of issues.jsonl from then on, and this command's own export waits for that lock
+// until its time is up (30 s), and warns. What it says then isn't true (the export comes behind it), and isn't copied: not done here.
+FN(dep_import_waits)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63]: LINE, [sp, #64..79]: the file, or the policy
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_DEP_IMPORT
+    b.ne 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 8f
+    bl SYM(setup_no_auto_flush)
+    cbnz x0, 8f
+    mov x0, x19
+    add x1, sp, #64
+    bl SYM(policy_load_quiet)
+    cbnz x0, 8f                     // its error comes first
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]       // line_command sets them back to those of the line alone
+    mov x0, #CMD_DEP_IMPORT
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    ldr w9, [sp, #(32 + L_NWORDS)]
+    cmp w9, #1
+    b.ne 8f
+    ldr x9, [sp, #(32 + L_WORDS)]
+    ldr x0, [x9]
+    add x1, sp, #64
+    bl SYM(file_map)
+    cbnz x0, 8f
+    ldr x9, [sp, #72]
+    cmp x9, #0
+    cset x0, ne
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(dep_import_waits)
+
 // dep_cycle_witness(x0 = const SET *, x1 = STR *out) -> 1 and the first ring of its links that wait, as `br` names it, or 0
 FN(dep_cycle_witness)
     stp x29, x30, [sp, #-16]!

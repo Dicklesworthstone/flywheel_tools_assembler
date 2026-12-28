@@ -2640,9 +2640,22 @@ FN(pending_set)
     add x1, x20, #PN_LOOK
     bl SYM(store_look)
     ldr w9, [x19, #SU_HAS_DB]
-    stp x19, x9, [x20, #PN_SETUP]
+    str x9, [x20, #(PN_SETUP + 8)]
     mov w9, #1
     str w9, [x19, #SU_HAS_DB]
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x20, #PN_SETUP]        // its own copy: a command may have it on its stack, and pending_settle comes when that is gone
+    mov x9, #0
+1:  add x10, x19, x9
+    add x12, x0, x9
+    ldp x10, x11, [x10]
+    stp x10, x11, [x12]
+    add x9, x9, #16
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    str xzr, [x0, #SU_CACHE]
+    str xzr, [x0, #SU_OPENED]
     ldp x9, x10, [sp, #32]
     stp x9, x10, [x20, #PN_IMAGE]
     mov x0, #0

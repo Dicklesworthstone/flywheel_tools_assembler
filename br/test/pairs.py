@@ -53,7 +53,7 @@ ISSUES = [
      "created_by": "ann", "updated_at": "2025-03-05T10:00:00Z", "closed_at": "2025-03-05T10:00:00Z", "close_reason": "done", **COMMON}]
 TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitignore")
 ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
-NOW = re.compile(r"20(2[6-9]|[3-9]\d)-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
+NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
 STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)")     # a process and its time in the name of a file, a file's age, a run of doctor
 HASH = re.compile(r'("(?:content_hash|plan_sha256)":"|\bplan_sha256=|--expect-plan-sha256 )[0-9a-f]{64}')          # over this run's dates, and over the inode of the file

@@ -2108,9 +2108,12 @@ tb_bv_opt_date:
     add x2, sp, #48
     bl tb_date_to_rfc_plus
     cbz x0, 05f
-    // Allow chrono out-of-range RFC 3339 string ([+-]YYYY... +00:00) on I_DEFER_UNTIL
+    // Allow chrono out-of-range RFC 3339 string ([+-]YYYY... +00:00) on I_DEFER_UNTIL and I_DUE_AT
     cmp x20, #I_DEFER_UNTIL
+    b.eq 03f
+    cmp x20, #I_DUE_AT
     b.ne 9f
+03:
     ldp x9, x10, [sp, #32]
     cmp x10, #16
     b.lo 9f

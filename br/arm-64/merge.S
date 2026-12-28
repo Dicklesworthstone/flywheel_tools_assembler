@@ -14256,13 +14256,11 @@ mg_run_reconcile:
     cbnz x0, .Lmrr_ret
     // Fallback succeeded; skip setup_no_db/setup_retention_days (not populated by setup_open_base)
     add x0, x19, #MC_SETUP
-    add x1, sp, #208
-    bl SYM(policy_load)
+    bl SYM(policy_sync)
     cbnz x0, .Lmrr_ret
     b 115f
 105: add x0, x19, #MC_SETUP
-    add x1, sp, #208
-    bl SYM(policy_load)
+    bl SYM(policy_sync)
     cbnz x0, .Lmrr_ret
     bl SYM(setup_no_db)
     cbz x0, 11f
@@ -19131,8 +19129,7 @@ mg_run_migrate:
     bl SYM(setup_open_base)
     cbnz x0, .Lmrg_ret
     add x0, x19, #MC_SETUP
-    add x1, sp, #240
-    bl SYM(policy_load)
+    bl SYM(policy_sync)
     cbnz x0, .Lmrg_ret
     bl SYM(setup_db_place)
     cbnz x0, .Lmrg_nm
@@ -19831,8 +19828,7 @@ mg_run_rec_add:
     bl mg_rec_setup_fallback
     cbnz x0, .Lmra_ret
 1:  add x0, x19, #MC_SETUP
-    add x1, sp, #216
-    bl SYM(policy_load)
+    bl SYM(policy_sync)
     cbnz x0, .Lmra_ret
     bl SYM(setup_db_place)
     cbnz x0, .Lmra_nm

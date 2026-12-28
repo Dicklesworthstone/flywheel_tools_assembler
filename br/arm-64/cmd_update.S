@@ -181,6 +181,7 @@
 #define UC_NEW_JSONL        304     // STR (16)
 #define UC_VALS             320     // U_VALS *
 #define UC_ONE_ISSUE        328     // ISSUE * (for write_one path)
+#define UC_HALF             344     // u64: the error comes behind what `br` has stored by then, and the plan is that part
 #define UC_EXT              336     // U_EXT * (Stage 3 extended option state)
 #define UC_SIZE             352
 
@@ -1370,8 +1371,10 @@ u_compute_labels:
 3:  // Check 64-label cap after add
     ldr x9, [sp, #104]
     cmp x9, #64
-    b.hi .ucl_crowded
-
+    b.ls 29f
+    cmp x9, x23
+    b.hi .ucl_crowded               // `br` counts where it adds: an issue that has more already may be asked for one of its own
+29:
     // Build between = without_labels(labels_out, with_in)
     add x0, x9, #1
     lsl x0, x0, #4
@@ -5550,6 +5553,7 @@ u_validate_and_plan:
     mov x19, x0                     // ctx
     str x1, [sp, #384]              // emit_errors
     ldr x20, [x19, #UC_HAS]
+    str xzr, [x19, #UC_HALF]
     // Clear transient UB_OOR_DT so re-running under locks is idempotent
     mov x9, #1
     lsl x9, x9, #UB_OOR_DT
@@ -5729,6 +5733,8 @@ u_validate_and_plan:
     add x0, x22, #UE_DUE_DT
     add x1, x22, #UE_OOR_DT
     bl SYM(date_format_chrono)
+    ldp x9, x10, [x22, #UE_OOR_DT]
+    stp x9, x10, [x22, #UE_DUE_STR]
     mov x9, #1
     lsl x9, x9, #UB_OOR_DT
     orr x20, x20, x9
@@ -5763,10 +5769,12 @@ u_validate_and_plan:
     b .uv_s3d
 18: cmp x0, #DATE_ERR_YEAR
     b.ne 185f
-    tbnz x20, #UB_OOR_DT, .uv_s3d   // keep first OOR dt (due wins over defer)
     add x0, x22, #UE_DEFER_DT
-    add x1, x22, #UE_OOR_DT
+    add x1, x22, #UE_DEFER_STR
     bl SYM(date_format_chrono)
+    tbnz x20, #UB_OOR_DT, .uv_s3d   // keep first OOR dt (due wins over defer)
+    ldp x9, x10, [x22, #UE_DEFER_STR]
+    stp x9, x10, [x22, #UE_OOR_DT]
     mov x9, #1
     lsl x9, x9, #UB_OOR_DT
     orr x20, x20, x9
@@ -7015,14 +7023,12 @@ u_validate_and_plan:
     mov x2, x25
     bl u_compute_labels
     cbz x0, 67f
-    tbnz x20, #UB_NO_DB, 665f       // with a database br has stored those before it
-    ldr x9, [x19, #UC_NLABELS_IN]
-    cmp x9, #1
-    b.ne .uv_not_mine
-    cbnz x24, .uv_not_mine
-665:
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
+    tbnz x20, #UB_NO_DB, 665f
+    mov x0, x19
+    bl u_half_labels
+665:
     ADDR x0, u_f_labels
     ADDR x1, u_e_lbl_64
     mov x2, #u_e_lbl_64_len
@@ -7804,9 +7810,19 @@ u_validate_and_plan:
     b 73b
 
 .uv_s12d:
-    // 12d. apply_parent_update: cannot depend on tombstone issue
+    tbnz x20, #UB_OOR_DT, .uv_s12e  // met by the first re-read, before the parents
+    // 12d. apply_parent_update: cannot depend on tombstone issue. `br` looks only where the parent is another one than before
     tbz x20, #UB_PARENT, .uv_s12e
     tbnz x20, #UB_PARENT_CLEAR, .uv_s12e
+    ldr x9, [x19, #UC_TARGETS]
+    ldr x10, [x19, #UC_NTARGETS]
+900: cbz x10, .uv_s12e
+    ldr x11, [x9, #UT_PAR_CHANGED]
+    cbnz x11, 9005f
+    add x9, x9, #UT_SIZE
+    sub x10, x10, #1
+    b 900b
+9005:
     ldr x26, [sp, #368]
     ldr x12, [x26, #UE_PARENT_IDX]
     ldr x9, [x19, #UC_SET]
@@ -7822,20 +7838,12 @@ u_validate_and_plan:
     mov x3, #9
     bl u_str_eq
     cbz x0, .uv_s12e
-    tbnz x20, #UB_NO_DB, 902f
-    ldr x9, [x19, #UC_TARGETS]
-    ldr x10, [x19, #UC_NTARGETS]
-901: cbz x10, 902f
-    ldr x11, [x9, #UT_HAS_SET]
-    cbnz x11, .uv_not_mine
-    ldr x11, [x9, #UT_IS_RELABEL]
-    cbnz x11, .uv_not_mine
-    add x9, x9, #UT_SIZE
-    sub x10, x10, #1
-    b 901b
-902:
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
+    tbnz x20, #UB_NO_DB, 902f
+    mov x0, x19                     // with a database, title and labels and the rest are stored by now
+    bl u_half_no_parent
+902:
     ADDR x9, u_e_par_tomb
     mov x10, #u_e_par_tomb_len
     stp x9, x10, [sp, #192]
@@ -7853,9 +7861,13 @@ u_validate_and_plan:
 .uv_s12e:
     // 12e. Re-read after update: out-of-0000..9999 relative datetime
     tbz x20, #UB_OOR_DT, .uv_ok
-    tbz x20, #UB_NO_DB, .uv_not_mine
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
+    tbnz x20, #UB_NO_DB, 903f
+    tbnz x20, #UB_HAS_LABELS, 903f  // `br` reads the issue again before its first label, and then nothing at all is stored
+    mov x0, x19
+    bl u_half_no_parent
+903:
     ldr x26, [sp, #368]
     ADDR x9, u_e_unparse_dt
     mov x10, #u_e_unparse_dt_len
@@ -7887,6 +7899,111 @@ u_validate_and_plan:
     ldp x29, x30, [sp]
     add sp, sp, #544
     ret
+
+// u_half_labels(x0 = U_CTX *ctx): some label of --add-label finds an issue with 64. `br` stores label by label, each for all issues at once:
+// makes the plan again with the labels before that one, and says so in UC_HALF when they change anything.
+.p2align 2
+u_half_labels:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    ldr x20, [x19, #UC_NLABELS_IN]
+    mov x21, #0                     // so many labels go
+1:  cmp x21, x20
+    b.hs 4f                         // the last round is the one that doesn't go, so this isn't reached
+    add x9, x21, #1
+    str x9, [x19, #UC_NLABELS_IN]
+    mov x22, #0
+2:  ldr x9, [x19, #UC_NTARGETS]
+    cmp x22, x9
+    b.hs 3f
+    mov x0, x19
+    mov x1, x22
+    bl u_half_one
+    cbnz x0, 4f
+    add x22, x22, #1
+    b 2b
+3:  add x21, x21, #1
+    b 1b
+4:  str x21, [x19, #UC_NLABELS_IN]
+    str xzr, [x19, #UC_NCHANGED]
+    cbz x21, 7f
+    mov x22, #0
+    mov x23, #0                     // so many issues change
+5:  ldr x9, [x19, #UC_NTARGETS]
+    cmp x22, x9
+    b.hs 6f
+    mov x0, x19
+    mov x1, x22
+    bl u_half_one
+    ldr x9, [x19, #UC_TARGETS]
+    mov x10, #UT_SIZE
+    madd x24, x22, x10, x9
+    str xzr, [x24, #UT_HAS_SET]
+    str xzr, [x24, #UT_IS_WRITTEN]
+    ldr x10, [x24, #UT_DUP_OF]
+    tbz x10, #63, 55f
+    ldr x9, [x24, #UT_IS_RELABEL]
+    str x9, [x24, #UT_IS_WRITTEN]
+    add x23, x23, x9
+55: add x22, x22, #1
+    b 5b
+6:  str x23, [x19, #UC_NCHANGED]
+    cmp x23, #0
+    cset x9, ne
+    str x9, [x19, #UC_HALF]
+7:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// u_half_no_parent(x0 = U_CTX *ctx): the plan without the parents, which `br` hadn't come to. UC_HALF says whether anything is left of it.
+.p2align 2
+u_half_no_parent:
+    ldr x9, [x0, #UC_HAS]
+    mov x10, #1
+    bic x9, x9, x10, lsl #UB_PARENT
+    str x9, [x0, #UC_HAS]
+    mov x12, #0
+    ldr x9, [x0, #UC_TARGETS]
+    ldr x10, [x0, #UC_NTARGETS]
+1:  cbz x10, 2f
+    str xzr, [x9, #UT_PAR_CHANGED]
+    ldr x11, [x9, #UT_HAS_SET]
+    ldr x13, [x9, #UT_IS_RELABEL]
+    orr x11, x11, x13
+    ldr x13, [x9, #UT_DUP_OF]
+    cmp x13, #0
+    csel x11, x11, xzr, lt
+    str x11, [x9, #UT_IS_WRITTEN]
+    add x12, x12, x11
+    add x9, x9, #UT_SIZE
+    sub x10, x10, #1
+    b 1b
+2:  str x12, [x0, #UC_NCHANGED]
+    cmp x12, #0
+    cset x9, ne
+    str x9, [x0, #UC_HALF]
+    ret
+
+// u_half_one(x0 = U_CTX *ctx, x1 = number of the target) -> u_compute_labels for it.
+.p2align 2
+u_half_one:
+    ldr x9, [x0, #UC_TARGETS]
+    mov x10, #UT_SIZE
+    madd x2, x1, x10, x9
+    ldr x11, [x2, #UT_SET_IDX]
+    ldr x9, [x0, #UC_SET]
+    ldr x9, [x9, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x1, x11, x10, x9
+    b u_compute_labels
 
 // ============================================================================
 // SECTION 7: Apply mutations to ISSUE structs
@@ -8338,6 +8455,8 @@ u_write_one_cb:
     mov x0, x21
     mov x1, #1
     bl u_validate_and_plan
+    ldr x9, [x21, #UC_HALF]
+    cbnz x9, .uwoc_not_mine
     cbnz x0, .uwoc_ret
 
     // Must still be mutating (if concurrent writer made it a no-op, return NOT_MINE cleanly)
@@ -8518,7 +8637,14 @@ u_write_run_cb:
     mov x0, x19
     mov x1, #1
     bl u_validate_and_plan
-    cbnz x0, .uwrc_ret
+    str x0, [sp, #216]              // the answer
+    cbz x0, 15f
+    tbnz x0, #63, .uwrc_ret
+    ldr x9, [x19, #UC_HALF]
+    cbz x9, .uwrc_ret
+    ldr x21, [x19, #UC_HAS]         // what `br` hasn't come to is no longer in it
+    bl SYM(write_half)
+15:
 
     // Apply mutations in memory for every target
     ldr x25, [x19, #UC_NTARGETS]
@@ -8710,7 +8836,7 @@ u_write_run_cb:
     str x28, [x20, #WC_NCHANGED]
 
 .uwrc_ok:
-    mov x0, #0
+    ldr x0, [sp, #216]
     b .uwrc_ret
 .uwrc_not_mine:
     mov x0, #NOT_MINE
@@ -9103,6 +9229,8 @@ u_exec_txn:
     mov x0, x19
     mov x1, #1
     bl u_validate_and_plan
+    ldr x9, [x19, #UC_HALF]
+    cbnz x9, .uet_drop_not_mine
     cbnz x0, .uet_drop_rc
 
     // Apply mutations in memory for every target

@@ -243,6 +243,7 @@ void     policy_uni_lower(const uint8_t *p, uint64_t n, STR *out); /* exact Rust
 void     policy_norm_status(const uint8_t *p, uint64_t n, STR *out); /* br Status::from_str: uni_lower + "inprogress" -> "in_progress" */
 int64_t  policy_load(const SETUP *setup, POLICY **out);          /* loads/validates policy.yaml; 0 ok (+ warns unknown keys once), 1..8 emitted error, or NOT_MINE */
 int64_t  policy_load_quiet(const SETUP *setup, POLICY **out);    /* loads/validates without emitting errors/warnings; 0 ok, 1 invalid, or NOT_MINE */
+int64_t  policy_sync(SETUP *setup);                               /* policy.yaml for sync: 0, or br's error after what br has done by then */
 int64_t  policy_setup_compat(const SETUP *setup);                /* internal: setup_open compatibility guard for legacy unaware commands */
 void     policy_warn_unknown(const POLICY *pol);                 /* emits GH #515 unknown-key stderr warning to CTX_NOTE (at most once per process) */
 uint64_t policy_unknown_keys(const POLICY *pol, const STR **out);/* sorted deduped unknown key paths (for doctor) */
@@ -528,6 +529,7 @@ int64_t write_make_empty_db(SETUP *setup);                       /* creates empt
 void    write_prep_orphan_rebuild(const SETUP *setup);           /* sets g_keep = KEEP_REBUILT when !SU_HAS_DB && SU_HAS_JSONL and orphan sidecars exist */
 int64_t write_stage_rebuilt_db(const SETUP *setup, const char *dst_path); /* builds schema-19 DB from issues.jsonl into dst_path (0600); 0 or -1 */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
+void write_half(void);                                           /* for a callback of write_run that answers with an error: what it has changed is stored all the same, as br had stored it */
 
 /* errors.S: lane 5. br's structured errors (JSON on stdout or sanitized text on stderr) and JSONL error diagnostics.
  * Each error_* function emits the error (or returns NOT_MINE if RUST_LOG is set and non-empty) and returns br's exit status. */
@@ -668,6 +670,7 @@ int64_t dep_list_view(const STR *id, uint64_t direction, const STR *down, uint64
                                                                  /* br dep list ID. direction: 0 what it depends on, 1 what depends on it, 2 both. Four STRs for each link: the other's id, the kind, the status, the title */
 int64_t dep_tree_view(const void *rows, uint64_t count);         /* br dep tree ID. A row, 64 bytes: STR id, status, title; u64 depth; u64 flags, 1 truncated, 2 shown above. A row stands behind the one that it hangs on */
 void utf8_fault(const STR *text, STR *out);               /* what Rust says of a text that isn't UTF-8 */
+uint64_t dep_import_waits(const SETUP *setup);           /* 1: a `dep import` that in br waits for its own lock, as the database has to be made first */
 uint64_t dep_cycle_witness(const SET *set, STR *out);   /* 1 and the first ring of links that wait (A -> B -> A), or 0 */
 int64_t dep_cycles_view(const STR *const *rings, const uint32_t *lengths, uint64_t count, uint64_t blocking);   /* br dep cycles: the ids of each, one or more */
 

@@ -817,6 +817,7 @@ lbl_change_cb:
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
 
+    str xzr, [sp, #440]
     // ---- 1. Parse issues & labels (parse_label_issues_and_labels) ----
     ldr w21, [x20, #(LC_LINE + L_NWORDS)]
     ldr x22, [x20, #(LC_LINE + L_WORDS)]
@@ -1176,11 +1177,6 @@ lbl_change_cb:
     madd x0, x10, x11, x9
     bl lbl_is_tombstone
     cbz x0, 34f
-    // If DB mode and an earlier mutation occurred, br keeps partial DB writes -> NOT_MINE (untouched)
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, 33f
-    ldr x9, [sp, #152]
-    cbnz x9, .lcc_not_mine
 33: ldr x9, [x20, #LC_IS_ADD]
     cbz x9, 331f
     ADDR x9, lbl_e_tomb_add
@@ -1200,7 +1196,14 @@ lbl_change_cb:
     ADDR x0, lbl_f_issue_id
     ldp x1, x2, [sp, #368]
     bl SYM(error_validation)
-    b .lcc_ret
+.lcc_half:                          // x0 = the error's status. The steps before it are stored by now, where there is a database
+    str x0, [sp, #440]
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, .lcc_ret
+    ldr x9, [sp, #152]
+    cbz x9, .lcc_ret
+    bl SYM(write_half)
+    b 41f
 
 34: // Mutate working label list
     ldr x9, [x20, #LC_IS_ADD]
@@ -1214,17 +1217,11 @@ lbl_change_cb:
     ldr x9, [x28, #UQ_NLABELS]
     cmp x9, #64
     b.lo 35f
-    // Exceeds 64 labels! If DB mode and earlier mutations occurred -> NOT_MINE (partial DB write)
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, 345f
-    ldr x9, [sp, #152]
-    cbnz x9, .lcc_not_mine
-345:
     ADDR x0, lbl_f_labels
     ADDR x1, lbl_e_max64
     mov x2, #lbl_e_max64_len
     bl SYM(error_validation)
-    b .lcc_ret
+    b .lcc_half
 35: ldr x0, [x28, #UQ_LABELS]
     add x1, x28, #UQ_NLABELS
     add x2, x25, #ST_LABEL
@@ -1369,6 +1366,8 @@ lbl_change_cb:
     b 49b
 
 52: str xzr, [x19, #WC_CH_WISH]
+    ldr x0, [sp, #440]              // 0, or that status
+    b .lcc_ret
 .lcc_ok:
     mov x0, #0
     b .lcc_ret

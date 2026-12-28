@@ -8243,25 +8243,26 @@ je_has_nul:
 3:  mov x0, #1
     ret
 
-// je_has_ws(x0 = p, x1 = n) -> 1 if whitespace, 0 if none, -1 if non-ASCII (bail)
+// je_has_ws(x0 = p, x1 = n) -> 1 if there is white space, of any script, else 0
 je_has_ws:
-    mov x2, #0
-1:  cmp x2, x1
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    add x20, x0, x1
+1:  cmp x19, x20
     b.hs 2f
-    ldrb w9, [x0, x2]
-    tbnz w9, #7, 9f
-    cmp w9, #32
-    b.eq 3f
-    sub w10, w9, #9
-    cmp w10, #4
-    b.ls 3f
-    add x2, x2, #1
+    mov x0, x19
+    mov x1, x20
+    bl SYM(white)
+    cbnz x0, 3f
+    add x19, x19, #1
     b 1b
 2:  mov x0, #0
-    ret
+    b 4f
 3:  mov x0, #1
-    ret
-9:  mov x0, #-1
+4:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // je_append_verr(x0 = buf_state*, x1 = field_cstr, x2 = reason_p, x3 = reason_n)
@@ -8535,7 +8536,6 @@ je_validate_issue:
     bl je_append_verr
 92: ldp x0, x1, [x19, #PI_EXT_REF]
     bl je_has_ws
-    tbnz x0, #63, 95f
     cbz x0, 10f
     add x0, sp, #64
     ADDR x1, jf_external_ref

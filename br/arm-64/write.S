@@ -2472,7 +2472,10 @@ FN(write_makes_db)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 9f
     b 8f
-0:  ldr x9, [x19, #SU_BAD_PREFIX]
+0:  mov x0, x19
+    bl SYM(dep_import_waits)
+    cbnz x0, 9f
+    ldr x9, [x19, #SU_BAD_PREFIX]
     cbnz x9, 9f
     bl SYM(setup_prefix_unusable)
     cbnz x0, 9f
@@ -5700,8 +5703,15 @@ FN(write_run)
     add x0, x23, #WR_WC
     mov x1, x22                     // more
     blr x21                         // cb(wc, more)
-    cbnz x0, .wr_drop_rc
-
+    cbz x0, 19f
+    ADDR x9, SYM(w_half)                 // an error behind what `br` had stored by then: that is stored, and nothing exported
+    ldr x10, [x9]
+    cbz x10, .wr_drop_rc
+    str x0, [x9]
+    mov x10, #1
+    str x10, [x23, #(WR_WC + WC_NO_FLUSH)]
+    stp xzr, xzr, [x23, #(WR_WC + WC_TOUCHED)]
+19:
     ldr x25, [x23, #(WR_WC + WC_NCHANGED)]
     ldr x24, [sp, #96]              // is_no_db
     cbz x24, .wr_export_db
@@ -5852,6 +5862,9 @@ FN(write_run)
 
 32: ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
+    ADDR x10, SYM(w_half)
+    ldr x0, [x10]
+    cbnz x0, .wr_drop_rc
     add x0, x23, #WR_HOLD
     bl SYM(hold_drop)
     mov x0, #0
@@ -5898,6 +5911,8 @@ FN(write_run)
 .wr_ret:
     ADDR x9, SYM(w_purged_ids)
     stp xzr, xzr, [x9]
+    ADDR x9, SYM(w_half)
+    str xzr, [x9]
     ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -5909,6 +5924,19 @@ END(write_run)
 
 // Hard-delete purge hook for write_run (additive, lane 5)
 BSS_SYM(w_purged_ids, 16, 3)
+BSS_SYM(w_half, 8, 3)               // 1, then the status, while write_run stores what came before an error
+
+// void write_half(void): said by a callback of write_run that answers with an error's status. What it has changed is stored all the same, since
+// `br` had stored it when it met the error. Nothing is exported, and last-touched stays. A mark that this put on the cache of what is blocked
+// stays, too: the next command makes that anew.
+FN(write_half)
+    ADDR x9, SYM(w_half)
+    mov x10, #1
+    str x10, [x9]
+    ADDR x9, SYM(tb_leave_stale)
+    str x10, [x9]
+    ret
+END(write_half)
 
 // void write_set_purged(const STR *ids, uint64_t count)
 // Registers issue IDs purged by the current write_run callback so --no-db export omits them
