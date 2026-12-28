@@ -3587,7 +3587,10 @@ jl_parse_issue:
     mov x0, x23
     bl SYM(text_trim)
     ldp x24, x9, [x23]
-    cmp x9, #200
+    cbnz x9, 1f
+    stp xzr, xzr, [x23]             // blank -> treated as absent ({0, 0})
+    b .Lpi_kv_next
+1:  cmp x9, #200
     b.hi .Lpi_fail
     add x23, x24, x9
 .Lfk_er_wn:

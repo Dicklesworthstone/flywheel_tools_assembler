@@ -19862,7 +19862,16 @@ mg_run_rec_add:
     cmp w10, w11
     b.ne .Lmra_src_syml
 
-    // 4. Map & strictly parse issues.jsonl (check invalid JSON lines & duplicate issue IDs)
+    // 4. Full AdditiveReconcilePlan & Apply (additive.S, fta-fyk.6.7)
+    mov x0, x19                     // mc
+    mov x1, x20                     // db
+    add x2, sp, #96                 // &canon_dir
+    add x3, sp, #112                // &abs_db
+    add x4, sp, #128                // &abs_jsonl
+    bl SYM(additive_run)
+    b .Lmra_ret
+
+    // Legacy Step 4 (retained unreachable below for reference only)
     ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
     add x1, x19, #MC_JSONL_RAW
     bl SYM(file_map)
@@ -20187,5 +20196,100 @@ FN(cmd_sync_three)
     ldp x29, x30, [sp], #64
     ret
 END(cmd_sync_three)
+
+// Clean forwarding exports for additive.S (reuses proven merge.S helpers with zero duplication)
+FN(add_mg_hydrate_db)
+    b mg_hydrate_db
+END(add_mg_hydrate_db)
+FN(add_mg_canonicalize_rec)
+    b mg_canonicalize_additive_rec
+END(add_mg_canonicalize_rec)
+FN(add_mg_serde_issue_json)
+    b mg_serde_issue_json
+END(add_mg_serde_issue_json)
+FN(add_mg_serde_opt_str)
+    b mg_serde_opt_str
+END(add_mg_serde_opt_str)
+FN(add_mg_build_issue_vals)
+    b mg_build_issue_vals
+END(add_mg_build_issue_vals)
+FN(add_mg_content_hash)
+    b mg_content_hash
+END(add_mg_content_hash)
+FN(add_mg_wt_sha256_hex)
+    b mg_wt_sha256_hex
+END(add_mg_wt_sha256_hex)
+FN(add_mg_fmt_rfc_plus)
+    b mg_fmt_rfc_plus
+END(add_mg_fmt_rfc_plus)
+FN(add_mg_fmt_rfc_z)
+    b mg_fmt_rfc_z
+END(add_mg_fmt_rfc_z)
+FN(add_mg_rawval_cmp)
+    b mg_rawval_cmp
+END(add_mg_rawval_cmp)
+FN(add_mg_rawrow_cmp)
+    b mg_rawrow_cmp
+END(add_mg_rawrow_cmp)
+FN(add_mg_raw_row_cb)
+    b mg_raw_row_cb
+END(add_mg_raw_row_cb)
+FN(add_mg_emit_raw_val_json)
+    b mg_emit_raw_val_json
+END(add_mg_emit_raw_val_json)
+FN(add_mg_raw_table_witness_run)
+    b mg_raw_table_witness_run
+END(add_mg_raw_table_witness_run)
+FN(add_mg_master_roots_cb)
+    b mg_master_roots_cb
+END(add_mg_master_roots_cb)
+FN(add_mg_capture_db_witness)
+    b mg_capture_db_witness
+END(add_mg_capture_db_witness)
+FN(add_mg_compute_child_counters)
+    b mg_compute_child_counters
+END(add_mg_compute_child_counters)
+FN(add_mg_rec_build_row_hashes)
+    b mg_rec_build_row_hashes
+END(add_mg_rec_build_row_hashes)
+FN(add_mg_parse_merge_line)
+    b mg_parse_merge_line
+END(add_mg_parse_merge_line)
+FN(add_mg_clone_rec)
+    b mg_clone_rec
+END(add_mg_clone_rec)
+FN(add_mg_release_locks)
+    b mg_release_locks
+END(add_mg_release_locks)
+FN(add_mg_ra_emit_desc)
+    b mg_ra_emit_desc
+END(add_mg_ra_emit_desc)
+FN(add_mg_jsonl_lock_path)
+    b mg_jsonl_lock_path
+END(add_mg_jsonl_lock_path)
+FN(add_mg_lock_file_ex)
+    b mg_lock_file_ex
+END(add_mg_lock_file_ex)
+FN(add_mg_is_mutable_meta_key)
+    b mg_is_mutable_meta_key
+END(add_mg_is_mutable_meta_key)
+FN(add_mg_str_cmp)
+    b mg_str_cmp
+END(add_mg_str_cmp)
+FN(add_mg_str_eq)
+    b mg_str_eq
+END(add_mg_str_eq)
+FN(add_mg_str_dup)
+    b mg_str_dup
+END(add_mg_str_dup)
+FN(add_mg_strs_sort)
+    b mg_strs_sort
+END(add_mg_strs_sort)
+FN(add_mg_vec_push)
+    b mg_vec_push
+END(add_mg_vec_push)
+FN(add_mg_date_cmp)
+    b mg_date_cmp
+END(add_mg_date_cmp)
 
 NOTE_STACK

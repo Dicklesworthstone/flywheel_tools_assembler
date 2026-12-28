@@ -7244,7 +7244,8 @@ mov x5, #0
     add x0, x24, #(26 * DV_SIZE)
     bl tb_set_null
 151:
-    // Preserve columns that SQL UPDATE issues SET ... never modifies (13,14,22,23,28,29,30,31,32,36)
+    // Preserve columns that SQL UPDATE issues SET ... never modifies (13,14,22,28,29,30,31,32)
+    // plus source_repo (23) and source_repo_path (36) ONLY when unchanged between before and after,
     // and untouched date strings (16,19,20,24) verbatim from old_vals so SQL-modified rows match br exactly.
     mov x0, x25
     mov x1, x24
@@ -7260,8 +7261,6 @@ mov x5, #0
     bl tb_copy_col
     mov x2, #22
     bl tb_copy_col
-    mov x2, #23
-    bl tb_copy_col
     mov x2, #28
     bl tb_copy_col
     mov x2, #29
@@ -7272,8 +7271,46 @@ mov x5, #0
     bl tb_copy_col
     mov x2, #32
     bl tb_copy_col
+    // Col 23 (source_repo): preserve old_vals[23] only if before == after
+    mov x0, x20
+    mov x1, #I_SOURCE_REPO
+    add x2, x22, #CI_TMP1
+    bl tb_issue_str
+    cbnz x0, 153f
+    mov x0, x21
+    mov x1, #I_SOURCE_REPO
+    add x2, x22, #CI_TMP2
+    bl tb_issue_str
+    cbnz x0, 153f
+    add x0, x22, #CI_TMP1
+    add x1, x22, #CI_TMP2
+    bl tb_str_eq_str
+    cbz x0, 153f
+    mov x0, x25
+    mov x1, x24
+    mov x2, #23
+    bl tb_copy_col
+153:
+    // Col 36 (source_repo_path): preserve old_vals[36] only if before == after
+    mov x0, x20
+    mov x1, #I_SOURCE_REPO_PATH
+    add x2, x22, #CI_TMP1
+    bl tb_issue_str
+    cbnz x0, 154f
+    mov x0, x21
+    mov x1, #I_SOURCE_REPO_PATH
+    add x2, x22, #CI_TMP2
+    bl tb_issue_str
+    cbnz x0, 154f
+    add x0, x22, #CI_TMP1
+    add x1, x22, #CI_TMP2
+    bl tb_str_eq_str
+    cbz x0, 154f
+    mov x0, x25
+    mov x1, x24
     mov x2, #36
     bl tb_copy_col
+154:
     add x0, x25, #(16 * DV_SIZE)
     add x1, x24, #(16 * DV_SIZE)
     bl tb_preserve_same_date
@@ -12772,5 +12809,498 @@ FN(change_hashes)
     ldp x29, x30, [sp], #48
     ret
 END(change_hashes)
+
+// ============================================================================
+// Section 9: Additive Reconciliation Apply (change_additive_apply — fta-fyk.6.7)
+// Exact transactional DB mutation for `br sync --reconcile-additive --apply`:
+//   - Create rows (issues + 17 indexes + labels + deps + comments + sqlite_sequence)
+//   - Scalar-only Update rows (issues + 17 indexes; relations untouched)
+//   - Content-hash repairs (col 1 + idx_issues_content_hash only)
+//   - Export-hash upserts with exact poststate_timestamp (AAP_MTIME)
+//   - Selective dirty_issues clear for synchronized IDs only
+//   - Conditional blocked_issues_cache (with AAP_MTIME) & child_counters rebuild
+//   - Exact metadata key-value upserts (no events written)
+// ============================================================================
+#define AAP_ROWS       0
+#define AAP_NROWS      8
+#define AAP_REPAIRS    16
+#define AAP_NREPAIRS   24
+#define AAP_EH         32
+#define AAP_NEH        40
+#define AAP_SYNC_IDS   48
+#define AAP_NSYNC_IDS  56
+#define AAP_REBUILD    64
+#define AAP_BLOCKED    72
+#define AAP_NBLOCKED   80
+#define AAP_COUNTERS   88
+#define AAP_NCOUNTERS  96
+#define AAP_MARKS      104
+#define AAP_NMARKS     112
+#define AAP_MTIME      120
+#define AAP_SIZE       144
+
+// int64_t change_additive_apply(CHANGE *change, const ADD_APPLY_PLAN *ap) -> 0 or NOT_MINE
+FN(change_additive_apply)
+    sub sp, sp, #384
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..103]:  TB_CTX *tc
+    // [sp, #104..111]: int64_t rowid
+    // [sp, #112..119]: uint64_t count
+    // [sp, #120..135]: STR rec
+    // [sp, #136..159]: DB_ROW row (24)
+    // [sp, #160..231]: DB_VAL v[3] (72)
+    // [sp, #232..263]: VEC dirty (32)
+    // [sp, #264..375]: BCS bcs (112)
+    mov x20, x1                     // ap
+    add x1, sp, #96
+    bl tb_init_ctx
+    cbnz x0, .Lcaa_fail
+    ldr x19, [sp, #96]              // tc
+
+    // 1. Apply Create & UpdateScalars rows
+    ldp x21, x22, [x20, #AAP_ROWS]
+.Lcaa_row:
+    cbz x22, .Lcaa_repairs
+    ldr w9, [x21, #IW_KIND]
+    cmp w9, #IW_NEW
+    b.eq .Lcaa_new
+
+    // Scalar-only in-place update: preserve rowid, leave labels/deps/comments untouched
+    mov x0, x19
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    add x2, x21, #IW_ID
+    add x3, sp, #104
+    add x4, sp, #112
+    bl tb_find_one_text
+    cbnz x0, .Lcaa_fail
+    ldr x9, [sp, #112]
+    cmp x9, #1
+    b.ne .Lcaa_fail
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #104]
+    add x3, sp, #136
+    bl SYM(tree_seek)
+    cbnz x0, .Lcaa_fail
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x23, x0                     // old vals[39]
+    add x0, sp, #136
+    mov x1, x23
+    mov x2, #ISSUE_COLS
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, .Lcaa_fail
+    mov x0, x23
+    mov x1, #ISSUE_COLS
+    bl tb_dup_vals
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x23
+    ldr x3, [sp, #104]
+    mov x4, #0
+    bl tb_issue_indexes
+    cbnz x0, .Lcaa_fail
+    ldr x24, [x21, #IW_VALS]        // new vals[39]
+    mov x0, x24
+    mov x1, #ISSUE_COLS
+    add x2, sp, #120
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #104]
+    add x3, sp, #120
+    bl SYM(table_put)
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x24
+    ldr x3, [sp, #104]
+    mov x4, #1
+    bl tb_issue_indexes
+    cbnz x0, .Lcaa_fail
+    b .Lcaa_row_next
+
+.Lcaa_new:
+    // Create issue + 17 indexes + labels + deps + comments (explicit rowid & sqlite_sequence)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    add x2, sp, #104
+    bl SYM(table_last)
+    cbnz x0, .Lcaa_fail
+    ldr x9, [sp, #104]
+    add x9, x9, #1
+    str x9, [sp, #104]
+    ldr x24, [x21, #IW_VALS]
+    mov x0, x24
+    mov x1, #ISSUE_COLS
+    add x2, sp, #120
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #104]
+    add x3, sp, #120
+    bl SYM(table_put)
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x24
+    ldr x3, [sp, #104]
+    mov x4, #1
+    bl tb_issue_indexes
+    cbnz x0, .Lcaa_fail
+    // Labels
+    ldp x23, x24, [x21, #IW_LABELS]
+1:  cbz x24, 2f
+    mov x0, x19
+    add x1, x21, #IW_ID
+    mov x2, x23
+    bl tb_label_put
+    cbnz x0, .Lcaa_fail
+    add x23, x23, #16
+    sub x24, x24, #1
+    b 1b
+2:  // Dependencies
+    ldp x23, x24, [x21, #IW_LINKS]
+3:  cbz x24, 4f
+    mov x0, x19
+    mov x1, x23
+    bl tb_link_put
+    cbnz x0, .Lcaa_fail
+    add x23, x23, #IWL_SIZE
+    sub x24, x24, #1
+    b 3b
+4:  // Comments
+    ldp x23, x24, [x21, #IW_CMTS]
+5:  cbz x24, .Lcaa_row_next
+    mov x0, x19
+    mov x1, x23
+    bl tb_comment_import
+    cbnz x0, .Lcaa_fail
+    add x23, x23, #IWC_SIZE
+    sub x24, x24, #1
+    b 5b
+
+.Lcaa_row_next:
+    add x21, x21, #IW_SIZE
+    sub x22, x22, #1
+    b .Lcaa_row
+
+    // 2. Content-hash repairs (col 1 + TR_I_HASH only)
+.Lcaa_repairs:
+    ldp x21, x22, [x20, #AAP_REPAIRS]
+.Lcaa_rep_loop:
+    cbz x22, .Lcaa_eh
+    mov x0, x19
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    mov x2, x21                     // &pair.key (id STR)
+    add x3, sp, #104
+    add x4, sp, #112
+    bl tb_find_one_text
+    cbnz x0, .Lcaa_fail
+    ldr x9, [sp, #112]
+    cmp x9, #1
+    b.ne .Lcaa_fail
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #104]
+    add x3, sp, #136
+    bl SYM(tree_seek)
+    cbnz x0, .Lcaa_fail
+    mov x0, #(ISSUE_COLS * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x23, x0
+    add x0, sp, #136
+    mov x1, x23
+    mov x2, #ISSUE_COLS
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, .Lcaa_fail
+    mov x0, x23
+    mov x1, #ISSUE_COLS
+    bl tb_dup_vals
+    // Drop old idx_issues_content_hash entry
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_I_HASH)]
+    add x2, x23, #(1 * DV_SIZE)
+    ldr x3, [sp, #104]
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    // Update col 1 to new content_hash TEXT
+    add x0, x23, #(1 * DV_SIZE)
+    ldp x1, x2, [x21, #KV_VAL]
+    bl tb_set_text
+    mov x0, x23
+    mov x1, #ISSUE_COLS
+    add x2, sp, #120
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
+    ldr x2, [sp, #104]
+    add x3, sp, #120
+    bl SYM(table_put)
+    cbnz x0, .Lcaa_fail
+    // Put new idx_issues_content_hash entry
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_I_HASH)]
+    add x2, x23, #(1 * DV_SIZE)
+    ldr x3, [sp, #104]
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    add x21, x21, #KV_SIZE
+    sub x22, x22, #1
+    b .Lcaa_rep_loop
+
+    // 3. Export-hash upserts (delete old if any, insert with AAP_MTIME)
+.Lcaa_eh:
+    ldp x21, x22, [x20, #AAP_EH]
+.Lcaa_eh_loop:
+    cbz x22, .Lcaa_dirty
+    mov x0, x19
+    bl tb_sync_view
+    mov x0, x19
+    mov x1, x21                     // &id STR
+    bl tb_export_hash_delete
+    cbnz x0, .Lcaa_fail
+    add x0, sp, #160
+    ldp x1, x2, [x21, #KV_KEY]
+    bl tb_set_text
+    add x0, sp, #(160 + 1 * DV_SIZE)
+    ldp x1, x2, [x21, #KV_VAL]
+    bl tb_set_text
+    add x0, sp, #(160 + 2 * DV_SIZE)
+    ldp x1, x2, [x20, #AAP_MTIME]
+    bl tb_set_text
+    add x0, sp, #160
+    mov x1, #3
+    add x2, sp, #120
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_EXPORT_HASHES)]
+    add x2, sp, #104
+    bl SYM(table_last)
+    cbnz x0, .Lcaa_fail
+    ldr x23, [sp, #104]
+    add x23, x23, #1
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_EXPORT_HASHES)]
+    mov x2, x23
+    add x3, sp, #120
+    bl SYM(table_put)
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_EH_AUTO)]
+    add x2, sp, #160
+    mov x3, x23
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    add x21, x21, #KV_SIZE
+    sub x22, x22, #1
+    b .Lcaa_eh_loop
+
+    // 4. Selective dirty_issues clear (drop only rows whose issue_id is in AAP_SYNC_IDS)
+.Lcaa_dirty:
+    ldr x9, [x20, #AAP_NSYNC_IDS]
+    cbz x9, .Lcaa_caches
+    stp xzr, xzr, [sp, #232]
+    stp xzr, xzr, [sp, #248]
+    mov x0, x19
+    bl tb_sync_view
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_DIRTY)]
+    ADDR x2, tb_dirty_walk_cb
+    add x3, sp, #232
+    bl SYM(tree_walk)
+    cbnz x0, .Lcaa_fail
+    ldp x21, x22, [sp, #232]        // DI *rows, count
+.Lcaa_di_loop:
+    cbz x22, .Lcaa_caches
+    // Linear check in AAP_SYNC_IDS (or binary search since sorted)
+    ldp x23, x24, [x20, #AAP_SYNC_IDS]
+    mov x25, #0
+.Lcaa_di_find:
+    cmp x25, x24
+    b.hs .Lcaa_di_next
+    add x0, x21, #DI_ID
+    add x1, x23, x25, lsl #4
+    bl tb_str_eq_str
+    cbnz x0, .Lcaa_di_drop
+    add x25, x25, #1
+    b .Lcaa_di_find
+.Lcaa_di_drop:
+    mov x0, x19
+    ldr x1, [x21, #DI_ROWID]
+    add x2, x21, #DI_ID
+    add x3, x21, #DI_MARKED
+    bl tb_dirty_drop_row
+    cbnz x0, .Lcaa_fail
+.Lcaa_di_next:
+    add x21, x21, #DI_SIZE
+    sub x22, x22, #1
+    b .Lcaa_di_loop
+
+    // 5. Conditional blocked_issues_cache + child_counters rebuild
+.Lcaa_caches:
+    ldr x9, [x20, #AAP_REBUILD]
+    cbz x9, .Lcaa_marks
+    // 5a. Clear existing blocked_issues_cache rows + TR_B_AUTO + TR_B_AT
+    add x26, sp, #264
+    mov x9, #0
+11: str xzr, [x26, x9]
+    add x9, x9, #8
+    cmp x9, #BCS_SIZE
+    b.lo 11b
+    mov x0, x19
+    bl tb_sync_view
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_BLOCKED)]
+    ADDR x2, tb_bc_exist_cb
+    mov x3, x26
+    bl SYM(tree_walk)
+    cbnz x0, .Lcaa_fail
+    ldp x21, x22, [x26, #(BCS_EXIST + V_P)]
+12: cbz x22, 13f
+    ldr x23, [x21, #BCR_ROWID]
+    add x0, sp, #160
+    ldp x1, x2, [x21, #BCR_ID]
+    bl tb_set_text
+    add x0, sp, #(160 + DV_SIZE)
+    ldp x1, x2, [x21, #BCR_AT]
+    bl tb_set_text
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_B_AUTO)]
+    add x2, sp, #160
+    mov x3, x23
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_B_AT)]
+    add x2, sp, #(160 + DV_SIZE)
+    mov x3, x23
+    mov x4, #0
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_BLOCKED)]
+    mov x2, x23
+    bl SYM(table_drop)
+    cbnz x0, .Lcaa_fail
+    add x21, x21, #BCR_SIZE
+    sub x22, x22, #1
+    b 12b
+13: // 5b. Insert planned blocked_issues_cache rows with AAP_MTIME
+    ldp x21, x22, [x20, #AAP_BLOCKED]
+    mov x23, #1                     // rowid = 1..n
+14: cbz x22, 15f
+    add x0, sp, #160
+    ldp x1, x2, [x21, #KV_KEY]
+    bl tb_set_text
+    add x0, sp, #(160 + 1 * DV_SIZE)
+    ldp x1, x2, [x21, #KV_VAL]
+    bl tb_set_text
+    add x0, sp, #(160 + 2 * DV_SIZE)
+    ldp x1, x2, [x20, #AAP_MTIME]
+    bl tb_set_text
+    add x0, sp, #160
+    mov x1, #3
+    add x2, sp, #120
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_BLOCKED)]
+    mov x2, x23
+    add x3, sp, #120
+    bl SYM(table_put)
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_B_AUTO)]
+    add x2, sp, #160
+    mov x3, x23
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_B_AT)]
+    add x2, sp, #(160 + 2 * DV_SIZE)
+    mov x3, x23
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    add x21, x21, #KV_SIZE
+    add x23, x23, #1
+    sub x22, x22, #1
+    b 14b
+
+15: // 5c. Clear & insert child_counters
+    mov x0, x19
+    mov x1, #TR_CHILD_COUNTERS
+    mov x2, #TR_CC_AUTO
+    bl tb_keyed_clear
+    cbnz x0, .Lcaa_fail
+    ldp x21, x22, [x20, #AAP_COUNTERS]
+    mov x23, #1
+16: cbz x22, .Lcaa_marks
+    add x0, sp, #160
+    ldp x1, x2, [x21]
+    bl tb_set_text
+    add x0, sp, #(160 + DV_SIZE)
+    ldr x1, [x21, #16]
+    bl tb_set_int
+    add x0, sp, #160
+    mov x1, #2
+    add x2, sp, #120
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CHILD_COUNTERS)]
+    mov x2, x23
+    add x3, sp, #120
+    bl SYM(table_put)
+    cbnz x0, .Lcaa_fail
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CC_AUTO)]
+    add x2, sp, #160
+    mov x3, x23
+    mov x4, #1
+    bl tb_idx1
+    cbnz x0, .Lcaa_fail
+    add x21, x21, #32
+    add x23, x23, #1
+    sub x22, x22, #1
+    b 16b
+
+    // 6. Upsert metadata marks
+.Lcaa_marks:
+    mov x0, x19
+    ldp x1, x2, [x20, #AAP_MARKS]
+    bl tb_meta_pairs
+    cbnz x0, .Lcaa_fail
+    mov x0, #0
+    b .Lcaa_ret
+
+.Lcaa_fail:
+    mov x0, #NOT_MINE
+.Lcaa_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #384
+    ret
+END(change_additive_apply)
 
 NOTE_STACK

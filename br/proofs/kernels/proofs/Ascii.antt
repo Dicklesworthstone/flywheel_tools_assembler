@@ -1,0 +1,120 @@
+-- `k_ascii`'s code meets its contract.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.kernels.crate.proofs.Runs use all_clear, is_run, longer, run_of-le
+from Rattle.kernels.specs use is_ascii, run_of
+from Rattle.kernels.specs.Ascii use blocks, body, code, singles
+from RattleAssembly.Body use Argument, Implements, passed, shared_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved, word
+from RattleAssembly.Proofs.Lanes use lane-joined
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, within
+from RattleAssembly.State use Registers, rax, rdi, rsi, size64, size8
+from native.List use get_or, length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+mod _ (text : List ℕ) where
+  abbrev pub arguments : List Argument
+  arguments = [ shared_slice (unsigned size8) text ]
+
+  abbrev call : List Passed
+  call = passed arguments tt
+
+  record Progress (entry : Entry) (i : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi)
+        × (s.general rsi ≡ length text)
+        × (s.general rax ≡ i)
+        × i ≤ length text
+    has_source : (j : ℕ) → c 0 j ≡ get_or text j 0
+    good : (j : ℕ) → j < i → is_ascii (get_or text j 0) ≡ true
+
+  mod _ (entry : Entry) (are_bytes : (j : ℕ) → get_or text j 0 < 256)
+      (bounds : (length text < 2 ^ 63) × entry.general rdi + length text < 2 ^ 64) where
+    abbrev this : Job
+    this = job code call (some (word size64 (run_of is_ascii text))) entry
+
+    ends_at : {n : ℕ} (i : ℕ)
+        → i ≤ length text
+        → ((j : ℕ) → j < i → is_ascii (get_or text j 0) ≡ true)
+        → (i < length text → is_ascii (get_or text i 0) ≡ false)
+        → n ≡ i
+        → n ≡ run_of is_ascii text
+    ends_at i fits good ends is_there = is_there ∙ is_run is_ascii text i fits good ends
+
+    by_singles : (left i : ℕ) (s : Registers) (c : Contents)
+        → length text < i + left
+        → Progress entry i s c
+        → From this singles s c
+    by_singles zero i s c is_enough now = absurd (omega now.registers)
+    by_singles (suc left) i s c is_enough now =
+        let registers = now.registers in
+        run
+          (λ is_done.
+              let at_end : length text ≤ i = grind_qf in
+              run (now.kept, ends_at i omega now.good (λ more. absurd omega) omega, tt),
+            λ has_more.
+              let fits : i < length text = grind_qf in
+              within 0 i omega
+                (λ is_end.
+                    run (now.kept, ends_at i omega now.good (λ more. grind only (is_end, now.has_source i)) omega, tt),
+                  λ goes_on. by_singles left (i + 1) _ _ omega (record {
+                    kept = now.kept;
+                    registers = omega;
+                    has_source = now.has_source;
+                    good = longer is_ascii text i 1 now.good λ k is_in.
+                        let first : i + k ≡ i = omega in
+                        rw first (grind only (goes_on, now.has_source i));
+                  })))
+
+    by_blocks : (left i : ℕ) (s : Registers) (c : Contents)
+        → length text < i + left
+        → Progress entry i s c
+        → From this blocks s c
+    by_blocks zero i s c is_enough now = absurd (omega now.registers)
+    by_blocks (suc left) i s c is_enough now =
+        let registers = now.registers in
+        run
+          (λ _. by_singles (suc left) i _ _ is_enough (record {
+            kept = now.kept;
+            registers = now.registers;
+            has_source = now.has_source;
+            good = now.good;
+          }),
+            λ has_more.
+              let (is_short, _) = bounds in
+              let fits : i + 32 ≤ length text = grind_qf in
+              within 0 i omega
+                (λ has_end. by_singles (suc left) i _ _ is_enough (record {
+                  kept = now.kept;
+                  registers = now.registers;
+                  has_source = now.has_source;
+                  good = now.good;
+                }),
+                  λ has_none. by_blocks left (i + 32) _ _ omega (record {
+                    kept = now.kept;
+                    registers = omega;
+                    has_source = now.has_source;
+                    good = longer is_ascii text i 32 now.good λ k is_in.
+                        let clear = all_clear has_none k is_in in
+                        let seen = rw (lane-joined size8 k 32 _ is_in, now.has_source (i + k)) at clear in
+                        grind only (seen, are_bytes (i + k));
+                  })))
+
+  pub implements : length text < 2 ^ 63
+      → ((j : ℕ) → get_or text j 0 < 256)
+      → Implements body arguments (some (unsigned size64)) λ result _. result ≡ run_of is_ascii text
+  implements fits are_bytes = record {
+    result = run_of is_ascii text;
+    left = tt;
+    is_valid = (omega (run_of-le is_ascii text), tt);
+    is_allowed = refl;
+    is_only = λ _ _ valid each. (each, refl);
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        by_blocks entry are_bytes omega (suc (length text)) 0 _ _ omega
+          (record { kept = refl; registers = omega; has_source = λ _. refl; good = λ _ is_in. absurd omega });
+  }

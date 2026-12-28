@@ -23,18 +23,30 @@ A golden whose error begins with `oracle:` holds a word that the oracle itself r
 --command takes the first word, or two (`dep add`). The last line is JSON. exit: 0 nothing wrong, 1 something is, 2 wrong use
 """
 import argparse
+import base64
 import collections
+import contextlib
+import gzip
+import hashlib
+import importlib.util
+import io
 import json
+import multiprocessing
 import os
 import pathlib
-import queue
 import re
+import select
 import shlex
+import signal
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 import types
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 
 
 def command_of(arguments):
@@ -60,6 +72,247 @@ def is_asked_without_database(arguments):
     """oracle.py's own rule for br: --no-db where the first word behind the @WORDS is one of these two"""
     words = [word for word in arguments if not word.startswith("@")]
     return bool(words) and words[0] in ("ready", "blocked")
+
+
+class _CaseTimeout(Exception):
+    pass
+
+
+class _BytesIOStream:
+    def __init__(self, initial=b""):
+        self.buffer = io.BytesIO(initial)
+
+    def write(self, text):
+        self.buffer.write(text.encode("utf-8", "surrogateescape"))
+
+    def flush(self):
+        pass
+
+
+def _snapshot(root):
+    items = []
+    for dp, dns, fns in os.walk(root):
+        dns.sort()
+        rel_d = os.path.relpath(dp, root)
+        if rel_d != ".":
+            try:
+                st = os.lstat(dp)
+                items.append((rel_d, "d", st.st_mode & 0o7777))
+            except OSError:
+                pass
+        for fn in sorted(fns):
+            if fn.endswith(".lock"):
+                continue
+            p = os.path.join(dp, fn)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            rel = os.path.relpath(p, root)
+            if stat.S_ISLNK(st.st_mode):
+                try:
+                    lnk = os.readlink(p)
+                except OSError:
+                    lnk = ""
+                items.append((rel, "l", st.st_mode & 0o7777, st.st_size, st.st_mtime_ns, lnk))
+            else:
+                items.append((rel, "f" if stat.S_ISREG(st.st_mode) else "o", st.st_mode & 0o7777, st.st_size, st.st_mtime_ns))
+    return items
+
+
+def _case_root(cwd, place_of_cases):
+    if not place_of_cases or not cwd:
+        return cwd
+    r = cwd
+    while r and os.path.dirname(r) != place_of_cases:
+        parent = os.path.dirname(r)
+        if parent == r:
+            return cwd
+        r = parent
+    return r or cwd
+
+
+_W = {}
+
+
+def _init_worker(port_dir, skill_dir, program_str, runner_str, place_of_cases):
+    os.chdir(port_dir)
+    text = (pathlib.Path(skill_dir) / "cases.py").read_text(encoding="utf-8")
+    lib = types.ModuleType("cases")
+    lib.__file__ = str(pathlib.Path(skill_dir) / "cases.py")
+    exec(compile(text[:text.index("\ndef main():")], lib.__file__, "exec"), lib.__dict__)
+
+    oracle_path = str(pathlib.Path(port_dir, "legacy/oracle.py").resolve())
+    spec = importlib.util.spec_from_file_location("oracle", oracle_path)
+    oracle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oracle)
+
+    db_json_path = pathlib.Path(port_dir, "legacy/databases/databases.json")
+    db_raw = None
+    db_cache = {}
+
+    def cached_stored(name):
+        nonlocal db_raw
+        if name in db_cache:
+            return db_cache[name]
+        if db_raw is None:
+            db_raw = json.loads(db_json_path.read_text(encoding="utf-8")) if db_json_path.is_file() else {}
+        stem, _, expected = name.partition("@")
+        kind, _, file = stem.partition("/")
+        data = gzip.decompress(base64.b64decode(db_raw[kind][file].removeprefix("gz:"), validate=True))
+        if len(expected) < 8 or not hashlib.sha256(data).hexdigest().startswith(expected):
+            sys.exit(f"oracle: the database file {stem} isn't the one of the case")
+        db_cache[name] = data
+        return data
+
+    oracle.stored = cached_stored
+    runner_parts = shlex.split(runner_str) if runner_str else []
+    state = {"no_db": False, "runs": [], "missing": "", "died": None}
+
+    def run_cmd(command, cwd, env, stdin_arg=None, is_tty=False):
+        real_cmd = [*runner_parts, program_str, *(["--no-db"] if state["no_db"] else []), *command[1:]]
+        env2 = dict(env)
+        env2["https_proxy"] = "http://127.0.0.1:9"
+        env2["http_proxy"] = "http://127.0.0.1:9"
+        root = _case_root(cwd, place_of_cases) if place_of_cases else None
+        snap_before = _snapshot(root) if root else None
+        if is_tty:
+            master, slave = os.openpty()
+            fcntl_mod = oracle.fcntl
+            fcntl_mod.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            with tempfile.TemporaryFile() as errors:
+                proc = subprocess.Popen(real_cmd, cwd=cwd, env=env2, stdin=subprocess.DEVNULL, stdout=slave, stderr=errors, start_new_session=True)
+                os.close(slave)
+                chunks, deadline = [], time.monotonic() + 60.0
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        with contextlib.suppress(ProcessLookupError, PermissionError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        os.close(master)
+                        proc.wait()
+                        raise _CaseTimeout()
+                    rlist, _, _ = select.select([master], [], [], rem)
+                    if not rlist:
+                        continue
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                os.close(master)
+                try:
+                    rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                    raise _CaseTimeout()
+                errors.seek(0)
+                run = subprocess.CompletedProcess(command, rc, b"".join(chunks), errors.read())
+        else:
+            proc = subprocess.Popen(real_cmd, cwd=cwd, env=env2,
+                                    stdin=subprocess.DEVNULL if stdin_arg is None else subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            try:
+                out, err = proc.communicate(stdin_arg, timeout=60)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
+                raise _CaseTimeout()
+            run = subprocess.CompletedProcess(command, proc.returncode, out, err)
+        rc = run.returncode
+        if rc < 0 or rc >= 126:
+            state["died"] = rc if rc >= 0 else 128 - rc
+        elif rc == 97:
+            snap_after = _snapshot(root) if root else None
+            state["missing"] = "touched" if (root and snap_before != snap_after) else "x"
+            run = subprocess.CompletedProcess(command, 7, run.stdout, run.stderr)
+        state["runs"].append((command, run, cwd))
+        return run
+
+    class _Keep:
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+        def run(self, command, **kw):
+            return run_cmd(command, kw.get("cwd"), kw.get("env") or {}, kw.get("input"), False)
+
+    oracle.subprocess = _Keep()
+    oracle.terminal = lambda command, place, env: run_cmd(command, place, env, None, True)
+    _W.update(lib=lib, oracle=oracle, oracle_path=oracle_path, program=program_str, state=state)
+
+
+def _run_one_mode(arguments, stdin_bytes, golden_exit, golden_out, use_no_db):
+    lib, oracle, state = _W["lib"], _W["oracle"], _W["state"]
+    state["no_db"] = use_no_db
+    state["runs"].clear()
+    state["missing"] = ""
+    state["died"] = None
+    old_argv, old_in, old_out, old_err = sys.argv, sys.stdin, sys.stdout, sys.stderr
+    out_stream, err_stream = _BytesIOStream(), _BytesIOStream()
+    sys.argv = [_W["oracle_path"], "--port", _W["program"], *arguments]
+    sys.stdin = _BytesIOStream(stdin_bytes)
+    sys.stdout = out_stream
+    sys.stderr = err_stream
+    status = 0
+    try:
+        oracle.main()
+    except _CaseTimeout:
+        return "WRONG", "over 60 s"
+    except SystemExit as e:
+        status = 0 if e.code is None else e.code
+    finally:
+        sys.argv, sys.stdin, sys.stdout, sys.stderr = old_argv, old_in, old_out, old_err
+    if state["died"] is not None:
+        return "WRONG", f"a signal ended it, or it didn't start: status {state['died']}"
+    if state["missing"]:
+        return "missing", "touched" if state["missing"] == "touched" else ""
+    data = out_stream.buffer.getvalue()
+    err_data = err_stream.buffer.getvalue()
+    if not isinstance(status, int):
+        got = {"exit": 1, "out": data, "err": (str(status) + "\n").encode("utf-8", "replace")}
+    else:
+        mine = [r for r in state["runs"] if r[2]]
+        final_out, final_status = data, status
+        if mine:
+            command, run, _ = mine[-1]
+            shown = run.stdout if isinstance(run.stdout, bytes) else b""
+            if data.startswith(shown) and status == run.returncode:
+                after = data[len(shown):]
+                cargs = list(command[3:])
+                words = oracle.command_words(cargs)
+                if status == 5 and words == ("dep", "cycles") and not oracle.reports_error(run):
+                    final_out, final_status = shown, 5
+                elif status == 3 and words[:1] == ("close",) and oracle.is_partly_closed(run):
+                    final_out, final_status = shown + after, 3
+                elif 0 < status < 100 and status != 2 and not oracle.is_settled(cargs) and not oracle.reports_error(run):
+                    final_out, final_status = shown + after, status
+                elif status:
+                    final_out = after
+                    final_status = 2 if status == 2 and not shown and not oracle.reports_error(run) else 7
+                else:
+                    final_out, final_status = shown + after, 0
+        got = {"exit": final_status, "out": final_out, "err": err_data}
+    out = lib.unpack(golden_out)
+    text = lib.difference({"exit": golden_exit, "out": out, "err": got["err"]}, got)
+    if text and RECORDED_ON in out and RECORDED_ON not in got["out"] and not lib.difference(
+            {"exit": golden_exit, "out": without_machine(out), "err": got["err"]}, {**got, "out": without_machine(got["out"])}):
+        return "machine", ""
+    return ("WRONG", text) if text else ("native", "")
+
+
+def _eval_case(item):
+    arguments, stdin_bytes, golden_exit, golden_out = item
+    kind, text = _run_one_mode(arguments, stdin_bytes, golden_exit, golden_out, False)
+    is_bug = text.startswith(("touched", "a signal", "over 60 s"))
+    if kind in ("missing", "WRONG") and not is_bug and is_asked_without_database(arguments):
+        if _run_one_mode(arguments, stdin_bytes, golden_exit, golden_out, True)[0] == "native":
+            return "no_db", text
+    return kind, text
 
 
 def main():
@@ -99,56 +352,20 @@ def main():
     if not asked:
         sys.exit("error: no case is left")
 
-    # What is in the case's folder, before and behind the program: the wrapper compares the two if the program ends with 97.
+    # What is in the case's folder, before and behind the program: each worker compares snapshots if the program ends with 97.
     place_of_cases = os.environ.get("ORACLE_WS", "").rstrip("/")
-    looks = bool(place_of_cases) and "GNU" in subprocess.run(["find", "--version"], capture_output=True, text=True).stdout
-    listing = ("$(find \"$r\" ! -name '*.lock' \\( -type d -printf '%P d %m\\n' -o -printf '%P %y %m %s %T@ %l\\n' \\) 2>/dev/null | sort)"
-               if looks else "none")
-    root = f"r=$PWD\nwhile [ -n \"$r\" ] && [ \"${{r%/*}}\" != {shlex.quote(place_of_cases)} ]; do r=${{r%/*}}; done\n[ -n \"$r\" ] || r=$PWD\n" if looks else ""
-
-    with tempfile.TemporaryDirectory() as folder:
-        workers = queue.Queue()
-        for number in range(args.jobs):
-            place = pathlib.Path(folder, f"w{number}")
-            place.mkdir()
-            marker, wrapper = place / "missing", place / "br"
-            for name, more in (("br", ""), ("br-no-db", "--no-db ")):
-                (place / name).write_text(f"#!/bin/sh\nexport https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9\n{root}a={listing}\n{args.runner} {shlex.quote(str(program))} {more}\"$@\"\ns=$?\n"
-                                                  f"[ $s -lt 126 ] || {{ echo died $s >> {shlex.quote(str(marker))}; exit $s; }}\n[ $s = 97 ] || exit $s\nb={listing}\n"
-                                                  f"if [ \"$a\" = \"$b\" ]; then echo x; else echo touched; fi >> {shlex.quote(str(marker))}\nexit 7\n")
-                (place / name).chmod(0o755)
-            workers.put((marker, wrapper))
-
-        def one(case):
-            kind, text = run(case, "br")
-            is_bug = text.startswith(("touched", "a signal", "over 60 s"))
-            if kind in ("missing", "WRONG") and not is_bug and is_asked_without_database(case.arguments) and run(case, "br-no-db")[0] == "native":
-                return "no_db", text
-            return kind, text
-
-        def run(case, name):
-            marker, wrapper = workers.get()
-            try:
-                before = marker.stat().st_size if marker.exists() else 0
-                got = lib.run([sys.executable, "-I", "legacy/oracle_port.py", str(wrapper.with_name(name))], case, 60)
-                if marker.exists() and marker.stat().st_size > before and " " in marker.read_bytes()[before:].decode():
-                    return "WRONG", f"a signal ended it, or it didn't start: status {marker.read_bytes()[before:].decode().split()[1]}"
-                if marker.exists() and marker.stat().st_size > before:
-                    return "missing", "touched" if marker.stat().st_size > before + len("x\n") else ""
-            finally:
-                workers.put((marker, wrapper))
-            if got is None:
-                return "WRONG", "over 60 s"
-            golden = goldens[case.name]
-            out = lib.unpack(golden["out"])
-            text = lib.difference({"exit": golden["exit"], "out": out, "err": got["err"]}, got)
-            if text and RECORDED_ON in out and RECORDED_ON not in got["out"] and not lib.difference(
-                    {"exit": golden["exit"], "out": without_machine(out), "err": got["err"]}, {**got, "out": without_machine(got["out"])}):
-                return "machine", ""
-            return ("WRONG", text) if text else ("native", "")
-
-        with ThreadPoolExecutor(args.jobs) as pool:
-            answers = list(pool.map(one, asked))
+    looks = bool(place_of_cases)
+    port_dir, skill_dir = str(args.port.resolve()), str(args.skill.resolve())
+    items = [(c.arguments, c.input, goldens[c.name]["exit"], goldens[c.name]["out"]) for c in asked]
+    n_workers = max(1, min(args.jobs, len(items)))
+    if n_workers == 1 or len(items) <= 16:
+        _init_worker(port_dir, skill_dir, str(program), args.runner, place_of_cases)
+        answers = [_eval_case(it) for it in items]
+    else:
+        chunk = max(1, min(64, len(items) // (n_workers * 4)))
+        with ProcessPoolExecutor(max_workers=n_workers, initializer=_init_worker,
+                                 initargs=(port_dir, skill_dir, str(program), args.runner, place_of_cases)) as pool:
+            answers = list(pool.map(_eval_case, items, chunksize=chunk))
     if names:
         names.write_text("".join(f"{kind}\t{case.name}\n" for case, (kind, _) in zip(asked, answers)))
     table = collections.defaultdict(collections.Counter)

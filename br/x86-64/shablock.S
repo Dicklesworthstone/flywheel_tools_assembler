@@ -106,14 +106,17 @@ FN(sha_blocks)
     movdqu [rdi + 16], xmm2
     ret
 
-// One round without them. The names change their places from round to round, and not the values.
+// One round without them (baseline x86-64, no BMI2/AVX2 so pre-Haswell CPUs like Westmere run cleanly).
 .macro ROUND at, a, b, c, d, e, f, g, h
     add \h, [rsp + 4*r14 + 4*\at]
     add \h, [rbp + 4*r14 + 4*\at]
-    rorx r12d, \e, 6
-    rorx r13d, \e, 11
+    mov r12d, \e
+    ror r12d, 6
+    mov r13d, \e
+    ror r13d, 11
     xor r12d, r13d
-    rorx r13d, \e, 25
+    mov r13d, \e
+    ror r13d, 25
     xor r12d, r13d
     add \h, r12d
     mov r12d, \f
@@ -122,10 +125,13 @@ FN(sha_blocks)
     xor r12d, \g
     add \h, r12d
     add \d, \h
-    rorx r12d, \a, 2
-    rorx r13d, \a, 13
+    mov r12d, \a
+    ror r12d, 2
+    mov r13d, \a
+    ror r13d, 13
     xor r12d, r13d
-    rorx r13d, \a, 22
+    mov r13d, \a
+    ror r13d, 22
     xor r12d, r13d
     add \h, r12d
     mov r12d, \a
@@ -162,14 +168,18 @@ sh_plain:
     cmp r14d, 16
     jne 2b
 3:  mov eax, [rsp + 4*r14 - 60]     // and 48 made from them
-    rorx ecx, eax, 7
-    rorx edx, eax, 18
+    mov ecx, eax
+    ror ecx, 7
+    mov edx, eax
+    ror edx, 18
     shr eax, 3
     xor eax, ecx
     xor eax, edx
     mov ebx, [rsp + 4*r14 - 8]
-    rorx ecx, ebx, 17
-    rorx edx, ebx, 19
+    mov ecx, ebx
+    ror ecx, 17
+    mov edx, ebx
+    ror edx, 19
     shr ebx, 10
     xor ebx, ecx
     xor ebx, edx

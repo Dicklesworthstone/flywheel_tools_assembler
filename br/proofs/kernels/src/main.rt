@@ -18,7 +18,41 @@ asm fn k_line(text: &[u8]) -> usize
     i
 }
 
+/// How many bytes at the front are ASCII (< 128).
+#[total]
+asm fn k_ascii(text: &[u8]) -> usize
+    ensures { result ≡ specs.run_of specs.is_ascii text.now }
+    for "x86-64-v3" { specs.ascii_in_avx2 }
+{
+    let mut i = 0;
+    'rest: while i < text.len() {
+        if text[i] >= 128 {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// How many bytes at the front of a JSON string stand for themselves (not < 32, '"' or '\').
+#[total]
+asm fn k_plain(text: &[u8]) -> usize
+    ensures { result ≡ specs.run_of specs.is_plain text.now }
+    for "x86-64-v3" { specs.plain_in_avx2 }
+{
+    let mut i = 0;
+    'rest: while i < text.len() {
+        let byte = text[i];
+        if byte < 32 || byte == 34 || byte == 92 {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
 #[unconfined]
 fn main() {
-    println!("{}", k_line(b"a line that is longer than one vector of 32 bytes\nand another"));
+    let s = b"a line that is longer than one vector of 32 bytes\nand another";
+    println!("{} {} {}", k_line(s), k_ascii(s), k_plain(s));
 }

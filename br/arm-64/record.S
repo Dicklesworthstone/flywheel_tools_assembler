@@ -44,7 +44,7 @@ fields:
     FIELD FD_TEXT,     I_CLOSED_BY_SESSION,  ",\"closed_by_session\":"
     FIELD FD_TEXT,     I_DUE_AT,             ",\"due_at\":"
     FIELD FD_TEXT,     I_DEFER_UNTIL,        ",\"defer_until\":"
-    FIELD FD_TEXT,     I_EXTERNAL_REF,       ",\"external_ref\":"
+    FIELD FD_GIVEN,    I_EXTERNAL_REF,       ",\"external_ref\":"
     FIELD FD_TEXT,     I_SOURCE_SYSTEM,      ",\"source_system\":"
     FIELD FD_REPO,     I_SOURCE_REPO,        ",\"source_repo\":"
     FIELD FD_TEXT,     I_SOURCE_REPO_PATH,   ",\"source_repo_path\":"

@@ -38,215 +38,99 @@ TEXT
 
 // uint64_t k_plain(const uint8_t *p, uint64_t n)
 // Returns count of leading bytes that are not '"', '\\', or < 32.
+// Exact machine code proved by Rattle AnTT in br/proofs/kernels/specs/Plain.antt (166 bytes, checked by br/proofs/check_bytes.py).
 FN(k_plain)
-    cmp rsi, 32
-    jb .Lplain_lt32
-    vpbroadcastb ymm1, byte ptr [rip + c_31]
-    vpbroadcastb ymm2, byte ptr [rip + c_34]
-    vpbroadcastb ymm3, byte ptr [rip + c_92]
-    lea rdx, [rsi - 32]
-    xor ecx, ecx
-.Lplain_32_loop:
-    vmovdqu ymm0, ymmword ptr [rdi + rcx]
-    vpminub ymm4, ymm0, ymm1
-    vpcmpeqb ymm4, ymm4, ymm0
-    vpcmpeqb ymm5, ymm0, ymm2
-    vpcmpeqb ymm6, ymm0, ymm3
-    vpor ymm4, ymm4, ymm5
-    vpor ymm4, ymm4, ymm6
-    vpmovmskb eax, ymm4
-    test eax, eax
-    jnz .Lplain_32_found
-    cmp rcx, rdx
-    je .Lplain_32_all
-    add rcx, 32
-    cmp rcx, rdx
-    cmova rcx, rdx
-    jmp .Lplain_32_loop
-.Lplain_32_found:
-    tzcnt eax, eax
-    add rax, rcx
-    vzeroupper
-    ret
-.Lplain_32_all:
-    mov rax, rsi
-    vzeroupper
-    ret
-.Lplain_lt32:
-    cmp rsi, 16
-    jb .Lplain_scalar
-    vpbroadcastb xmm1, byte ptr [rip + c_31]
-    vpbroadcastb xmm2, byte ptr [rip + c_34]
-    vpbroadcastb xmm3, byte ptr [rip + c_92]
-    lea rdx, [rsi - 16]
-    xor ecx, ecx
-.Lplain_16_loop:
-    vmovdqu xmm0, xmmword ptr [rdi + rcx]
-    vpminub xmm4, xmm0, xmm1
-    vpcmpeqb xmm4, xmm4, xmm0
-    vpcmpeqb xmm5, xmm0, xmm2
-    vpcmpeqb xmm6, xmm0, xmm3
-    vpor xmm4, xmm4, xmm5
-    vpor xmm4, xmm4, xmm6
-    vpmovmskb eax, xmm4
-    test eax, eax
-    jnz .Lplain_16_found
-    cmp rcx, rdx
-    je .Lplain_all
-    mov rcx, rdx
-    jmp .Lplain_16_loop
-.Lplain_16_found:
-    tzcnt eax, eax
-    add rax, rcx
-    ret
-.Lplain_all:
-    mov rax, rsi
-    ret
-.Lplain_scalar:
-    xor eax, eax
-    test rsi, rsi
-    jz .Lplain_s_ret
-.Lplain_s_loop:
-    movzx ecx, byte ptr [rdi + rax]
-    cmp ecx, 32
-    jb .Lplain_s_ret
-    cmp ecx, 34
-    je .Lplain_s_ret
-    cmp ecx, 92
-    je .Lplain_s_ret
-    inc rax
-    cmp rax, rsi
-    jb .Lplain_s_loop
-.Lplain_s_ret:
-    ret
+    .byte 0xb8, 0x1f, 0x00, 0x00, 0x00             // mov eax, 31
+    .byte 0xc5, 0xf9, 0x6e, 0xc8                   // vmovd xmm1, eax
+    .byte 0xc4, 0xe2, 0x7d, 0x78, 0xc9             // vpbroadcastb ymm1, xmm1
+    .byte 0xb8, 0x22, 0x00, 0x00, 0x00             // mov eax, 34
+    .byte 0xc5, 0xf9, 0x6e, 0xd0                   // vmovd xmm2, eax
+    .byte 0xc4, 0xe2, 0x7d, 0x78, 0xd2             // vpbroadcastb ymm2, xmm2
+    .byte 0xb8, 0x5c, 0x00, 0x00, 0x00             // mov eax, 92
+    .byte 0xc5, 0xf9, 0x6e, 0xd8                   // vmovd xmm3, eax
+    .byte 0xc4, 0xe2, 0x7d, 0x78, 0xdb             // vpbroadcastb ymm3, xmm3
+    .byte 0xb8, 0x00, 0x00, 0x00, 0x00             // mov eax, 0
+    .byte 0x48, 0x8d, 0x48, 0x20                   // lea rcx, [rax + 32]
+    .byte 0x48, 0x3b, 0xce                         // cmp rcx, rsi
+    .byte 0x0f, 0x87, 0x33, 0x00, 0x00, 0x00       // ja singles
+    .byte 0xc5, 0xfc, 0x10, 0x04, 0x07             // vmovups ymm0, [rdi + rax]
+    .byte 0xc5, 0xfd, 0xda, 0xe1                   // vpminub ymm4, ymm0, ymm1
+    .byte 0xc5, 0xdd, 0x74, 0xe0                   // vpcmpeqb ymm4, ymm4, ymm0
+    .byte 0xc5, 0xfd, 0x74, 0xea                   // vpcmpeqb ymm5, ymm0, ymm2
+    .byte 0xc5, 0xfd, 0x74, 0xf3                   // vpcmpeqb ymm6, ymm0, ymm3
+    .byte 0xc5, 0xdc, 0x56, 0xe5                   // vorps ymm4, ymm4, ymm5
+    .byte 0xc5, 0xdc, 0x56, 0xe6                   // vorps ymm4, ymm4, ymm6
+    .byte 0xc5, 0xfd, 0xd7, 0xd4                   // vpmovmskb edx, ymm4
+    .byte 0x48, 0x83, 0xfa, 0x00                   // cmp rdx, 0
+    .byte 0x0f, 0x85, 0x08, 0x00, 0x00, 0x00       // jne singles
+    .byte 0x48, 0x8b, 0xc1                         // mov rax, rcx
+    .byte 0xe9, 0xc0, 0xff, 0xff, 0xff             // jmp blocks
+    .byte 0x48, 0x3b, 0xc6                         // cmp rax, rsi
+    .byte 0x0f, 0x83, 0x2a, 0x00, 0x00, 0x00       // jae finish
+    .byte 0x0f, 0xb6, 0x0c, 0x07                   // movzx ecx, byte ptr [rdi + rax]
+    .byte 0x48, 0x83, 0xf9, 0x20                   // cmp rcx, 32
+    .byte 0x0f, 0x82, 0x1c, 0x00, 0x00, 0x00       // jb finish
+    .byte 0x48, 0x83, 0xf9, 0x22                   // cmp rcx, 34
+    .byte 0x0f, 0x84, 0x12, 0x00, 0x00, 0x00       // je finish
+    .byte 0x48, 0x83, 0xf9, 0x5c                   // cmp rcx, 92
+    .byte 0x0f, 0x84, 0x08, 0x00, 0x00, 0x00       // je finish
+    .byte 0x48, 0xff, 0xc0                         // inc rax
+    .byte 0xe9, 0xcd, 0xff, 0xff, 0xff             // jmp singles
+    .byte 0xc5, 0xf8, 0x77                         // vzeroupper
+    .byte 0xc3                                     // ret
 END(k_plain)
 
 // uint64_t k_ascii(const uint8_t *p, uint64_t n)
 // Returns count of leading bytes < 128.
+// Exact machine code proved by Rattle AnTT in br/proofs/kernels/specs/Ascii.antt (83 bytes, checked by br/proofs/check_bytes.py).
 FN(k_ascii)
-    cmp rsi, 32
-    jb .Lascii_lt32
-    lea rdx, [rsi - 32]
-    xor ecx, ecx
-.Lascii_32_loop:
-    vmovdqu ymm0, ymmword ptr [rdi + rcx]
-    vpmovmskb eax, ymm0
-    test eax, eax
-    jnz .Lascii_32_found
-    cmp rcx, rdx
-    je .Lascii_32_all
-    add rcx, 32
-    cmp rcx, rdx
-    cmova rcx, rdx
-    jmp .Lascii_32_loop
-.Lascii_32_found:
-    tzcnt eax, eax
-    add rax, rcx
-    vzeroupper
-    ret
-.Lascii_32_all:
-    mov rax, rsi
-    vzeroupper
-    ret
-.Lascii_lt32:
-    cmp rsi, 16
-    jb .Lascii_scalar
-    lea rdx, [rsi - 16]
-    xor ecx, ecx
-.Lascii_16_loop:
-    vmovdqu xmm0, xmmword ptr [rdi + rcx]
-    vpmovmskb eax, xmm0
-    test eax, eax
-    jnz .Lascii_16_found
-    cmp rcx, rdx
-    je .Lascii_all
-    mov rcx, rdx
-    jmp .Lascii_16_loop
-.Lascii_16_found:
-    tzcnt eax, eax
-    add rax, rcx
-    ret
-.Lascii_all:
-    mov rax, rsi
-    ret
-.Lascii_scalar:
-    xor eax, eax
-    test rsi, rsi
-    jz .Lascii_s_ret
-.Lascii_s_loop:
-    test byte ptr [rdi + rax], 0x80
-    jnz .Lascii_s_ret
-    inc rax
-    cmp rax, rsi
-    jb .Lascii_s_loop
-.Lascii_s_ret:
-    ret
+    .byte 0xb8, 0x00, 0x00, 0x00, 0x00             // mov eax, 0
+    .byte 0x48, 0x8d, 0x48, 0x20                   // lea rcx, [rax + 32]
+    .byte 0x48, 0x3b, 0xce                         // cmp rcx, rsi
+    .byte 0x0f, 0x87, 0x1b, 0x00, 0x00, 0x00       // ja singles
+    .byte 0xc5, 0xfc, 0x10, 0x04, 0x07             // vmovups ymm0, [rdi + rax]
+    .byte 0xc5, 0xfd, 0xd7, 0xd0                   // vpmovmskb edx, ymm0
+    .byte 0x48, 0x83, 0xfa, 0x00                   // cmp rdx, 0
+    .byte 0x0f, 0x85, 0x08, 0x00, 0x00, 0x00       // jne singles
+    .byte 0x48, 0x8b, 0xc1                         // mov rax, rcx
+    .byte 0xe9, 0xd8, 0xff, 0xff, 0xff             // jmp blocks
+    .byte 0x48, 0x3b, 0xc6                         // cmp rax, rsi
+    .byte 0x0f, 0x83, 0x19, 0x00, 0x00, 0x00       // jae finish
+    .byte 0x0f, 0xb6, 0x0c, 0x07                   // movzx ecx, byte ptr [rdi + rax]
+    .byte 0x48, 0x81, 0xf9, 0x80, 0x00, 0x00, 0x00 // cmp rcx, 128
+    .byte 0x0f, 0x83, 0x08, 0x00, 0x00, 0x00       // jae finish
+    .byte 0x48, 0xff, 0xc0                         // inc rax
+    .byte 0xe9, 0xde, 0xff, 0xff, 0xff             // jmp singles
+    .byte 0xc5, 0xf8, 0x77                         // vzeroupper
+    .byte 0xc3                                     // ret
 END(k_ascii)
 
 // uint64_t k_line(const uint8_t *p, uint64_t n)
 // Returns count of leading bytes != '\n' (10).
+// Exact machine code proved by Rattle AnTT in br/proofs/kernels/specs/Line.antt (94 bytes, checked by br/proofs/check_bytes.py).
 FN(k_line)
-    cmp rsi, 32
-    jb .Lline_lt32
-    vpbroadcastb ymm1, byte ptr [rip + c_10]
-    lea rdx, [rsi - 32]
-    xor ecx, ecx
-.Lline_32_loop:
-    vmovdqu ymm0, ymmword ptr [rdi + rcx]
-    vpcmpeqb ymm0, ymm0, ymm1
-    vpmovmskb eax, ymm0
-    test eax, eax
-    jnz .Lline_32_found
-    cmp rcx, rdx
-    je .Lline_32_all
-    add rcx, 32
-    cmp rcx, rdx
-    cmova rcx, rdx
-    jmp .Lline_32_loop
-.Lline_32_found:
-    tzcnt eax, eax
-    add rax, rcx
-    vzeroupper
-    ret
-.Lline_32_all:
-    mov rax, rsi
-    vzeroupper
-    ret
-.Lline_lt32:
-    cmp rsi, 16
-    jb .Lline_scalar
-    vpbroadcastb xmm1, byte ptr [rip + c_10]
-    lea rdx, [rsi - 16]
-    xor ecx, ecx
-.Lline_16_loop:
-    vmovdqu xmm0, xmmword ptr [rdi + rcx]
-    vpcmpeqb xmm0, xmm0, xmm1
-    vpmovmskb eax, xmm0
-    test eax, eax
-    jnz .Lline_16_found
-    cmp rcx, rdx
-    je .Lline_all
-    mov rcx, rdx
-    jmp .Lline_16_loop
-.Lline_16_found:
-    tzcnt eax, eax
-    add rax, rcx
-    ret
-.Lline_all:
-    mov rax, rsi
-    ret
-.Lline_scalar:
-    xor eax, eax
-    test rsi, rsi
-    jz .Lline_s_ret
-.Lline_s_loop:
-    cmp byte ptr [rdi + rax], 10
-    je .Lline_s_ret
-    inc rax
-    cmp rax, rsi
-    jb .Lline_s_loop
-.Lline_s_ret:
-    ret
+    .byte 0xb8, 0x0a, 0x00, 0x00, 0x00             // mov eax, 10
+    .byte 0xc5, 0xf9, 0x6e, 0xc8                   // vmovd xmm1, eax
+    .byte 0xc4, 0xe2, 0x7d, 0x78, 0xc9             // vpbroadcastb ymm1, xmm1
+    .byte 0xb8, 0x00, 0x00, 0x00, 0x00             // mov eax, 0
+    .byte 0x48, 0x8d, 0x48, 0x20                   // lea rcx, [rax + 32]
+    .byte 0x48, 0x3b, 0xce                         // cmp rcx, rsi
+    .byte 0x0f, 0x87, 0x1b, 0x00, 0x00, 0x00       // ja singles
+    .byte 0xc5, 0xf5, 0x74, 0x04, 0x07             // vpcmpeqb ymm0, ymm1, [rdi + rax]
+    .byte 0xc5, 0xfd, 0xd7, 0xd0                   // vpmovmskb edx, ymm0
+    .byte 0x48, 0x83, 0xfa, 0x00                   // cmp rdx, 0
+    .byte 0x0f, 0x85, 0x08, 0x00, 0x00, 0x00       // jne singles
+    .byte 0x48, 0x8b, 0xc1                         // mov rax, rcx
+    .byte 0xe9, 0xd8, 0xff, 0xff, 0xff             // jmp blocks
+    .byte 0x48, 0x3b, 0xc6                         // cmp rax, rsi
+    .byte 0x0f, 0x83, 0x16, 0x00, 0x00, 0x00       // jae finish
+    .byte 0x0f, 0xb6, 0x0c, 0x07                   // movzx ecx, byte ptr [rdi + rax]
+    .byte 0x48, 0x83, 0xf9, 0x0a                   // cmp rcx, 10
+    .byte 0x0f, 0x84, 0x08, 0x00, 0x00, 0x00       // je finish
+    .byte 0x48, 0xff, 0xc0                         // inc rax
+    .byte 0xe9, 0xe1, 0xff, 0xff, 0xff             // jmp singles
+    .byte 0xc5, 0xf8, 0x77                         // vzeroupper
+    .byte 0xc3                                     // ret
 END(k_line)
 
 // Keiser-Lemire 32-byte AVX2 UTF-8 validation step on ymm0.

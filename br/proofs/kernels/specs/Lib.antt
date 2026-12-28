@@ -1,9 +1,13 @@
 pub mod Line
+pub mod Ascii
+pub mod Plain
 pub from Line use body as line_in_avx2
+pub from Ascii use body as ascii_in_avx2
+pub from Plain use body as plain_in_avx2
 
 from Prim.Native.Nat use ℕ, ◌+◌
-from native.Bool use eqb
-from std.Bool use Bool, cond, false, true
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 
 -- How many bytes at the front are good.
@@ -14,3 +18,11 @@ run_of good (byte ∷ rest) = cond (good byte) (run_of good rest + 1) 0
 -- The line goes on. The same words as in beads_rattle/specs/Fast.antt.
 abbrev pub is_inside : ℕ → Bool
 is_inside byte = cond (eqb byte 10) false true
+
+-- ASCII byte (< 128). The same words as in beads_rattle/specs/Fast.antt.
+abbrev pub is_ascii : ℕ → Bool
+is_ascii byte = ltb byte 128
+
+-- In a text of JSON it stands for itself. The same words as in beads_rattle/specs/Fast.antt.
+abbrev pub is_plain : ℕ → Bool
+is_plain byte = cond (ltb byte 32 || eqb byte 34 || eqb byte 92) false true

@@ -95,6 +95,11 @@ def find_symbol(symbols, name: str, allow_mangled: bool):
         return None, f"ambiguous exact symbol {name!r}: {[s['name'] for s in exact]}"
     if not allow_mangled:
         return None, f"symbol {name!r} not found"
+    # Prefer Rattle asm-fn body symbol (e.g. kernels::k_line::asm-code) over wrapper jump thunks
+    asm_pat = re.compile(rf"(?:^|::){re.escape(name)}::asm-code$")
+    asm_cands = [s for s in symbols if s["type"] in (STT_FUNC, STT_NOTYPE) and asm_pat.search(s["name"])]
+    if len(asm_cands) == 1:
+        return asm_cands[0], None
     # Match Rattle/Rust/C++ mangled tails such as ...__k_line, ...::k_line, _ZN...6k_line17h...E, or .k_line
     pat = re.compile(rf"(?:^|[:._$]){re.escape(name)}(?:$|[^A-Za-z0-9_]|17h[0-9a-f]+E$)")
     cands = [s for s in symbols if s["type"] in (STT_FUNC, STT_NOTYPE) and pat.search(s["name"])]
@@ -134,7 +139,7 @@ def main():
     if args.br.name.endswith(".sym") and args.sym is None:
         sym_path = args.br
         args.br = args.br.with_name(args.br.name[:-4])
-    kernels = args.kernel or ["k_line"]
+    kernels = args.kernel or ["k_line", "k_plain", "k_ascii"]
 
     try:
         sym_data, _, sym_list = parse_elf64(sym_path)

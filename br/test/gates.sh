@@ -16,11 +16,16 @@ SKILL_SCRIPTS=${SKILL_SCRIPTS:-}
 BR_REF=${BR_REF:-$(command -v br || true)}
 CLOCK=${CLOCK:-$PORT_DIR/legacy/fixed_clock.so}
 JOBS=${JOBS:-16} RUNNER=${RUNNER:-} ONLY=${ONLY:-} WHERE_PY=${WHERE_PY:-$HERE/where.py}
-export ORACLE_WS=${ORACLE_WS:-/var/tmp/beads-rattle}
 for req in "$PORT_DIR/cases.tsv" "$SKILL_SCRIPTS/cases.py" "$BR_REF" "$CLOCK"; do
   [ -e "$req" ] || { echo "gates.sh: missing required path: $req" >&2; exit 2; }
 done
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fta-gates.XXXXXXXX") || exit 2
+if [ -z "${ORACLE_WS:-}" ]; then
+  if [ -d /var/tmp/beads-rattle ] && [ -w /var/tmp/beads-rattle ]; then ORACLE_WS=/var/tmp/beads-rattle
+  else ORACLE_WS=$TMP/ws; fi
+fi
+export ORACLE_WS
+mkdir -p "$ORACLE_WS" || exit 2
 RUN_BIN=$BR_BIN
 if [ -n "$RUNNER" ]; then
   RUN_BIN=$TMP/run-br
@@ -37,12 +42,15 @@ python3 -I "$HERE/native.py" "${NAT_ARGS[@]}" > "$TMP/native.out" 2> "$TMP/nativ
 awk -F'\t' '$1=="native"{print $2}' "$TMP/names.tsv" > "$TMP/native.names"
 awk -F'\t' '$1=="missing"{print $2}' "$TMP/names.tsv" > "$TMP/missing.names"
 
-# 2 & 3. errors_gate.py (errors + warnings stderr/status) and db_after_check.py (database after writes)
+# 2 & 3. errors_gate.py (errors + warnings stderr/status) and db_after_check.py (in parallel)
 ERR_RC=0 WARN_RC=0 DB_RC=0
 if [ -s "$TMP/native.names" ]; then
-  (cd "$PORT_DIR" && python3 -I legacy/errors_gate.py check "$RUN_BIN" "$JOBS" "@$TMP/native.names") > "$TMP/err.out" 2> "$TMP/err.err"; ERR_RC=$?
-  (cd "$PORT_DIR" && python3 -I legacy/errors_gate.py check --warnings "$RUN_BIN" "$JOBS" "@$TMP/native.names") > "$TMP/warn.out" 2> "$TMP/warn.err"; WARN_RC=$?
-  (cd "$PORT_DIR" && python3 -I legacy/db_after_check.py "$BR_REF" "$CLOCK" "$RUN_BIN" "$JOBS" "@$TMP/native.names") > "$TMP/db.out" 2> "$TMP/db.err"; DB_RC=$?
+  EJ=$(( JOBS > 4 ? JOBS / 4 : 1 ))
+  WJ=$(( JOBS > 2 ? JOBS / 2 : 1 ))
+  (cd "$PORT_DIR" && python3 -I legacy/errors_gate.py check "$RUN_BIN" "$EJ" "@$TMP/native.names") > "$TMP/err.out" 2> "$TMP/err.err" & P_ERR=$!
+  (cd "$PORT_DIR" && python3 -I legacy/errors_gate.py check --warnings "$RUN_BIN" "$WJ" "@$TMP/native.names") > "$TMP/warn.out" 2> "$TMP/warn.err" & P_WARN=$!
+  (cd "$PORT_DIR" && python3 -I legacy/db_after_check.py "$BR_REF" "$CLOCK" "$RUN_BIN" "$WJ" "@$TMP/native.names") > "$TMP/db.out" 2> "$TMP/db.err" & P_DB=$!
+  wait "$P_ERR"; ERR_RC=$?; wait "$P_WARN"; WARN_RC=$?; wait "$P_DB"; DB_RC=$?
 else
   printf '{"cases":0,"same":0,"differ":0,"varying":0,"varying_fit":0,"answered_not_captured":0}\n' | tee "$TMP/err.out" > "$TMP/warn.out"
   printf '{"cases":0,"equal":0,"differ":0,"by_place":[]}\n' > "$TMP/db.out"

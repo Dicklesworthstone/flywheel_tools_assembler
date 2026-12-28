@@ -2,12 +2,14 @@ from RattleGenerated.Prelude use ThisTarget, inl, inr
 mod proofs ⦃this_target : ThisTarget⦄ where
 mod Runs
 mod Line
+mod Ascii
+mod Plain
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
 use Rattle.kernels.crate.assembly as assembly
 use Rattle.kernels.crate.needs as needs
 from Prim.Native.Nat use ℕ, ◌+◌
-from Rattle.kernels.specs use is_inside
+from Rattle.kernels.specs use is_ascii, is_inside, is_plain
 from Runs use all_bytes, found, is_run, longer
 from std.Path use ◌≡◌
 
@@ -34,4 +36,59 @@ k_line-returns known =
         | inl on ↦
             let is_byte = found known.args.text.now known.rest.i on.element-text.value on.element-text.is in
             rw is_byte (grind only on.if-text-eq10.is)
+        | inr off ↦ absurd (omega (off.rest-test.is, known.len.ensures.value, more)) ]
+
+pub k_ascii-asm-by_hand {𝓁} : assembly.k_ascii {𝓁}
+k_ascii-asm-by_hand _ text valid _ =
+    Ascii.implements text.now (omega valid.2) (all_bytes text.now λ i is_in. valid.0.1 i is_in)
+
+pub k_ascii-rest-preserved {𝓁} : needs.k_ascii-rest-preserved-goal {𝓁}
+k_ascii-rest-preserved known =
+    let (_, below) = known.rest.invariant in
+    let is_byte = found known.args.text.now known.rest.i known.element-text.value known.element-text.is in
+    (omega (known.rest-test.is, known.len.ensures.value, known.i.is),
+      λ j is_in. longer is_ascii known.args.text.now known.rest.i 1 below
+        (λ k is_first.
+          let first : known.rest.i + k ≡ known.rest.i = omega in
+          rw (first, is_byte) (grind only known.if-text-ge128.is))
+        j (omega known.i.is))
+
+pub k_ascii-returns {𝓁} : needs.k_ascii-returns-goal {𝓁}
+k_ascii-returns known =
+    let (fits, below) = known.rest.invariant in
+    is_run is_ascii known.args.text.now known.rest.i fits below λ more.
+      elim known.after-rest.branch [
+        | inl on ↦
+            let is_byte = found known.args.text.now known.rest.i on.element-text.value on.element-text.is in
+            rw is_byte (grind only on.if-text-ge128.is)
+        | inr off ↦ absurd (omega (off.rest-test.is, known.len.ensures.value, more)) ]
+
+pub k_plain-asm-by_hand {𝓁} : assembly.k_plain {𝓁}
+k_plain-asm-by_hand _ text valid _ =
+    Plain.implements text.now (omega valid.2) (all_bytes text.now λ i is_in. valid.0.1 i is_in)
+
+pub k_plain-rest-preserved {𝓁} : needs.k_plain-rest-preserved-goal {𝓁}
+k_plain-rest-preserved known =
+    let (_, below) = known.rest.invariant in
+    let is_byte = found known.args.text.now known.rest.i known.element-text.value known.element-text.is in
+    (omega (known.rest-test.is, known.len.ensures.value, known.i.is),
+      λ j is_in. longer is_plain known.args.text.now known.rest.i 1 below
+        (λ k is_first.
+          let first : known.rest.i + k ≡ known.rest.i = omega in
+          rw (first, is_byte) (grind only (known.if-byte-lt32.is, known.if-byte-eq34.is, known.if-byte-eq92.is)))
+        j (omega known.i.is))
+
+pub k_plain-returns {𝓁} : needs.k_plain-returns-goal {𝓁}
+k_plain-returns known =
+    let (fits, below) = known.rest.invariant in
+    is_run is_plain known.args.text.now known.rest.i fits below λ more.
+      elim known.after-rest.branch [
+        | inl on ↦
+            let is_byte = found known.args.text.now known.rest.i on.element-text.value on.element-text.is in
+            elim on.after-if-byte-lt32-2.branch [
+              | inl a ↦
+                  elim a.after-if-byte-lt32-3.branch [
+                    | inl b ↦ rw is_byte (grind only b.if-byte-lt32.is)
+                    | inr b ↦ rw is_byte (grind only b.if-byte-eq34.is) ]
+              | inr a ↦ rw is_byte (grind only a.if-byte-eq92.is) ]
         | inr off ↦ absurd (omega (off.rest-test.is, known.len.ensures.value, more)) ]
