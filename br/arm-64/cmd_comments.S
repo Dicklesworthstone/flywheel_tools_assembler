@@ -1284,4 +1284,27 @@ ca_emit_rich:
     ldp x29, x30, [sp], #64
     ret
 
+// utf8_fault(x0 = const STR *text, x1 = STR *out): what Rust says of a text that isn't UTF-8 ("invalid utf-8 sequence of 1 bytes from index 3")
+TEXT
+FN(utf8_fault)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    stp xzr, xzr, [x19]
+    mov x3, x1
+    ldp x0, x1, [x0]
+    mov x2, #1
+    bl ca_build_utf8_err
+    ldp x0, x1, [x19]
+    cbz x1, 1f
+    mov x9, #ca_e_u8_f_len
+    add x0, x0, x9
+    sub x1, x1, x9
+    stp x0, x1, [x19]
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(utf8_fault)
+
 NOTE_STACK

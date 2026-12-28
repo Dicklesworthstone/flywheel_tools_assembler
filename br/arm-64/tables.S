@@ -8688,6 +8688,48 @@ tb_update_import_omitted:
     add sp, sp, #192
     ret
 
+// tb_blocked_settle(x0 = TB_CTX *) -> 0, or not 0 on a fault: makes blocked_issues_cache again where this command marked it "stale".
+// A mark from before stays, when nothing of this command changes who is blocked: `br` leaves it so.
+.p2align 2
+tb_blocked_settle:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x21, [sp, #16]
+    // [sp, #32..47] = STR state
+    mov x21, x0
+    ADDR x9, SYM(tb_leave_stale)
+    ldr x9, [x9]
+    cbnz x9, 2f
+    mov x0, x21
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    add x3, sp, #32
+    bl tb_meta_get
+    tbnz x0, #63, 3f
+    cbnz x0, 1f                     // absent -> ""
+    add x0, sp, #32
+    ADDR x1, tb_s_stale
+    mov x2, #5
+    bl tb_str_eq
+    cbz x0, 2f                      // already fresh
+    ADDR x9, SYM(tb_marked_stale)
+    ldr x9, [x9]
+    cbz x9, 2f
+    mov x0, x21
+    bl tb_blocked_cache_rebuild
+    cbnz x0, 3f
+1:  mov x0, x21
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_dot               // non-null ptr, len 0 -> ""
+    mov x4, #0
+    bl tb_meta_upsert
+    cbnz x0, 3f
+2:  mov x0, #0
+3:  ldr x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 FN(change_done)
     sub sp, sp, #288
     stp x29, x30, [sp]
@@ -8715,29 +8757,7 @@ FN(change_done)
 
     // 1. Rebuild blocked_issues_cache if blocked_cache_state == "stale"
     mov x0, x21
-    ADDR x1, tb_mk_blocked_state
-    mov x2, #19
-    add x3, sp, #88
-    bl tb_meta_get
-    tbnz x0, #63, .cd_fail
-    cbnz x0, 1f                     // absent -> set ""
-    add x0, sp, #88
-    ADDR x1, tb_s_stale
-    mov x2, #5
-    bl tb_str_eq
-    cbz x0, 2f                      // already fresh (e.g. "")
-    ADDR x9, SYM(tb_marked_stale)   // from before, and nothing of this command changes who is blocked: `br` leaves it so
-    ldr x9, [x9]
-    cbz x9, 2f
-    mov x0, x21
-    bl tb_blocked_cache_rebuild
-    cbnz x0, .cd_fail
-1:  mov x0, x21
-    ADDR x1, tb_mk_blocked_state
-    mov x2, #19
-    ADDR x3, tb_s_dot               // non-null ptr, len 0 -> ""
-    mov x4, #0
-    bl tb_meta_upsert
+    bl tb_blocked_settle
     cbnz x0, .cd_fail
 
 2:  cbz x20, .cd_ok                 // no export
@@ -8934,29 +8954,7 @@ FN(change_clear_dirty)
 
     // 1. Rebuild blocked_issues_cache if blocked_cache_state == "stale"
     mov x0, x21
-    ADDR x1, tb_mk_blocked_state
-    mov x2, #19
-    add x3, sp, #88
-    bl tb_meta_get
-    tbnz x0, #63, .ccd_fail
-    cbnz x0, 1f
-    add x0, sp, #88
-    ADDR x1, tb_s_stale
-    mov x2, #5
-    bl tb_str_eq
-    cbz x0, 2f
-    ADDR x9, SYM(tb_marked_stale)
-    ldr x9, [x9]
-    cbz x9, 2f
-    mov x0, x21
-    bl tb_blocked_cache_rebuild
-    cbnz x0, .ccd_fail
-1:  mov x0, x21
-    ADDR x1, tb_mk_blocked_state
-    mov x2, #19
-    ADDR x3, tb_s_dot
-    mov x4, #0
-    bl tb_meta_upsert
+    bl tb_blocked_settle
     cbnz x0, .ccd_fail
 
 2:  // 2. Collect and drop all dirty_issues rows
@@ -10623,29 +10621,7 @@ FN(change_done_all)
 
     // ---- 1. Rebuild blocked_issues_cache if blocked_cache_state == "stale" ----
     mov x0, x20
-    ADDR x1, tb_mk_blocked_state
-    mov x2, #19
-    add x3, sp, #104
-    bl tb_meta_get
-    tbnz x0, #63, .cda_fail
-    cbnz x0, 1f
-    add x0, sp, #104
-    ADDR x1, tb_s_stale
-    mov x2, #5
-    bl tb_str_eq
-    cbz x0, 2f
-    ADDR x9, SYM(tb_marked_stale)
-    ldr x9, [x9]
-    cbz x9, 2f
-    mov x0, x20
-    bl tb_blocked_cache_rebuild
-    cbnz x0, .cda_fail
-1:  mov x0, x20
-    ADDR x1, tb_mk_blocked_state
-    mov x2, #19
-    ADDR x3, tb_s_dot
-    mov x4, #0
-    bl tb_meta_upsert
+    bl tb_blocked_settle
     cbnz x0, .cda_fail
 
 2:  // ---- 2. Validate and clear ALL dirty_issues rows ----
@@ -10911,7 +10887,29 @@ BSS_SYM(tb_pending_unimported, 8, 3)
 BSS_SYM(tb_pending_attr, 64, 3)
 BSS_SYM(tb_marked_stale, 8, 3)
 BSS_SYM(tb_only_touches, 8, 3)
+BSS_SYM(tb_leave_stale, 8, 3)
 TEXT
+
+// change_blocked_now(x0 = CHANGE *) -> 0 or NOT_MINE: blocked_issues_cache as it is up to here. What comes behind it only marks it
+// "stale", and the next command makes it again, as after `br`'s bulk insertion of links in `create --file`.
+FN(change_blocked_now)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    // [sp, #16] = TB_CTX *tc
+    add x1, sp, #16
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr x0, [sp, #16]
+    bl tb_blocked_settle
+    cbnz x0, 9f
+    mov x9, #1
+    ADDR x10, SYM(tb_leave_stale)
+    str x9, [x10]
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x29, x30, [sp], #32
+    ret
+END(change_blocked_now)
 
 // change_touch(x0 = CHANGE *, x1 = before, x2 = after) -> as change_issue, where `br` writes nothing but updated_at (links and labels):
 // the content_hash stays as it is stored

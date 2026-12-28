@@ -7077,3 +7077,118 @@
 --add '{"id":"zz-1.1","title":"Child zz-1.1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --add '{"id":"zz-1.1.4294967296.2","title":"Child zz-1.1.4294967296.2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- sync --import-only --json
 --db --later-add '{"id":"zz-1.1","title":"Child zz-1.1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --later-add '{"id":"zz-1.1.4294967296.2","title":"Child zz-1.1.4294967296.2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- sync --import-only --json + create Next --parent zz-1 --json --dry-run
 --db --later-add '{"id":"zz-1.1","title":"Child zz-1.1","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' --later-add '{"id":"zz-1.1.4294967296.2","title":"Child zz-1.1.4294967296.2","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","created_by":"ann","updated_at":"2025-03-02T10:00:00Z","source_repo":".","compaction_level":0,"original_size":0}' -- sync --import-only --rebuild --json
+@three --db --put 'in.md=## Alpha\n\nText.\n\n### Dependencies\nBeta\n\n## Beta\n\n### Dependencies\nzz-1\n\n## Gamma\n\n### Dependencies\nrelates-to:Alpha, waits-for:Beta, blocks:Alpha, First thing, external:other:cap\n'
+@ring --db --put 'in.md=## One\n\n### Dependencies\nTwo\n\n## Two\n\n### Dependencies\nOne\n\n## Three\n\n### Dependencies\nOne, Two\n'
+@big2 --db --put 'in.md=## One\n\n### Dependencies\nTwo\n\n## Two\n\n### Dependencies\nThree\n\n## Three\n\n### Dependencies\nFour, relates-to:One\n\n## Four\n\n### Dependencies\nTwo, zz-2\n'
+@pars --db --put 'in.md=## One\n\n### Parent\nTwo\n\n## Two\n\n### Parent\nThree\n\n## Three\n\nText\n'
+@parext --db --put 'in.md=## One\n\n### Dependencies\nparent-child:external:a:b, Two\n\n## Two\n\nText\n'
+@partwo --db --put 'in.md=## One\n\n### Dependencies\nparent-child:Two, parent-child:Three, parent-child:Two\n\n## Two\n\nText\n\n## Three\n\nText\n'
+@parsame --db --put 'in.md=## One\n\n### Parent\nTwo\n\n### Dependencies\nparent-child:Two, Two\n\n## Two\n\nText\n'
+@parring --db --put 'in.md=## One\n\n### Parent\nTwo\n\n### Dependencies\nTwo\n\n## Two\n\n### Parent\nOne\n'
+@old --db --put 'in.md=## One\n\n### Dependencies\nparent-child:zz-1\n\n## Two\n\n### Dependencies\nparent-child:One, zz-2\n'
+@ringed --db --add '{"id":"zz-7","title":"Seven","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z","dependencies":[{"issue_id":"zz-7","depends_on_id":"zz-8","type":"blocks","created_at":"2025-03-01T10:00:00Z"}]}' --add '{"id":"zz-8","title":"Eight","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z","dependencies":[{"issue_id":"zz-8","depends_on_id":"zz-7","type":"blocks","created_at":"2025-03-01T10:00:00Z"}]}'
+@three -- create --file in.md --parent zz-2
+@three -- create --file in.md --parent zz-2 --json
+@three -- create --file in.md --parent zz-2 --silent
+@three -- create --file in.md --parent zz-2 --format toon
+@three -- create --file in.md --parent zz-2 + ready --json
+@three -- create --file in.md --parent zz-2 + blocked --json
+@three -- create --file in.md --parent zz-2 + create Another --parent zz-2
+@three -- create --file in.md --parent zz-2 + close zz-2.1
+@three -- create --file in.md --parent zz-2 + sync --flush-only
+@three -- create --file in.md --parent zz-2 + dep add zz-2.2 zz-2.1
+@three -- create --file in.md --parent zz-2 + dep tree zz-2.3
+@three -- create --file in.md --parent zz-2 + show zz-2.3 --json
+@three -- create --file in.md --parent zz-2 --deps zz-2
+@three -- create --file in.md --parent zz-2 --deps zz-3,relates-to:zz-1
+@three -- create --file in.md --parent zz-1
+@three -- create --file in.md --parent zz-2 --deps discovered-from:zz-1,zz-1
+@three -- --no-auto-flush create --file in.md --parent zz-2
+@three -- --no-auto-flush create --file in.md --parent zz-2 + ready
+@three -- --no-db create --file in.md --parent zz-2
+@three -- --no-db create --file in.md --parent zz-2 --json
+@three -- --actor bob create --file in.md --parent zz-2
+@three -- create --file in.md --parent zz-2 --status in_progress
+@three -- create --file in.md --parent zz-2 --status closed
+@three -- create --file in.md --parent zz-2 --status tombstone
+@three -- create --file in.md --parent zz-2 --ephemeral
+@three -- create --file in.md --parent zz-2 --labels a,b
+@three --env BR_AGENT_NAME=bot --env BR_HARNESS=h --env BR_MODEL=m -- create --file in.md --parent zz-2
+@three -- create --file in.md --parent zz-2 --quiet
+@ring -- create --file in.md --parent zz-2
+@ring -- create --file in.md --parent zz-2 --json
+@ring -- create --file in.md --parent zz-2 --quiet
+@ring -- --no-db create --file in.md --parent zz-2
+@big2 -- create --file in.md --parent zz-3
+@big2 -- create --file in.md --parent zz-3 --json
+@big2 -- create --file in.md --parent zz-2
+@pars -- create --file in.md
+@pars -- create --file in.md --json
+@pars -- create --file in.md --parent zz-2
+@pars -- create --file in.md --parent zz-2 + dep list zz-2.1
+@parext -- create --file in.md
+@parext -- create --file in.md --parent zz-2
+@partwo -- create --file in.md
+@partwo -- create --file in.md --parent zz-2
+@parsame -- create --file in.md
+@parsame -- create --file in.md --parent zz-2
+@parring -- create --file in.md
+@parring -- create --file in.md --parent zz-2
+@old -- create --file in.md
+@old -- create --file in.md --parent zz-2
+@old -- create --file in.md --parent zz-1
+@three @ringed -- create --file in.md --parent zz-2
+@pars @ringed -- create --file in.md --parent zz-2
+@old @ringed -- create --file in.md --parent zz-2 --json
+@same --db --add '{"id":"zz-7","title":"Same","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-02T10:00:00Z","updated_at":"2025-03-02T10:00:00Z"}' --add '{"id":"zz-8","title":"Same","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --add '{"id":"zz-9","title":"Same","status":"closed","priority":2,"issue_type":"task","created_at":"2025-03-02T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","closed_at":"2025-03-02T10:00:00Z"}'
+@dead --db --add '{"id":"zz-7","title":"Dead one","status":"tombstone","priority":2,"issue_type":"task","created_at":"2025-03-02T10:00:00Z","updated_at":"2025-03-02T10:00:00Z","deleted_at":"2025-03-02T10:00:00Z"}' --add '{"id":"zz-8","title":"Dead two","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}'
+@odd --db --add '{"id":"zz-ab1","title":"ab","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-02T10:00:00Z","updated_at":"2025-03-02T10:00:00Z"}' --add '{"id":"zz-ab2","title":"Two words: yes","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --add '{"id":"zz-ab3","title":"Café","status":"open","priority":2,"issue_type":"task","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}'
+@fsame --put 'in.md=## New\n\n### Dependencies\nSame, zz-1\n'
+@fdead --put 'in.md=## New\n\n### Dependencies\nDead one, zz-8\n'
+@fdeadid --put 'in.md=## New\n\n### Dependencies\nzz-7, zz-8\n\n## Other\n\nText\n'
+@fodd --put 'in.md=## New\n\n### Dependencies\n- ab\n- Two words: yes\n- Café\n- café\n- a!b\n'
+@ffold --put 'in.md=## Über\n\n### ID\nÄ1\n\n## Child\n\n### Parent\nüber\n\n## Third\n\n### Dependencies\nä1, ÜBER\n\n### PRIORITÄT\n1\n'
+@fsharp --put 'in.md=## STRASSE\n\n## straße\n\n### Dependencies\nstrasse\n\n## ΟΔΟΣ\n\n### Dependencies\nοδος, οδοσ\n'
+@same @fsame -- create --file in.md --parent zz-2
+@same @fsame -- create --file in.md --parent zz-2 --json
+@same -- create New --parent zz-2 --deps Same
+@same -- create New --parent zz-2 --deps Same --json
+@same -- create New --parent zz-2 --deps relates-to:Same
+@same -- create New --parent zz-2 --deps ' Same '
+@same -- create New --parent zz-2 --deps 'First thing'
+@dead @fdead -- create --file in.md --parent zz-2
+@dead @fdead -- create --file in.md --parent zz-2 --json
+@dead @fdeadid -- create --file in.md --parent zz-2
+@dead @fdeadid -- --no-db create --file in.md --parent zz-2
+@dead -- create New --parent zz-2 --deps 'Dead one'
+@dead -- create New --parent zz-2 --deps 'Dead one' --json
+@dead -- create New --parent zz-2 --deps zz-7
+@dead -- create New --parent zz-2 --deps 'Dead two'
+@odd @fodd -- create --file in.md --parent zz-2
+@odd @fodd -- create --file in.md --parent zz-2 --json
+@odd -- create New --parent zz-2 --deps ab
+@odd -- create New --parent zz-2 --deps zz-ab
+@odd -- create New --parent zz-2 --deps 'Two words: yes'
+@odd -- create New --parent zz-2 --deps Café
+@odd -- create New --parent zz-2 --deps café
+@odd -- create New --parent zz-2 --deps 'a!b'
+@odd -- create New --parent zz-2 --deps a --json
+@odd -- create New --parent zz-2 --deps ''
+@odd -- create New --parent zz-2 --deps nothing
+@ffold --db -- create --file in.md --parent zz-2
+@ffold --db -- create --file in.md --parent zz-2 --json
+@ffold --db -- create --file in.md --parent zz-2 --dry-run
+@fsharp --db -- create --file in.md --parent zz-2
+@fsharp --db -- create --file in.md --parent zz-2 --json
+@ftype --put 'in.md=## A\n\n### Type\nÜBUNG\n\n## B\n\n### Type\ntasK\n\n## C\n\n### Type\nİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ\n\n### Dependencies\nblocKs:zz-1, blocKed-by:zz-1, BLOCKED-BY:zz-1, rélated:zz-1\n'
+@fctl --put 'in.md=## A\n\n### Dependencies\n- caf\xc3\xa9\xc2\x85x\n- \xe2\x80\xae\xc3\xa9\n\n### Parent\nk\xc3\xa9\n\n## B\n\n### Parent\n\xc3\xa4\xcc\x88\n\n### ID\n\xf0\x9f\x98\x80\n\n## C\n\n### Dependencies\n\xf0\x9f\x98\x80\n'
+@ftype --db -- create --file in.md --parent zz-2
+@ftype --db -- create --file in.md --parent zz-2 --json
+@ftype --db -- create --file in.md --parent zz-2 --dry-run
+@fctl --db -- create --file in.md --parent zz-2
+@fctl --db -- create --file in.md --parent zz-2 --json
+@fctl --db -- create --file in.md --parent zz-2 --dry-run --json
+--db -- create New --parent zz-2 --deps blocKs:zz-1
+--db -- create New --parent zz-2 --deps blocKed-by:zz-1
+--db -- create New --parent zz-2 --deps rélated:zz-1
+--db -- create New --parent zz-2 -t ÜBUNG --json

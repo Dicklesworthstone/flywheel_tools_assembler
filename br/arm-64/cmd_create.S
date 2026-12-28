@@ -493,6 +493,7 @@ TEXT_LIT c_e_md_fail_par,   "\xe2\x9c\x97 Failed to resolve parent for "
 TEXT_LIT c_e_md_fail_tp50,  "Validation failed: issue_type: custom issue type exceeds 50 characters\n"
 TEXT_LIT c_e_md_fail_t500,  "Validation failed: title: exceeds 500 characters\n"
 TEXT_LIT c_e_md_nf,         "Issue not found: "
+TEXT_LIT c_e_md_utf8,       "markdown must be valid UTF-8: "
 TEXT_LIT c_e_md_amb1,       "Ambiguous ID '"
 TEXT_LIT c_e_md_amb2,       "': matches "
 TEXT_LIT c_e_md_invid,      "Invalid issue ID format: "
@@ -775,6 +776,18 @@ c_u64_str:
 5:  stp x9, x12, [x20]
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// c_lower(x0 = p, x1 = n, x2 = STR *out): Rust's to_lowercase of it.
+.p2align 2
+c_lower:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    add x0, sp, #16
+    mov x1, x2
+    bl SYM(text_lower)
+    ldp x29, x30, [sp], #32
     ret
 
 // c_ascii_lower(x0 = p, x1 = n, x2 = STR *out): ASCII lowercase copy in arena.
@@ -2915,7 +2928,7 @@ c_load_creation_config:
 // SECTION 3: Dependency parsing, target resolution, and 500-hop cycle check
 // ============================================================================
 
-// c_parse_dep_spec(x0 = raw_p, x1 = raw_n, x2 = STR *kind_out, x3 = STR *target_out) -> 0 ok, NOT_MINE if non-ASCII kind.
+// c_parse_dep_spec(x0 = raw_p, x1 = raw_n, x2 = STR *kind_out, x3 = STR *target_out) -> 0.
 .p2align 2
 c_parse_dep_spec:
     stp x29, x30, [sp, #-96]!
@@ -2950,7 +2963,7 @@ c_parse_dep_spec:
     add x9, x9, #1
     b 1b
 
-2:  // Trim before ':' and lowercase ASCII
+2:  // Trim before ':', without case
     mov x23, x9                     // colon_pos
     mov x0, x19
     mov x1, x23
@@ -2958,7 +2971,7 @@ c_parse_dep_spec:
     bl c_trim_utf8
     ldp x0, x1, [sp, #64]
     add x2, sp, #80
-    bl c_ascii_lower
+    bl c_lower
     ldp x0, x1, [sp, #80]
     bl c_is_dep_kind
     cbz x0, .cpds_default_retrim
@@ -2969,6 +2982,11 @@ c_parse_dep_spec:
     mov x3, #10
     bl c_str_eq
     cbz x0, 3f
+    ldp x0, x1, [sp, #64]           // this one only without the case of ASCII letters
+    bl SYM(k_ascii)
+    ldr x9, [sp, #72]
+    cmp x0, x9
+    b.ne .cpds_default_retrim
     ADDR x9, c_s_blocks
     mov x10, #6
     stp x9, x10, [x21]
@@ -3004,138 +3022,205 @@ c_parse_dep_spec:
     ldp x29, x30, [sp], #96
     ret
 
-// c_resolve_dep_target(x0 = const SET *set, x1 = const STR *pfx, x2 = target_raw_p, x3 = target_raw_n, x4 = ID_RES *res)
-// Resolves via id_resolve_target; if not found (rc==1), falls back to exact title match (S89.3):
-// 1 match -> ok; >=2 matches -> VALIDATION_FAILED("deps", "dependency title '<T>' matches multiple issues: <ids sorted by created_at, id>").
-// Returns 0 on success (res filled), >0 br error status emitted, or NOT_MINE.
+// c_title_hits(x0 = const SET *, x1 = p, x2 = n, x3 = STR *trimmed) -> x0 = how many issues have exactly this title, white space around
+// it taken off, x1 = u64 *: their places by created_at and id. NOT_MINE when a title can't be read. Deleted ones count, too, as in `br`.
 .p2align 2
-c_resolve_dep_target:
-    stp x29, x30, [sp, #-160]!
+c_title_hits:
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = STR trimmed
-    // [sp, #112..127] = STR iss_title / msg
-    // [sp, #128]      = uint64_t *hits_arr
-    // [sp, #136]      = hits_cap
-    // [sp, #144]      = hits_cnt
-    mov x19, x0                     // set
-    mov x20, x1                     // pfx
-    mov x21, x2                     // raw_p
-    mov x22, x3                     // raw_n
-    mov x23, x4                     // res
-
-    bl SYM(id_resolve_target)
-    cmn x0, #1
-    b.eq .crdt_nm
-    cbz x0, .crdt_ok
-    cmp x0, #1
-    b.ne .crdt_emit                 // ambiguous / invalid -> emit immediately
-
-    // S89.3 exact-title fallback against set issues
-    mov x0, x21
-    mov x1, x22
-    add x2, sp, #96
+    // [sp, #80..95]  = STR title of an issue
+    // [sp, #96..111] = its place and created_at while the hits are put in order
+    mov x19, x0
+    mov x20, x3                     // trimmed
+    mov x0, x1
+    mov x1, x2
+    mov x2, x20
     bl c_trim_utf8
-    ldp x24, x25, [x19, #S_ISSUES]  // issues, count
-    str xzr, [sp, #128]
-    str xzr, [sp, #136]
-    str xzr, [sp, #144]
+    ldp x21, x22, [x19, #S_ISSUES]  // issues, count
+    mov x23, #0                     // hits
+    mov x24, #0                     // how many
+    mov x25, #0                     // room
     mov x26, #0                     // i
-1:  cmp x26, x25
-    b.hs 4f
+1:  cmp x26, x22
+    b.hs 5f
     mov x9, #ISSUE_SIZE
-    madd x0, x26, x9, x24
+    madd x0, x26, x9, x21
     mov x1, #I_TITLE
-    add x2, sp, #112
+    add x2, sp, #80
     bl SYM(issue_text)
-    cbnz x0, .crdt_nm
-    ldp x0, x1, [sp, #112]
-    ldp x2, x3, [sp, #96]
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #80]
+    ldp x2, x3, [x20]
     bl c_str_eq
-    cbz x0, 3f
-    // Append x26 to hits_arr
-    ldr x27, [sp, #144]
-    ldr x28, [sp, #136]
-    cmp x27, x28
-    b.lo 2f
-    lsl x28, x28, #1
-    cmp x28, #8
+    cbz x0, 4f
+    cmp x24, x25
+    b.lo 3f
+    lsl x25, x25, #1
+    cmp x25, #8
     mov x9, #8
-    csel x28, x9, x28, lo
-    lsl x0, x28, #3
+    csel x25, x9, x25, lo
+    lsl x0, x25, #3
     bl SYM(arena_alloc)
-    mov x21, x0
-    ldr x1, [sp, #128]
-    cbz x27, 15f
-    lsl x2, x27, #3
-    bl c_memcpy
-15: str x21, [sp, #128]
-    str x28, [sp, #136]
-2:  ldr x9, [sp, #128]
-    str x26, [x9, x27, lsl #3]
-    add x27, x27, #1
-    str x27, [sp, #144]
-3:  add x26, x26, #1
+    mov x9, #0
+2:  cmp x9, x24
+    b.hs 25f
+    ldr x10, [x23, x9, lsl #3]
+    str x10, [x0, x9, lsl #3]
+    add x9, x9, #1
+    b 2b
+25: mov x23, x0
+3:  str x26, [x23, x24, lsl #3]
+    add x24, x24, #1
+4:  add x26, x26, #1
     b 1b
 
-4:  ldr x27, [sp, #144]             // hits_cnt
-    cbz x27, 5f
-    cmp x27, #1
-    b.ne 6f
-    // Unique exact title match!
-    ldr x9, [sp, #128]
-    ldr x22, [x9]
-    mov x9, #ISSUE_SIZE
-    madd x10, x22, x9, x24
-    ldp x11, x12, [x10, #I_ID]
-    stp x11, x12, [x23, #IDR_ID]
-    str x22, [x23, #IDR_INDEX]
-    str xzr, [x23, #IDR_FLAGS]
-    b .crdt_ok
-
-6:  // >= 2 exact title matches: insertion-sort hits_arr[0..hits_cnt) by (created_sec ASC, created_ns ASC, id ASC)
-    ldr x28, [sp, #128]             // hits_arr
-    mov x21, #1                     // i
-61: cmp x21, x27
-    b.hs 66f
-    mov x22, x21                    // j
-62: cbz x22, 65f
-    sub x25, x22, #1                // j-1
-    ldr x9, [x28, x25, lsl #3]      // idx_a
-    ldr x10, [x28, x22, lsl #3]     // idx_b
-    mov x11, #ISSUE_SIZE
-    madd x12, x9, x11, x24          // &issues[idx_a]
-    madd x13, x10, x11, x24         // &issues[idx_b]
-    ldr x14, [x12, #I_CREATED_SEC]
-    ldr x15, [x13, #I_CREATED_SEC]
-    cmp x14, x15
+5:  // By created_at, then id
+    mov x25, #1
+6:  cmp x25, x24
+    b.hs 7f
+    mov x26, x25
+61: cbz x26, 65f
+    sub x9, x26, #1
+    ldr x10, [x23, x9, lsl #3]
+    ldr x11, [x23, x26, lsl #3]
+    mov x12, #ISSUE_SIZE
+    madd x0, x10, x12, x21
+    madd x1, x11, x12, x21
+    ldr x10, [x0, #I_CREATED_SEC]
+    ldr x11, [x1, #I_CREATED_SEC]
+    cmp x10, x11
     b.lt 65f
     b.gt 63f
-    ldr w14, [x12, #I_CREATED_NS]
-    ldr w15, [x13, #I_CREATED_NS]
-    cmp w14, w15
+    ldr w10, [x0, #I_CREATED_NS]
+    ldr w11, [x1, #I_CREATED_NS]
+    cmp w10, w11
     b.lo 65f
     b.hi 63f
-    add x0, x12, #I_ID
-    add x1, x13, #I_ID
+    add x0, x0, #I_ID
+    add x1, x1, #I_ID
     bl SYM(k_compare)
     cmp x0, #0
     b.le 65f
-63: ldr x9, [x28, x25, lsl #3]
-    ldr x10, [x28, x22, lsl #3]
-    str x10, [x28, x25, lsl #3]
-    str x9, [x28, x22, lsl #3]
-    sub x22, x22, #1
-    b 62b
-65: add x21, x21, #1
+63: sub x9, x26, #1
+    ldr x10, [x23, x9, lsl #3]
+    ldr x11, [x23, x26, lsl #3]
+    str x11, [x23, x9, lsl #3]
+    str x10, [x23, x26, lsl #3]
+    sub x26, x26, #1
     b 61b
+65: add x25, x25, #1
+    b 6b
+7:  mov x0, x24
+    mov x1, x23
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
 
-66: // Build "dependency title '<trimmed>' matches multiple issues: <id0>, <id1>, ..."
-    lsl x9, x27, #1
+// c_resolve_title(x0 = const SET *, x1 = p, x2 = n, x3 = ID_RES *, x4 = the status of id_resolve_target, not 0) -> 0 when exactly one issue
+// has this title (res filled), 4 when several have (IDR_ID the title, IDR_MATCHES their ids), else x4, NOT_MINE when unsure.
+// `br` asks for a title after each error of an id, also after an ambiguous one.
+.p2align 2
+c_resolve_title:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79] = STR trimmed
+    mov x19, x0
+    mov x20, x3                     // res
+    mov x21, x4
+    add x3, sp, #64
+    bl c_title_hits
+    tbnz x0, #63, 9f
+    cbz x0, 8f
+    mov x22, x0
+    mov x23, x1
+    cmp x22, #1
+    b.ne 2f
+    ldr x9, [x23]
+    ldr x10, [x19, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x10, x9, x11, x10
+    ldp x11, x12, [x10, #I_ID]
+    stp x11, x12, [x20, #IDR_ID]
+    str x9, [x20, #IDR_INDEX]
+    str xzr, [x20, #IDR_FLAGS]
+    mov x0, #0
+    b 9f
+2:  lsl x0, x22, #4
+    bl SYM(arena_alloc)
+    str x0, [x20, #IDR_MATCHES]
+    str x22, [x20, #IDR_NMATCHES]
+    ldp x9, x10, [sp, #64]
+    stp x9, x10, [x20, #IDR_ID]
+    mov x9, #0
+3:  cmp x9, x22
+    b.hs 4f
+    ldr x10, [x23, x9, lsl #3]
+    ldr x11, [x19, #S_ISSUES]
+    mov x12, #ISSUE_SIZE
+    madd x10, x10, x12, x11
+    ldp x11, x12, [x10, #I_ID]
+    add x10, x0, x9, lsl #4
+    stp x11, x12, [x10]
+    add x9, x9, #1
+    b 3b
+4:  mov x0, #4
+    b 9f
+8:  mov x0, x21
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// c_resolve_dep_target(x0 = const SET *set, x1 = const STR *pfx, x2 = target_raw_p, x3 = target_raw_n, x4 = ID_RES *res)
+// An id, or else the exact title of one issue (S89.3). Several with the title:
+// VALIDATION_FAILED("deps", "dependency title '<T>' matches multiple issues: <ids sorted by created_at, id>").
+// Returns 0 on success (res filled), >0 br error status emitted, or NOT_MINE.
+.p2align 2
+c_resolve_dep_target:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79] = STR msg
+    mov x19, x0                     // set
+    mov x21, x2                     // raw_p
+    mov x22, x3                     // raw_n
+    mov x23, x4                     // res
+    bl SYM(id_resolve_target)
+    cmn x0, #1
+    b.eq 9f
+    cbz x0, 9f
+    mov x4, x0
+    mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    mov x3, x23
+    bl c_resolve_title
+    cmn x0, #1
+    b.eq 9f
+    cbz x0, 9f
+    cmp x0, #4
+    b.eq 1f
+    mov x1, x23
+    bl SYM(id_emit_error)
+    b 9f
+1:  // "dependency title '<T>' matches multiple issues: <id0>, <id1>, ..."
+    ldr x9, [x23, #IDR_NMATCHES]
+    lsl x9, x9, #1
     add x9, x9, #3
     lsl x0, x9, #4
     bl SYM(arena_alloc)
@@ -3143,57 +3228,40 @@ c_resolve_dep_target:
     ADDR x9, c_e_dep_multi1
     mov x10, #c_e_dep_multi1_len
     stp x9, x10, [x21]
-    ldp x9, x10, [sp, #96]
+    ldp x9, x10, [x23, #IDR_ID]
     stp x9, x10, [x21, #16]
     ADDR x9, c_e_dep_multi2
     mov x10, #c_e_dep_multi2_len
     stp x9, x10, [x21, #32]
-    mov x22, #3                     // nparts
-    mov x25, #0                     // k
-67: cmp x25, x27
-    b.hs 68f
-    cbz x25, 675f
-    ADDR x9, c_t_commasp
-    mov x10, #2
-    add x11, x21, x22, lsl #4
-    stp x9, x10, [x11]
-    add x22, x22, #1
-675:
-    ldr x9, [x28, x25, lsl #3]
-    mov x10, #ISSUE_SIZE
-    madd x11, x9, x10, x24
-    ldp x12, x13, [x11, #I_ID]
-    add x14, x21, x22, lsl #4
-    stp x12, x13, [x14]
-    add x22, x22, #1
-    add x25, x25, #1
-    b 67b
-68: mov x0, x21
-    mov x1, x22
-    add x2, sp, #112
+    mov x1, #3                      // nparts
+    mov x9, #0
+    ldr x12, [x23, #IDR_MATCHES]
+2:  ldr x10, [x23, #IDR_NMATCHES]
+    cmp x9, x10
+    b.hs 4f
+    cbz x9, 3f
+    ADDR x10, c_t_commasp
+    mov x11, #2
+    add x13, x21, x1, lsl #4
+    stp x10, x11, [x13]
+    add x1, x1, #1
+3:  add x13, x12, x9, lsl #4
+    ldp x10, x11, [x13]
+    add x13, x21, x1, lsl #4
+    stp x10, x11, [x13]
+    add x1, x1, #1
+    add x9, x9, #1
+    b 2b
+4:  mov x0, x21
+    add x2, sp, #64
     bl c_cat
     ADDR x0, c_f_deps
-    ldp x1, x2, [sp, #112]
+    ldp x1, x2, [sp, #64]
     bl SYM(error_validation)
-    b .crdt_ret
-
-5:  mov x0, #1                      // restore rc=1 (not found)
-.crdt_emit:
-    mov x1, x23
-    bl SYM(id_emit_error)
-    b .crdt_ret
-.crdt_ok:
-    mov x0, #0
-    b .crdt_ret
-.crdt_nm:
-    mov x0, #NOT_MINE
-.crdt_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
+9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #160
+    ldp x29, x30, [sp], #80
     ret
 
 // c_is_reached(x0 = const SET *set, x1 = start_idx, x2 = goal_idx, x3 = max_hops) -> 1 if reachable within max_hops, else 0.
@@ -5429,7 +5497,7 @@ c_has_dotdot:
     ret
 
 // c_read_markdown_file(x0 = const char *path, x1 = path_n, x2 = STR *out_md, x3 = STR *err_msg)
-// -> 0 ok, 1 validation err (*err_msg filled), NOT_MINE (invalid UTF-8 or unmapped OS error).
+// -> 0 ok, 1 validation err (*err_msg filled), NOT_MINE (an error of the system that has no text here).
 .p2align 2
 c_read_markdown_file:
     sub sp, sp, #(160 + STAT_STRUCT)
@@ -5577,15 +5645,29 @@ c_read_markdown_file:
     ADDR x25, c_dot_cstr
     mov x26, #0
 
-6:  // 7. UTF-8 validation (refuse invalid UTF-8 with NOT_MINE so byte-index error never drifts)
+6:  // 7. UTF-8 validation
     cbz x26, 7f
     mov x0, x25
     mov x1, x26
     bl SYM(k_utf8)
-    cbz x0, .crmf_nm
+    cbz x0, .crmf_utf8
 7:  stp x25, x26, [x21]
     mov x0, #0
     b .crmf_ret
+
+.crmf_utf8:
+    stp x25, x26, [sp, #80]
+    add x0, sp, #80
+    add x1, sp, #96
+    bl SYM(utf8_fault)
+    ADDR x9, c_e_md_utf8
+    mov x10, #c_e_md_utf8_len
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    mov x1, #2
+    mov x2, x22
+    bl c_cat
+    b .crmf_err
 
 .crmf_close_io:
     mov x25, x0
@@ -6413,7 +6495,7 @@ c_parse_markdown:
     bl c_trim_utf8
     ldp x0, x1, [sp, #192]
     add x2, sp, #192
-    bl c_ascii_lower
+    bl c_lower
     ldp x0, x1, [sp, #192]
     bl c_md_section_of
     str x0, [sp, #168]
@@ -6458,7 +6540,7 @@ c_parse_markdown:
     mov x0, #1                      // non-blank with 0 headers -> validation err
     b .cpm_ret
 
-7:  // Precompute MI_STANDIN_KEY and MI_TITLE_KEY (ASCII lowercased) for all items
+7:  // Precompute MI_STANDIN_KEY and MI_TITLE_KEY (without case) for all items
     ldr x24, [sp, #112]
     mov x25, #0
 71: cmp x25, x23
@@ -6471,11 +6553,11 @@ c_parse_markdown:
     bl c_trim_utf8
     ldp x0, x1, [sp, #192]
     add x2, x26, #MI_STANDIN_KEY
-    bl c_ascii_lower
+    bl c_lower
 72: ldp x0, x1, [x26, #MI_TITLE]
     cbz x1, 73f
     add x2, x26, #MI_TITLE_KEY
-    bl c_ascii_lower
+    bl c_lower
 73: add x25, x25, #1
     b 71b
 
@@ -6673,7 +6755,7 @@ c_md_lookup_refs:
     ldp x0, x1, [sp, #80]
     cbz x1, .mlr_zero
     add x2, sp, #80
-    bl c_ascii_lower
+    bl c_lower
     ldp x21, x22, [sp, #80]         // key.p, key.n
 
     lsl x0, x20, #4
@@ -6754,7 +6836,7 @@ c_md_is_deferred_parent:
     ldp x0, x1, [sp, #64]
     cbz x1, 9f
     add x2, sp, #64
-    bl c_ascii_lower
+    bl c_lower
     ldp x23, x24, [sp, #64]
 
     // dup in all_standins?
@@ -6799,7 +6881,7 @@ c_md_is_deferred_parent:
     ldp x29, x30, [sp], #112
     ret
 
-// c_md_append_id_err(x0 = C_CTX *cc, x1 = rc (1/2/3), x2 = const ID_RES *res): appends exact br ID error text to CC_WARN.
+// c_md_append_id_err(x0 = C_CTX *cc, x1 = rc (1..4), x2 = const ID_RES *res): appends exact br ID error text to CC_WARN.
 .p2align 2
 c_md_append_id_err:
     stp x29, x30, [sp, #-64]!
@@ -6819,10 +6901,15 @@ c_md_append_id_err:
     ldp x1, x2, [x21, #IDR_ID]
     bl c_append_warn
     b 9f
-2:  cmp x20, #2
-    b.ne 3f
+2:  cmp x20, #3
+    b.eq 3f
     ADDR x1, c_e_md_amb1
     mov x2, #c_e_md_amb1_len
+    ADDR x9, c_e_md_multi_t1
+    mov x10, #c_e_md_multi_t1_len
+    cmp x20, #4
+    csel x1, x9, x1, eq
+    csel x2, x10, x2, eq
     bl c_append_warn
     mov x0, x19
     ldp x1, x2, [x21, #IDR_ID]
@@ -6830,6 +6917,11 @@ c_md_append_id_err:
     mov x0, x19
     ADDR x1, c_e_md_amb2
     mov x2, #c_e_md_amb2_len
+    ADDR x9, c_e_md_multi_t2
+    mov x10, #c_e_md_multi_t2_len
+    cmp x20, #4
+    csel x1, x9, x1, eq
+    csel x2, x10, x2, eq
     bl c_append_warn
     ldr x22, [x21, #IDR_MATCHES]
     ldr x23, [x21, #IDR_NMATCHES]
@@ -6857,6 +6949,102 @@ c_md_append_id_err:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// c_md_emit_deps(x0 = C_CTX *cc, x1 = const ISSUE *, x2 = is_dry): the links of a new issue, by target, and else as they were written.
+.p2align 2
+c_md_emit_deps:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr w22, [x20, #I_NDEPS]
+    cbz x22, 9f
+    lsl x0, x22, #3
+    bl SYM(arena_alloc)
+    mov x23, x0                     // DEP *[], by target
+    mov x24, #0
+1:  cmp x24, x22
+    b.hs 4f
+    ldr x9, [x20, #I_DEPS]
+    add x25, x9, x24, lsl #7        // DEP_SIZE
+    mov x26, x24
+2:  cbz x26, 3f
+    sub x9, x26, #1
+    ldr x27, [x23, x9, lsl #3]
+    add x0, x27, #D_TARGET
+    add x1, x25, #D_TARGET
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.le 3f
+    str x27, [x23, x26, lsl #3]
+    sub x26, x26, #1
+    b 2b
+3:  str x25, [x23, x26, lsl #3]
+    add x24, x24, #1
+    b 1b
+
+4:  ADDR x0, c_j_deps
+    mov x1, #c_j_deps_len
+    bl SYM(out_bytes)
+    mov x24, #0
+5:  cmp x24, x22
+    b.hs 8f
+    cbz x24, 6f
+    ADDR x0, c_j_comma
+    mov x1, #1
+    bl SYM(out_bytes)
+6:  ldr x25, [x23, x24, lsl #3]
+    ADDR x0, c_j_dep_iid
+    mov x1, #c_j_dep_iid_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x25, #D_ISSUE_ID]
+    bl SYM(out_quoted)
+    ADDR x0, c_j_dep_tgt
+    mov x1, #c_j_dep_tgt_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x25, #D_TARGET]
+    bl SYM(out_quoted)
+    ADDR x0, c_j_dep_type
+    mov x1, #c_j_dep_type_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x25, #D_TYPE]
+    bl SYM(out_quoted)
+    ADDR x0, c_j_dep_cat
+    mov x1, #c_j_dep_cat_len
+    bl SYM(out_bytes)
+    add x0, x19, #CC_NOW
+    bl c_out_date_q
+    ADDR x0, c_j_dep_cby
+    mov x1, #c_j_dep_cby_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19, #CC_ACTOR]
+    bl SYM(out_quoted)
+    ADDR x0, c_j_dep_meta
+    mov x1, #c_j_dep_meta_len
+    ADDR x9, c_j_rbrace
+    mov x10, #1
+    cmp x21, #0
+    csel x0, x0, x9, eq
+    csel x1, x1, x10, eq
+    bl SYM(out_bytes)
+    add x24, x24, #1
+    b 5b
+8:  ADDR x0, c_j_rbrack
+    mov x1, #1
+    bl SYM(out_bytes)
+9:  ldr x27, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
     ret
 
 // c_md_emit_item_json(x0 = C_CTX *cc, x1 = MD_MADE *m, x2 = is_dry): emits one JSON object (no trailing '\n').
@@ -7080,50 +7268,11 @@ c_md_emit_item_json:
     mov x1, #1
     bl SYM(out_bytes)
 
-6:  // dependencies: inline parent (if any)
-    ldp x25, x26, [x20, #MM_INL_PARENT]
-    cbz x26, 7f
-    ADDR x0, c_j_deps
-    mov x1, #c_j_deps_len
-    bl SYM(out_bytes)
-    ADDR x0, c_j_dep_iid
-    mov x1, #c_j_dep_iid_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [x20, #MM_ID]
-    bl SYM(out_quoted)
-    ADDR x0, c_j_dep_tgt
-    mov x1, #c_j_dep_tgt_len
-    bl SYM(out_bytes)
-    mov x0, x25
-    mov x1, x26
-    bl SYM(out_quoted)
-    ADDR x0, c_j_dep_type
-    mov x1, #c_j_dep_type_len
-    bl SYM(out_bytes)
-    ADDR x0, c_s_parent_child
-    mov x1, #12
-    bl SYM(out_quoted)
-    ADDR x0, c_j_dep_cat
-    mov x1, #c_j_dep_cat_len
-    bl SYM(out_bytes)
-    add x0, x19, #CC_NOW
-    bl c_out_date_q
-    ADDR x0, c_j_dep_cby
-    mov x1, #c_j_dep_cby_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [x19, #CC_ACTOR]
-    bl SYM(out_quoted)
-    cbnz x21, 61f
-    ADDR x0, c_j_dep_meta
-    mov x1, #c_j_dep_meta_len
-    bl SYM(out_bytes)
-    b 62f
-61: ADDR x0, c_j_rbrace
-    mov x1, #1
-    bl SYM(out_bytes)
-62: ADDR x0, c_j_rbrack
-    mov x1, #1
-    bl SYM(out_bytes)
+6:  // dependencies
+    mov x0, x19
+    ldr x1, [x20, #MM_ISSUE]
+    mov x2, x21
+    bl c_md_emit_deps
 
 7:  ADDR x0, c_j_rbrace
     mov x1, #1
@@ -7136,128 +7285,481 @@ c_md_emit_item_json:
     ret
 
 // c_md_resolve_storage_dep(x0 = SET *ws, x1 = STR *pfx, x2 = raw_p, x3 = raw_n, x4 = ID_RES *res)
-// -> 0 found (res filled), 1..3 unresolved (id_resolve err in res), 4 multi-title match (res->IDR_MATCHES/NMATCHES filled), NOT_MINE.
+// -> 0 found (res filled), 1..3 unresolved (id_resolve err in res), 4 several issues have this title (c_resolve_title), NOT_MINE.
 .p2align 2
 c_md_resolve_storage_dep:
-    stp x29, x30, [sp, #-144]!
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x2
+    mov x21, x3
+    mov x22, x4
+    bl SYM(id_resolve_target)
+    cmn x0, #1
+    b.eq 9f
+    cbz x0, 9f
+    mov x4, x0
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl c_resolve_title
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// A link that the second phase of `create --file` found, as `br` keeps it before it writes: ED_SRC is the place of the new issue in made[]
+#define ED_SRC          0       // u64
+#define ED_TYPE         8       // STR
+#define ED_DST          24      // STR
+#define ED_SIZE         48
+
+RODATA
+TEXT_LIT c_w_md_bulk1,      "warning: bulk dependency import failed ("
+TEXT_LIT c_w_md_bulk2,      "); retrying dependencies one by one\n"
+TEXT_LIT c_w_md_one1,       "warning: failed to add dependency "
+TEXT_LIT c_w_md_one2,       " \xe2\x86\x92 "
+TEXT_LIT c_e_md_local,      "Validation failed: depends_on_id: parent-child dependencies must link local issues: "
+TEXT_LIT c_e_md_tomb,       "Validation failed: issue_id: cannot add dependency from tombstone issue: "
+TEXT_LIT c_e_md_dtomb,      "Validation failed: depends_on_id: cannot depend on tombstone issue: "
+TEXT_LIT c_e_md_par0,       "Validation failed: depends_on_id: issue "
+TEXT_LIT c_e_md_par1,       " has multiple imported parents: "
+TEXT_LIT c_e_md_par2,       " and "
+TEXT_LIT c_e_md_par3,       " already has parent "
+TEXT_LIT c_e_md_par4,       "; clear or replace the existing parent before adding "
+TEXT_LIT c_e_md_cyc,        "Cycle detected in dependencies: "
+TEXT
+
+// c_md_links(x0 = SET *ws, x1 = C_CTX *cc, x2 = MD_MADE *made, x3 = nmade, x4 = edges, x5 = how many, at least one)
+// -> x0 = how many of them are written, x1 = these, in their order. NOT_MINE when unsure.
+// As `br` (sqlite.rs, add_dependencies_bulk_for_import): all links at once, and when one of them can't be, a warning, and then each
+// by itself, with a warning for each that is dropped (CC_IMPORT_FAIL). The new issues are the last nmade of ws. There they get the links.
+.p2align 2
+c_md_links:
+    sub sp, sp, #288
+    stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = STR trimmed
-    // [sp, #112..127] = STR iss_title / status
-    // [sp, #128]      = matched idx
-    // [sp, #136]      = hit count
-    mov x19, x0                     // ws
-    mov x20, x1                     // pfx
-    mov x21, x2                     // raw_p
-    mov x22, x3                     // raw_n
-    mov x23, x4                     // res
+    // [sp, #96]       = place of made[0] in ws
+    // [sp, #104]      = u32 *: how many links each new issue had before (its --parent)
+    // [sp, #112]      = 1 when each link is tried by itself
+    // [sp, #120]      = 1 when a link was dropped
+    // [sp, #128..143] = STR why
+    // [sp, #144]      = ISSUE * in ws
+    // [sp, #152]      = its place
+    // [sp, #160..255] = STR parts[6]
+    // [sp, #256]      = k
+    // [sp, #264]      = 1 when the target is external:
+    // [sp, #272]      = DEP *
+    // [sp, #280]      = kind
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    mov x24, x5
+    ldr x9, [x19, #S_COUNT]
+    sub x9, x9, x22
+    str x9, [sp, #96]
+    stp xzr, xzr, [sp, #112]
 
-    bl SYM(id_resolve_target)
-    cmn x0, #1
-    b.eq .cmrsd_nm
-    cbnz x0, 10f
-    // Found by ID (or external:) — if not external:, check not tombstone
-    ldr x9, [x23, #IDR_FLAGS]
-    tbnz x9, #0, .cmrsd_ok
-    ldr x24, [x23, #IDR_INDEX]
+    // Room for the links of each new issue
+    lsl x0, x22, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #104]
+    lsl x0, x22, #2
+    bl SYM(arena_alloc)
+    mov x25, x0                     // u32 *: links that are asked for
+    mov x9, #0
+1:  cmp x9, x24
+    b.hs 2f
+    mov x10, #ED_SIZE
+    madd x10, x9, x10, x23
+    ldr x11, [x10, #ED_SRC]
+    ldr w12, [x25, x11, lsl #2]
+    add w12, w12, #1
+    str w12, [x25, x11, lsl #2]
+    add x9, x9, #1
+    b 1b
+2:  mov x27, #0
+3:  cmp x27, x22
+    b.hs 5f
+    ldr x9, [sp, #96]
+    add x9, x9, x27
+    mov x10, #ISSUE_SIZE
+    ldr x11, [x19, #S_ISSUES]
+    madd x28, x9, x10, x11
+    ldr w9, [x28, #I_NDEPS]
+    ldr x10, [sp, #104]
+    str w9, [x10, x27, lsl #2]
+    ldr w10, [x25, x27, lsl #2]
+    cbz x10, 4f
+    add x0, x9, x10
+    lsl x0, x0, #7                  // DEP_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0
+    ldr x1, [x28, #I_DEPS]
+    ldr w2, [x28, #I_NDEPS]
+    lsl x2, x2, #7
+    bl c_memcpy
+    str x26, [x28, #I_DEPS]
+4:  add x27, x27, #1
+    b 3b
+
+5:  mov x9, #ED_SIZE
+    mul x0, x24, x9
+    bl SYM(arena_alloc)
+    mov x25, x0                     // the links that are written
+
+10: // One way through all links
+    mov x26, #0                     // how many are written
+    mov x27, #0
+11: cmp x27, x24
+    b.hs 50f
+    mov x9, #ED_SIZE
+    madd x28, x27, x9, x23          // the link
+    ldr x10, [x28, #ED_SRC]
+    ldr x9, [sp, #96]
+    add x9, x9, x10
+    str x9, [sp, #152]
+    mov x11, #ISSUE_SIZE
+    ldr x12, [x19, #S_ISSUES]
+    madd x9, x9, x11, x12
+    str x9, [sp, #144]
+
+    // A parent is an issue of this tracker
+    ldp x0, x1, [x28, #ED_DST]
+    bl SYM(id_is_external)
+    str x0, [sp, #264]
+    cbz x0, 20f
+    ldp x0, x1, [x28, #ED_TYPE]
+    ADDR x2, c_s_parent_child
+    mov x3, #12
+    bl c_str_eq
+    cbz x0, 20f
+    ADDR x9, c_e_md_local
+    mov x10, #c_e_md_local_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x28, #ED_DST]
+    stp x9, x10, [sp, #176]
+    mov x1, #2
+    b 40f
+
+20: ldr x9, [sp, #144]
+    ldp x0, x1, [x9, #I_STATUS]
+    ADDR x2, c_s_tombstone
+    mov x3, #9
+    bl c_str_eq
+    cbz x0, 21f
+    ADDR x9, c_e_md_tomb
+    mov x10, #c_e_md_tomb_len
+    stp x9, x10, [sp, #160]
+    ldr x9, [sp, #144]
+    ldp x9, x10, [x9, #I_ID]
+    stp x9, x10, [sp, #176]
+    mov x1, #2
+    b 40f
+
+21: // .. nor to one
+    ldr x9, [sp, #264]
+    cbnz x9, 215f
+    mov x0, x19
+    ldp x1, x2, [x28, #ED_DST]
+    bl SYM(set_find)
+    tbnz x0, #63, 90f
     ldr x9, [x19, #S_ISSUES]
     mov x10, #ISSUE_SIZE
-    madd x0, x24, x10, x9
+    madd x0, x0, x10, x9
     mov x1, #I_STATUS
-    add x2, sp, #112
+    add x2, sp, #128
     bl SYM(issue_text)
-    cbnz x0, .cmrsd_nm
-    ldp x0, x1, [sp, #112]
+    cbnz x0, 90f
+    ldp x0, x1, [sp, #128]
     ADDR x2, c_s_tombstone
     mov x3, #9
     bl c_str_eq
-    cbnz x0, .cmrsd_nm
-    b .cmrsd_ok
+    cbz x0, 215f
+    ADDR x9, c_e_md_dtomb
+    mov x10, #c_e_md_dtomb_len
+    stp x9, x10, [sp, #160]
+    ldp x9, x10, [x28, #ED_DST]
+    stp x9, x10, [sp, #176]
+    mov x1, #2
+    b 40f
 
-10: cmp x0, #1
-    b.ne .cmrsd_ret                 // rc 2 or 3: return directly
-
-    // Exact-title fallback over ws->S_ISSUES (exclude tombstones for match, count hits)
-    mov x0, x21
-    mov x1, x22
-    add x2, sp, #96
-    bl c_trim_utf8
-    ldp x24, x25, [x19, #S_ISSUES]  // issues, count
-    mov x26, #0                     // i
-    str xzr, [sp, #136]             // hits = 0
-    mov x9, #-1
-    str x9, [sp, #128]              // matched_idx = -1
-11: cmp x26, x25
-    b.hs 14f
-    mov x9, #ISSUE_SIZE
-    madd x0, x26, x9, x24
-    mov x1, #I_TITLE
-    add x2, sp, #112
-    bl SYM(issue_text)
-    cbnz x0, .cmrsd_nm
-    ldp x0, x1, [sp, #112]
-    ldp x2, x3, [sp, #96]
+215:
+    // The same link is there already: nothing to do
+    str xzr, [sp, #256]
+22: ldr x9, [sp, #144]
+    ldr x10, [sp, #256]
+    ldr w11, [x9, #I_NDEPS]
+    cmp x10, x11
+    b.hs 30f
+    ldr x9, [x9, #I_DEPS]
+    add x9, x9, x10, lsl #7
+    str x9, [sp, #272]
+    ldp x0, x1, [x9, #D_TYPE]
+    ldp x2, x3, [x28, #ED_TYPE]
     bl c_str_eq
-    cbz x0, 13f
-    ldr x9, [sp, #136]
-    add x9, x9, #1
-    str x9, [sp, #136]
-    cmp x9, #1
-    b.ne 13f
-    str x26, [sp, #128]
-13: add x26, x26, #1
+    cbz x0, 23f
+    ldr x9, [sp, #272]
+    ldp x0, x1, [x9, #D_TARGET]
+    ldp x2, x3, [x28, #ED_DST]
+    bl c_str_eq
+    cbnz x0, 49f
+23: ldr x10, [sp, #256]
+    add x10, x10, #1
+    str x10, [sp, #256]
+    b 22b
+
+30: // One parent only. There is at most one here.
+    ldp x0, x1, [x28, #ED_TYPE]
+    ADDR x2, c_s_parent_child
+    mov x3, #12
+    bl c_str_eq
+    cbz x0, 45f
+    str xzr, [sp, #256]
+31: ldr x9, [sp, #144]
+    ldr x10, [sp, #256]
+    ldr w11, [x9, #I_NDEPS]
+    cmp x10, x11
+    b.hs 45f
+    ldr x9, [x9, #I_DEPS]
+    add x9, x9, x10, lsl #7
+    str x9, [sp, #272]
+    ldp x0, x1, [x9, #D_TYPE]
+    ADDR x2, c_s_parent_child
+    mov x3, #12
+    bl c_str_eq
+    cbnz x0, 32f
+    ldr x10, [sp, #256]
+    add x10, x10, #1
+    str x10, [sp, #256]
+    b 31b
+32: ADDR x9, c_e_md_par0
+    mov x10, #c_e_md_par0_len
+    stp x9, x10, [sp, #160]
+    ldr x9, [sp, #144]
+    ldp x9, x10, [x9, #I_ID]
+    stp x9, x10, [sp, #176]
+    ADDR x9, c_e_md_par3
+    mov x10, #c_e_md_par3_len
+    stp x9, x10, [sp, #192]
+    ldr x9, [sp, #272]
+    ldp x9, x10, [x9, #D_TARGET]
+    stp x9, x10, [sp, #208]
+    ADDR x9, c_e_md_par4
+    mov x10, #c_e_md_par4_len
+    stp x9, x10, [sp, #224]
+    ldp x9, x10, [x28, #ED_DST]
+    stp x9, x10, [sp, #240]
+    mov x1, #6
+    ldr x9, [sp, #112]
+    cbnz x9, 40f
+    ldr x9, [sp, #104]              // all at once: is the other one from this file, too?
+    ldr x10, [x28, #ED_SRC]
+    ldr w9, [x9, x10, lsl #2]
+    ldr x10, [sp, #256]
+    cmp x10, x9
+    b.lo 40f
+    ADDR x9, c_e_md_par1
+    mov x10, #c_e_md_par1_len
+    stp x9, x10, [sp, #192]
+    ADDR x9, c_e_md_par2
+    mov x10, #c_e_md_par2_len
+    stp x9, x10, [sp, #224]
+    b 40f
+
+45: // By itself: does it close a ring? A parent waits for its children, and any other link's issue for the target.
+    ldr x9, [sp, #112]
+    cbz x9, 47f
+    ldr x9, [sp, #264]
+    cbnz x9, 47f
+    ldp x0, x1, [x28, #ED_TYPE]
+    bl SYM(link_kind)
+    cbz x0, 47f
+    str x0, [sp, #280]
+    mov x0, x19
+    ldp x1, x2, [x28, #ED_DST]
+    bl SYM(set_find)
+    tbnz x0, #63, 90f
+    ldr x9, [sp, #280]
+    ldr x10, [sp, #152]
+    cmp x9, #2
+    csel x1, x10, x0, eq
+    csel x2, x0, x10, eq
+    mov x0, x19
+    mov x3, #500
+    bl c_is_reached
+    cbz x0, 47f
+    ADDR x9, c_e_md_cyc
+    mov x10, #c_e_md_cyc_len
+    stp x9, x10, [sp, #160]
+    ADDR x9, c_e_cyc1
+    mov x10, #c_e_cyc1_len
+    stp x9, x10, [sp, #176]
+    ldr x9, [sp, #144]
+    ldp x9, x10, [x9, #I_ID]
+    stp x9, x10, [sp, #192]
+    ADDR x9, c_e_cyc2
+    mov x10, #c_e_cyc2_len
+    stp x9, x10, [sp, #208]
+    ldp x9, x10, [x28, #ED_DST]
+    stp x9, x10, [sp, #224]
+    ADDR x9, c_e_cyc3
+    mov x10, #c_e_cyc3_len
+    stp x9, x10, [sp, #240]
+    mov x1, #6
+    b 40f
+
+47: // It is taken: behind the links that the issue has
+    ldr x9, [sp, #144]
+    ldr w10, [x9, #I_NDEPS]
+    ldr x11, [x9, #I_DEPS]
+    add x11, x11, x10, lsl #7
+    add w10, w10, #1
+    str w10, [x9, #I_NDEPS]
+    ldp x9, x10, [x9, #I_ID]
+    stp x9, x10, [x11, #D_ISSUE_ID]
+    ldp x9, x10, [x28, #ED_DST]
+    stp x9, x10, [x11, #D_TARGET]
+    ldp x9, x10, [x28, #ED_TYPE]
+    stp x9, x10, [x11, #D_TYPE]
+    ldr x9, [x20, #CC_VALS]
+    ldp x9, x10, [x9, #CV_NOW_STR]
+    stp x9, x10, [x11, #D_CREATED_AT]
+    ldp x9, x10, [x20, #CC_ACTOR]
+    stp x9, x10, [x11, #D_CREATED_BY]
+    ADDR x9, c_s_empty_obj
+    mov x10, #2
+    stp x9, x10, [x11, #D_METADATA]
+    stp xzr, xzr, [x11, #D_THREAD]
+    ldr x9, [x20, #CC_NOW]
+    ldr w10, [x20, #(CC_NOW + 8)]
+    str x9, [x11, #D_CREATED_SEC]
+    str w10, [x11, #D_CREATED_NS]
+    mov x9, #ED_SIZE
+    madd x11, x26, x9, x25
+    ldr x9, [x28, #ED_SRC]
+    str x9, [x11, #ED_SRC]
+    ldp x9, x10, [x28, #ED_TYPE]
+    stp x9, x10, [x11, #ED_TYPE]
+    ldp x9, x10, [x28, #ED_DST]
+    stp x9, x10, [x11, #ED_DST]
+    add x26, x26, #1
+49: add x27, x27, #1
     b 11b
 
-14: ldr x9, [sp, #136]
-    cbz x9, 15f
-    cmp x9, #1
-    b.hi .cmrsd_nm                  // >=2 title matches -> conservative NOT_MINE (rare sort-by-created_at msg)
-    // Unique exact title match: verify not tombstone
-    ldr x27, [sp, #128]
-    mov x9, #ISSUE_SIZE
-    madd x0, x27, x9, x24
-    mov x1, #I_STATUS
-    add x2, sp, #112
-    bl SYM(issue_text)
-    cbnz x0, .cmrsd_nm
-    ldp x0, x1, [sp, #112]
-    ADDR x2, c_s_tombstone
-    mov x3, #9
-    bl c_str_eq
-    cbnz x0, .cmrsd_nm
-    mov x9, #ISSUE_SIZE
-    madd x10, x27, x9, x24
-    ldp x11, x12, [x10, #I_ID]
-    stp x11, x12, [x23, #IDR_ID]
-    str x27, [x23, #IDR_INDEX]
-    str xzr, [x23, #IDR_FLAGS]
-    b .cmrsd_ok
+40: // It can't be: x1 texts say why
+    add x0, sp, #160
+    add x2, sp, #128
+    bl c_cat
+    ldr x9, [sp, #112]
+    cbnz x9, 42f
 
-15: mov x0, #1                      // still not found
-    b .cmrsd_ret
-.cmrsd_ok:
-    mov x0, #0
-    b .cmrsd_ret
-.cmrsd_nm:
-    mov x0, #NOT_MINE
-.cmrsd_ret:
-    ldp x27, x28, [sp, #80]
+41: // Not all at once. Then each by itself, from what was there before.
+    mov x0, x20
+    ADDR x1, c_w_md_bulk1
+    mov x2, #c_w_md_bulk1_len
+    bl c_append_warn
+    mov x0, x20
+    ldp x1, x2, [sp, #128]
+    bl c_append_warn
+    mov x0, x20
+    ADDR x1, c_w_md_bulk2
+    mov x2, #c_w_md_bulk2_len
+    bl c_append_warn
+    mov x9, #1
+    str x9, [sp, #112]
+    mov x9, #0
+    ldr x10, [sp, #96]
+    mov x11, #ISSUE_SIZE
+    ldr x12, [x19, #S_ISSUES]
+    madd x10, x10, x11, x12
+    ldr x11, [sp, #104]
+415:
+    cmp x9, x22
+    b.hs 10b
+    ldr w12, [x11, x9, lsl #2]
+    str w12, [x10, #I_NDEPS]
+    add x10, x10, #ISSUE_SIZE
+    add x9, x9, #1
+    b 415b
+
+42: mov x9, #1
+    str x9, [sp, #120]
+    mov x0, x20
+    ADDR x1, c_w_md_one1
+    mov x2, #c_w_md_one1_len
+    bl c_append_warn
+    ldr x9, [sp, #144]
+    ldp x1, x2, [x9, #I_ID]
+    mov x0, x20
+    bl c_append_warn_clean
+    mov x0, x20
+    ADDR x1, c_w_md_one2
+    mov x2, #c_w_md_one2_len
+    bl c_append_warn
+    mov x0, x20
+    ldp x1, x2, [x28, #ED_DST]
+    bl c_append_warn_clean
+    mov x0, x20
+    ADDR x1, c_t_colsp
+    mov x2, #2
+    bl c_append_warn
+    mov x0, x20
+    ldp x1, x2, [sp, #128]
+    bl c_append_warn
+    mov x0, x20
+    ADDR x1, c_t_nl
+    mov x2, #1
+    bl c_append_warn
+    b 49b
+
+50: // All links seen. Together they may close a ring.
+    ldr x9, [sp, #112]
+    cbnz x9, 55f
+    mov x0, x19
+    add x1, sp, #176
+    bl SYM(dep_cycle_witness)
+    cbz x0, 55f
+    ADDR x9, c_e_md_cyc
+    mov x10, #c_e_md_cyc_len
+    stp x9, x10, [sp, #160]
+    add x0, sp, #160
+    mov x1, #2
+    add x2, sp, #128
+    bl c_cat
+    b 41b
+
+55: ldr x9, [sp, #120]
+    cbz x9, 56f
+    str x9, [x20, #CC_IMPORT_FAIL]
+56: mov x0, x26
+    mov x1, x25
+    b 99f
+90: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
+    ldp x29, x30, [sp]
+    add sp, sp, #288
     ret
 
 // c_import_cb(x0 = WRITE_CTX *wc, x1 = C_CTX *cc):
 // write_run callback for `br create -f FILE` (S31.9).
 .p2align 2
 c_import_cb:
-    sub sp, sp, #688
+    sub sp, sp, #704
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -7286,9 +7788,10 @@ c_import_cb:
     // [sp, #488]      = STR *ref_ids
     // [sp, #496..511] = STR cur_out_id
     // [sp, #512]      = cur_item_idx
-    // [sp, #520]      = n_p2_accepted
+    // [sp, #520]      = how many links phase 2 found, and then how many are written
     // [sp, #528]      = any_p2_failed
     // [sp, #536]      = scratch
+    // [sp, #688]      = these links (ED_*)
     mov x19, x0                     // wc
     mov x20, x1                     // cc
     ldr x21, [x20, #CC_VALS]        // vals
@@ -7525,58 +8028,7 @@ c_import_cb:
 270:
     stp x9, x10, [sp, #144]         // pfx_for_resolve
 
-    // 8. Guard against non-ASCII parent/dep/type refs (until uni.S lands)
-    ldr x23, [sp, #384]             // items
-    ldr x24, [sp, #392]             // nitems
-    mov x25, #0
-271:
-    cmp x25, x24
-    b.hs 28f
-    mov x9, #MI_SIZE
-    madd x26, x25, x9, x23
-    ldp x0, x1, [x26, #MI_TYPE]
-    cbz x1, 272f
-    bl SYM(k_ascii)
-    ldr x9, [x26, #(MI_TYPE + 8)]
-    cmp x0, x9
-    b.ne .cic_nm
-272:
-    ldp x0, x1, [x26, #MI_PARENT]
-    cbz x1, 273f
-    bl SYM(k_ascii)
-    ldr x9, [x26, #(MI_PARENT + 8)]
-    cmp x0, x9
-    b.ne .cic_nm
-273:
-    ldp x0, x1, [x26, #MI_STANDIN]
-    cbz x1, 274f
-    bl SYM(k_ascii)
-    ldr x9, [x26, #(MI_STANDIN + 8)]
-    cmp x0, x9
-    b.ne .cic_nm
-274:
-    ldr x27, [x26, #MI_DEPS]
-    ldr x28, [x26, #MI_NDEPS]
-    mov x9, #0
-275:
-    cmp x9, x28
-    b.hs 276f
-    str x9, [sp, #568]
-    add x10, x27, x9, lsl #4
-    ldp x0, x1, [x10]
-    bl SYM(k_ascii)
-    ldr x9, [sp, #568]
-    add x10, x27, x9, lsl #4
-    ldr x11, [x10, #8]
-    cmp x0, x11
-    b.ne .cic_nm
-    add x9, x9, #1
-    b 275b
-276:
-    add x25, x25, #1
-    b 271b
-
-28: // 9. Initialize mutable work_set and MD_MADE[nitems]
+    // 8. Initialize mutable work_set and MD_MADE[nitems]
     ldr x0, [x19, #WC_SET]
     ldr x1, [sp, #392]
     add x2, sp, #320
@@ -7770,11 +8222,11 @@ c_import_cb:
     ldp x0, x1, [x24, #MI_TYPE]
     cbz x1, 33f
     add x2, sp, #464
-    bl c_ascii_lower
+    bl c_lower
     ldp x0, x1, [sp, #464]
     bl c_is_std_type
     cbnz x0, 33f
-    ldp x0, x1, [x24, #MI_TYPE]
+    ldp x0, x1, [sp, #464]
     bl c_char_count
     cmp x0, #50
     b.ls 33f
@@ -8199,8 +8651,28 @@ c_import_cb:
 50: // ========================================================================
     // Phase 2: resolve deferred parents & dependencies (in memory before DB!)
     // ========================================================================
-    str xzr, [sp, #520]             // n_p2_accepted = 0
+    str xzr, [sp, #520]             // links = 0
     str xzr, [sp, #528]             // any_p2_failed = 0
+    // Room for all of them: a parent, the dependencies in the file, and those of --deps, for each new issue
+    ldr x0, [x20, #CC_NRAW_DEPS]
+    add x0, x0, #1
+    mul x0, x0, x23
+    ldr x9, [sp, #400]
+    mov x10, #0
+501:
+    cmp x10, x23
+    b.hs 502f
+    ldr x11, [x9, #MM_ITEM]
+    ldr x11, [x11, #MI_NDEPS]
+    add x0, x0, x11
+    add x9, x9, #MM_SIZE
+    add x10, x10, #1
+    b 501b
+502:
+    mov x9, #ED_SIZE
+    mul x0, x0, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #688]
 
     // 2a. Deferred parents
     mov x24, #0                     // i = 0..nmade-1
@@ -8308,10 +8780,19 @@ c_import_cb:
     bl c_append_warn
     b 54f
 514:
-    // Valid Phase 2 deferred parent edge -> needs Phase 2 DB write (blocked_cache_state='stale' gap!)
-    ldr x9, [sp, #520]
-    add x9, x9, #1
-    str x9, [sp, #520]
+    ldr x9, [sp, #688]
+    ldr x10, [sp, #520]
+    mov x11, #ED_SIZE
+    madd x9, x10, x11, x9
+    add x10, x10, #1
+    str x10, [sp, #520]
+    str x24, [x9, #ED_SRC]
+    ADDR x10, c_s_parent_child
+    mov x11, #12
+    stp x10, x11, [x9, #ED_TYPE]
+    ldr x10, [sp, #488]
+    ldp x10, x11, [x10]
+    stp x10, x11, [x9, #ED_DST]
 54: add x24, x24, #1
     b 51b
 
@@ -8575,10 +9056,17 @@ c_import_cb:
     bl c_str_eq
     cbnz x0, 595f                   // duplicate of inline parent -> skip!
 583:
-    // Non-duplicate resolved Phase 2 edge -> count!
-    ldr x9, [sp, #520]
-    add x9, x9, #1
-    str x9, [sp, #520]
+    ldr x9, [sp, #688]
+    ldr x10, [sp, #520]
+    mov x11, #ED_SIZE
+    madd x9, x10, x11, x9
+    add x10, x10, #1
+    str x10, [sp, #520]
+    str x24, [x9, #ED_SRC]
+    ldp x10, x11, [sp, #432]
+    stp x10, x11, [x9, #ED_TYPE]
+    ldp x10, x11, [sp, #448]
+    stp x10, x11, [x9, #ED_DST]
 
 595:
     ldr x9, [sp, #512]
@@ -8590,12 +9078,19 @@ c_import_cb:
     add x24, x24, #1
     b 551b
 
-60: // ========================================================================
-    // Pre-write guards BEFORE touching pager/DB (zero disk writes on NOT_MINE!)
-    // ========================================================================
-    // Phase 2 bulk deps leave blocked_cache_state='stale' in br 0.7.6, whereas tables.S::change_done rebuilds it!
-    ldr x9, [sp, #520]
-    cbnz x9, .cic_nm
+60: // Which of the links are written? Nothing is, before that is sure.
+    ldr x5, [sp, #520]
+    cbz x5, 62f
+    add x0, sp, #320
+    mov x1, x20
+    ldr x2, [sp, #400]
+    mov x3, x23
+    ldr x4, [sp, #688]
+    bl c_md_links
+    cmn x0, #1
+    b.eq .cic_nm
+    str x0, [sp, #520]
+    str x1, [sp, #688]
 
 62: // Commit all Phase 1 issues via tables.S::change_issue(ch, 0, made[i].issue) unless --no-db
     ldr x9, [x19, #WC_IS_NO_DB]
@@ -8629,9 +9124,61 @@ c_import_cb:
     add x24, x24, #1
     b 63b
 
-64: // Clear attribution and register changed_ptrs, nmade, and last created ID for last-touched
+64: // The links, one after the other, as `br` tells them in its events. They have no attribution.
     mov x0, #0
     bl SYM(change_set_attribution)
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 640f
+    ldr x9, [sp, #520]
+    cbz x9, 640f
+    add x0, x19, #WC_CHANGE
+    bl SYM(change_blocked_now)
+    cbnz x0, .cic_nm
+640:
+    mov x24, #0
+641:
+    ldr x9, [sp, #520]
+    cmp x24, x9
+    b.hs 645f
+    ldr x9, [sp, #688]
+    mov x10, #ED_SIZE
+    madd x25, x24, x10, x9
+    ldr x10, [x25, #ED_SRC]
+    ldr x27, [x26, x10, lsl #3]     // the issue as it is
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    mov x1, x27
+    mov x2, #ISSUE_SIZE
+    bl c_memcpy
+    ldr x10, [x25, #ED_SRC]
+    ldr x9, [sp, #(320 + S_COUNT)]  // c_md_links has put its links into the work set
+    sub x9, x9, x23
+    add x9, x9, x10
+    mov x11, #ISSUE_SIZE
+    ldr x12, [sp, #(320 + S_ISSUES)]
+    madd x9, x9, x11, x12
+    ldr x9, [x9, #I_DEPS]
+    str x9, [x28, #I_DEPS]
+    ldr w9, [x28, #I_NDEPS]
+    add w9, w9, #1
+    str w9, [x28, #I_NDEPS]
+    str x28, [x26, x10, lsl #3]
+    ldr x9, [sp, #400]
+    mov x11, #MM_SIZE
+    madd x9, x10, x11, x9
+    str x28, [x9, #MM_ISSUE]
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 642f
+    add x0, x19, #WC_CHANGE
+    mov x1, x27
+    mov x2, x28
+    bl SYM(change_touch)
+    cbnz x0, .cic_nm
+642:
+    add x24, x24, #1
+    b 641b
+645: // Register changed_ptrs, nmade, and last created ID for last-touched
     str x26, [x19, #WC_CHANGED]
     str x23, [x19, #WC_NCHANGED]
     ldr x9, [sp, #400]
@@ -8641,6 +9188,8 @@ c_import_cb:
     ldp x9, x10, [x25, #MM_ID]
     stp x9, x10, [x19, #WC_TOUCHED]
     ldr x9, [sp, #528]
+    ldr x10, [x20, #CC_IMPORT_FAIL]
+    orr x9, x9, x10
     str x9, [x20, #CC_IMPORT_FAIL]
     mov x0, #0
     b .cic_ret
@@ -8656,7 +9205,7 @@ c_import_cb:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #688
+    add sp, sp, #704
     ret
 
 // ============================================================================

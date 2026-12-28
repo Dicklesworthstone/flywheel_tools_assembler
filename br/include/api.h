@@ -665,6 +665,8 @@ void out_success(void);                                          /* what stands 
 int64_t dep_list_view(const STR *id, uint64_t direction, const STR *down, uint64_t ndown, const STR *up, uint64_t nup);
                                                                  /* br dep list ID. direction: 0 what it depends on, 1 what depends on it, 2 both. Four STRs for each link: the other's id, the kind, the status, the title */
 int64_t dep_tree_view(const void *rows, uint64_t count);         /* br dep tree ID. A row, 64 bytes: STR id, status, title; u64 depth; u64 flags, 1 truncated, 2 shown above. A row stands behind the one that it hangs on */
+void utf8_fault(const STR *text, STR *out);               /* what Rust says of a text that isn't UTF-8 */
+uint64_t dep_cycle_witness(const SET *set, STR *out);   /* 1 and the first ring of links that wait (A -> B -> A), or 0 */
 int64_t dep_cycles_view(const STR *const *rings, const uint32_t *lengths, uint64_t count, uint64_t blocking);   /* br dep cycles: the ids of each, one or more */
 
 /* asked.S: how the commands begin that only read. ASKED_* and TALLY are in asked.h */
@@ -702,6 +704,7 @@ int64_t export_old_ids(const STR *old, STR **ids_out, uint64_t *count_out);
 int64_t change_all(CHANGE *change, uint64_t days, ISSUES *out);   /* all issues that stand in the file, sorted by id: no wisps, no tombstones older than so many days */
 int64_t change_done_all(CHANGE *change, const uint8_t file_hash[32], const STR *new_file, const ISSUES *all);
 int64_t change_touch(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* change_issue where `br` writes only updated_at: the stored content_hash stays */
+int64_t change_blocked_now(CHANGE *change);        /* makes blocked_issues_cache now: what comes behind it leaves it marked "stale" */
 int64_t change_hashes(CHANGE *change, const ISSUES *exported);     /* behind change_done, where all is exported: the stored content_hash of each into export_hashes */
 
 uint64_t policy_status_stage(const POLICY *pol, const STR *status); /* policy.S: how far on a status is, for the rollup. 0 for one that isn't in the list */

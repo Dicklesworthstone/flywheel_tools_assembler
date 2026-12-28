@@ -7209,4 +7209,16 @@ FN(cmd_dep)
     ret
 END(cmd_dep)
 
+// dep_cycle_witness(x0 = const SET *, x1 = STR *out) -> 1 and the first ring of its links that wait, as `br` names it, or 0
+FN(dep_cycle_witness)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x3, x1
+    mov x1, #0
+    mov x2, #0
+    bl dw_find_cycle_witness
+    ldp x29, x30, [sp], #16
+    ret
+END(dep_cycle_witness)
+
 NOTE_STACK
