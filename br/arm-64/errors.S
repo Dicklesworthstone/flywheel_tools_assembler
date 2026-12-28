@@ -8789,6 +8789,14 @@ je_capture_out_to_arena:
 // (salvage_invalid_jsonl_records_under_authority in br's sync/mod.rs). A line goes if it isn't an issue, if the issue isn't valid, or if its id
 // was there before. Empty lines stay. 0: every line is good, 1: SG_KEPT to SG_NREJECTED are filled, 2: the file isn't UTF-8 or has the marks
 // of a merge, and error_jsonl tells what `br` says of that. Or NOT_MINE.
+FN(jsonl_salvage)
+    mov x2, #JC_SALVAGE
+    b SYM(jsonl_check)
+END(jsonl_salvage)
+
+// int64_t jsonl_check(const STR *file, SALVAGE *out, uint64_t how): the same answers, for each of br's readers that look at a line by itself.
+// JC_SALVAGE as above. JC_RECORDS (validate_jsonl_snapshot_issue_records): an id that was there before is named instead of what isn't valid in
+// its line, and the id of an issue that isn't valid counts, too. JC_READ (read_issues_from_jsonl): nobody asks whether an issue is valid.
 .macro ASCII_WHITE byte, scratch, no      // goes on if it is space, \t, \n, \f or \r
     cmp \byte, #32
     b.eq 991f
@@ -8810,8 +8818,10 @@ je_capture_out_to_arena:
 #define JS_PARTS   232              // STR[3]
 #define JS_LINES   280
 #define JS_MARKS   288              // two words
-#define JS_FRAME   304
-FN(jsonl_salvage)
+#define JS_HOW     304              // JC_*
+#define JS_KIND    312              // SGK_*
+#define JS_FRAME   320
+FN(jsonl_check)
     stp x29, x30, [sp, #-JS_FRAME]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -8821,6 +8831,7 @@ FN(jsonl_salvage)
     stp x27, x28, [sp, #80]
     ldp x19, x20, [x0]
     mov x21, x1
+    str x2, [sp, #JS_HOW]
     mov x0, x19
     mov x1, x20
     bl SYM(k_utf8)
@@ -8897,7 +8908,13 @@ FN(jsonl_salvage)
     b 4b
 5:  sub x9, x9, x10
     stp x10, x9, [sp, #JS_TEXT]
-    stp x10, x9, [sp, #JS_JR]
+    ldr x11, [sp, #JS_HOW]          // the other two take str::trim, which knows more white space
+    cbz x11, 55f
+    add x0, sp, #JS_TEXT
+    bl SYM(text_trim)
+    ldp x10, x9, [sp, #JS_TEXT]
+    cbz x9, .Ljs_keep
+55: stp x10, x9, [sp, #JS_JR]
     stp xzr, xzr, [sp, #(JS_JR + 16)]
     stp xzr, xzr, [sp, #(JS_JR + 32)]
     stp xzr, xzr, [sp, #(JS_JR + 48)]
@@ -8916,16 +8933,24 @@ FN(jsonl_salvage)
     add x0, sp, #JS_JR
     add x1, sp, #JS_WRONG
     bl jr_format_serde
+    str xzr, [sp, #JS_KIND]         // SGK_NOT_ISSUE
     b .Ljs_bad
-7:  mov x0, x22
+7:  ldr x9, [sp, #JS_HOW]
+    cmp x9, #JC_READ
+    b.eq 75f
+    mov x0, x22
     bl je_normalize_issue
     cbnz x0, .Ljs_no
+    ldr x9, [sp, #JS_HOW]
+    cbnz x9, 75f
+    mov x9, #SGK_NOT_VALID
+    str x9, [sp, #JS_KIND]
     mov x0, x22
     add x1, sp, #JS_WRONG
     bl je_validate_issue
     tbnz x0, #63, .Ljs_no
     cbnz x0, .Ljs_bad
-    ldp x0, x1, [x22, #PI_ID]       // is its id there already?
+75: ldp x0, x1, [x22, #PI_ID]       // is its id there already?
     bl SYM(k_hash)
     mov w9, w0
     str x9, [sp, #JS_MARKS]
@@ -8956,9 +8981,21 @@ FN(jsonl_salvage)
     mov x1, #3
     add x2, sp, #JS_WRONG
     bl e_cat
+    mov x9, #SGK_TWICE
+    str x9, [sp, #JS_KIND]
     b .Ljs_bad
 9:  stp x1, x2, [x10]
-    add x23, x23, #1
+    ldr x9, [sp, #JS_HOW]
+    cmp x9, #JC_RECORDS
+    b.ne 95f
+    mov x9, #SGK_NOT_VALID
+    str x9, [sp, #JS_KIND]
+    mov x0, x22
+    add x1, sp, #JS_WRONG
+    bl je_validate_issue
+    tbnz x0, #63, .Ljs_no
+    cbnz x0, .Ljs_bad
+95: add x23, x23, #1
 .Ljs_keep:
     ldr x9, [sp, #JS_NEXT]
 1:  cmp x28, x9
@@ -8974,6 +9011,8 @@ FN(jsonl_salvage)
     str x10, [x9, #SGR_LINE]
     ldp x10, x11, [sp, #JS_WRONG]
     stp x10, x11, [x9, #SGR_ERROR]
+    ldr x10, [sp, #JS_KIND]
+    str x10, [x9, #SGR_KIND]
     add x27, x27, #1
     ldr x28, [sp, #JS_NEXT]
     b .Ljs_line
@@ -8998,14 +9037,15 @@ FN(jsonl_salvage)
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #JS_FRAME
     ret
-END(jsonl_salvage)
+END(jsonl_check)
 
 // int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight): 0 as an import says it, 1 as the check before an import, 2 as
 // `show --no-db`, which only wants issues and each id once
 // Full JSONL error diagnostics matching jsonlerr.rt::diagnose_jsonl.
 // Emits the exact br error and returns its exit status (4/5/6/7/8), or NOT_MINE if no error or unhandled edge.
+// With JE_CHECK (page.h) added: 0 if an import finds nothing wrong before it writes, and then nothing is printed.
 FN(error_jsonl)
-    stp x29, x30, [sp, #-256]!
+    stp x29, x30, [sp, #-272]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -9023,6 +9063,10 @@ FN(error_jsonl)
     // [sp, #152..215] = JR (64 bytes)
     // [sp, #216..231] = temp STR 1
     // [sp, #232..247] = temp STR 2
+    // [sp, #256] = JE_CHECK or 0
+    and x9, x2, #JE_CHECK
+    str x9, [sp, #256]
+    and x2, x2, #(JE_CHECK - 1)
     stp x0, x1, [sp, #96]
     str x2, [sp, #112]
 
@@ -9844,7 +9888,11 @@ FN(error_jsonl)
 74: add x24, x24, #1
     b 61b
 
-75: // =========================================================================
+75: ldr x9, [sp, #256]
+    cbz x9, 750f
+    mov x0, #0
+    b 99f
+750: // =========================================================================
     // 7. Out-of-range datetimes (year < 0 || year > 9999) + Semantic verification
     // =========================================================================
     // 7a. Issue dates (7 contiguous PDATEs at PI_CREATED..PI_COMPACTED)
@@ -10124,7 +10172,7 @@ FN(error_jsonl)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #256
+    ldp x29, x30, [sp], #272
     ret
 END(error_jsonl)
 

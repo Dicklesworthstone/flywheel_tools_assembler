@@ -82,7 +82,17 @@
 #define SG_SIZE        80
 #define SGR_LINE       0   /* uint64_t, from 1 */
 #define SGR_ERROR      8   /* STR */
-#define SGR_SIZE       24
+#define SGR_KIND       24  /* uint64_t: SGK_* */
+#define SGR_SIZE       32
+#define SGK_NOT_ISSUE  0
+#define SGK_NOT_VALID  1
+#define SGK_TWICE      2
+/* added to error_jsonl's last argument */
+#define JE_CHECK       8
+/* how jsonl_check looks at the lines */
+#define JC_SALVAGE     0
+#define JC_RECORDS     1
+#define JC_READ        2
 
 /* ---- IMPORT_PLAN: what an import changes in a database that is there. import.S decides, change_import in tables.S writes */
 #define IP_ROWS        0   /* IMPORT_ROW *, in the order of the file's lines */

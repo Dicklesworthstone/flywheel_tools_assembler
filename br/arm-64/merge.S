@@ -18,6 +18,8 @@
 #define MG_S_IFLNK       0120000
 
 // JSONV kinds (matching api.h)
+#define JSONV_SIZE       24
+#define JSONV_ERR_SIZE   32     // STR, line, column
 #define JV_NULL          0
 #define JV_BOOL          1
 #define JV_U64           2
@@ -624,7 +626,9 @@ TEXT_LIT mg_s_null_lit,     "null"
 TEXT_LIT mg_mg_err_inv1,    "Cannot migrate source_repo_path: JSONL contains "
 TEXT_LIT mg_mg_err_inv2,    " invalid record(s): "
 TEXT_LIT mg_mg_err_line,    "line "
-TEXT_LIT mg_mg_err_badrec,  ": invalid JSON issue record"
+TEXT_LIT mg_mg_err_semi,    "; "
+TEXT_LIT mg_cs_in,          " in "
+TEXT_LIT mg_cs_at,          " at line "
 TEXT_LIT mg_mg_err_div1,    "Issue "
 TEXT_LIT mg_mg_err_div2,    " has equal timestamps but divergent DB/JSONL payloads; resolve it before source_repo_path migration"
 TEXT_LIT mg_mg_err_dup1,    "source_repo_path migration projection contains duplicate external_ref "
@@ -834,9 +838,6 @@ TEXT_LIT mg_ra_err_open,    "Could not open reviewed reconciliation source "
 TEXT_LIT mg_ra_err_badj1,   "Invalid JSON at line "
 TEXT_LIT mg_ra_err_badj2,   ": invalid JSON record"
 TEXT_LIT mg_ra_err_col_sp,  ": "
-TEXT_LIT mg_ra_err_expval,  "expected value at line 1 column "
-TEXT_LIT mg_ra_err_keystr,  "key must be a string at line 1 column "
-TEXT_LIT mg_ra_err_eofobj,  "EOF while parsing an object at line 1 column "
 TEXT_LIT mg_rc_w_pend1,     "warning: could not prove that no sync merge is pending (Database error: "
 TEXT_LIT mg_rc_w_pend2,     "). Read-only command will proceed with automatic sync disabled; do not mutate until `br doctor` succeeds.\n"
 TEXT_LIT mg_rc_w_aged1,     "warning: the tracker database is on schema "
@@ -899,6 +900,11 @@ mg_f_dep_iid:                .asciz "dependency.issue_id"
 mg_f_cmt_iid:                .asciz "comment.issue_id"
 mg_f_cmt_id:                 .asciz "comment.id"
 mg_f_content:                .asciz "content"
+mg_f_label:                  .asciz "label"
+mg_f_labels:                 .asciz "labels"
+TEXT_LIT mg_err_lbl_many,    "exceeds 64 labels"
+TEXT_LIT mg_err_lbl_long,    "exceeds 50 characters"
+TEXT_LIT mg_err_lbl_chars,   "invalid characters (only alphanumeric, hyphen, underscore, colon allowed)"
 mg_f_author:                 .asciz "author"
 TEXT_LIT mg_err_actor,       "sync merge actor must be nonblank and trimmed"
 TEXT_LIT mg_err_miss_jsonl,  "issues.jsonl is missing, which is not equivalent to an intentionally empty source; use --force-db to recreate it or --force-jsonl to explicitly accept deletion"
@@ -3622,8 +3628,67 @@ mg_parse_merge_line:
     add sp, sp, #176
     ret
 
+// mg_check_side(x0=const STR *text, x1=const STR *path): what br's read_issues_from_jsonl says of a file that is merged. It looks at each line
+// until one isn't an issue, or has an id that was there before, and never asks whether an issue is valid.
+// 0: nothing. Else the status of what was printed, or NOT_MINE.
+.p2align 2
+mg_check_side:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR
+    mov x19, x0
+    mov x20, x1
+    mov x0, #SG_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x0, x19
+    mov x1, x21
+    mov x2, #JC_READ
+    bl SYM(jsonl_check)
+    cbz x0, 9f
+    tbnz x0, #63, 9f
+    cmp x0, #2
+    b.eq 5f
+    ldr x21, [x21, #SG_REJECTED]
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ldr x9, [x21, #SGR_KIND]
+    cmp x9, #SGK_TWICE
+    b.eq 2f
+    MG_PUT mg_ra_err_badj1
+    ldr x0, [x21, #SGR_LINE]
+    bl SYM(out_u64)
+    MG_PUT mg_ra_err_col_sp
+    ldp x0, x1, [x21, #SGR_ERROR]
+    bl SYM(out_bytes)
+    b 3f
+2:  ldp x0, x1, [x21, #SGR_ERROR]
+    bl SYM(out_bytes)
+    MG_PUT mg_cs_in
+    ldp x0, x1, [x20]
+    bl SYM(out_bytes)
+    MG_PUT mg_cs_at
+    ldr x0, [x21, #SGR_LINE]
+    bl SYM(out_u64)
+3:  mov x0, x22
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_config)
+    b 9f
+5:  mov x0, x19                     // not UTF-8, or the marks of a merge in git
+    mov x1, x20
+    mov x2, #0
+    bl SYM(error_jsonl)
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // mg_parse_merge_side(x0=const STR *text, x1=M_VEC *out_recs) -> 0 ok, -1 error (conflict markers / invalid utf8 / invalid JSON/Issue)
-// Populates out_recs with M_REC* (last wins on duplicate ID, matching HashMap::insert in execute_merge).
+// Populates out_recs with M_REC*. The caller has checked the text, so no id is there twice.
 .p2align 2
 mg_parse_merge_side:
     stp x29, x30, [sp, #-96]!
@@ -3671,24 +3736,7 @@ mg_parse_merge_side:
     bl mg_parse_merge_line
     cbnz x0, 9f
     ldr x24, [sp, #80]              // new M_REC *
-    // Replace existing entry with same ID or push new
-    ldp x9, x10, [x21, #MV_P]
-    mov x11, #0
-4:  cmp x11, x10
-    b.hs 5f
-    stp x9, x10, [sp, #64]
-    str x11, [sp, #80]
-    ldr x0, [x9, x11, lsl #3]
-    mov x1, x24
-    bl mg_str_eq_s
-    ldp x9, x10, [sp, #64]
-    ldr x11, [sp, #80]
-    cbnz x0, 45f
-    add x11, x11, #1
-    b 4b
-45: str x24, [x9, x11, lsl #3]
-    b 1b
-5:  mov x0, x21
+    mov x0, x21
     mov x1, #8
     bl mg_vec_push
     str x24, [x0]
@@ -3703,6 +3751,56 @@ mg_parse_merge_side:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
+    ret
+
+// mg_file_dangles(x0=const SETUP *) -> 1 if an issue of issues.jsonl depends on one that isn't there (and isn't external:..), else 0, also for a
+// file that can't be read: others say what is wrong with that
+.p2align 2
+mg_file_dangles:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]: STR, the file
+    // [sp, #80..103]: M_VEC of its issues
+    stp xzr, xzr, [sp, #80]
+    str xzr, [sp, #96]
+    ldr x0, [x0, #SU_JSONL]
+    cbz x0, 8f
+    add x1, sp, #64
+    bl SYM(file_map)
+    cbnz x0, 8f
+    add x0, sp, #64
+    add x1, sp, #80
+    bl mg_parse_merge_side
+    cbnz x0, 8f
+    ldp x19, x20, [sp, #80]
+    mov x21, #0
+1:  cmp x21, x20
+    b.hs 8f
+    ldr x9, [x19, x21, lsl #3]
+    add x21, x21, #1
+    ldr x22, [x9, #I_DEPS]
+    ldr w23, [x9, #I_NDEPS]
+2:  cbz x23, 1b
+    sub x23, x23, #1
+    add x24, x22, #D_TARGET
+    add x22, x22, #DEP_SIZE
+    ldp x0, x1, [x24]
+    bl mg_starts_external
+    cbnz x0, 2b
+    add x0, sp, #80
+    mov x1, x24
+    bl mg_find_rec
+    cbnz x0, 2b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
     ret
 
 // mg_clear_empty_opt(x0=STR *slot): if slot->p != 0 && slot->n == 0 -> slot={0,0}
@@ -6880,6 +6978,35 @@ mg_has_nul:
 8:  mov x0, #0
     ret
 
+// mg_label_wrong(x0=p, x1=n) -> 0, or what LabelValidator says of it: 1 empty, 2 more than 50 bytes, 3 not only a-z A-Z 0-9 - _ :
+.p2align 2
+mg_label_wrong:
+    cbz x1, 7f
+    cmp x1, #50
+    b.hi 8f
+1:  sub x1, x1, #1
+    ldrb w2, [x0, x1]
+    sub w3, w2, #'0'                // 0-9 and ':'
+    cmp w3, #10
+    b.ls 2f
+    orr w3, w2, #0x20
+    sub w3, w3, #'a'
+    cmp w3, #25
+    b.ls 2f
+    cmp w2, #'-'
+    b.eq 2f
+    cmp w2, #'_'
+    b.ne 9f
+2:  cbnz x1, 1b
+    mov x0, #0
+    ret
+7:  mov x0, #1
+    ret
+8:  mov x0, #2
+    ret
+9:  mov x0, #3
+    ret
+
 // mg_validate_unstored(x0=M_CTX *mc) -> -2 if valid, else emitted br error exit status (or NOT_MINE)
 // Validates every changed kept issue before writing to DB (matching apply_sync_merge_atomically + unstored_err).
 .p2align 2
@@ -6993,7 +7120,48 @@ mg_validate_unstored:
     b.eq 39f
     tst x9, #MF_DELETED
     b.ne 39f
-    // Deps: issue_id == rec.id, depends_on_id != rec.id
+    // Labels (validate_storage_label_refs), sorted and once each: br looks at them in the file's order, so of two bad ones for different
+    // reasons it may name the other
+    ldr x24, [x23, #I_LABELS]
+    ldr w25, [x23, #I_NLABELS]
+    cmp x25, #64
+    b.ls 311f
+    ADDR x0, mg_f_labels
+    ADDR x1, mg_err_lbl_many
+    mov x2, #mg_err_lbl_many_len
+    bl SYM(error_validation)
+    b .Lmvu_ret
+311: mov x26, #0
+    mov x27, #0                     // why the first bad one is bad
+312: cmp x26, x25
+    b.hs 316f
+    add x9, x24, x26, lsl #4
+    ldp x0, x1, [x9]
+    bl mg_label_wrong
+    add x26, x26, #1
+    cbz x0, 312b
+    cbz x27, 314f
+    cmp x0, x27
+    b.ne 315f
+314: mov x27, x0
+    b 312b
+315: mov x0, #NOT_MINE
+    b .Lmvu_ret
+316: cbz x27, 319f
+    ADDR x1, mg_err_empty
+    mov x2, #mg_err_empty_len
+    cmp x27, #1
+    b.eq 317f
+    ADDR x1, mg_err_lbl_long
+    mov x2, #mg_err_lbl_long_len
+    cmp x27, #2
+    b.eq 317f
+    ADDR x1, mg_err_lbl_chars
+    mov x2, #mg_err_lbl_chars_len
+317: ADDR x0, mg_f_label
+    bl SYM(error_validation)
+    b .Lmvu_ret
+319: // Deps: issue_id == rec.id, depends_on_id != rec.id
     ldr x24, [x23, #I_DEPS]
     ldr w25, [x23, #I_NDEPS]
     mov x26, #0
@@ -11065,19 +11233,20 @@ mg_run_merge:
 4:  // --no-db: hydrate MC_LEFT from issues.jsonl (normalized as SQLite import, skipping wisps)
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 45f
-    add x0, x19, #MC_JSONL_RAW
-    add x1, x19, #MC_LEFT
-    bl mg_parse_merge_side
-    cbz x0, 41f
     add x0, x19, #MC_SETUP
     add x1, sp, #64
     bl SYM(jsonl_full_path)
     cbnz x0, .Lmm_nm
     add x0, x19, #MC_JSONL_RAW
     add x1, sp, #64
-    mov x2, #0
+    mov x2, #JE_CHECK
     bl SYM(error_jsonl)
-    b .Lmm_ret
+    tbnz x0, #63, .Lmm_nm
+    cbnz x0, .Lmm_ret
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x19, #MC_LEFT
+    bl mg_parse_merge_side
+    cbnz x0, .Lmm_nm
 41: // Filter out ephemeral issues and normalize remaining left records
     stp xzr, xzr, [sp, #64]         // tmp M_VEC? Allocate in arena
     mov x0, #MV_SIZE
@@ -11132,11 +11301,6 @@ mg_run_merge:
     tbnz x0, #63, .Lmm_io
     mov x9, #1
     str x9, [x19, #MC_HAS_BASE]
-    add x0, x19, #MC_BASE_RAW
-    add x1, x19, #MC_BASE
-    bl mg_parse_merge_side
-    cbz x0, 55f
-    // Build absolute path to beads.base.jsonl for error_jsonl conflict markers
     ldr x0, [x19, #(MC_SETUP + SU_DIR)]
     add x1, sp, #80
     bl SYM(file_canon_dir)
@@ -11149,26 +11313,28 @@ mg_run_merge:
     stp x20, x0, [sp, #64]
     add x0, x19, #MC_BASE_RAW
     add x1, sp, #64
-    mov x2, #0
-    bl SYM(error_jsonl)
-    b .Lmm_ret
+    bl mg_check_side
+    cbnz x0, .Lmm_ret
+    add x0, x19, #MC_BASE_RAW
+    add x1, x19, #MC_BASE
+    bl mg_parse_merge_side
+    cbnz x0, .Lmm_nm
 
 55: // 11. Parse issues.jsonl (if exists) -> MC_RIGHT
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 6f
-    add x0, x19, #MC_JSONL_RAW
-    add x1, x19, #MC_RIGHT
-    bl mg_parse_merge_side
-    cbz x0, 6f
     add x0, x19, #MC_SETUP
     add x1, sp, #64
     bl SYM(jsonl_full_path)
     cbnz x0, .Lmm_nm
     add x0, x19, #MC_JSONL_RAW
     add x1, sp, #64
-    mov x2, #0
-    bl SYM(error_jsonl)
-    b .Lmm_ret
+    bl mg_check_side
+    cbnz x0, .Lmm_ret
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x19, #MC_RIGHT
+    bl mg_parse_merge_side
+    cbnz x0, .Lmm_nm
 
 6:  // 12. Three pre-merge guards!
     // Guard 1: missing issues.jsonl && (!base.empty || !left.empty) && !force_db && !force_jsonl
@@ -13801,6 +13967,14 @@ mg_run_reconcile:
     ldr x21, [x20, #RC_DRY_RUN]
     ldr x22, [x19, #MC_NO_DB]
     ldr x23, [x20, #RC_IS_ALONE]
+    // The first import drops a dependency on an issue that isn't there, and br then doesn't certify that row: not done here
+    cbnz x21, 141f
+    orr x9, x22, x23
+    cbz x9, 141f
+    add x0, x19, #MC_SETUP
+    bl mg_file_dangles
+    cbnz x0, .Lmrr_nm
+141:
 
     // First stat issues.jsonl (non-following) to detect symlink / non-regular early (if not alone/live which locks first)
     // Note: in live apply (!dry_run), locks are acquired BEFORE reading issues.jsonl!
@@ -14141,6 +14315,26 @@ mg_run_reconcile:
     mov x1, x22
     bl mg_has_conflict_markers
     cbnz x0, .Lmrr_jsonl_err
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x20, #RC_ABS_JSONL
+    ldr x9, [x20, #RC_IS_ALONE]
+    cbnz x9, 362f                   // that import has been made already
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbnz x9, 361f
+    mov x2, #JE_CHECK
+    bl SYM(error_jsonl)
+    tbnz x0, #63, .Lmrr_nm
+    cbnz x0, .Lmrr_ret
+    b 362f
+361: mov x0, #SG_SIZE                // a plan looks at each line by itself: links and comments only when they are stored
+    bl SYM(arena_alloc)
+    mov x1, x0
+    add x0, x19, #MC_JSONL_RAW
+    mov x2, #JC_SALVAGE
+    bl SYM(jsonl_check)
+    tbnz x0, #63, .Lmrr_nm
+    cbnz x0, .Lmrr_jsonl_err
+362:
 
     // Line-by-line scan, parse, normalize, check dup id & dup external_ref
     add x23, x21, x22               // end
@@ -18566,15 +18760,56 @@ mg_run_migrate:
     bl SYM(error_jsonl)
     b .Lmrg_ret
 
-21: // Parse all lines of issues.jsonl -> MG_SRC_RAW_RECS; count invalid lines!
+21: mov x0, #SG_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0
+    add x0, x19, #MC_JSONL_RAW
+    mov x1, x25
+    mov x2, #JC_RECORDS
+    bl SYM(jsonl_check)
+    tbnz x0, #63, .Lmrg_nm
+    cbz x0, 219f
+    cmp x0, #1
+    b.eq 211f
+    add x0, x19, #MC_JSONL_RAW      // not UTF-8
+    add x1, x20, #MG_ABS_JSONL
+    mov x2, #0
+    bl SYM(error_jsonl)
+    b .Lmrg_ret
+211: // "Cannot migrate source_repo_path: JSONL contains N invalid record(s): line L: WHY; line .." with ten at most
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    ldp x23, x24, [x25, #SG_REJECTED]
+    MG_PUT mg_mg_err_inv1
+    mov x0, x24
+    bl SYM(out_u64)
+    MG_PUT mg_mg_err_inv2
+    cmp x24, #10
+    mov x9, #10
+    csel x24, x24, x9, lo
+212: MG_PUT mg_mg_err_line
+    ldr x0, [x23, #SGR_LINE]
+    bl SYM(out_u64)
+    MG_PUT mg_ra_err_col_sp
+    ldp x0, x1, [x23, #SGR_ERROR]
+    bl SYM(out_bytes)
+    add x23, x23, #SGR_SIZE
+    subs x24, x24, #1
+    b.eq 213f
+    MG_PUT mg_mg_err_semi
+    b 212b
+213: mov x0, x22
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lmrg_ret
+
+219: // Parse all lines of issues.jsonl -> MG_SRC_RAW_RECS
     add x23, x21, x22               // end
     mov x24, x21                    // cur
-    mov x25, #0                     // line_no
-    mov x26, #0                     // invalid_count
-    mov x27, #0                     // first_bad_line
 22: cmp x24, x23
-    b.hs 26f
-    add x25, x25, #1
+    b.hs 3f
     mov x28, x24                    // line start
 23: cmp x24, x23
     b.hs 24f
@@ -18595,40 +18830,13 @@ mg_run_migrate:
     cbz x1, 22b
     add x2, sp, #112
     bl mg_parse_merge_line
-    cbz x0, 25f
-    add x26, x26, #1
-    cbnz x27, 22b
-    mov x27, x25
-    ldp x9, x10, [sp, #96]
-    stp x9, x10, [sp, #176]         // save first bad trimmed line STR
-    b 22b
-25: add x0, x20, #MG_SRC_RAW_RECS
+    cbnz x0, .Lmrg_nm
+    add x0, x20, #MG_SRC_RAW_RECS
     mov x1, #8
     bl mg_vec_push
     ldr x9, [sp, #112]
     str x9, [x0]
     b 22b
-
-26: cbz x26, 3f
-    // Emit "Cannot migrate source_repo_path: JSONL contains N invalid record(s): line L: <serde_reason>"
-    ADDR x21, SYM(g_ctx)
-    ldr x22, [x21, #CTX_OUT_LEN]
-    MG_PUT mg_mg_err_inv1
-    mov x0, x26
-    bl SYM(out_u64)
-    MG_PUT mg_mg_err_inv2
-    MG_PUT mg_mg_err_line
-    mov x0, x27
-    bl SYM(out_u64)
-    MG_PUT mg_ra_err_col_sp
-    ldp x0, x1, [sp, #176]
-    bl mg_emit_json_syntax_reason
-    mov x0, x22
-    add x1, sp, #96
-    bl SYM(out_taken)
-    ldp x0, x1, [sp, #96]
-    bl SYM(error_config)
-    b .Lmrg_ret
 
 3:  // Load DB (or hydrate left from normalized JSONL in --no-db, or bootstrap fresh DB if missing)
     ldr x9, [x19, #MC_NO_DB]
@@ -19080,57 +19288,6 @@ mg_run_migrate:
 // SECTION 10: sync --reconcile-additive (exact pre-flight, lock & error paths)
 // ============================================================================
 
-// mg_emit_json_syntax_reason(x0=trimmed_p, x1=trimmed_n): emits serde_json syntax diagnostic into g_ctx
-.p2align 2
-mg_emit_json_syntax_reason:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    cbz x20, 1f
-    ldrb w9, [x19]
-    cmp w9, #'{'
-    b.ne 1f
-    // Inside '{': skip ASCII whitespace; check for EOF or non-string key
-    mov x21, #1
-2:  cmp x21, x20
-    b.hs 3f
-    ldrb w9, [x19, x21]
-    cmp w9, #' '
-    b.eq 25f
-    cmp w9, #9
-    b.eq 25f
-    cmp w9, #13
-    b.eq 25f
-    cmp w9, #'"'
-    b.eq 4f
-    cmp w9, #'}'
-    b.eq 4f
-    MG_PUT mg_ra_err_keystr
-    add x0, x21, #1
-    bl SYM(out_u64)
-    b 9f
-25: add x21, x21, #1
-    b 2b
-3:  MG_PUT mg_ra_err_eofobj
-    mov x0, x20
-    bl SYM(out_u64)
-    b 9f
-1:  MG_PUT mg_ra_err_expval
-    mov x0, #1
-    bl SYM(out_u64)
-    b 9f
-4:  ADDR x0, mg_mg_err_badrec
-    add x0, x0, #2                  // skip ": "
-    mov x1, #(mg_mg_err_badrec_len - 2)
-    bl SYM(out_bytes)
-9:  ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
 // mg_ra_emit_desc(x0=path_p, x1=path_n, x2=role_p, x3=role_n): emits "<role sha256=hex>"
 .p2align 2
 mg_ra_emit_desc:
@@ -19297,7 +19454,21 @@ mg_run_rec_add:
     add x1, x19, #MC_JSONL_RAW
     bl SYM(file_map)
     tbnz x0, #63, .Lmra_nm
-    ldp x21, x22, [x19, #MC_JSONL_RAW]
+    mov x0, #SG_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    add x0, x19, #MC_JSONL_RAW
+    mov x1, x21
+    mov x2, #JC_SALVAGE
+    bl SYM(jsonl_check)
+    tbnz x0, #63, .Lmra_nm
+    cmp x0, #1
+    b.ne 40f
+    ldr x9, [x21, #SG_REJECTED]
+    ldr x9, [x9, #SGR_KIND]
+    cmp x9, #SGK_NOT_VALID
+    b.eq .Lmra_nm                   // br tells that first, in the words of its strict reader
+40: ldp x21, x22, [x19, #MC_JSONL_RAW]
     add x23, x21, x22               // end
     mov x24, x21                    // cur
     mov x25, #0                     // line_no
@@ -19324,7 +19495,17 @@ mg_run_rec_add:
     cbz x1, 41b
     add x2, sp, #160
     bl mg_parse_merge_line
-    cbnz x0, .Lmra_bad_json
+    cbz x0, 44f
+    mov x0, #(JSONV_SIZE + JSONV_ERR_SIZE)
+    bl SYM(arena_alloc)
+    mov x27, x0
+    ldp x0, x1, [sp, #144]
+    mov x2, x27
+    add x3, x27, #JSONV_SIZE
+    bl SYM(jsonv_parse)
+    cbz x0, .Lmra_nm                // it is JSON: which of br's many reasons it is belongs to the whole plan
+    b .Lmra_bad_json
+44:
     // Check duplicate issue id in seen_ids
     ldr x27, [sp, #160]             // M_REC *
     add x0, sp, #176
@@ -19454,8 +19635,8 @@ mg_run_rec_add:
     mov x0, x25
     bl SYM(out_u64)
     MG_PUT mg_ra_err_col_sp
-    ldp x0, x1, [sp, #144]
-    bl mg_emit_json_syntax_reason
+    ldp x0, x1, [x27, #JSONV_SIZE]
+    bl SYM(out_bytes)
     b .Lmra_emit_cfg
 
 .Lmra_dup_id:

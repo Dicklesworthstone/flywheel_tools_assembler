@@ -569,7 +569,8 @@ int64_t error_nothing_to_do(const uint8_t *reason, uint64_t n);
 int64_t error_close_incomplete(int64_t closed, int64_t skipped, const uint8_t *summary, uint64_t n);
 int64_t error_update_precondition(const STR *id, const STR *expected, const STR *actual);
 int64_t jsonl_salvage(const STR *file, void *salvage);              /* SG_* of page.h: what --skip-invalid-records keeps. 0 every line is good, 1 filled, 2 error_jsonl has something to say of the whole file, or NOT_MINE */
-int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE */
+int64_t jsonl_check(const STR *file, void *salvage, uint64_t how); /* the same with JC_* of page.h: as another of br's readers looks at the lines */
+int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE. With JE_CHECK of page.h: 0 if there is none */
 int64_t error_metadata_json(const uint8_t *p, uint64_t n); /* jsonlerr.rt: diagnose metadata.json serde_json/UTF-8 error and emit it, or NOT_MINE */
 
 /* uni.S: what characters are. A text here is UTF-8 */
