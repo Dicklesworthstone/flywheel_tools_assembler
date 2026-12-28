@@ -421,6 +421,7 @@ tb_c_rparen:            .ascii ")"
 // Metadata keys
 tb_mk_hash:             .ascii "jsonl_content_hash"
 tb_mk_export_time:      .ascii "last_export_time"
+tb_mk_import_time:      .ascii "last_import_time"
 tb_mk_needs_flush:      .ascii "needs_flush"
 tb_mk_row_hashes:       .ascii "jsonl_row_hashes"
 tb_mk_receipt_ver:      .ascii "jsonl_row_receipt_version"
@@ -1377,8 +1378,8 @@ tb_schema_cb:
     add sp, sp, #240
     ret
 
-// tb_init_ctx(x0 = CHANGE *ch, x1 = TB_CTX **out) -> 0 or NOT_MINE.
-tb_init_ctx:
+// tb_init_ctx_ro(x0 = CHANGE *ch, x1 = TB_CTX **out) -> 0 or NOT_MINE (read-only context init, no metadata writes).
+tb_init_ctx_ro:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1439,6 +1440,21 @@ tb_init_ctx:
 10: ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// tb_init_ctx(x0 = CHANGE *ch, x1 = TB_CTX **out) -> 0 or NOT_MINE.
+// Mutating entrypoints use this so missing default metadata rows and runtime_schema_witness_v1 are seeded as br's writable open does.
+tb_init_ctx:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1                     // out
+    bl tb_init_ctx_ro
+    cbnz x0, 9f
+    ldr x0, [x19]
+    bl tb_ensure_meta_defaults
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // ---- DB_VAL setter leaf helpers (x0 = DB_VAL *)
@@ -3305,6 +3321,200 @@ tb_meta_get:
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #176
+    ret
+
+// tb_meta_default(x0 = TB_CTX *tc, x1 = key_p, x2 = key_n, x3 = val_p, x4 = val_n) -> 0 or NOT_MINE.
+// Inserts (key, val) into metadata only if no row for key exists (br SqliteStorage::ensure_known_metadata_defaults).
+tb_meta_default:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..79] = STR key, [sp, #80..111] = VEC rowids
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    stp x1, x2, [sp, #64]
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_M_KEY)]
+    add x2, sp, #64
+    add x3, sp, #80
+    bl tb_find_all_text
+    cbnz x0, 9f
+    ldr x9, [sp, #(80 + V_N)]
+    cbnz x9, 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, x23
+    bl tb_meta_upsert
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// tb_ensure_meta_defaults(x0 = TB_CTX *tc) -> 0 or NOT_MINE.
+// Matches br 0.7.6 writable SqliteStorage open: seeds any missing KNOWN_METADATA_DEFAULTS rows and ensures
+// runtime_schema_witness_v1 matches page 1's schema_cookie. Performs zero writes when all 8 rows are already present and current.
+tb_ensure_meta_defaults:
+    sub sp, sp, #288
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63]   = STR key
+    // [sp, #64..95]   = VEC rowids
+    // [sp, #96..119]  = DB_ROW
+    // [sp, #120..143] = DB_VAL
+    // [sp, #144..271] = expected runtime_schema_witness_v1 string (<= 96B)
+    // [sp, #272..287] = decimal cookie scratch
+    mov x19, x0
+
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    mov x0, x19
+    ADDR x1, tb_mk_needs_flush
+    mov x2, #11
+    ADDR x3, tb_s_false
+    mov x4, #5
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    mov x0, x19
+    ADDR x1, tb_mk_hash
+    mov x2, #18
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    mov x0, x19
+    ADDR x1, tb_mk_mtime
+    mov x2, #11
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    mov x0, x19
+    ADDR x1, tb_mk_size
+    mov x2, #10
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    mov x0, x19
+    ADDR x1, tb_mk_export_time
+    mov x2, #16
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    mov x0, x19
+    ADDR x1, tb_mk_import_time
+    mov x2, #16
+    ADDR x3, tb_s_dot
+    mov x4, #0
+    bl tb_meta_default
+    cbnz x0, 9f
+
+    // Build expected runtime_schema_witness_v1 from page 1 schema_cookie (offset +40, big-endian u32)
+    ldr x0, [x19, #TC_PAGER]
+    mov w1, #1
+    bl SYM(pager_read)
+    cbz x0, 9f
+    ldr w20, [x0, #40]
+    rev w20, w20
+    add x0, sp, #144
+    ADDR x1, tb_mv_witness
+    mov x2, #tb_mv_witness_len
+    bl tb_memcpy
+    add x4, sp, #288
+    mov w10, #10
+1:  udiv w9, w20, w10
+    msub w11, w9, w10, w20
+    add w11, w11, #'0'
+    sub x4, x4, #1
+    strb w11, [x4]
+    mov w20, w9
+    cbnz w20, 1b
+    add x5, sp, #288
+    mov x21, #tb_mv_witness_len
+    add x6, sp, #144
+2:  ldrb w9, [x4], #1
+    strb w9, [x6, x21]
+    add x21, x21, #1
+    cmp x4, x5
+    b.lo 2b
+
+    // Check if runtime_schema_witness_v1 already has exactly 1 matching row
+    mov x0, x19
+    bl tb_sync_view
+    ADDR x9, tb_mk_witness
+    mov x10, #tb_mk_witness_len
+    stp x9, x10, [sp, #48]
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_M_KEY)]
+    add x2, sp, #48
+    add x3, sp, #64
+    bl tb_find_all_text
+    cbnz x0, 9f
+    ldp x22, x9, [sp, #64]
+    cmp x9, #1
+    b.ne 5f
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_META)]
+    ldr x2, [x22]
+    add x3, sp, #96
+    bl SYM(tree_seek)
+    cbnz x0, 5f
+    add x0, sp, #96
+    mov x1, #1
+    add x2, sp, #120
+    bl SYM(record_column)
+    cbnz x0, 5f
+    ldr x9, [sp, #(120 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 5f
+    ldp x0, x9, [sp, #(120 + DV_PTR)]
+    cmp x9, x21
+    b.ne 5f
+    add x1, sp, #144
+    mov x2, x21
+    bl SYM(k_equal)
+    cbnz x0, 8f
+
+5:  mov x0, x19
+    ADDR x1, tb_mk_witness
+    mov x2, #tb_mk_witness_len
+    add x3, sp, #144
+    mov x4, x21
+    bl tb_meta_upsert
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #288
     ret
 
 // tb_meta_upsert(x0 = TB_CTX *tc, x1 = key_p, x2 = key_n, x3 = val_p, x4 = val_n) -> 0 or NOT_MINE.
@@ -10009,6 +10219,33 @@ FN(change_metadata)
     ret
 END(change_metadata)
 
+// int64_t change_ensure_meta(CHANGE *change) -> 1 if any missing default metadata or runtime_schema_witness_v1 was written to PAGER,
+// 0 if all 8 rows were already present and current (zero pages dirtied), or NOT_MINE on error.
+FN(change_ensure_meta)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = TB_CTX *, [sp, #40] = saved PG_NDIRTY (u32)
+    mov x19, x0
+    cbz x19, 9f
+    ldr x20, [x19, #CH_PAGER]
+    cbz x20, 9f
+    ldr w9, [x20, #PG_NDIRTY]
+    str w9, [sp, #40]
+    add x1, sp, #32
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr w9, [x20, #PG_NDIRTY]
+    ldr w10, [sp, #40]
+    cmp w9, w10
+    cset x0, ne
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(change_ensure_meta)
+
 // int64_t change_import(CHANGE *change, IMPORT_PLAN *plan): what an import changes, row by row and in br's order, so that the rows have the
 // numbers that br gives them. No events, and nothing is dirty for it. 0 or NOT_MINE.
 FN(change_import)
@@ -10437,7 +10674,7 @@ FN(change_all)
 
     mov x0, x19
     add x1, sp, #48
-    bl tb_init_ctx
+    bl tb_init_ctx_ro
     cbnz x0, 9f
     ldr x22, [sp, #48]              // tc
     mov x0, x22

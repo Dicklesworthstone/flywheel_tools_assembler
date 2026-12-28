@@ -7135,6 +7135,56 @@ sy_certify_clean_retention:
     ldp x29, x30, [sp], #112
     ret
 
+// sy_ensure_db_meta(x0 = SY_CTX *sc): re-opens live beads.db and seeds any missing default metadata / witness rows (zero I/O if intact).
+.p2align 2
+sy_ensure_db_meta:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..95]: CHANGE (64B)
+    mov x19, x0
+    ldr x9, [x19, #SY_OPTS]
+    tbnz x9, #SO_B_NO_DB, 9f
+    ldr x9, [x19, #SY_DB]
+    cbz x9, 9f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldr x0, [x19, #(SY_SETUP + SU_DB)]
+    mov x1, x20
+    bl SYM(db_open)
+    cbnz x0, 9f
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0
+    str x1, [sp, #32]               // CH_PAGER
+    mov x0, x20
+    bl SYM(pager_open)
+    cbnz x0, 9f
+    str x20, [sp, #40]              // CH_DB
+    add x9, x19, #SY_SETUP
+    str x9, [sp, #48]               // CH_SETUP
+    stp xzr, xzr, [sp, #56]         // CH_ACTOR
+    ldp x9, x10, [x19, #SY_NOW]
+    stp x9, x10, [sp, #72]          // CH_NOW
+    str xzr, [sp, #88]              // CH_WISH
+    add x0, sp, #32
+    bl SYM(change_ensure_meta)
+    cmp x0, #1
+    b.ne 9f
+    add x0, x19, #SY_SETUP
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #SY_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    ldr x0, [sp, #32]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
 // ============================================================================
 // sy_run_flush_only(x0=SYNC_CTX *sc) -> exit status or NOT_MINE
 // ============================================================================
@@ -7423,20 +7473,13 @@ sy_run_flush_only:
 
 .Lf_empty_export:
     // Absent DB + absent JSONL, OR 0-byte DB + (--force or absent JSONL):
-    // Export 0 issues (""), update empty DB metadata, commit everything in Step 4!
+    // Export 0 issues (""), commit pristine DB even if flush/anchor fails (matching br!), else update flush metadata & commit.
 275: // Check dangling .manifest.json symlink BEFORE writing anything
     tbz x21, #SO_B_MANIFEST, 2751f
     add x0, x19, #SY_SETUP
     bl sy_manifest_dangling
     cbnz x0, .Lf_notmine
-2751: // Prepare flush metadata on empty DB IN MEMORY before any disk writes!
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    add x2, sp, #400                // empty_sha hex
-    add x3, x19, #SY_NOW_RFC
-    bl sy_set_empty_flush_meta
-    cbnz x0, .Lf_notmine
-    add x0, x19, #SY_SETUP
+2751: add x0, x19, #SY_SETUP
     mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
     add x2, x19, #SY_HOLD
     bl SYM(hold_take)
@@ -7456,8 +7499,13 @@ sy_run_flush_only:
     add x2, x19, #SY_NOW
     bl SYM(history_keep)
     cbz x0, 276f
-    mov x1, x0
+    mov x22, x0
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
     add x0, x19, #SY_SETUP
+    mov x1, x22
     bl SYM(history_failed)
     b .Lf_ret
 276: ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
@@ -7465,6 +7513,12 @@ sy_run_flush_only:
     mov x2, #0
     bl SYM(file_put)
     cbz x0, 277f
+    mov x22, x0
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    mov x0, x22
     bl sy_emit_io_err
     b .Lf_ret
 277: add x0, x19, #SY_SETUP
@@ -7473,12 +7527,22 @@ sy_run_flush_only:
     mov x3, #0                      // write_base
     bl sy_write_base
     cbz x0, 278f
-    mov x1, x0
+    mov x22, x0
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
     add x0, x19, #SY_SETUP
+    mov x1, x22
     mov x2, #1
     bl sy_report_base_err
     b .Lf_ret
-278: mov x0, x19
+278: ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    add x2, sp, #400                // empty_sha hex
+    add x3, x19, #SY_NOW_RFC
+    bl sy_set_empty_flush_meta
+    mov x0, x19
     mov x1, x20
     bl sy_file_rows
     ldr x0, [x19, #SY_PAGER]
@@ -7606,73 +7670,51 @@ sy_run_flush_only:
     add x0, x19, #SY_OLD_JSONL
     add x1, x19, #SY_NOW
     add x2, sp, #480
-    mov x3, #0                      // jsonl_path=0 (we haven't written new file yet; fast_witness skipped)
+    add x3, x19, #(SY_SETUP + SU_JSONL)
     ldr x4, [x19, #SY_PAGER]
     ldr x5, [x19, #SY_DB]
     add x6, sp, #512
     bl SYM(import_build_fresh)
     cbnz x0, .Lf_notmine
-    // Reconcile export_hashes (drops any expired tombstones not in SY_NEW_JSONL!)
-    mov x0, x19
-    bl sy_reconcile_export_hashes
-    cbnz x0, .Lf_notmine
-    // Update metadata['jsonl_content_hash'], ['jsonl_row_hashes'], ['last_export_time'] to exported file
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_mk_chash
-    mov x3, #sy_mk_chash_len
-    add x4, x20, #SM_EXP_HASH_HEX
-    mov x5, #64
-    bl sy_pager_meta_upsert
-    cbnz x0, .Lf_notmine
     mov x0, x19
     add x1, sp, #464
     bl sy_build_row_hashes_json
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_mk_rhashes
-    mov x3, #sy_mk_rhashes_len
-    ldp x4, x5, [sp, #464]
-    bl sy_pager_meta_upsert
-    cbnz x0, .Lf_notmine
-    ldr x0, [x19, #SY_PAGER]
-    ldr x1, [x19, #SY_DB]
-    ADDR x2, sy_mk_last_exp
-    mov x3, #sy_mk_last_exp_len
-    ldp x4, x5, [x19, #SY_NOW_RFC]
-    bl SYM(newdb_set_metadata)
-    cbnz x0, .Lf_notmine
-    // Refresh page 1 db_size_pages
-    ldr x0, [x19, #SY_PAGER]
-    mov w1, #1
-    bl SYM(pager_write)
-    cbz x0, .Lf_notmine
-    ldr x9, [x19, #SY_PAGER]
-    ldr w9, [x9, #PG_PAGE_COUNT]
-    ldr x10, [x19, #SY_DB]
-    str x9, [x10, #DB_PAGE_COUNT]
-    rev w9, w9
-    str w9, [x0, #28]
     // Acquire HOLD_OPENERS_EX before Step 4!
     add x0, x19, #SY_SETUP
     mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
     add x2, x19, #SY_HOLD
     bl SYM(hold_take)
     cbnz x0, .Lf_ret
-    // Step 4 (NO NOT_MINE!): history_keep -> file_put -> write_base -> pager_commit -> optional manifest!
+    // Step 4 (NO NOT_MINE!): history_keep -> file_put -> write_base -> post-flush metadata + pager_commit!
+    // If history_keep, file_put, or write_base fails, commit the pre-flush imported DB (matching br, which keeps the imported DB).
     add x0, x19, #SY_SETUP
     add x1, x19, #SY_OLD_JSONL
     add x2, x19, #SY_NOW
     bl SYM(history_keep)
     cbz x0, 286f
-    mov x1, x0
+    mov x22, x0
     add x0, x19, #SY_SETUP
+    bl SYM(write_prep_orphan_rebuild)
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    add x0, x19, #SY_SETUP
+    mov x1, x22
     bl SYM(history_failed)
     b .Lf_ret
 286: ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
     ldp x1, x2, [x19, #SY_NEW_JSONL]
     bl SYM(file_put)
     cbz x0, 287f
+    mov x22, x0
+    add x0, x19, #SY_SETUP
+    bl SYM(write_prep_orphan_rebuild)
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    mov x0, x22
     bl sy_emit_io_err
     b .Lf_ret
 287: add x0, x19, #SY_SETUP
@@ -7681,15 +7723,55 @@ sy_run_flush_only:
     mov x3, #0
     bl sy_write_base
     cbz x0, 288f
-    mov x1, x0
+    mov x22, x0
     add x0, x19, #SY_SETUP
+    bl SYM(write_prep_orphan_rebuild)
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(pager_commit)
+    add x0, x19, #SY_SETUP
+    mov x1, x22
     mov x2, #1
     bl sy_report_base_err
     b .Lf_ret
-288: mov x0, x19
+288: // Anchor published: apply post-flush export_hashes & metadata to SY_PAGER before committing!
+    mov x0, x19
+    bl sy_reconcile_export_hashes
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_chash
+    mov x3, #sy_mk_chash_len
+    add x4, x20, #SM_EXP_HASH_HEX
+    mov x5, #64
+    bl sy_pager_meta_upsert
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_rhashes
+    mov x3, #sy_mk_rhashes_len
+    ldp x4, x5, [sp, #464]
+    bl sy_pager_meta_upsert
+    ldr x0, [x19, #SY_PAGER]
+    ldr x1, [x19, #SY_DB]
+    ADDR x2, sy_mk_last_exp
+    mov x3, #sy_mk_last_exp_len
+    ldp x4, x5, [x19, #SY_NOW_RFC]
+    bl SYM(newdb_set_metadata)
+    mov x0, x19
     mov x1, x20
     bl sy_file_rows
-    add x0, x19, #SY_SETUP
+    // Refresh page 1 db_size_pages
+    ldr x0, [x19, #SY_PAGER]
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 2885f
+    ldr x9, [x19, #SY_PAGER]
+    ldr w9, [x9, #PG_PAGE_COUNT]
+    ldr x10, [x19, #SY_DB]
+    str x9, [x10, #DB_PAGE_COUNT]
+    rev w9, w9
+    str w9, [x0, #28]
+2885: add x0, x19, #SY_SETUP
     bl SYM(write_prep_orphan_rebuild)
     ldr x0, [x19, #SY_PAGER]
     add x1, x19, #SY_SETUP
@@ -8441,7 +8523,11 @@ sy_run_flush_only:
 .Lf_ret:
     mov x22, x0
     cbz x28, 99f
-    add x0, x19, #SY_HOLD
+    cmn x22, #1
+    b.eq 98f
+    mov x0, x19
+    bl sy_ensure_db_meta
+98: add x0, x19, #SY_HOLD
     bl SYM(hold_drop)
 99: mov x0, x22
     ldp x27, x28, [sp, #80]

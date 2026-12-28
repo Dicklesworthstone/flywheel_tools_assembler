@@ -320,11 +320,17 @@ eo_6:  .asciz "Device not configured"
 eo_16: .asciz "Resource busy"
 eo_18: .asciz "Cross-device link"
 eo_19: .asciz "Operation not supported by device"
+eo_etimedout: .asciz "Operation timed out"
+eo_estale:    .asciz "Stale NFS file handle"
+eo_eilseq:    .asciz "Illegal byte sequence"
 #else
 eo_6:  .asciz "No such device or address"
 eo_16: .asciz "Device or resource busy"
 eo_18: .asciz "Invalid cross-device link"
 eo_19: .asciz "No such device"
+eo_etimedout: .asciz "Connection timed out"
+eo_estale:    .asciz "Stale file handle"
+eo_eilseq:    .asciz "Invalid or incomplete multibyte or wide character"
 #endif
 eo_9:  .asciz "Bad file descriptor"
 eo_12: .asciz "Cannot allocate memory"
@@ -349,6 +355,7 @@ eo_enametoolong: .asciz "File name too long"
 eo_enotempty:    .asciz "Directory not empty"
 eo_eloop:        .asciz "Too many levels of symbolic links"
 eo_enosys:       .asciz "Function not implemented"
+eo_eopnotsupp:   .asciz "Operation not supported"
 
 RELRO
 .p2align 3
@@ -534,10 +541,14 @@ err_os_table:
 #ifdef OS_MAC
     .quad 11, eo_edeadlk
     .quad 35, eo_eagain
+    .quad 45, eo_eopnotsupp
+    .quad 60, eo_etimedout
     .quad 62, eo_eloop
     .quad 63, eo_enametoolong
     .quad 66, eo_enotempty
+    .quad 70, eo_estale
     .quad 78, eo_enosys
+    .quad 92, eo_eilseq
 #else
     .quad 11, eo_eagain
     .quad 35, eo_edeadlk
@@ -545,6 +556,10 @@ err_os_table:
     .quad 38, eo_enosys
     .quad 39, eo_enotempty
     .quad 40, eo_eloop
+    .quad 84, eo_eilseq
+    .quad 95, eo_eopnotsupp
+    .quad 110, eo_etimedout
+    .quad 116, eo_estale
 #endif
     .quad 0, 0
 

@@ -18,6 +18,7 @@ typedef struct LINE LINE;                                        /* L_*, L_SIZE 
 typedef struct DB DB;                                            /* include/db.h, lane 4 */
 #ifndef BR_DB_H
 typedef struct DB_VAL DB_VAL;                                    /* DV_*, 24 bytes */
+typedef struct DB_ROW DB_ROW;                                    /* include/db.h, lane 4 */
 #endif
 
 /* rt.S */
@@ -443,7 +444,7 @@ typedef struct HOLD HOLD;
 int64_t hold_take(SETUP *setup, uint64_t kind, HOLD *out);       /* br's locks in br's order, waiting as --lock-timeout says (S12.10, S13.7). 0, NOT_MINE, or a status after br's own error is put out */
 void hold_drop(HOLD *hold);
 int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra); /* preflight lock/folder/recovery fault via fault_keep; 1 if kept, 0 if untouched */
-int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readable regular orphan DB sidecars to .br_recovery/*.orphaned-sidecar when DB is absent; 0 ok, -1 if .br_recovery blocks */
+int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readable regular orphan DB sidecars to .br_recovery/<name>.orphaned-sidecar when DB is absent; 0 ok, -1 if .br_recovery blocks */
 int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg); /* 1 + "Configuration error: ..." if .br-jsonl-write-*.lock is unsafe/unwritable, else 0 */
 int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if br can't lock the database file itself, else 0 */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
@@ -492,6 +493,7 @@ typedef struct {
 typedef struct { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; WISH *wish; } CHANGE;   /* wish: 0, but for `update` */
 int64_t commit_export(CHANGE *change, HOLD *hold, const STR *file, const uint8_t hash[32]);   /* a write with an export: puts issues.jsonl into its place, and then the database with the rows about that file (jsonl_mtime, jsonl_size, jsonl_fast_witness). hash: jsonl_content_hash. 0 or -errno */
 int64_t change_metadata(CHANGE *change, const STR *key, const STR *value);   /* tables.S: this row of metadata, new or in place of the old one. 0 or NOT_MINE */
+int64_t change_ensure_meta(CHANGE *change);                                  /* tables.S: seed missing KNOWN_METADATA_DEFAULTS + runtime_schema_witness_v1 in PAGER; 1 if dirty, 0 if intact, NOT_MINE on err */
 int64_t change_issue(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* before is 0 for a new one. Its fields, labels, links, and a row of events for each */
 int64_t change_labels(CHANGE *change, const ISSUE *issue);       /* behind change_issue with a wish: the labels as it says */
 int64_t change_parent(CHANGE *change, const ISSUE *issue);       /* behind the change_issue of all issues with a wish: issue's parent instead of those that it had */

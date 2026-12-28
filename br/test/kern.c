@@ -311,13 +311,17 @@ static int64_t ref_date_read(const uint8_t *p, uint64_t n64, DATE *out) {
     if (sign == '+') { if (ylen == 0 || y > 9999) return NOT_MINE; }
     else if (sign == '-') { if (ylen == 0 || y != 0) return NOT_MINE; }
     else { if (ylen < 1 || ylen > 4 || y > 9999) return NOT_MINE; }
+    ref_skip_ws(&p, &n);
     if (n == 0 || p[0] != '-') return NOT_MINE;
     p++; n--;
+    ref_skip_ws(&p, &n);
     uint32_t mo = 0; size_t mlen = 0;
     while (n > 0 && p[0] >= '0' && p[0] <= '9') { if (mlen < 2) mo = mo * 10 + (p[0] - '0'); p++; n--; mlen++; }
     if (mlen < 1 || mlen > 2 || mo < 1 || mo > 12) return NOT_MINE;
+    ref_skip_ws(&p, &n);
     if (n == 0 || p[0] != '-') return NOT_MINE;
     p++; n--;
+    ref_skip_ws(&p, &n);
     uint32_t da = 0; size_t dlen = 0;
     while (n > 0 && p[0] >= '0' && p[0] <= '9') { if (dlen < 2) da = da * 10 + (p[0] - '0'); p++; n--; dlen++; }
     if (dlen < 1 || dlen > 2 || da < 1 || da > ref_days_in((uint32_t)y, mo)) return NOT_MINE;
@@ -327,13 +331,17 @@ static int64_t ref_date_read(const uint8_t *p, uint64_t n64, DATE *out) {
     uint32_t hr = 0; size_t hlen = 0;
     while (n > 0 && p[0] >= '0' && p[0] <= '9') { if (hlen < 2) hr = hr * 10 + (p[0] - '0'); p++; n--; hlen++; }
     if (hlen < 1 || hlen > 2 || hr > 23) return NOT_MINE;
+    ref_skip_ws(&p, &n);
     if (n == 0 || p[0] != ':') return NOT_MINE;
     p++; n--;
+    ref_skip_ws(&p, &n);
     uint32_t mi = 0; size_t milen = 0;
     while (n > 0 && p[0] >= '0' && p[0] <= '9') { if (milen < 2) mi = mi * 10 + (p[0] - '0'); p++; n--; milen++; }
     if (milen < 1 || milen > 2 || mi > 59) return NOT_MINE;
+    ref_skip_ws(&p, &n);
     if (n == 0 || p[0] != ':') return NOT_MINE;
     p++; n--;
+    ref_skip_ws(&p, &n);
     uint32_t se = 0; size_t selen = 0;
     while (n > 0 && p[0] >= '0' && p[0] <= '9') { if (selen < 2) se = se * 10 + (p[0] - '0'); p++; n--; selen++; }
     if (selen < 1 || selen > 2 || se > 60) return NOT_MINE;
@@ -371,7 +379,11 @@ static int64_t ref_date_read(const uint8_t *p, uint64_t n64, DATE *out) {
         uint32_t oh = (uint32_t)(p[0] - '0') * 10 + (uint32_t)(p[1] - '0');
         if (oh > 23) return NOT_MINE;
         p += 2; n -= 2;
-        if (n > 0 && p[0] == ':') { p++; n--; }
+        for (;;) {
+            ref_skip_ws(&p, &n);
+            if (n > 0 && p[0] == ':') { p++; n--; continue; }
+            break;
+        }
         if (n < 2 || p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9') return NOT_MINE;
         uint32_t om = (uint32_t)(p[0] - '0') * 10 + (uint32_t)(p[1] - '0');
         if (om > 59) return NOT_MINE;
@@ -590,6 +602,28 @@ int main(void) {
     }
     printf("ok    100000 random guarded inputs (k_plain, k_ascii, k_line, k_utf8, k_equal, k_compare, k_hash, out_quoted, json_unescape)\n");
 
+    /* 1b. Deterministic json_unescape edge cases (surrogates, malformed pairs, guard-page placement) */
+    static const char *const unesc_edges[] = {
+        "\\ud83d\\ude00", "\\ud800\\udc00", "\\udbff\\udfff",
+        "\\ude00\\ude00", "\\udc00\\udc00", "\\udfff\\udc00",
+        "\\ud83d\\xde00", "\\ud83d\\Ude00", "\\ud83d\\nde00", "\\ud83d\\\\de00",
+        "\\ud83d\\ud83d", "\\ud83d\\udbff", "\\ud83d\\ue000", "\\ud83d\\u0041",
+        "\\ud83d\\u123", "\\ud83d\\u", "\\ud83d\\", "\\ud83d", "\\ude00",
+        "a\\ud83d\\xde00b", "a\\ude00\\udc00b", "\\u0000\\u007f\\u0080\\u07ff\\u0800\\ud7ff\\ue000\\uffff"
+    };
+    for (size_t i = 0; i < sizeof(unesc_edges)/sizeof(unesc_edges[0]); i++) {
+        size_t sl = strlen(unesc_edges[i]);
+        uint8_t *p = guard_place(g1, (const uint8_t *)unesc_edges[i], sl, 1, 0);
+        arena_reset();
+        STR uo = { 0, 0 };
+        size_t rulen = 0;
+        int64_t gu = json_unescape(p, sl, &uo);
+        int64_t ru = ref_json_unescape((const uint8_t *)unesc_edges[i], sl, refbuf, &rulen);
+        if (gu != ru) fail("json_unescape_edge_status", (int)i);
+        if (gu == 0 && (uo.n != rulen || (rulen && memcmp(uo.p, refbuf, rulen) != 0))) fail("json_unescape_edge_bytes", (int)i);
+    }
+    printf("ok    %zu deterministic guarded json_unescape surrogate/escape edge cases\n", sizeof(unesc_edges)/sizeof(unesc_edges[0]));
+
     /* 2. Exhaustive 2-byte UTF-8 pairs + targeted 3/4-byte edge cases at offsets 0..69 */
     for (int a = 0; a < 256; a++) {
         for (int b = 0; b < 256; b++) {
@@ -698,7 +732,10 @@ int main(void) {
         "2026-01-02T03:04:05\xe2\x88\x92" "05:30", "2026-01-02T03:04:05\xe2\x88\x92" "0530",
         "\xc2\xa0\xe3\x80\x80" "2026-01-02T\xe2\x80\x83" "03:04:05\xc2\x85uTc\xe2\x80\xaf",
         "2026-02-29T00:00:00Z", "2000-02-29T00:00:00Z", "1900-02-29T00:00:00Z",
-        "2026-01-02T03:04:05", "2026-01-02T03:04:05+24:00", "2026-01-02T03:04:05+00:60",
+        "2026-01-02T03:04:05", "2026-01-02T03:04:05.", "2026-01-02T03:04:05.5",
+        "2026-01-02T03:04:05+24:00", "2026-01-02T03:04:05+00:60",
+        "2026-01-02T03:04:05+01:a0", "2026-01-02T03:04:05+01:/0", "2026-01-02T03:04:05+01:90",
+        "9999-01-01T00:00:00Z", "+9999-01-01T00:00:00Z", "9999-12-30T23:59:59-00:01", "0000-01-02T00:00:00+00:01",
         "2026-01-02T03:04:05+5:00", "2026-01-02T03:04:05+05:0", "2026-01-02T03:04:05Z x",
         "", "   ", "2026-01-01T00:15:00+01:00", "2025-12-31T23:45:00-01:00"
     };

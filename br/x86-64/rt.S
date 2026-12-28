@@ -109,7 +109,12 @@ FN(sys_entries)
     lea rcx, [rbp - 8]
     mov qword ptr [rcx], 0
     call ___getdirentries64
-    leave
+    cmp rax, -1
+    jne 1f
+    call ___error
+    movsxd rax, dword ptr [rax]
+    neg rax
+1:  leave
     ret
 END(sys_entries)
 // sys_mmap(length, prot, flags, fd): from offset 0, anywhere
@@ -134,6 +139,7 @@ FN(sys_rename)
     CALL_LIBC32 _rename
 END(sys_rename)
 FN(sys_rename_ex)
+    CHANGES
     CALL_LIBC32 _renamex_np
 END(sys_rename_ex)
 FN(sys_unlink)
@@ -166,6 +172,7 @@ FN(sys_readlink)
     CALL_LIBC _readlink
 END(sys_readlink)
 FN(sys_symlink)
+    CHANGES
     CALL_LIBC32 _symlink
 END(sys_symlink)
 // sys_self_exe(char *buf, uint64_t cap): NUL-terminated own executable path, returns len or -errno
@@ -499,6 +506,7 @@ FN(sys_rename)
     CALL_KERNEL NR_rename
 END(sys_rename)
 FN(sys_rename_ex)
+    CHANGES
     mov r8, rdx
     mov r10, rsi
     mov rsi, rdi
@@ -522,6 +530,7 @@ FN(sys_readlink)
     CALL_KERNEL NR_readlink
 END(sys_readlink)
 FN(sys_symlink)
+    CHANGES
     CALL_KERNEL NR_symlink
 END(sys_symlink)
 RODATA

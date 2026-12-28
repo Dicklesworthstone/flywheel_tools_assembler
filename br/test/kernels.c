@@ -151,6 +151,63 @@ int main(int argc, char **argv) {
     if (room == MAP_FAILED || mprotect(edge, (size_t)page, PROT_NONE)) return 2;
     static uint8_t text[MOST + 64], want[8 * MOST + 64], other[MOST + 64];
     uint64_t dates = 0, escapes = 0, hits = 0, misses = 0;
+    /* Deterministic edge cases placed at the guard page (surrogates, year/tz boundaries, truncated fractions). */
+    static const char *const edge_unesc[] = {
+        "\\ud83d\\ude00", "\\ud800\\udc00", "\\udbff\\udfff",
+        "\\ude00\\ude00", "\\udc00\\udc00", "\\udfff\\udc00",
+        "\\ud83d\\xde00", "\\ud83d\\Ude00", "\\ud83d\\nde00", "\\ud83d\\\\de00",
+        "\\ud83d\\ud83d", "\\ud83d\\udbff", "\\ud83d\\ue000", "\\ud83d\\u0041",
+        "\\ud83d\\u123", "\\ud83d\\u", "\\ud83d\\", "\\ud83d", "\\ude00"
+    };
+    for (size_t i = 0; i < sizeof edge_unesc / sizeof *edge_unesc; i++) {
+        uint64_t n = strlen(edge_unesc[i]);
+        uint8_t *p = edge - n;
+        memcpy(p, edge_unesc[i], n);
+        arena_used = 0;
+        STR made = {0, 0};
+        int64_t status = json_unescape(p, n, &made);
+        int64_t length = ref_unescape(p, n, want);
+        name = "json_unescape_edge";
+        if (length < 0) {
+            SAME("malformed", NOT_MINE, status);
+        } else if (status == 0) {
+            SAME("length", length, made.n);
+            SAME("bytes", 0, length ? memcmp(want, made.p, (size_t)length) : 0);
+        } else {
+            int half = 0;
+            for (uint64_t j = 0; j + 3 < n; j++) half |= p[j] == '\\' && p[j + 1] == 'u' && (p[j + 2] | 32) == 'd';
+            if (!half) SAME("status", 0, status);
+        }
+    }
+    static const char *const edge_dates[] = {
+        "9999-01-01T00:00:00Z", "+9999-01-01T00:00:00Z", "+10000-01-01T00:00:00Z",
+        "+99999999999999999999-01-01T00:00:00Z",
+        "9999-12-31T23:59:59-00:01", "9999-12-31T23:59:59-00:00", "9999-12-30T23:59:59-00:01",
+        "0000-01-01T00:00:00+00:01", "0000-01-01T00:00:00+00:00", "0000-01-02T00:00:00+00:01",
+        "2026-01-02T03:04:05", "2026-01-02T03:04:05.", "2026-01-02T03:04:05.5", "2026-01-02T03:04:05.Z",
+        "2026-01-02T03:04:05+01:a0", "2026-01-02T03:04:05+01:/0", "2026-01-02T03:04:05+01:90",
+        "6579-08-24T2 :36:08Z", "203 -07-16T01:02:03Z", "2026 - 1 - 2T3 : 4 : 5Z",
+        "1999-01-15T20:48:58-23 59", "1999-01-15T20:48:58-23 : : 59"
+    };
+    for (size_t i = 0; i < sizeof edge_dates / sizeof *edge_dates; i++) {
+        uint64_t n = strlen(edge_dates[i]);
+        uint8_t *p = edge - n;
+        memcpy(p, edge_dates[i], n);
+        int64_t sec = 0;
+        uint32_t nanos = 0;
+        DATE date = {0, 0, 0};
+        int64_t length = ref_date(p, n, &sec, &nanos, want);
+        int64_t status = date_read(p, n, &date);
+        name = "date_read_edge";
+        SAME("status", length < 0 ? NOT_MINE : 0, status);
+        if (status == 0) {
+            SAME("seconds", sec, date.sec);
+            SAME("nanoseconds", nanos, date.ns);
+            name = "out_date_edge"; LEN = 0; out_date(&date);
+            SAME("length", length, LEN);
+            SAME("bytes", 0, memcmp(want, OUT, (size_t)length));
+        }
+    }
     for (uint64_t round = 0; round < rounds; round++) {
         uint64_t n = make(text), m = n;
         uint8_t *p = edge - n;

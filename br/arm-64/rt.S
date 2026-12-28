@@ -8,6 +8,15 @@
 BSS_SYM(g_ctx, CTX_SIZE, 6)
 BSS_SYM(rt_changed, 8, 3)           // not 0 once this program has changed something, started a program, or read its standard input
 BSS_SYM(rt_files, 8, 3)             // a bit for each file that is open, of the first 64
+#ifndef __APPLE__
+.bss
+.weak sha_how
+.p2align 2
+.type sha_how, %object
+sha_how: .zero 4
+.size sha_how, 4
+.text
+#endif
 
 .macro CHANGES
     ADDR x9, SYM(rt_changed)
@@ -116,7 +125,12 @@ FN(sys_entries)
     add x3, sp, #16
     str xzr, [x3]
     bl ___getdirentries64
-    ldp x29, x30, [sp], #32
+    cmn x0, #1
+    b.ne 1f
+    bl ___error
+    ldrsw x0, [x0]
+    neg x0, x0
+1:  ldp x29, x30, [sp], #32
     ret
 END(sys_entries)
 // sys_mmap(length, prot, flags, fd): from offset 0, anywhere
@@ -141,6 +155,7 @@ FN(sys_rename)
     CALL_LIBC32 _rename
 END(sys_rename)
 FN(sys_rename_ex)
+    CHANGES
     CALL_LIBC32 _renamex_np
 END(sys_rename_ex)
 FN(sys_unlink)
@@ -173,6 +188,7 @@ FN(sys_readlink)
     CALL_LIBC _readlink
 END(sys_readlink)
 FN(sys_symlink)
+    CHANGES
     CALL_LIBC32 _symlink
 END(sys_symlink)
 // sys_self_exe(char *buf, uint64_t cap): NUL-terminated own executable path, returns len or -errno
@@ -480,6 +496,7 @@ FN(sys_rename)
     CALL_KERNEL NR_renameat
 END(sys_rename)
 FN(sys_rename_ex)
+    CHANGES
     mov x4, x2
     mov x3, x1
     mov x1, x0
@@ -516,6 +533,7 @@ FN(sys_readlink)
     CALL_KERNEL NR_readlinkat
 END(sys_readlink)
 FN(sys_symlink)
+    CHANGES
     mov x2, x1
     mov x1, #AT_FDCWD
     CALL_KERNEL NR_symlinkat
@@ -821,6 +839,22 @@ FN(rt_init)
     ADDR x19, SYM(g_ctx)
     stp x0, x1, [x19, #CTX_ARGC]
     str x2, [x19, #CTX_ENVP]
+#ifndef __APPLE__
+    // Detect ARMv8 SHA2 from ELF auxv (AT_HWCAP = 16, HWCAP_SHA2 = 1 << 6) so CPUs without crypto never SIGILL
+    mov w11, #2
+    cbz x2, 5f
+3:  ldr x9, [x2], #8
+    cbnz x9, 3b
+4:  ldp x9, x10, [x2], #16
+    cbz x9, 5f
+    cmp x9, #16
+    b.ne 4b
+    tst x10, #(1 << 6)
+    mov w9, #1
+    csel w11, w9, w11, ne
+5:  ADDR x9, SYM(sha_how)
+    str w11, [x9]
+#endif
     mov x20, #(1 << 36)
 1:  mov x0, x20
     bl SYM(rt_reserve)

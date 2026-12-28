@@ -87,6 +87,7 @@
 
 #ifndef __ASSEMBLER__
 typedef struct DB_VAL DB_VAL;
+typedef struct DB_ROW DB_ROW;
 #include "api.h"
 
 struct DB_VAL {
@@ -98,10 +99,10 @@ struct DB_VAL {
     };
 };
 
-typedef struct {
+struct DB_ROW {
     STR payload;
     int64_t rowid;
-} DB_ROW;
+};
 
 struct DB {
     STR main;

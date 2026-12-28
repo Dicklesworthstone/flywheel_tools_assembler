@@ -577,13 +577,15 @@ FN(date_read)
     jnz .Ldr_bad
 .Ldr_y_ok:
     mov r13d, eax                   // r13d = year (0..9999)
-    // Expect '-'
+    // Expect '-' (chrono allows whitespace before and after '-')
+    call .Lskip_ws
     test rsi, rsi
     jz .Ldr_bad
     cmp byte ptr [rdi], '-'
     jne .Ldr_bad
     inc rdi
     dec rsi
+    call .Lskip_ws
     // Month: 1..2 digits, 1..12
     call .Lread_u2
     cmp ecx, 1
@@ -596,12 +598,14 @@ FN(date_read)
     ja .Ldr_bad
     mov r14d, eax                   // r14d = month (1..12)
     // Expect '-'
+    call .Lskip_ws
     test rsi, rsi
     jz .Ldr_bad
     cmp byte ptr [rdi], '-'
     jne .Ldr_bad
     inc rdi
     dec rsi
+    call .Lskip_ws
     // Day: 1..2 digits, 1..days_in(year, month)
     call .Lread_u2
     cmp ecx, 1
@@ -653,13 +657,15 @@ FN(date_read)
     cmp eax, 23
     ja .Ldr_bad
     mov ebx, eax                    // hour
-    // Expect ':'
+    // Expect ':' (chrono allows whitespace before and after ':')
+    call .Lskip_ws
     test rsi, rsi
     jz .Ldr_bad
     cmp byte ptr [rdi], ':'
     jne .Ldr_bad
     inc rdi
     dec rsi
+    call .Lskip_ws
     // Minute: 1..2 digits, 0..59
     call .Lread_u2
     cmp ecx, 1
@@ -671,12 +677,14 @@ FN(date_read)
     imul ebx, ebx, 60
     add ebx, eax                    // ebx = local_minutes (0..1439)
     // Expect ':'
+    call .Lskip_ws
     test rsi, rsi
     jz .Ldr_bad
     cmp byte ptr [rdi], ':'
     jne .Ldr_bad
     inc rdi
     dec rsi
+    call .Lskip_ws
     // Second: 1..2 digits, 0..60
     call .Lread_u2
     cmp ecx, 1
@@ -793,12 +801,16 @@ FN(date_read)
     ja .Ldr_bad
     add rdi, 2
     sub rsi, 2
+    // Optional colons and Unicode whitespace between offset hours and minutes (dates.rt skip_gap)
+.Ldr_off_gap:
+    call .Lskip_ws
     test rsi, rsi
     jz .Ldr_bad
     cmp byte ptr [rdi], ':'
     jne .Ldr_off_min
     inc rdi
     dec rsi
+    jmp .Ldr_off_gap
 .Ldr_off_min:
     cmp rsi, 2
     jb .Ldr_bad

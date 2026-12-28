@@ -561,13 +561,15 @@ FN(date_read)
     cbnz x2, .Ldr_bad               // -0..0 only
 .Ldr_y_ok:
     mov w20, w2                     // w20 = year (0..9999)
-    // Expect '-'
+    // Expect '-' (chrono allows whitespace before and after '-')
+    bl .Lskip_ws
     cbz x1, .Ldr_bad
     ldrb w4, [x0]
     cmp w4, #'-'
     b.ne .Ldr_bad
     add x0, x0, #1
     sub x1, x1, #1
+    bl .Lskip_ws
     // Month: 1..2 digits, 1..12
     bl .Lread_u2
     cmp w3, #1
@@ -580,12 +582,14 @@ FN(date_read)
     b.hi .Ldr_bad
     mov w21, w2                     // w21 = month (1..12)
     // Expect '-'
+    bl .Lskip_ws
     cbz x1, .Ldr_bad
     ldrb w4, [x0]
     cmp w4, #'-'
     b.ne .Ldr_bad
     add x0, x0, #1
     sub x1, x1, #1
+    bl .Lskip_ws
     // Day: 1..2 digits, 1..days_in(year, month)
     bl .Lread_u2
     cmp w3, #1
@@ -635,13 +639,15 @@ FN(date_read)
     cmp w2, #23
     b.hi .Ldr_bad
     mov w23, w2                     // w23 = hour
-    // Expect ':'
+    // Expect ':' (chrono allows whitespace before and after ':')
+    bl .Lskip_ws
     cbz x1, .Ldr_bad
     ldrb w4, [x0]
     cmp w4, #':'
     b.ne .Ldr_bad
     add x0, x0, #1
     sub x1, x1, #1
+    bl .Lskip_ws
     // Minute: 1..2 digits, 0..59
     bl .Lread_u2
     cmp w3, #1
@@ -653,12 +659,14 @@ FN(date_read)
     mov w5, #60
     madd w23, w23, w5, w2           // w23 = local_minutes (0..1439)
     // Expect ':'
+    bl .Lskip_ws
     cbz x1, .Ldr_bad
     ldrb w4, [x0]
     cmp w4, #':'
     b.ne .Ldr_bad
     add x0, x0, #1
     sub x1, x1, #1
+    bl .Lskip_ws
     // Second: 1..2 digits, 0..60
     bl .Lread_u2
     cmp w3, #1
@@ -772,13 +780,16 @@ FN(date_read)
     b.hi .Ldr_bad
     add x0, x0, #2
     sub x1, x1, #2
-    // Optional ':'
+    // Optional colons and Unicode whitespace between offset hours and minutes (dates.rt skip_gap)
+.Ldr_off_gap:
+    bl .Lskip_ws
     cbz x1, .Ldr_bad
     ldrb w4, [x0]
     cmp w4, #':'
     b.ne .Ldr_off_min
     add x0, x0, #1
     sub x1, x1, #1
+    b .Ldr_off_gap
 .Ldr_off_min:
     cmp x1, #2
     b.lo .Ldr_bad

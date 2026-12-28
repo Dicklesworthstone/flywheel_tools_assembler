@@ -11216,6 +11216,56 @@ mg_release_locks:
     ldp x29, x30, [sp], #32
     ret
 
+// mg_ensure_db_meta(x0 = M_CTX *mc): re-opens live beads.db and seeds any missing default metadata / witness rows (zero I/O if intact).
+.p2align 2
+mg_ensure_db_meta:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..95]: CHANGE (64B)
+    mov x19, x0
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 9f
+    ldr x9, [x19, #MC_DB]
+    cbz x9, 9f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    mov x1, x20
+    bl SYM(db_open)
+    cbnz x0, 9f
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0
+    str x1, [sp, #32]               // CH_PAGER
+    mov x0, x20
+    bl SYM(pager_open)
+    cbnz x0, 9f
+    str x20, [sp, #40]              // CH_DB
+    add x9, x19, #MC_SETUP
+    str x9, [sp, #48]               // CH_SETUP
+    stp xzr, xzr, [sp, #56]         // CH_ACTOR
+    ldp x9, x10, [x19, #MC_NOW]
+    stp x9, x10, [sp, #72]          // CH_NOW
+    str xzr, [sp, #88]              // CH_WISH
+    add x0, sp, #32
+    bl SYM(change_ensure_meta)
+    cmp x0, #1
+    b.ne 9f
+    add x0, x19, #MC_SETUP
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    add x2, x19, #MC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    ldr x0, [sp, #32]
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
 // mg_run_merge(x0=M_CTX *mc) -> exit status or NOT_MINE
 .p2align 2
 mg_run_merge:
@@ -11776,7 +11826,11 @@ mg_run_merge:
     mov x0, #NOT_MINE
 .Lmm_ret:
     mov x20, x0
+    cmn x20, #1
+    b.eq 91f
     mov x0, x19
+    bl mg_ensure_db_meta
+91: mov x0, x19
     bl mg_release_locks
     mov x0, x20
 .Lmm_done:
@@ -19637,7 +19691,9 @@ mg_run_migrate:
     bl mg_mig_apply_mutation
     cbnz x0, .Lmrg_ret
 
-7:  // Release locks & emit receipt!
+7:  // Seed missing default metadata/witness on writable DB open (zero I/O if intact), then release locks & emit receipt!
+    mov x0, x19
+    bl mg_ensure_db_meta
     mov x0, x19
     bl mg_release_locks
     ldr x9, [x19, #MC_IS_JSON]
@@ -19670,7 +19726,11 @@ mg_run_migrate:
     mov x0, #NOT_MINE
 .Lmrg_ret:
     mov x21, x0
+    cmn x21, #1
+    b.eq 91f
     mov x0, x19
+    bl mg_ensure_db_meta
+91: mov x0, x19
     bl mg_release_locks
     mov x0, x21
 .Lmrg_done:
