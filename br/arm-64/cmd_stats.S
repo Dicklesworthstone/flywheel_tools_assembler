@@ -32,7 +32,8 @@
 #define SX_MARKS (SX_BY + 64)                  // u8[]: blocked_marks
 #define SX_HAS_ACTIVITY (SX_MARKS + 8)         // u64
 #define SX_ACTIVITY (SX_MARKS + 16)
-#define SX_SIZE (SX_ACTIVITY + AC_SIZE)
+#define SX_LIMITS (SX_ACTIVITY + AC_SIZE)     // the rows of limits.S, and how many
+#define SX_SIZE (SX_LIMITS + 16)
 
 // SX_BY, in the order in which they are printed
 #define BY_TYPE 0
@@ -95,6 +96,7 @@ TEXT_LIT sx_js_count, ",\"count\":"
 TEXT_LIT sx_js_part_end, "]}"
 TEXT_LIT sx_js_parts_end, "]"
 TEXT_LIT sx_js_activity, ",\"recent_activity\":"
+TEXT_LIT sx_js_limits, ",\"capacity\":"
 TEXT_LIT sx_js_end, "}\n"
 
 TEXT_LIT sx_t_head, "\360\237\223\212 Issue Database Status\n\nSummary:\n"   // 📊
@@ -753,6 +755,11 @@ sx_command:
     mov x0, x19
     bl sx_count
     cbnz x0, 9f
+    add x0, x19, #SX_SETUP
+    add x1, x19, #SX_SET
+    add x2, x19, #SX_LIMITS
+    bl SYM(limits_read)
+    cbnz x0, 9f
     ldr x1, [x19, #SX_NLEADS]
     cbz x1, 1f
     mov x9, #1
@@ -897,7 +904,12 @@ sx_say_json:
     SAY sx_js_activity
     add x0, x19, #SX_ACTIVITY
     bl SYM(activity_json)
-9:  SAY sx_js_end
+9:  ldr x9, [x19, #(SX_LIMITS + 8)]
+    cbz x9, 91f
+    SAY sx_js_limits
+    ldp x0, x1, [x19, #SX_LIMITS]
+    bl SYM(limits_json)
+91: SAY sx_js_end
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
@@ -1023,7 +1035,9 @@ sx_text:
     ADDR x1, sx_act_rows
     ADDR x2, sx_act_rows_end
     bl sx_say_rows
-8:  SAY sx_t_foot
+8:  ldp x0, x1, [x19, #SX_LIMITS]
+    bl SYM(limits_text)
+    SAY sx_t_foot
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -1276,7 +1290,10 @@ sx_panel:
     mov x2, #1
     bl SYM(txt_put)
 
-9:  mov x24, #0
+9:  mov x0, x20
+    ldp x1, x2, [x19, #SX_LIMITS]
+    bl SYM(limits_panel)
+    mov x24, #0
     mov x0, x19
     mov x1, x20
     ldr x2, [x19, #(SX_NUMBERS + N_BLOCKED)]

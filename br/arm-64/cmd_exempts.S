@@ -44,15 +44,13 @@
 #define XC_ALL (XC_ISSUE + 8)           // XR *: by issue, kind and name
 #define XC_HISTORY (XC_ALL + 8)         // XR *: by id
 #define XC_LAST (XC_HISTORY + 8)        // the last one of these
-#define XC_ROOTS (XC_LAST + 8)          // u32 each: the two tables' first pages, 0 for one that isn't there
-#define XC_WITH_HISTORY (XC_ROOTS + 8)
+#define XC_WITH_HISTORY (XC_LAST + 8)
 #define XC_RICH (XC_WITH_HISTORY + 8)
 #define XC_OWN (XC_RICH + 8)            // SETUP, when no issue is asked for
 #define XC_SET (XC_OWN + SU_SIZE)
 #define XC_SIZE (XC_SET + SET_SIZE)
 
 RODATA
-TEXT_LIT xp_t_table, "table"
 TEXT_LIT xp_t_all, "capacity_exemptions"
 TEXT_LIT xp_t_history, "capacity_exemption_history"
 TEXT_LIT xp_active, "active"
@@ -189,45 +187,30 @@ END(cmd_capacity_exemptions)
 
 // ---- The two tables
 
-// xp_load(XC) -> 0 or NOT_MINE
-//   x19 XC  x20 DB
+// xp_load(XC) -> 0 or NOT_MINE. `br` takes a table that isn't there for an empty one
+//   x19 XC
 .p2align 2
 xp_load:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
+    str x19, [sp, #16]
     mov x19, x0
     ldr x0, [x19, #XC_SETUP]
-    bl SYM(rows_open)
-    cbnz x0, 8f
-    ldr x9, [x19, #XC_SETUP]
-    ldr x20, [x9, #SU_OPENED]
-    mov x0, x20
-    mov w1, #1                      // sqlite_master
-    ADDR x2, xp_table_row
-    add x3, x19, #XC_ROOTS
-    bl SYM(tree_walk)
-    cbnz x0, 8f
-    ldr w1, [x19, #XC_ROOTS]
-    cbz w1, 1f                      // `br` takes a table that isn't there for an empty one
-    mov x0, x20
-    ADDR x2, xp_row
-    mov x3, x19
-    bl SYM(tree_walk)
-    cbnz x0, 8f
-1:  ldr x9, [x19, #XC_WITH_HISTORY]
-    cbz x9, 7f
-    ldr w1, [x19, #(XC_ROOTS + 4)]
-    cbz w1, 7f
-    mov x0, x20
-    ADDR x2, xp_history_row
-    mov x3, x19
-    bl SYM(tree_walk)
-    cbnz x0, 8f
-7:  mov x0, #0
-    b 9f
-8:  mov x0, #NOT_MINE
-9:  ldp x19, x20, [sp, #16]
+    ADDR x1, xp_t_all
+    mov x2, #xp_t_all_len
+    ADDR x3, xp_row
+    mov x4, x19
+    bl SYM(table_rows)
+    cbnz x0, 9f
+    ldr x9, [x19, #XC_WITH_HISTORY]
+    cbz x9, 9f
+    ldr x0, [x19, #XC_SETUP]
+    ADDR x1, xp_t_history
+    mov x2, #xp_t_history_len
+    ADDR x3, xp_history_row
+    mov x4, x19
+    bl SYM(table_rows)
+9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 
@@ -242,58 +225,6 @@ xp_is_text:
     ldr x0, [x9]
     b SYM(k_equal)
 9:  ret
-
-// xp_table_row(DB_ROW *, u32 roots[2]): a row of sqlite_master
-//   x19 row  x20 roots
-.p2align 2
-xp_table_row:
-    stp x29, x30, [sp, #-80]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    // [sp, #32] = STR, [sp, #48] = DB_VAL
-    mov x19, x0
-    mov x20, x1
-    mov x1, #0
-    add x2, sp, #32
-    bl SYM(row_text)
-    tbnz x0, #63, 9f
-    add x0, sp, #32
-    ADDR x1, xp_t_table
-    mov x2, #xp_t_table_len
-    bl xp_is_text
-    cbz x0, 9f
-    mov x0, x19
-    mov x1, #1
-    add x2, sp, #32
-    bl SYM(row_text)
-    tbnz x0, #63, 9f
-    add x0, sp, #32
-    ADDR x1, xp_t_all
-    mov x2, #xp_t_all_len
-    bl xp_is_text
-    cbnz x0, 1f
-    add x20, x20, #4
-    add x0, sp, #32
-    ADDR x1, xp_t_history
-    mov x2, #xp_t_history_len
-    bl xp_is_text
-    cbz x0, 9f
-1:  mov x0, x19
-    mov x1, #3
-    add x2, sp, #48
-    bl SYM(record_column)
-    cbnz x0, 8f
-    ldr x9, [sp, #(48 + DV_TYPE)]
-    cmp x9, #DB_VAL_INT
-    b.ne 8f
-    ldr x9, [sp, #(48 + DV_INT)]
-    str w9, [x20]
-    mov x0, #0
-    b 9f
-8:  mov x0, #NOT_MINE
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
-    ret
 
 // xp_read(DB_ROW *, XR *, first column, how many `br` can't do without, columns) -> 1, 0 if it hasn't got one of these, or NOT_MINE
 //   x19 row  x20 XR  x21 the column  x22 where the needed ones end  x23 columns

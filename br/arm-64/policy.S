@@ -12972,23 +12972,35 @@ END(policy_capacity_info)
 
 // ---- Capacity Evaluation Internal Structs & Helpers
 
-// CAP_ROW (112 bytes):
+// CAP_ROW:
 #define CR_ID       0       // STR
 #define CR_CUR_ST   16      // STR (p=0 if new issue from move)
 #define CR_CUR_TY   32      // STR
 #define CR_PROSP_ST 48      // STR
 #define CR_PROSP_TY 64      // STR
-#define CR_ASGN     80      // STR (trimmed, p=0 if none)
-#define CREC_PARENT 96      // i64 (-1 if none)
-#define CREC_FLAGS  104     // u64: bit0=cur_set, bit1=prosp_set, bit2=exempt, bit3=pop, bit4=visited
-#define CREC_SIZE   112
+#define CR_ASGN     80      // STR (as it is in the issue, p=0 if none)
+#define CREC_FLAGS  96      // u64: bit0=cur_set, bit1=prosp_set, bit2=exempt, bit3=pop
+#define CREC_DOWN   104     // u64: G_TURN when p_cap_reach came by from above
+#define CREC_UP     112     // u64: from below
+#define CREC_SIZE   128
 
-// CAP_EDGE (16 bytes): {u64 child_idx, u64 parent_idx}
-#define CE_CHILD    0
-#define CE_PARENT   8
-#define CE_SIZE     16
+// CAP_EDGE: from an issue to one of its parents
+#define CE_CHILD    0       // u64: its row
+#define CE_PARENT   8       // i64: the parent's row, -1 if no issue has this id
+#define CE_ID       16      // STR: the parent's id
+#define CE_SIZE     32
 
-// CAP_WORK (96 bytes):
+// CAP_GRAPH: the edges by row. The part of row i in a list begins at its [i] and ends at its [i + 1]
+#define G_TURN      0       // u64
+#define G_DOWN      8       // u64 *
+#define G_KIDS      16      // u64 *: rows
+#define G_UP        24      // u64 *
+#define G_FOLKS     32      // i64 *: rows, or -1
+#define G_LINKS     40      // CAP_EDGE **, beside G_FOLKS
+#define G_QUEUE     48      // u64 *: rows
+#define G_SIZE      64
+
+// CAP_WORK:
 #define CW_CAP      0       // CAP_POL*
 #define CW_CTX      8       // const POLICY_CAP_CTX*
 #define CW_ROWS     16      // CAP_ROW*
@@ -12996,6 +13008,7 @@ END(policy_capacity_info)
 #define CW_EDGES    32      // CAP_EDGE*
 #define CW_NEDGES   40      // u64
 #define CW_WARNS    48      // PVEC* of POLICY_CAP_WARN (224B)
+#define CW_GRAPH    56      // CAP_GRAPH *, or 0 if there are no edges
 #define CW_SIZE     64
 
 // p_cap_status_in(x0 = cand_p, x1 = cand_n, x2 = const STR *members, x3 = nmembers) -> 1 or 0
@@ -13120,9 +13133,9 @@ p_cap_blamed:
     ldp x29, x30, [sp], #80
     ret
 
-// p_cap_find_row(x0 = CAP_WORK *, x1 = id_p, x2 = id_n) -> idx or -1
+// p_cap_find_row(x0 = CAP_WORK *, x1 = id_p, x2 = id_n) -> idx or -1. The rows begin with the issues of the set, in its order
 p_cap_find_row:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -13130,16 +13143,20 @@ p_cap_find_row:
     ldp x19, x20, [x0, #CW_ROWS]
     mov x21, x1
     mov x22, x2
-    mov x23, #0
+    ldr x9, [x0, #CW_CTX]
+    ldr x0, [x9, #PCC_SET]
+    cbz x0, 0f
+    bl SYM(set_find)
+    tbz x0, #63, 9f
+0:  mov x23, #0
 1:  cmp x23, x20
     b.hs 8f
-    mov x9, #CREC_SIZE
-    madd x10, x23, x9, x19
-    ldp x0, x1, [x10, #CR_ID]
+    ldp x0, x1, [x19, #CR_ID]
     mov x2, x21
     mov x3, x22
     bl p_memeq
     cbnz x0, 7f
+    add x19, x19, #CREC_SIZE
     add x23, x23, #1
     b 1b
 7:  mov x0, x23
@@ -13148,7 +13165,7 @@ p_cap_find_row:
 9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #64
     ret
 
 // p_cap_is_exempt(x0 = CAP_WORK *, x1 = id STR*, x2 = kind_c, x3 = name STR*) -> 1 or 0
@@ -13286,368 +13303,434 @@ p_cap_weight_for:
     ldp x29, x30, [sp], #80
     ret
 
-// p_cap_has_descendant_in(x0 = CAP_WORK *, x1 = start_idx, x2 = bit_mask [1=cur, 2=prosp]) -> 1 or 0
-// BFS over CW_EDGES (child -> parent) starting from start_idx's children.
-p_cap_has_descendant_in:
+// p_cap_graph(CAP_WORK *): who is above and below whom, from CW_EDGES, for p_cap_reach. No edges: no graph
+//   x19 cw  x20 CAP_GRAPH  x21 rows  x22 edges  x23 how many
+p_cap_graph:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    str xzr, [x19, #CW_GRAPH]
+    ldp x22, x23, [x19, #CW_EDGES]
+    cbz x23, 9f
+    ldr x21, [x19, #CW_NROWS]
+    mov x0, #G_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    str x20, [x19, #CW_GRAPH]
+    add x0, x21, #2
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x20, #G_DOWN]
+    add x0, x21, #2
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x20, #G_UP]
+    lsl x0, x23, #3
+    bl SYM(arena_alloc)
+    str x0, [x20, #G_KIDS]
+    lsl x0, x23, #3
+    bl SYM(arena_alloc)
+    str x0, [x20, #G_FOLKS]
+    lsl x0, x23, #3
+    bl SYM(arena_alloc)
+    str x0, [x20, #G_LINKS]
+    add x0, x21, #1
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x20, #G_QUEUE]
+    // how many each one has, two places further on: after the sums and the filling, [i] and [i + 1] are where the part of row i begins and ends
+    ldr x4, [x20, #G_DOWN]
+    ldr x5, [x20, #G_UP]
+    mov x9, x22
+    mov x10, x23
+1:  ldp x11, x12, [x9, #CE_CHILD]
+    add x13, x5, x11, lsl #3
+    ldr x14, [x13, #16]
+    add x14, x14, #1
+    str x14, [x13, #16]
+    tbnz x12, #63, 2f
+    add x13, x4, x12, lsl #3
+    ldr x14, [x13, #16]
+    add x14, x14, #1
+    str x14, [x13, #16]
+2:  add x9, x9, #CE_SIZE
+    subs x10, x10, #1
+    b.ne 1b
+    mov x9, #0
+    mov x11, #0
+    mov x12, #0
+3:  add x13, x4, x9, lsl #3
+    ldr x14, [x13]
+    add x11, x11, x14
+    str x11, [x13]
+    add x13, x5, x9, lsl #3
+    ldr x14, [x13]
+    add x12, x12, x14
+    str x12, [x13]
+    add x9, x9, #1
+    add x10, x21, #2
+    cmp x9, x10
+    b.lo 3b
+    ldr x6, [x20, #G_KIDS]
+    ldr x7, [x20, #G_FOLKS]
+    ldr x8, [x20, #G_LINKS]
+    mov x9, x22
+    mov x10, x23
+4:  ldp x11, x12, [x9, #CE_CHILD]
+    add x13, x5, x11, lsl #3
+    ldr x14, [x13, #8]
+    str x12, [x7, x14, lsl #3]
+    str x9, [x8, x14, lsl #3]
+    add x14, x14, #1
+    str x14, [x13, #8]
+    tbnz x12, #63, 5f
+    add x13, x4, x12, lsl #3
+    ldr x14, [x13, #8]
+    str x11, [x6, x14, lsl #3]
+    add x14, x14, #1
+    str x14, [x13, #8]
+5:  add x9, x9, #CE_SIZE
+    subs x10, x10, #1
+    b.ne 4b
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// p_cap_reach(CAP_WORK *, row, up, mask) -> 1 if there is a row above it (up: 1) or below it (0) with one of these flags that hasn't been
+// reached the other way round since the last p_cap_turn. All that it comes by are marked as reached this way, unless it finds one (leaf)
+p_cap_reach:
+    ldr x4, [x0, #CW_GRAPH]
+    cbz x4, 8f
+    ldr x5, [x0, #CW_ROWS]
+    ldr x6, [x4, #G_TURN]
+    ldr x7, [x4, #G_QUEUE]
+    cbnz x2, 1f
+    ldr x8, [x4, #G_DOWN]
+    ldr x9, [x4, #G_KIDS]
+    mov x10, #CREC_DOWN
+    mov x11, #CREC_UP
+    b 2f
+1:  ldr x8, [x4, #G_UP]
+    ldr x9, [x4, #G_FOLKS]
+    mov x10, #CREC_UP
+    mov x11, #CREC_DOWN
+2:  str x1, [x7]
+    add x12, x5, x1, lsl #7         // * CREC_SIZE
+    str x6, [x12, x10]
+    mov x13, #0
+    mov x14, #1
+3:  cmp x13, x14
+    b.hs 8f
+    ldr x1, [x7, x13, lsl #3]
+    add x13, x13, #1
+    add x15, x8, x1, lsl #3
+    ldp x16, x17, [x15]
+4:  cmp x16, x17
+    b.hs 3b
+    ldr x1, [x9, x16, lsl #3]
+    add x16, x16, #1
+    tbnz x1, #63, 4b                // no issue has this id
+    add x12, x5, x1, lsl #7
+    ldr x15, [x12, x10]
+    cmp x15, x6
+    b.eq 4b
+    str x6, [x12, x10]
+    str x1, [x7, x14, lsl #3]
+    add x14, x14, #1
+    ldr x15, [x12, #CREC_FLAGS]
+    tst x15, x3
+    b.eq 4b
+    ldr x15, [x12, x11]
+    cmp x15, x6
+    b.eq 4b
+    mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// p_cap_turn(CAP_WORK *): nothing is reached any more (leaf)
+p_cap_turn:
+    ldr x9, [x0, #CW_GRAPH]
+    cbz x9, 9f
+    ldr x10, [x9, #G_TURN]
+    add x10, x10, #1
+    str x10, [x9, #G_TURN]
+9:  ret
+
+// p_cap_smaller(STR *best, p, n): the smaller of the two, if there is one yet
+p_cap_smaller:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldp x2, x3, [x19]
+    cbz x2, 1f
+    mov x0, x20
+    mov x1, x21
+    bl p_cmp_bytes
+    tbz x0, #63, 9f
+1:  stp x20, x21, [x19]
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// p_cap_root_of(CAP_WORK *, STR *id, STR *out): CapacitySubtreeIndex::root_of: of all that are above it and have nothing above them, the first
+// in the order of bytes, which may be an id that no issue has. In a ring that nothing is above: the first of the ring
+//   x19 cw  x20 graph  x21 out  x22 the row  x23 head  x24 tail  x25 the link  x26 where the row's links end
+p_cap_root_of:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80] = STR the first that ends a way up, [sp, #96] = STR the first of all
+    mov x19, x0
+    mov x21, x2
+    ldp x9, x10, [x1]
+    stp x9, x10, [x21]
+    ldr x20, [x19, #CW_GRAPH]
+    cbz x20, 9f
+    mov x1, x9
+    mov x2, x10
+    bl p_cap_find_row
+    tbnz x0, #63, 9f
+    mov x22, x0
+    stp xzr, xzr, [sp, #80]
+    stp xzr, xzr, [sp, #96]
+    mov x0, x19
+    bl p_cap_turn
+    ldr x9, [x20, #G_QUEUE]
+    str x22, [x9]
+    ldr x9, [x19, #CW_ROWS]
+    add x9, x9, x22, lsl #7
+    ldr x10, [x20, #G_TURN]
+    str x10, [x9, #CREC_UP]
+    mov x23, #0
+    mov x24, #1
+1:  cmp x23, x24
+    b.hs 7f
+    ldr x9, [x20, #G_QUEUE]
+    ldr x22, [x9, x23, lsl #3]
+    add x23, x23, #1
+    ldr x9, [x19, #CW_ROWS]
+    add x9, x9, x22, lsl #7
+    ldp x1, x2, [x9, #CR_ID]
+    add x0, sp, #96
+    bl p_cap_smaller
+    ldr x9, [x20, #G_UP]
+    add x9, x9, x22, lsl #3
+    ldp x25, x26, [x9]
+    cmp x25, x26
+    b.lo 2f
+    ldr x9, [x19, #CW_ROWS]
+    add x9, x9, x22, lsl #7
+    ldp x1, x2, [x9, #CR_ID]
+    add x0, sp, #80
+    bl p_cap_smaller
+    b 1b
+2:  cmp x25, x26
+    b.hs 1b
+    ldr x9, [x20, #G_FOLKS]
+    ldr x10, [x9, x25, lsl #3]
+    ldr x9, [x20, #G_LINKS]
+    ldr x11, [x9, x25, lsl #3]
+    add x25, x25, #1
+    tbnz x10, #63, 3f
+    ldr x9, [x19, #CW_ROWS]
+    add x9, x9, x10, lsl #7
+    ldr x12, [x20, #G_TURN]
+    ldr x13, [x9, #CREC_UP]
+    cmp x12, x13
+    b.eq 2b
+    str x12, [x9, #CREC_UP]
+    ldr x9, [x20, #G_QUEUE]
+    str x10, [x9, x24, lsl #3]
+    add x24, x24, #1
+    b 2b
+3:  ldp x1, x2, [x11, #CE_ID]
+    add x0, sp, #80
+    bl p_cap_smaller
+    b 2b
+7:  ldp x9, x10, [sp, #80]
+    cbnz x9, 8f
+    ldp x9, x10, [sp, #96]
+8:  stp x9, x10, [x21]
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// p_cap_count_rows(CAP_WORK *, mask, int64_t out[2]) -> how much the rows with this flag (1: as it is, 2: as it will be) take up. out: how many
+// don't count since one below them (leaf_work) or above them (roots) does, and what the exempt ones would take up. -1 for none. An exempt issue
+// doesn't count, but what is above or below it still sees it. A ring of parents is one place: its members don't take each other's
+//   x19 cw  x20 mask  x21 out  x22 the row  x23 its number  x24 how many  x25 the count  x26 exempt  x27 mode: 0 all, 1 weighted, 2 leaf_work,
+//   3 roots  x28 left out
+p_cap_count_rows:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x27, #1
+    ldr x9, [x19, #CW_CAP]
+    ldp x0, x1, [x9, #CP_MODE]
+    ADDR x2, p_lit_weighted
+    bl p_memeq_c
+    cbnz x0, 1f
+    mov x27, #2
+    ldr x9, [x19, #CW_CAP]
+    ldp x0, x1, [x9, #CP_MODE]
+    ADDR x2, p_lit_leaf_work
+    bl p_memeq_c
+    cbnz x0, 1f
+    mov x27, #3
+    ldr x9, [x19, #CW_CAP]
+    ldp x0, x1, [x9, #CP_MODE]
+    ADDR x2, p_lit_roots
+    bl p_memeq_c
+    cbnz x0, 1f
+    mov x27, #0
+1:  ldp x22, x24, [x19, #CW_ROWS]
+    mov x23, #0
+    mov x25, #0
+    mov x26, #0
+    mov x28, #0
+2:  cmp x23, x24
+    b.hs 8f
+    ldr x9, [x22, #CREC_FLAGS]
+    tst x9, x20
+    b.eq 7f
+    cmp x27, #1
+    b.lo 5f
+    b.hi 3f
+    ldr x0, [x19, #CW_CAP]
+    add x1, x22, #CR_ID
+    add x2, x22, #CR_CUR_TY
+    add x9, x22, #CR_PROSP_TY
+    cmp x20, #2
+    csel x2, x9, x2, eq
+    bl p_cap_weight_for
+    b 6f
+3:  mov x0, x19
+    bl p_cap_turn
+    mov x0, x19
+    mov x1, x23
+    mov x2, #1
+    cmp x27, #2
+    csel x2, x2, xzr, eq
+    mov x3, #0
+    bl p_cap_reach
+    mov x0, x19
+    mov x1, x23
+    mov x2, #1
+    cmp x27, #2
+    csel x2, x2, xzr, ne
+    mov x3, x20
+    bl p_cap_reach
+    cbz x0, 5f
+    add x28, x28, #1
+    b 7f
+5:  mov x0, #1
+6:  ldr x9, [x22, #CREC_FLAGS]
+    tbnz x9, #2, 61f
+    adds x25, x25, x0
+    b.cc 7f
+    mov x25, #-1
+    b 7f
+61: adds x26, x26, x0
+    b.cc 7f
+    mov x26, #-1
+7:  add x22, x22, #CREC_SIZE
+    add x23, x23, #1
+    b 2b
+8:  cbz x21, 9f
+    mov x9, #-1
+    cmp x27, #2
+    csel x28, x28, x9, hs
+    cmp x26, #0
+    csel x26, x26, x9, ne
+    stp x28, x26, [x21]
+9:  mov x0, x25
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// p_cap_repo_counts(CAP_WORK *, members, nmembers, params *)
+// params: [0]=kind_c, [8]=name STR*, [16]=cur_out, [24]=prosp_out, [32]=agg_out, [40]=exempt_out
+//   x19 cw  x20 members  x21 nmembers  x22 params  x23 the row  x24 how many are left  x25 its flags
+p_cap_repo_counts:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    mov x19, x0                     // cw
-    mov x20, x1                     // start_idx
-    mov x21, x2                     // bit_mask
-    ldr x22, [x19, #CW_NEDGES]
-    cbz x22, 8f
-    ldp x23, x24, [x19, #CW_ROWS]   // rows*, nrows
-    // Clear visited bit4 on all rows
-    mov x9, #0
-0:  cmp x9, x24
-    b.hs 01f
-    mov x10, #CREC_SIZE
-    madd x11, x9, x10, x23
-    ldr x12, [x11, #CREC_FLAGS]
-    bic x12, x12, #16
-    str x12, [x11, #CREC_FLAGS]
-    add x9, x9, #1
-    b 0b
-01: // Allocate queue of nrows u64s in arena? No, reuse stack-friendly small scan or arena_alloc(nrows*8)
-    lsl x0, x24, #3
-    bl SYM(arena_alloc)
-    mov x25, x0                     // queue u64*
-    mov x9, #CREC_SIZE
-    madd x10, x20, x9, x23
-    ldr x11, [x10, #CREC_FLAGS]
-    orr x11, x11, #16
-    str x11, [x10, #CREC_FLAGS]
-    str x20, [x25]
-    mov x26, #0                     // qhead
-    mov x9, #1                      // qtail
-    ldr x10, [x19, #CW_EDGES]
-1:  cmp x26, x9
-    b.hs 8f
-    ldr x11, [x25, x26, lsl #3]     // cur
-    add x26, x26, #1
-    // Scan edges for parent == cur
-    mov x12, #0
-2:  cmp x12, x22
-    b.hs 1b
-    lsl x13, x12, #4
-    add x14, x10, x13
-    ldr x15, [x14, #CE_PARENT]
-    cmp x15, x11
-    b.ne 3f
-    ldr x16, [x14, #CE_CHILD]
-    mov x17, #CREC_SIZE
-    madd x17, x16, x17, x23
-    ldr x15, [x17, #CREC_FLAGS]
-    tbnz x15, #4, 3f                // already visited
-    orr x15, x15, #16
-    str x15, [x17, #CREC_FLAGS]
-    tst x15, x21
-    b.ne 7f                         // descendant is in active set!
-    str x16, [x25, x9, lsl #3]
-    add x9, x9, #1
-3:  add x12, x12, #1
-    b 2b
-7:  mov x0, #1
-    b 9f
-8:  mov x0, #0
-9:  ldp x25, x26, [sp, #64]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldp x23, x24, [x19, #CW_ROWS]
+1:  cbz x24, 4f
+    mov x25, #0
+    ldp x0, x1, [x23, #CR_CUR_ST]
+    mov x2, x20
+    mov x3, x21
+    bl p_cap_status_in              // 0 for a new issue: it hasn't one
+    cbz x0, 2f
+    orr x25, x25, #1
+2:  ldp x0, x1, [x23, #CR_PROSP_ST]
+    mov x2, x20
+    mov x3, x21
+    bl p_cap_status_in
+    cbz x0, 3f
+    orr x25, x25, #2
+3:  cbz x25, 31f
+    mov x0, x19
+    add x1, x23, #CR_ID
+    ldp x2, x3, [x22]
+    bl p_cap_is_exempt
+    cbz x0, 31f
+    orr x25, x25, #4
+31: str x25, [x23, #CREC_FLAGS]
+    add x23, x23, #CREC_SIZE
+    sub x24, x24, #1
+    b 1b
+4:  mov x0, x19
+    mov x1, #1
+    mov x2, #0
+    bl p_cap_count_rows
+    str x0, [x22, #16]
+    mov x0, x19
+    mov x1, #2
+    add x2, x22, #32
+    bl p_cap_count_rows
+    str x0, [x22, #24]
+    ldr x25, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
-    ret
-
-// p_cap_has_ancestor_in(x0 = CAP_WORK *, x1 = start_idx, x2 = bit_mask) -> 1 or 0 (leaf)
-p_cap_has_ancestor_in:
-    ldp x3, x4, [x0, #CW_ROWS]      // rows*, nrows
-    mov x5, x1                      // cur
-    mov x6, x4                      // steps remaining (cycle guard <= nrows)
-1:  cbz x6, 8f
-    mov x7, #CREC_SIZE
-    madd x8, x5, x7, x3
-    ldr x5, [x8, #CREC_PARENT]
-    tbnz x5, #63, 8f                // -1 -> no parent
-    cmp x5, x1
-    b.eq 8f                         // cycle back to start
-    madd x8, x5, x7, x3
-    ldr x9, [x8, #CREC_FLAGS]
-    tst x9, x2
-    b.ne 7f
-    sub x6, x6, #1
-    b 1b
-7:  mov x0, #1
-    ret
-8:  mov x0, #0
-    ret
-
-// p_cap_root_of(x0 = CAP_WORK *, x1 = id STR*, x2 = STR *out)
-p_cap_root_of:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0                     // cw
-    mov x20, x1                     // id STR*
-    mov x21, x2                     // out STR*
-    ldp x1, x2, [x20]
-    bl p_cap_find_row
-    tbnz x0, #63, 8f
-    ldp x9, x10, [x19, #CW_ROWS]
-    // Clear visited bit4 on all rows so cycle detection matches HashSet::insert
-    mov x11, #0
-0:  cmp x11, x10
-    b.hs 1f
-    mov x12, #CREC_SIZE
-    madd x13, x11, x12, x9
-    ldr x14, [x13, #CREC_FLAGS]
-    bic x14, x14, #16
-    str x14, [x13, #CREC_FLAGS]
-    add x11, x11, #1
-    b 0b
-1:  mov x11, x0                     // cur idx
-    mov x12, #CREC_SIZE
-2:  madd x13, x11, x12, x9
-    ldr x14, [x13, #CREC_FLAGS]
-    orr x14, x14, #16
-    str x14, [x13, #CREC_FLAGS]
-    ldr x15, [x13, #CREC_PARENT]
-    tbnz x15, #63, 3f
-    madd x16, x15, x12, x9
-    ldr x17, [x16, #CREC_FLAGS]
-    tbnz x17, #4, 3f                // cycle -> stop at cur
-    mov x11, x15
-    b 2b
-3:  madd x13, x11, x12, x9
-    ldp x14, x15, [x13, #CR_ID]
-    stp x14, x15, [x21]
-    b 9f
-8:  ldp x9, x10, [x20]
-    stp x9, x10, [x21]
-9:  ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-
-// p_cap_count_rows(x0 = CAP_WORK *, x1 = bit_mask [1=cur, 2=prosp], x2 = i64 *agg_excl_out) -> u64 count
-p_cap_count_rows:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    mov x19, x0                     // cw
-    mov x20, x1                     // bit_mask
-    mov x21, x2                     // agg_excl_out
-    mov x9, #-1
-    cbz x21, 0f
-    str x9, [x21]
-0:  ldr x22, [x19, #CW_CAP]         // cap
-    ldp x23, x24, [x19, #CW_ROWS]   // rows*, nrows
-    mov x25, #0                     // kept / total
-    mov x26, #0                     // excl
-    mov x27, #0                     // i
-
-    // Check counting mode
-    ldp x0, x1, [x22, #CP_MODE]
-    ADDR x2, p_lit_weighted
-    bl p_memeq_c
-    cbnz x0, 10f
-    ldp x0, x1, [x22, #CP_MODE]
-    ADDR x2, p_lit_leaf_work
-    bl p_memeq_c
-    cbnz x0, 20f
-    ldp x0, x1, [x22, #CP_MODE]
-    ADDR x2, p_lit_roots
-    bl p_memeq_c
-    cbnz x0, 30f
-
-    // "all": count rows with bit_mask set
-1:  cmp x27, x24
-    b.hs 90f
-    mov x9, #CREC_SIZE
-    madd x10, x27, x9, x23
-    ldr x11, [x10, #CREC_FLAGS]
-    tst x11, x20
-    b.eq 11f
-    add x25, x25, #1
-11: add x27, x27, #1
-    b 1b
-
-10: // "weighted": sum weight_for(row)
-    cmp x27, x24
-    b.hs 90f
-    mov x9, #CREC_SIZE
-    madd x28, x27, x9, x23
-    ldr x11, [x28, #CREC_FLAGS]
-    tst x11, x20
-    b.eq 19f
-    mov x0, x22
-    add x1, x28, #CR_ID
-    add x2, x28, #CR_CUR_TY
-    cmp x20, #2
-    b.ne 12f
-    add x2, x28, #CR_PROSP_TY
-12: bl p_cap_weight_for
-    adds x25, x25, x0
-    b.cc 19f
-    mov x25, #-1
-19: add x27, x27, #1
-    b 10b
-
-20: // "leaf_work": exclude rows with descendant in active set
-    cmp x27, x24
-    b.hs 29f
-    mov x9, #CREC_SIZE
-    madd x10, x27, x9, x23
-    ldr x11, [x10, #CREC_FLAGS]
-    tst x11, x20
-    b.eq 22f
-    mov x0, x19
-    mov x1, x27
-    mov x2, x20
-    bl p_cap_has_descendant_in
-    cbz x0, 21f
-    add x26, x26, #1
-    b 22f
-21: add x25, x25, #1
-22: add x27, x27, #1
-    b 20b
-29: cbz x21, 90f
-    str x26, [x21]
-    b 90f
-
-30: // "roots": exclude rows with ancestor in active set
-    cmp x27, x24
-    b.hs 39f
-    mov x9, #CREC_SIZE
-    madd x10, x27, x9, x23
-    ldr x11, [x10, #CREC_FLAGS]
-    tst x11, x20
-    b.eq 32f
-    mov x0, x19
-    mov x1, x27
-    mov x2, x20
-    bl p_cap_has_ancestor_in
-    cbz x0, 31f
-    add x26, x26, #1
-    b 32f
-31: add x25, x25, #1
-32: add x27, x27, #1
-    b 30b
-39: cbz x21, 90f
-    str x26, [x21]
-
-90: mov x0, x25
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// p_cap_repo_counts(x0 = CAP_WORK *, x1 = members STR*, x2 = nmembers, x3 = kind_c, x4 = name STR*,
-//                   wait: <=5 args! Pack (kind_c, name, out[4]) into a 64B struct on caller stack!)
-// p_cap_repo_counts(x0 = CAP_WORK *, x1 = members STR*, x2 = nmembers, x3 = params*)
-// params: [0]=kind_c, [8]=name STR*, [16]=cur_out, [24]=prosp_out, [32]=agg_out, [40]=exempt_out
-p_cap_repo_counts:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    mov x19, x0                     // cw
-    mov x20, x1                     // members
-    mov x21, x2                     // nmembers
-    mov x22, x3                     // params*
-    ldp x23, x24, [x19, #CW_ROWS]   // rows*, nrows
-    ldr x9, [x19, #CW_CAP]
-    ldp x0, x1, [x9, #CP_MODE]
-    ADDR x2, p_lit_weighted
-    bl p_memeq_c
-    str x0, [sp, #96]               // is_weighted
-
-    mov x25, #0                     // exempt_weight
-    mov x26, #0                     // i
-1:  cmp x26, x24
-    b.hs 4f
-    mov x9, #CREC_SIZE
-    madd x27, x26, x9, x23          // CAP_ROW*
-    str xzr, [x27, #CREC_FLAGS]
-    // Check exempt
-    mov x0, x19
-    add x1, x27, #CR_ID
-    ldr x2, [x22, #0]
-    ldr x3, [x22, #8]
-    bl p_cap_is_exempt
-    mov x28, x0                     // is_ex
-    // Check cur_st in members
-    ldp x0, x1, [x27, #CR_CUR_ST]
-    cbz x0, 2f
-    mov x2, x20
-    mov x3, x21
-    bl p_cap_status_in
-    cbz x0, 2f
-    cbnz x28, 2f
-    ldr x9, [x27, #CREC_FLAGS]
-    orr x9, x9, #1                  // bit0 = in cur_set
-    str x9, [x27, #CREC_FLAGS]
-2:  // Check prosp_st in members
-    ldp x0, x1, [x27, #CR_PROSP_ST]
-    cbz x0, 3f
-    mov x2, x20
-    mov x3, x21
-    bl p_cap_status_in
-    cbz x0, 3f
-    cbz x28, 25f
-    // Exempt in prospective set
-    ldr x9, [sp, #96]
-    cbz x9, 24f
-    ldr x0, [x19, #CW_CAP]
-    add x1, x27, #CR_ID
-    add x2, x27, #CR_PROSP_TY
-    bl p_cap_weight_for
-    adds x25, x25, x0
-    b.cc 3f
-    mov x25, #-1
-    b 3f
-24: add x25, x25, #1
-    b 3f
-25: ldr x9, [x27, #CREC_FLAGS]
-    orr x9, x9, #2                  // bit1 = in prosp_set
-    str x9, [x27, #CREC_FLAGS]
-3:  add x26, x26, #1
-    b 1b
-
-4:  // Compute current & prospective counts
-    mov x0, x19
-    mov x1, #1
-    mov x2, #0
-    bl p_cap_count_rows
-    str x0, [x22, #16]              // cur
-    mov x0, x19
-    mov x1, #2
-    add x2, x22, #32                // agg_out
-    bl p_cap_count_rows
-    str x0, [x22, #24]              // prosp
-    mov x9, #-1
-    cbz x25, 5f
-    mov x9, x25
-5:  str x9, [x22, #40]              // exempt_out
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
     ret
 
 // p_cap_format_evidence(x0 = POLICY_CAP_WARN *ev, x1 = is_violation [0=warn, 1=viol])
@@ -14632,6 +14715,160 @@ p_cap_issue_str:
     ldp x29, x30, [sp], #48
     ret
 
+// p_cap_load(CAP_WORK *, PVEC *rows, PVEC *edges): the issues of the context as rows, what the moves make of them, and who is above whom. CW_CAP
+// and CW_CTX are set
+//   x19 cw  x20 rows  x21 edges  x22 ISSUE, or a move  x23 how many are left  x24 the row  x25 DEP  x26 how many are left  x27 the context
+//   x28 the number of the row
+p_cap_load:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96] = the parent's row
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    stp xzr, xzr, [x20]
+    str xzr, [x20, #PV_CAP]
+    stp xzr, xzr, [x21]
+    str xzr, [x21, #PV_CAP]
+    stp xzr, xzr, [x19, #CW_ROWS]
+    stp xzr, xzr, [x19, #CW_EDGES]
+    ldr x27, [x19, #CW_CTX]
+    ldr x9, [x27, #PCC_SET]
+    cbz x9, 5f
+    ldp x22, x23, [x9, #S_ISSUES]
+1:  cbz x23, 2f
+    mov x0, x20
+    mov x1, #CREC_SIZE
+    bl p_vec_push
+    mov x24, x0
+    mov x0, x22
+    mov x1, #I_ID
+    add x2, x24, #CR_ID
+    bl p_cap_issue_str
+    mov x0, x22
+    mov x1, #I_STATUS
+    add x2, x24, #CR_CUR_ST
+    bl p_cap_issue_str
+    ldr x9, [x24, #(CR_CUR_ST + 8)]
+    cbnz x9, 11f
+    ADDR x9, p_lit_open
+    mov x10, #4
+    stp x9, x10, [x24, #CR_CUR_ST]
+11: ldp x9, x10, [x24, #CR_CUR_ST]
+    stp x9, x10, [x24, #CR_PROSP_ST]
+    mov x0, x22
+    mov x1, #I_TYPE
+    add x2, x24, #CR_CUR_TY
+    bl p_cap_issue_str
+    ldr x9, [x24, #(CR_CUR_TY + 8)]
+    cbnz x9, 12f
+    ADDR x9, p_lit_task
+    mov x10, #4
+    stp x9, x10, [x24, #CR_CUR_TY]
+12: ldp x9, x10, [x24, #CR_CUR_TY]
+    stp x9, x10, [x24, #CR_PROSP_TY]
+    mov x0, x22
+    mov x1, #I_ASSIGNEE
+    add x2, x24, #CR_ASGN           // `br` compares it as it stands there, so " bob " isn't bob
+    bl p_cap_issue_str
+    ldr x9, [x24, #(CR_ASGN + 8)]
+    cbnz x9, 13f
+    stp xzr, xzr, [x24, #CR_ASGN]
+13: add x22, x22, #ISSUE_SIZE
+    sub x23, x23, #1
+    b 1b
+
+2:  ldp x9, x10, [x20, #PV_PTR]
+    stp x9, x10, [x19, #CW_ROWS]
+    ldr x9, [x27, #PCC_SET]
+    ldp x22, x23, [x9, #S_ISSUES]
+    mov x28, #0
+3:  cmp x28, x23
+    b.hs 5f
+    ldr x25, [x22, #I_DEPS]
+    ldr w26, [x22, #I_NDEPS]
+31: cbz w26, 34f
+    ldp x0, x1, [x25, #D_TYPE]
+    ADDR x2, p_lit_par_ch
+    bl p_memeq_c
+    cbz x0, 33f
+    ldp x0, x1, [x25, #D_TARGET]
+    cmp x1, #9
+    b.lo 32f
+    mov x1, #9
+    ADDR x2, p_lit_external
+    bl p_ascii_ci_eq_c
+    cbnz x0, 33f
+32: ldp x1, x2, [x25, #D_TARGET]
+    mov x0, x19
+    bl p_cap_find_row
+    str x0, [sp, #96]
+    mov x0, x21
+    mov x1, #CE_SIZE
+    bl p_vec_push
+    ldr x9, [sp, #96]
+    stp x28, x9, [x0, #CE_CHILD]
+    ldp x9, x10, [x25, #D_TARGET]
+    stp x9, x10, [x0, #CE_ID]
+33: add x25, x25, #DEP_SIZE
+    sub w26, w26, #1
+    b 31b
+34: add x22, x22, #ISSUE_SIZE
+    add x28, x28, #1
+    b 3b
+
+5:  ldp x9, x10, [x21, #PV_PTR]
+    stp x9, x10, [x19, #CW_EDGES]
+    ldp x22, x23, [x27, #PCC_MOVES]
+6:  cbz x23, 9f
+    mov x0, x19
+    ldp x1, x2, [x22, #PCM_ID]
+    bl p_cap_find_row
+    tbnz x0, #63, 7f
+    ldr x9, [x19, #CW_ROWS]
+    add x24, x9, x0, lsl #7         // * CREC_SIZE
+    ldp x9, x10, [x22, #PCM_TO]
+    stp x9, x10, [x24, #CR_PROSP_ST]
+    ldp x9, x10, [x22, #PCM_TYPE]
+    cbz x9, 8f
+    cbz x10, 8f
+    stp x9, x10, [x24, #CR_PROSP_TY]
+    b 8f
+7:  mov x0, x20                     // an issue that is only being made
+    mov x1, #CREC_SIZE
+    bl p_vec_push
+    mov x24, x0
+    ldp x9, x10, [x22, #PCM_ID]
+    stp x9, x10, [x24, #CR_ID]
+    ldp x9, x10, [x22, #PCM_TO]
+    stp x9, x10, [x24, #CR_PROSP_ST]
+    ldp x9, x10, [x22, #PCM_TYPE]
+    cbz x9, 71f
+    cbnz x10, 72f
+71: ADDR x9, p_lit_task
+    mov x10, #4
+72: stp x9, x10, [x24, #CR_CUR_TY]
+    stp x9, x10, [x24, #CR_PROSP_TY]
+    ldp x9, x10, [x20, #PV_PTR]
+    stp x9, x10, [x19, #CW_ROWS]
+8:  add x22, x22, #PCM_SIZE
+    sub x23, x23, #1
+    b 6b
+9:  mov x0, x19
+    bl p_cap_graph
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
 // int64_t policy_check_capacity(const POLICY *pol, const POLICY_CAP_CTX *ctx,
 //                               POLICY_CAP_WARN **warns_out, uint64_t *nwarns_out)
 #define PCC_FRAME 832
@@ -14680,7 +14917,6 @@ FN(policy_check_capacity)
     ldr x9, [x20, #PCC_NMOVES]
     cbz x9, .pcc_ok
 
-    // Initialize PVECs and CAP_WORK
     add x22, sp, #96                // cw
     str x21, [x22, #CW_CAP]
     str x20, [x22, #CW_CTX]
@@ -14688,165 +14924,10 @@ FN(policy_check_capacity)
     stp xzr, xzr, [x9]
     str xzr, [x9, #16]
     str x9, [x22, #CW_WARNS]
-    add x23, sp, #192               // rows PVEC
-    stp xzr, xzr, [x23]
-    str xzr, [x23, #16]
-    add x24, sp, #224               // edges PVEC
-    stp xzr, xzr, [x24]
-    str xzr, [x24, #16]
-
-    // 1. Populate CAP_ROWs from ctx->set
-    ldr x25, [x20, #PCC_SET]
-    cbz x25, 10f
-    ldp x26, x27, [x25, #S_ISSUES]  // ISSUE*, count
-    mov x28, #0
-1:  cmp x28, x27
-    b.hs 2f
-    mov x9, #ISSUE_SIZE
-    madd x25, x28, x9, x26          // ISSUE*
-    mov x0, x23
-    mov x1, #CREC_SIZE
-    bl p_vec_push
-    mov x19, x0                     // CAP_ROW* (temporarily use x19; pol saved? Wait: we only need x21=cap!)
-    mov x0, x25
-    mov x1, #I_ID
-    add x2, x19, #CR_ID
-    bl p_cap_issue_str
-    mov x0, x25
-    mov x1, #I_STATUS
-    add x2, x19, #CR_CUR_ST
-    bl p_cap_issue_str
-    ldr x9, [x19, #(CR_CUR_ST + 8)]
-    cbnz x9, 11f
-    ADDR x9, p_lit_open
-    mov x10, #4
-    stp x9, x10, [x19, #CR_CUR_ST]
-11: ldp x9, x10, [x19, #CR_CUR_ST]
-    stp x9, x10, [x19, #CR_PROSP_ST]
-    mov x0, x25
-    mov x1, #I_TYPE
-    add x2, x19, #CR_CUR_TY
-    bl p_cap_issue_str
-    ldr x9, [x19, #(CR_CUR_TY + 8)]
-    cbnz x9, 12f
-    ADDR x9, p_lit_task
-    mov x10, #4
-    stp x9, x10, [x19, #CR_CUR_TY]
-12: ldp x9, x10, [x19, #CR_CUR_TY]
-    stp x9, x10, [x19, #CR_PROSP_TY]
-    mov x0, x25
-    mov x1, #I_ASSIGNEE
-    add x2, sp, #720
-    bl p_cap_issue_str
-    ldr x0, [sp, #720]
-    ldr x1, [sp, #728]
-    stp xzr, xzr, [x19, #CR_ASGN]
-    cbz x0, 13f
-    add x2, x19, #CR_ASGN
-    bl p_trim_uni
-    ldr x9, [x19, #(CR_ASGN + 8)]
-    cbnz x9, 13f
-    stp xzr, xzr, [x19, #CR_ASGN]
-13: mov x9, #-1
-    str x9, [x19, #CREC_PARENT]
-    add x28, x28, #1
-    b 1b
-
-2:  // Publish rows into cw so p_cap_find_row works while linking parent-child deps
-    ldp x9, x10, [x23, #PV_PTR]
-    stp x9, x10, [x22, #CW_ROWS]
-    // Link parent-child deps from ctx->set
-    ldr x25, [x20, #PCC_SET]
-    ldp x26, x27, [x25, #S_ISSUES]
-    mov x28, #0                     // issue idx (= row idx)
-3:  cmp x28, x27
-    b.hs 10f
-    mov x9, #ISSUE_SIZE
-    madd x19, x28, x9, x26          // ISSUE*
-    ldr w9, [x19, #I_NDEPS]
-    cbz w9, 39f
-    ldr x10, [x19, #I_DEPS]
-    str x10, [sp, #768]
-    uxtw x9, w9
-    str x9, [sp, #776]
-    mov x19, #0                     // di
-31: ldr x9, [sp, #776]
-    cmp x19, x9
-    b.hs 39f
-    ldr x10, [sp, #768]
-    lsl x11, x19, #7                // * DEP_SIZE (128)
-    add x10, x10, x11
-    str x10, [sp, #784]
-    ldp x0, x1, [x10, #D_TYPE]
-    ADDR x2, p_lit_par_ch
-    bl p_memeq_c
-    cbz x0, 35f
-    ldr x10, [sp, #784]
     mov x0, x22
-    ldp x1, x2, [x10, #D_TARGET]
-    bl p_cap_find_row
-    tbnz x0, #63, 35f
-    mov x25, x0                     // parent_idx
-    ldr x9, [x22, #CW_ROWS]
-    mov x10, #CREC_SIZE
-    madd x9, x28, x10, x9
-    str x25, [x9, #CREC_PARENT]
-    mov x0, x24
-    mov x1, #CE_SIZE
-    bl p_vec_push
-    stp x28, x25, [x0, #CE_CHILD]
-35: add x19, x19, #1
-    b 31b
-39: add x28, x28, #1
-    b 3b
-
-10: // 2. Apply moves to prospective statuses & types (adding new rows for creates)
-    ldp x9, x10, [x23, #PV_PTR]
-    stp x9, x10, [x22, #CW_ROWS]
-    ldp x9, x10, [x24, #PV_PTR]
-    stp x9, x10, [x22, #CW_EDGES]
-    ldp x26, x27, [x20, #PCC_MOVES]
-    mov x28, #0
-110: cmp x28, x27
-    b.hs 20f
-    mov x9, #PCM_SIZE
-    madd x25, x28, x9, x26          // move*
-    mov x0, x22
-    ldp x1, x2, [x25, #PCM_ID]
-    bl p_cap_find_row
-    tbnz x0, #63, 112f
-    ldr x9, [x22, #CW_ROWS]
-    mov x10, #CREC_SIZE
-    madd x19, x0, x10, x9
-    ldp x9, x10, [x25, #PCM_TO]
-    stp x9, x10, [x19, #CR_PROSP_ST]
-    ldp x9, x10, [x25, #PCM_TYPE]
-    cbz x9, 115f
-    cbz x10, 115f
-    stp x9, x10, [x19, #CR_PROSP_TY]
-    b 115f
-112: mov x0, x23
-    mov x1, #CREC_SIZE
-    bl p_vec_push
-    mov x19, x0
-    ldp x9, x10, [x25, #PCM_ID]
-    stp x9, x10, [x19, #CR_ID]
-    stp xzr, xzr, [x19, #CR_CUR_ST]
-    ldp x9, x10, [x25, #PCM_TO]
-    stp x9, x10, [x19, #CR_PROSP_ST]
-    ldp x9, x10, [x25, #PCM_TYPE]
-    cbz x9, 113f
-    cbnz x10, 114f
-113: ADDR x9, p_lit_task
-    mov x10, #4
-114: stp x9, x10, [x19, #CR_CUR_TY]
-    stp x9, x10, [x19, #CR_PROSP_TY]
-    mov x9, #-1
-    str x9, [x19, #CREC_PARENT]
-    ldp x9, x10, [x23, #PV_PTR]
-    stp x9, x10, [x22, #CW_ROWS]
-115: add x28, x28, #1
-    b 110b
+    add x1, sp, #192
+    add x2, sp, #224
+    bl p_cap_load
 
 20: // ---- Step 1: Repository status limits
     ldp x26, x27, [x21, #CP_STATUSES]
@@ -15501,6 +15582,416 @@ FN(policy_check_capacity)
     ret
 END(policy_check_capacity)
 
+// ---- How full each limit is (capacity_snapshot in storage/sqlite.rs), for the commands that only tell of it
+
+// An occupied part of a scoped limit
+#define PK_KEY 0           // STR
+#define PK_ISSUES 16       // u64: how many issues are in it
+#define PK_EXEMPT 24       // u64: how many of these are exempt
+#define PK_SIZE 32
+#define PARTS_MOST 50      // br shows no more of one limit
+
+// p_cap_part_of(CAP_WORK *, CAP_ROW *, SP *, STR *out) -> 1 and the part of the scope where this issue is, or 0
+//   x19 cw  x20 the row  x21 SP  x22 out
+p_cap_part_of:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldp x0, x1, [x21, #SP_SKIND]
+    ADDR x2, p_lit_assignee
+    bl p_memeq_c
+    cbz x0, 1f
+    ldp x0, x1, [x20, #CR_ASGN]
+    stp x0, x1, [x22]
+    cmp x0, #0
+    cset x0, ne
+    b 9f
+1:  ldp x0, x1, [x21, #SP_SKIND]
+    ADDR x2, p_lit_subtree
+    bl p_memeq_c
+    cbz x0, 2f
+    mov x0, x19
+    add x1, x20, #CR_ID
+    mov x2, x22
+    bl p_cap_root_of
+    mov x0, #1
+    b 9f
+2:  ldp x0, x1, [x21, #SP_SKIND]
+    ADDR x2, p_lit_actor
+    bl p_memeq_c
+    mov x2, #PCO_ACTOR
+    cbnz x0, 3f
+    ldp x0, x1, [x21, #SP_SKIND]
+    ADDR x2, p_lit_harness
+    bl p_memeq_c
+    mov x2, #PCO_HARNESS
+    cbnz x0, 3f
+    mov x2, #PCO_SESSION
+3:  ldr x0, [x19, #CW_CTX]
+    add x1, x20, #CR_ID
+    mov x3, x22
+    bl p_cap_occ_field
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// p_cap_parts(CAP_WORK *, SP *, PVEC *parts): the occupied parts of a scoped limit, PK each, as they come
+//   x19 cw  x20 SP  x21 parts  x22 the row  x23 how many are left  x24 PK  x25 how many are left
+p_cap_parts:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80] = STR key
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldp x22, x23, [x19, #CW_ROWS]
+1:  cbz x23, 9f
+    ldp x0, x1, [x22, #CR_CUR_ST]
+    ldp x2, x3, [x20, #SP_MEMB]
+    bl p_cap_status_in
+    cbz x0, 8f
+    mov x0, x19
+    mov x1, x22
+    mov x2, x20
+    add x3, sp, #80
+    bl p_cap_part_of
+    cbz x0, 8f
+    ldp x24, x25, [x21, #PV_PTR]
+2:  cbz x25, 3f
+    ldp x0, x1, [x24, #PK_KEY]
+    ldp x2, x3, [sp, #80]
+    bl p_memeq
+    cbnz x0, 4f
+    add x24, x24, #PK_SIZE
+    sub x25, x25, #1
+    b 2b
+3:  mov x0, x21
+    mov x1, #PK_SIZE
+    bl p_vec_push
+    mov x24, x0
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [x24, #PK_KEY]
+4:  mov x0, x19
+    add x1, x22, #CR_ID
+    ldr x2, [x20, #SP_KINDC]
+    add x3, x20, #SP_NAME
+    bl p_cap_is_exempt
+    ldp x9, x10, [x24, #PK_ISSUES]
+    add x9, x9, #1
+    add x10, x10, x0
+    stp x9, x10, [x24, #PK_ISSUES]
+8:  add x22, x22, #CREC_SIZE
+    sub x23, x23, #1
+    b 1b
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// p_cap_tell(PVEC *out, SP *) -> POLICY_CAP_WARN *: another row, with what the limit itself says
+//   x19 SP  x20 the row
+p_cap_tell:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1
+    mov x1, #PCW_SIZE
+    bl p_vec_push
+    mov x20, x0
+    ldr x0, [x19, #SP_KINDC]
+    bl p_c_len
+    ldr x9, [x19, #SP_KINDC]
+    stp x9, x0, [x20, #PCW_KIND]
+    ldp x9, x10, [x19, #SP_NAME]
+    stp x9, x10, [x20, #PCW_NAME]
+    ldp x9, x10, [x19, #SP_SKIND]
+    stp x9, x10, [x20, #PCW_SCOPE]
+    ADDR x9, p_lit_all
+    mov x10, #3
+    stp x9, x10, [x20, #PCW_MODE]
+    mov x9, #-1
+    stp x9, x9, [x20, #PCW_AGG]
+    ldp x9, x10, [x19, #SP_SOFT]
+    stp x9, x10, [x20, #PCW_SOFT]
+    ldp x9, x10, [x19, #SP_PPATH]
+    stp x9, x10, [x20, #PCW_PPATH]
+    mov x0, x20
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// p_cap_limit(CAP_WORK *, SP *, uint64_t scoped, PVEC *out): the rows of one limit
+//   x19 cw  x20 SP  x21 out  x22 PK, the one that comes first  x23 how many rows it may still be  x24 PK  x25 how many are left
+//   x26 the repository's
+p_cap_limit:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80] = the parameters of p_cap_repo_counts, [sp, #128] = PVEC of PK
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    cbnz x2, 1f
+    add x9, x20, #SP_NAME
+    ldr x10, [x20, #SP_KINDC]
+    stp x10, x9, [sp, #80]
+    ldp x1, x2, [x20, #SP_MEMB]
+    add x3, sp, #80
+    bl p_cap_repo_counts
+    mov x0, x21
+    mov x1, x20
+    bl p_cap_tell
+    ldp x9, x10, [sp, #96]          // as it is, as it will be
+    stp x9, x10, [x0, #PCW_CUR]
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [x0, #PCW_AGG]
+    ldr x9, [x19, #CW_CAP]
+    ldp x9, x10, [x9, #CP_MODE]
+    cbz x10, 9f
+    stp x9, x10, [x0, #PCW_MODE]
+    b 9f
+1:  ldp x0, x1, [x20, #SP_SKIND]
+    ADDR x2, p_lit_repository
+    bl p_memeq_c
+    mov x26, x0
+    stp xzr, xzr, [sp, #128]
+    str xzr, [sp, #(128 + PV_CAP)]
+    cbz x26, 2f
+    // the scope `repository` is one part, which is there if nothing is in it, too
+    add x9, x20, #SP_NAME
+    ldr x10, [x20, #SP_KINDC]
+    stp x10, x9, [sp, #80]
+    ldp x9, x10, [x19, #CW_ROWS]
+    mov x22, #0
+    mov x23, #0
+    mov x24, x9
+    mov x25, x10
+11: cbz x25, 12f
+    ldp x0, x1, [x24, #CR_CUR_ST]
+    ldp x2, x3, [x20, #SP_MEMB]
+    bl p_cap_status_in
+    cbz x0, 13f
+    add x22, x22, #1
+    mov x0, x19
+    add x1, x24, #CR_ID
+    ldp x2, x3, [sp, #80]
+    bl p_cap_is_exempt
+    add x23, x23, x0
+13: add x24, x24, #CREC_SIZE
+    sub x25, x25, #1
+    b 11b
+12: mov x0, x21
+    mov x1, x20
+    bl p_cap_tell
+    sub x9, x22, x23
+    stp x9, x9, [x0, #PCW_CUR]
+    cbz x23, 9f
+    str x23, [x0, #PCW_EXEMPT]
+    b 9f
+
+2:  mov x0, x19
+    mov x1, x20
+    add x2, sp, #128
+    bl p_cap_parts
+    mov x23, #PARTS_MOST
+3:  cbz x23, 9f                     // the first that is left, in the order of bytes. PK_ISSUES is 0 for one that has been told
+    sub x23, x23, #1
+    mov x22, #0
+    ldp x24, x25, [sp, #128]
+4:  cbz x25, 6f
+    ldr x9, [x24, #PK_ISSUES]
+    cbz x9, 5f
+    cbz x22, 41f
+    ldp x0, x1, [x24, #PK_KEY]
+    ldp x2, x3, [x22, #PK_KEY]
+    bl p_cmp_bytes
+    tbz x0, #63, 5f
+41: mov x22, x24
+5:  add x24, x24, #PK_SIZE
+    sub x25, x25, #1
+    b 4b
+6:  cbz x22, 9f
+    mov x0, x21
+    mov x1, x20
+    bl p_cap_tell
+    ldp x9, x10, [x22, #PK_KEY]
+    stp x9, x10, [x0, #PCW_SKEY]
+    ldp x9, x10, [x22, #PK_ISSUES]
+    str xzr, [x22, #PK_ISSUES]
+    sub x9, x9, x10
+    stp x9, x9, [x0, #PCW_CUR]
+    cbz x10, 3b
+    str x10, [x0, #PCW_EXEMPT]
+    b 3b
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+// p_cap_limits(CAP_WORK *, const {what, how many} *, uint64_t groups, STR *scope or 0, PVEC *out): the rows of the limits for statuses, or those
+// for groups of them
+//   x19 cw  x20 the limit  x21 how many are left  x22 groups  x23 scope  x24 out
+#define PCL_PATH 160
+#define PCL_SP 192
+p_cap_limits:
+    sub sp, sp, #320
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ldp x20, x21, [x1]
+    mov x22, x2
+    mov x23, x3
+    mov x24, x4
+1:  cbz x21, 9f
+    stp xzr, xzr, [sp, #PCL_PATH]
+    str xzr, [sp, #(PCL_PATH + PV_CAP)]
+    cbz x23, 2f
+    add x0, sp, #PCL_PATH
+    ADDR x1, p_cpp_sc
+    bl p_buf_push_c
+    add x0, sp, #PCL_PATH
+    ldp x1, x2, [x23]
+    stp x1, x2, [sp, #(PCL_SP + SP_SKIND)]
+    bl p_buf_push
+    ADDR x1, p_cpp_sc_st
+    ADDR x9, p_cpp_sc_gr
+    b 3f
+2:  ADDR x9, p_lit_repository
+    mov x10, #10
+    stp x9, x10, [sp, #(PCL_SP + SP_SKIND)]
+    ADDR x1, p_cpp_st
+    ADDR x9, p_cpp_gr
+3:  cmp x22, #0
+    csel x1, x9, x1, ne
+    add x0, sp, #PCL_PATH
+    bl p_buf_push_c
+    ldp x1, x2, [x20]               // CS_NAME and CG_NAME are both 0
+    stp x1, x2, [sp, #(PCL_SP + SP_NAME)]
+    add x0, sp, #PCL_PATH
+    bl p_buf_push
+    add x0, sp, #PCL_PATH
+    add x1, sp, #(PCL_SP + SP_PPATH)
+    bl p_buf_str
+    str xzr, [sp, #(PCL_SP + SP_AKEY)]
+    cbnz x22, 4f
+    ADDR x9, p_lit_status
+    str x9, [sp, #(PCL_SP + SP_KINDC)]
+    mov x10, #1
+    stp x20, x10, [sp, #(PCL_SP + SP_MEMB)]
+    ldp x9, x10, [x20, #CS_SOFT]
+    stp x9, x10, [sp, #(PCL_SP + SP_SOFT)]
+    add x20, x20, #CS_SIZE
+    b 5f
+4:  ADDR x9, p_lit_group
+    str x9, [sp, #(PCL_SP + SP_KINDC)]
+    ldp x9, x10, [x20, #CG_STATUSES]
+    stp x9, x10, [sp, #(PCL_SP + SP_MEMB)]
+    ldp x9, x10, [x20, #CG_SOFT]
+    stp x9, x10, [sp, #(PCL_SP + SP_SOFT)]
+    add x20, x20, #CG_SIZE
+5:  sub x21, x21, #1
+    mov x0, x19
+    add x1, sp, #PCL_SP
+    cmp x23, #0
+    cset x2, ne
+    mov x3, x24
+    bl p_cap_limit
+    b 1b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #320
+    ret
+
+// uint64_t policy_capacity_rows(const POLICY *pol, const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN **rows) -> how many: one for each limit, or for
+// each occupied part of a scoped one. Of a row there are name, kind, scope, scope_key, counting_mode, agg_excluded, exempt, current, both limits
+// and policy_path. The context has the set, what capacity_context has read, and no moves
+//   x19 cap  x20 cw  x21 the scope  x22 how many are left  x23 rows
+FN(policy_capacity_rows)
+    sub sp, sp, #256
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64] = CAP_WORK, [sp, #128] = PVEC of what goes out, [sp, #160] = PVEC of the rows, [sp, #192] = PVEC of the edges
+    mov x23, x2
+    str xzr, [x23]
+    cbz x0, 8f
+    ldr x19, [x0, #POL_CAP]
+    cbz x19, 8f
+    ldr x9, [x19, #CP_ACTIVE]
+    cbz x9, 8f
+    add x20, sp, #64
+    stp x19, x1, [x20, #CW_CAP]
+    str xzr, [x20, #CW_WARNS]
+    stp xzr, xzr, [sp, #128]
+    str xzr, [sp, #(128 + PV_CAP)]
+    mov x0, x20
+    add x1, sp, #160
+    add x2, sp, #192
+    bl p_cap_load
+    mov x0, x20
+    add x1, x19, #CP_STATUSES
+    mov x2, #0
+    mov x3, #0
+    add x4, sp, #128
+    bl p_cap_limits
+    mov x0, x20
+    add x1, x19, #CP_GROUPS
+    mov x2, #1
+    mov x3, #0
+    add x4, sp, #128
+    bl p_cap_limits
+    ldp x21, x22, [x19, #CP_SCOPES]
+1:  cbz x22, 2f
+    mov x0, x20
+    add x1, x21, #CSC_ST
+    mov x2, #0
+    add x3, x21, #CSC_KIND
+    add x4, sp, #128
+    bl p_cap_limits
+    mov x0, x20
+    add x1, x21, #CSC_GR
+    mov x2, #1
+    add x3, x21, #CSC_KIND
+    add x4, sp, #128
+    bl p_cap_limits
+    add x21, x21, #CSC_SIZE
+    sub x22, x22, #1
+    b 1b
+2:  ldp x9, x0, [sp, #128]
+    str x9, [x23]
+    b 9f
+8:  mov x0, #0
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #256
+    ret
+END(policy_capacity_rows)
 
 // ============================================================================
 // Section 10: Cross-Project Routing (routes.jsonl, mayor/town.json) & Setup Compat
@@ -16506,15 +16997,7 @@ FN(policy_setup_compat)
     cmp x10, x21
     b.ne 21b
     b .psc_routes
-22: // stats tells of the limits, and of nothing else
-    cmp x21, #CMD_STATS
-    b.eq 23f
-    cmp x21, #CMD_STATUS
-    b.ne 24f
-23: mov x0, x20
-    bl SYM(policy_has_capacity)
-    cbz x0, .psc_routes
-24:
+22:
     // Write commands & any other unaware command -> refuse when policy.yaml is non-empty
     b .psc_nm
 
@@ -16664,7 +17147,7 @@ END(policy_setup_compat)
 RODATA
 p_readers:
     .byte CMD_LIST, CMD_SEARCH, CMD_SHOW, CMD_BLOCKED, CMD_READY, CMD_COMMENTS, CMD_COMMENTS_LIST, CMD_DEP_LIST, CMD_DEP_TREE, CMD_DEP_CYCLES
-    .byte CMD_GRAPH, CMD_COUNT, CMD_STALE, CMD_LINT, CMD_ORPHANS, CMD_CHANGELOG, CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY, CMD_CAPACITY_EXEMPTIONS
+    .byte CMD_GRAPH, CMD_COUNT, CMD_STALE, CMD_STATS, CMD_STATUS, CMD_LINT, CMD_ORPHANS, CMD_CHANGELOG, CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY, CMD_CAPACITY_EXEMPTIONS
     .byte CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_QUERY_LIST, CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_QUERY_DELETE, CMD_SYNC, 0xff
 p_cap_hint: .asciz "Drain the named queue before admitting fresh work; inspect it with `br list --status <status>`."
 p_ce_adm_dup1: .asciz "capacity admission rule name '"
@@ -16907,6 +17390,7 @@ p_lit_no_check: .asciz "no_checklist_items"
 p_lit_null: .asciz "null"
 p_lit_open: .asciz "open"
 p_lit_par_ch: .asciz "parent-child"
+p_lit_external: .asciz "external:"
 p_lit_paren_none: .asciz "(none)"
 p_lit_pol_path: .asciz "policy_path"
 p_lit_policy_yaml: .asciz "policy.yaml"

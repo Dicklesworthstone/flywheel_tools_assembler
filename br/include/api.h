@@ -271,6 +271,7 @@ int64_t  policy_check_close(const POLICY *pol, const POLICY_CLOSE_CTX *ctx, STR 
 /* Workflow capacity (S95.5, S99.2: update, close, create, coordination, capacity) */
 uint64_t policy_has_capacity(const POLICY *pol);                 /* 1 if workflow.capacity active */
 void     policy_capacity_info(const POLICY *pol, POLICY_CAP_INFO *out); /* rules/providers/scopes for coordination & capacity */
+uint64_t policy_capacity_rows(const POLICY *pol, const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN **rows); /* how full each limit is: how many rows. ctx: capacity_context, and no moves */
 int64_t  policy_check_capacity(const POLICY *pol, const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN **warns_out, uint64_t *nwarns_out); /* 0 ok (+ warns), 4 WORKFLOW_CAPACITY_EXCEEDED, or NOT_MINE */
 
 /* Cross-project routing (routes.jsonl, mayor/town.json) */
@@ -694,6 +695,13 @@ int64_t row_text(const DB_ROW *row, uint64_t column, STR *out);      /* 1 and th
 
 /* cmd_exempts.S: br capacity exemptions, which cmd_capacity.S calls */
 int64_t cmd_capacity_exemptions(void);
+
+/* limits.S: how full each limit of policy.yaml is. A row is a POLICY_CAP_WARN */
+int64_t limits_read(SETUP *setup, const SET *set, STR *rows);         /* the rows' address, and how many. 0 or NOT_MINE */
+void limits_json(const POLICY_CAP_WARN *rows, uint64_t n);
+void limits_text(const POLICY_CAP_WARN *rows, uint64_t n);
+void limits_panel(TXT *into, const POLICY_CAP_WARN *rows, uint64_t n);
+int64_t table_rows(SETUP *setup, const uint8_t *name, uint64_t n, int64_t (*row)(DB_ROW *, void *), void *context);   /* each row of a table, by its rowid. 0, or what `row` gave that isn't 0 */
 
 int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
 int64_t issues_asked(const char *const *words, uint64_t n, SETUP **setup, ISSUE **issues);   /* one ISSUE for each word. As issue_asked */
