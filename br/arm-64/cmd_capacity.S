@@ -545,7 +545,7 @@ cp_dv_opt_text:
     b cp_dv_text
 
 // ============================================================================
-// Policy extra check: admission & scoped status/group names via yaml_parse_policy
+// Policy extra check: admission & scoped status/group names via policy_tree
 // ============================================================================
 
 // cp_yaml_map_get(x0 = const YAML_NODE *map, x1 = key_p, x2 = key_n) -> x0 = const YAML_NODE *val (last match), or 0.
@@ -658,7 +658,8 @@ cp_policy_yaml_has_cap:
 
     ldp x0, x1, [sp, #80]
     add x2, sp, #96
-    bl SYM(yaml_parse_policy)
+    add x3, sp, #64
+    bl SYM(policy_tree)
     cbnz x0, 8f
 
     // doc -> workflow -> capacity
@@ -1462,7 +1463,7 @@ cap_apply:
     add x25, x25, #1
     b 86b
 
-87: // Not in repo rules -> check admission & scopes in policy.yaml via yaml_parse_policy
+87: // Not in repo rules -> check admission & scopes in policy.yaml via policy_tree
     add x0, x20, #CC_SETUP
     mov x1, x22                     // is_group
     ldp x2, x3, [sp, #128]          // canon_name

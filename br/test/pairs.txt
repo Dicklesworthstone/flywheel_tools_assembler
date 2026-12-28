@@ -4970,3 +4970,261 @@
 --db --lost "" --put .beads/.br_recovery/schema-migrations/r/recovery-failed.json={ -- list --json
 --db --lost "" --put .beads/.br_recovery/schema-migrations/r/recovery-failed.json={ --mode .beads/.br_recovery/schema-migrations/r/recovery-failed.json=000 -- list --json
 --db --lost "" --put .beads/.br_recovery/schema-migrations/r/x=x --mode .beads/.br_recovery/schema-migrations=000 -- where --json
+# settings that are broken, in several layers or in a language of their own, and policies: beside doctor and the commands that read or write
+--db --after --put '.beads/config.yaml=a: [b' -- doctor + doctor --json + doctor --quick + doctor --quick --json + doctor -q + doctor --robot-triage
+--db --after --put '.beads/config.yaml=a: [b' -- doctor --repair + doctor --repair --json + doctor --repair --dry-run + doctor --repair --dry-run --json + doctor -q --repair
+--db --after --put '.beads/config.yaml=a: [b' -- doctor --no-db + doctor --no-db --json + doctor --db .beads/beads.db + doctor --db .beads/beads.db --json + doctor -q --json
+--db --after --put '.beads/config.yaml=a: [b' -- doctor health + doctor health --json + doctor explain + doctor runs + doctor undo --latest
+--after --put '.beads/config.yaml=a: [b' -- doctor + doctor --json
+--no-jsonl --after --put '.beads/config.yaml=a: [b' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=a: [b' --put '.beads/metadata.json={"database": "other.db"}' -- doctor + doctor --json + doctor --repair --json
+--db --after --put '.beads/config.yaml=a: [b' --put '.beads/metadata.json={"jsonl_export": "x.jsonl", "database": "y.db"}' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=a: [b' --put '.beads/metadata.json={"database": ' -- doctor + doctor --json + doctor --repair --json + doctor --repair
+--db --after --put '.beads/metadata.json={"database": ' -- doctor + doctor --json + doctor --repair --json + doctor --repair + doctor -q
+--db --after --put '.beads/metadata.json={"database": "beads.db",}' -- doctor + doctor --json + doctor --repair --json
+--db --after --put '.beads/metadata.json={"database": 5, x}' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json={"database": 5}' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json={"database": null}' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json=[]' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json=[1, 2' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json=' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json=   ' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json=nul' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json={"a": 1e999}' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json={} x' -- doctor + doctor --json
+--db --after --put '.beads/metadata.json={"database": "\ud800"}' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=just a text' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=[a, b]' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=5' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=!x {a: b, no-db: true}' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=q: !x {a: b, c: !y [1]}' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=!t k: 1' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=no-db: true' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=db: other.db' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=database: beads.db' -- doctor + doctor --json
+--db --after --put '.config/beads/config.yaml=a: [b' --env HOME=HERE -- doctor + doctor --json
+--db --after --put '.config/beads/config.yaml=no-db: true' --env HOME=HERE -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=a: [b' --put '.config/beads/config.yaml=c: ]' --env HOME=HERE -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=a: [b' --put '.beads/metadata.json={"database": ' -- list + list --json + create x + where + info + config get id.prefix + stats
+--db --after --put '.beads/metadata.json={"database": ' -- list + where + info + config get id.prefix + config list
+--db --after --put '.beads/metadata.json={"database": 5}' -- list + where + info + config get id.prefix + config list
+--db --after --put '.beads/metadata.json=' -- list + where + info
+--db --after --put '.beads/metadata.json=[]' -- list + where + info
+--db --after --put '.beads/metadata.json=["beads.db"]' -- list + where + info
+--db --after --put '.config/beads/config.yaml=a: [b' --env HOME=HERE -- list + where + doctor + doctor --json
+--db --after --put '.config/beads/config.yaml=a: [b' --env HOME=HERE --put '.beads/config.yaml=c: ]' -- list + where + doctor + doctor --json
+--db --after --put '.config/beads/config.yaml=no-db: true' --env HOME=HERE -- doctor + list
+--db --after --env BD_NO_DB=1 -- doctor + doctor --json
+--db --after --env BD_NO_DB=yes -- doctor + doctor --json
+--db --after --env BD_NO_DB=TRUE -- doctor + doctor --json
+--db --after --env BD_NO_DB=0 --put '.beads/config.yaml=no-db: true' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=no.db: "yes"' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=no_db: on' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=no: {db: true}' -- doctor + doctor --json
+--db --after --put '.beads/config.yaml=no-db: true' -- doctor --repair --dry-run + doctor --repair --dry-run --json + doctor --repair
+--db --after --put '.config/beads/config.yaml=no-db: true' --env HOME=HERE -- doctor --repair --dry-run + doctor --repair
+--db --after --put '.beads/config.yaml=lock-timeout: 5' -- doctor + doctor --repair --dry-run
+--db -- update --status closed
+--db -- update --status closed --json
+--db -- update --status tombstone
+--db -- close
+--db --after --put '.beads/policy.yaml=zz: 1' -- close
+--db --after --put '.beads/policy.yaml=zz: 1' -- close --json
+--db --after --put '.beads/policy.yaml=a: [' -- close
+--db --after --put '.beads/policy.yaml=a: [' -- update --status closed
+--db --after --put '.beads/policy.yaml=zz: 1' -- reopen
+--db --after --put '.beads/policy.yaml=zz: 1' -- update -p 1
+--db -- update zz-1 -p 1 + update --status closed
+--db -- update zz-1 -p 1 + close
+--db -- update zz-1 -p 1 + close --json
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 -p 1 + close
+--db -- update zz-1 -p 1 + update --status closed --json
+--db -- update --status closed --no-db
+--db -- close --no-db
+-- close
+-- update --status closed
+--db --after --put '.beads/policy.yaml=close_policy: {require_close_reason: {enabled: true, min_length: 3}}' -- update zz-1 -p 1 + close
+--db --after --put '.beads/policy.yaml=close_policy: {require_close_reason: {enabled: true, min_length: 3}}' -- update zz-1 -p 1 + close --reason because + reopen
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: [open, closed]}' -- update zz-1 -p 1 + update --status in_progress + update --status closed + close
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 -p 1 + update -p 0 + update --claim
+--db --after --put '.beads/policy.yaml=zz: 1' --put '.beads/routes.jsonl={"prefix":"yy","path":"."}' -- update zz-1 -p 1 + update -p 0
+--db --put '.beads/routes.jsonl={"prefix":"yy","path":"."}' -- update zz-1 -p 1 + close
+--db --after --put '.beads/policy.yaml=zz: 1' -- close zz-1 --bypass-policy
+--db --after --put '.beads/policy.yaml=a: [' -- close zz-1 --bypass-policy
+--db --after --put '.beads/policy.yaml=a: [' -- reopen --json
+--db --after --put '.beads/policy.yaml=zz: 1' -- close zz-1 --bypass-policy --no-db
+--db --put '.beads/routes.jsonl={"prefix":"zz","path":"."}' -- update zz-1 -p 1 + close
+--db --put '.beads/routes.jsonl={"prefix":"zz-","path":"nowhere"}' -- close
+--db --put '.beads/routes.jsonl={"prefix":"zz-","path":"nowhere"}' --put '.beads/last-touched=zz-1' -- close
+--db --put '.beads/routes.jsonl={"prefix":"zz-","path":"nowhere"}' --put '.beads/last-touched=zz-1' -- update -p 0
+--db --put '.beads/routes.jsonl={"prefix":"yy-","path":"nowhere"}' --put '.beads/last-touched=zz-1' -- update -p 0
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --status closed
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --status closed --json
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --status tombstone
+--db --after --put '.beads/policy.yaml=zz: 1' -- update nosuch --status closed
+--db --after --put '.beads/policy.yaml=zz: 1' -- update --status closed
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --status closed --priority 9
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --priority 9
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1
+--db --after --put '.beads/policy.yaml=zz: 1' -- update nosuch --title x
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --due never
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --title ''
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --add-label 'a b'
+--db --after --put '.beads/policy.yaml=zz: 1' -- update zz-1 --status open
+--db --after --put '.beads/policy.yaml=zz: 1' -- --no-db update zz-1 --status closed
+--db --after --put '.beads/policy.yaml=zz: 1' -- --no-db update zz-1 --title x
+--db --after --put '.beads/policy.yaml=a: [' -- update zz-1 --status closed
+--db --after --put '.beads/policy.yaml=a: [' -- update zz-1 --status tombstone --json
+--db --after --put '.beads/policy.yaml=a: [' -- --no-db update zz-1 --status closed
+--put '.beads/policy.yaml=zz: 1' -- update zz-1 --status closed
+--no-jsonl --put '.beads/policy.yaml=zz: 1' -- update zz-1 --status closed
+--db --after --put '.beads/policy.yaml=zz: 1' -- close nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- reopen nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- create ''
+--db --after --put '.beads/policy.yaml=zz: 1' -- create x --priority 9 --parent zz-1
+--db --after --put '.beads/policy.yaml=zz: 1' -- create x --type 'a b' --parent zz-1
+--db --after --put '.beads/policy.yaml=zz: 1' -- create x --status nonsense --parent zz-1
+--db --after --put '.beads/policy.yaml=zz: 1' -- q ''
+--db --after --put '.beads/policy.yaml=zz: 1' -- delete nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- delete zz-1 --dry-run
+--db --after --put '.beads/policy.yaml=zz: 1' -- dep add zz-1 zz-1
+--db --after --put '.beads/policy.yaml=zz: 1' -- dep add zz-1 nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- dep add zz-1 zz-3 --type 'a b'
+--db --after --put '.beads/policy.yaml=zz: 1' -- dep remove zz-1 zz-3
+--db --after --put '.beads/policy.yaml=zz: 1' -- dep cycles
+--db --after --put '.beads/policy.yaml=zz: 1' -- dep tree nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- label add zz-1 ''
+--db --after --put '.beads/policy.yaml=zz: 1' -- label add nosuch a
+--db --after --put '.beads/policy.yaml=zz: 1' -- label list
+--db --after --put '.beads/policy.yaml=zz: 1' -- label list-all
+--db --after --put '.beads/policy.yaml=zz: 1' -- label rename a a
+--db --after --put '.beads/policy.yaml=zz: 1' -- comments add zz-1 ''
+--db --after --put '.beads/policy.yaml=zz: 1' -- comments add nosuch x
+--db --after --put '.beads/policy.yaml=zz: 1' -- comments list nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- defer zz-1 --until never
+--db --after --put '.beads/policy.yaml=zz: 1' -- undefer nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- gate report zz-1 --gate ci --status maybe
+--db --after --put '.beads/policy.yaml=zz: 1' -- gate list nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- show nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- show
+--db --after --put '.beads/policy.yaml=zz: 1' -- list --priority 9
+--db --after --put '.beads/policy.yaml=zz: 1' -- list --status nonsense
+--db --after --put '.beads/policy.yaml=zz: 1' -- list --sort nonsense
+--db --after --put '.beads/policy.yaml=zz: 1' -- list --long --limit 1
+--db --after --put '.beads/policy.yaml=zz: 1' -- ready --priority 9
+--db --after --put '.beads/policy.yaml=zz: 1' -- ready --parent nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- blocked --priority 9
+--db --after --put '.beads/policy.yaml=zz: 1' -- search ''
+--db --after --put '.beads/policy.yaml=zz: 1' -- search one
+--db --after --put '.beads/policy.yaml=zz: 1' -- count --by nonsense
+--db --after --put '.beads/policy.yaml=zz: 1' -- count --by status
+--db --after --put '.beads/policy.yaml=zz: 1' -- stale --days -1
+--db --after --put '.beads/policy.yaml=zz: 1' -- lint nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- lint
+--db --after --put '.beads/policy.yaml=zz: 1' -- query run nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- query list
+--db --after --put '.beads/policy.yaml=zz: 1' -- graph
+--db --after --put '.beads/policy.yaml=zz: 1' -- graph nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- epic close-eligible --dry-run
+--db --after --put '.beads/policy.yaml=zz: 1' -- epic status
+--db --after --put '.beads/policy.yaml=zz: 1' -- stats
+--db --after --put '.beads/policy.yaml=zz: 1' -- changelog --since never
+--db --after --put '.beads/policy.yaml=zz: 1' -- changelog
+--db --after --put '.beads/policy.yaml=zz: 1' -- orphans
+--db --after --put '.beads/policy.yaml=zz: 1' -- audit log zz-1
+--db --after --put '.beads/policy.yaml=zz: 1' -- audit summary
+--db --after --put '.beads/policy.yaml=zz: 1' -- history list
+--db --after --put '.beads/policy.yaml=zz: 1' -- config list
+--db --after --put '.beads/policy.yaml=zz: 1' -- config get nosuch
+--db --after --put '.beads/policy.yaml=zz: 1' -- config set actor bob
+--db --after --put '.beads/policy.yaml=zz: 1' -- where
+--db --after --put '.beads/policy.yaml=zz: 1' -- info
+--db --after --put '.beads/policy.yaml=zz: 1' -- version
+--db --after --put '.beads/policy.yaml=zz: 1' -- sync --status
+--db --after --put '.beads/policy.yaml=zz: 1' -- sync --flush-only
+--db --after --put '.beads/policy.yaml=zz: 1' -- sync --import-only
+--db --after --put '.beads/policy.yaml=zz: 1' -- sync --merge
+--db --after --put '.beads/policy.yaml=zz: 1' -- sync --reconcile --dry-run
+--db --after --put '.beads/policy.yaml=zz: 1' -- capacity exemptions
+--db --after --put '.beads/policy.yaml=zz: 1' -- capacity revoke nosuch --capacity x
+--db --after --put '.beads/policy.yaml=zz: 1' -- coordination status
+--db --after --put '.beads/policy.yaml=zz: 1' -- scheduler next
+--db --after --put '.beads/policy.yaml=zz: 1' -- schema all
+--db --after --put '.beads/policy.yaml=zz: 1' -- init
+--db --after --put '.beads/policy.yaml=zz: 1' -- vcs-status
+--db --after --put '.beads/policy.yaml=zz: 1' -- agents --check
+--db --after --put '.beads/policy.yaml=zz: 1' -- doctor
+--db --after --put '.beads/policy.yaml=zz: 1' -- doctor --json
+--db --after --put '.beads/policy.yaml=a: [' -- doctor
+--db --after --put '.beads/policy.yaml=a: [' -- doctor --json
+--db --after --put '.beads/policy.yaml=a: [' -- doctor --quick
+--db --after --put '.beads/policy.yaml=a: [' -- doctor --quick --json
+--db --after --put '.beads/policy.yaml=allow_bypass: "true"' -- doctor
+--db --after --put '.beads/policy.yaml=allow_bypass: "true"' -- doctor --json
+--db --after --put '.beads/policy.yaml=allow_bypass: "true"' -- --format toon doctor
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: [open]}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: [Open, CLOSED, blocked, in_progress]}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: ["", " open "]}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: []}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {strict: false, statuses: [x]}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: [closed]}' -- doctor
+--db --after --put '.beads/policy.yaml=workflow: {strict: true, statuses: [ÄB]}' --sql 'update issues set status='"'"'äb'"'"' where id='"'"'zz-1'"'"'' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {required_fields: {nosuch: [title]}}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {required_fields: {open: [nosuch]}}' -- doctor --json
+--db --after --put '.beads/policy.yaml=workflow: {required_fields: {open: [nosuch]}}' -- doctor
+--db --after --put '.beads/policy.yaml=a: [' -- doctor --repair --dry-run
+--db --after --put '.beads/policy.yaml=a: [' -- doctor --repair --dry-run --json
+--put '.beads/policy.yaml=a: [' -- doctor --json
+--no-jsonl --put '.beads/policy.yaml=a: [' -- doctor --json
+--db -- doctor --repair --dry-run
+--db -- doctor --repair --dry-run --json
+--db --after --put '.beads/policy.yaml=zz: 1' -- doctor --repair --dry-run
+--db --after --put '.beads/policy.yaml=allow_bypass: true' -- doctor --repair --dry-run
+--db --after --put '.beads/policy.yaml=allow_bypass: x' -- doctor --repair --dry-run
+--db --after --put '.beads/policy.yaml=allow_bypass: x' -- doctor --repair --dry-run --json
+--db --after --put '.beads/policy.yaml=allow_bypass: x' -- doctor --repair
+--db --after --put '.beads/policy.yaml=allow_bypass: x' -- doctor --repair --json
+--put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks","dep_type":"x"}' -- dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl=[1]' -- dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl={"issue_id":"zz-2","depends_on_id":"zz-2","type":"blocks"}' -- dep import .beads/e.jsonl
+--put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-2","type":"blocks"}' -- dep import .beads/e.jsonl
+--put '.beads/e.jsonl={"issue_id":"zz-2","depends_on_id":"zz-1","type":"blocks"}' -- dep import .beads/e.jsonl
+--put '.beads/e.jsonl={"issue_id":"zz-2","depends_on_id":"zz-1","type":"blocks"}' --add '{"id":' -- dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' --add '{"id":"zz-9"}' -- dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}' --no-jsonl -- dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl=' -- dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl=x y' -- --db .beads/beads.db dep import .beads/e.jsonl --json
+--put '.beads/e.jsonl={"id":"zz-3","dependencies":[{"depends_on_id":"zz-99"}]}' -- dep import .beads/e.jsonl --json
+-- dep import .beads/none.jsonl --json
+@E --put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-3","type":"blocks"}'
+@OLD --put '.beads/e.jsonl={"issue_id":"zz-2","depends_on_id":"zz-1","type":"blocks"}'
+@E -- dep import .beads/e.jsonl --json --lock-timeout 700
+@E --db --later 'zz-3=>zz-9' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@E --db --later-add '{"id":"zz-7","title":"t","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@OLD -- dep import .beads/e.jsonl --json --lock-timeout 700
+@OLD --db -- dep import .beads/e.jsonl --json --lock-timeout 700
+@E -- dep import .beads/e.jsonl --json --lock-timeout 700 --no-auto-flush
+@E -- dep import .beads/e.jsonl --json --lock-timeout 700 --no-auto-import
+@E -- dep import .beads/e.jsonl --json --no-db
+@E -- dep import .beads/none.jsonl --json --lock-timeout 700
+--put '.beads/e.jsonl={"issue_id":"zz-1","depends_on_id":"zz-77","type":"blocks"}' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--put '.beads/e.jsonl={"issue_id":' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@E --put '.beads/config.yaml=no-auto-flush: true' -- dep import .beads/e.jsonl --json --lock-timeout 700
+@E -- create Neu --parent zz-2 --json --lock-timeout 700
+@E -- create Neu --parent zz-2 --lock-timeout 700
+@E -- dep add zz-1 zz-3 --json --lock-timeout 700
+@E -- label add zz-1 x --json --lock-timeout 700
+@E -- comments add zz-1 hi --json --lock-timeout 700
+@E -- delete zz-1 --json --lock-timeout 700
+@E --put .beads/beads.db= -- dep import .beads/e.jsonl --json --lock-timeout 700
+@OLD --put .beads/beads.db= -- dep import .beads/e.jsonl --json --lock-timeout 700
+@E --put '.beads/policy.yaml=a: [' -- dep import .beads/e.jsonl --json --lock-timeout 700
+--db --after --put '.config/beads/config.yaml=no-db: true' --env HOME=HERE -- doctor --repair
+--db --after --put '.config/beads/config.yaml=no-db: true' --env HOME=HERE -- doctor --repair --dry-run
+--db --after --put '.beads/config.yaml=no-db: true' -- doctor --repair
+--db --after --put '.beads/config.yaml=no-db: true' -- doctor --repair --dry-run
+--db -- doctor --repair --no-db
+--db -- doctor --repair --dry-run --no-db
+--db -- doctor --repair --dry-run + doctor --repair
+--db --after --put '.config/beads/config.yaml=a: 1' --env HOME=HERE -- doctor --repair --dry-run
+--db --after --put '.config/beads/config.yaml=a: 1' --env HOME=HERE -- doctor --repair --dry-run + doctor --repair

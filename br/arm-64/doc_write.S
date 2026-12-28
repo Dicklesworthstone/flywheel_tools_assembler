@@ -4944,500 +4944,6 @@ dw_recovery_dir_for_db:
     ldp x29, x30, [sp], #64
     ret
 
-// dw_yaml_scan_err(x0=p, x1=n, x2=STR* err_out) -> 1 if diagnostic produced, 0 else
-// Exact port of beads_rattle jsonlerr.rt YAML flow/mapping scanner.
-dw_yaml_scan_err:
-    stp x29, x30, [sp, #-96]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    // [sp, #48..71] SBUF
-    mov x19, x2                     // err_out
-    stp xzr, xzr, [x19]
-    mov x9, #0                      // i
-    mov x10, #1                     // line
-    mov x11, #1                     // col
-    mov w12, #0                     // in_comment
-    mov w13, #0                     // in_single
-    mov w14, #0                     // in_double
-    mov x15, #0                     // flow_depth
-    mov w20, #0                     // saw_colon_on_line
-    mov w21, #1                     // prev_ws
-1:  cmp x9, x1
-    b.hs 50f
-    ldrb w22, [x0, x9]
-    cbz w12, 2f
-    // in_comment
-    cmp w22, #10
-    b.ne 11f
-    mov w12, #0
-    add x10, x10, #1
-    mov x11, #1
-    mov w20, #0
-    mov w21, #1
-    add x9, x9, #1
-    b 1b
-11: add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-2:  cbz w13, 3f
-    // in_single
-    cmp w22, #'\''
-    b.ne 21f
-    mov w13, #0
-21: cmp w22, #10
-    b.ne 22f
-    add x10, x10, #1
-    mov x11, #1
-    mov w20, #0
-    mov w21, #1
-    add x9, x9, #1
-    b 1b
-22: add x11, x11, #1
-    mov w21, #0
-    add x9, x9, #1
-    b 1b
-3:  cbz w14, 4f
-    // in_double
-    cmp w22, #'\\'
-    b.ne 32f
-    add x3, x9, #1
-    cmp x3, x1
-    b.hs 32f
-    ldrb w4, [x0, x3]
-    cmp w4, #10
-    b.ne 31f
-    add x10, x10, #1
-    mov x11, #1
-    b 315f
-31: add x11, x11, #2
-315: add x9, x9, #2
-    b 1b
-32: cmp w22, #'"'
-    b.ne 33f
-    mov w14, #0
-33: cmp w22, #10
-    b.ne 34f
-    add x10, x10, #1
-    mov x11, #1
-    mov w20, #0
-    mov w21, #1
-    add x9, x9, #1
-    b 1b
-34: add x11, x11, #1
-    mov w21, #0
-    add x9, x9, #1
-    b 1b
-
-4:  cmp w22, #10
-    b.ne 5f
-    add x10, x10, #1
-    mov x11, #1
-    mov w20, #0
-    mov w21, #1
-    add x9, x9, #1
-    b 1b
-5:  cmp w22, #'#'
-    b.ne 6f
-    cbz w21, 6f
-    mov w12, #1
-    add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-6:  cmp w22, #'\''
-    b.ne 7f
-    mov w13, #1
-    mov w21, #0
-    add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-7:  cmp w22, #'"'
-    b.ne 8f
-    mov w14, #1
-    mov w21, #0
-    add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-8:  cmp w22, #'['
-    b.eq 81f
-    cmp w22, #'{'
-    b.ne 9f
-81: add x15, x15, #1
-    mov w21, #0
-    add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-9:  cmp w22, #']'
-    b.eq 91f
-    cmp w22, #'}'
-    b.ne 10f
-91: cbz x15, 92f
-    sub x15, x15, #1
-92: mov w21, #0
-    add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-10: cmp w22, #':'
-    b.ne 15f
-    cbnz x15, 15f
-    add x3, x9, #1
-    cmp x3, x1
-    b.hs 101f
-    ldrb w4, [x0, x3]
-    cmp w4, #32
-    b.eq 101f
-    cmp w4, #9
-    b.eq 101f
-    cmp w4, #13
-    b.eq 101f
-    cmp w4, #10
-    b.ne 105f
-101:
-    cbnz w20, 60f                   // duplicate colon -> mapping values error!
-    mov w20, #1
-105:
-    mov w21, #0
-    add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-15: mov w21, #0
-    cmp w22, #32
-    b.eq 151f
-    cmp w22, #9
-    b.eq 151f
-    cmp w22, #13
-    b.ne 152f
-151: mov w21, #1
-152: add x11, x11, #1
-    add x9, x9, #1
-    b 1b
-
-50: cbz x15, 90f
-    // flow_depth > 0 -> "did not find expected node content at line L column C, while parsing a flow node"
-    mov x20, x10
-    mov x21, x11
-    add x0, sp, #48
-    mov x1, #128
-    bl SYM(doc_sb_init)
-    add x0, sp, #48
-    ADDR x1, dw_s_yaml_flow1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #48
-    mov x1, x20
-    bl SYM(doc_sb_u64)
-    add x0, sp, #48
-    ADDR x1, dw_s_column
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #48
-    mov x1, x21
-    bl SYM(doc_sb_u64)
-    add x0, sp, #48
-    ADDR x1, dw_s_yaml_flow2
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #48
-    mov x1, x19
-    bl dw_sb_to_str
-    mov x0, #1
-    b 99f
-
-60: // duplicate colon -> "mapping values are not allowed in this context at line L column C"
-    mov x20, x10
-    mov x21, x11
-    add x0, sp, #48
-    mov x1, #128
-    bl SYM(doc_sb_init)
-    add x0, sp, #48
-    ADDR x1, dw_s_yaml_map1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #48
-    mov x1, x20
-    bl SYM(doc_sb_u64)
-    add x0, sp, #48
-    ADDR x1, dw_s_column
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #48
-    mov x1, x21
-    bl SYM(doc_sb_u64)
-    add x0, sp, #48
-    mov x1, x19
-    bl dw_sb_to_str
-    mov x0, #1
-    b 99f
-
-90: mov x0, #0
-99: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
-    ret
-
-// dw_emit_bad_cfg_or_meta(x0=STR* beads_dir, x1=is_json, x2=STR* cfg_err_or_0, x3=STR* meta_err_or_0)
-// Emits br's exact 3-check resolve_paths-failed JSON report (exit 1, zero locks touched), or NOT_MINE.
-dw_emit_bad_cfg_or_meta:
-    sub sp, sp, #240
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79]   cfg_path STR
-    // [sp, #80..95]   meta_path STR
-    // [sp, #96..111]  cfg_bytes STR
-    // [sp, #112..135] SBUF
-    // [sp, #136..151] tmp STR
-    mov x19, x0                     // beads_dir
-    mov x20, x2                     // cfg_err_or_0
-    mov x21, x3                     // meta_err_or_0
-    cbz x1, 97f                     // only JSON mode
-
-    mov x0, x19
-    ADDR x1, dw_s_config_yaml
-    add x2, sp, #64
-    bl dw_join_c
-    mov x0, x19
-    ADDR x1, dw_s_metadata_json
-    add x2, sp, #80
-    bl dw_join_c
-
-    // If cfg_err == 0: check config.yaml exists and map its byte count
-    mov x22, #0                     // cfg_present
-    mov x23, #0                     // cfg_nbytes
-    cbnz x20, 1f
-    ldr x0, [sp, #64]
-    bl dw_stat_exists
-    cbz x0, 1f
-    ldr x0, [sp, #64]
-    add x1, sp, #96
-    bl SYM(file_map)
-    cbnz x0, 97f
-    mov x22, #1
-    ldr x23, [sp, #104]
-
-1:  // If meta_err == 0: metadata.json must be absent (else NOT_MINE to avoid guessing drift)
-    cbnz x21, 2f
-    ldr x0, [sp, #80]
-    bl dw_stat_exists
-    cbnz x0, 97f
-
-2:  add x0, sp, #112
-    mov x1, #1024
-    bl SYM(doc_sb_init)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_open
-    bl SYM(doc_sb_put_c)
-
-    // Check 1: config.yaml
-    cbz x20, 10f
-    // Malformed config.yaml
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_bad1
-    bl SYM(doc_sb_put_c)
-    // message = "config.yaml is malformed YAML: <err>. Operator must fix manually; doctor never auto-rewrites config."
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_m1
-    bl SYM(doc_sb_put_c)
-    // Use doc_sb_jstr on full constructed message? Easier: build message in temporary? Or escape inside string!
-    // Wait: cfg_err has only ASCII/alnum/spaces/commas, no quotes/backslashes, still quote properly!
-    // Build full message in arena via small second SBUF? Let's write cleanly using out_quoted? No, use stack SBUF at [sp,#160..183]!
-    add x0, sp, #160
-    mov x1, #256
-    bl SYM(doc_sb_init)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_cfg_m1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    ldp x1, x2, [x20]
-    bl SYM(doc_sb_put)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_cfg_m2
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    add x1, sp, #136
-    bl dw_sb_to_str
-    // Oops: undo the dw_s_bcm_cfg_m1 we put into [sp,#112] above -> don't put it there!
-    b 12f
-10: cbz x22, 11f
-    // Clean config.yaml (x23 bytes)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_ok1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    mov x1, x23
-    bl SYM(doc_sb_u64)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_ok2
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [sp, #64]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_ok3
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    mov x1, x23
-    bl SYM(doc_sb_u64)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_ok4
-    bl SYM(doc_sb_put_c)
-    b 20f
-11: add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_abs
-    bl SYM(doc_sb_put_c)
-    b 20f
-12: // Rebuild [sp,#112] from scratch cleanly for cfg_err != 0
-    add x0, sp, #112
-    mov x1, #1024
-    bl SYM(doc_sb_init)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_open
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_bad1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [sp, #136]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_bad2
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [sp, #64]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_bad3
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [x20]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_bad4
-    bl SYM(doc_sb_put_c)
-    // recommended_fix = "Open <cfg_path> in an editor and fix the YAML; see the parse_error field for the precise location."
-    add x0, sp, #160
-    mov x1, #256
-    bl SYM(doc_sb_init)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_open_pfx
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    ldp x1, x2, [sp, #64]
-    bl SYM(doc_sb_put)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_cfg_fix
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    add x1, sp, #136
-    bl dw_sb_to_str
-    add x0, sp, #112
-    ldp x1, x2, [sp, #136]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_ok4
-    bl SYM(doc_sb_put_c)
-
-20: // Check 2: metadata.json
-    cbnz x21, 21f
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_meta_abs
-    bl SYM(doc_sb_put_c)
-    b 30f
-21: // Malformed metadata.json
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_meta_bad1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    mov x1, #256
-    bl SYM(doc_sb_init)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_meta_m1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    ldp x1, x2, [x21]
-    bl SYM(doc_sb_put)
-    add x0, sp, #160
-    add x1, sp, #136
-    bl dw_sb_to_str
-    add x0, sp, #112
-    ldp x1, x2, [sp, #136]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_meta_bad2
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [sp, #80]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_meta_bad3
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #112
-    ldp x1, x2, [x21]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_cfg_bad4
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    mov x1, #256
-    bl SYM(doc_sb_init)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_open_pfx
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    ldp x1, x2, [sp, #80]
-    bl SYM(doc_sb_put)
-    add x0, sp, #160
-    ADDR x1, dw_s_bcm_meta_fix
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    add x1, sp, #136
-    bl dw_sb_to_str
-    add x0, sp, #112
-    ldp x1, x2, [sp, #136]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_meta_tail
-    bl SYM(doc_sb_put_c)
-
-30: // Check 3: metadata error
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_chk3_1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    mov x1, #256
-    bl SYM(doc_sb_init)
-    add x0, sp, #160
-    cbz x20, 31f
-    ADDR x1, dw_s_bcm_err_yaml
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    ldp x1, x2, [x20]
-    bl SYM(doc_sb_put)
-    b 32f
-31: ADDR x1, dw_s_bcm_err_json
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #160
-    ldp x1, x2, [x21]
-    bl SYM(doc_sb_put)
-32: add x0, sp, #160
-    add x1, sp, #136
-    bl dw_sb_to_str
-    add x0, sp, #112
-    ldp x1, x2, [sp, #136]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #112
-    ADDR x1, dw_s_bcm_chk3_2
-    bl SYM(doc_sb_put_c)
-
-    ldp x0, x1, [sp, #(112 + WV_PTR)]
-    bl SYM(out_bytes)
-    mov x0, #1
-    b 99f
-97: mov x0, #NOT_MINE
-99: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #240
-    ret
-
 // dw_emit_concurrency_lost(x0=STR* beads_dir, x1=op_cstr, x2=STR* detail, x3=is_json) -> 5
 dw_emit_concurrency_lost:
     sub sp, sp, #160
@@ -5606,26 +5112,11 @@ dw_prepare_doctor_mutation:
     cset x2, ne
     add x3, sp, #312
     bl SYM(doc_config_says_no_db)
-    tbnz x0, #63, 21f
-    b 3f
-21: // config.yaml parse failed -> diagnose YAML error and emit 3-check JSON if is_json
-    add x0, x23, #(DWP_SU + SU_DIR)
-    ADDR x1, dw_s_config_yaml
-    add x2, sp, #192
-    bl dw_join_c
-    ldr x0, [sp, #192]
-    add x1, sp, #232
-    bl SYM(file_map)
-    cbnz x0, 97f
-    ldp x0, x1, [sp, #232]
-    add x2, sp, #208
-    bl dw_yaml_scan_err
-    cbz x0, 97f
-    add x0, x23, #(DWP_SU + SU_DIR)
+    cbz x0, 3f
+21: add x0, x23, #(DWP_SU + SU_DIR)
     mov x1, x20
-    add x2, sp, #208
-    mov x3, #0
-    bl dw_emit_bad_cfg_or_meta
+    mov x2, x21
+    bl SYM(doc_startup_failed)
     b 99f
 
 3:  // Validate metadata.json
@@ -5633,26 +5124,7 @@ dw_prepare_doctor_mutation:
     add x1, sp, #128
     bl SYM(doc_read_metadata_json)
     cbz x0, 4f
-    // metadata.json failed -> check JSON syntax error
-    add x0, x23, #(DWP_SU + SU_DIR)
-    ADDR x1, dw_s_metadata_json
-    add x2, sp, #192
-    bl dw_join_c
-    ldr x0, [sp, #192]
-    add x1, sp, #232
-    bl SYM(file_map)
-    cbnz x0, 97f
-    ldp x0, x1, [sp, #232]
-    add x2, sp, #248
-    add x3, sp, #272
-    bl SYM(jsonv_parse)
-    cbz x0, 97f
-    add x0, x23, #(DWP_SU + SU_DIR)
-    mov x1, x20
-    mov x2, #0
-    add x3, sp, #(272 + JVE_MSG)
-    bl dw_emit_bad_cfg_or_meta
-    b 99f
+    b 21b
 
 4:  // Resolve db_name & db_path
     cbz x22, 5f
@@ -9659,7 +9131,7 @@ dw_try_ws_for_undo:
     cset x2, ne
     add x3, sp, #184
     bl SYM(doc_config_says_no_db)
-    tbnz x0, #63, 97f
+    cbnz x0, 97f
 
     add x0, x20, #(DWP_SU + SU_DIR)
     add x1, sp, #96
@@ -15876,6 +15348,23 @@ dw_recollect_rpt:
     ldp x29, x30, [sp], #48
     ret
 
+// dw_look_again(as dw_recollect_rpt): behind a repair. What can't be inspected then must not look like a tracker without files: nothing more is
+// changed, and the program ends. Its locks end with it
+dw_look_again:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl dw_recollect_rpt
+    cbnz x0, 1f
+    ldp x29, x30, [sp], #16
+    ret
+1:  mov w0, #2
+    ADDR x1, dw_s_no_look
+    mov x2, #dw_s_no_look_len
+    bl SYM(write_all)
+    mov w0, #97
+    bl SYM(sys_exit)
+2:  b 2b
+
 // dw_run_repair_live(x0=flags, x1=cli_db_or_0, x2=LINE* line, x3=DW_PREP* prep, x4=STR* repo_root) -> exit status or NOT_MINE
 dw_run_repair_live:
     sub sp, sp, #1136
@@ -16032,7 +15521,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 102: // 4.2 merge artifacts
     mov x0, x21
@@ -16050,7 +15539,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 103: // 4.3 export hash cache
     mov x0, x21
@@ -16068,7 +15557,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 104: // 4.4 base_jsonl symlink
     mov x0, x21
@@ -16086,7 +15575,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 105: // 4.5 orphan tmp
     mov x0, x21
@@ -16104,7 +15593,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 106: // 4.6 jsonl trailing newline
     mov x0, x21
@@ -16121,7 +15610,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 107: // 4.7 jsonl UTF-8 BOM
     mov x0, x21
@@ -16138,7 +15627,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 108: // 4.8 jsonl CRLF
     mov x0, x21
@@ -16155,7 +15644,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 109: // 4.9 base_jsonl stale
     mov x0, x21
@@ -16173,7 +15662,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 110: // 4.10 jsonl world-writable
     mov x0, x21
@@ -16190,7 +15679,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 111: // 4.11 config.yaml secret mode
     mov x0, x21
@@ -16208,7 +15697,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 112: // 4.12 db sidecar modes
     mov x0, x21
@@ -16225,7 +15714,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 113: // 4.13 .beads/.gitignore
     mov x0, x21
@@ -16243,7 +15732,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 114: // 4.14 dirty_issues orphans
     mov x0, x21
@@ -16262,7 +15751,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 115: // 4.15 comments orphans
     mov x0, x21
@@ -16281,7 +15770,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 116: // 4.16 labels orphans
     mov x0, x21
@@ -16300,7 +15789,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 117: // 4.17 dependencies orphans
     mov x0, x21
@@ -16319,7 +15808,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 118: // 4.18 Replay-idempotence: if JSONL was mutated, reconcile export_hash_cache
     ldr x9, [sp, #(640 + ES_JL_BOM)]
@@ -16344,7 +15833,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #96
-    bl dw_recollect_rpt
+    bl dw_look_again
 
 20: // ---- 5. Post-early decision tree ----
     ldr x9, [sp, #(96 + RR_OK)]
@@ -16392,7 +15881,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #240
-    bl dw_recollect_rpt
+    bl dw_look_again
 
     // warning_repair_verified?
     mov x26, #0
@@ -16669,7 +16158,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #240
-    bl dw_recollect_rpt
+    bl dw_look_again
     ldr x9, [sp, #(240 + RR_OK)]
     cbz x9, 50f
     ldr x9, [sp, #(240 + RR_HAS_NON_OK)]
@@ -16851,7 +16340,7 @@ dw_run_repair_live:
     mov x1, x20
     ldr x2, [sp, #1080]
     add x3, sp, #240
-    bl dw_recollect_rpt
+    bl dw_look_again
 
     add x0, sp, #240
     bl dw_jsonl_rebuild_db_verified
@@ -22969,6 +22458,7 @@ dw_ct_16: .asciz "metadata"
 dw_ct_17: .asciz "sqlite_sequence"
 
 // Migrate-schema plan strings
+TEXT_LIT dw_s_no_look, "br: this port can't inspect the tracker after its first repairs. Nothing more was changed\n"
 TEXT_LIT dw_s_plan_note_nl, "database already has the current canonical schema; no migration is needed\n"
 dw_s_plan_j1:               .asciz "{\n  \"schema_version\": \"br.doctor.schema_migration.plan.v1\",\n  \"eligible\": false,\n  \"database_path\": "
 dw_s_plan_j2:               .asciz ",\n  \"from_version\": 19,\n  \"to_version\": 19,\n  \"raw_witness\": {\n    \"components\": [\n"
@@ -23106,7 +22596,6 @@ dw_s_undone_json:           .asciz "undone.json"
 dw_s_applied_json:          .asciz "applied.json"
 dw_s_msu_badid:             .asciz "invalid schema migration run id "
 dw_s_msu_noart:             .asciz "schema migration artifact does not exist: "
-dw_s_at_line:               .asciz " at line "
 dw_s_column:                .asciz " column "
 dw_s_miss_fld1:             .asciz "missing field `"
 dw_s_miss_fld2:             .asciz "` at line "
@@ -23175,7 +22664,6 @@ dw_s_colon_sp:              .asciz ": "
 dw_s_rbrace_nl:             .asciz "}\n"
 dw_s_empty_obj:             .asciz "{}"
 dw_s_config_yaml:           .asciz "config.yaml"
-dw_s_metadata_json:         .asciz "metadata.json"
 dw_s_write_lock:            .asciz ".write.lock"
 dw_s_dot_gitignore:         .asciz ".gitignore"
 dw_s_dot_doctor:            .asciz ".doctor"
@@ -23200,36 +22688,8 @@ dw_s_op_dbexec:             .asciz "db_exec"
 dw_s_sha256_pfx:            .asciz "sha256:"
 
 // YAML scan errors
-dw_s_yaml_flow1:            .asciz "did not find expected node content at line "
-dw_s_yaml_flow2:            .asciz ", while parsing a flow node"
-dw_s_yaml_map1:             .asciz "mapping values are not allowed in this context at line "
 
 // Bad config/metadata JSON report strings
-dw_s_bcm_open:              .asciz "{\"ok\":false,\"checks\":["
-dw_s_bcm_cfg_bad1:          .asciz "{\"name\":\"config.yaml\",\"status\":\"warn\",\"message\":"
-dw_s_bcm_cfg_m1:            .asciz "config.yaml is malformed YAML: "
-dw_s_bcm_cfg_m2:            .asciz ". Operator must fix manually; doctor never auto-rewrites config."
-dw_s_bcm_cfg_bad2:          .asciz ",\"details\":{\"path\":"
-dw_s_bcm_cfg_bad3:          .asciz ",\"parse_error\":"
-dw_s_bcm_cfg_bad4:          .asciz ",\"recommended_fix\":"
-dw_s_bcm_open_pfx:          .asciz "Open "
-dw_s_bcm_cfg_fix:           .asciz " in an editor and fix the YAML; see the parse_error field for the precise location."
-dw_s_bcm_cfg_ok1:           .asciz "{\"name\":\"config.yaml\",\"status\":\"ok\",\"message\":\"config.yaml parses cleanly ("
-dw_s_bcm_cfg_ok2:           .asciz " bytes)\",\"details\":{\"path\":"
-dw_s_bcm_cfg_ok3:           .asciz ",\"bytes\":"
-dw_s_bcm_cfg_ok4:           .asciz ",\"finding_id\":\"fm-configs-yaml-malformed\"}},"
-dw_s_bcm_cfg_abs:           .asciz "{\"name\":\"config.yaml\",\"status\":\"ok\",\"message\":\"No .beads/config.yaml present (project config is optional)\",\"details\":{\"finding_id\":\"fm-configs-yaml-malformed\"}},"
-dw_s_bcm_meta_abs:          .asciz "{\"name\":\"metadata.json\",\"status\":\"ok\",\"message\":\"No .beads/metadata.json present (br uses defaults: beads.db + issues.jsonl)\",\"details\":{\"finding_id\":\"fm-configs-metadata-json-stale\"}},"
-dw_s_bcm_meta_bad1:         .asciz "{\"name\":\"metadata.json\",\"status\":\"warn\",\"message\":"
-dw_s_bcm_meta_m1:           .asciz "metadata.json is malformed JSON: "
-dw_s_bcm_meta_bad2:         .asciz ",\"details\":{\"path\":"
-dw_s_bcm_meta_bad3:         .asciz ",\"reason\":\"parse_error\",\"parse_error\":"
-dw_s_bcm_meta_fix:          .asciz " in an editor and fix the JSON; see parse_error for the precise location."
-dw_s_bcm_meta_tail:         .asciz ",\"finding_id\":\"fm-configs-metadata-json-stale\"}},"
-dw_s_bcm_chk3_1:            .asciz "{\"name\":\"metadata\",\"status\":\"error\",\"message\":"
-dw_s_bcm_err_yaml:          .asciz "Failed to read metadata.json: YAML error: "
-dw_s_bcm_err_json:          .asciz "Failed to read metadata.json: JSON error: "
-dw_s_bcm_chk3_2:            .asciz ",\"details\":{\"finding_id\":\"fm-configs-metadata-json-stale\"}}]}\n"
 
 // Concurrency lost startup strings
 dw_s_refusing_sp:           .asciz "Refusing "
@@ -23496,7 +22956,6 @@ dw_s_uj_2:                  .asciz ",\n  \"run_dir\": "
 dw_s_uj_3a:                 .asciz ",\n  \"undo_run_id\": "
 dw_s_uj_3b_t:               .asciz ",\n  \"dry_run\": true,\n  \"steps\": "
 dw_s_uj_3b_f:               .asciz ",\n  \"dry_run\": false,\n  \"steps\": "
-dw_s_ru_j1:                 .asciz "{\n  \"run_id\": "
 dw_s_ru_j2:                 .asciz ",\n  \"undone_at\": "
 dw_s_uj_s1:                 .asciz "    {\n      \"path\": "
 dw_s_uj_s2:                 .asciz ",\n      \"op\": "

@@ -59,6 +59,7 @@ NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
 STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)")     # a process and its time in the name of a file, a file's age, a run of doctor
 HASH = re.compile(r'("(?:content_hash|plan_sha256)":"|\bplan_sha256=|--expect-plan-sha256 )[0-9a-f]{64}')          # over this run's dates, and over the inode of the file
+STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
@@ -276,11 +277,17 @@ def compare(port, words, base):
         read = lambda f: text_of(beads / f, mask)
         left[side] = {"files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
                       **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask), "more": {}}
+        others = {}
         for p in sorted(place.rglob("*")):                                      # other databases, and the trackers in other folders
             name = str(p.relative_to(place))
             if ".git/" in name or p.parent == beads and p.suffix != ".db" or name == ".beads/beads.db" or ENGINE.search(name) or not p.is_file():
                 continue
-            left[side]["more"][STAMP.sub("PID", name)] = tables_of(p, mask) if p.suffix == ".db" else mask(p.read_bytes().decode(errors="replace"))
+            content = tables_of(p, mask) if p.suffix == ".db" else mask(p.read_bytes().decode(errors="replace"))
+            if p.name == "actions.jsonl":                                       # when each step of a repair began and ended
+                content = STEP.sub(r"\1N", content)
+            others.setdefault(STAMP.sub("PID", name), []).append(content)
+        for name, all_so in others.items():                                     # two runs of doctor have one name then, and br's order of them is chance
+            left[side]["more"] |= {name + "'" * i: content for i, content in enumerate(sorted(all_so, key=repr))}
         (base / "at").rename(base / side)
         if names := new_ids(left[side], repr((text, later, words))):
             said[side], left[side] = renamed(said[side], names), renamed(left[side], names)

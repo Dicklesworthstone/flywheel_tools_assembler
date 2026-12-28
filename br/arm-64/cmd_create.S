@@ -390,6 +390,7 @@ TEXT_LIT c_e_actx_f1,       "agent-context: cannot read "
 TEXT_LIT c_e_actx_f2,       ": "
 TEXT_LIT c_e_actx_fj1,      "agent-context: JSON parse failed for "
 TEXT_LIT c_e_actx_fy1,      "agent-context: YAML parse failed for "
+TEXT_LIT c_e_actx_fy2,      "agent-context: YAML to JSON conversion failed for "
 TEXT_LIT c_e_actx_utf8,     "stream did not contain valid UTF-8"
 TEXT_LIT c_e_ve_open,       "Validation errors: ["
 TEXT_LIT c_e_ve_sep,        ", "
@@ -2480,19 +2481,24 @@ c_parse_agent_ctx:
     cbz x0, 9f
     mov x0, x26
     mov x1, x25
-    add x2, x20, #CV_ACTX_CANON
-    bl SYM(yaml_to_json)
-    cbz x0, .cpac_ok
-    mov x0, x26
-    mov x1, x25
-    add x2, sp, #128
-    bl SYM(yaml_diagnose_agent_ctx_err)
-    cbz x0, .cpac_nm
+    add x2, sp, #128                // the JSON, or what is wrong
+    bl SYM(yaml_json)
+    tbnz x0, #63, .cpac_nm
+    cbnz x0, 81f
+    ldp x9, x10, [sp, #128]
+    add x11, x20, #CV_ACTX_CANON
+    stp x9, x10, [x11]
+    b .cpac_ok
+81: mov x25, x0
     mov x0, #(4 * 16)
     bl SYM(arena_alloc)
     ADDR x9, c_e_actx_fy1
     mov x10, #c_e_actx_fy1_len
-    stp x9, x10, [x0]
+    cmp x25, #1
+    b.eq 82f
+    ADDR x9, c_e_actx_fy2
+    mov x10, #c_e_actx_fy2_len
+82: stp x9, x10, [x0]
     stp x21, x22, [x0, #16]
     ADDR x9, c_e_actx_f2
     mov x10, #c_e_actx_f2_len

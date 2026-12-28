@@ -2161,6 +2161,8 @@ cf_parse_to_map:
 1:  add x2, sp, #32
     bl SYM(yaml_parse)
     cbnz x0, 9f
+    bl SYM(yaml_has_tags)
+    cbnz x0, 9f
     ldr x9, [sp, #(32 + YN_KIND)]
     cbnz x9, 2f                     // YAML_NULL (empty/comments) -> empty map
     mov x0, x19

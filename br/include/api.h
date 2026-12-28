@@ -53,6 +53,7 @@ int64_t setup_open_base(SETUP *out);                             /* same as setu
 int64_t setup_open_fault(SETUP *out);                            /* same as setup_open with fault emission, without policy_setup_compat (for route-aware commands) */
 int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an explicit routed .beads directory (clears CLI/env db overrides, no policy_setup_compat) */
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
+int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for a folder that is known, quietly: 1: error_words says why */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
 int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
 int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command follows routes.jsonl / mayor/town.json, else 0 */
@@ -66,13 +67,17 @@ int64_t setup_cmd_is_write(int64_t cmd_id);                      /* 1 if the com
 typedef struct YAML_NODE { uint64_t kind; uint64_t data; uint64_t len; uint64_t flags; } YAML_NODE;
 typedef struct YAML_ENTRY { STR key; uint64_t is_str; uint64_t pad; YAML_NODE val; } YAML_ENTRY;
 typedef struct YAML_KV { STR key; STR val; } YAML_KV;
-int64_t yaml_parse(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 (serde_norway 0.9.42 subset) parser; 0 or -1 */
-int64_t yaml_parse_policy(const uint8_t *p, uint64_t n, YAML_NODE *out); /* YAML 1.2 parser keeping dup/non-str map keys for policy.yaml BTreeMaps; 0 or -1 */
+int64_t yaml_parse(const uint8_t *p, uint64_t n, YAML_NODE *out); /* yaml.S: a file of settings, as serde_norway 0.9.42 reads it; 0, or -1 if it is broken or that isn't sure */
+int64_t yaml_value(const uint8_t *p, uint64_t n, uint64_t tags, YAML_NODE *out, STR *err); /* the same with the crate's own words for an error: then 1. With tags they are nodes (yaml.h) */
+int64_t yaml_has_tags(void);                                     /* did the text read last have a scalar with a tag of its own? */
+int64_t yaml_typed(const uint8_t *p, uint64_t n, const uint64_t *shape, YAML_NODE *out, STR *err); /* the same as a type of br's own (YT_ in yaml.h), with serde's words */
+int64_t yaml_twice(const YAML_NODE *value);                       /* is there a map in it with a key twice? */
+int64_t policy_unknown(const uint8_t *p, uint64_t n, STR *out);   /* its keys that br doesn't know, sorted: out = {STR *, count}. 0, 1 if it isn't YAML, -1 */
+int64_t policy_tree(const uint8_t *p, uint64_t n, YAML_NODE *out, STR *err); /* policy.S: policy.yaml's text by yaml_typed: only the fields that br knows */
 uint64_t yaml_flatten(const YAML_NODE *doc, YAML_KV **out);      /* flattens Map/Scalar/Bool to dot-joined keys (as br's flatten_yaml) */
 int64_t yaml_is_int128_rejected(const uint8_t *p, uint64_t n);   /* 1 if 65..128-bit integer rejected by serde_norway, else 0 */
-int64_t yaml_diagnose_error(const uint8_t *p, uint64_t n, STR *out_msg); /* 1 if exact serde_yml YAML error diagnosed, else 0 */
-int64_t yaml_to_json(const uint8_t *p, uint64_t n, STR *out);    /* YAML 1.2 -> canonical JSON (yaml_json.S); 0 ok, -1 err */
-int64_t yaml_diagnose_agent_ctx_err(const uint8_t *p, uint64_t n, STR *out_msg); /* 1 if exact serde_yml error detail for agent-context YAML, else 0 */
+int64_t yaml_diagnose_error(const uint8_t *p, uint64_t n, STR *out_msg); /* 1 and the crate's words if this text isn't YAML, else 0 */
+int64_t yaml_json(const uint8_t *p, uint64_t n, STR *out);       /* yaml_json.S: YAML as JSON. 0, or 1 / 2 and the words of the YAML / JSON crate, or -1 */
 int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br normalizes a non-empty issue_prefix from p[0..n], else 0 */
 #define DB_PLACE_STANDARD 0
 #define DB_PLACE_NAMED    1
@@ -274,7 +279,6 @@ int64_t  policy_check_move(const POLICY *pol, const POLICY_MOVE_CTX *ctx, uint64
 uint64_t policy_allow_bypass(const POLICY *pol);                 /* 1 if allow_bypass (default 1), 0 if false */
 uint64_t policy_is_capturing(const POLICY *pol);                 /* 1 if close_policy.attribution.tier == "capture" */
 uint64_t policy_is_close_recorded(const POLICY *pol);            /* 1 if br writes close_metadata row */
-uint64_t policy_has_close_regex(const POLICY *pol);              /* 1 if require_close_reason.enabled && regex != null */
 int64_t  policy_check_close(const POLICY *pol, const POLICY_CLOSE_CTX *ctx, STR **bypassed_out, uint64_t *nbypassed_out); /* 0 ok, 4 POLICY_VIOLATION, or NOT_MINE */
 
 /* Workflow capacity (S95.5, S99.2: update, close, create, coordination, capacity) */
@@ -547,6 +551,9 @@ void err_jtext(const uint8_t *p, uint64_t n, STR *out);          /* JSON-quoted 
 void err_debug_quote(const uint8_t *p, uint64_t n, STR *out);    /* Rust {:?}-quoted string in arena */
 void err_ctx_object(const char *const *keys, const STR *json_vals, uint64_t count, STR *out); /* compact JSON object in arena */
 int64_t error_put(const char *code, const STR *parts, uint64_t nparts, const STR *hint, const STR *context); /* message = concat(parts); hint/context may be 0 */
+void error_quiet(uint64_t on);                                   /* 1: errors put nothing out, and only give their status and error_words. 0: as usual */
+void error_words(STR *words);                                    /* what the last error said of itself, without "Error: " and hints */
+int64_t regex_match(const uint8_t *pattern, uint64_t n, const uint8_t *text, uint64_t m); /* regex.S: 1 the crate regex finds a match, 0 none, NOT_MINE: a pattern that it refuses or that isn't here */
 int64_t error_put_retry(const char *code, const STR *msg, const STR *hint, const STR *context, int64_t retryable); /* retryable: -1 default, 0 false, 1 true */
 int64_t error_not_found(const uint8_t *id, uint64_t n, const STR *nearest, uint64_t nnearest); /* ISSUE_NOT_FOUND (status 3); pass 0, 0 for CLI br */
 int64_t error_ambiguous(const uint8_t *partial, uint64_t n, const STR *matches, uint64_t count); /* AMBIGUOUS_ID (status 3) */

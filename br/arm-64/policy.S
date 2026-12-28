@@ -7,6 +7,7 @@
 #include "line.h"
 #include "hold.h"
 #include "sysdef.h"
+#include "yaml.h"
 
 #define S_IFMT   0xF000
 #define S_IFDIR  0x4000
@@ -20,23 +21,6 @@
 #define p_io_utf8_len  34
 #define p_pv_hint_len  435
 #define p_cap_hint_len 95
-
-// YAML AST definitions (matching setup.S / api.h)
-#define YAML_NULL   0
-#define YAML_BOOL   1
-#define YAML_SCALAR 2
-#define YAML_SEQ    3
-#define YAML_MAP    4
-#define YN_KIND     0
-#define YN_DATA     8
-#define YN_LEN      16
-#define YN_FLAGS    24
-#define YN_SIZE     32
-#define YE_KEY_P    0
-#define YE_KEY_N    8
-#define YE_IS_STR   16
-#define YE_VAL      32
-#define YE_SIZE     64
 
 // JSONV definitions (matching jsonv.S / api.h)
 #define JV_STR      5
@@ -294,14 +278,12 @@
 #define POL_ALLOW_BYPASS    8
 #define POL_REQ_CLOSE_RSN   16
 #define POL_MIN_CLOSE_LEN   24
-#define POL_HAS_CLOSE_RE    32
 #define POL_REQ_ACCEPT      40
 #define POL_FORBID_SELF     48
 #define POL_FORBID_DEF      56
 #define POL_REQ_TYPED_REFS  64
 #define POL_IS_CAPTURING    72
 #define POL_HAS_WF_GATES    80
-#define POL_HAS_WF_OTHER    88
 #define POL_HAS_WF_CAP      96
 #define POL_STATUSES        104     // STR*, n
 #define POL_NSTATUSES       112
@@ -323,6 +305,7 @@
 #define POL_UNKNOWN         240     // STR*, n
 #define POL_NUNKNOWN        248
 #define POL_ABS_PATH        256     // STR (canonical policy.yaml path)
+#define POL_CLOSE_RE        272     // STR: the pattern of close reasons. Address 0: there is none
 #define POL_SIZE            288
 
 // Internal ROUTES structs
@@ -517,27 +500,38 @@ p_cmp_bytes:
 9:  mov x0, #1
     ret
 
-// p_strip_sp_tab(x0 = p, x1 = n) -> x0, x1 (leaf)
-p_strip_sp_tab:
-1:  cbz x1, 3f
+// p_strip(x0 = p, x1 = n) -> x0, x1: without White_Space at both ends, that of any script. Changes only x2 and x3 besides
+p_strip:
+    cbz x1, 1f
     ldrb w2, [x0]
-    cmp w2, #' '
-    b.eq 11f
-    cmp w2, #'\t'
-    b.ne 2f
-11: add x0, x0, #1
-    sub x1, x1, #1
-    b 1b
-2:  cbz x1, 3f
+    sub w2, w2, #0x21
+    cmp w2, #(0x7e - 0x21)
+    b.hi 2f
     sub x3, x1, #1
     ldrb w2, [x0, x3]
-    cmp w2, #' '
-    b.eq 21f
-    cmp w2, #'\t'
-    b.ne 3f
-21: sub x1, x1, #1
-    b 2b
-3:  ret
+    sub w2, w2, #0x21
+    cmp w2, #(0x7e - 0x21)
+    b.hi 2f
+1:  ret
+2:  stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x8, x9, [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    add x2, sp, #16
+    bl p_trim_uni
+    ldp x0, x1, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x8, x9, [sp, #64]
+    ldp x10, x11, [sp, #80]
+    ldp x12, x13, [sp, #96]
+    ldp x14, x15, [sp, #112]
+    ldp x29, x30, [sp], #128
+    ret
 
 // p_strip_ascii(x0 = p, x1 = n) -> x0, x1 (strips ' ', \t, \n, \v, \f, \r) (leaf)
 p_strip_ascii:
@@ -1666,6 +1660,10 @@ p_yaml_str_list:
 
 // p_split_arrow(x0 = p, x1 = n, x2 = STR *from_out, x3 = STR *to_out) -> 1 if "->" found, 0 else (leaf)
 p_split_arrow:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
     mov x4, #0
 1:  add x5, x4, #1
     cmp x5, x1
@@ -1678,59 +1676,25 @@ p_split_arrow:
     b.eq 3f
 2:  add x4, x4, #1
     b 1b
-3:  // from = strip_sp_tab(p[0..x4)), to = strip_sp_tab(p[x4+2..n))
-    mov x8, x0
-    mov x9, x1
-    mov x10, x2
-    mov x11, x3
+3:  mov x19, x2
+    mov x20, x3
+    add x21, x0, x4
+    add x21, x21, #2                // behind the arrow
+    sub x22, x1, x4
+    sub x22, x22, #2
     mov x1, x4
-    // strip from
-31: cbz x1, 33f
-    ldrb w6, [x0]
-    cmp w6, #' '
-    b.eq 32f
-    cmp w6, #'\t'
-    b.ne 33f
-32: add x0, x0, #1
-    sub x1, x1, #1
-    b 31b
-33: cbz x1, 35f
-    sub x12, x1, #1
-    ldrb w6, [x0, x12]
-    cmp w6, #' '
-    b.eq 34f
-    cmp w6, #'\t'
-    b.ne 35f
-34: sub x1, x1, #1
-    b 33b
-35: stp x0, x1, [x10]
-    // strip to
-    add x0, x8, x4
-    add x0, x0, #2
-    sub x1, x9, x4
-    sub x1, x1, #2
-36: cbz x1, 38f
-    ldrb w6, [x0]
-    cmp w6, #' '
-    b.eq 37f
-    cmp w6, #'\t'
-    b.ne 38f
-37: add x0, x0, #1
-    sub x1, x1, #1
-    b 36b
-38: cbz x1, 40f
-    sub x12, x1, #1
-    ldrb w6, [x0, x12]
-    cmp w6, #' '
-    b.eq 39f
-    cmp w6, #'\t'
-    b.ne 40f
-39: sub x1, x1, #1
-    b 38b
-40: stp x0, x1, [x11]
+    bl p_strip
+    stp x0, x1, [x19]
+    mov x0, x21
+    mov x1, x22
+    bl p_strip
+    stp x0, x1, [x20]
     mov x0, #1
-    ret
+    b 10f
 9:  mov x0, #0
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // p_is_field_word(x0 = p, x1 = n) -> 1 if known RequiredField, else 0
@@ -1913,7 +1877,7 @@ p_parse_prio_i32:
     ldr x2, [x0, #YN_FLAGS]
     cbnz x2, 9f                     // quoted "2" is invalid i32!
     ldp x0, x1, [x0, #YN_DATA]
-    bl p_strip_ascii
+    bl p_strip
     cbz x1, 9f
     ldrb w2, [x0]
     cmp w2, #'-'
@@ -2227,7 +2191,11 @@ p_walk_unknown:
     cmp w20, #PN_GATE_SPEC_LIST
     b.ne 10f
 1:  ldr x9, [x19, #YN_KIND]
-    cmp x9, #YAML_SEQ
+    cmp x9, #YAML_TAGGED
+    b.ne 16f
+    ldr x19, [x19, #YN_DATA]
+    b 1b
+16: cmp x9, #YAML_SEQ
     b.ne .pwu_ret
     mov w24, #PN_COND_GATE
     cmp w20, #PN_GATE_SPEC_LIST
@@ -2266,7 +2234,11 @@ p_walk_unknown:
 
 10: // Mapping node
     ldr x9, [x19, #YN_KIND]
-    cmp x9, #YAML_MAP
+    cmp x9, #YAML_TAGGED
+    b.ne 17f
+    ldr x19, [x19, #YN_DATA]
+    b 10b
+17: cmp x9, #YAML_MAP
     b.ne .pwu_ret
     ldp x25, x26, [x19, #YN_DATA]   // entries*, count
     mov x27, #0
@@ -2274,6 +2246,8 @@ p_walk_unknown:
     b.hs .pwu_ret
     lsl x9, x27, #6                 // idx * YE_SIZE (64)
     add x24, x25, x9                // YAML_ENTRY*
+    ldr x9, [x24, #YE_IS_STR]
+    cbz x9, 15f
     add x28, sp, #96
     stp xzr, xzr, [x28]
     str xzr, [x28, #16]
@@ -2800,7 +2774,7 @@ p_parse_required_fields:
     // Split raw key into from/to (trimmed)
     mov x0, x9
     mov x1, x10
-    bl p_strip_sp_tab
+    bl p_strip
     str x0, [sp, #136]
     str x1, [sp, #144]
     add x2, x28, #PF_FROM
@@ -3074,14 +3048,7 @@ p_parse_workflow_gates:
     b.hs 5f
     lsl x9, x23, #6
     add x24, x21, x9                // YAML_ENTRY*
-    ldp x0, x1, [x24, #YE_KEY_P]
-    bl SYM(k_ascii)
-    ldr x1, [x24, #YE_KEY_N]
-    cmp x0, x1
-    b.eq 10f
-    mov x9, #1
-    str x9, [x19, #POL_HAS_WF_OTHER]
-10: // Validate rule even if key has no "->" (e.g. closed: {require_all: [{}]})
+    // Validate rule even if key has no "->" (e.g. closed: {require_all: [{}]})
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     mov x25, x0                     // tmp POL_GRULE*
@@ -4066,7 +4033,7 @@ p_parse_workflow_capacity:
     stp x10, x11, [x0, #CSC_RAW]
     mov x0, x10
     mov x1, x11
-    bl p_strip_sp_tab
+    bl p_strip
     ldr x2, [sp, #136]
     add x2, x2, #CSC_KIND
     bl p_ascii_lower
@@ -4159,7 +4126,7 @@ p_cap_declared_has:
     mov x20, x1
     mov x0, x2
     mov x1, x3
-    bl p_strip_sp_tab
+    bl p_strip
     cbz x1, 8f
     mov x21, x0
     mov x22, x1
@@ -4284,7 +4251,7 @@ p_val_cap_statuses:
     lsl x9, x24, #5
     add x25, x19, x9                // cur CAP_STAT*
     ldp x0, x1, [x25, #CS_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     cbnz x1, 2f
     mov x0, x23
     ADDR x1, p_ce_st_empty
@@ -4316,7 +4283,7 @@ p_val_cap_statuses:
     lsl x9, x28, #5
     add x10, x19, x9
     ldp x0, x1, [x10, #CS_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     mov x2, x26
     mov x3, x27
     bl p_ascii_ci_eq
@@ -4381,7 +4348,7 @@ p_val_cap_groups:
     mov x9, #CG_SIZE
     madd x25, x24, x9, x19          // cur CAP_GRP*
     ldp x0, x1, [x25, #CG_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     cbnz x1, 2f
     mov x0, x23
     ADDR x1, p_ce_grp_empty
@@ -4397,7 +4364,7 @@ p_val_cap_groups:
     mov x9, #CG_SIZE
     madd x10, x28, x9, x19
     ldp x0, x1, [x10, #CG_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     mov x2, x26
     mov x3, x27
     bl p_ascii_ci_eq
@@ -4455,7 +4422,7 @@ p_val_cap_groups:
     str x28, [sp, #128]
     add x9, x27, x28, lsl #4
     ldp x0, x1, [x9]
-    bl p_strip_sp_tab
+    bl p_strip
     stp x0, x1, [sp, #136]
     mov x9, #0
 38: ldr x10, [sp, #128]
@@ -4464,7 +4431,7 @@ p_val_cap_groups:
     str x9, [sp, #152]
     add x11, x27, x9, lsl #4
     ldp x0, x1, [x11]
-    bl p_strip_sp_tab
+    bl p_strip
     ldp x2, x3, [sp, #136]
     bl p_ascii_ci_eq
     cbz x0, 381f
@@ -4607,7 +4574,7 @@ p_validate_workflow_capacity:
     mov x9, #CKV_SIZE
     madd x25, x24, x9, x22
     ldp x0, x1, [x25, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     cbnz x1, 12f
     mov x0, x21
     ADDR x1, p_ce_wt_type_empty
@@ -4621,7 +4588,7 @@ p_validate_workflow_capacity:
     mov x9, #CKV_SIZE
     madd x10, x28, x9, x22
     ldp x0, x1, [x10, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     mov x2, x26
     mov x3, x27
     bl p_ascii_ci_eq
@@ -4649,7 +4616,7 @@ p_validate_workflow_capacity:
     mov x9, #CKV_SIZE
     madd x25, x24, x9, x22
     ldp x0, x1, [x25, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     cbnz x1, 22f
     mov x0, x21
     ADDR x1, p_ce_wt_iss_empty
@@ -4665,7 +4632,7 @@ p_validate_workflow_capacity:
     b.hs 4f
     add x25, x22, x24, lsl #4
     ldp x0, x1, [x25]
-    bl p_strip_sp_tab
+    bl p_strip
     cbnz x1, 32f
     mov x0, x21
     ADDR x1, p_ce_prov_empty
@@ -4678,7 +4645,7 @@ p_validate_workflow_capacity:
     b.hs 34f
     add x10, x22, x28, lsl #4
     ldp x0, x1, [x10]
-    bl p_strip_sp_tab
+    bl p_strip
     mov x2, x26
     mov x3, x27
     bl p_ascii_ci_eq
@@ -4726,7 +4693,7 @@ p_validate_workflow_capacity:
     b.hs 55f
     add x9, x22, x25, lsl #4
     ldp x0, x1, [x9]
-    bl p_strip_sp_tab
+    bl p_strip
     cbz x1, 54f
     mov x26, x0
     mov x27, x1
@@ -4770,7 +4737,7 @@ p_validate_workflow_capacity:
     mov x9, #CA_SIZE
     madd x25, x24, x9, x22          // rule CAP_ADM*
     ldp x0, x1, [x25, #CA_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     cbnz x1, 61f
     mov x0, x21
     ADDR x1, p_ce_adm_empty
@@ -4784,7 +4751,7 @@ p_validate_workflow_capacity:
     mov x9, #CA_SIZE
     madd x10, x28, x9, x22
     ldp x0, x1, [x10, #CA_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     mov x2, x26
     mov x3, x27
     bl p_ascii_ci_eq
@@ -4908,7 +4875,7 @@ p_validate_workflow_capacity:
     madd x10, x28, x9, x26
     str x10, [sp, #184]
     ldp x0, x1, [x10, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     stp x0, x1, [sp, #192]
     mov x9, #0
 652: cmp x9, x28
@@ -4917,7 +4884,7 @@ p_validate_workflow_capacity:
     mov x11, #CKV_SIZE
     madd x12, x9, x11, x26
     ldp x0, x1, [x12, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     ldp x2, x3, [sp, #192]
     bl p_ascii_ci_eq
     cbz x0, 653f
@@ -4972,7 +4939,7 @@ p_validate_workflow_capacity:
     madd x10, x28, x9, x26
     str x10, [sp, #184]
     ldp x0, x1, [x10, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     stp x0, x1, [sp, #192]
     mov x9, #0
 662: cmp x9, x28
@@ -4981,7 +4948,7 @@ p_validate_workflow_capacity:
     mov x11, #CKV_SIZE
     madd x12, x9, x11, x26
     ldp x0, x1, [x12, #CKV_KEY]
-    bl p_strip_sp_tab
+    bl p_strip
     ldp x2, x3, [sp, #192]
     bl p_ascii_ci_eq
     cbz x0, 663f
@@ -5018,7 +4985,7 @@ p_validate_workflow_capacity:
     mov x13, #CG_SIZE
     madd x14, x9, x13, x12
     ldp x0, x1, [x14, #CG_NAME]
-    bl p_strip_sp_tab
+    bl p_strip
     ldp x2, x3, [sp, #192]
     bl p_ascii_ci_eq
     cbnz x0, 667f
@@ -5201,7 +5168,7 @@ p_push_allowed_list:
     ldp x29, x30, [sp], #64
     ret
 
-// p_validate_required_fields(x0 = POLICY *, x1 = emit) -> 0 ok, >0 err, NOT_MINE unsure
+// p_validate_required_fields(x0 = POLICY *, x1 = emit) -> 0 ok, >0 err
 p_validate_required_fields:
     stp x29, x30, [sp, #-144]!
     mov x29, sp
@@ -5228,23 +5195,8 @@ p_validate_required_fields:
     b.hs .pvrf_ok
     lsl x9, x25, #6
     add x26, x21, x9                // POL_FRULE*
-    // Reject non-printable-ASCII raw key (except '\t') as NOT_MINE (br trims in Unicode)
-    ldp x27, x28, [x26, #PF_RAW]
-    mov x9, #0
-11: cmp x9, x28
-    b.hs 12f
-    ldrb w10, [x27, x9]
-    cmp w10, #9
-    b.eq 111f
-    cmp w10, #32
-    b.lo .pvrf_nm
-    cmp w10, #127
-    b.hs .pvrf_nm
-111: add x9, x9, #1
-    b 11b
-12: mov x0, x27
-    mov x1, x28
-    bl p_strip_sp_tab
+    ldp x0, x1, [x26, #PF_RAW]
+    bl p_strip
     mov x27, x0                     // shown_p
     mov x28, x1                     // shown_n
     cbnz x28, 2f
@@ -5359,9 +5311,6 @@ p_validate_required_fields:
 
 .pvrf_ok:
     mov x0, #0
-    b .pvrf_ret
-.pvrf_nm:
-    mov x0, #NOT_MINE
     b .pvrf_ret
 .pvrf_err:
     cbz x20, .pvrf_q
@@ -5813,12 +5762,12 @@ p_parse_close_policy:
     ldr x10, [x9, #YN_KIND]
     cmp x10, #YAML_NULL
     b.ne 131f
-    str xzr, [x19, #POL_HAS_CLOSE_RE]
+    stp xzr, xzr, [x19, #POL_CLOSE_RE]
     b 14f
 131: cmp x10, #YAML_SCALAR
     b.ne 9f
-    mov x11, #1
-    str x11, [x19, #POL_HAS_CLOSE_RE]
+    ldp x10, x11, [x9, #YN_DATA]
+    stp x10, x11, [x19, #POL_CLOSE_RE]
 14: add x26, x26, #1
     b 11b
 
@@ -6140,3064 +6089,283 @@ p_new_empty_policy:
     ldp x29, x30, [sp], #32
     ret
 
-// ---- Serde Line/Col Policy Error Diagnostics (doctordb.rt + setup.rt S101.9/S101.10)
+// ---- What policy.yaml is made of (the types of close_policy.rs), for yaml_typed. The order of the fields is the one in serde's words
 
-// p_find_colon_line(x0 = p, x1 = n) -> x0 = colon index or -1 (outside quotes, followed by space/tab/EOL)
-p_find_colon_line:
-    mov x2, #0                      // i
-    mov w3, #0                      // quote
-1:  cmp x2, x1
-    b.hs 9f
-    ldrb w4, [x0, x2]
-    cbz w3, 2f
-    cmp w3, #'"'
-    b.ne 11f
-    cmp w4, #'\\'
-    b.ne 11f
-    add x2, x2, #2
-    b 1b
-11: cmp w4, w3
-    b.ne 13f
-    cmp w3, #'\''
-    b.ne 12f
-    add x5, x2, #1
-    cmp x5, x1
-    b.hs 12f
-    ldrb w6, [x0, x5]
-    cmp w6, #'\''
-    b.ne 12f
-    add x2, x2, #2
-    b 1b
-12: mov w3, #0
-13: add x2, x2, #1
-    b 1b
-2:  cmp w4, #'"'
-    b.eq 21f
-    cmp w4, #'\''
-    b.eq 21f
-    cmp w4, #'#'
-    b.ne 22f
-    cbz x2, 9f
-    sub x5, x2, #1
-    ldrb w6, [x0, x5]
-    cmp w6, #' '
-    b.eq 9f
-    cmp w6, #'\t'
-    b.eq 9f
-    b 13b
-21: mov w3, w4
-    b 13b
-22: cmp w4, #':'
-    b.ne 13b
-    add x5, x2, #1
-    cmp x5, x1
-    b.hs 8f
-    ldrb w6, [x0, x5]
-    cmp w6, #' '
-    b.eq 8f
-    cmp w6, #'\t'
-    b.eq 8f
-    cmp w6, #'\r'
-    b.eq 8f
-    b 13b
-8:  mov x0, x2
-    ret
-9:  mov x0, #-1
-    ret
+// policy_tree(x0 = p, x1 = n, x2 = YAML_NODE *to, x3 = STR *err) -> as yaml_typed: 0, 1 and serde's words, -1
+FN(policy_tree)
+    mov x4, x3
+    mov x3, x2
+    ADDR x2, pt_document
+    b SYM(yaml_typed)
+END(policy_tree)
 
-// p_strip_comment_line(x0 = p, x1 = n) -> x0 = p', x1 = n' (strips trailing # comment outside quotes, then spaces/tabs)
-p_strip_comment_line:
+// int64_t policy_unknown(const uint8_t *p, uint64_t n, STR *out): the keys of this text that br doesn't know, sorted, as {STR *, count}.
+// 0, or 1 if it isn't YAML as any value: a map that has a key twice isn't. -1 if that isn't sure
+FN(policy_unknown)
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..63] YAML_NODE, [sp, #64..79] STR, [sp, #80..111] PVEC
+    mov x19, x2
+    stp xzr, xzr, [x19]
+    stp xzr, xzr, [sp, #80]
+    stp xzr, xzr, [sp, #96]
     mov x2, #0
-    mov w3, #0
-1:  cmp x2, x1
-    b.hs 4f
-    ldrb w4, [x0, x2]
-    cbz w3, 2f
-    cmp w3, #'"'
-    b.ne 11f
-    cmp w4, #'\\'
-    b.ne 11f
-    add x2, x2, #2
-    b 1b
-11: cmp w4, w3
-    b.ne 13f
-    cmp w3, #'\''
-    b.ne 12f
-    add x5, x2, #1
-    cmp x5, x1
-    b.hs 12f
-    ldrb w6, [x0, x5]
-    cmp w6, #'\''
-    b.ne 12f
-    add x2, x2, #2
-    b 1b
-12: mov w3, #0
-13: add x2, x2, #1
-    b 1b
-2:  cmp w4, #'"'
-    b.eq 21f
-    cmp w4, #'\''
-    b.eq 21f
-    cmp w4, #'#'
-    b.ne 13b
-    cbz x2, 3f
-    sub x5, x2, #1
-    ldrb w6, [x0, x5]
-    cmp w6, #' '
-    b.eq 3f
-    cmp w6, #'\t'
-    b.eq 3f
-    b 13b
-21: mov w3, w4
-    b 13b
-3:  mov x1, x2
-4:  b p_strip_sp_tab
-
-// p_is_decimal_tok(x0 = p, x1 = n) -> 1 if -?(0|[1-9][0-9]*), else 0 (leaf)
-p_is_decimal_tok:
-    cbz x1, 9f
-    ldrb w2, [x0]
-    cmp w2, #'-'
-    b.ne 1f
-    add x0, x0, #1
-    sub x1, x1, #1
-1:  cbz x1, 9f
-    cmp x1, #1
-    b.ls 2f
-    ldrb w2, [x0]
-    cmp w2, #'0'
-    b.eq 9f
-2:  cbz x1, 8f
-    ldrb w2, [x0], #1
-    sub x1, x1, #1
-    sub w2, w2, #'0'
-    cmp w2, #9
-    b.hi 9f
-    b 2b
-8:  mov x0, #1
-    ret
-9:  mov x0, #0
-    ret
-
-// p_is_simple_float_tok(x0 = p, x1 = n) -> 1 if [0-9]+\.[0-9]+, else 0 (leaf)
-p_is_simple_float_tok:
-    mov x2, #0                      // saw_dot
-    mov x3, #0                      // before
-    mov x4, #0                      // after
-1:  cbz x1, 5f
-    ldrb w5, [x0], #1
-    sub x1, x1, #1
-    cmp w5, #'.'
-    b.ne 2f
-    cbnz x2, 9f
-    mov x2, #1
-    b 1b
-2:  sub w5, w5, #'0'
-    cmp w5, #9
-    b.hi 9f
-    cbnz x2, 3f
-    add x3, x3, #1
-    b 1b
-3:  add x4, x4, #1
-    b 1b
-5:  cbz x2, 9f
-    cbz x3, 9f
-    cbz x4, 9f
-    mov x0, #1
-    ret
-9:  mov x0, #0
-    ret
-
-// p_is_plain_tok(x0 = p, x1 = n) -> 1 if non-empty and first byte not YAML indicator/quote/space (leaf)
-p_is_plain_tok:
-    cbz x1, 9f
-    ldrb w2, [x0]
-    ADDR x3, p_plain_bad_marks
-1:  ldrb w4, [x3], #1
-    cbz w4, 8f
-    cmp w2, w4
-    b.eq 9f
-    b 1b
-8:  mov x0, #1
-    ret
-9:  mov x0, #0
-    ret
-
-// p_is_yaml_null_tok(x0 = p, x1 = n) -> 1 if ~ / null / Null / NULL (leaf)
-p_is_yaml_null_tok:
-    cmp x1, #1
-    b.ne 1f
-    ldrb w2, [x0]
-    cmp w2, #'~'
-    cset x0, eq
-    ret
-1:  cmp x1, #4
-    b.ne 9f
-    ldrb w2, [x0]
-    ldrb w3, [x0, #1]
-    ldrb w4, [x0, #2]
-    ldrb w5, [x0, #3]
-    cmp w2, #'n'
-    b.ne 2f
-    cmp w3, #'u'
-    b.ne 9f
-    cmp w4, #'l'
-    b.ne 9f
-    cmp w5, #'l'
-    cset x0, eq
-    ret
-2:  cmp w2, #'N'
-    b.ne 9f
-    cmp w3, #'u'
-    b.ne 3f
-    cmp w4, #'l'
-    b.ne 9f
-    cmp w5, #'l'
-    cset x0, eq
-    ret
-3:  cmp w3, #'U'
-    b.ne 9f
-    cmp w4, #'L'
-    b.ne 9f
-    cmp w5, #'L'
-    cset x0, eq
-    ret
-9:  mov x0, #0
-    ret
-
-// p_is_yaml_bool_tok(x0 = p, x1 = n) -> 1 if true/True/TRUE/false/False/FALSE
-p_is_yaml_bool_tok:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x0
-    mov x20, x1
-    ADDR x2, p_lit_true
-    bl p_memeq_c
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, p_lit_True
-    bl p_memeq_c
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, p_lit_TRUE
-    bl p_memeq_c
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, p_lit_false
-    bl p_memeq_c
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, p_lit_False
-    bl p_memeq_c
-    cbnz x0, 8f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, p_lit_FALSE
-    bl p_memeq_c
-    b 9f
-8:  mov x0, #1
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// p_is_text_word(x0 = p, x1 = n) -> 1 if starts with ASCII letter or '_' and plain and not null/bool
-p_is_text_word:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    mov x19, x0
-    mov x20, x1
-    cbz x20, 9f
-    ldrb w2, [x19]
-    cmp w2, #'_'
-    b.eq 1f
-    orr w3, w2, #0x20
-    sub w3, w3, #'a'
-    cmp w3, #25
-    b.hi 9f
-1:  mov x0, x19
-    mov x1, x20
-    bl p_is_plain_tok
-    cbz x0, 9f
-    mov x0, x19
-    mov x1, x20
-    bl p_is_yaml_null_tok
+    add x3, sp, #32
+    add x4, sp, #64
+    bl SYM(yaml_value)
     cbnz x0, 9f
-    mov x0, x19
-    mov x1, x20
-    bl p_is_yaml_bool_tok
-    cbnz x0, 9f
-    mov x0, #1
-    b 10f
-9:  mov x0, #0
-10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
-// p_push_scalar_desc(x0 = PVEC *buf, x1 = tok_p, x2 = tok_n): appends serde type description
-// (sequence, map, boolean `true`, integer `5`, unit value, or string "...")
-p_push_scalar_desc:
-    stp x29, x30, [sp, #-80]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0                     // buf
-    mov x20, x1                     // tok_p
-    mov x21, x2                     // tok_n
-    cbz x21, 5f
-    ldrb w9, [x20]
-    cmp w9, #'['
-    b.ne 1f
-    mov x0, x19
-    ADDR x1, p_sd_seq
-    bl p_buf_push_c
-    b 9f
-1:  cmp w9, #'{'
-    b.ne 2f
-    mov x0, x19
-    ADDR x1, p_sd_map
-    bl p_buf_push_c
-    b 9f
-2:  mov x0, x20
-    mov x1, x21
-    ADDR x2, p_lit_true
-    bl p_memeq_c
-    cbnz x0, 21f
-    mov x0, x20
-    mov x1, x21
-    ADDR x2, p_lit_false
-    bl p_memeq_c
-    cbz x0, 3f
-21: mov x0, x19
-    ADDR x1, p_sd_bool
-    bl p_buf_push_c
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    bl p_buf_push
-    mov x0, x19
-    mov w1, #'`'
-    bl p_buf_push_b
-    b 9f
-3:  mov x0, x20
-    mov x1, x21
-    bl p_is_yaml_null_tok
-    cbz x0, 4f
-    mov x0, x19
-    ADDR x1, p_sd_unit
-    bl p_buf_push_c
-    b 9f
-4:  ldrb w9, [x20]
-    cmp w9, #'"'
-    b.eq 45f
-    cmp w9, #'\''
-    b.eq 45f
-    // Check signed decimal integer
-    mov x0, x20
-    mov x1, x21
-    bl p_is_decimal_tok
-    cbz x0, 5f
-    mov x0, x19
-    ADDR x1, p_sd_int
-    bl p_buf_push_c
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    bl p_buf_push
-    mov x0, x19
-    mov w1, #'`'
-    bl p_buf_push_b
-    b 9f
-45: // Quoted string: strip outer quotes (unquoted inner via yaml_parse_policy)
-    add x2, sp, #48                 // YAML_NODE (32B)
-    mov x0, x20
-    mov x1, x21
-    bl SYM(yaml_parse_policy)
-    cbnz x0, 5f
-    ldr x9, [sp, #(48 + YN_KIND)]
-    cmp x9, #YAML_SCALAR
-    b.ne 5f
-    ldp x20, x21, [sp, #(48 + YN_DATA)]
-5:  // string <debug_quote>
-    mov x0, x19
-    ADDR x1, p_sd_str
-    bl p_buf_push_c
-    mov x0, x20
-    mov x1, x21
-    add x2, sp, #48
-    bl SYM(err_debug_quote)
-    mov x0, x19
-    ldp x1, x2, [sp, #48]
-    bl p_buf_push
-9:  ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
-    ret
-
-// p_unquote_key_tok(x0 = raw_p, x1 = raw_n, x2 = STR *out): parses single/double quoted or strips plain key
-p_unquote_key_tok:
-    stp x29, x30, [sp, #-80]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x21, x2
-    bl p_strip_sp_tab
-    mov x19, x0
-    mov x20, x1
-    cbz x20, 5f
-    ldrb w9, [x19]
-    cmp w9, #'"'
-    b.eq 1f
-    cmp w9, #'\''
-    b.ne 5f
-1:  mov x0, x19
-    mov x1, x20
-    add x2, sp, #48                 // YAML_NODE (32B)
-    bl SYM(yaml_parse_policy)
-    cbnz x0, 5f
-    ldr x9, [sp, #(48 + YN_KIND)]
-    cmp x9, #YAML_SCALAR
-    b.ne 5f
-    ldp x0, x1, [sp, #(48 + YN_DATA)]
-    stp x0, x1, [x21]
-    b 9f
-5:  stp x19, x20, [x21]
-9:  ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
-    ret
-
-// p_split_flow_items_pos(x0 = list_p, x1 = list_n, x2 = PVEC *out):
-// Splits "[a, b, ...]" on one line into entries of (u64 offset_in_list, STR raw_tok) [24 bytes each].
-// Returns 1 ok, 0 err.
-p_split_flow_items_pos:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    cmp x1, #2
-    b.lo 9f
-    ldrb w9, [x0]
-    cmp w9, #'['
-    b.ne 9f
-    sub x10, x1, #1
-    ldrb w9, [x0, x10]
-    cmp w9, #']'
-    b.ne 9f
-    mov x19, x0                     // list_p
-    mov x20, x10                    // end = n - 1
-    mov x21, x2                     // out PVEC*
-    mov x22, #1                     // start
-    mov x23, #1                     // at
-    mov x24, #0                     // depth
-    mov w25, #0                     // quote
-1:  cmp x23, x20
-    b.hs 5f
-    ldrb w26, [x19, x23]
-    cbz w25, 2f
-    cmp w25, #'"'
-    b.ne 11f
-    cmp w26, #'\\'
-    b.ne 11f
-    add x23, x23, #2
-    b 1b
-11: cmp w26, w25
-    b.ne 13f
-    cmp w25, #'\''
-    b.ne 12f
-    add x9, x23, #1
-    cmp x9, x20
-    b.hs 12f
-    ldrb w10, [x19, x9]
-    cmp w10, #'\''
-    b.ne 12f
-    add x23, x23, #2
-    b 1b
-12: mov w25, #0
-13: add x23, x23, #1
-    b 1b
-2:  cmp w26, #'"'
-    b.eq 21f
-    cmp w26, #'\''
-    b.eq 21f
-    cmp w26, #'['
-    b.eq 22f
-    cmp w26, #'{'
-    b.eq 22f
-    cmp w26, #']'
-    b.eq 23f
-    cmp w26, #'}'
-    b.eq 23f
-    cmp w26, #','
-    b.ne 13b
-    cbnz x24, 13b
-    // Emit item [start..at)
-    add x0, x19, x22
-    sub x1, x23, x22
-    bl p_strip_sp_tab
-    cbz x1, 9f
-    mov x27, x0
-    mov x28, x1
-    mov x0, x21
-    mov x1, #24
-    bl p_vec_push
-    sub x9, x27, x19                // offset in list
-    str x9, [x0]
-    stp x27, x28, [x0, #8]
-    add x22, x23, #1
-    b 13b
-21: mov w25, w26
-    b 13b
-22: add x24, x24, #1
-    b 13b
-23: cbz x24, 9f
-    sub x24, x24, #1
-    b 13b
-5:  cbnz w25, 9f
-    cbnz x24, 9f
-    cmp x23, x20
-    b.ne 9f
-    add x0, x19, x22
-    sub x1, x20, x22
-    bl p_strip_sp_tab
-    cbz x1, 8f
-    mov x27, x0
-    mov x28, x1
-    mov x0, x21
-    mov x1, #24
-    bl p_vec_push
-    sub x9, x27, x19
-    str x9, [x0]
-    stp x27, x28, [x0, #8]
-8:  mov x0, #1
-    b 10f
-9:  mov x0, #0
-10: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// p_diagnose_yaml_bytes(x0 = bytes_p, x1 = bytes_n, x2 = PVEC *out_msg) -> 1 found, 0 none
-// Exact port of doctordb.rt::diagnose_yaml_bytes (tab indent, mapping values not allowed,
-// duplicate top-level key, flow-collection key `[a]: x`/`{a}: x`).
-p_diagnose_yaml_bytes:
-    stp x29, x30, [sp, #-208]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..127]  = seen_top PVEC (STRs of top keys)
-    // [sp, #128..143] = cur_top_key STR
-    // [sp, #144..151] = dup_check (1/0)
-    // [sp, #152..159] = prev_plain_line (0 if none)
-    // [sp, #160..167] = prev_plain_col
-    // [sp, #168..175] = flow_doc (-1 unset, 0 false, 1 true)
-    // [sp, #176..183] = flow_depth
-    // [sp, #184..191] = flow_quote
-    // [sp, #192..207] = tmp STR
-    mov x19, x0                     // p
-    mov x20, x1                     // n
-    mov x21, x2                     // out_msg
-    // Skip UTF-8 BOM if present
-    cmp x20, #3
-    b.lo 0f
-    ldrb w9, [x19]
-    cmp w9, #0xEF
-    b.ne 0f
-    ldrb w9, [x19, #1]
-    cmp w9, #0xBB
-    b.ne 0f
-    ldrb w9, [x19, #2]
-    cmp w9, #0xBF
-    b.ne 0f
-    add x19, x19, #3
-    sub x20, x20, #3
-0:  add x9, sp, #96
-    stp xzr, xzr, [x9]
-    str xzr, [x9, #16]
-    stp xzr, xzr, [sp, #128]
-    mov x9, #1
-    str x9, [sp, #144]              // dup_check = 1
-    stp xzr, xzr, [sp, #152]        // prev_plain = none
-    mov x9, #-1
-    str x9, [sp, #168]              // flow_doc = -1
-    stp xzr, xzr, [sp, #176]        // flow_depth=0, flow_quote=0
-    mov x22, #0                     // line_no
-    add x23, x19, x20               // end
-
-.pdy_line:
-    cmp x19, x23
-    b.hs .pdy_none
-    add x22, x22, #1
-    // Find '\n'
-    mov x0, x19
-    sub x1, x23, x19
-    bl SYM(k_line)
-    mov x24, x19                    // line_p
-    mov x25, x0                     // line_n
-    add x19, x19, x0
-    cmp x19, x23
-    b.hs 1f
-    add x19, x19, #1                // skip '\n'
-1:  // Strip trailing '\r'
-    cbz x25, 11f
-    sub x9, x25, #1
-    ldrb w10, [x24, x9]
-    cmp w10, #'\r'
-    b.ne 11f
-    sub x25, x25, #1
-11: // Count leading spaces -> x26 = indent
-    mov x26, #0
-12: cmp x26, x25
-    b.hs 13f
-    ldrb w9, [x24, x26]
-    cmp w9, #' '
-    b.ne 13f
-    add x26, x26, #1
-    b 12b
-13: // Check flow_doc tracking
-    ldr x9, [sp, #176]              // flow_depth
-    ldr x10, [sp, #184]             // flow_quote
-    orr x27, x9, x10                // starts_inside != 0
-    ldr x11, [sp, #168]             // flow_doc
-    cmn x11, #1
-    b.ne 14f
-    cmp x26, x25
-    b.hs 14f
-    ldrb w12, [x24, x26]
-    cmp w12, #'#'
-    b.eq 14f
-    mov x11, #0
-    cbnz x26, 131f
-    cmp w12, #'{'
-    b.eq 130f
-    cmp w12, #'['
-    b.ne 131f
-130: mov x11, #1
-131: str x11, [sp, #168]
-14: cmp x11, #1
-    b.ne 15f
-    // Advance flow depth/quote across line
-    mov x12, x26
-    ldr x9, [sp, #176]
-    ldr x10, [sp, #184]
-141: cmp x12, x25
-    b.hs 148f
-    ldrb w13, [x24, x12]
-    cbz x10, 143f
-    cmp x10, #'"'
-    b.ne 142f
-    cmp w13, #'\\'
-    b.ne 142f
-    add x12, x12, #2
-    b 141b
-142: cmp w13, w10
-    b.ne 147f
-    cmp x10, #'\''
-    b.ne 1421f
-    add x14, x12, #1
-    cmp x14, x25
-    b.hs 1421f
-    ldrb w15, [x24, x14]
-    cmp w15, #'\''
-    b.ne 1421f
-    add x12, x12, #2
-    b 141b
-1421: mov x10, #0
-    b 147f
-143: cmp w13, #'"'
-    b.eq 144f
-    cmp w13, #'\''
-    b.eq 144f
-    cmp w13, #'#'
-    b.ne 145f
-    cbz x12, 148f
-    sub x14, x12, #1
-    ldrb w15, [x24, x14]
-    cmp w15, #' '
-    b.eq 148f
-    cmp w15, #'\t'
-    b.eq 148f
-    b 147f
-144: uxtw x10, w13
-    b 147f
-145: cmp w13, #'{'
-    b.eq 1451f
-    cmp w13, #'['
-    b.ne 146f
-1451: add x9, x9, #1
-    b 147f
-146: cmp w13, #'}'
-    b.eq 1461f
-    cmp w13, #']'
-    b.ne 147f
-1461: cbz x9, 147f
-    sub x9, x9, #1
-147: add x12, x12, #1
-    b 141b
-148: str x9, [sp, #176]
-    str x10, [sp, #184]
-15: cbnz x27, .pdy_line
-
-    // Tab indentation error?
-    cmp x26, x25
-    b.hs .pdy_line
-    ldrb w9, [x24, x26]
-    cmp w9, #'\t'
-    b.ne 2f
-    add x27, x26, #1                // col
-    ldr x9, [sp, #152]              // prev_plain_line
-    cbz x9, 16f
-    mov x0, x21
-    ADDR x1, p_ye_tab_plain1
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x22
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x27
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_tab_plain2
-    bl p_buf_push_c
-    mov x0, x21
-    ldr x1, [sp, #152]
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    ldr x1, [sp, #160]
-    bl p_buf_push_u64
-    b .pdy_found
-16: mov x0, x21
-    ADDR x1, p_ye_tab_tok1
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x22
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x27
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_tab_tok2
-    bl p_buf_push_c
-    b .pdy_found
-
-2:  // content = line[indent..line_n)
-    add x27, x24, x26               // content_p
-    sub x28, x25, x26               // content_n
-    ldrb w9, [x27]
-    cmp w9, #'#'
-    b.ne 21f
-    str xzr, [sp, #152]
-    b .pdy_line
-21: // Check --- / ... at indent 0
-    cbnz x26, 22f
-    mov x0, x27
-    mov x1, x28
-    ADDR x2, p_lit_docstart
-    bl p_starts_c
-    cbnz x0, 211f
-    mov x0, x27
-    mov x1, x28
-    ADDR x2, p_lit_docend
-    bl p_starts_c
-    cbz x0, 22f
-211: str xzr, [sp, #144]            // dup_check = 0
-22: // Sequence item?
-    ldrb w9, [x27]
-    cmp w9, #'-'
-    b.ne 23f
-    cmp x28, #1
-    b.eq 221f
-    ldrb w10, [x27, #1]
-    cmp w10, #' '
-    b.eq 221f
-    cmp w10, #'\t'
-    b.ne 23f
-221: str xzr, [sp, #152]
-    b .pdy_line
-23: // Flow collection key (`[a]: x` or `{a}: x`) vs flow collection value (`{require_all: [...]}`)
-    ldrb w9, [x27]
-    cmp w9, #'['
-    b.eq 231f
-    cmp w9, #'{'
-    b.ne 3f
-231: // Find matching close bracket; if followed by ':' + (space/tab/EOL), it's a flow key -> invalid field identifier!
-    mov x0, x27
-    mov x1, x28
-    bl p_find_colon_line
-    tbnz x0, #63, 239f
-    // Check if the byte before ':' is ']' or '}'
-    mov x10, x0
-    cbz x10, 239f
-    sub x11, x10, #1
-    ldrb w12, [x27, x11]
-    ldrb w13, [x27]
-    cmp w13, #'['
-    b.ne 232f
-    cmp w12, #']'
-    b.ne 239f
-    ADDR x14, p_sd_seq
-    b 233f
-232: cmp w12, #'}'
-    b.ne 239f
-    ADDR x14, p_sd_map
-233: // Emit "<top_key>: invalid type: <seq|map>, expected field identifier at line L column C" (if indent>0 and top_key set)
-    str x14, [sp, #192]
-    cbz x26, 234f
-    ldr x9, [sp, #136]
-    cbz x9, 234f
-    mov x0, x21
-    ldp x1, x2, [sp, #128]
-    bl p_buf_push
-    mov x0, x21
-    ADDR x1, p_lit_colon_sp
-    bl p_buf_push_c
-234: mov x0, x21
-    ADDR x1, p_ye_inv_type
-    bl p_buf_push_c
-    mov x0, x21
-    ldr x1, [sp, #192]
-    bl p_buf_push_c
-    mov x0, x21
-    ADDR x1, p_ye_exp_ident
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x22
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    add x1, x26, #1
-    bl p_buf_push_u64
-    b .pdy_found
-239: str xzr, [sp, #152]
-    b .pdy_line
-
-3:  // Block mapping line: find colon
-    mov x0, x27
-    mov x1, x28
-    bl p_find_colon_line
-    tbnz x0, #63, 39f
-    str x0, [sp, #192]              // colon pos c
-    // Unquote key -> sp+192? No, save c in x25 (line_n no longer needed)!
-    mov x25, x0                     // c
-    mov x0, x27
-    mov x1, x25
-    add x2, sp, #192                // key STR
-    bl p_unquote_key_tok
-    cbnz x26, 31f
-    ldp x9, x10, [sp, #192]
-    stp x9, x10, [sp, #128]         // cur_top_key
-31: // Value after colon
-    add x9, x25, #1
-    add x0, x27, x9                 // after_p
-    sub x1, x28, x9                 // after_n
-    mov x10, #0                     // ws
-32: cmp x10, x1
-    b.hs 33f
-    ldrb w11, [x0, x10]
-    cmp w11, #' '
-    b.ne 33f
-    add x10, x10, #1
-    b 32b
-33: add x11, x26, x25
-    add x11, x11, #1
-    add x11, x11, x10
-    add x11, x11, #1                // val_col (1-based)
-    str x11, [sp, #160]
-    add x0, x0, x10
-    sub x1, x1, x10
-    bl p_strip_comment_line
-    cbz x1, 35f
-    ldrb w9, [x0]
-    cmp w9, #'['
-    b.eq 35f
-    cmp w9, #'{'
-    b.eq 35f
-    cmp w9, #'"'
-    b.eq 35f
-    cmp w9, #'\''
-    b.eq 35f
-    cmp w9, #'|'
-    b.eq 35f
-    cmp w9, #'>'
-    b.eq 35f
-    // Check nested colon in plain value -> "mapping values are not allowed in this context at line L column C"
-    bl p_find_colon_line
-    tbnz x0, #63, 34f
-    ldr x11, [sp, #160]
-    add x25, x11, x0                // col2
-    mov x0, x21
-    ADDR x1, p_ye_mapval1
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x22
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x25
-    bl p_buf_push_u64
-    b .pdy_found
-34: str x22, [sp, #152]             // prev_plain = (line_no, val_col)
-    b 36f
-35: str xzr, [sp, #152]
-36: // Duplicate top-level key check (indent == 0 && dup_check)
-    cbnz x26, .pdy_line
-    ldr x9, [sp, #144]
-    cbz x9, .pdy_line
-    ldp x0, x1, [sp, #192]
-    bl p_is_text_word
-    cbz x0, 38f
-    ldp x24, x25, [sp, #96]         // seen_top ptr, cnt
-    mov x26, #0
-37: cmp x26, x25
-    b.hs 375f
-    add x9, x24, x26, lsl #4
-    ldp x0, x1, [x9]
-    ldp x2, x3, [sp, #192]
-    bl p_memeq
-    cbz x0, 371f
-    mov x0, x21
-    ADDR x1, p_ye_dupkey1
-    bl p_buf_push_c
-    mov x0, x21
-    ldp x1, x2, [sp, #192]
-    bl p_buf_push
-    mov x0, x21
-    mov w1, #'"'
-    bl p_buf_push_b
-    b .pdy_found
-371: add x26, x26, #1
-    b 37b
-375: add x0, sp, #96
-    mov x1, #16
-    bl p_vec_push
-    ldp x9, x10, [sp, #192]
-    stp x9, x10, [x0]
-    b .pdy_line
-38: str xzr, [sp, #144]
-    b .pdy_line
-39: str xzr, [sp, #152]
-    b .pdy_line
-
-.pdy_found:
-    mov x0, #1
-    b .pdy_ret
-.pdy_none:
+    add x0, sp, #32
+    mov w1, #PN_DOCUMENT
+    ADDR x2, p_lit_empty
+    mov x3, #0
+    add x4, sp, #80
+    bl p_walk_unknown
+    ldp x0, x1, [sp, #80]
+    bl p_sort_dedup_strs
+    ldr x9, [sp, #80]
+    stp x9, x0, [x19]
     mov x0, #0
-.pdy_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #208
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #128
     ret
+END(policy_unknown)
 
-// p_check_top_lines(x0 = bytes_p, x1 = bytes_n, x2 = PVEC *out_msg, x3 = u64 *line_out) -> 1 found, 0 none
-// Checks top-level close_policy / workflow / allow_bypass wrong scalar/seq types.
-p_check_top_lines:
+// p_gate_value(x0 = const YAML_NODE *value, x1 = YAML_NODE *to, x2 = STR *err) -> 0, or 1 and br's words: a gate is a name, or a map with min_reviewers.
+// The name comes as a text, the other as a map with this one number
+p_gate_value:
     stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    mov x19, x0
-    add x20, x0, x1                 // end
-    mov x21, x2                     // out_msg
-    mov x22, x3                     // line_out
-    mov x23, #0                     // line_no
-    str xzr, [sp, #120]             // in_workflow (1 if currently under top-level `workflow:`)
-1:  cmp x19, x20
-    b.hs 9f
-    add x23, x23, #1
-    mov x0, x19
-    sub x1, x20, x19
-    bl SYM(k_line)
-    mov x24, x19                    // line_p
-    mov x25, x0                     // line_n
-    add x19, x19, x0
-    cmp x19, x20
-    b.hs 11f
-    add x19, x19, #1
-11: cbz x25, 1b
-    sub x9, x25, #1
-    ldrb w10, [x24, x9]
-    cmp w10, #'\r'
-    b.ne 12f
-    sub x25, x25, #1
-    cbz x25, 1b
-12: // Measure leading spaces (indent)
-    mov x10, #0
-121: cmp x10, x25
-    b.hs 1b
-    ldrb w9, [x24, x10]
-    cmp w9, #' '
-    b.ne 122f
-    add x10, x10, #1
-    b 121b
-122: cmp w9, #'#'
-    b.eq 1b
-    cbz x10, 125f
-    // Indented line: check flow-collection key (`[...]:` / `{...}:`) or `strict: <non-bool>` directly under `workflow:`
-    ldr x11, [sp, #120]
-    cbz x11, 1b
-    cmp x10, #2
-    b.ne 1b
-    cmp w9, #'['
-    b.eq 123f
-    cmp w9, #'{'
-    b.ne 124f
-123: // Indented flow key under workflow: if line has `:` after closing bracket -> invalid type: sequence/map, expected field identifier
-    add x0, x24, x10
-    sub x1, x25, x10
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x26, #3                     // col = indent + 1
-    str x26, [sp, #96]
-    mov x0, x21
-    ADDR x1, p_top_wf_pfx
-    bl p_buf_push_c
-    ldrb w9, [x24, #2]
-    ADDR x1, p_top_flow_seq
-    cmp w9, #'['
-    b.eq 1231f
-    ADDR x1, p_top_flow_map
-1231: mov x0, x21
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x23
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    ldr x1, [sp, #96]
-    bl p_buf_push_u64
-    str x23, [x22]
-    mov x0, #1
-    b 10f
-124: // Check `workflow.strict: <non-bool>` (indent is always 2 here)
-    add x0, x24, #2
-    sub x1, x25, #2
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    add x26, x0, #2                 // colon pos from line start
-    add x0, x24, #2
-    sub x1, x26, #2
-    bl p_strip_ascii
-    ADDR x2, p_lit_strict
-    bl p_memeq_c
-    cbz x0, 1b
-    add x9, x26, #1
-    add x0, x24, x9
-    sub x1, x25, x9
-    mov x10, #0
-1241: cmp x10, x1
-    b.hs 1b
-    ldrb w11, [x0, x10]
-    cmp w11, #' '
-    b.ne 1242f
-    add x10, x10, #1
-    b 1241b
-1242: add x11, x26, #1
-    add x11, x11, x10
-    add x11, x11, #1
-    str x11, [sp, #96]
-    add x0, x0, x10
-    sub x1, x1, x10
-    bl p_strip_comment_line
-    cbz x1, 1b
-    mov x27, x0
-    mov x28, x1
-    bl p_is_yaml_null_tok
-    cbnz x0, 1b
-    mov x0, x27
-    mov x1, x28
-    bl p_is_yaml_bool_tok
-    cbnz x0, 1b
-    ADDR x0, p_lit_wf_strict
-    mov x1, #15
-    stp x0, x1, [sp, #104]
-    ADDR x26, p_top_exp_ab
-    b 5f
-125: // Top-level (indent 0): check flow-collection key (`[a]: x` / `{a}: x`) if not full flow doc `{...}` without trailing `: `
-    str xzr, [sp, #120]
-    cmp w9, #'['
-    b.eq 126f
-    cmp w9, #'{'
-    b.ne 127f
-126: mov x0, x24
-    mov x1, x25
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    // Check if the matching `]`/`}` comes BEFORE `:` (flow key!)
-    ldrb w9, [x24]
-    mov w10, #']'
-    cmp w9, #'['
-    b.eq 1261f
-    mov w10, #'}'
-1261: mov x11, #1
-    mov x12, #0
-1262: cmp x11, x25
-    b.hs 1b
-    ldrb w13, [x24, x11]
-    cmp w13, w10
-    b.ne 1263f
-    add x12, x11, #1
-    b 1264f
-1263: add x11, x11, #1
-    b 1262b
-1264: cmp x12, x25
-    b.hs 1b
-    ldrb w13, [x24, x12]
-    cmp w13, #':'
-    b.ne 1b
-    ADDR x1, p_top_flow_seq
-    cmp w9, #'['
-    b.eq 1265f
-    ADDR x1, p_top_flow_map
-1265: mov x0, x21
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x23
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, #1
-    bl p_buf_push_u64
-    str x23, [x22]
-    mov x0, #1
-    b 10f
-127: mov x0, x24
-    mov x1, x25
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x26, x0                     // colon pos
-    // Track if top-level key is `workflow`
-    mov x0, x24
-    mov x1, x26
-    bl p_strip_ascii
-    stp x0, x1, [sp, #104]
-    ADDR x2, p_lit_workflow
-    bl p_memeq_c
-    cbz x0, 128f
-    mov x9, #1
-    str x9, [sp, #120]
-128: // val after colon
-    add x9, x26, #1
-    add x0, x24, x9
-    sub x1, x25, x9
-    mov x10, #0
-13: cmp x10, x1
-    b.hs 14f
-    ldrb w11, [x0, x10]
-    cmp w11, #' '
-    b.ne 14f
-    add x10, x10, #1
-    b 13b
-14: add x11, x26, #1
-    add x11, x11, x10
-    add x11, x11, #1                // val_col (1-based)
-    str x11, [sp, #96]
-    add x0, x0, x10
-    sub x1, x1, x10
-    bl p_strip_comment_line
-    cbz x1, 1b
-    mov x27, x0                     // val_p
-    mov x28, x1                     // val_n
-    ldrb w9, [x27]
-    cmp w9, #'{'
-    b.eq 1b
-    mov x0, x27
-    mov x1, x28
-    bl p_is_yaml_null_tok
-    cbnz x0, 1b
-    // Check key
-    ldp x0, x1, [sp, #104]
-    ADDR x2, p_lit_close_policy
-    bl p_memeq_c
-    cbz x0, 2f
-    ADDR x26, p_top_exp_cp
-    b 5f
-2:  ldp x0, x1, [sp, #104]
-    ADDR x2, p_lit_workflow
+    // [sp, #80..111] = PVEC of the words
+    mov x19, x1
+    mov x20, x2
+    ldr x9, [x0, #YN_KIND]
+    ldp x21, x22, [x0, #YN_DATA]
+    ldr x10, [x0, #YN_FLAGS]
+    ADDR x1, pt_no_variant
+    cmp x9, #YAML_MAP
+    b.eq 1f
+    cmp x9, #YAML_SCALAR
+    b.ne 8f
+    cbz x10, 8f
+    stp x9, x21, [x19]
+    stp x22, x10, [x19, #YN_LEN]
+    mov x0, #0
+    b 9f
+1:  mov x23, x21
+    mov x24, x22
+    mov x25, #0                     // the number of reviewers
+    mov x26, #0                     // the smallest key
+2:  cbz x24, 4f
+    ldr x9, [x23, #YE_IS_STR]
+    ADDR x1, pt_no_variant
+    cbz x9, 8f
+    add x0, x23, #YE_VAL            // a map in it would refuse a key twice
+    bl SYM(yaml_twice)
+    ADDR x1, pt_no_variant
+    cbnz x0, 8f
+    cbz x26, 21f
+    add x0, x23, #YE_KEY_P
+    add x1, x26, #YE_KEY_P
+    bl SYM(k_compare)
+    tbz x0, #63, 22f
+21: mov x26, x23
+22: ldp x0, x1, [x23, #YE_KEY_P]
+    ADDR x2, p_lit_min_rev
     bl p_memeq_c
     cbz x0, 3f
-    ADDR x26, p_top_exp_wf
-    b 5f
-3:  ldp x0, x1, [sp, #104]
-    ADDR x2, p_lit_allow_bypass
-    bl p_memeq_c
-    cbz x0, 1b
-    mov x0, x27
-    mov x1, x28
-    bl p_is_yaml_bool_tok
-    cbnz x0, 1b
-    ADDR x26, p_top_exp_ab
-5:  // Found top-level type error!
+    add x25, x23, #YE_VAL           // the last one counts
+3:  add x23, x23, #YE_SIZE
+    sub x24, x24, #1
+    b 2b
+4:  cbz x25, 6f
+    ADDR x1, pt_not_whole
+    ldr x9, [x25, #YN_KIND]
+    cmp x9, #YAML_SCALAR
+    b.ne 8f
+    ldr x9, [x25, #YN_FLAGS]
+    cbnz x9, 8f
+    ldp x10, x11, [x25, #YN_DATA]
+    mov x12, #0
+    mov x13, #10
+5:  cbz x11, 51f
+    ldrb w9, [x10], #1
+    sub x11, x11, #1
+    sub w9, w9, #'0'
+    cmp w9, #9
+    b.hi 8f
+    madd x12, x12, x13, x9
+    b 5b
+51: ADDR x1, pt_too_large
+    lsr x12, x12, #32
+    cbnz x12, 8f
+    mov x0, #YE_SIZE
+    bl SYM(arena_alloc)
+    ADDR x9, p_lit_min_rev
+    mov x10, #13
+    stp x9, x10, [x0, #YE_KEY_P]
+    mov x9, #1
+    str x9, [x0, #YE_IS_STR]
+    ldp x9, x10, [x25]
+    stp x9, x10, [x0, #YE_VAL]
+    ldp x9, x10, [x25, #16]
+    stp x9, x10, [x0, #(YE_VAL + 16)]
+    mov x9, #YAML_MAP
+    stp x9, x0, [x19]
+    mov x9, #1
+    stp x9, xzr, [x19, #YN_LEN]
+    mov x0, #0
+    b 9f
+6:  ADDR x1, pt_empty_gate
+    cbz x26, 8f
+    add x21, sp, #80
+    stp xzr, xzr, [x21]
+    stp xzr, xzr, [x21, #16]
     mov x0, x21
-    ldp x1, x2, [sp, #104]
+    ADDR x1, pt_new_gate_key
+    bl p_buf_push_c
+    mov x0, x21
+    ldp x1, x2, [x26, #YE_KEY_P]
     bl p_buf_push
     mov x0, x21
-    ADDR x1, p_top_inv
-    bl p_buf_push_c
+    ADDR x1, pt_new_gate_wants
+    b 81f
+8:  add x21, sp, #80
+    stp xzr, xzr, [x21]
+    stp xzr, xzr, [x21, #16]
     mov x0, x21
-    mov x1, x27
-    mov x2, x28
-    bl p_push_scalar_desc
-    mov x0, x21
-    mov x1, x26
-    bl p_buf_push_c
-    mov x0, x21
-    mov x1, x23
-    bl p_buf_push_u64
-    mov x0, x21
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x21
-    ldr x1, [sp, #96]
-    bl p_buf_push_u64
-    str x23, [x22]
+81: bl p_buf_push_c
+    ldp x9, x10, [x21, #PV_PTR]
+    stp x9, x10, [x20]
     mov x0, #1
-    b 10f
-9:  mov x0, #0
-10: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
+9:  ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #128
     ret
 
-// p_diagnose_req_fields_fault(x0 = bytes_p, x1 = bytes_n, x2 = PVEC *out_msg, x3 = u64 *line_out) -> 1 found, 0 none
-// S101.9: locates first invalid item or non-sequence value inside block workflow.required_fields,
-// outputting exact `workflow.required_fields.<key>[<idx>]: <words> at line L column C`.
-p_diagnose_req_fields_fault:
-    stp x29, x30, [sp, #-240]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..127]  = flow_items PVEC (24B items)
-    // [sp, #128..143] = cur_key STR
-    // [sp, #144..151] = out_msg PVEC*
-    // [sp, #152..159] = line_out u64*
-    // [sp, #160..167] = state (0=top, 1=in_wf, 2=in_rf, 3=in_rule_block)
-    // [sp, #168..175] = wf_child_indent (-1 unset)
-    // [sp, #176..183] = rf_entry_indent (-1 unset)
-    // [sp, #184..191] = block_seq_indent (-1 unset)
-    // [sp, #192..199] = block_seq_idx
-    // [sp, #200..231] = tmp YAML_NODE (32B)
-    // [sp, #232..239] = tmp save
-    mov x19, x0                     // p
-    add x20, x0, x1                 // end
-    str x2, [sp, #144]
-    str x3, [sp, #152]
-    // Skip BOM: if BOM at byte 0, return 0 (unsure per yaml_mark)
-    cmp x1, #3
-    b.lo 0f
-    ldrb w9, [x19]
-    cmp w9, #0xEF
-    b.eq .prff_none
-0:  str xzr, [sp, #160]             // state = 0
-    mov x9, #-1
-    str x9, [sp, #168]
-    str x9, [sp, #176]
-    str x9, [sp, #184]
-    str xzr, [sp, #192]
-    mov x21, #0                     // line_no
+RODATA
+pt_no_variant: .asciz "data did not match any variant of untagged enum Raw"
+pt_not_whole: .asciz "min_reviewers must be a non-negative integer"
+pt_too_large: .asciz "min_reviewers is too large"
+pt_empty_gate: .asciz "empty gate spec (expected a bare gate name or `min_reviewers: N`)"
+pt_new_gate_key: .asciz "unknown gate spec key '"
+pt_new_gate_wants: .asciz "' (expected a bare gate name or `min_reviewers: N`)"
+pt_n_u32: .asciz "u32"
+pt_n_usize: .asciz "usize"
+pt_n_u64: .asciz "u64"
+pt_n_i32: .asciz "i32"
+pt_n_off: .asciz "off"
+pt_n_weighted: .asciz "weighted"
+pt_n_weights: .asciz "weights"
+pt_n_document: .asciz "struct PolicyDocument"
+pt_n_close_policy: .asciz "struct ClosePolicy"
+pt_n_reason: .asciz "struct RequireCloseReason"
+pt_n_toggle: .asciz "struct ToggleGate"
+pt_n_attribution: .asciz "struct Attribution"
+pt_n_references: .asciz "struct RequireTypedReferences"
+pt_n_workflow: .asciz "struct Workflow"
+pt_n_class_transition: .asciz "struct ClassTransition"
+pt_n_entry_route: .asciz "struct EntryRoute"
+pt_n_gate_rule: .asciz "struct GateRule"
+pt_n_cond_gate: .asciz "struct ConditionalGate"
+pt_n_status_groups: .asciz "struct StatusGroups"
+pt_n_capacity: .asciz "struct CapacityPolicy"
+pt_n_counting: .asciz "struct CapacityCounting"
+pt_n_cap_weights: .asciz "struct CapacityWeights"
+pt_n_limit: .asciz "struct CapacityLimit"
+pt_n_cap_group: .asciz "struct CapacityGroup"
+pt_n_admission: .asciz "struct CapacityAdmissionRule"
+pt_n_matcher: .asciz "struct CapacityTransitionMatcher"
+pt_n_requirements: .asciz "struct CapacityRequirements"
+pt_n_exemptions: .asciz "struct CapacityExemptionPolicy"
+pt_n_scope: .asciz "struct CapacityScopePolicy"
 
-.prff_loop:
-    cmp x19, x20
-    b.hs .prff_none
-    add x21, x21, #1
-    mov x0, x19
-    sub x1, x20, x19
-    bl SYM(k_line)
-    mov x22, x19                    // raw_p
-    mov x23, x0                     // raw_n
-    add x19, x19, x0
-    cmp x19, x20
-    b.hs 1f
-    add x19, x19, #1
-1:  cbz x23, .prff_loop
-    sub x9, x23, #1
-    ldrb w10, [x22, x9]
-    cmp w10, #'\r'
-    b.ne 11f
-    sub x23, x23, #1
-11: // indent = leading spaces
-    mov x24, #0
-12: cmp x24, x23
-    b.hs .prff_loop
-    ldrb w9, [x22, x24]
-    cmp w9, #' '
-    b.ne 13f
-    add x24, x24, #1
-    b 12b
-13: add x25, x22, x24               // content_p
-    sub x26, x23, x24               // content_n
-    ldrb w9, [x25]
-    cmp w9, #'#'
-    b.eq .prff_loop
-    mov x0, x25
-    mov x1, x26
-    bl p_strip_sp_tab
-    cbz x1, .prff_loop
+RELRO
+.p2align 3
+pt_bool: .quad YT_BOOL
+pt_text: .quad YT_TEXT
+pt_u32: .quad YT_U32, pt_n_u32
+pt_usize: .quad YT_U64, pt_n_usize
+pt_u64: .quad YT_U64, pt_n_u64
+pt_i32: .quad YT_I32, pt_n_i32
+pt_gate: .quad YT_OWN, p_gate_value
+pt_text_maybe: .quad YT_OPT, pt_text
+pt_u32_maybe: .quad YT_OPT, pt_u32
+pt_u64_maybe: .quad YT_OPT, pt_u64
+pt_texts: .quad YT_LIST, pt_text
+pt_i32s: .quad YT_LIST, pt_i32
+pt_gate_list: .quad YT_LIST, pt_gate
+pt_cond_gates: .quad YT_LIST, pt_cond_gate
+pt_class_transitions: .quad YT_LIST, pt_class_transition
+pt_entry_routes: .quad YT_LIST, pt_entry_route
+pt_field_words: .quad YT_LIST, pt_field_word
+pt_admissions: .quad YT_LIST, pt_admission
+pt_texts_map: .quad YT_MAP, pt_texts
+pt_u32_map: .quad YT_MAP, pt_u32
+pt_gate_rules: .quad YT_MAP, pt_gate_rule
+pt_required_fields: .quad YT_MAP, pt_field_words
+pt_limits: .quad YT_MAP, pt_limit
+pt_cap_groups: .quad YT_MAP, pt_cap_group
+pt_cap_scopes: .quad YT_MAP, pt_scope
+pt_tier: .quad YT_ENUM, 0, pt_n_off, p_lit_capture, 0
+pt_counting_mode: .quad YT_ENUM, 0, p_lit_all, p_lit_leaf_work, p_lit_roots, pt_n_weighted, 0
+pt_field_word: .quad YT_ENUM, 0, p_lit_ac, p_lit_acp, p_lit_pre, p_lit_tcmt, 0
+pt_document: .quad YT_STRUCT, pt_n_document, 0
+    .quad p_lit_close_policy, pt_close_policy, p_lit_workflow, pt_workflow, p_lit_allow_bypass, pt_bool, 0
+pt_close_policy: .quad YT_STRUCT, pt_n_close_policy, 0
+    .quad p_lit_req_cr, pt_reason, p_lit_req_ac, pt_toggle, p_lit_forbid_self, pt_toggle, p_lit_forbid_def, pt_toggle
+    .quad p_lit_attribution, pt_attribution, p_lit_req_trefs, pt_references, 0
+pt_reason: .quad YT_STRUCT, pt_n_reason, 0
+    .quad p_lit_enabled, pt_bool, p_lit_min_length, pt_usize, p_lit_regex, pt_text_maybe, 0
+pt_toggle: .quad YT_STRUCT, pt_n_toggle, 0
+    .quad p_lit_enabled, pt_bool, 0
+pt_attribution: .quad YT_STRUCT, pt_n_attribution, 0
+    .quad p_lit_tier, pt_tier, p_lit_fields, pt_texts, 0
+pt_references: .quad YT_STRUCT, pt_n_references, 0
+    .quad p_lit_enabled, pt_bool, p_lit_req_kinds, pt_texts, 0
+pt_workflow: .quad YT_STRUCT, pt_n_workflow, 0
+    .quad p_lit_strict, pt_bool, p_lit_statuses, pt_texts, p_lit_transitions, pt_texts_map
+    .quad p_lit_class_trans, pt_class_transitions, p_lit_entry_routes, pt_entry_routes, p_lit_gates, pt_gate_rules
+    .quad p_lit_req_fields, pt_required_fields, p_lit_status_groups, pt_status_groups, p_lit_capacity, pt_capacity, 0
+pt_class_transition: .quad YT_STRUCT, pt_n_class_transition, 3
+    .quad p_lit_issue_type, pt_text, p_lit_from, pt_text, p_lit_to, pt_text, 0
+pt_entry_route: .quad YT_STRUCT, pt_n_entry_route, 3
+    .quad p_lit_label, pt_text, p_lit_to, pt_text, 0
+pt_gate_rule: .quad YT_STRUCT, pt_n_gate_rule, 0
+    .quad p_lit_require_all, pt_gate_list, p_lit_require_if, pt_cond_gates, 0
+pt_cond_gate: .quad YT_STRUCT, pt_n_cond_gate, 0
+    .quad p_lit_label, pt_text_maybe, p_lit_priority, pt_i32s, p_lit_gate, pt_gate, 0
+pt_status_groups: .quad YT_STRUCT, pt_n_status_groups, 0
+    .quad p_lit_ready, pt_texts, 0
+pt_capacity: .quad YT_STRUCT, pt_n_capacity, 1
+    .quad p_lit_counting, pt_counting, p_lit_statuses, pt_limits, p_lit_groups, pt_cap_groups
+    .quad p_lit_admission, pt_admissions, p_lit_exemptions, pt_exemptions, p_lit_scopes, pt_cap_scopes, 0
+pt_counting: .quad YT_STRUCT, pt_n_counting, 1
+    .quad p_lit_hierarchy, pt_counting_mode, pt_n_weights, pt_cap_weights, 0
+pt_cap_weights: .quad YT_STRUCT, pt_n_cap_weights, 1
+    .quad p_lit_default, pt_u32_maybe, p_lit_types, pt_u32_map, p_lit_issues, pt_u32_map, 0
+pt_limit: .quad YT_STRUCT, pt_n_limit, 1
+    .quad p_lit_soft, pt_u32_maybe, p_lit_hard, pt_u32_maybe, 0
+pt_cap_group: .quad YT_STRUCT, pt_n_cap_group, 1
+    .quad p_lit_statuses, pt_texts, p_lit_soft, pt_u32_maybe, p_lit_hard, pt_u32_maybe, 0
+pt_admission: .quad YT_STRUCT, pt_n_admission, 1
+    .quad p_lit_name, pt_text, p_lit_transitions, pt_matcher, p_lit_require_below, pt_requirements, 0
+pt_matcher: .quad YT_STRUCT, pt_n_matcher, 1
+    .quad p_lit_from, pt_texts, p_lit_to, pt_texts, 0
+pt_requirements: .quad YT_STRUCT, pt_n_requirements, 1
+    .quad p_lit_statuses, pt_u32_map, p_lit_groups, pt_u32_map, 0
+pt_exemptions: .quad YT_STRUCT, pt_n_exemptions, 1
+    .quad p_lit_providers, pt_texts, p_lit_req_expiry, pt_bool, p_lit_max_ttl, pt_u64_maybe, 0
+pt_scope: .quad YT_STRUCT, pt_n_scope, 1
+    .quad p_lit_statuses, pt_limits, p_lit_groups, pt_cap_groups, 0
 
-    ldr x27, [sp, #160]             // state
-    cbnz x27, .prff_st1
-
-    // state 0: find top-level `workflow:`
-    cbnz x24, .prff_loop
-    mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, .prff_loop
-    mov x28, x0
-    mov x0, x25
-    mov x1, x28
-    add x2, sp, #128
-    bl p_unquote_key_tok
-    ldp x0, x1, [sp, #128]
-    ADDR x2, p_lit_workflow
-    bl p_memeq_c
-    cbz x0, .prff_loop
-    add x0, x25, x28
-    add x0, x0, #1
-    sub x1, x26, x28
-    sub x1, x1, #1
-    bl p_strip_comment_line
-    cbnz x1, .prff_none             // inline workflow -> not block
-    mov x9, #1
-    str x9, [sp, #160]
-    b .prff_loop
-
-.prff_st1:
-    cmp x27, #1
-    b.ne .prff_st2
-    cbz x24, .prff_none             // left workflow block
-    ldr x9, [sp, #168]
-    tbnz x9, #63, 21f
-    cmp x24, x9
-    b.lo .prff_none
-    b.hi .prff_loop                 // nested inside another workflow key
-    b 22f
-21: str x24, [sp, #168]             // wf_child_indent = indent
-22: mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, .prff_loop
-    mov x28, x0
-    mov x0, x25
-    mov x1, x28
-    add x2, sp, #128
-    bl p_unquote_key_tok
-    ldp x0, x1, [sp, #128]
-    ADDR x2, p_lit_req_fields
-    bl p_memeq_c
-    cbz x0, .prff_loop
-    add x0, x25, x28
-    add x0, x0, #1
-    sub x1, x26, x28
-    sub x1, x1, #1
-    bl p_strip_comment_line
-    cbnz x1, .prff_none
-    mov x9, #2
-    str x9, [sp, #160]
-    b .prff_loop
-
-.prff_st2:
-    // state 2 (reading required_fields entries) or state 3 (reading block value under cur_key)
-    ldr x9, [sp, #168]              // wf_child_indent
-    cmp x24, x9
-    b.ls .prff_none                 // left required_fields block
-    cmp x27, #3
-    b.ne .prff_entry
-    // state 3: block value under cur_key (at rf_entry_indent)
-    ldr x9, [sp, #176]              // rf_entry_indent
-    cmp x24, x9
-    b.lo .prff_none
-    ldrb w10, [x25]
-    // Check block list item `- ...` at indent >= rf_entry_indent
-    cmp w10, #'-'
-    b.ne 31f
-    cmp x26, #1
-    b.eq 30f
-    ldrb w11, [x25, #1]
-    cmp w11, #' '
-    b.eq 30f
-    cmp w11, #'\t'
-    b.ne 31f
-30: // Block sequence item!
-    ldr x12, [sp, #184]
-    tbnz x12, #63, 301f
-    cmp x24, x12
-    b.ne 31f
-    b 302f
-301: str x24, [sp, #184]            // block_seq_indent = indent
-302: // Extract item token & byte offset
-    mov x13, #1
-303: cmp x13, x26
-    b.hs .prff_none
-    ldrb w14, [x25, x13]
-    cmp w14, #' '
-    b.eq 304f
-    cmp w14, #'\t'
-    b.ne 305f
-304: add x13, x13, #1
-    b 303b
-305: add x0, x25, x13
-    sub x1, x26, x13
-    bl p_strip_comment_line
-    cbz x1, .prff_none
-    mov x27, x0                     // tok_p
-    mov x28, x1                     // tok_n
-    add x14, x24, x13               // byte offset in raw line
-    str x14, [sp, #232]
-    // Parse item via yaml_parse_policy to check if valid field word
-    mov x0, x27
-    mov x1, x28
-    add x2, sp, #200
-    bl SYM(yaml_parse_policy)
-    cbnz x0, .prff_none
-    ldr x9, [sp, #(200 + YN_KIND)]
-    cmp x9, #YAML_SCALAR
-    b.ne .prff_emit_item
-    ldp x0, x1, [sp, #(200 + YN_DATA)]
-    bl p_is_field_word
-    cbz x0, .prff_emit_item
-    // Valid item -> advance index and continue
-    ldr x9, [sp, #192]
-    add x9, x9, #1
-    str x9, [sp, #192]
-    b .prff_loop
-
-31: // Not a block seq item: if indent == rf_entry_indent, next key! If indent > rf_entry_indent && seq_idx == 0, non-seq value below!
-    ldr x9, [sp, #176]
-    cmp x24, x9
-    b.eq 32f
-    ldr x10, [sp, #192]
-    cbnz x10, .prff_none
-    // Non-seq value below key (e.g. `closed:\n  a: b` or `closed:\n  signoff`)!
-    mov x0, x25
-    mov x1, x26
-    bl p_strip_comment_line
-    mov x27, x0
-    mov x28, x1
-    str x24, [sp, #232]             // byte offset = indent
-    // If line has colon -> map, else scalar!
-    mov x0, x27
-    mov x1, x28
-    bl p_find_colon_line
-    tbnz x0, #63, .prff_emit_val
-    ADDR x27, p_lit_empty_map       // "{}" -> p_push_scalar_desc emits "map"
-    mov x28, #2
-    b .prff_emit_val
-32: mov x9, #2
-    str x9, [sp, #160]
-    mov x9, #-1
-    str x9, [sp, #184]
-    str xzr, [sp, #192]
-
-.prff_entry:
-    ldr x9, [sp, #176]
-    tbnz x9, #63, 41f
-    cmp x24, x9
-    b.lo .prff_none
-    b.hi .prff_loop
-    b 42f
-41: str x24, [sp, #176]             // rf_entry_indent = indent
-42: mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, .prff_none
-    mov x28, x0                     // c
-    mov x0, x25
-    mov x1, x28
-    add x2, sp, #128
-    bl p_unquote_key_tok
-    // Check value after colon
-    add x9, x28, #1
-    add x10, x25, x9
-    sub x11, x26, x9
-    mov x12, #0                     // lead blanks
-43: cmp x12, x11
-    b.hs 44f
-    ldrb w13, [x10, x12]
-    cmp w13, #' '
-    b.eq 431f
-    cmp w13, #'\t'
-    b.ne 44f
-431: add x12, x12, #1
-    b 43b
-44: add x0, x10, x12
-    sub x1, x11, x12
-    bl p_strip_comment_line
-    cbnz x1, 45f
-    // Empty inline value -> enter state 3 (block value below)
-    mov x9, #3
-    str x9, [sp, #160]
-    mov x9, #-1
-    str x9, [sp, #184]
-    str xzr, [sp, #192]
-    b .prff_loop
-45: // Inline value: byte offset = indent + c + 1 + lead
-    add x13, x24, x28
-    add x13, x13, #1
-    add x13, x13, x12
-    str x13, [sp, #232]
-    mov x27, x0                     // val_p
-    mov x28, x1                     // val_n
-    ldrb w9, [x27]
-    cmp w9, #'['
-    b.ne .prff_emit_val
-    // Flow list `[...]`
-    add x9, sp, #96
-    stp xzr, xzr, [x9]
-    str xzr, [x9, #16]
-    mov x0, x27
-    mov x1, x28
-    mov x2, x9
-    bl p_split_flow_items_pos
-    cbz x0, .prff_none
-    ldp x25, x26, [sp, #96]         // items ptr (24B each), cnt
-    mov x24, #0                     // idx
-46: cmp x24, x26
-    b.hs .prff_loop
-    mov x9, #24
-    madd x10, x24, x9, x25
-    ldp x27, x28, [x10, #8]         // tok_p, tok_n
-    mov x0, x27
-    mov x1, x28
-    add x2, sp, #200
-    bl SYM(yaml_parse_policy)
-    cbnz x0, .prff_none
-    ldr x9, [sp, #(200 + YN_KIND)]
-    cmp x9, #YAML_SCALAR
-    b.ne 47f
-    ldp x0, x1, [sp, #(200 + YN_DATA)]
-    bl p_is_field_word
-    cbnz x0, 48f
-47: // Found faulty flow item at idx = x24!
-    str x24, [sp, #192]
-    mov x9, #24
-    madd x10, x24, x9, x25
-    ldr x11, [x10]                  // off within list
-    ldr x12, [sp, #232]
-    add x12, x12, x11
-    str x12, [sp, #232]
-    b .prff_emit_item
-48: add x24, x24, #1
-    b 46b
-
-.prff_emit_item:
-    // Compute 1-based char column from raw_p[0..byte_off)
-    mov x0, x22
-    ldr x1, [sp, #232]
-    bl p_utf8_chars
-    add x24, x0, #1                 // col
-    ldr x25, [sp, #144]             // out_msg
-    mov x0, x25
-    ADDR x1, p_rf_pfx
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [sp, #128]
-    bl p_buf_push
-    mov x0, x25
-    mov w1, #'['
-    bl p_buf_push_b
-    mov x0, x25
-    ldr x1, [sp, #192]
-    bl p_buf_push_u64
-    mov x0, x25
-    ADDR x1, p_rf_rb_col
-    bl p_buf_push_c
-    // Check if item is seq/map vs scalar/unknown variant
-    ldrb w9, [x27]
-    cmp w9, #'['
-    b.eq 51f
-    cmp w9, #'{'
-    b.ne 52f
-51: mov x0, x25
-    ADDR x1, p_ye_inv_type
-    bl p_buf_push_c
-    ldr x9, [sp, #(200 + YN_KIND)]
-    ADDR x1, p_sd_seq
-    cmp x9, #YAML_SEQ
-    b.eq 511f
-    ADDR x1, p_sd_map
-511: mov x0, x25
-    bl p_buf_push_c
-    mov x0, x25
-    ADDR x1, p_rf_exp_tag
-    bl p_buf_push_c
-    b 55f
-52: // Unknown variant: quoted -> decoded scalar; plain -> raw token
-    cmp w9, #'"'
-    b.eq 53f
-    cmp w9, #'\''
-    b.ne 54f
-53: ldp x27, x28, [sp, #(200 + YN_DATA)]
-54: mov x0, x25
-    ADDR x1, p_rf_unk_var1
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x27
-    mov x2, x28
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_rf_unk_var2
-    bl p_buf_push_c
-55: mov x0, x25
-    ADDR x1, p_ye_at_line
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x21
-    bl p_buf_push_u64
-    mov x0, x25
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x24
-    bl p_buf_push_u64
-    ldr x9, [sp, #152]
-    str x21, [x9]
-    mov x0, #1
-    b .prff_ret
-
-.prff_emit_val:
-    // Non-sequence value at raw_p + [sp, #232]
-    mov x0, x22
-    ldr x1, [sp, #232]
-    bl p_utf8_chars
-    add x24, x0, #1                 // col
-    ldr x25, [sp, #144]
-    mov x0, x25
-    ADDR x1, p_rf_pfx
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [sp, #128]
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_top_inv
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x27
-    mov x2, x28
-    bl p_push_scalar_desc
-    mov x0, x25
-    ADDR x1, p_rf_exp_seq
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x21
-    bl p_buf_push_u64
-    mov x0, x25
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x24
-    bl p_buf_push_u64
-    ldr x9, [sp, #152]
-    str x21, [x9]
-    mov x0, #1
-    b .prff_ret
-
-.prff_none:
-    mov x0, #0
-.prff_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #240
-    ret
-
-// p_spec_fault_words(x0 = YAML_NODE *item, x1 = PVEC *out) -> 1 fault written, 0 valid, -1 unsure
-// S101.10 GateSpec error words (for require_all & require_if[i].gate)
-p_spec_fault_words:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    mov x19, x0                     // node
-    mov x20, x1                     // out
-    ldr x9, [x19, #YN_KIND]
-    cmp x9, #YAML_SCALAR
-    b.ne 2f
-    mov x0, x19
-    bl p_is_plain_text_gate_name
-    cbnz x0, 8f                     // valid bare gate name!
-    mov x0, x20
-    ADDR x1, p_gs_untagged
-    bl p_buf_push_c
-    mov x0, #1
-    b 10f
-2:  cmp x9, #YAML_MAP
-    b.eq 3f
-    // Null / Bool / Seq -> untagged enum Raw
-    mov x0, x20
-    ADDR x1, p_gs_untagged
-    bl p_buf_push_c
-    mov x0, #1
-    b 10f
-3:  ldp x21, x22, [x19, #YN_DATA]   // entries*, count
-    cbnz x22, 4f
-    mov x0, x20
-    ADDR x1, p_gs_empty
-    bl p_buf_push_c
-    mov x0, #1
-    b 10f
-4:  // Look for min_reviewers key
-    mov x23, #0
-41: cmp x23, x22
-    b.hs 5f
-    lsl x9, x23, #6
-    add x24, x21, x9
-    ldp x0, x1, [x24, #YE_KEY_P]
-    ADDR x2, p_lit_min_rev
-    bl p_memeq_c
-    cbnz x0, 42f
-    add x23, x23, #1
-    b 41b
-42: // Found min_reviewers! Check value
-    add x25, x24, #YE_VAL
-    ldr x9, [x25, #YN_KIND]
-    cmp x9, #YAML_SCALAR
-    b.ne 44f
-    ldr x10, [x25, #YN_FLAGS]
-    cbnz x10, 44f                   // quoted -> must be non-negative int
-    ldp x0, x1, [x25, #YN_DATA]
-    add x2, sp, #80
-    bl p_yaml_u64
-    cbz x0, 44f
-    ldr x9, [sp, #80]
-    mov x10, #0xFFFFFFFF
-    cmp x9, x10
-    b.ls 8f                         // valid u32!
-    mov x0, x20
-    ADDR x1, p_gs_too_large
-    bl p_buf_push_c
-    mov x0, #1
-    b 10f
-44: mov x0, x20
-    ADDR x1, p_gs_nonneg
-    bl p_buf_push_c
-    mov x0, #1
-    b 10f
-5:  // No min_reviewers: find lexicographically smallest key!
-    ldp x24, x25, [x21, #YE_KEY_P]  // best key
-    mov x23, #1
-51: cmp x23, x22
-    b.hs 52f
-    lsl x9, x23, #6
-    add x26, x21, x9
-    ldp x0, x1, [x26, #YE_KEY_P]
-    mov x2, x24
-    mov x3, x25
-    bl p_cmp_bytes
-    cmp x0, #0
-    b.ge 511f
-    ldp x24, x25, [x26, #YE_KEY_P]
-511: add x23, x23, #1
-    b 51b
-52: mov x0, x20
-    ADDR x1, p_gs_unk1
-    bl p_buf_push_c
-    mov x0, x20
-    mov x1, x24
-    mov x2, x25
-    bl p_buf_push
-    mov x0, x20
-    ADDR x1, p_gs_unk2
-    bl p_buf_push_c
-    mov x0, #1
-    b 10f
-8:  mov x0, #0
-10: ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
-// p_diagnose_gates_fault(x0 = bytes_p, x1 = bytes_n, x2 = YAML_NODE *doc, x3 = PVEC *out_msg, x4 = u64 *line_out) -> 1 found, 0 none
-// S101.10: locates first serde fault in block workflow.gates (require_all / require_if / gate / label / priority).
-p_diagnose_gates_fault:
-    stp x29, x30, [sp, #-240]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..127]  = tmp fault PVEC
-    // [sp, #128..143] = cur_trans STR
-    // [sp, #144..151] = out_msg
-    // [sp, #152..159] = line_out
-    // [sp, #160..167] = doc YAML_NODE*
-    // [sp, #168..175] = gates_map YAML_NODE* (workflow.gates)
-    // [sp, #176..183] = cur_rule YAML_NODE* (inside gates_map)
-    // [sp, #184..191] = cur_trans_idx
-    // [sp, #192..199] = bytes_p
-    // [sp, #200..207] = bytes_n
-    // [sp, #208..239] = scratch
-    str x0, [sp, #192]
-    str x1, [sp, #200]
-    str x2, [sp, #160]
-    str x3, [sp, #144]
-    str x4, [sp, #152]
-
-    // Find workflow.gates map in parsed doc (if doc parsed cleanly!)
-    cbz x2, .pgdf_none
-    ldr x9, [x2, #YN_KIND]
-    cmp x9, #YAML_MAP
-    b.ne .pgdf_none
-    ldp x19, x20, [x2, #YN_DATA]
-    mov x21, #0
-1:  cmp x21, x20
-    b.hs .pgdf_none
-    lsl x9, x21, #6
-    add x22, x19, x9
-    ldp x0, x1, [x22, #YE_KEY_P]
-    ADDR x2, p_lit_workflow
-    bl p_memeq_c
-    cbnz x0, 2f
-    add x21, x21, #1
-    b 1b
-2:  add x22, x22, #YE_VAL
-    ldr x9, [x22, #YN_KIND]
-    cmp x9, #YAML_MAP
-    b.ne .pgdf_none
-    ldp x19, x20, [x22, #YN_DATA]
-    mov x21, #0
-3:  cmp x21, x20
-    b.hs .pgdf_none
-    lsl x9, x21, #6
-    add x22, x19, x9
-    ldp x0, x1, [x22, #YE_KEY_P]
-    ADDR x2, p_lit_gates
-    bl p_memeq_c
-    cbnz x0, 4f
-    add x21, x21, #1
-    b 3b
-4:  add x22, x22, #YE_VAL
-    ldr x9, [x22, #YN_KIND]
-    cmp x9, #YAML_MAP
-    b.ne .pgdf_none
-    str x22, [sp, #168]
-
-    // Walk gates entries in text order; find first transition & rule key that fails
-    ldp x19, x20, [x22, #YN_DATA]   // trans entries*, cnt
-    mov x21, #0                     // ti
-.pgdf_trans:
-    cmp x21, x20
-    b.hs .pgdf_none
-    lsl x9, x21, #6
-    add x22, x19, x9                // trans YAML_ENTRY*
-    ldp x9, x10, [x22, #YE_KEY_P]
-    stp x9, x10, [sp, #128]         // cur_trans
-    add x23, x22, #YE_VAL
-    ldr x9, [x23, #YN_KIND]
-    cmp x9, #YAML_MAP
-    b.ne .pgdf_next_t
-    ldp x24, x25, [x23, #YN_DATA]   // rule entries*, rcnt
-    mov x26, #0                     // ri
-.pgdf_rule:
-    cmp x26, x25
-    b.hs .pgdf_next_t
-    lsl x9, x26, #6
-    add x27, x24, x9                // rule YAML_ENTRY*
-    ldp x0, x1, [x27, #YE_KEY_P]
-    ADDR x2, p_lit_require_all
-    bl p_memeq_c
-    cbz x0, .pgdf_check_if
-    // Check require_all items in order
-    add x9, x27, #YE_VAL
-    ldr x10, [x9, #YN_KIND]
-    cmp x10, #YAML_SEQ
-    b.ne .pgdf_next_r
-    ldp x28, x11, [x9, #YN_DATA]
-    str x11, [sp, #208]
-    mov x12, #0
-.pgdf_ra_loop:
-    ldr x11, [sp, #208]
-    cmp x12, x11
-    b.hs .pgdf_next_r
-    str x12, [sp, #216]
-    add x9, sp, #96
-    stp xzr, xzr, [x9]
-    str xzr, [x9, #16]
-    lsl x10, x12, #5
-    add x0, x28, x10
-    mov x1, x9
-    bl p_spec_fault_words
-    cbnz x0, .pgdf_found_ra
-    ldr x12, [sp, #216]
-    add x12, x12, #1
-    b .pgdf_ra_loop
-
-.pgdf_check_if:
-    ldp x0, x1, [x27, #YE_KEY_P]
-    ADDR x2, p_lit_require_if
-    bl p_memeq_c
-    cbz x0, .pgdf_next_r
-    add x9, x27, #YE_VAL
-    ldr x10, [x9, #YN_KIND]
-    cmp x10, #YAML_SEQ
-    b.ne .pgdf_next_r
-    ldp x28, x11, [x9, #YN_DATA]
-    str x11, [sp, #208]
-    mov x12, #0
-.pgdf_ri_loop:
-    ldr x11, [sp, #208]
-    cmp x12, x11
-    b.hs .pgdf_next_r
-    str x12, [sp, #216]             // item_idx
-    lsl x10, x12, #5
-    add x9, x28, x10                // item YAML_NODE*
-    ldr x10, [x9, #YN_KIND]
-    cmp x10, #YAML_MAP
-    b.ne .pgdf_found_ri_nonmap
-    // Check fields of ConditionalGate in text order (label, priority, gate)
-    ldp x13, x14, [x9, #YN_DATA]
-    str x13, [sp, #224]
-    str x14, [sp, #232]
-    mov x15, #0
-.pgdf_rif:
-    ldr x14, [sp, #232]
-    cmp x15, x14
-    b.hs .pgdf_ri_next
-    str x15, [sp, #184]
-    ldr x13, [sp, #224]
-    lsl x10, x15, #6
-    add x13, x13, x10               // field YAML_ENTRY*
-    str x13, [sp, #176]
-    // 1. label: reject YAML_SEQ (`invalid type: sequence, expected a string`)
-    ldp x0, x1, [x13, #YE_KEY_P]
-    ADDR x2, p_lit_label
-    bl p_memeq_c
-    cbz x0, .pgdf_rif_prio
-    ldr x13, [sp, #176]
-    ldr x10, [x13, #(YE_VAL + YN_KIND)]
-    cmp x10, #YAML_SEQ
-    b.eq .pgdf_found_ri_lbl_seq
-    cmp x10, #YAML_MAP
-    b.eq .pgdf_none
-    b .pgdf_rif_next
-.pgdf_rif_prio:
-    // 2. priority: reject scalar/int or invalid element in seq
-    ldr x13, [sp, #176]
-    ldp x0, x1, [x13, #YE_KEY_P]
-    ADDR x2, p_lit_priority
-    bl p_memeq_c
-    cbz x0, .pgdf_rif_gate
-    ldr x13, [sp, #176]
-    add x9, x13, #YE_VAL
-    ldr x10, [x9, #YN_KIND]
-    cmp x10, #YAML_NULL
-    b.eq .pgdf_rif_next
-    cmp x10, #YAML_SEQ
-    b.ne .pgdf_found_ri_prio_nonseq
-    ldp x0, x1, [x9, #YN_DATA]      // prio items*, n
-    str x0, [sp, #168]
-    str x1, [sp, #176]
-    mov x10, #0                     // j
-.pgdf_rp_loop:
-    ldr x1, [sp, #176]
-    cmp x10, x1
-    b.hs .pgdf_rif_next
-    str x10, [sp, #160]             // save j
-    ldr x0, [sp, #168]
-    lsl x9, x10, #5
-    add x0, x0, x9
-    add x1, sp, #96                 // scratch u64
-    bl p_parse_prio_i32
-    cbz x0, .pgdf_found_ri_prio_elem
-    ldr x10, [sp, #160]
-    add x10, x10, #1
-    b .pgdf_rp_loop
-.pgdf_rif_gate:
-    // 3. gate: check p_spec_fault_words
-    ldr x13, [sp, #176]
-    ldp x0, x1, [x13, #YE_KEY_P]
-    ADDR x2, p_lit_gate
-    bl p_memeq_c
-    cbz x0, .pgdf_rif_next
-    add x9, sp, #96
-    stp xzr, xzr, [x9]
-    str xzr, [x9, #16]
-    ldr x13, [sp, #176]
-    add x0, x13, #YE_VAL
-    mov x1, x9
-    bl p_spec_fault_words
-    cbnz x0, .pgdf_found_ri_gate
-.pgdf_rif_next:
-    ldr x15, [sp, #184]
-    add x15, x15, #1
-    b .pgdf_rif
-.pgdf_ri_next:
-    ldr x12, [sp, #216]
-    add x12, x12, #1
-    b .pgdf_ri_loop
-
-.pgdf_next_r:
-    add x26, x26, #1
-    b .pgdf_rule
-.pgdf_next_t:
-    add x21, x21, #1
-    b .pgdf_trans
-
-.pgdf_found_ra:
-    // Locate line/col of `require_all:` list start (`[` or first `-`) under `cur_trans` in raw bytes
-    ldp x0, x1, [sp, #192]
-    ldp x2, x3, [sp, #128]
-    add x4, sp, #208                // line_out, col_out (16B)
-    bl p_find_gate_ra_pos
-    cbz x0, .pgdf_none
-    ldr x25, [sp, #144]             // out_msg
-    mov x0, x25
-    ADDR x1, p_gf_pfx
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [sp, #128]
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_gf_ra_sep
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [sp, #96]           // fault words
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_ye_at_line
-    bl p_buf_push_c
-    mov x0, x25
-    ldr x1, [sp, #208]
-    bl p_buf_push_u64
-    mov x0, x25
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x25
-    ldr x1, [sp, #216]
-    bl p_buf_push_u64
-    ldr x9, [sp, #152]
-    ldr x10, [sp, #208]
-    str x10, [x9]
-    mov x0, #1
-    b .pgdf_ret
-
-.pgdf_found_ri_nonmap:
-    // Non-map scalar item in require_if[idx] -> `invalid type: string "<val>", expected struct ConditionalGate`
-    ldr x12, [sp, #216]
-    lsl x10, x12, #5
-    add x9, x28, x10
-    ldr x10, [x9, #YN_KIND]
-    cmp x10, #YAML_SCALAR
-    b.ne .pgdf_none
-    add x25, sp, #96
-    stp xzr, xzr, [x25]
-    str xzr, [x25, #16]
-    mov x0, x25
-    ADDR x1, p_gf_inv_str1
-    bl p_buf_push_c
-    ldr x12, [sp, #216]
-    lsl x10, x12, #5
-    add x9, x28, x10
-    ldp x1, x2, [x9, #YN_DATA]
-    mov x0, x25
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_gf_exp_cgate
-    bl p_buf_push_c
-    // Locate item site (subkind 0 = item start)
-    mov x26, #0                     // subkind 0 (no field suffix)
-    b .pgdf_emit_ri
-
-.pgdf_found_ri_lbl_seq:
-    add x25, sp, #96
-    stp xzr, xzr, [x25]
-    str xzr, [x25, #16]
-    mov x0, x25
-    ADDR x1, p_gf_lbl_seq
-    bl p_buf_push_c
-    mov x26, #1                     // subkind 1 (.label)
-    b .pgdf_emit_ri
-
-.pgdf_found_ri_prio_nonseq:
-    ldr x13, [sp, #176]
-    add x9, x13, #YE_VAL
-    ldr x10, [x9, #YN_KIND]
-    cmp x10, #YAML_SCALAR
-    b.ne .pgdf_none
-    ldr x10, [x9, #YN_FLAGS]
-    cbnz x10, .pgdf_none
-    add x25, sp, #96
-    stp xzr, xzr, [x25]
-    str xzr, [x25, #16]
-    mov x0, x25
-    ADDR x1, p_gf_inv_int1
-    bl p_buf_push_c
-    ldr x13, [sp, #176]
-    ldp x1, x2, [x13, #(YE_VAL + YN_DATA)]
-    mov x0, x25
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_gf_exp_seq
-    bl p_buf_push_c
-    mov x26, #2                     // subkind 2 (.priority)
-    b .pgdf_emit_ri
-
-.pgdf_found_ri_prio_elem:
-    // Priority element j at [sp, #160] failed p_parse_prio_i32
-    ldr x10, [sp, #160]
-    ldr x0, [sp, #168]
-    lsl x9, x10, #5
-    add x27, x0, x9                 // elem YAML_NODE*
-    ldr x9, [x27, #YN_KIND]
-    cmp x9, #YAML_SCALAR
-    b.ne .pgdf_none
-    add x25, sp, #96
-    stp xzr, xzr, [x25]
-    str xzr, [x25, #16]
-    ldr x9, [x27, #YN_FLAGS]
-    cbnz x9, .pgdf_pe_str           // quoted -> invalid type: string "...", expected i32
-    ldp x0, x1, [x27, #YN_DATA]
-    bl p_is_decimal_tok
-    cbz x0, .pgdf_pe_str
-    // Out-of-range decimal integer -> invalid value: integer `...`, expected i32
-    mov x0, x25
-    ADDR x1, p_gf_inv_vali1
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [x27, #YN_DATA]
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_gf_exp_i32_v
-    bl p_buf_push_c
-    mov x26, #3                     // subkind 3 (.priority[j])
-    b .pgdf_emit_ri
-.pgdf_pe_str:
-    mov x0, x25
-    ADDR x1, p_gf_inv_str1
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [x27, #YN_DATA]
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_gf_exp_i32_s
-    bl p_buf_push_c
-    mov x26, #3                     // subkind 3 (.priority[j])
-    b .pgdf_emit_ri
-
-.pgdf_found_ri_gate:
-    mov x26, #0                     // subkind 0 (item site, fault words already in [sp, #96])
-.pgdf_emit_ri:
-    // Pack args for p_find_gate_ri_pos into scratch:
-    //   [sp, #208] = trans_p, [sp, #216] = item_idx (saved!), need a small 64B param block at [sp, #168]
-    // Note: [sp, #160] = prio_j (if subkind==3), [sp, #216] = item_idx
-    ldr x27, [sp, #216]             // item_idx
-    ldr x28, [sp, #160]             // prio_j
-    // Allocate 64B param struct in arena (tiny, cold error path)
-    mov x0, #64
-    bl SYM(arena_alloc)
-    mov x24, x0
-    ldp x9, x10, [sp, #128]         // cur_trans
-    stp x9, x10, [x24, #0]
-    str x27, [x24, #16]             // item_idx
-    str x26, [x24, #24]             // subkind (0=item, 1=label, 2=priority, 3=priority[j])
-    str x28, [x24, #32]             // prio_j
-    ldp x0, x1, [sp, #192]          // bytes_p, bytes_n
-    mov x2, x24                     // params*
-    add x3, x24, #48                // out {line, col}
-    bl p_find_gate_ri_pos
-    cbz x0, .pgdf_none
-    // Emit `workflow.gates.<trans>.require_if[<item_idx>][.label|.priority|.priority[<j>]]: <words> at line L column C`
-    ldr x25, [sp, #144]             // out_msg
-    mov x0, x25
-    ADDR x1, p_gf_pfx
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [sp, #128]
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_gf_ri_sep
-    bl p_buf_push_c
-    mov x0, x25
-    mov x1, x27
-    bl p_buf_push_u64
-    mov x0, x25
-    mov w1, #']'
-    bl p_buf_push_b
-    cmp x26, #1
-    b.ne 81f
-    mov x0, x25
-    ADDR x1, p_gf_dot_lbl
-    bl p_buf_push_c
-    b 84f
-81: cmp x26, #2
-    b.ne 82f
-    mov x0, x25
-    ADDR x1, p_gf_dot_prio
-    bl p_buf_push_c
-    b 84f
-82: cmp x26, #3
-    b.ne 84f
-    mov x0, x25
-    ADDR x1, p_gf_dot_prio
-    bl p_buf_push_c
-    mov x0, x25
-    mov w1, #'['
-    bl p_buf_push_b
-    mov x0, x25
-    mov x1, x28
-    bl p_buf_push_u64
-    mov x0, x25
-    mov w1, #']'
-    bl p_buf_push_b
-84: mov x0, x25
-    ADDR x1, p_lit_colon_sp
-    bl p_buf_push_c
-    mov x0, x25
-    ldp x1, x2, [sp, #96]
-    bl p_buf_push
-    mov x0, x25
-    ADDR x1, p_ye_at_line
-    bl p_buf_push_c
-    mov x0, x25
-    ldr x1, [x24, #48]
-    bl p_buf_push_u64
-    mov x0, x25
-    ADDR x1, p_ye_col
-    bl p_buf_push_c
-    mov x0, x25
-    ldr x1, [x24, #56]
-    bl p_buf_push_u64
-    ldr x9, [sp, #152]
-    ldr x10, [x24, #48]
-    str x10, [x9]
-    mov x0, #1
-    b .pgdf_ret
-
-.pgdf_none:
-    mov x0, #0
-.pgdf_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #240
-    ret
-
-// p_find_gate_ri_pos(x0 = bytes_p, x1 = bytes_n, x2 = params*, x3 = u64 out[2]) -> 1 found, 0 none
-// params: [0]=trans STR, [16]=item_idx, [24]=subkind (0=item, 1=label, 2=priority, 3=priority[j]), [32]=prio_j
-p_find_gate_ri_pos:
-    stp x29, x30, [sp, #-192]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = tmp key STR
-    // [sp, #112..119] = params*
-    // [sp, #120..127] = out[2]
-    // [sp, #128..135] = state (0=find trans, 1=find require_if, 2=scan block items, 3=inside target item)
-    // [sp, #136..143] = item_cur (current block item index)
-    // [sp, #144..151] = ri_indent (indent of `require_if:` line)
-    // [sp, #152..159] = item_indent (indent of `-` of target item)
-    // [sp, #160..191] = flow items PVEC (for subkind 3)
-    mov x19, x0
-    add x20, x0, x1
-    str x2, [sp, #112]
-    str x3, [sp, #120]
-    str xzr, [sp, #128]
-    str xzr, [sp, #136]
-    mov x21, #0                     // line_no
-    mov x28, #-1                    // trans_indent
-1:  cmp x19, x20
-    b.hs 9f
-    add x21, x21, #1
-    mov x0, x19
-    sub x1, x20, x19
-    bl SYM(k_line)
-    mov x22, x19                    // raw_p
-    mov x23, x0                     // raw_n
-    add x19, x19, x0
-    cmp x19, x20
-    b.hs 11f
-    add x19, x19, #1
-11: cbz x23, 1b
-    sub x9, x23, #1
-    ldrb w10, [x22, x9]
-    cmp w10, #'\r'
-    b.ne 12f
-    sub x23, x23, #1
-12: mov x24, #0                     // indent
-13: cmp x24, x23
-    b.hs 1b
-    ldrb w9, [x22, x24]
-    cmp w9, #' '
-    b.ne 14f
-    add x24, x24, #1
-    b 13b
-14: add x25, x22, x24               // content_p
-    sub x26, x23, x24               // content_n
-    ldrb w9, [x25]
-    cmp w9, #'#'
-    b.eq 1b
-    ldr x27, [sp, #128]
-    cbnz x27, 2f
-    // state 0: find transition key
-    cmp x24, #2
-    b.lo 1b
-    mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x1, x0
-    mov x0, x25
-    add x2, sp, #96
-    bl p_unquote_key_tok
-    ldp x0, x1, [sp, #96]
-    ldr x9, [sp, #112]
-    ldp x2, x3, [x9, #0]
-    bl p_memeq
-    cbz x0, 1b
-    mov x28, x24
-    mov x9, #1
-    str x9, [sp, #128]
-    b 1b
-2:  cmp x27, #1
-    b.ne 3f
-    // state 1: find `require_if:`
-    cmp x24, x28
-    b.ls 9f
-    mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x27, x0                     // c
-    mov x0, x25
-    mov x1, x27
-    add x2, sp, #96
-    bl p_unquote_key_tok
-    ldp x0, x1, [sp, #96]
-    ADDR x2, p_lit_require_if
-    bl p_memeq_c
-    cbz x0, 1b
-    str x24, [sp, #144]             // ri_indent
-    // Check inline `[` vs block items
-    add x9, x27, #1
-    add x10, x25, x9
-    sub x11, x26, x9
-    mov x12, #0
-21: cmp x12, x11
-    b.hs 23f
-    ldrb w13, [x10, x12]
-    cmp w13, #' '
-    b.eq 211f
-    cmp w13, #'\t'
-    b.ne 22f
-211: add x12, x12, #1
-    b 21b
-22: cmp w13, #'#'
-    b.eq 23f
-    cmp w13, #'['
-    b.ne 9f
-    // Inline flow list `require_if: [...]`: split items and locate item_idx
-    add x9, x24, x27
-    add x9, x9, #1
-    add x9, x9, x12                 // byte offset of '[' in raw_p
-    add x0, x22, x9
-    sub x1, x23, x9
-    add x2, sp, #160
-    stp xzr, xzr, [x2]
-    str xzr, [x2, #16]
-    bl p_split_flow_items_pos
-    cbz x0, 9f
-    ldr x10, [sp, #112]
-    ldr x11, [x10, #16]             // item_idx
-    ldr x12, [sp, #168]             // count
-    cmp x11, x12
-    b.hs 9f
-    ldr x13, [sp, #160]
-    mov x14, #24
-    madd x13, x11, x14, x13         // {where in the list, STR}
-    ldp x0, x1, [x13, #8]
-    sub x15, x0, x22                // byte offset of item in raw_p
-    ldr x14, [x10, #24]             // subkind
-    cbnz x14, .pfri_flow_sub
-    mov x0, x22
-    mov x1, x15
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #120]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-23: mov x9, #2
-    str x9, [sp, #128]
-    str xzr, [sp, #136]
-    b 1b
-3:  cmp x27, #2
-    b.ne 4f
-    // state 2: scan block `- ` items under require_if
-    ldr x9, [sp, #144]
-    cmp x24, x9
-    b.lo 9f
-    ldrb w9, [x25]
-    cmp w9, #'-'
-    b.ne 1b
-    cmp x26, #2
-    b.lo 1b
-    ldrb w9, [x25, #1]
-    cmp w9, #' '
-    b.ne 1b
-    ldr x10, [sp, #136]             // item_cur
-    ldr x11, [sp, #112]
-    ldr x12, [x11, #16]             // target item_idx
-    cmp x10, x12
-    b.eq 32f
-    add x10, x10, #1
-    str x10, [sp, #136]
-    b 1b
-32: // Found target item `- <rest>`!
-    str x24, [sp, #152]             // item_indent
-    // Advance past `-` and spaces to first non-space byte on this line
-    mov x10, #1
-33: cmp x10, x26
-    b.hs 9f
-    ldrb w11, [x25, x10]
-    cmp w11, #' '
-    b.ne 34f
-    add x10, x10, #1
-    b 33b
-34: add x15, x24, x10               // byte offset of item content in raw_p
-    ldr x11, [sp, #112]
-    ldr x14, [x11, #24]             // subkind
-    cbnz x14, 35f
-    // subkind 0 (item site)
-    mov x0, x22
-    mov x1, x15
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #120]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-35: // subkind 1/2/3: check if inline flow map `{...}` on this line
-    ldrb w9, [x22, x15]
-    cmp w9, #'{'
-    b.ne 36f
-    add x0, x22, x15
-    sub x1, x23, x15
-.pfri_flow_sub:
-    // Search inside flow map x0[0..x1] (inside raw_p at line x21) for `label:` or `priority:`
-    // x14 = subkind (1=label, 2=priority, 3=priority[j])
-    mov x25, x0                     // map_p
-    mov x26, x1                     // map_n
-    // Simple scan for field key at depth 1 inside `{...}`
-    ldr x11, [sp, #112]
-    ldr x27, [x11, #24]             // subkind
-    mov x10, #1                     // pos inside `{...}`
-    mov x12, #0                     // depth
-351: cmp x10, x26
-    b.hs 9f
-    ldrb w13, [x25, x10]
-    cmp w13, #'['
-    b.eq 3511f
-    cmp w13, #'{'
-    b.ne 3512f
-3511: add x12, x12, #1
-    add x10, x10, #1
-    b 351b
-3512: cmp w13, #']'
-    b.eq 3513f
-    cmp w13, #'}'
-    b.ne 3514f
-3513: cbz x12, 9f
-    sub x12, x12, #1
-    add x10, x10, #1
-    b 351b
-3514: cbnz x12, 3519f
-    // At depth 0 inside outer `{...}`: check if `label` or `priority` starts at x10
-    cmp x27, #1
-    b.ne 352f
-    add x0, x25, x10
-    sub x1, x26, x10
-    cmp x1, #6
-    b.lo 3519f
-    ADDR x2, p_lit_label
-    mov x1, #5
-    str x10, [sp, #144]
-    bl p_memeq_c
-    ldr x10, [sp, #144]
-    mov x12, #0
-    cbz x0, 3519f
-    add x10, x10, #5
-    b 353f
-352: add x0, x25, x10
-    sub x1, x26, x10
-    cmp x1, #9
-    b.lo 3519f
-    ADDR x2, p_lit_priority
-    mov x1, #8
-    str x10, [sp, #144]
-    bl p_memeq_c
-    ldr x10, [sp, #144]
-    mov x12, #0
-    cbz x0, 3519f
-    add x10, x10, #8
-353: // Must be followed by optional spaces + `:`
-    cmp x10, x26
-    b.hs 9f
-    ldrb w13, [x25, x10]
-    cmp w13, #' '
-    b.ne 354f
-    add x10, x10, #1
-    b 353b
-354: cmp w13, #':'
-    b.ne 3519f
-    add x10, x10, #1
-355: cmp x10, x26
-    b.hs 9f
-    ldrb w13, [x25, x10]
-    cmp w13, #' '
-    b.ne 356f
-    add x10, x10, #1
-    b 355b
-356: // Value starts at x25 + x10!
-    add x15, x25, x10
-    cmp x27, #3
-    b.eq 357f
-    sub x1, x15, x22
-    mov x0, x22
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #120]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-357: // subkind 3: split flow list `[...]` starting at x15 and pick prio_j!
-    ldrb w13, [x15]
-    cmp w13, #'['
-    b.ne 9f
-    mov x0, x15
-    sub x1, x26, x10
-    add x2, sp, #160
-    stp xzr, xzr, [x2]
-    str xzr, [x2, #16]
-    bl p_split_flow_items_pos
-    cbz x0, 9f
-    ldr x11, [sp, #112]
-    ldr x12, [x11, #32]             // prio_j
-    ldr x13, [sp, #168]
-    cmp x12, x13
-    b.hs 9f
-    ldr x14, [sp, #160]
-    mov x9, #24
-    madd x14, x12, x9, x14
-    ldr x0, [x14, #8]
-    sub x1, x0, x22
-    mov x0, x22
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #120]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-3519: add x10, x10, #1
-    b 351b
-36: // Block map item: check first field on the `- key: val` line itself, then subsequent lines (state 3)
-    mov x9, #3
-    str x9, [sp, #128]
-    add x25, x22, x15
-    sub x26, x23, x15
-    b 41f
-4:  // state 3: inside block ConditionalGate fields
-    ldr x9, [sp, #152]
-    cmp x24, x9
-    b.ls 9f
-41: mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x27, x0                     // c
-    mov x0, x25
-    mov x1, x27
-    add x2, sp, #96
-    bl p_unquote_key_tok
-    ldr x11, [sp, #112]
-    ldr x14, [x11, #24]             // subkind
-    ADDR x2, p_lit_label
-    cmp x14, #1
-    b.eq 42f
-    ADDR x2, p_lit_priority
-42: ldp x0, x1, [sp, #96]
-    bl p_memeq_c
-    cbz x0, 1b
-    add x9, x27, #1
-    add x10, x25, x9
-    sub x11, x26, x9
-    mov x12, #0
-43: cmp x12, x11
-    b.hs 9f
-    ldrb w13, [x10, x12]
-    cmp w13, #' '
-    b.ne 44f
-    add x12, x12, #1
-    b 43b
-44: add x15, x10, x12               // val start ptr
-    ldr x9, [sp, #112]
-    ldr x14, [x9, #24]
-    cmp x14, #3
-    b.eq 45f
-    sub x1, x15, x22
-    mov x0, x22
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #120]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-45: // subkind 3 on block priority: [...]
-    ldrb w13, [x15]
-    cmp w13, #'['
-    b.ne 9f
-    mov x0, x15
-    sub x1, x11, x12
-    add x2, sp, #160
-    stp xzr, xzr, [x2]
-    str xzr, [x2, #16]
-    bl p_split_flow_items_pos
-    cbz x0, 9f
-    ldr x11, [sp, #112]
-    ldr x12, [x11, #32]
-    ldr x13, [sp, #168]
-    cmp x12, x13
-    b.hs 9f
-    ldr x14, [sp, #160]
-    mov x9, #24
-    madd x14, x12, x9, x14
-    ldr x0, [x14, #8]
-    sub x1, x0, x22
-    mov x0, x22
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #120]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-9:  mov x0, #0
-10: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #192
-    ret
-
-// p_find_gate_ra_pos(x0 = bytes_p, x1 = bytes_n, x2 = trans_p, x3 = trans_n, x4 = u64 out[2] {line, col}) -> 1 found, 0 none
-// Finds the 1-based (line, char_col) of the `[` (inline) or `-` (block) of `require_all:` under `trans` in block YAML.
-p_find_gate_ra_pos:
-    stp x29, x30, [sp, #-144]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..111]  = key STR
-    // [sp, #112..119] = trans_p
-    // [sp, #120..127] = trans_n
-    // [sp, #128..135] = out[2]
-    // [sp, #136..143] = state (0=find trans, 1=find require_all, 2=find block '-')
-    mov x19, x0
-    add x20, x0, x1
-    stp x2, x3, [sp, #112]
-    str x4, [sp, #128]
-    str xzr, [sp, #136]
-    mov x21, #0                     // line_no
-    mov x28, #-1                    // trans_indent
-1:  cmp x19, x20
-    b.hs 9f
-    add x21, x21, #1
-    mov x0, x19
-    sub x1, x20, x19
-    bl SYM(k_line)
-    mov x22, x19                    // raw_p
-    mov x23, x0                     // raw_n
-    add x19, x19, x0
-    cmp x19, x20
-    b.hs 11f
-    add x19, x19, #1
-11: cbz x23, 1b
-    sub x9, x23, #1
-    ldrb w10, [x22, x9]
-    cmp w10, #'\r'
-    b.ne 12f
-    sub x23, x23, #1
-12: mov x24, #0                     // indent
-13: cmp x24, x23
-    b.hs 1b
-    ldrb w9, [x22, x24]
-    cmp w9, #' '
-    b.ne 14f
-    add x24, x24, #1
-    b 13b
-14: add x25, x22, x24               // content_p
-    sub x26, x23, x24               // content_n
-    ldrb w9, [x25]
-    cmp w9, #'#'
-    b.eq 1b
-    ldr x27, [sp, #136]
-    cbnz x27, 2f
-    // state 0: match transition key at indent >= 2
-    cmp x24, #2
-    b.lo 1b
-    mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x1, x0
-    mov x0, x25
-    add x2, sp, #96
-    bl p_unquote_key_tok
-    ldp x0, x1, [sp, #96]
-    ldp x2, x3, [sp, #112]
-    bl p_memeq
-    cbz x0, 1b
-    mov x28, x24
-    mov x9, #1
-    str x9, [sp, #136]
-    b 1b
-2:  cmp x27, #1
-    b.ne 3f
-    cmp x24, x28
-    b.ls 9f
-    mov x0, x25
-    mov x1, x26
-    bl p_find_colon_line
-    tbnz x0, #63, 1b
-    mov x27, x0                     // c
-    mov x0, x25
-    mov x1, x27
-    add x2, sp, #96
-    bl p_unquote_key_tok
-    ldp x0, x1, [sp, #96]
-    ADDR x2, p_lit_require_all
-    bl p_memeq_c
-    cbz x0, 1b
-    // Check inline `[` vs block below
-    add x9, x27, #1
-    add x10, x25, x9
-    sub x11, x26, x9
-    mov x12, #0
-21: cmp x12, x11
-    b.hs 22f
-    ldrb w13, [x10, x12]
-    cmp w13, #' '
-    b.eq 211f
-    cmp w13, #'\t'
-    b.ne 22f
-211: add x12, x12, #1
-    b 21b
-22: cmp x12, x11
-    b.hs 23f
-    ldrb w13, [x10, x12]
-    cmp w13, #'#'
-    b.eq 23f
-    cmp w13, #'['
-    b.ne 9f
-    add x1, x24, x27
-    add x1, x1, #1
-    add x1, x1, x12
-    mov x0, x22
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #128]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-23: mov x9, #2
-    str x9, [sp, #136]
-    b 1b
-3:  // state 2: first block `-` item
-    ldrb w9, [x25]
-    cmp w9, #'-'
-    b.ne 9f
-    mov x0, x22
-    mov x1, x24
-    bl p_utf8_chars
-    add x0, x0, #1
-    ldr x9, [sp, #128]
-    stp x21, x0, [x9]
-    mov x0, #1
-    b 10f
-9:  mov x0, #0
-10: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
-    ret
-
-// p_only_open(x0 = p, x1 = n) -> 1 if nothing is wrong in this text but a bracket of its last line that is never closed: lines `key: word` with
-// keys that aren't br's, blank lines and comments, and then `key: [..` or `key: {..` of plain words, commas and brackets. Else 0. What br says of
-// other broken files depends on what its readers of the policy meet first, and isn't known here. Changes x0-x17
-p_only_open:
-    add x1, x0, x1                  // the end
-    mov x2, x0
-1:  cmp x2, x1                      // a line begins
-    b.hs 8f
-    ldrb w3, [x2]
-    cmp w3, #'\n'
-    b.ne 2f
-    add x2, x2, #1
-    b 1b
-2:  cmp w3, #'#'
-    b.ne 4f
-3:  add x2, x2, #1                  // a comment
-    cmp x2, x1
-    b.hs 8f
-    ldrb w3, [x2]
-    cmp w3, #'\n'
-    b.ne 3b
-    b 1b
-4:  mov x4, x2                      // the key
-41: orr w5, w3, #0x20
-    sub w5, w5, #'a'
-    cmp w5, #26
-    b.hs 42f
-    add x2, x2, #1
-    cmp x2, x1
-    b.hs 8f
-    ldrb w3, [x2]
-    b 41b
-42: cmp w3, #':'
-    b.ne 8f
-    sub x5, x2, x4
-    cbz x5, 8f
-    cmp x5, #8                      // "workflow", and the names of the others have a line below in them
-    b.eq 8f
-    add x2, x2, #1
-    cmp x2, x1
-    b.hs 8f
-    ldrb w3, [x2]
-    cmp w3, #' '
-    b.ne 8f
-    add x2, x2, #1
-    cmp x2, x1
-    b.hs 8f
-    ldrb w3, [x2]
-    cmp w3, #'['
-    b.eq 6f
-    cmp w3, #'{'
-    b.eq 6f
-5:  orr w5, w3, #0x20               // its word
-    sub w5, w5, #'a'
-    cmp w5, #26
-    b.lo 51f
-    sub w5, w3, #'0'
-    cmp w5, #10
-    b.hs 8f
-51: add x2, x2, #1
-    cmp x2, x1
-    b.hs 8f
-    ldrb w3, [x2]
-    cmp w3, #'\n'
-    b.eq 1b
-    b 5b
-6:  mov x6, #0                      // how many are open
-7:  cmp x2, x1
-    b.hs 79f
-    ldrb w3, [x2], #1
-    cmp w3, #'['
-    b.eq 71f
-    cmp w3, #'{'
-    b.eq 71f
-    cmp w3, #']'
-    b.eq 72f
-    cmp w3, #'}'
-    b.eq 72f
-    cmp w3, #','
-    b.eq 7b
-    cmp w3, #' '
-    b.eq 7b
-    orr w5, w3, #0x20
-    sub w5, w5, #'a'
-    cmp w5, #26
-    b.lo 7b
-    sub w5, w3, #'0'
-    cmp w5, #10
-    b.lo 7b
-    cmp w3, #'\n'                   // the last line, but for more line ends
-    b.ne 8f
-    b 79f
-71: add x6, x6, #1
-    b 7b
-72: subs x6, x6, #1
-    b.le 8f
-    b 7b
-79: cbz x6, 8f
-    cmp x2, x1
-    b.ne 8f
-    mov x0, #1
-    ret
-8:  mov x0, #0
-    ret
-
-// p_diagnose_policy_err(x0 = bytes_p, x1 = bytes_n, x2 = abs_path STR*, x3 = parsed_doc_or_0) -> exit code 7 or NOT_MINE
-p_diagnose_policy_err:
-    stp x29, x30, [sp, #-240]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..127]  = buf1 PVEC (yaml syntax / top)
-    // [sp, #128..159] = buf2 PVEC (req_fields fault)
-    // [sp, #160..191] = buf3 PVEC (gates fault)
-    // [sp, #192..223] = final_msg PVEC
-    // [sp, #224..239] = line_top, line_rf, line_g (store 224, 232)
-    mov x19, x0                     // bytes_p
-    mov x20, x1                     // bytes_n
-    mov x21, x2                     // abs_path STR*
-    mov x22, x3                     // doc or 0
-
-    add x23, sp, #96
-    stp xzr, xzr, [x23]
-    str xzr, [x23, #16]
-    mov x0, x19
-    mov x1, x20
-    mov x2, x23
-    bl p_diagnose_yaml_bytes
-    cbnz x0, .pdpe_emit_buf1
-
-    // Collect top-level fault, req_fields fault, gates fault and pick earliest line!
-    mov x24, #-1                    // best_line (unsigned max)
-    mov x25, #0                     // best_buf PVEC*
-
-    stp xzr, xzr, [x23]
-    str xzr, [x23, #16]
-    mov x0, x19
-    mov x1, x20
-    mov x2, x23
-    add x3, sp, #224
-    bl p_check_top_lines
-    cbz x0, 1f
-    ldr x24, [sp, #224]
-    mov x25, x23
-1:  add x26, sp, #128
-    stp xzr, xzr, [x26]
-    str xzr, [x26, #16]
-    mov x0, x19
-    mov x1, x20
-    mov x2, x26
-    add x3, sp, #232
-    bl p_diagnose_req_fields_fault
-    cbz x0, 2f
-    ldr x9, [sp, #232]
-    cmp x9, x24
-    b.hs 2f
-    mov x24, x9
-    mov x25, x26
-2:  add x27, sp, #160
-    stp xzr, xzr, [x27]
-    str xzr, [x27, #16]
-    mov x0, x19
-    mov x1, x20
-    mov x2, x22
-    mov x3, x27
-    add x4, sp, #232
-    bl p_diagnose_gates_fault
-    cbz x0, 3f
-    ldr x9, [sp, #232]
-    cmp x9, x24
-    b.hs 3f
-    mov x24, x9
-    mov x25, x27
-3:  cbnz x25, .pdpe_emit
-    cbnz x22, 4f
-    // Not a YAML file at all: what config.yaml's reader says of such a text, where that is sure
-    mov x0, x19
-    mov x1, x20
-    bl p_only_open
-    cbz x0, 4f
-    mov x0, x19
-    mov x1, x20
-    mov x2, x23
-    bl SYM(yaml_diagnose_error)
-    cbnz x0, .pdpe_emit_buf1
-4:  mov x0, #NOT_MINE
-    b .pdpe_ret
-
-.pdpe_emit_buf1:
-    mov x25, x23
-.pdpe_emit:
-    add x26, sp, #192
-    stp xzr, xzr, [x26]
-    str xzr, [x26, #16]
-    mov x0, x26
-    ADDR x1, p_cfg_fail_parse
-    bl p_buf_push_c
-    mov x0, x26
-    ldp x1, x2, [x21]               // abs_path
-    bl p_buf_push
-    mov x0, x26
-    ADDR x1, p_lit_colon_sp
-    bl p_buf_push_c
-    mov x0, x26
-    ldp x1, x2, [x25, #PV_PTR]
-    bl p_buf_push
-    ldp x0, x1, [x26, #PV_PTR]
-    bl SYM(error_config)
-.pdpe_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #240
-    ret
+TEXT
 
 // ---- Main Policy Loader: policy_load / policy_load_quiet
 
@@ -9217,7 +6385,7 @@ p_policy_load_impl:
     // [sp, #112..127] = abs_policy_path STR
     // [sp, #128..143] = file_bytes STR
     // [sp, #144..175] = doc YAML_NODE (32B)
-    // [sp, #176..207] = unk_vec PVEC (32B)
+    // [sp, #176..207] = PVEC of an error's words
     // [sp, #208..215] = emit
     // [sp, #216..223] = POLICY **out
     // [sp, #224..231] = open_fd
@@ -9297,39 +6465,12 @@ p_policy_load_impl:
     bl SYM(error_io)
     b .pli_ret
 
-3:  // Parse YAML with yaml_parse_policy (allows dup keys in BTreeMaps)
-    ldp x0, x1, [sp, #128]
+3:  ldp x0, x1, [sp, #128]
     add x2, sp, #144
-    bl SYM(yaml_parse_policy)
+    add x3, sp, #232
+    bl SYM(policy_tree)
+    tbnz x0, #63, .pli_ret
     cbnz x0, .pli_parse_fail
-
-    // Reject duplicate top-level plain string keys (workflow/close_policy/allow_bypass/etc.)
-    ldr x9, [sp, #(144 + YN_KIND)]
-    cmp x9, #YAML_NULL
-    b.eq .pli_empty
-    cmp x9, #YAML_MAP
-    b.ne .pli_parse_fail_doc
-
-    // Check duplicate top-level keys in doc
-    ldp x20, x21, [sp, #(144 + YN_DATA)]
-    mov x22, #0
-31: cmp x22, x21
-    b.hs 4f
-    mov x23, #0
-32: cmp x23, x22
-    b.hs 33f
-    lsl x9, x23, #6
-    add x10, x20, x9
-    lsl x11, x22, #6
-    add x12, x20, x11
-    ldp x0, x1, [x10, #YE_KEY_P]
-    ldp x2, x3, [x12, #YE_KEY_P]
-    bl p_memeq
-    cbnz x0, .pli_parse_fail_doc
-    add x23, x23, #1
-    b 32b
-33: add x22, x22, #1
-    b 31b
 
 4:  // Allocate POLICY and populate from AST
     bl p_new_empty_policy
@@ -9351,7 +6492,7 @@ p_policy_load_impl:
     cmp x10, #YAML_NULL
     b.eq 44f
     cmp x10, #YAML_BOOL
-    b.ne .pli_parse_fail_doc
+    b.ne .pli_nm
     ldr x11, [x9, #YN_DATA]
     str x11, [x24, #POL_ALLOW_BYPASS]
     b 44f
@@ -9362,7 +6503,7 @@ p_policy_load_impl:
     add x0, x23, #YE_VAL
     mov x1, x24
     bl p_parse_close_policy
-    cbz x0, .pli_parse_fail_doc
+    cbz x0, .pli_nm
     b 44f
 43: ldp x0, x1, [x23, #YE_KEY_P]
     ADDR x2, p_lit_workflow
@@ -9371,7 +6512,7 @@ p_policy_load_impl:
     add x0, x23, #YE_VAL
     mov x1, x24
     bl p_parse_workflow
-    cbz x0, .pli_parse_fail_doc
+    cbz x0, .pli_nm
 44: add x22, x22, #1
     b 41b
 
@@ -9394,20 +6535,12 @@ p_policy_load_impl:
     bl p_validate_entry_routes
     cbnz x0, .pli_ret
 
-    // Walk unknown keys (GH #515)
-    add x25, sp, #176               // unk_vec PVEC
-    stp xzr, xzr, [x25]
-    str xzr, [x25, #16]
-    add x0, sp, #144
-    mov w1, #PN_DOCUMENT
-    ADDR x2, p_lit_empty
-    mov x3, #0
-    mov x4, x25
-    bl p_walk_unknown
-    ldp x0, x1, [x25, #PV_PTR]
-    bl p_sort_dedup_strs
-    ldr x9, [x25, #PV_PTR]
-    stp x9, x0, [x24, #POL_UNKNOWN]
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #232
+    bl SYM(policy_unknown)
+    tbnz x0, #63, .pli_ret
+    ldp x9, x10, [sp, #232]
+    stp x9, x10, [x24, #POL_UNKNOWN]
 
     // Emit GH #515 warning if emit != 0
     ldr x9, [sp, #208]
@@ -9443,22 +6576,26 @@ p_policy_load_impl:
     bl SYM(error_io)
     b .pli_ret
 
-.pli_parse_fail:
+.pli_parse_fail:                    // failed to parse PATH: words
     ldr x9, [sp, #208]
     cbz x9, .pli_quiet_err
-    ldp x0, x1, [sp, #128]
-    add x2, sp, #112
-    mov x3, #0
-    bl p_diagnose_policy_err
-    b .pli_ret
-
-.pli_parse_fail_doc:
-    ldr x9, [sp, #208]
-    cbz x9, .pli_quiet_err
-    ldp x0, x1, [sp, #128]
-    add x2, sp, #112
-    add x3, sp, #144
-    bl p_diagnose_policy_err
+    add x25, sp, #176
+    stp xzr, xzr, [x25]
+    str xzr, [x25, #16]
+    mov x0, x25
+    ADDR x1, p_cfg_fail_parse
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [sp, #112]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_lit_colon_sp
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [sp, #232]
+    bl p_buf_push
+    ldp x0, x1, [x25, #PV_PTR]
+    bl SYM(error_config)
     b .pli_ret
 
 .pli_quiet_err:
@@ -11243,9 +8380,7 @@ FN(policy_check_move)
     bl SYM(policy_check_transition)
     cbnz x0, .pcm_ret
 
-3:  // 4. If pol.has_wf_other -> NOT_MINE
-    ldr x9, [x19, #POL_HAS_WF_OTHER]
-    cbnz x9, .pcm_nm
+3:
 
     // 5. Collect merged required_fields for (from, to) (ASCII ci)
     add x21, sp, #96                // fields PVEC
@@ -11992,15 +9127,6 @@ FN(policy_is_close_recorded)
     ret
 END(policy_is_close_recorded)
 
-// uint64_t policy_has_close_regex(const POLICY *pol)
-FN(policy_has_close_regex)
-    cbz x0, 9f
-    ldr x0, [x0, #POL_HAS_CLOSE_RE]
-    ret
-9:  mov x0, #0
-    ret
-END(policy_has_close_regex)
-
 // p_heading_text(x0 = p, x1 = n, x2 = STR *out) -> 1 if ATX markdown heading (#..###### + ws/eol), else 0
 // Exact match to changing.rt::policy_heading_text (with Unicode whitespace via white()).
 p_heading_text:
@@ -12390,19 +9516,16 @@ FN(policy_check_close)
 0:  cbz x3, 01f
     str xzr, [x3]
 01: cbz x19, .pcl_ok
-    ldr x9, [x19, #POL_HAS_CLOSE_RE]
-    cbnz x9, .pcl_nm
     ldr x21, [x20, #PLC_MOVE]       // move*
     str x21, [sp, #400]
     add x22, sp, #96                // viols PVEC
     stp xzr, xzr, [x22]
     str xzr, [x22, #16]
 
-    // ---- Gate 1: require_close_reason (min_length)
+    // ---- Gate 1: require_close_reason (min_length, then regex)
     ldr x9, [x19, #POL_REQ_CLOSE_RSN]
     cbz x9, .pcl_g2
     ldr x23, [x19, #POL_MIN_CLOSE_LEN]
-    cbz x23, .pcl_g2
     ldp x0, x1, [x20, #PLC_REASON]
     stp xzr, xzr, [sp, #368]
     cbz x0, 11f
@@ -12412,7 +9535,7 @@ FN(policy_check_close)
     bl p_utf8_chars
     str x0, [sp, #408]              // actual_len
     cmp x0, x23
-    b.hs .pcl_g2
+    b.hs 12f
     add x24, sp, #160
     stp xzr, xzr, [x24]
     str xzr, [x24, #16]
@@ -12452,6 +9575,54 @@ FN(policy_check_close)
     bl SYM(err_ctx_object)
     ADDR x9, p_gate_cl_rsn
     mov x10, #23
+    stp x9, x10, [sp, #336]
+    mov x0, x24
+    add x1, sp, #352
+    bl p_buf_str
+    mov x0, x22
+    add x1, sp, #336
+    add x2, sp, #352
+    add x3, sp, #320
+    bl p_push_viol
+
+12: ldp x25, x26, [x19, #POL_CLOSE_RE]
+    cbz x25, .pcl_g2
+    mov x0, x25
+    mov x1, x26
+    ldp x2, x3, [sp, #368]
+    bl SYM(regex_match)
+    tbnz x0, #63, .pcl_nm
+    cbnz x0, .pcl_g2
+    add x24, sp, #160
+    stp xzr, xzr, [x24]
+    str xzr, [x24, #16]
+    mov x0, x24
+    ADDR x1, p_cl_rx1
+    bl p_buf_push_c
+    mov x0, x24
+    mov x1, x25
+    mov x2, x26
+    bl p_buf_push
+    mov x0, x24
+    mov w1, #0x27
+    bl p_buf_push_b
+    ADDR x9, p_lit_pattern
+    ADDR x10, p_lit_issue_id
+    stp x9, x10, [sp, #224]
+    mov x0, x25
+    mov x1, x26
+    add x2, sp, #256
+    bl SYM(err_jtext)
+    ldp x0, x1, [x21, #PMC_ID]
+    add x2, sp, #272
+    bl SYM(err_jtext)
+    add x0, sp, #224
+    add x1, sp, #256
+    mov x2, #2
+    add x3, sp, #320
+    bl SYM(err_ctx_object)
+    ADDR x9, p_gate_cl_rx
+    mov x10, #18
     stp x9, x10, [sp, #336]
     mov x0, x24
     add x1, sp, #352
@@ -13006,7 +10177,7 @@ FN(policy_capacity_info)
     stp x11, x12, [x10, #PCR_SOFT]
     // Member list: [ascii_lower(trimmed(name))]
     ldp x0, x1, [x28, #CS_NAME]
-    bl p_strip_ascii
+    bl p_strip
     cbz x1, 45f
     mov x28, x0
     str x1, [sp, #136]
@@ -13054,7 +10225,7 @@ FN(policy_capacity_info)
     b.hs 65f
     add x9, x21, x28, lsl #4
     ldp x0, x1, [x9]
-    bl p_strip_ascii
+    bl p_strip
     cbz x1, 64f
     add x2, sp, #144
     bl p_ascii_lower
@@ -13138,7 +10309,7 @@ p_cap_status_in:
     cbz x0, 8f
     mov x21, x2
     mov x22, x3
-    bl p_strip_ascii
+    bl p_strip
     mov x19, x0
     mov x20, x1
     mov x23, #0
@@ -13146,7 +10317,7 @@ p_cap_status_in:
     b.hs 8f
     add x9, x21, x23, lsl #4
     ldp x0, x1, [x9]
-    bl p_strip_ascii
+    bl p_strip
     mov x2, x19
     mov x3, x20
     bl p_ascii_ci_eq
@@ -13326,25 +10497,25 @@ p_cap_is_exempt:
     cbz x0, 4f
     // Check kind match (trimmed ASCII ci)
     ldp x0, x1, [x28, #PCE_KIND]
-    bl p_strip_ascii
+    bl p_strip
     mov x2, x22
     bl p_ascii_ci_eq_c
     cbz x0, 4f
     // Check name match (trimmed ASCII ci)
     ldp x0, x1, [x28, #PCE_NAME]
-    bl p_strip_ascii
+    bl p_strip
     mov x2, x0
     mov x3, x1
     ldp x0, x1, [x23]
     str x2, [sp, #96]
     str x3, [sp, #104]
-    bl p_strip_ascii
+    bl p_strip
     ldp x2, x3, [sp, #96]
     bl p_ascii_ci_eq
     cbz x0, 4f
     // Check provider authorized (trimmed ASCII ci in cap->ex_provs)
     ldp x0, x1, [x28, #PCE_PROV]
-    bl p_strip_ascii
+    bl p_strip
     cbz x1, 4f
     ldp x2, x3, [x20, #CP_EX_PROVS]
     bl p_cap_status_in
@@ -13392,7 +10563,7 @@ p_cap_weight_for:
 2:  // 2. Check weight_types (trimmed ASCII ci)
     ldp x22, x23, [x19, #CP_WT_TYPES]
     ldp x0, x1, [x21]
-    bl p_strip_ascii
+    bl p_strip
     stp x0, x1, [sp, #64]
     mov x24, #0
 3:  cmp x24, x23
@@ -13400,7 +10571,7 @@ p_cap_weight_for:
     mov x9, #CKV_SIZE
     madd x10, x24, x9, x22
     ldp x0, x1, [x10, #CKV_KEY]
-    bl p_strip_ascii
+    bl p_strip
     ldp x2, x3, [sp, #64]
     bl p_ascii_ci_eq
     cbnz x0, 35f
@@ -15344,7 +12515,7 @@ FN(policy_check_capacity)
     madd x19, x23, x9, x26          // CAP_KV* (gname, thr)
     // Find matching group in cap->groups (trimmed ASCII ci)
     ldp x0, x1, [x19, #CKV_KEY]
-    bl p_strip_ascii
+    bl p_strip
     str x0, [sp, #720]
     str x1, [sp, #728]
     ldp x28, x9, [x21, #CP_GROUPS]
@@ -15357,7 +12528,7 @@ FN(policy_check_capacity)
     mov x11, #CG_SIZE
     madd x12, x10, x11, x28
     ldp x0, x1, [x12, #CG_NAME]
-    bl p_strip_ascii
+    bl p_strip
     ldr x2, [sp, #720]
     ldr x3, [sp, #728]
     bl p_ascii_ci_eq
@@ -17011,8 +14182,6 @@ p_policy_is_default_empty:
     orr x9, x9, x10
     ldr x10, [x0, #POL_HAS_WF_GATES]
     orr x9, x9, x10
-    ldr x10, [x0, #POL_HAS_WF_OTHER]
-    orr x9, x9, x10
     ldr x10, [x0, #POL_HAS_WF_CAP]
     orr x9, x9, x10
     ldr x10, [x0, #POL_NSTATUSES]
@@ -17533,31 +14702,15 @@ p_gate_cl_def: .asciz "forbid_close_with_deferred_dependents"
 p_gate_cl_ref1: .asciz "typed_references_required"
 p_gate_cl_ref2: .asciz "typed_references_required_kind_missing"
 p_gate_cl_rsn: .asciz "close_reason_min_length"
+p_gate_cl_rx: .asciz "close_reason_regex"
+p_cl_rx1: .asciz "close_reason fails policy: must match pattern '"
+p_lit_pattern: .asciz "pattern"
 p_gate_cl_self: .asciz "forbid_self_close_after_in_progress"
 p_gate_min_rev: .asciz "gate_min_reviewers"
 p_gate_tac_miss: .asciz "transition_acceptance_criteria_missing"
 p_gate_tac_unc: .asciz "transition_acceptance_criteria_unchecked"
 p_gate_tcmt_miss: .asciz "transition_comment_missing"
 p_gate_tpre_inc: .asciz "transition_prerequisites_incomplete"
-p_gf_dot_lbl: .asciz ".label"
-p_gf_dot_prio: .asciz ".priority"
-p_gf_exp_cgate: .asciz "\", expected struct ConditionalGate"
-p_gf_exp_i32_s: .asciz "\", expected i32"
-p_gf_exp_i32_v: .asciz "`, expected i32"
-p_gf_exp_seq: .asciz "`, expected a sequence"
-p_gf_inv_int1: .asciz "invalid type: integer `"
-p_gf_inv_str1: .asciz "invalid type: string \""
-p_gf_inv_vali1: .asciz "invalid value: integer `"
-p_gf_lbl_seq: .asciz "invalid type: sequence, expected a string"
-p_gf_pfx: .asciz "workflow.gates."
-p_gf_ra_sep: .asciz ".require_all: "
-p_gf_ri_sep: .asciz ".require_if["
-p_gs_empty: .asciz "empty gate spec (expected a bare gate name or `min_reviewers: N`)"
-p_gs_nonneg: .asciz "min_reviewers must be a non-negative integer"
-p_gs_too_large: .asciz "min_reviewers is too large"
-p_gs_unk1: .asciz "unknown gate spec key '"
-p_gs_unk2: .asciz "' (expected a bare gate name or `min_reviewers: N`)"
-p_gs_untagged: .asciz "data did not match any variant of untagged enum Raw"
 p_gv_mr1: .asciz "' requires at least "
 p_gv_mr2: .asciz " reviewer(s) to pass for "
 p_gv_mr3: .asciz ", but only 0 distinct reviewer(s) have. Record a review with `br gate report "
@@ -17610,15 +14763,12 @@ p_lit_def_deps: .asciz "deferred_dependents"
 p_lit_default: .asciz "default"
 p_lit_deferred: .asciz "deferred"
 p_lit_detail: .asciz "detail"
-p_lit_docend: .asciz "..."
-p_lit_docstart: .asciz "---"
 p_lit_dot: .asciz "."
 p_lit_dot_q: .asciz ".\""
 p_lit_dotdot: .asciz ".."
 p_lit_draft: .asciz "draft"
 p_lit_empty: .asciz ""
 p_lit_empty_arr: .asciz "[]"
-p_lit_empty_map: .asciz "{}"
 p_lit_enabled: .asciz "enabled"
 p_lit_entry_routes: .asciz "entry_routes"
 p_lit_exempt: .asciz "exempt"
@@ -17719,10 +14869,8 @@ p_lit_unchecked: .asciz "unchecked"
 p_lit_violations: .asciz "violations"
 p_lit_weighted: .asciz "weighted"
 p_lit_weights: .asciz "weights"
-p_lit_wf_strict: .asciz "workflow.strict"
 p_lit_workflow: .asciz "workflow"
 p_lit_zero: .asciz "0"
-p_plain_bad_marks: .asciz "\"'[]{}!&*|>%@`#,"
 p_pv_cl_sum: .asciz " gates fired:\n"
 p_pv_hint: .asciz "Fix the violation(s) above. For a transition gate, scope the requirement in .beads/policy.yaml: workflow.required_fields takes \"from -> to\" and bare target-status keys, and acceptance_criteria_present requires the field without requiring its checklist to be complete (acceptance_criteria requires both). `br close` additionally accepts --bypass-policy --bypass-reason \"<text>\" when the policy allows bypass; those flags are close-only."
 p_pv_msg_pfx: .asciz "Policy violation for "
@@ -17743,17 +14891,11 @@ p_rf_ac_miss: .asciz "' requires non-empty acceptance criteria for "
 p_rf_ac_unc1: .asciz "' requires all acceptance criteria to be satisfied for "
 p_rf_ac_unc2: .asciz " unchecked item(s) remain"
 p_rf_cmt_miss: .asciz "' requires a new non-empty transition comment for "
-p_rf_exp_seq: .asciz ", expected a sequence at line "
-p_rf_exp_tag: .asciz ", expected a YAML tag starting with '!'"
 p_rf_head1: .asciz "transition '"
 p_rf_head2: .asciz " -> "
-p_rf_pfx: .asciz "workflow.required_fields."
 p_rf_pre1: .asciz "' requires a non-empty completed prerequisite checklist for "
 p_rf_pre2: .asciz " item(s), "
 p_rf_pre3: .asciz " unchecked"
-p_rf_rb_col: .asciz "]: "
-p_rf_unk_var1: .asciz "unknown variant `"
-p_rf_unk_var2: .asciz "`, expected one of `acceptance_criteria`, `acceptance_criteria_present`, `prerequisites_complete`, `transition_comment`"
 p_rk_agmail: .asciz "agent-mail"
 p_rk_commit: .asciz "commit"
 p_rk_dash: .asciz "dashboard"
@@ -17772,21 +14914,8 @@ p_rt_town_json: .asciz "mayor/town.json"
 p_rt_und_beads: .asciz "_beads"
 p_same_cmt1: .asciz "issue "
 p_same_cmt2: .asciz ": transition comments and workflow-policy bypasses cannot be attached to a same-status update"
-p_sd_bool: .asciz "boolean `"
-p_sd_int: .asciz "integer `"
-p_sd_map: .asciz "map"
-p_sd_seq: .asciz "sequence"
-p_sd_str: .asciz "string "
-p_sd_unit: .asciz "unit value"
 p_st_err1: .asciz "status '"
 p_st_err2: .asciz "' is not permitted by the project workflow policy (.beads/policy.yaml workflow.strict). Allowed statuses: "
-p_top_exp_ab: .asciz ", expected a boolean at line "
-p_top_exp_cp: .asciz ", expected struct ClosePolicy at line "
-p_top_exp_wf: .asciz ", expected struct Workflow at line "
-p_top_flow_map: .asciz "invalid type: map, expected field identifier at line "
-p_top_flow_seq: .asciz "invalid type: sequence, expected field identifier at line "
-p_top_inv: .asciz ": invalid type: "
-p_top_wf_pfx: .asciz "workflow: "
 p_tr_err1: .asciz "transition '"
 p_tr_err2: .asciz "' -> '"
 p_tr_err3: .asciz "' is not permitted by the project workflow policy (.beads/policy.yaml workflow.transitions). Valid next statuses from '"
@@ -17795,15 +14924,5 @@ p_w_pfx1: .asciz "warning: "
 p_w_pfx2: .asciz " has "
 p_w_pfx3: .asciz " unknown key(s) that br ignores, so the rules they were meant to configure are NOT enforced: "
 p_w_suf: .asciz ". Check for typos (run `br doctor` for details).\n"
-p_ye_at_line: .asciz " at line "
-p_ye_col: .asciz " column "
-p_ye_dupkey1: .asciz "duplicate entry with key \""
-p_ye_exp_ident: .asciz ", expected field identifier at line "
-p_ye_inv_type: .asciz "invalid type: "
-p_ye_mapval1: .asciz "mapping values are not allowed in this context at line "
-p_ye_tab_plain1: .asciz "found a tab character that violates indentation at line "
-p_ye_tab_plain2: .asciz ", while scanning a plain scalar at line "
-p_ye_tab_tok1: .asciz "found character that cannot start any token at line "
-p_ye_tab_tok2: .asciz ", while scanning for the next token"
 
 NOTE_STACK

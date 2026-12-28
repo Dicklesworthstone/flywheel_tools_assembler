@@ -266,30 +266,6 @@ ddb_str_contains_c:
 9:  mov x0, #0
     ret
 
-// ddb_str_eq_ci(x0=p1, x1=n1, x2=p2, x3=n2) -> 1 if ASCII case-insensitive equal, else 0
-ddb_str_eq_ci:
-    cmp x1, x3
-    b.ne 4f
-    cbz x1, 3f
-1:  ldrb w4, [x0], #1
-    ldrb w5, [x2], #1
-    sub w6, w4, #'A'
-    cmp w6, #25
-    b.hi 11f
-    add w4, w4, #32
-11: sub w6, w5, #'A'
-    cmp w6, #25
-    b.hi 12f
-    add w5, w5, #32
-12: cmp w4, w5
-    b.ne 4f
-    subs x1, x1, #1
-    b.ne 1b
-3:  mov x0, #1
-    ret
-4:  mov x0, #0
-    ret
-
 // ddb_varint(x0=ptr, x1=end) -> (x0=val, x1=next_ptr or 0)
 ddb_varint:
     mov x5, x0
@@ -7379,8 +7355,8 @@ ddb_check_suspect_close_reasons:
     add sp, sp, #SCR_FRAME
     ret
 
-// ddb_check_workflow_statuses(x0=ddb, x1=const STR *allowed, x2=nallowed, x3=checks)
-#define WS_FRAME 224
+// ddb_check_workflow_statuses(x0=ddb, x1=const STR *allowed, x2=nallowed, or -1: x1 is the reason why there is no policy, x3=checks)
+#define WS_FRAME 256
 ddb_check_workflow_statuses:
     cbz x2, 99f
     sub sp, sp, #WS_FRAME
@@ -7397,14 +7373,32 @@ ddb_check_workflow_statuses:
     // [sp, #168..191]: SBUF buf2
     // [sp, #192..207]: STR t1
     // [sp, #208..223]: STR t2
+    // [sp, #224..231]: the allowed ones in small letters
+    // [sp, #232..239]: ddb
+    // [sp, #240..255]: STR a status in small letters
+    str x0, [sp, #232]
     mov x19, x1                     // allowed STR *
     mov x20, x2                     // nallowed
     mov x28, x3                     // checks
+    cmn x20, #1
+    b.eq 40f
+    lsl x0, x20, #4
+    bl SYM(arena_alloc)
+    str x0, [sp, #224]
+    mov x21, #0
+0:  ldr x1, [sp, #224]
+    add x0, x19, x21, lsl #4
+    add x1, x1, x21, lsl #4
+    bl SYM(text_lower)
+    add x21, x21, #1
+    cmp x21, x20
+    b.lo 0b
     stp xzr, xzr, [sp, #96]
     str xzr, [sp, #112]
     stp xzr, xzr, [sp, #120]
     str xzr, [sp, #136]
 
+    ldr x0, [sp, #232]
     ADDR x1, ddb_s_issues
     bl ddb_find_table
     cbz x0, 30f
@@ -7482,15 +7476,18 @@ ddb_check_workflow_statuses:
     b.hs 30f
     lsl x24, x23, #5
     add x24, x21, x24
+    add x0, x24, #16
+    add x1, sp, #240
+    bl SYM(text_lower)
     mov x25, #0
 252:
     cmp x25, x20
     b.hs 255f
-    add x9, x19, x25, lsl #4
-    ldp x0, x1, [x24, #16]
-    ldp x2, x3, [x9]
-    bl ddb_str_eq_ci
-    cbnz x0, 259f                   // allowed!
+    ldr x1, [sp, #224]
+    add x1, x1, x25, lsl #4
+    add x0, sp, #240
+    bl SYM(k_compare)
+    cbz x0, 259f                    // allowed!
     add x25, x25, #1
     b 252b
 255:
@@ -7569,6 +7566,23 @@ ddb_check_workflow_statuses:
     mov x2, #1
     add x3, sp, #144
     add x4, sp, #168
+    bl SYM(doc_push_check_fid)
+    b 8f
+
+40: add x0, sp, #144                // policy.yaml can't be used
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #144
+    ADDR x1, ddb_ws_no
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #144
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_put)
+    mov x0, x28
+    ADDR x1, ddb_chk_wf_st
+    mov x2, #1
+    add x3, sp, #144
+    mov x4, #0
     bl SYM(doc_push_check_fid)
 
 8:  ldp x27, x28, [sp, #80]
@@ -9850,6 +9864,7 @@ ddb_scr_msg_tail:   .asciz " closed bead(s) have audit-suspect close_reason text
 ddb_scr_det_pfx:    .asciz "\"patterns_used\":[\"forced close due to cycle\",\"due to dep cycle\",\"due to dependency cycle\",\"temporarily closed\",\"wip close\"],\"allowlist_used\":[\"auto-closed by doctor\",\"closed by epic close-eligible\",\"merged into\",\"superseded by\"],\"matches\":"
 
 // policy.workflow_statuses strings
+ddb_ws_no:          .asciz "Failed to load .beads/policy.yaml for workflow-status audit: "
 ddb_ws_o2:          .asciz ",\"status\":"
 ddb_ws_m1:          .asciz " issue(s) have a status outside the strict workflow set ("
 ddb_ws_m2:          .asciz "). Update each with `br update <id> --status <allowed>`."

@@ -12,7 +12,7 @@
 #define REFUSE_KIND_DB       0      // DATABASE_ERROR (status 2, prefix "Database error: ")
 #define REFUSE_KIND_CONFLICT 1      // SYNC_CONFLICT  (status 6, prefix "Sync conflict: ")
 #define REFUSE_KIND_CONFIG   2      // CONFIG_ERROR   (status 7, prefix "Configuration error: ")
-#define REFUSE_KIND_IO       3      // IO_ERROR       (status 8, prefix "I/O error: "): only with the prefix in `inner`
+#define REFUSE_KIND_IO       3      // IO_ERROR       (status 8, prefix "I/O error: "): only with the prefix in `inner`, else as REFUSE_KIND_DB
 #define REFUSE_BUSY          4      // BusyRecovery: appends WAL_RECOVERY_REMEDIATION in refuse msg, JSON warning remediation, error_database_busy_recovery()
 #define REFUSE_WARN_ONLY     8      // read-only: append sync_merge_pending_unknown warning to g_notice and return 0 (no lock, no error)
 #define REFUSE_LOCKED        16     // caller already holds HOLD_TWO (.write.lock + .br-db-write-<hash>.lock)
@@ -495,7 +495,9 @@ FN(open_refused)
     sub x25, x23, x9
     b 15f
 
-9:  mov x0, x22
+9:  and x9, x20, #REFUSE_KIND_MASK
+    cbz x9, 90f                     // for a caller that blames the database it is part of the database's error
+    mov x0, x22
     mov x1, x23
     ADDR x2, rf_s_pfx_io
     mov x3, #rf_s_pfx_io_len

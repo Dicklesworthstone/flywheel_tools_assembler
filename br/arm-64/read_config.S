@@ -430,39 +430,12 @@ rc_ascii_ci_eq:
 9:  mov x0, #0
     ret
 
-// rc_trim_ascii(x0=p, x1=n, x2=STR *out): trims ASCII ws (' ', '\t', '\r', '\n')
+// rc_trim_ascii(x0=p, x1=n, x2=STR *out): without white space at both ends, of any script
 .p2align 2
 rc_trim_ascii:
-    add x3, x0, x1
-1:  cmp x0, x3
-    b.hs 3f
-    ldrb w4, [x0]
-    cmp w4, #' '
-    b.eq 15f
-    cmp w4, #'\t'
-    b.eq 15f
-    cmp w4, #'\r'
-    b.eq 15f
-    cmp w4, #'\n'
-    b.ne 2f
-15: add x0, x0, #1
-    b 1b
-2:  cmp x0, x3
-    b.hs 3f
-    ldrb w4, [x3, #-1]
-    cmp w4, #' '
-    b.eq 25f
-    cmp w4, #'\t'
-    b.eq 25f
-    cmp w4, #'\r'
-    b.eq 25f
-    cmp w4, #'\n'
-    b.ne 3f
-25: sub x3, x3, #1
-    b 2b
-3:  sub x1, x3, x0
     stp x0, x1, [x2]
-    ret
+    mov x0, x2
+    b SYM(text_trim)
 
 // rc_path_join(x0=dir_p, x1=dir_n, x2=sub_p, x3=sub_n, x4=STR *out):
 // Joins dir + "/" + sub (if dir_n == 0 -> just sub; avoids double '/'). NUL-terminated in arena.
@@ -1114,8 +1087,7 @@ rc_discover_light:
 // ============================================================================
 
 // rc_canonical_key(x0=p, x1=n, x2=STR *out):
-// Trims ASCII ws; if starts with external_projects. / external-projects. (ci) preserves rest case;
-// else ASCII lowercases and replaces '-' -> '_'.
+// Trimmed. Behind external_projects. / external-projects. (in any case) the rest stays as it is, else lower case and '-' -> '_'
 .p2align 2
 rc_canonical_key:
     stp x29, x30, [sp, #-80]!
@@ -1156,64 +1128,47 @@ rc_canonical_key:
     strb wzr, [x22, x20]
     stp x22, x20, [x21]
     b 9f
-5:  // Normal key: lowercase & '-' -> '_'
-    add x0, x20, #1
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x9, #0
-6:  cmp x9, x20
-    b.hs 7f
-    ldrb w10, [x19, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 61f
-    add w10, w10, #32
-61: cmp w10, #'-'
-    b.ne 62f
-    mov w10, #'_'
-62: strb w10, [x22, x9]
-    add x9, x9, #1
-    b 6b
-7:  strb wzr, [x22, x20]
-    stp x22, x20, [x21]
+5:  add x0, sp, #48                 // any other key
+    mov x1, x21
+    bl SYM(text_lower)
+    ldp x0, x1, [x21]
+    mov w2, #'-'
+    mov w3, #'_'
+    bl rc_put_for
 9:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
 
-// rc_normalize_key(x0=p, x1=n, x2=STR *out): trims, ASCII lowercases, replaces '_' -> '-'
+// rc_put_for(x0=p, x1=n, w2=from, w3=to): in the text itself
+rc_put_for:
+1:  cbz x1, 2f
+    sub x1, x1, #1
+    ldrb w9, [x0, x1]
+    cmp w9, w2
+    b.ne 1b
+    strb w3, [x0, x1]
+    b 1b
+2:  ret
+
+// rc_normalize_key(x0=p, x1=n, x2=STR *out): trimmed, in lower case, '_' -> '-'
 .p2align 2
 rc_normalize_key:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
+    str x21, [sp, #16]
     mov x21, x2
-    add x2, sp, #48
+    add x2, sp, #32
     bl rc_trim_ascii
-    ldp x19, x20, [sp, #48]
-    add x0, x20, #1
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x9, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w10, [x19, x9]
-    sub w11, w10, #'A'
-    cmp w11, #25
-    b.hi 11f
-    add w10, w10, #32
-11: cmp w10, #'_'
-    b.ne 12f
-    mov w10, #'-'
-12: strb w10, [x22, x9]
-    add x9, x9, #1
-    b 1b
-2:  strb wzr, [x22, x20]
-    stp x22, x20, [x21]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    add x0, sp, #32
+    mov x1, x21
+    bl SYM(text_lower)
+    ldp x0, x1, [x21]
+    mov w2, #'_'
+    mov w3, #'-'
+    bl rc_put_for
+    ldr x21, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // rc_is_startup_key(x0=p, x1=n) -> 1 if startup key, else 0
@@ -1526,438 +1481,6 @@ rc_kvl_sort:
     ldp x29, x30, [sp], #96
     ret
 
-// ============================================================================
-// Simple YAML scalar anchor pre-expander (&name val / *name) + yaml_parse + yaml_flatten
-// ============================================================================
-
-// rc_expand_yaml_anchors(x0=p, x1=n, x2=STR *out):
-// If text contains '&' or '*', expands simple top-level/line scalar anchors `k: &anc val` and `k: *anc`.
-// Otherwise sets *out = {p, n} unchanged.
-.p2align 2
-rc_expand_yaml_anchors:
-    sub sp, sp, #320
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..103]: out STR*
-    // [sp, #112..303]: up to 6 anchor entries (32B each: name STR + val STR = 192B)
-    // [sp, #304]: nanchors
-    mov x19, x0                     // p
-    mov x20, x1                     // n
-    str x2, [sp, #96]
-    str xzr, [sp, #304]
-
-    // Quick scan for '&' or '*'
-    mov x9, #0
-    mov w10, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w11, [x19, x9]
-    cmp w11, #'&'
-    b.eq 15f
-    cmp w11, #'*'
-    b.ne 16f
-15: mov w10, #1
-    b 2f
-16: add x9, x9, #1
-    b 1b
-2:  cbnz w10, 3f
-    ldr x9, [sp, #96]
-    stp x19, x20, [x9]
-    b .Leya_ret
-
-3:  // Allocate output buffer (max 4*n + 256)
-    lsl x0, x20, #2
-    add x0, x0, #256
-    bl SYM(arena_alloc)
-    mov x21, x0                     // out_buf
-    mov x22, #0                     // out_len
-    mov x23, #0                     // pos = 0
-
-.Leya_line:
-    cmp x23, x20
-    b.hs .Leya_done
-    // Find end of line [x23..x24)
-    mov x24, x23
-4:  cmp x24, x20
-    b.hs 45f
-    ldrb w9, [x19, x24]
-    cmp w9, #'\n'
-    b.eq 45f
-    add x24, x24, #1
-    b 4b
-45: // Find ':' followed by space/tab on this line
-    mov x25, x23
-5:  cmp x25, x24
-    b.hs .Leya_copy_raw
-    ldrb w9, [x19, x25]
-    cmp w9, #'#'
-    b.eq .Leya_copy_raw
-    cmp w9, #':'
-    b.ne 55f
-    add x10, x25, #1
-    cmp x10, x24
-    b.hs .Leya_copy_raw
-    ldrb w11, [x19, x10]
-    cmp w11, #' '
-    b.eq 6f
-    cmp w11, #'\t'
-    b.eq 6f
-55: add x25, x25, #1
-    b 5b
-
-6:  // Skip spaces after ':' -> x26 = start of value
-    add x26, x25, #1
-61: cmp x26, x24
-    b.hs .Leya_copy_raw
-    ldrb w9, [x19, x26]
-    cmp w9, #' '
-    b.eq 62f
-    cmp w9, #'\t'
-    b.ne 63f
-62: add x26, x26, #1
-    b 61b
-
-63: // Check if value starts with '&' (anchor definition) or '*' (alias ref)
-    ldrb w9, [x19, x26]
-    cmp w9, #'&'
-    b.eq .Leya_anchor
-    cmp w9, #'*'
-    b.eq .Leya_alias
-    b .Leya_copy_raw
-
-.Leya_anchor:
-    // Parse anchor name [x26+1..x27) up to space/tab/eol
-    add x27, x26, #1
-7:  cmp x27, x24
-    b.hs .Leya_copy_raw
-    ldrb w9, [x19, x27]
-    cmp w9, #' '
-    b.eq 71f
-    cmp w9, #'\t'
-    b.eq 71f
-    add x27, x27, #1
-    b 7b
-71: // Skip spaces after anchor name -> x28 = value start
-    mov x28, x27
-72: cmp x28, x24
-    b.hs .Leya_copy_raw
-    ldrb w9, [x19, x28]
-    cmp w9, #' '
-    b.eq 73f
-    cmp w9, #'\t'
-    b.ne 74f
-73: add x28, x28, #1
-    b 72b
-74: // Record anchor (name = [x26+1..x27), val = [x28..x24)) if slot available
-    ldr x9, [sp, #304]
-    cmp x9, #6
-    b.hs 75f
-    add x10, sp, #112
-    add x10, x10, x9, lsl #5
-    add x11, x19, x26
-    add x11, x11, #1
-    sub x12, x27, x26
-    sub x12, x12, #1
-    stp x11, x12, [x10]
-    add x11, x19, x28
-    sub x12, x24, x28
-    stp x11, x12, [x10, #16]
-    add x9, x9, #1
-    str x9, [sp, #304]
-75: // Emit prefix [x23..x26) + value [x28..x24)
-    add x0, x21, x22
-    add x1, x19, x23
-    sub x2, x26, x23
-    bl rc_memcpy
-    sub x9, x26, x23
-    add x22, x22, x9
-    add x0, x21, x22
-    add x1, x19, x28
-    sub x2, x24, x28
-    bl rc_memcpy
-    sub x9, x24, x28
-    add x22, x22, x9
-    b .Leya_eol
-
-.Leya_alias:
-    // Parse alias name [x26+1..x27) up to space/tab/\r/eol
-    add x27, x26, #1
-8:  cmp x27, x24
-    b.hs 81f
-    ldrb w9, [x19, x27]
-    cmp w9, #' '
-    b.eq 81f
-    cmp w9, #'\t'
-    b.eq 81f
-    cmp w9, #'\r'
-    b.eq 81f
-    add x27, x27, #1
-    b 8b
-81: add x11, x19, x26
-    add x11, x11, #1                // alias_p
-    sub x12, x27, x26
-    sub x12, x12, #1                // alias_n
-    ldr x28, [sp, #304]             // nanchors
-    mov x9, #0
-82: cmp x9, x28
-    b.hs .Leya_copy_raw
-    add x10, sp, #112
-    add x10, x10, x9, lsl #5
-    ldr x13, [x10, #8]
-    cmp x13, x12
-    b.ne 83f
-    stp x9, x10, [sp, #-16]!
-    stp x11, x12, [sp, #-16]!
-    ldr x0, [x10]
-    mov x1, x11
-    mov x2, x12
-    bl SYM(k_equal)
-    ldp x11, x12, [sp], #16
-    ldp x9, x10, [sp], #16
-    cbnz x0, 84f
-83: add x9, x9, #1
-    b 82b
-84: // Matched anchor at x10! Emit [x23..x26) + anchor_val
-    stp x10, xzr, [sp, #-16]!
-    add x0, x21, x22
-    add x1, x19, x23
-    sub x2, x26, x23
-    bl rc_memcpy
-    ldp x10, xzr, [sp], #16
-    sub x9, x26, x23
-    add x22, x22, x9
-    ldp x1, x2, [x10, #16]
-    stp x2, xzr, [sp, #-16]!
-    add x0, x21, x22
-    bl rc_memcpy
-    ldp x2, xzr, [sp], #16
-    add x22, x22, x2
-    b .Leya_eol
-
-.Leya_copy_raw:
-    add x0, x21, x22
-    add x1, x19, x23
-    sub x2, x24, x23
-    bl rc_memcpy
-    sub x9, x24, x23
-    add x22, x22, x9
-
-.Leya_eol:
-    cmp x24, x20
-    b.hs .Leya_done
-    mov w9, #'\n'
-    strb w9, [x21, x22]
-    add x22, x22, #1
-    add x23, x24, #1
-    b .Leya_line
-
-.Leya_done:
-    ldr x9, [sp, #96]
-    stp x21, x22, [x9]
-
-.Leya_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #320
-    ret
-
-// rc_yaml_diag_nested_colon(x0=p, x1=n, x2=STR *out_msg) -> 1 if matched, else 0.
-// Matches serde_norway's "mapping values are not allowed in this context at line L column C"
-// for an unquoted nested ':' followed by space/tab/EOL inside a plain mapping value.
-.p2align 2
-rc_yaml_diag_nested_colon:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80..95]: STR tmp1, [sp, #96..111]: STR tmp2
-    mov x19, x0                     // p
-    mov x20, x1                     // n
-    mov x21, x2                     // out_msg
-    mov x22, #0                     // pos
-    mov x23, #0                     // line_no
-1:  cmp x22, x20
-    b.hs 90f
-    add x23, x23, #1
-    mov x24, x22                    // line_start
-2:  cmp x22, x20
-    b.hs 3f
-    ldrb w9, [x19, x22]
-    cmp w9, #'\n'
-    b.eq 25f
-    add x22, x22, #1
-    b 2b
-25: mov x25, x22                    // line_end (before \n)
-    add x22, x22, #1                // next line start
-    b 4f
-3:  mov x25, x22
-4:  // Strip trailing \r
-    cmp x25, x24
-    b.ls 1b
-    sub x9, x25, #1
-    ldrb w10, [x19, x9]
-    cmp w10, #'\r'
-    b.ne 41f
-    mov x25, x9
-41: // Skip leading spaces
-    mov x26, x24
-42: cmp x26, x25
-    b.hs 1b
-    ldrb w9, [x19, x26]
-    cmp w9, #' '
-    b.ne 43f
-    add x26, x26, #1
-    b 42b
-43: cmp w9, #'#'
-    b.eq 1b
-    cmp w9, #'-'
-    b.eq 1b
-    cmp w9, #'.'
-    b.eq 1b
-    // Scan simple ASCII key [A-Za-z0-9_.-]+ followed by ':' + (space|tab)
-    mov x9, x26
-44: cmp x9, x25
-    b.hs 1b
-    ldrb w10, [x19, x9]
-    cmp w10, #':'
-    b.eq 45f
-    sub w11, w10, #'a'
-    cmp w11, #26
-    b.lo 441f
-    sub w11, w10, #'A'
-    cmp w11, #26
-    b.lo 441f
-    sub w11, w10, #'0'
-    cmp w11, #10
-    b.lo 441f
-    cmp w10, #'_'
-    b.eq 441f
-    cmp w10, #'-'
-    b.eq 441f
-    cmp w10, #'.'
-    b.ne 1b
-441: add x9, x9, #1
-    b 44b
-45: cmp x9, x26
-    b.eq 1b
-    add x9, x9, #1
-    cmp x9, x25
-    b.hs 1b
-    ldrb w10, [x19, x9]
-    cmp w10, #' '
-    b.eq 46f
-    cmp w10, #'\t'
-    b.ne 1b
-46: cmp x9, x25
-    b.hs 1b
-    ldrb w10, [x19, x9]
-    cmp w10, #' '
-    b.eq 461f
-    cmp w10, #'\t'
-    b.ne 47f
-461: add x9, x9, #1
-    b 46b
-47: cmp w10, #'#'
-    b.eq 1b
-    cmp w10, #'['
-    b.eq 1b
-    cmp w10, #'{'
-    b.eq 1b
-    cmp w10, #'"'
-    b.eq 1b
-    cmp w10, #'\''
-    b.eq 1b
-    cmp w10, #'|'
-    b.eq 1b
-    cmp w10, #'>'
-    b.eq 1b
-    mov x11, x9
-48: cmp x11, x25
-    b.hs 1b
-    ldrb w10, [x19, x11]
-    cmp w10, #'#'
-    b.ne 481f
-    cmp x11, x9
-    b.ls 481f
-    sub x12, x11, #1
-    ldrb w12, [x19, x12]
-    cmp w12, #' '
-    b.eq 1b
-    cmp w12, #'\t'
-    b.eq 1b
-481: cmp w10, #':'
-    b.ne 489f
-    add x12, x11, #1
-    cmp x12, x25
-    b.hs 50f
-    ldrb w13, [x19, x12]
-    cmp w13, #' '
-    b.eq 50f
-    cmp w13, #'\t'
-    b.eq 50f
-489: add x11, x11, #1
-    b 48b
-
-50: sub x26, x11, x24
-    add x26, x26, #1                // 1-based column
-    mov x0, x23
-    add x1, sp, #80
-    bl rc_u64_to_str
-    mov x0, x26
-    add x1, sp, #96
-    bl rc_u64_to_str
-    ldr x9, [sp, #88]
-    ldr x10, [sp, #104]
-    mov x11, #rc_ye_mapval1_len
-    mov x12, #rc_ye_col_len
-    add x24, x11, x12
-    add x24, x24, x9
-    add x24, x24, x10
-    add x0, x24, #1
-    bl SYM(arena_alloc)
-    mov x25, x0
-    ADDR x1, rc_ye_mapval1
-    mov x2, #rc_ye_mapval1_len
-    bl rc_memcpy
-    mov x9, #rc_ye_mapval1_len
-    add x22, x25, x9
-    mov x0, x22
-    ldp x1, x2, [sp, #80]
-    bl rc_memcpy
-    ldr x9, [sp, #88]
-    add x22, x22, x9
-    mov x0, x22
-    ADDR x1, rc_ye_col
-    mov x2, #rc_ye_col_len
-    bl rc_memcpy
-    mov x9, #rc_ye_col_len
-    add x22, x22, x9
-    mov x0, x22
-    ldp x1, x2, [sp, #96]
-    bl rc_memcpy
-    strb wzr, [x25, x24]
-    stp x25, x24, [x21]
-    mov x0, #1
-    b 99f
-90: mov x0, #0
-99: ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-
 // rc_yaml_into_layer(x0=yaml_p, x1=yaml_n, x2=CL *layer, x3=src_id) -> 0 ok, >0 emitted YAML_ERROR status, -1 NOT_MINE
 .p2align 2
 rc_yaml_into_layer:
@@ -1967,27 +1490,22 @@ rc_yaml_into_layer:
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79]:   STR expanded
     // [sp, #80..111]:  YAML_NODE (32B)
     // [sp, #112..119]: YAML_KV *
     // [sp, #128..143]: STR diag_msg
     cbz x0, 8f                      // absent -> ok
     mov x19, x2                     // layer
     mov x20, x3                     // src_id
-    add x2, sp, #64
-    bl rc_expand_yaml_anchors
-    ldp x0, x1, [sp, #64]
-    add x2, sp, #80
-    bl SYM(yaml_parse)
-    cbz x0, 05f
-    ldp x0, x1, [sp, #64]
-    add x2, sp, #128
-    bl rc_yaml_diag_nested_colon
-    cbz x0, 9f
+    mov x2, #0
+    add x3, sp, #80
+    add x4, sp, #128
+    bl SYM(yaml_value)
+    cbz x0, 6f
+    tbnz x0, #63, 9f
     ldp x0, x1, [sp, #128]
     bl SYM(error_yaml)
     b 10f
-05: add x0, sp, #80
+6:  add x0, sp, #80
     add x1, sp, #112
     bl SYM(yaml_flatten)
     mov x21, x0                     // count

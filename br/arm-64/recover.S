@@ -2339,7 +2339,7 @@ rc_watch:
     add x1, sp, #48
     bl SYM(out_taken)
     ldr x0, [x19, #RC_SU]
-    mov x1, #32                     // REFUSE_FAULT
+    mov x1, #(3 | 32)               // REFUSE_KIND_IO | REFUSE_FAULT
     add x2, sp, #48
     bl SYM(open_refused)
 6:  mov x0, #1

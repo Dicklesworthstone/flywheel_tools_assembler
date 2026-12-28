@@ -1375,6 +1375,24 @@ e_out_pretty:
 // Core emitter: error_put_retry & error_put
 // ============================================================================
 
+BSS_SYM(g_error_words, 24, 3)       /* STR the words of the last error; 1: errors are made for their words alone */
+TEXT
+
+// void error_quiet(uint64_t on): 1: from now on an error puts nothing out, and only gives its status. 0: as usual
+FN(error_quiet)
+    ADDR x9, SYM(g_error_words)
+    str x0, [x9, #16]
+    ret
+END(error_quiet)
+
+// void error_words(STR *words): what the last error said of itself, without "Error: " and hints
+FN(error_words)
+    ADDR x9, SYM(g_error_words)
+    ldp x10, x11, [x9]
+    stp x10, x11, [x0]
+    ret
+END(error_words)
+
 // int64_t error_put_retry(const char *code, const STR *msg, const STR *hint, const STR *context, int64_t retryable)
 // retryable: -1 = default from error_retryable(code), 0 = false, 1 = true.
 // Emits JSON on stdout or sanitized text on stderr; returns exit status, or NOT_MINE if RUST_LOG is non-empty.
@@ -1390,6 +1408,9 @@ FN(error_put_retry)
     mov x21, x2                     // hint STR* (or 0)
     mov x22, x3                     // context STR* (or 0)
     mov x23, x4                     // retryable (-1, 0, 1)
+    ldp x9, x10, [x20]
+    ADDR x11, SYM(g_error_words)
+    stp x9, x10, [x11]
 
     // Guard: RUST_LOG non-empty -> NOT_MINE (answer without log isn't br's)
     bl e_has_rust_log
@@ -1404,7 +1425,10 @@ FN(error_put_retry)
     cset w23, ne
     b 2f
 1:  ldr w23, [x0, #12]              // default retryable
-2:
+2:  ADDR x9, SYM(g_error_words)
+    ldr x9, [x9, #16]
+    mov x0, x24
+    cbnz x9, 99f
     // Clear any partial stdout bytes accumulated before the error, and clear F_TOON so errors stay JSON (not TOON)
     ADDR x25, SYM(g_ctx)
     str xzr, [x25, #CTX_OUT_LEN]

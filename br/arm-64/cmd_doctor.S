@@ -137,6 +137,7 @@
 #define YAML_SCALAR 2
 #define YAML_SEQ    3
 #define YAML_MAP    4
+#define YAML_TAGGED 5
 #define YN_KIND   0
 #define YN_DATA   8
 #define YN_LEN    16
@@ -219,21 +220,6 @@
 #define FOREIGN_DEBRIS_SCAN_LIMIT      4096
 
 // Policy tree node kinds (close_policy.rs)
-#define PN_SCALAR                  0
-#define PN_DOCUMENT                1
-#define PN_CLOSE_POLICY            2
-#define PN_REQUIRE_CLOSE_REASON    3
-#define PN_TOGGLE_GATE             4
-#define PN_ATTRIBUTION             5
-#define PN_REQUIRE_TYPED_REFS      6
-#define PN_WORKFLOW                7
-#define PN_STATUS_GROUPS           8
-#define PN_GATES                   9
-#define PN_GATE_RULE               10
-#define PN_CONDITIONAL_GATE_LIST   11
-#define PN_CONDITIONAL_GATE        12
-#define PN_GATE_SPEC_LIST          13
-#define PN_GATE_SPEC               14
 
 // OS-portable stat mode load
 .macro DOC_LOAD_MODE wdst, base
@@ -1652,19 +1638,17 @@ doc_trim_ascii:
 3:  stp x0, x1, [x2]
     ret
 
-// doc_is_blank(x0=p, x1=n) -> 1 if all ASCII whitespace, else 0
+// doc_is_blank(x0=p, x1=n) -> 1 if there is only White_Space, of any script
 doc_is_blank:
-1:  cbz x1, 8f
-    ldrb w9, [x0], #1
-    sub x1, x1, #1
-    cmp w9, #32
-    b.eq 1b
-    sub w10, w9, #9
-    cmp w10, #4
-    b.ls 1b
-    mov x0, #0
-    ret
-8:  mov x0, #1
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    add x0, sp, #16
+    bl SYM(text_trim)
+    ldr x9, [sp, #24]
+    cmp x9, #0
+    cset x0, eq
+    ldp x29, x30, [sp], #32
     ret
 
 // doc_lower_copy(x0=p, x1=n, x2=STR* out): arena NUL-terminated ASCII-lowercased copy
@@ -3378,7 +3362,7 @@ END(doc_read_metadata_json)
 #define DKV_VAL_N 24
 #define DKV_SIZE  32
 
-// doc_yaml_collect_kvs_rec(x0=const YAML_NODE*, x1=pfx_p, x2=pfx_n, x3=DVEC* out_kvs)
+// doc_yaml_collect_kvs_rec(x0=const YAML_NODE*, x1=pfx_p, x2=pfx_n, x3=DVEC* out_kvs, x4=1: look behind the tags of lists and maps)
 // Walks YAML_NODE producing dot-joined leaf keys for config.yaml (preserving original key spelling; includes YAML_NULL/SEQ leaves, skips empty YAML_MAP).
 doc_yaml_collect_kvs_rec:
     stp x29, x30, [sp, #-112]!
@@ -3392,11 +3376,18 @@ doc_yaml_collect_kvs_rec:
     mov x20, x1                     // pfx_p
     mov x21, x2                     // pfx_n
     mov x22, x3                     // out DVEC*
+    orr x9, x4, #2                  // what comes below isn't the root
+    str x9, [sp, #104]
     ldr x9, [x19, #YN_KIND]
-    cmp x9, #YAML_MAP
+    tbz x4, #0, 90f
+    cmp x9, #YAML_TAGGED
+    b.ne 90f
+    ldr x19, [x19, #YN_DATA]
+    ldr x9, [x19, #YN_KIND]
+90: cmp x9, #YAML_MAP
     b.eq 10f
-    // Non-map leaf (if pfx_n == 0, ignore root scalar)
-    cbz x21, 99f
+    // Non-map leaf, but for the root
+    tbz x4, #1, 99f
     mov x0, x22
     mov x1, #DKV_SIZE
     bl doc_vec_grow
@@ -3438,6 +3429,7 @@ doc_yaml_collect_kvs_rec:
     add x0, x26, #YE_VAL
     ldp x1, x2, [x26, #YE_KEY_P]
     mov x3, x22
+    ldr x4, [sp, #104]
     bl doc_yaml_collect_kvs_rec
     b 13f
 12: // pfx + "." + key
@@ -3457,6 +3449,7 @@ doc_yaml_collect_kvs_rec:
     add x0, x26, #YE_VAL
     ldp x1, x2, [sp, #80]
     mov x3, x22
+    ldr x4, [sp, #104]
     bl doc_yaml_collect_kvs_rec
 13: add x25, x25, #1
     b 11b
@@ -3467,112 +3460,32 @@ doc_yaml_collect_kvs_rec:
     ldp x29, x30, [sp], #112
     ret
 
-// doc_config_says_no_db(x0=const STR* beads_dir, x1=no_db_flag, x2=has_cli_db, x3=uint64_t* out_no_db) -> 0 or NOT_MINE
+// doc_config_says_no_db(x0=const STR* beads_dir, x1=no_db_flag, x2=has_cli_db, x3=uint64_t* out_no_db) -> 0, 1 if br can't read the settings (doc_startup_failed says it),
+// or NOT_MINE, also where a setting names another database
 FN(doc_config_says_no_db)
-    sub sp, sp, #176
-    stp x29, x30, [sp]
+    stp x29, x30, [sp, #-(64 + SU_SIZE)]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79] path STR, [sp, #80..95] bytes STR, [sp, #96..127] YAML_NODE (32B)
-    // [sp, #128..151] kvs DVEC, [sp, #152..167] lower STR
-    mov x19, x0                     // beads_dir
-    mov x20, x1                     // no_db
-    mov x21, x2                     // has_cli_db
-    mov x22, x3                     // out
-
-    // Check BD_NO_DB env
-    ADDR x0, doc_env_bd_no_db
-    bl SYM(env_find)
-    cbz x0, 1f
-    mov x23, x0
-    bl doc_c_len
-    mov x1, x0
-    mov x0, x23
-    bl doc_yaml_bool_true
-    cbz x0, 1f
-    mov x20, #1
-
-1:  mov x0, x19
-    ADDR x1, doc_s_config_yaml
-    add x2, sp, #64
-    bl doc_join_c
-    ldr x0, [sp, #64]
-    bl doc_stat_is_file
-    cbz x0, 80f
-    ldr x0, [sp, #64]
-    add x1, sp, #80
-    bl doc_read_file
-    tbnz x0, #63, 80f
-    ldp x0, x1, [sp, #80]
-    bl doc_is_blank
-    cbnz x0, 80f
-    ldp x0, x1, [sp, #80]
-    add x2, sp, #96
-    bl SYM(yaml_parse)
-    cbnz x0, 97f
-    // Root must be map or null
-    ldr x9, [sp, #(96 + YN_KIND)]
-    cmp x9, #YAML_NULL
-    b.eq 80f
-    cmp x9, #YAML_MAP
-    b.ne 97f
-
-    stp xzr, xzr, [sp, #128]
-    str xzr, [sp, #144]
-    add x0, sp, #96
-    ADDR x1, doc_s_empty
-    mov x2, #0
-    add x3, sp, #128
-    bl doc_yaml_collect_kvs_rec
-
-    ldr x23, [sp, #128]
-    ldr x24, [sp, #136]
-2:  cbz x24, 80f
-    ldp x0, x1, [x23, #DKV_KEY_P]
-    add x2, sp, #152
-    bl doc_lower_copy
-    // Check no_db / no-db / no.db
-    ldp x0, x1, [sp, #152]
-    ADDR x2, doc_s_no_db
-    bl doc_str_eq_c
-    cbnz x0, 21f
-    ldp x0, x1, [sp, #152]
-    ADDR x2, doc_s_no_dash_db
-    bl doc_str_eq_c
-    cbnz x0, 21f
-    ldp x0, x1, [sp, #152]
-    ADDR x2, doc_s_no_dot_db
-    bl doc_str_eq_c
-    cbz x0, 22f
-21: ldp x0, x1, [x23, #DKV_VAL_P]
-    bl doc_yaml_bool_true
-    cbz x0, 22f
-    mov x20, #1
-22: // If !has_cli_db and key is db or database -> NOT_MINE (matches examining.rt)
-    cbnz x21, 23f
-    ldp x0, x1, [sp, #152]
-    ADDR x2, doc_s_db
-    bl doc_str_eq_c
-    cbnz x0, 97f
-    ldp x0, x1, [sp, #152]
-    ADDR x2, doc_s_database
-    bl doc_str_eq_c
-    cbnz x0, 97f
-23: add x23, x23, #DKV_SIZE
-    sub x24, x24, #1
-    b 2b
-
-80: str x20, [x22]
+    // [sp, #48..63] STR, [sp, #64..] SETUP
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldr x1, [x0]
+    add x0, sp, #64
+    bl SYM(setup_settings_of)
+    cbnz x0, 9f
+    bl SYM(setup_no_db)
+    orr x20, x20, x0
+    str x20, [x22]
     mov x0, #0
-    b 99f
-97: mov x0, #NOT_MINE
-99: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+    cbnz x21, 9f
+    add x0, sp, #48
+    bl SYM(setup_db_setting)
+    neg x0, x0                      // NOT_MINE is -1
+9:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #176
+    ldp x29, x30, [sp], #(64 + SU_SIZE)
     ret
 END(doc_config_says_no_db)
 
@@ -6993,6 +6906,22 @@ doc_check_config_yaml_and_unknown:
     bl doc_read_file
     tbnz x0, #63, 97f
     ldp x0, x1, [sp, #80]
+    cbz x1, 11f
+    bl SYM(k_utf8)
+    cbnz x0, 11f
+    mov x0, x20
+    ADDR x1, doc_chk_config_yaml
+    ADDR x2, doc_br_noread1
+    add x3, sp, #64
+    bl doc_push_not_utf8
+    mov x0, x20
+    ADDR x1, doc_chk_cfg_unk
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    b 80f
+11: ldp x0, x1, [sp, #80]
     bl doc_is_blank
     cbz x0, 2f
     // Blank config.yaml
@@ -7030,14 +6959,24 @@ doc_check_config_yaml_and_unknown:
     b 80f
 
 2:  ldp x0, x1, [sp, #80]
-    add x2, sp, #96
-    bl SYM(yaml_parse)
-    cbnz x0, 97f
-    ldr x9, [sp, #(96 + YN_KIND)]
-    cmp x9, #YAML_NULL
-    b.eq 21f
-    cmp x9, #YAML_MAP
-    b.ne 97f
+    mov x2, #0
+    add x3, sp, #96
+    add x4, sp, #280
+    bl SYM(yaml_value)
+    cbz x0, 21f
+    tbnz x0, #63, 97f
+    mov x0, x20
+    ADDR x1, doc_broken_config
+    add x2, sp, #64
+    add x3, sp, #280
+    bl doc_push_broken
+    mov x0, x20
+    ADDR x1, doc_chk_cfg_unk
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    b 80f
 21: // Emit ok for config.yaml
     add x0, sp, #224
     mov x1, #96
@@ -7092,6 +7031,7 @@ doc_check_config_yaml_and_unknown:
     ADDR x1, doc_s_empty
     mov x2, #0
     add x3, sp, #128
+    mov x4, #1
     bl doc_yaml_collect_kvs_rec
 
     ldr x21, [sp, #128]
@@ -7222,189 +7162,6 @@ doc_check_config_yaml_and_unknown:
 
 // ---- policy.unknown_keys (full tree walk matching close_policy.rs) ----
 
-// doc_policy_child(x0=node_kind, x1=key_p, x2=key_n) -> child_kind or -1
-doc_policy_child:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0                     // node_kind
-    mov x20, x1                     // key_p
-    mov x21, x2                     // key_n
-    ADDR x22, doc_policy_child_tbl
-1:  ldr x9, [x22, #0]               // parent_kind (-1 ends table)
-    cmn x9, #1
-    b.eq 9f
-    cmp x9, x19
-    b.ne 2f
-    mov x0, x20
-    mov x1, x21
-    ldr x2, [x22, #8]               // key_cstr
-    bl doc_str_eq_c
-    cbnz x0, 8f
-2:  add x22, x22, #24
-    b 1b
-8:  ldr x0, [x22, #16]              // child_kind
-    b 10f
-9:  mov x0, #-1
-10: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// doc_walk_policy_node(x0=const YAML_NODE*, x1=node_kind, x2=scope_p, x3=scope_n, x4=DVEC* out_unk)
-doc_walk_policy_node:
-    stp x29, x30, [sp, #-144]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..119] SBUF, [sp, #120..135] sub_scope STR
-    mov x19, x0                     // value
-    mov x20, x1                     // node_kind
-    mov x21, x2                     // scope_p
-    mov x22, x3                     // scope_n
-    mov x23, x4                     // out DVEC*
-    cbz x20, 99f                    // PN_SCALAR -> return
-
-    cmp x20, #PN_CONDITIONAL_GATE_LIST
-    b.eq 10f
-    cmp x20, #PN_GATE_SPEC_LIST
-    b.eq 10f
-
-    // Map node
-    ldr x9, [x19, #YN_KIND]
-    cmp x9, #YAML_MAP
-    b.ne 99f
-    ldp x24, x25, [x19, #YN_DATA]   // entries*, count
-    mov x26, #0
-1:  cmp x26, x25
-    b.hs 99f
-    add x27, x24, x26, lsl #6       // YE_SIZE = 64
-    ldr x9, [x27, #YE_IS_STR]
-    cbz x9, 9f
-    ldp x0, x1, [x27, #YE_KEY_P]
-    bl SYM(k_utf8)
-    cbz x0, 9f
-    cmp x20, #PN_GATES
-    b.ne 2f
-    // scope + ".\"" + key + "\"" -> recurse PN_GATE_RULE
-    add x0, sp, #96
-    mov x1, #96
-    bl SYM(doc_sb_init)
-    add x0, sp, #96
-    mov x1, x21
-    mov x2, x22
-    bl SYM(doc_sb_put)
-    add x0, sp, #96
-    ADDR x1, doc_s_dot_quote
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #96
-    ldp x1, x2, [x27, #YE_KEY_P]
-    bl SYM(doc_sb_put)
-    add x0, sp, #96
-    mov w1, #'"'
-    bl SYM(doc_sb_byte)
-    add x0, sp, #96
-    add x1, sp, #120
-    bl doc_sb_to_str
-    add x0, x27, #YE_VAL
-    mov x1, #PN_GATE_RULE
-    ldp x2, x3, [sp, #120]
-    mov x4, x23
-    bl doc_walk_policy_node
-    b 9f
-
-2:  // Build path = empty ? key : scope + "." + key
-    cbnz x22, 3f
-    ldp x9, x10, [x27, #YE_KEY_P]
-    stp x9, x10, [sp, #120]
-    b 4f
-3:  add x0, sp, #96
-    mov x1, #96
-    bl SYM(doc_sb_init)
-    add x0, sp, #96
-    mov x1, x21
-    mov x2, x22
-    bl SYM(doc_sb_put)
-    add x0, sp, #96
-    mov w1, #'.'
-    bl SYM(doc_sb_byte)
-    add x0, sp, #96
-    ldp x1, x2, [x27, #YE_KEY_P]
-    bl SYM(doc_sb_put)
-    add x0, sp, #96
-    add x1, sp, #120
-    bl doc_sb_to_str
-4:  mov x0, x20
-    ldp x1, x2, [x27, #YE_KEY_P]
-    bl doc_policy_child
-    cmn x0, #1
-    b.eq 5f
-    mov x1, x0
-    add x0, x27, #YE_VAL
-    ldp x2, x3, [sp, #120]
-    mov x4, x23
-    bl doc_walk_policy_node
-    b 9f
-5:  // Unknown key path -> push
-    mov x0, x23
-    mov x1, #16
-    bl doc_vec_grow
-    ldp x9, x10, [sp, #120]
-    stp x9, x10, [x0]
-9:  add x26, x26, #1
-    b 1b
-
-10: // Seq list: PN_GATE_SPEC_LIST -> PN_GATE_SPEC, PN_CONDITIONAL_GATE_LIST -> PN_CONDITIONAL_GATE
-    ldr x9, [x19, #YN_KIND]
-    cmp x9, #YAML_SEQ
-    b.ne 99f
-    mov x28, #PN_CONDITIONAL_GATE
-    mov x9, #PN_GATE_SPEC
-    cmp x20, #PN_GATE_SPEC_LIST
-    csel x28, x9, x28, eq
-    ldp x24, x25, [x19, #YN_DATA]   // nodes*, count
-    mov x26, #0
-11: cmp x26, x25
-    b.hs 99f
-    add x0, sp, #96
-    mov x1, #96
-    bl SYM(doc_sb_init)
-    add x0, sp, #96
-    mov x1, x21
-    mov x2, x22
-    bl SYM(doc_sb_put)
-    add x0, sp, #96
-    mov w1, #'['
-    bl SYM(doc_sb_byte)
-    add x0, sp, #96
-    mov x1, x26
-    bl SYM(doc_sb_u64)
-    add x0, sp, #96
-    mov w1, #']'
-    bl SYM(doc_sb_byte)
-    add x0, sp, #96
-    add x1, sp, #120
-    bl doc_sb_to_str
-    add x0, x24, x26, lsl #5        // YN_SIZE = 32
-    mov x1, x28
-    ldp x2, x3, [sp, #120]
-    mov x4, x23
-    bl doc_walk_policy_node
-    add x26, x26, #1
-    b 11b
-
-99: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #144
-    ret
-
 // doc_check_policy_unknown_keys(x0=const PREP* prep, x1=DVEC* checks) -> 0 or NOT_MINE
 doc_check_policy_unknown_keys:
     sub sp, sp, #240
@@ -7433,34 +7190,12 @@ doc_check_policy_unknown_keys:
     cbnz x0, 80f
 
     ldp x0, x1, [sp, #64]
-    add x2, sp, #80
-    bl SYM(yaml_parse_policy)
-    cbnz x0, 97f
-    ldr x9, [sp, #(80 + YN_KIND)]
-    cmp x9, #YAML_NULL
-    b.eq 80f
-    cmp x9, #YAML_MAP
-    b.ne 97f
-
-    stp xzr, xzr, [sp, #112]
-    str xzr, [sp, #128]
-    add x0, sp, #80
-    mov x1, #PN_DOCUMENT
-    ADDR x2, doc_s_empty
-    mov x3, #0
-    add x4, sp, #112
-    bl doc_walk_policy_node
-
+    add x2, sp, #112
+    bl SYM(policy_unknown)
+    tbnz x0, #63, 97f
+    cbnz x0, 81f                    // not YAML: left to the commands that load it
     ldr x21, [sp, #120]
     cbz x21, 80f
-    ldr x0, [sp, #112]
-    mov x1, x21
-    bl SYM(strs_sort)
-    ldr x0, [sp, #112]
-    mov x1, x21
-    bl SYM(doc_dedup_strs)
-    mov x21, x0
-    str x21, [sp, #120]
 
     add x0, sp, #136
     mov x1, #128
@@ -13154,123 +12889,62 @@ doc_check_recovery_and_debris:
     ret
 
 // doc_load_strict_workflow_statuses(x0=const STR* beads_dir, x1=STR** out_arr, x2=uint64_t* out_cnt) -> 0 or NOT_MINE
-// Uses yaml_parse_policy on <beads_dir>/policy.yaml to extract workflow.strict && workflow.statuses.
+// The statuses of a strict workflow; none if it isn't strict; or, when policy.yaml can't be used, one STR with the reason, and -1 as the count.
+.p2align 2
 doc_load_strict_workflow_statuses:
-    sub sp, sp, #208
+    sub sp, sp, #(96 + SU_SIZE)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79] path STR, [sp, #80..95] file STR, [sp, #96..127] root YAML_NODE
-    // [sp, #128..151] out DVEC
+    // [sp, #64..71] POLICY *, [sp, #96..] a SETUP with the folder alone
     mov x19, x1                     // out_arr
     mov x20, x2                     // out_cnt
+    mov x21, x0                     // beads_dir
     str xzr, [x19]
     str xzr, [x20]
-
-    ADDR x1, doc_s_policy_yaml
-    add x2, sp, #64
-    bl doc_join_c
-    ldr x0, [sp, #64]
-    bl doc_stat_is_file
+    add x0, sp, #96
+    mov x9, #0
+1:  str xzr, [x0, x9]
+    add x9, x9, #8
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    ldp x9, x10, [x21]
+    stp x9, x10, [sp, #(96 + SU_DIR)]
+    str xzr, [sp, #64]
+    mov x0, #1
+    bl SYM(error_quiet)
+    add x0, sp, #96
+    add x1, sp, #64
+    bl SYM(policy_load)
+    mov x22, x0
+    mov x0, #0
+    bl SYM(error_quiet)
+    cbz x22, 5f
+    tbnz x22, #63, 97f
+    mov x0, #16
+    bl SYM(arena_alloc)
+    str x0, [x19]
+    bl SYM(error_words)
+    mov x9, #-1
+    str x9, [x20]
+    b 80f
+5:  ldr x21, [sp, #64]
+    cbz x21, 80f
+    mov x0, x21
+    bl SYM(policy_is_strict)
     cbz x0, 80f
-
-    ldr x0, [sp, #64]
-    add x1, sp, #80
-    bl doc_read_file
-    tbnz x0, #63, 97f
-    ldp x0, x1, [sp, #80]
-    bl SYM(k_utf8)
-    cbz x0, 97f
-    ldp x0, x1, [sp, #80]
-    bl doc_is_blank
-    cbnz x0, 80f
-
-    ldp x0, x1, [sp, #80]
-    add x2, sp, #96
-    bl SYM(yaml_parse_policy)
-    cbnz x0, 97f
-    ldr x9, [sp, #(96 + YN_KIND)]
-    cmp x9, #YAML_MAP
-    b.ne 80f
-
-    // Find "workflow" entry in root map
-    ldp x21, x22, [sp, #(96 + YN_DATA)]
-1:  cbz x22, 80f
-    ldp x0, x1, [x21, #YE_KEY_P]
-    ADDR x2, doc_s_workflow
-    bl doc_str_eq_c
-    cbnz x0, 2f
-    add x21, x21, #YE_SIZE
-    sub x22, x22, #1
-    b 1b
-
-2:  ldr x9, [x21, #(YE_VAL + YN_KIND)]
-    cmp x9, #YAML_MAP
-    b.ne 80f
-    ldp x21, x22, [x21, #(YE_VAL + YN_DATA)]
-    mov x23, #0                     // strict = 0
-    mov x24, #0                     // statuses_node ptr
-3:  cbz x22, 10f
-    ldp x0, x1, [x21, #YE_KEY_P]
-    ADDR x2, doc_s_strict
-    bl doc_str_eq_c
-    cbz x0, 4f
-    ldr x9, [x21, #(YE_VAL + YN_KIND)]
-    cmp x9, #YAML_BOOL
-    b.ne 31f
-    ldr x23, [x21, #(YE_VAL + YN_DATA)]
-    b 5f
-31: cmp x9, #YAML_SCALAR
-    b.ne 5f
-    ldp x0, x1, [x21, #(YE_VAL + YN_DATA)]
-    bl doc_yaml_bool_true
-    mov x23, x0
-    b 5f
-4:  ldp x0, x1, [x21, #YE_KEY_P]
-    ADDR x2, doc_s_statuses
-    bl doc_str_eq_c
-    cbz x0, 5f
-    add x24, x21, #YE_VAL
-5:  add x21, x21, #YE_SIZE
-    sub x22, x22, #1
-    b 3b
-
-10: cbz x23, 80f
-    cbz x24, 80f
-    ldr x9, [x24, #YN_KIND]
-    cmp x9, #YAML_SEQ
-    b.ne 80f
-    stp xzr, xzr, [sp, #128]
-    str xzr, [sp, #144]
-    ldp x21, x22, [x24, #YN_DATA]   // YAML_NODE *elems, count
-11: cbz x22, 15f
-    ldr x9, [x21, #YN_KIND]
-    cmp x9, #YAML_SCALAR
-    b.ne 12f
-    ldp x9, x10, [x21, #YN_DATA]
-    cbz x10, 12f
-    add x0, sp, #128
-    mov x1, #16
-    bl doc_vec_grow
-    ldp x9, x10, [x21, #YN_DATA]
-    stp x9, x10, [x0]
-12: add x21, x21, #YN_SIZE
-    sub x22, x22, #1
-    b 11b
-
-15: ldp x9, x10, [sp, #128]
-    str x9, [x19]
-    str x10, [x20]
+    mov x0, x21
+    mov x1, x19
+    bl SYM(policy_statuses)
+    str x0, [x20]
 80: mov x0, #0
     b 99f
 97: mov x0, #NOT_MINE
-99: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #208
+    add sp, sp, #(96 + SU_SIZE)
     ret
 
 // ============================================================================
@@ -13610,7 +13284,7 @@ FN(doc_render_no_workspace)
     ret
 END(doc_render_no_workspace)
 
-// doc_render_report(x0=mode (0 plain, 1 json, 2 rich), x1=is_quiet, x2=is_quick, x3=const ENGINE* eng_or_0, x4=const DVEC* anomalies, x5=const DVEC* checks) -> exit status (0 or 1) or NOT_MINE
+// doc_render_report, without health and engine where x4 is 0 (x0=mode (0 plain, 1 json, 2 rich), x1=is_quiet, x2=is_quick, x3=const ENGINE* eng_or_0, x4=const DVEC* anomalies, x5=const DVEC* checks) -> exit status (0 or 1) or NOT_MINE
 doc_render_report:
     sub sp, sp, #176
     stp x29, x30, [sp]
@@ -13658,7 +13332,9 @@ doc_render_report:
     b 1b
 
 5:  // 2. Compute max_severity over anomalies
+    mov x24, #0
     ldr x9, [sp, #168]
+    cbz x9, 71f
     ldp x22, x23, [x9, #DV_PTR]
     mov x24, #0                     // max_sev
 6:  cbz x23, 7f
@@ -13672,7 +13348,7 @@ doc_render_report:
     bl doc_severity_word
     mov x24, x0                     // health_word cstr
 
-    ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich, 3 repair-json
+71: ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich, 3 repair-json
     cmp x9, #1
     b.eq 20f
     cmp x9, #3
@@ -13692,6 +13368,10 @@ doc_render_report:
     add x0, sp, #120
     mov x1, #4096
     bl SYM(doc_sb_init)
+    add x0, sp, #120
+    ADDR x1, doc_s_rep_txt_name
+    bl SYM(doc_sb_put_c)
+    cbz x24, 15f
     add x0, sp, #120
     ADDR x1, doc_s_rep_txt_hdr
     bl SYM(doc_sb_put_c)
@@ -13820,6 +13500,7 @@ doc_render_report:
     add x0, sp, #120
     mov x1, x21
     bl doc_sb_put_bool
+    cbz x24, 251f
     add x0, sp, #120
     ADDR x1, doc_s_rj_2
     bl SYM(doc_sb_put_c)
@@ -13880,9 +13561,15 @@ doc_render_report:
     add x28, x28, #1
     b 21b
 
+251:
+    add x0, sp, #120
+    ADDR x1, doc_s_rj_only
+    bl SYM(doc_sb_put_c)
+    b 252f
 25: add x0, sp, #120
     ADDR x1, doc_s_rj_checks
     bl SYM(doc_sb_put_c)
+252:
 
     // Checks array
     ldp x26, x27, [sp, #96]
@@ -14032,66 +13719,304 @@ doc_render_report:
     add sp, sp, #176
     ret
 
-// doc_emit_policy_unknown_stderr(x0=const DVEC* checks)
-// In DB mode where check_workflow_statuses ran (indicated by presence of "audit.suspect_close_reasons"),
-// br's close_policy::load_for_beads_dir emits "warning: <policy.unknown_keys msg>\n" to stderr (GH #515).
-// Called ONLY AFTER all checks succeed (never on NOT_MINE).
-doc_emit_policy_unknown_stderr:
-    sub sp, sp, #96
+// doc_push_broken(x0=DVEC* checks, x1=const u64 *its texts, x2=const STR* path, x3=const STR* err): the warning about a file of settings that can't be read
+doc_push_broken:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #64..87] SBUF, [sp, #88..103] msg STR, [sp, #104..119] det STR, [sp, #120..135] fix STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    add x0, sp, #64
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ldr x1, [x20, #8]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [x22]
+    bl SYM(doc_sb_put)
+    add x0, sp, #64
+    ldr x1, [x20, #16]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    add x1, sp, #88
+    bl doc_sb_to_str
+
+    add x0, sp, #64
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, doc_br_open
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [x21]
+    bl SYM(doc_sb_put)
+    add x0, sp, #64
+    ldr x1, [x20, #32]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    add x1, sp, #120
+    bl doc_sb_to_str
+
+    add x0, sp, #64
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, doc_s_j_path
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [x21]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #64
+    ldr x1, [x20, #24]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [x22]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #64
+    ADDR x1, doc_br_fix
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [sp, #120]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #64
+    add x1, sp, #104
+    bl doc_sb_to_str
+
+    mov x0, x19
+    ldr x1, [x20]
+    mov x2, #1
+    add x3, sp, #88
+    add x4, sp, #104
+    bl SYM(doc_push_check_fid)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// doc_push_not_utf8(x0=DVEC* checks, x1=name cstr, x2=message cstr, x3=const STR* path): what br says when it can't read the file as a text
+doc_push_not_utf8:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..71] SBUF, [sp, #72..87] msg STR, [sp, #88..103] det STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    str x2, [sp, #72]
+    mov x0, x2
+    bl doc_c_len
+    str x0, [sp, #80]
+    add x0, sp, #48
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    ADDR x1, doc_s_j_path
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    ldp x1, x2, [x21]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #48
+    add x1, sp, #88
+    bl doc_sb_to_str
+    mov x0, x19
+    mov x1, x20
+    mov x2, #1
+    add x3, sp, #72
+    add x4, sp, #88
+    bl SYM(doc_push_check_fid)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// doc_push_empty_metadata(x0=DVEC* checks, x1=const STR* path)
+doc_push_empty_metadata:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] SBUF, [sp, #56..71] msg STR, [sp, #72..87] det STR, [sp, #88..103] fix STR
+    mov x19, x0
+    mov x20, x1
+    add x0, sp, #32
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #32
+    ADDR x1, doc_br_emp2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldp x1, x2, [x20]
+    bl SYM(doc_sb_put)
+    add x0, sp, #32
+    ADDR x1, doc_br_emp3
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    add x1, sp, #88
+    bl doc_sb_to_str
+    add x0, sp, #32
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #32
+    ADDR x1, doc_s_j_path
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldp x1, x2, [x20]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #32
+    ADDR x1, doc_br_emp1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldp x1, x2, [sp, #88]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #32
+    add x1, sp, #72
+    bl doc_sb_to_str
+    ADDR x0, doc_br_emp0
+    str x0, [sp, #56]
+    bl doc_c_len
+    str x0, [sp, #64]
+    mov x0, x19
+    ADDR x1, doc_chk_metadata_json
+    mov x2, #1
+    add x3, sp, #56
+    add x4, sp, #72
+    bl SYM(doc_push_check_fid)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// doc_startup_failed(x0=const STR* beads_dir, x1=is_json, x2=is_quiet) -> 1, or NOT_MINE
+// `resolve_paths` has failed: two lines about config.yaml and metadata.json, one with its error, and nothing else is looked at. Nothing is locked or written
+FN(doc_startup_failed)
+    sub sp, sp, #592
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..87] SBUF
-    ldp x19, x20, [x0, #DV_PTR]     // cur, rem
-    mov x21, #0                     // has_wf_audit
-    mov x22, #0                     // pol_msg_p
-    mov x23, #0                     // pol_msg_n
-1:  cbz x20, 10f
-    ldp x0, x1, [x19, #CHK_NAME_P]
-    ADDR x2, doc_fn_suspect
-    bl doc_str_eq_c
-    cbz x0, 2f
-    mov x21, #1
-    b 9f
-2:  ldr x9, [x19, #CHK_STATUS]
-    cmp x9, #1
-    b.ne 9f
-    ldp x0, x1, [x19, #CHK_NAME_P]
-    ADDR x2, doc_chk_pol_unk
-    bl doc_str_eq_c
-    cbz x0, 9f
-    ldp x22, x23, [x19, #CHK_MSG_P]
-9:  add x19, x19, #CHK_SIZE
-    sub x20, x20, #1
-    b 1b
+    // [sp, #64..271] PREP, [sp, #272..335] META_INFO, [sp, #336..359] checks DVEC, [sp, #360..375] path STR, [sp, #376..391] body STR
+    // [sp, #392..407] the error, [sp, #408..431] SBUF, [sp, #432..463] JSONV_ERR, its STR first, or SETUP to #559, [sp, #560..575] msg STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x1, [x19]
+    add x0, sp, #432
+    bl SYM(setup_settings_of)
+    cmp x0, #1
+    b.ne 97f
+    add x0, sp, #392
+    bl SYM(error_words)
+    add x9, sp, #64
+    mov x10, #(208 + 64 + 24)
+1:  str xzr, [x9], #8
+    subs x10, x10, #8
+    b.ne 1b
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #(64 + PR_BD_P)]
+    add x9, sp, #272
+    str x9, [sp, #(64 + PR_META)]
 
-10: cbz x21, 99f
-    cbz x22, 99f
-    cbz x23, 99f
+    // config.yaml: the first of these two checks
     add x0, sp, #64
-    add x1, x23, #32
+    add x1, sp, #336
+    bl doc_check_config_yaml_and_unknown
+    cbnz x0, 97f
+    mov x9, #1
+    str x9, [sp, #(336 + DV_LEN)]
+
+    // metadata.json
+    mov x0, x19
+    add x1, sp, #272
+    bl SYM(doc_read_metadata_json)
+    cbnz x0, 3f
+    add x0, sp, #64
+    add x1, sp, #336
+    bl doc_check_metadata_json
+    b 4f
+3:  mov x0, x19
+    ADDR x1, doc_s_metadata_json
+    add x2, sp, #360
+    bl doc_join_c
+    ldr x0, [sp, #360]
+    add x1, sp, #376
+    bl doc_read_file
+    tbnz x0, #63, 97f
+    ldp x0, x1, [sp, #376]
+    cbz x1, 31f
+    bl SYM(k_utf8)
+    cbnz x0, 31f
+    add x0, sp, #336
+    ADDR x1, doc_chk_metadata_json
+    ADDR x2, doc_br_noread2
+    add x3, sp, #360
+    bl doc_push_not_utf8
+    b 4f
+31: ldp x0, x1, [sp, #376]
+    bl doc_is_blank
+    cbz x0, 32f
+    add x0, sp, #336
+    add x1, sp, #360
+    bl doc_push_empty_metadata
+    b 4f
+32: ldp x0, x1, [sp, #376]
+    add x2, sp, #408
+    add x3, sp, #432
+    bl SYM(jsonv_parse)
+    cbz x0, 97f
+    ldr x9, [sp, #432]
+    cbz x9, 97f
+    add x0, sp, #336
+    ADDR x1, doc_broken_metadata
+    add x2, sp, #360
+    add x3, sp, #432
+    bl doc_push_broken
+
+4:  add x0, sp, #408
+    mov x1, #256
     bl SYM(doc_sb_init)
-    add x0, sp, #64
-    ADDR x1, doc_s_warn_pfx
+    add x0, sp, #408
+    ADDR x1, doc_br_failed
     bl SYM(doc_sb_put_c)
-    add x0, sp, #64
-    mov x1, x22
-    mov x2, x23
+    add x0, sp, #408
+    ldp x1, x2, [sp, #392]
     bl SYM(doc_sb_put)
-    add x0, sp, #64
-    mov w1, #10
-    bl SYM(doc_sb_byte)
-    mov x0, #2
-    ldp x1, x2, [sp, #64]
-    bl SYM(write_all)
-99: ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+    add x0, sp, #408
+    add x1, sp, #560
+    bl doc_sb_to_str
+    add x0, sp, #336
+    ADDR x1, doc_br_metadata
+    mov x2, #2
+    add x3, sp, #560
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+
+    mov x0, #1
+    cbnz x20, 6f
+    mov x0, #0
+    cbnz x21, 6f
+    bl SYM(rich_mode)
+    tbnz x0, #63, 97f
+    cmp x0, #0
+    mov x9, #2
+    csel x0, x9, xzr, ne
+6:  mov x1, x21
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    add x5, sp, #336
+    bl doc_render_report
+    b 99f
+97: mov x0, #NOT_MINE
+99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #96
+    add sp, sp, #592
     ret
+END(doc_startup_failed)
 
 // doc_run_flat(x0=flags_bits DFB_*, x1=const char* cli_db_or_0, x2=DVEC* checks_out_or_0) -> status or NOT_MINE
 doc_run_flat:
@@ -14211,13 +14136,24 @@ doc_run_flat:
     cset x2, ne
     add x3, x23, #PR_NO_DB
     bl SYM(doc_config_says_no_db)
-    cbnz x0, 97f
+    cbnz x0, 301f
 
     // read_metadata_json
     add x0, x23, #PR_BD_P
     add x1, sp, #304
     bl SYM(doc_read_metadata_json)
-    cbnz x0, 97f
+    cbz x0, 302f
+301:
+    ldr x9, [sp, #880]
+    mov x10, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
+    tst x9, x10
+    b.ne 97f
+    add x0, x23, #PR_BD_P
+    mov x1, x19
+    mov x2, x20
+    bl SYM(doc_startup_failed)
+    b 99f
+302:
 
     // Check if explicit db_override from --db
     ldr x9, [sp, #(816 + DWS_DB_P)]
@@ -15044,8 +14980,6 @@ doc_run_flat:
     bl SYM(doc_acquire_final_locks)
 
 51: // Emit policy.yaml unknown-keys stderr warning if DB workflow audit ran
-    mov x0, x24
-    bl doc_emit_policy_unknown_stderr
 
     // If --robot-triage, emit br.doctor.triage.v1 and return 0!
     ldr x9, [sp, #880]
@@ -15723,6 +15657,24 @@ doc_s_issues_jsonl:         .asciz "issues.jsonl"
 doc_s_beads_jsonl:          .asciz "beads.jsonl"
 doc_s_beads_base_jsonl:     .asciz "beads.base.jsonl"
 doc_s_config_yaml:          .asciz "config.yaml"
+doc_br_open:                .asciz "Open "
+doc_br_fix:                 .asciz ",\"recommended_fix\":"
+doc_br_metadata:            .asciz "metadata"
+doc_br_failed:              .asciz "Failed to read metadata.json: "
+doc_br_noread1:             .asciz "Failed to read config.yaml: stream did not contain valid UTF-8"
+doc_br_noread2:             .asciz "Failed to read metadata.json: stream did not contain valid UTF-8"
+doc_br_emp0:                .asciz "metadata.json is empty"
+doc_br_emp1:                .asciz ",\"reason\":\"empty_file\",\"recommended_fix\":"
+doc_br_emp2:                .asciz "Either delete "
+doc_br_emp3:                .asciz " so br uses defaults, or write a valid JSON object."
+doc_br_cfg1:                .asciz "config.yaml is malformed YAML: "
+doc_br_cfg2:                .asciz ". Operator must fix manually; doctor never auto-rewrites config."
+doc_br_cfg3:                .asciz ",\"parse_error\":"
+doc_br_cfg4:                .asciz " in an editor and fix the YAML; see the parse_error field for the precise location."
+doc_br_met1:                .asciz "metadata.json is malformed JSON: "
+doc_br_met2:                .asciz ""
+doc_br_met3:                .asciz ",\"reason\":\"parse_error\",\"parse_error\":"
+doc_br_met4:                .asciz " in an editor and fix the JSON; see parse_error for the precise location."
 doc_s_policy_yaml:          .asciz "policy.yaml"
 doc_s_metadata_json:        .asciz "metadata.json"
 doc_s_routes_jsonl:         .asciz "routes.jsonl"
@@ -15765,9 +15717,6 @@ doc_s_dot_cache_beads:      .asciz ".cache/beads/startup"
 doc_s_beads_sc_tmp:         .asciz "beads-startup-cache"
 doc_s_tmp_beads_sc:         .asciz "/tmp/beads-startup-cache"
 doc_s_sc_key_v2:            .asciz "br-startup-cache-v2"
-doc_s_workflow:             .asciz "workflow"
-doc_s_strict:               .asciz "strict"
-doc_s_statuses:             .asciz "statuses"
 doc_s_closed:               .asciz "closed"
 doc_s_tombstone:            .asciz "tombstone"
 doc_s_draft:                .asciz "draft"
@@ -16104,7 +16053,6 @@ doc_s_j_unk_keys:           .asciz ",\"unknown_keys\":"
 doc_s_pol_unk1:             .asciz " has "
 doc_s_pol_unk2:             .asciz " unknown key(s) that br ignores, so the rules they were meant to configure are NOT enforced: "
 doc_s_pol_unk3:             .asciz ". Check for typos (run `br doctor` for details)."
-doc_s_warn_pfx:             .asciz "warning: "
 
 doc_s_meta_absent_msg:      .asciz "No .beads/metadata.json present (br uses defaults: beads.db + issues.jsonl)"
 doc_s_j_drift_db:           .asciz "{\"field\":\"database\",\"value\":"
@@ -16312,7 +16260,8 @@ doc_s_db_miss_pfx:          .asciz "Missing database file at "
 // Report renderer strings
 doc_s_nowk_text:            .asciz "br doctor\nERROR beads_dir: Missing .beads directory (run `br init`)\n"
 doc_s_nowk_json:            .asciz "{\"ok\":false,\"checks\":[{\"name\":\"beads_dir\",\"status\":\"error\",\"message\":\"Missing .beads directory (run `br init`)\",\"details\":{\"finding_id\":\"fm-configs-metadata-json-stale\"}}]}\n"
-doc_s_rep_txt_hdr:          .asciz "br doctor\nHEALTH workspace: "
+doc_s_rep_txt_name:         .asciz "br doctor\n"
+doc_s_rep_txt_hdr:          .asciz "HEALTH workspace: "
 doc_s_rep_eng_a:            .asciz "ENGINE frankensqlite 0.4.10 (fsqlite); sidecars: "
 doc_s_lease_none:           .asciz "no lease file"
 doc_s_lease_held:           .asciz "lease held"
@@ -16320,6 +16269,7 @@ doc_s_lease_free:           .asciz "lease free"
 doc_s_lease_pres:           .asciz "lease present"
 doc_s_rep_eng_rec:          .asciz "; recovery artifacts: "
 doc_s_rj_1:                 .asciz "{\"ok\":"
+doc_s_rj_only:              .asciz ",\"checks\":["
 doc_s_rj_2:                 .asciz ",\"workspace_health\":"
 doc_s_rj_3:                 .asciz ",\"reliability_audit\":{\"source\":\"doctor.inspect\",\"health\":"
 doc_s_rj_4:                 .asciz ",\"anomaly_count\":"
@@ -16486,37 +16436,6 @@ doc_kk_hist: .asciz "sync.history_enabled"
 doc_kk_ext:  .asciz "external_projects.<name>"
 
 // Policy tree node keys
-doc_pk_cp:      .asciz "close_policy"
-doc_pk_wf:      .asciz "workflow"
-doc_pk_ab:      .asciz "allow_bypass"
-doc_pk_rcr:     .asciz "require_close_reason"
-doc_pk_racs:    .asciz "require_acceptance_criteria_satisfied"
-doc_pk_fsc:     .asciz "forbid_self_close_after_in_progress"
-doc_pk_fcd:     .asciz "forbid_close_with_deferred_dependents"
-doc_pk_attr:    .asciz "attribution"
-doc_pk_rtr:     .asciz "require_typed_references"
-doc_pk_en:      .asciz "enabled"
-doc_pk_ml:      .asciz "min_length"
-doc_pk_rx:      .asciz "regex"
-doc_pk_tier:    .asciz "tier"
-doc_pk_flds:    .asciz "fields"
-doc_pk_rk:      .asciz "required_kinds"
-doc_pk_str:     .asciz "strict"
-doc_pk_sts:     .asciz "statuses"
-doc_pk_tr:      .asciz "transitions"
-doc_pk_ctr:     .asciz "class_transitions"
-doc_pk_er:      .asciz "entry_routes"
-doc_pk_rf:      .asciz "required_fields"
-doc_pk_cap:     .asciz "capacity"
-doc_pk_gts:     .asciz "gates"
-doc_pk_sg:      .asciz "status_groups"
-doc_pk_rdy:     .asciz "ready"
-doc_pk_ra:      .asciz "require_all"
-doc_pk_ri:      .asciz "require_if"
-doc_pk_lbl:     .asciz "label"
-doc_pk_pri:     .asciz "priority"
-doc_pk_gt:      .asciz "gate"
-doc_pk_mr:      .asciz "min_reviewers"
 
 // Quick-suppressed check names
 doc_qs_0: .asciz "db.recoverable_anomalies"
@@ -16674,41 +16593,7 @@ doc_known_keys_16:
     .quad doc_cke_47, doc_kk_hist, doc_cke_25, doc_cke_28
     .quad doc_cke_30, doc_cke_31, doc_cke_34, doc_kk_ext, 0
 
-doc_policy_child_tbl:
-    .quad PN_DOCUMENT,              doc_pk_cp,   PN_CLOSE_POLICY
-    .quad PN_DOCUMENT,              doc_pk_wf,   PN_WORKFLOW
-    .quad PN_DOCUMENT,              doc_pk_ab,   PN_SCALAR
-    .quad PN_CLOSE_POLICY,          doc_pk_rcr,  PN_REQUIRE_CLOSE_REASON
-    .quad PN_CLOSE_POLICY,          doc_pk_racs, PN_TOGGLE_GATE
-    .quad PN_CLOSE_POLICY,          doc_pk_fsc,  PN_TOGGLE_GATE
-    .quad PN_CLOSE_POLICY,          doc_pk_fcd,  PN_TOGGLE_GATE
-    .quad PN_CLOSE_POLICY,          doc_pk_attr, PN_ATTRIBUTION
-    .quad PN_CLOSE_POLICY,          doc_pk_rtr,  PN_REQUIRE_TYPED_REFS
-    .quad PN_REQUIRE_CLOSE_REASON,  doc_pk_en,   PN_SCALAR
-    .quad PN_REQUIRE_CLOSE_REASON,  doc_pk_ml,   PN_SCALAR
-    .quad PN_REQUIRE_CLOSE_REASON,  doc_pk_rx,   PN_SCALAR
-    .quad PN_TOGGLE_GATE,           doc_pk_en,   PN_SCALAR
-    .quad PN_ATTRIBUTION,           doc_pk_tier, PN_SCALAR
-    .quad PN_ATTRIBUTION,           doc_pk_flds, PN_SCALAR
-    .quad PN_REQUIRE_TYPED_REFS,    doc_pk_en,   PN_SCALAR
-    .quad PN_REQUIRE_TYPED_REFS,    doc_pk_rk,   PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_str,  PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_sts,  PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_tr,   PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_ctr,  PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_er,   PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_rf,   PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_cap,  PN_SCALAR
-    .quad PN_WORKFLOW,              doc_pk_gts,  PN_GATES
-    .quad PN_WORKFLOW,              doc_pk_sg,   PN_STATUS_GROUPS
-    .quad PN_STATUS_GROUPS,         doc_pk_rdy,  PN_SCALAR
-    .quad PN_GATE_RULE,             doc_pk_ra,   PN_GATE_SPEC_LIST
-    .quad PN_GATE_RULE,             doc_pk_ri,   PN_CONDITIONAL_GATE_LIST
-    .quad PN_CONDITIONAL_GATE,      doc_pk_lbl,  PN_SCALAR
-    .quad PN_CONDITIONAL_GATE,      doc_pk_pri,  PN_SCALAR
-    .quad PN_CONDITIONAL_GATE,      doc_pk_gt,   PN_GATE_SPEC
-    .quad PN_GATE_SPEC,             doc_pk_mr,   PN_SCALAR
-    .quad -1, 0, 0
+
 
 doc_quick_sup_tbl:
     .quad doc_qs_0, doc_qs_1, doc_qs_2, doc_qs_3, doc_qs_4, doc_qs_5, 0
@@ -16784,5 +16669,12 @@ doc_fid_table:
     .quad doc_chk_dep_dead,       doc_fid_dg_dead
     .quad doc_chk_dep_fu,         doc_fid_dg_fu
     .quad 0, 0
+
+RELRO
+.p2align 3
+doc_broken_config:
+    .quad doc_chk_config_yaml, doc_br_cfg1, doc_br_cfg2, doc_br_cfg3, doc_br_cfg4
+doc_broken_metadata:
+    .quad doc_chk_metadata_json, doc_br_met1, doc_br_met2, doc_br_met3, doc_br_met4
 
 NOTE_STACK

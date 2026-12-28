@@ -3576,18 +3576,17 @@ cl_close_cb:
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
 
-    // ---- Step 0: emit any pre-lock validation error under locks ----
+    // policy.yaml first (warns of unknown keys once; an invalid one ends it): `br` has read it with the database, before it looks at the command
+    ldr x0, [x20, #CCX_SETUP]
+    add x1, x20, #CCX_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .ccb_ret
     ldr x0, [x20, #CCX_PRE_ERR_F]
     cbz x0, 1f
     ldp x1, x2, [x20, #CCX_PRE_ERR_M]
     bl SYM(error_validation)
     b .ccb_ret
-
-1:  // Load policy.yaml (emits GH #515 unknown-key warning once; rejects invalid policy)
-    ldr x0, [x20, #CCX_SETUP]
-    add x1, x20, #CCX_POLICY
-    bl SYM(policy_load)
-    cbnz x0, .ccb_ret
+1:
 
     // Sync clock and actor from wc->change into ctx
     ldr x9, [x19, #WC_CH_NOW]
@@ -3665,9 +3664,6 @@ cl_close_cb:
     bl SYM(error_validation)
     b .ccb_ret
 151:
-    ldr x0, [x20, #CCX_POLICY]
-    bl SYM(policy_has_close_regex)
-    cbnz x0, .ccb_not_mine
     ldr x0, [x20, #CCX_POLICY]
     bl SYM(policy_has_capacity)
     cbz x0, 155f
@@ -5220,18 +5216,17 @@ cl_reopen_cb:
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
 
-    // Step 0 pre-lock error (under locks!)
+    // policy.yaml first (warns of unknown keys once; an invalid one ends it): `br` has read it with the database, before it looks at the command
+    ldr x0, [x20, #CCX_SETUP]
+    add x1, x20, #CCX_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .crb_ret
     ldr x0, [x20, #CCX_PRE_ERR_F]
     cbz x0, 1f
     ldp x1, x2, [x20, #CCX_PRE_ERR_M]
     bl SYM(error_validation)
     b .crb_ret
-
-1:  // Load policy.yaml (emits GH #515 unknown-key warning once; rejects invalid policy)
-    ldr x0, [x20, #CCX_SETUP]
-    add x1, x20, #CCX_POLICY
-    bl SYM(policy_load)
-    cbnz x0, .crb_ret
+1:
 
     // Sync clock and actor
     ldr x9, [x19, #WC_CH_NOW]

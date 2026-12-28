@@ -4201,7 +4201,8 @@ dep_cmd_tree:
 #define DI_PATH_N       8      // u64
 #define DI_IMPORTED     16     // u64
 #define DI_TOTAL        24     // u64
-#define DI_SIZE         32
+#define DI_PROBE        32     // u64: 1 only looks: nothing is changed
+#define DI_SIZE         40
 
 RODATA
 dw_fld_iid:      .asciz "issue_id"
@@ -6935,10 +6936,12 @@ dw_dep_import_cb:
     cbnz x23, 60f
     str xzr, [x19, #WC_NCHANGED]
     stp xzr, xzr, [x19, #WC_TOUCHED]
-    mov x0, #0
+551: mov x0, #0
     b .di_ret
 
-60: // 7. Mutate issues in exact uniq_arr (edges.jsonl) order so DB `events` rows match br 0.7.6
+60: ldr x9, [x20, #DI_PROBE]
+    cbnz x9, 551b
+    // 7. Mutate issues in exact uniq_arr (edges.jsonl) order so DB `events` rows match br 0.7.6
     ldr x24, [x21, #S_COUNT]
     lsl x0, x24, #3
     bl SYM(arena_alloc)
@@ -7226,11 +7229,12 @@ END(cmd_dep)
 // dep_import_waits(x0 = const SETUP *) -> 1 if this is a `dep import` that would wait for itself, else 0. For write_makes_db, before its locks.
 // Where br has to make the database first, it holds the lock of issues.jsonl from then on, and this command's own export waits for that lock
 // until its time is up (30 s), and warns. What it says then isn't true (the export comes behind it), and isn't copied: not done here.
+// It waits only when there is something to export: a new link, and nothing wrong with the file. 1 also if that isn't sure
 FN(dep_import_waits)
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..63]: LINE, [sp, #64..79]: the file, or the policy
+    // [sp, #32..63]: LINE, [sp, #64..79]: the file, or the policy, [sp, #80..143]: SET
     mov x19, x0
     bl SYM(line_cmd_id)
     cmp x0, #CMD_DEP_IMPORT
@@ -7259,13 +7263,47 @@ FN(dep_import_waits)
     add x1, sp, #64
     bl SYM(file_map)
     cbnz x0, 8f
-    ldr x9, [sp, #72]
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #64
+    bl SYM(file_map)
+    cbnz x0, 8f
+    add x0, sp, #64
+    add x1, sp, #80
+    bl SYM(jsonl_read)
+    cbnz x0, 8f                     // what is wrong with issues.jsonl is said first
+    mov x0, #WC_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    add x9, sp, #80
+    str x9, [x20, #WC_SET]
+    mov x0, #DI_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x9, #1
+    str x9, [x19, #DI_PROBE]
+    ldr x9, [sp, #(32 + L_WORDS)]
+    ldr x0, [x9]
+    str x0, [x19, #DI_PATH]
+    bl dp_c_len
+    str x0, [x19, #DI_PATH_N]
+    mov x0, #1
+    bl SYM(error_quiet)
+    mov x0, x20
+    mov x1, x19
+    bl dw_dep_import_cb
+    mov x20, x0
+    mov x0, #0
+    bl SYM(error_quiet)
+    mov x0, #1
+    tbnz x20, #63, 9f
+    cbnz x20, 8f                    // an error of its own
+    ldr x9, [x19, #DI_IMPORTED]
     cmp x9, #0
     cset x0, ne
     b 9f
 8:  mov x0, #0
 9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #160
     ret
 END(dep_import_waits)
 

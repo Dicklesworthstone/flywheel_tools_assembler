@@ -526,6 +526,7 @@ TEXT_LIT u_e_actx_f1,       "agent-context: cannot read "
 TEXT_LIT u_e_actx_f2,       ": "
 TEXT_LIT u_e_actx_fj1,      "agent-context: JSON parse failed for "
 TEXT_LIT u_e_actx_fy1,      "agent-context: YAML parse failed for "
+TEXT_LIT u_e_actx_fy2,      "agent-context: YAML to JSON conversion failed for "
 TEXT_LIT u_e_actx_atline,   " at line "
 TEXT_LIT u_e_actx_col,      " column "
 TEXT_LIT u_e_actx_utf8,     "stream did not contain valid UTF-8"
@@ -3434,19 +3435,24 @@ u_parse_agent_context:
     cbz x0, 9f
     mov x0, x26
     mov x1, x25
-    add x2, x20, #UE_AGENT_CANON
-    bl SYM(yaml_to_json)
-    cbz x0, .upac_ok
-    mov x0, x26
-    mov x1, x25
-    add x2, sp, #128                // STR detail
-    bl SYM(yaml_diagnose_agent_ctx_err)
-    cbz x0, .upac_not_mine
+    add x2, sp, #128                // the JSON, or what is wrong
+    bl SYM(yaml_json)
+    tbnz x0, #63, .upac_not_mine
+    cbnz x0, 81f
+    ldp x9, x10, [sp, #128]
+    add x11, x20, #UE_AGENT_CANON
+    stp x9, x10, [x11]
+    b .upac_ok
+81: mov x25, x0
     mov x0, #(4 * 16)
     bl SYM(arena_alloc)
     ADDR x9, u_e_actx_fy1
     mov x10, #u_e_actx_fy1_len
-    stp x9, x10, [x0]
+    cmp x25, #1
+    b.eq 82f
+    ADDR x9, u_e_actx_fy2
+    mov x10, #u_e_actx_fy2_len
+82: stp x9, x10, [x0]
     stp x21, x22, [x0, #16]
     ADDR x9, u_e_actx_f2
     mov x10, #u_e_actx_f2_len
@@ -4100,6 +4106,26 @@ u_has_policy_file:
 9:  ldp x29, x30, [sp], #(32 + STAT_STRUCT)
     ret
 
+// u_is_terminal(x0 = p, x1 = n: a --status) -> 1 closed, 2 tombstone, 0
+.p2align 2
+u_is_terminal:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x2, sp, #16
+    bl SYM(policy_norm_status)
+    ldp x0, x1, [sp, #16]
+    ADDR x2, u_lit_closed
+    mov x3, #6
+    bl u_str_eq
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #16]
+    ADDR x2, u_lit_tombstone
+    mov x3, #9
+    bl u_str_eq
+    lsl x0, x0, #1
+9:  ldp x29, x30, [sp], #32
+    ret
+
 // u_open_setup(x0 = U_CTX *ctx) -> 0 or NOT_MINE.
 // Calls setup_open first to preserve all CTX_FAULT diagnostics; if policy_setup_compat refused a valid policy.yaml,
 // falls back to setup_open_base and verifies routes.jsonl has no external targets (or id-less with routes).
@@ -4121,8 +4147,23 @@ u_open_setup:
     cbz x0, 80f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
-    cbnz x9, 95f
+    cbz x9, 0f
+    // With --no-db `br` looks at --status before anything else: a broken policy.yaml doesn't matter then
+    ldr x9, [x19, #UC_HAS]
+    tbz x9, #UB_STATUS, 95f
+    bl SYM(setup_no_db)
+    cbz x0, 95f
+    ldp x0, x1, [x20, #UV_STATUS]
+    bl u_is_terminal
+    cbz x0, 95f
     add x0, x20, #UV_SETUP
+    mov x1, #0
+    bl SYM(policy_load_quiet)
+    cmp x0, #1
+    b.ne 95f
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
+0:  add x0, x20, #UV_SETUP
     bl SYM(setup_open_base)
     cbnz x0, 95f
     str xzr, [sp, #64]
@@ -9096,7 +9137,13 @@ u_exec_txn:
     // Step 0 pre-lock error emitted under HOLD_TWO (before HOLD_JSONL!)
     ldr x9, [x19, #UC_PRE_ERR_KIND]
     cbz x9, 5f
-    ldr x0, [x19, #UC_PRE_ERR_FIELD]
+    tbnz x20, #UB_NO_DB, 3f
+    mov x0, x22                     // the policy came with the database, and says what it has to say
+    mov x1, #0
+    bl SYM(policy_load)
+    cbnz x0, .uet_drop_rc
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+3:  ldr x0, [x19, #UC_PRE_ERR_FIELD]
     ldp x1, x2, [x19, #UC_PRE_ERR_MSG]
     cmp x9, #2
     b.eq 4f
@@ -11235,13 +11282,10 @@ FN(cmd_update)
     // 0a. --status closed / tombstone (check raw normalized status even alongside --claim!)
     tbz x22, #UB_STATUS, 40f
     ldp x0, x1, [x20, #UV_STATUS]
-    add x2, sp, #96
-    bl SYM(policy_norm_status)
-    ldp x0, x1, [sp, #96]
-    ADDR x2, u_lit_closed
-    mov x3, #6
-    bl u_str_eq
-    cbz x0, 36f
+    bl u_is_terminal
+    cbz x0, 40f
+    cmp x0, #1
+    b.ne 36f
     mov x9, #1
     str x9, [x19, #UC_PRE_ERR_KIND]
     ADDR x9, u_f_status
@@ -11250,12 +11294,7 @@ FN(cmd_update)
     mov x10, #u_e_closed_len
     stp x9, x10, [x19, #UC_PRE_ERR_MSG]
     b 45f
-36: ldp x0, x1, [sp, #96]
-    ADDR x2, u_lit_tombstone
-    mov x3, #9
-    bl u_str_eq
-    cbz x0, 40f
-    mov x9, #1
+36: mov x9, #1
     str x9, [x19, #UC_PRE_ERR_KIND]
     ADDR x9, u_f_status
     str x9, [x19, #UC_PRE_ERR_FIELD]
