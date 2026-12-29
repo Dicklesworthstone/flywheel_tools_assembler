@@ -24,6 +24,7 @@
 #define REFUSE_KIND_DB       0
 #define REFUSE_KIND_CONFLICT 1
 #define REFUSE_KIND_CONFIG   2
+#define REFUSE_WARN_ONLY     8
 #define REFUSE_FAULT         32
 
 #define E_INTR   4
@@ -11634,5 +11635,154 @@ f_stage_rebuild_failed:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
+
+// int64_t file_config_ro_probe(SETUP *setup):
+// Pre-read probe for `config list`/`config get` beside an existing DB (!F_NO_DB).
+// Checks namespace sidecars (-fsqlite-ns-gate/-use), hard-linked DB, and .br-db-openers-<hash>.lock.
+// If pending-merge inspection would fail, emits sync_merge_pending_unknown via open_refused(REFUSE_WARN_ONLY)
+// and returns 1 (caller forces sync.auto_flush/import=false and skips read_watch + DB open).
+// Returns 0 if clean, NOT_MINE if open_refused refused (e.g. RUST_LOG set).
+FN(file_config_ro_probe)
+    sub sp, sp, #(224 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47]:   STR canon_dir
+    // [sp, #48..63]:   STR db_cpar
+    // [sp, #64..79]:   STR db_base
+    // [sp, #80..95]:   STR canon_db
+    // [sp, #96..111]:  STR op_lock
+    // [sp, #112..127]: STR body
+    // [sp, #128..143]: STR tmp_path
+    // [sp, #144..151]: u64 kind
+    // [sp, #224..]:    STAT_STRUCT
+    mov x19, x0
+    cbz x19, .Lfcrp_ok
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, .Lfcrp_ok
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .Lfcrp_ok
+
+    add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, .Lfcrp_ok
+
+    add x0, sp, #48
+    ldr x1, [sp, #64]
+    add x2, sp, #80
+    bl f_join_c
+
+    mov x0, #2                      // openers
+    add x1, sp, #48
+    add x2, sp, #64
+    add x3, sp, #96
+    bl f_authority_path
+
+    // 1. Unsafe namespace sidecars (-fsqlite-ns-gate/-use symlink/dir/fifo)
+    add x0, sp, #80
+    add x1, sp, #112
+    bl f_check_ns_sidecar_unsafe
+    cbz x0, 1f
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY)
+    add x2, sp, #112
+    bl SYM(open_refused)
+    cbnz x0, .Lfcrp_nm
+    mov x0, #1
+    b .Lfcrp_ret
+
+1:  // 2. Unreadable namespace sidecars (-fsqlite-ns-gate/-use mode 0000/bad perms)
+    add x0, sp, #80
+    add x1, sp, #112
+    add x2, sp, #144
+    bl f_check_ns_sidecar_err
+    cbz x0, 2f
+    cmp x0, #2
+    b.eq .Lfcrp_nm
+    ldr x9, [sp, #144]
+    mov x10, #(REFUSE_KIND_CONFIG | REFUSE_WARN_ONLY)
+    mov x11, #(REFUSE_KIND_DB | REFUSE_WARN_ONLY)
+    cmp x9, #0
+    csel x1, x10, x11, eq
+    mov x0, x19
+    add x2, sp, #112
+    bl SYM(open_refused)
+    cbnz x0, .Lfcrp_nm
+    mov x0, #1
+    b .Lfcrp_ret
+
+2:  // 3. Hard-linked DB (nlink != 1 && !recover_ours) or oversized -fsqlite-ns-use (> 40B)
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #80]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    tbnz x0, #63, 3f
+    add x9, sp, #224
+    LOAD_LINKS w10, x9
+    cmp w10, #1
+    b.eq 21f
+    ldp x0, x1, [sp, #80]
+    bl SYM(recover_ours)
+    cbz x0, 22f
+21: add x0, sp, #80
+    ADDR x1, f_suf_ns_use
+    add x2, sp, #128
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #128]
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    tbnz x0, #63, 3f
+    add x9, sp, #224
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 3f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cmp x10, #40
+    b.ls 3f
+22: add x0, sp, #80
+    add x1, sp, #112
+    bl f_build_unable_open
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_DB | REFUSE_WARN_ONLY)
+    add x2, sp, #112
+    bl SYM(open_refused)
+    cbnz x0, .Lfcrp_nm
+    mov x0, #1
+    b .Lfcrp_ret
+
+3:  // 4. Opener lease lock (.br-db-openers-<hash>.lock)
+    add x0, sp, #96
+    ADDR x1, f_role_openers
+    mov x2, #0
+    mov x3, #1
+    add x4, sp, #112
+    bl f_check_lock_err_msg
+    cbz x0, .Lfcrp_ok
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_CONFIG | REFUSE_WARN_ONLY)
+    add x2, sp, #112
+    bl SYM(open_refused)
+    cbnz x0, .Lfcrp_nm
+    mov x0, #1
+    b .Lfcrp_ret
+
+.Lfcrp_nm:
+    mov x0, #NOT_MINE
+    b .Lfcrp_ret
+.Lfcrp_ok:
+    mov x0, #0
+.Lfcrp_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(224 + STAT_STRUCT)
+    ret
+END(file_config_ro_probe)
 
 NOTE_STACK

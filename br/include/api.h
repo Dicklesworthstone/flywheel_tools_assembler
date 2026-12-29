@@ -851,6 +851,7 @@ int64_t damage_seq_full_err(void);
 int64_t open_refused(SETUP *setup, uint64_t how, const STR *inner);   /* the engine's words `inner`, in br's error or its warning for a read */
 int64_t open_refused_disposition(void);                          /* 0 this command doesn't look, 1 it must refuse, 2 it reads on and warns */
 int64_t open_refused_warned(void);                               /* 1 if that warning is out: nothing is synchronized by itself then */
+int64_t file_config_ro_probe(SETUP *setup);                      /* config list/get pre-open probe for opener lease & ns sidecars */
 int64_t rows_check_labels_corrupt(void);                         /* rows.S: 0, or the error of a labels table that was found damaged */
 
 /* heal.S: databases of older schemas */

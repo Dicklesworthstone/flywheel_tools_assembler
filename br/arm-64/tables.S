@@ -30,6 +30,20 @@
 #define PCM_TO          32
 #define PCM_SIZE        96
 
+#define PCR_NAME        0
+#define PCR_IS_GROUP    16
+#define PCR_STATUSES    24
+#define PCR_NSTATUSES   32
+#define PCR_SIZE        56
+
+#define PCI_RULES       0
+#define PCI_NRULES      8
+#define PCI_SIZE        88
+
+#define CER_ROWID       0
+#define CER_VALS        8
+#define CER_SIZE        272
+
 // ---- CHANGE struct offsets (matching api.h)
 #define CH_PAGER 0
 #define CH_DB    8
@@ -128,7 +142,10 @@
 #define TR_CO_ACTOR       232
 #define TR_CO_HARNESS     236
 #define TR_CO_SESSION     240
-#define TR_COUNT          61
+// capacity_exemption_history + its issue index
+#define TR_CAP_EX_HIST    244
+#define TR_CEH_ISSUE      248
+#define TR_COUNT          63
 #define TR_SIZE           256
 
 // ---- TB_CTX (allocated in arena, 576 bytes)
@@ -311,9 +328,14 @@ tb_schema_table:
     .ascii "idx_capacity_occupancy_harness"
     .byte 60, 1, 30
     .ascii "idx_capacity_occupancy_session"
+    // capacity_exemption_history + its issue index
+    .byte 61, 0, 26
+    .ascii "capacity_exemption_history"
+    .byte 62, 1, 36
+    .ascii "idx_capacity_exemption_history_issue"
     .byte 255
 
-// 12 tables we mutate (unknown indexes on any of these -> NOT_MINE)
+// 13 tables we mutate (unknown indexes on any of these -> NOT_MINE)
 tb_mutated_tbls:
     .byte 6
     .ascii "issues"
@@ -339,6 +361,8 @@ tb_mutated_tbls:
     .ascii "close_metadata"
     .byte 18
     .ascii "capacity_occupancy"
+    .byte 26
+    .ascii "capacity_exemption_history"
     .byte 0
 
 // Constant 137-byte placeholder tail for v0.7.6 content_hash (4 empty + "0" + 12 empty)
@@ -381,6 +405,10 @@ TEXT_LIT tb_et_co,      "capacity_occupancy"
 TEXT_LIT tb_et_ce,      "capacity_exemptions"
 TEXT_LIT tb_et_ceh,     "capacity_exemption_history"
 TEXT_LIT tb_s_status_w, "status"
+TEXT_LIT tb_s_group_w,  "group"
+TEXT_LIT tb_s_left_status, "left_status"
+TEXT_LIT tb_s_left_why1,   "issue left the applicable status set ("
+TEXT_LIT tb_s_left_why2,   " -> "
 // Event types
 tb_ev_created:          .ascii "created"
 tb_ev_updated:          .ascii "updated"
@@ -1721,7 +1749,7 @@ tb_next_seq:
     tbnz x22, #63, 9f
     mov x9, #0x7fffffffffffffff
     cmp x22, x9
-    b.hs 9f
+    b.hs 91f
     add x22, x22, #1                // next_id
 
     // Build (name, next_id) record
@@ -1754,6 +1782,8 @@ tb_next_seq:
 
     str x22, [x21]
     mov x0, #0
+    b 10f
+91: mov x0, #-2                     // SQLITE_FULL (AUTOINCREMENT at INT64_MAX)
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
@@ -2892,6 +2922,8 @@ tb_comment_put:
     mov x3, #8
     add x4, sp, #208
     bl tb_next_seq
+    cmn x0, #2
+    b.eq 91f
     cbnz x0, 9f
 
     // col 0: NULL (INTEGER PRIMARY KEY AUTOINCREMENT)
@@ -2947,6 +2979,8 @@ tb_comment_put:
     cbz x24, 8f
     str x20, [x24]
 8:  mov x0, #0
+    b 10f
+91: mov x0, #-2
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x23, x24, [sp, #48]
@@ -6289,6 +6323,8 @@ FN(change_comment)
     add x4, x23, #TC_NOW_SPACE
     add x5, sp, #104                // &new_cmt_id
     bl tb_comment_put
+    cmn x0, #2
+    b.eq 98f
     cbnz x0, 99f
 
     // 2. Update issues.updated_at and idx_issues_updated_at (skipped if issues row was NotFound in tree_seek)
@@ -6353,6 +6389,8 @@ FN(change_comment)
     str x9, [x22]
     cmp x25, #0
     cset x0, eq                     // 0 normal, 1 if issues row was unaddressable (preserve updated_at)
+    b 100f
+98: mov x0, #-2                     // SQLITE_FULL (comments AUTOINCREMENT at INT64_MAX)
     b 100f
 99: mov x0, #NOT_MINE
 100:
@@ -7211,23 +7249,6 @@ mov x5, #0
     mov x1, #ISSUE_COLS
     bl tb_dup_vals
 
-    // 5. If status changed, verify no active capacity_exemptions row for this issue leaves its exempted status/group
-    mov x0, x20
-    mov x1, #I_STATUS
-    add x2, x22, #CI_TMP1
-    bl tb_issue_str
-    cbnz x0, .ci_fail
-    add x0, x22, #CI_TMP1
-    add x1, x24, #(7 * DV_SIZE + DV_PTR)
-    bl tb_str_eq_str
-    cbnz x0, 15f
-    mov x0, x23
-    add x1, x22, #CI_ISS_ID
-    add x2, x22, #CI_TMP1
-    add x3, x24, #(7 * DV_SIZE + DV_PTR)
-    bl tb_check_leaving_exempt_db
-    cbnz x0, .ci_fail               // active exemption would be left (left_status) -> NOT_MINE
-
 15: // ==== UPDATE mutations ====
     // When clearing deleted_at (old!=NULL -> new==NULL): after->I_DELETED_BY.p==0 (close) stores NULL; p!=0,n==0 (reopen) stores ''.
     ldr x9, [x25, #(24 * DV_SIZE + DV_TYPE)]
@@ -7440,6 +7461,13 @@ mov x5, #0
     add x2, x22, #CI_ACTOR
     bl tb_cap_occ_upsert
     cbnz x0, .ci_fail
+    mov x0, x23
+    add x1, x22, #CI_ISS_ID
+    add x2, x22, #CI_TMP1
+    add x3, x24, #(7 * DV_SIZE + DV_PTR)
+    add x4, x22, #CI_ACTOR
+    bl tb_end_leaving_exemptions
+    cbnz x0, .ci_fail
     cbnz x26, 30f                   // was already terminal
     add x9, x24, #(26 * DV_SIZE + DV_PTR)
     ADDR x0, tb_c_deleted
@@ -7586,11 +7614,18 @@ mov x5, #0
     bl tb_close_meta_delete
     cbnz x0, .ci_fail
 
-25: // All status transitions update capacity_occupancy
+25: // All status transitions update capacity_occupancy and end departed capacity exemptions
     mov x0, x23
     add x1, x22, #CI_ISS_ID
     add x2, x22, #CI_ACTOR
     bl tb_cap_occ_upsert
+    cbnz x0, .ci_fail
+    mov x0, x23
+    add x1, x22, #CI_ISS_ID
+    add x2, x22, #CI_TMP1
+    add x3, x24, #(7 * DV_SIZE + DV_PTR)
+    add x4, x22, #CI_ACTOR
+    bl tb_end_leaving_exemptions
     cbnz x0, .ci_fail
 
 30: // 2c. Priority changed
@@ -9473,7 +9508,7 @@ tb_import_row:
     sub x24, x24, #1
     b 5b
 55: ldp x23, x24, [x20, #IW_LINKS]
-6:  cbz x24, 8f
+6:  cbz x24, 65f
     mov x0, x19
     mov x1, x23
     bl tb_link_put
@@ -9481,8 +9516,11 @@ tb_import_row:
     add x23, x23, #IWL_SIZE
     sub x24, x24, #1
     b 6b
+65: ldr w9, [x20, #IW_KIND]
+    cmp w9, #IW_IN_PLACE
+    b.ne 8f
 
-7:  mov x0, x19                     // its comments alone
+7:  mov x0, x19                     // clear target comments (also covers repeat IW_IN_PLACE for same target)
     add x1, x20, #IW_ID
     bl tb_comments_clear
     cbnz x0, 9f
@@ -11427,199 +11465,457 @@ tb_norm_cap_str:
 
 // uint64_t change_has_leaving_exemption(const POLICY_CAP_EXEMPT *ex, uint64_t nex,
 //                                       const POLICY_CAP_MOVE *moves, uint64_t nmoves)
-// Returns 1 if any move leaves an active exemption (status or group), else 0.
+// Leaving exemptions (both status and group) are now ended natively by tb_end_leaving_exemptions in change_issue.
 FN(change_has_leaving_exemption)
-    stp x29, x30, [sp, #-160]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80..95]   = STR from_low
-    // [sp, #96..111]  = STR to_low
-    // [sp, #112..127] = STR kind_low
-    // [sp, #128..143] = STR name_low
-    mov x19, x0                     // ex
-    mov x20, x1                     // nex
-    mov x21, x2                     // moves
-    mov x22, x3                     // nmoves
-    cbz x20, 8f
-    cbz x22, 8f
-
-    mov x23, #0                     // mi
-1:  cmp x23, x22
-    b.hs 8f
-    mov x9, #PCM_SIZE
-    madd x24, x23, x9, x21          // move*
-    ldr x9, [x24, #(PCM_FROM + 8)]
-    cbz x9, 5f                      // initial creation cannot leave a status
-    add x0, x24, #PCM_FROM
-    add x1, sp, #80
-    bl tb_norm_cap_str
-    add x0, x24, #PCM_TO
-    add x1, sp, #96
-    bl tb_norm_cap_str
-    add x0, sp, #80
-    add x1, sp, #96
-    bl tb_str_eq_str
-    cbnz x0, 5f                     // same status -> not leaving
-
-    mov x25, #0                     // ei
-2:  cmp x25, x20
-    b.hs 5f
-    mov x9, #PCE_SIZE
-    madd x26, x25, x9, x19          // ex*
-    ldr x9, [x26, #PCE_ENDED]
-    cbnz x9, 4f
-    add x0, x26, #PCE_ID
-    add x1, x24, #PCM_ID
-    bl tb_str_eq_str
-    cbz x0, 4f
-    add x0, x26, #PCE_KIND
-    add x1, sp, #112
-    bl tb_norm_cap_str
-    add x0, sp, #112
-    ADDR x1, tb_s_status_w
-    mov x2, #tb_s_status_w_len
-    bl tb_str_eq
-    cbz x0, 7f                      // non-"status" (e.g. "group") active exemption on moving issue -> conservative 1
-    add x0, x26, #PCE_NAME
-    add x1, sp, #128
-    bl tb_norm_cap_str
-    add x0, sp, #128
-    add x1, sp, #80                 // name == from_low?
-    bl tb_str_eq_str
-    cbz x0, 4f
-    add x0, sp, #128
-    add x1, sp, #96                 // name != to_low?
-    bl tb_str_eq_str
-    cbz x0, 7f
-4:  add x25, x25, #1
-    b 2b
-5:  add x23, x23, #1
-    b 1b
-
-7:  mov x0, #1
-    b 9f
-8:  mov x0, #0
-9:  ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #160
+    mov x0, #0
     ret
 END(change_has_leaving_exemption)
 
-// tb_ce_leave_cb(x0 = DB_ROW *, x1 = state [0:iss_id, 16:old_low, 32:new_low, 48:hit]) -> 0 or 1 or NOT_MINE.
-tb_ce_leave_cb:
-    sub sp, sp, #304
+// tb_ce_collect_cb(x0 = DB_ROW *, x1 = st { STR iss_id [0..15]; VEC rows [16..47] }) -> 0 or NOT_MINE.
+// Collects all active (ended_at IS NULL) capacity_exemptions rows for st->iss_id into st->rows (VEC of CE_ROW *).
+tb_ce_collect_cb:
+    sub sp, sp, #352
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..247] = DB_VAL vals[9] (216B)
-    // [sp, #256]     = ncols
-    // [sp, #272..287]= STR tmp1
-    mov x19, x1                     // state
-    add x1, sp, #32
+    stp x21, x22, [sp, #32]
+    // [sp, #48..311] = DB_VAL vals[11] (264B)
+    // [sp, #312..319]= ncols
+    mov x20, x0                     // row
+    mov x19, x1                     // st
+    add x1, sp, #48
     mov x9, #0
 1:  str xzr, [x1, x9]
     add x9, x9, #8
-    cmp x9, #216
+    cmp x9, #(11 * DV_SIZE)
     b.lo 1b
-    mov x2, #9
-    add x3, sp, #256
+    mov x0, x20
+    add x1, sp, #48
+    mov x2, #11
+    add x3, sp, #312
     bl SYM(record_decode)
     cbnz x0, 9f
-    ldr x9, [sp, #256]
-    cmp x9, #9
-    b.lo 2f
-    ldr x9, [sp, #(32 + 8 * DV_SIZE + DV_TYPE)]
+    ldr x9, [sp, #312]
+    cmp x9, #11
+    b.lo 9f
+    ldr x9, [sp, #(48 + 8 * DV_SIZE + DV_TYPE)]
     cbnz x9, 8f                     // ended_at IS NOT NULL -> inactive
-2:  ldr x9, [sp, #(32 + 0 * DV_SIZE + DV_TYPE)]
+    ldr x9, [sp, #(48 + 0 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 8f
-    add x0, sp, #(32 + 0 * DV_SIZE + DV_PTR)
-    add x1, x19, #0                 // iss_id
+    add x0, sp, #(48 + 0 * DV_SIZE + DV_PTR)
+    mov x1, x19                     // &st->iss_id
     bl tb_str_eq_str
     cbz x0, 8f
-    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 7f
-    add x0, sp, #(32 + 1 * DV_SIZE + DV_PTR)
-    add x1, sp, #272
-    bl tb_norm_cap_str
-    add x0, sp, #272
-    ADDR x1, tb_s_status_w
-    mov x2, #tb_s_status_w_len
-    bl tb_str_eq
-    cbz x0, 7f                      // group or unknown kind -> conservative hit
-    ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 7f
-    add x0, sp, #(32 + 2 * DV_SIZE + DV_PTR)
-    add x1, sp, #272
-    bl tb_norm_cap_str
-    add x0, sp, #272
-    add x1, x19, #16                // old_low
-    bl tb_str_eq_str
-    cbz x0, 8f
-    add x0, sp, #272
-    add x1, x19, #32                // new_low
-    bl tb_str_eq_str
-    cbnz x0, 8f
-7:  mov x9, #1
-    str x9, [x19, #48]
-    mov x0, #1
-    b 10f
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #304
-    ret
-
-// tb_check_leaving_exempt_db(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const STR *old_st, x3 = const STR *new_st)
-// -> 0 if no active exemption in DB leaves its status/group, else NOT_MINE.
-tb_check_leaving_exempt_db:
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    // [sp, #48..103] = state (56B): [0]=iss_id, [16]=old_low, [32]=new_low, [48]=hit
-    mov x19, x0                     // tc
-    mov x20, x1                     // iss_id
-    mov x21, x2                     // old_st
-    mov x22, x3                     // new_st
-    ldr w9, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
-    cbz w9, 8f
-    ldp x9, x10, [x20]
-    stp x9, x10, [sp, #48]
-    mov x0, x21
-    add x1, sp, #64
-    bl tb_norm_cap_str
-    mov x0, x22
-    add x1, sp, #80
-    bl tb_norm_cap_str
-    add x0, sp, #64
-    add x1, sp, #80
-    bl tb_str_eq_str
-    cbnz x0, 8f
-    str xzr, [sp, #96]              // hit = 0
-    add x0, x19, #TC_VIEW
-    ldr w1, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
-    ADDR x2, tb_ce_leave_cb
-    add x3, sp, #48
-    bl SYM(tree_walk)
-    tbnz x0, #63, 9f
-    ldr x9, [sp, #96]
-    cbnz x9, 9f
+    mov x0, #CER_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // CE_ROW *
+    ldr x9, [x20, #DR_ROWID]
+    str x9, [x21, #CER_ROWID]
+    add x0, x21, #CER_VALS
+    add x1, sp, #48
+    mov x2, #(11 * DV_SIZE)
+    bl tb_memcpy
+    add x0, x21, #CER_VALS
+    mov x1, #11
+    bl tb_dup_vals
+    add x0, x19, #16                // &st->rows
+    mov x1, #8
+    bl tb_vec_push
+    str x21, [x0]
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp]
+    add sp, sp, #352
+    ret
+
+// tb_ce_group_left(x0 = const POLICY_CAP_INFO *pci, x1 = const STR *name, x2 = const STR *from, x3 = const STR *to) -> 1 or 0.
+// Exact port of dbwrite.rt::is_limit_left for capacity_kind == "group".
+tb_ce_group_left:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR name_low (uni_lower(name), NOT trimmed)
+    // [sp, #112..127] = STR tmp_low
+    // [sp, #128..143] = u64 has_from, u64 has_to
+    mov x19, x0                     // pci
+    mov x20, x2                     // from
+    mov x21, x3                     // to
+    ldp x0, x1, [x1]
+    cbz x1, 0f
+    add x2, sp, #96
+    bl SYM(policy_uni_lower)
+    b 01f
+0:  stp xzr, xzr, [sp, #96]
+01: ldp x22, x23, [x19, #PCI_RULES]
+    mov x24, #0                     // ri
+1:  cmp x24, x23
+    b.hs 8f
+    mov x9, #PCR_SIZE
+    madd x25, x24, x9, x22          // rule*
+    ldr x9, [x25, #PCR_IS_GROUP]
+    cbz x9, 5f
+    add x0, x25, #PCR_NAME
+    add x1, sp, #112
+    bl tb_norm_cap_str
+    add x0, sp, #112
+    add x1, sp, #96
+    bl tb_str_eq_str
+    cbz x0, 5f
+    // Matched group rule: check has(from) && !has(to)
+    ldp x26, x27, [x25, #PCR_STATUSES]
+    mov x28, #0                     // si
+    stp xzr, xzr, [sp, #128]
+2:  cmp x28, x27
+    b.hs 4f
+    add x0, x26, x28, lsl #4
+    add x1, sp, #112
+    bl tb_norm_cap_str
+    add x0, sp, #112
+    mov x1, x20                     // from
+    bl tb_str_eq_str
+    cbz x0, 21f
+    mov x9, #1
+    str x9, [sp, #128]
+21: add x0, sp, #112
+    mov x1, x21                     // to
+    bl tb_str_eq_str
+    cbz x0, 22f
+    mov x9, #1
+    str x9, [sp, #136]
+22: add x28, x28, #1
+    b 2b
+4:  ldp x9, x10, [sp, #128]
+    cbz x9, 8f
+    cbnz x10, 8f
+    mov x0, #1
+    b 9f
+5:  add x24, x24, #1
+    b 1b
+8:  mov x0, #0
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
+    ret
+
+// tb_end_leaving_exemptions(x0 = TB_CTX *tc, x1 = const STR *iss_id, x2 = const STR *old_st,
+//                           x3 = const STR *new_st, x4 = const STR *actor) -> 0 or NOT_MINE.
+// Ends active capacity_exemptions rows when an issue leaves its exempted status/group and logs
+// capacity_exemption_history rows + idx_capacity_exemption_history_issue entries in (kind, name) order.
+tb_end_leaving_exemptions:
+    sub sp, sp, #608
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR from_low
+    // [sp, #112..127] = STR to_low
+    // [sp, #128..175] = collect_st (48B: [128]=iss_id, [144]=VEC rows)
+    // [sp, #176..207] = VEC ended (32B of CE_ROW *)
+    // [sp, #208..215] = POLICY *pol
+    // [sp, #216..223] = int64_t pol_rc
+    // [sp, #224..311] = POLICY_CAP_INFO pci (88B)
+    // [sp, #312..327] = STR why
+    // [sp, #328..343] = STR rec
+    // [sp, #344..351] = int64_t new_id
+    // [sp, #352..591] = DB_VAL hvals[10] (240B, also reused for 3-col index key)
+    // [sp, #592..599] = const STR *actor
+    // [sp, #600..607] = const STR *iss_id
+    mov x19, x0                     // tc
+    str x1, [sp, #600]              // iss_id
+    str x4, [sp, #592]              // actor
+    mov x20, x2                     // old_st
+    mov x21, x3                     // new_st
+
+    ldr w9, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
+    cbz w9, .Lce_ok
+    mov x0, x20
+    add x1, sp, #96
+    bl tb_norm_cap_str
+    ldr x9, [sp, #104]              // from_low.n
+    cbz x9, .Lce_ok
+    mov x0, x21
+    add x1, sp, #112
+    bl tb_norm_cap_str
+    add x0, sp, #96
+    add x1, sp, #112
+    bl tb_str_eq_str
+    cbnz x0, .Lce_ok
+
+    // Sync view & collect all active exemptions for iss_id
+    mov x0, x19
+    bl tb_sync_view
+    ldr x9, [sp, #600]
+    ldp x10, x11, [x9]
+    stp x10, x11, [sp, #128]
+    stp xzr, xzr, [sp, #144]
+    stp xzr, xzr, [sp, #160]
+    add x0, x19, #TC_VIEW
+    ldr w1, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
+    ADDR x2, tb_ce_collect_cb
+    add x3, sp, #128
+    bl SYM(tree_walk)
+    tbnz x0, #63, .Lce_fail
+    ldr x22, [sp, #(144 + V_N)]
+    cbz x22, .Lce_ok                // fast path: no active exemptions for this issue
+
+    // Load policy quietly for group definitions (if policy.yaml absent, empty default policy succeeds)
+    str xzr, [sp, #208]
+    str xzr, [sp, #216]
+    ldr x9, [x19, #TC_CH]
+    ldr x0, [x9, #CH_SETUP]
+    cbz x0, 1f
+    add x1, sp, #208
+    bl SYM(policy_load_quiet)
+    str x0, [sp, #216]
+    cbz x0, 1f
+    str xzr, [sp, #208]
+1:  ldr x0, [sp, #208]
+    add x1, sp, #224
+    bl SYM(policy_capacity_info)
+
+    // Filter active rows matching is_limit_left into ended VEC
+    stp xzr, xzr, [sp, #176]
+    stp xzr, xzr, [sp, #192]
+    ldr x21, [sp, #(144 + V_P)]     // CE_ROW **rows
+    mov x23, #0                     // i
+2:  cmp x23, x22
+    b.hs 3f
+    ldr x24, [x21, x23, lsl #3]     // CE_ROW *
+    ldr x9, [x24, #(CER_VALS + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 29f
+    ldr x9, [x24, #(CER_VALS + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 29f
+    // kind == "status"? (exact bytes)
+    add x0, x24, #(CER_VALS + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_status_w
+    mov x2, #tb_s_status_w_len
+    bl tb_str_eq
+    cbz x0, 22f
+    // name == from_low? (exact bytes)
+    add x0, x24, #(CER_VALS + 2 * DV_SIZE + DV_PTR)
+    add x1, sp, #96
+    bl tb_str_eq_str
+    cbz x0, 29f
+    b 25f
+22: // kind == "group"? (exact bytes)
+    add x0, x24, #(CER_VALS + 1 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_group_w
+    mov x2, #tb_s_group_w_len
+    bl tb_str_eq
+    cbz x0, 29f
+    ldr x9, [sp, #216]              // if policy_load_quiet failed with NOT_MINE, fail closed!
+    tbnz x9, #63, .Lce_fail
+    add x0, sp, #224                // &pci
+    add x1, x24, #(CER_VALS + 2 * DV_SIZE + DV_PTR)
+    add x2, sp, #96                 // &from_low
+    add x3, sp, #112                // &to_low
+    bl tb_ce_group_left
+    cbz x0, 29f
+25: add x0, sp, #176                // &ended
+    mov x1, #8
+    bl tb_vec_push
+    str x24, [x0]
+29: add x23, x23, #1
+    b 2b
+
+3:  ldp x21, x22, [sp, #176]        // ended.p, ended.n
+    cbz x22, .Lce_ok
+
+    // Sort ended[0..n-1] by (kind, name) ascending (SQLite PRIMARY KEY order)
+    mov x23, #1                     // i
+31: cmp x23, x22
+    b.hs 4f
+    mov x24, x23                    // j
+32: cbz x24, 34f
+    sub x25, x24, #1
+    ldr x26, [x21, x25, lsl #3]     // A = ended[j-1]
+    ldr x27, [x21, x24, lsl #3]     // B = ended[j]
+    add x0, x26, #(CER_VALS + 1 * DV_SIZE + DV_PTR)
+    add x1, x27, #(CER_VALS + 1 * DV_SIZE + DV_PTR)
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.lt 34f
+    b.gt 33f
+    add x0, x26, #(CER_VALS + 2 * DV_SIZE + DV_PTR)
+    add x1, x27, #(CER_VALS + 2 * DV_SIZE + DV_PTR)
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.le 34f
+33: str x27, [x21, x25, lsl #3]
+    str x26, [x21, x24, lsl #3]
+    mov x24, x25
+    b 32b
+34: add x23, x23, #1
+    b 31b
+
+4:  // Build why = "issue left the applicable status set (" (38B) + from_low + " -> " (4B) + to_low + ")" (1B)
+    ldr x9, [sp, #104]              // from_low.n
+    ldr x10, [sp, #120]             // to_low.n
+    add x25, x9, x10
+    add x25, x25, #43
+    mov x0, x25
+    bl SYM(arena_alloc)
+    mov x26, x0                     // buf
+    stp x26, x25, [sp, #312]        // why
+    mov x0, x26
+    ADDR x1, tb_s_left_why1
+    mov x2, #38
+    bl tb_memcpy
+    add x26, x26, #38
+    mov x0, x26
+    ldp x1, x2, [sp, #96]           // from_low
+    bl tb_memcpy
+    ldr x9, [sp, #104]
+    add x26, x26, x9
+    mov x0, x26
+    ADDR x1, tb_s_left_why2
+    mov x2, #4
+    bl tb_memcpy
+    add x26, x26, #4
+    mov x0, x26
+    ldp x1, x2, [sp, #112]          // to_low
+    bl tb_memcpy
+    ldr x9, [sp, #120]
+    add x26, x26, x9
+    mov w9, #')'
+    strb w9, [x26]
+
+    // Apply updates in sorted order: update capacity_exemptions + append capacity_exemption_history + index
+    mov x23, #0
+5:  cmp x23, x22
+    b.hs .Lce_ok
+    ldr x24, [x21, x23, lsl #3]     // CE_ROW *
+
+    // 5a. Update capacity_exemptions cols 8..10 in place (zero indexed columns changed)
+    add x0, x24, #(CER_VALS + 8 * DV_SIZE)
+    ldp x1, x2, [x19, #TC_NOW_SPACE]
+    bl tb_set_text
+    add x0, x24, #(CER_VALS + 9 * DV_SIZE)
+    ADDR x1, tb_s_left_status
+    mov x2, #tb_s_left_status_len
+    bl tb_set_text
+    add x0, x24, #(CER_VALS + 10 * DV_SIZE)
+    ldr x9, [sp, #592]              // actor*
+    ldp x1, x2, [x9]
+    bl tb_set_text
+    add x0, x24, #CER_VALS
+    mov x1, #11
+    add x2, sp, #328                // &rec
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CAP_EXEMPT)]
+    ldr x2, [x24, #CER_ROWID]
+    add x3, sp, #328
+    bl SYM(table_put)
+    cbnz x0, .Lce_fail
+
+    // 5b. Allocate autoincrement id for capacity_exemption_history
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_CAP_EX_HIST)]
+    ADDR x2, tb_et_ceh
+    mov x3, #tb_et_ceh_len
+    add x4, sp, #344
+    bl tb_next_seq
+    cbnz x0, .Lce_fail
+
+    // 5c. Build 10-column capacity_exemption_history record
+    add x0, sp, #352
+    bl tb_set_null                                      // col 0: id (NULL -> rowid)
+    add x0, sp, #(352 + 1 * DV_SIZE)
+    ldr x9, [sp, #600]                                  // col 1: issue_id
+    ldp x1, x2, [x9]
+    bl tb_set_text
+    add x0, sp, #(352 + 2 * DV_SIZE)
+    add x1, x24, #(CER_VALS + 1 * DV_SIZE)              // col 2: capacity_kind
+    bl tb_copy_val
+    add x0, sp, #(352 + 3 * DV_SIZE)
+    add x1, x24, #(CER_VALS + 2 * DV_SIZE)              // col 3: capacity_name
+    bl tb_copy_val
+    add x0, sp, #(352 + 4 * DV_SIZE)
+    ADDR x1, tb_s_left_status
+    mov x2, #tb_s_left_status_len                       // col 4: action ("left_status")
+    bl tb_set_text
+    add x0, sp, #(352 + 5 * DV_SIZE)
+    add x1, x24, #(CER_VALS + 3 * DV_SIZE)              // col 5: provider
+    bl tb_copy_val
+    add x0, sp, #(352 + 6 * DV_SIZE)
+    ldp x1, x2, [sp, #312]                              // col 6: reason (why)
+    bl tb_set_text
+    add x0, sp, #(352 + 7 * DV_SIZE)
+    ldr x9, [sp, #592]                                  // col 7: actor
+    ldp x1, x2, [x9]
+    bl tb_set_text
+    add x0, sp, #(352 + 8 * DV_SIZE)
+    add x1, x24, #(CER_VALS + 7 * DV_SIZE)              // col 8: expires_at
+    bl tb_copy_val
+    add x0, sp, #(352 + 9 * DV_SIZE)
+    ldp x1, x2, [x19, #TC_NOW_SPACE]                    // col 9: recorded_at
+    bl tb_set_text
+
+    add x0, sp, #352
+    mov x1, #10
+    add x2, sp, #328
+    bl SYM(record_make)
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CAP_EX_HIST)]
+    ldr x2, [sp, #344]
+    add x3, sp, #328
+    bl SYM(table_put)
+    cbnz x0, .Lce_fail
+
+    // 5d. Maintain idx_capacity_exemption_history_issue (issue_id, id, rowid) — 3-element index tuple!
+    add x0, sp, #352
+    ldr x9, [sp, #600]
+    ldp x1, x2, [x9]
+    bl tb_set_text
+    add x0, sp, #(352 + 1 * DV_SIZE)
+    ldr x1, [sp, #344]
+    bl tb_set_int
+    add x0, sp, #(352 + 2 * DV_SIZE)
+    ldr x1, [sp, #344]
+    bl tb_set_int
+    ldr x0, [x19, #TC_PAGER]
+    ldr w1, [x19, #(TC_ROOTS + TR_CEH_ISSUE)]
+    add x2, sp, #352
+    mov x3, #3
+    mov x4, #1
+    bl tb_idx_op
+    cbnz x0, .Lce_fail
+
+    add x23, x23, #1
+    b 5b
+
+.Lce_ok:
+    mov x0, #0
+    b .Lce_ret
+.Lce_fail:
+    mov x0, #NOT_MINE
+.Lce_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #608
     ret
 
 // void change_set_unimported(uint64_t mode)

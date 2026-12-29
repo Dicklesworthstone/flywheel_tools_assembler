@@ -1825,6 +1825,10 @@ rc_probe_db:
     ldr x9, [sp, #(32 + STAT_SIZE_OFF)]
     cbz x9, 02f                     // br locks nothing for a file of 0 bytes
 01: add x0, x19, #RC_SETUP
+    bl SYM(file_config_ro_probe)
+    tbnz x0, #63, 9f
+    cbnz x0, 03f
+    add x0, x19, #RC_SETUP
     bl SYM(read_watch)
 02: // Open via heal_open_any_schema (supports v12/v18/v19/v20 without upgrading!)
     ldr x0, [x19, #RC_EFF_DB]

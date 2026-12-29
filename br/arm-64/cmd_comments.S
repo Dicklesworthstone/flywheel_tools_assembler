@@ -860,6 +860,8 @@ ca_apply:
     mov x2, x22                     // const COMMENT *
     add x3, sp, #128                // uint64_t *id
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .cap_full
     tbnz x0, #63, .cap_ret
     str x0, [sp, #136]              // 0 = normal, 1 = issues row not updated -> preserve updated_at
     ldr x23, [sp, #128]             // new_id

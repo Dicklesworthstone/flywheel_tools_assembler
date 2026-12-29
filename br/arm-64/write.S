@@ -760,10 +760,12 @@ END(write_ready_rows)
 // int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold):
 // Like write_ready, plus handles settled-DB corrupt-cert recovery (KEEP_REBUILT) for CMD_UPDATE's u_exec_txn path.
 FN(write_ready_settled)
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
     mov x19, x0                     // setup
+    mov x21, x1                     // db
     mov x20, x2                     // hold
     mov x2, #1
     mov x3, #1
@@ -773,7 +775,7 @@ FN(write_ready_settled)
     b.ne 7f
     mov x0, x19
     mov x1, x20
-    mov x2, #0
+    mov x2, x21                     // DB *db_out
     bl w_handle_settled_cert
     b 9f
 7:  cmn x0, #3                      // W_CERT_HEAD_EACCES?
@@ -786,8 +788,9 @@ FN(write_ready_settled)
     mov x1, #1                      // DMG_LOCKED
     bl SYM(damage_open_failed)
 8:  mov x0, #NOT_MINE
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 END(write_ready_settled)
 
@@ -1154,21 +1157,28 @@ w_db_ready:
     ldp x29, x30, [sp], #(112 + STAT_STRUCT)
     ret
 
-// w_handle_settled_cert(x0 = SETUP *su, x1 = HOLD *hold, x2 = const STR *target_or_0) -> 0 (recovered via KEEP_REBUILT) or NOT_MINE.
+// w_handle_settled_cert(x0 = SETUP *su, x1 = HOLD *hold, x2 = DB *db_out) -> 0 (rebuilt from JSONL via KEEP_REBUILT & re-opened into db_out) or NOT_MINE.
 // Matches br v0.7.6 retry_mutation_with_jsonl_recovery for single-opener commands (create/update/close):
-// recover via KEEP_REBUILT (quarantine old family + corrupt cert, proceed with write -> exit 0).
+// rebuilds a fresh schema-19 DB from issues.jsonl (wiping stale events/seq), quarantines old family + corrupt cert via KEEP_REBUILT,
+// and re-opens the rebuilt DB into *db_out so the subsequent mutation commits cleanly onto it.
 // Multi-opener commands (comments add/defer/label add) return NOT_MINE before taking any locks (via w_precheck_ready).
 .p2align 2
 w_handle_settled_cert:
-    sub sp, sp, #(64 + STAT_STRUCT)
+    sub sp, sp, #(128 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79]   = STR jsonl_raw
+    // [sp, #80..95]   = DATE now
+    // [sp, #96..111]  = STR pfx
+    // [sp, #128..]    = STAT_STRUCT
     mov x19, x0                     // su
     mov x20, x1                     // hold
-    mov x21, x2                     // target_or_0
+    mov x21, x2                     // db_out
 
+    cbz x21, 9f
     // Must have issues.jsonl to attempt JSONL recovery
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 9f
@@ -1220,12 +1230,12 @@ w_handle_settled_cert:
     mov x22, x10                    // rec_dir_cstr
     mov x0, #AT_FDCWD
     mov x1, x22
-    add x2, sp, #64
+    add x2, sp, #128
     bl SYM(sys_statat)
     cmn x0, #E_NOENT
     b.eq 3f
     tbnz x0, #63, 9f
-    add x9, sp, #64
+    add x9, sp, #128
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
@@ -1236,7 +1246,7 @@ w_handle_settled_cert:
     b.ne 9f
     bl SYM(sys_geteuid)
     cbz x0, 3f
-    add x9, sp, #64
+    add x9, sp, #128
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
@@ -1253,23 +1263,80 @@ w_handle_settled_cert:
     cmp x0, #CMD_CLOSE
     b.ne 9f
 
-4:  // Single-opener recovery succeeds: acquire HOLD_JSONL and mark g_keep = KEEP_REBUILT
+4:  // Single-opener recovery: build fresh schema-19 DB from issues.jsonl BEFORE touching disk
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #64                 // &jsonl_raw
+    bl SYM(file_map)
+    cbnz x0, 9f
+
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    cbnz x10, 41f
+    add x0, sp, #80
+    bl SYM(sys_clock)
+    b 42f
+41: str x10, [sp, #80]
+    str w11, [sp, #88]
+    str wzr, [sp, #92]
+
+42: add x0, x19, #SU_PREFIX
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #64
+    add x3, sp, #96                 // &pfx
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, 9f
+
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0                     // fresh_pager
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x24, x0                     // fresh_db
+    add x0, sp, #64                 // &jsonl_raw
+    add x1, sp, #80                 // &now
+    add x2, sp, #96                 // &pfx
+    add x3, x19, #SU_JSONL
+    mov x4, x23                     // pager_out
+    mov x5, x24                     // db_out
+    mov x6, #0                      // res_out
+    bl SYM(import_build_fresh)
+    cbnz x0, 9f
+
+    // Acquire HOLD_JSONL and atomically commit rebuilt DB with KEEP_REBUILT
     mov x0, x19
     mov x1, #(HOLD_ADD | HOLD_JSONL)
     mov x2, x20
     bl SYM(hold_take)
     cbnz x0, 9f
+
     ADDR x9, SYM(g_keep)
     mov x10, #KEEP_REBUILT
-    str x10, [x9]
+    stp x10, xzr, [x9]
+    mov x0, x23
+    mov x1, x19
+    mov x2, x20
+    bl SYM(pager_commit)
+    mov x24, x0
+    ADDR x9, SYM(g_keep)
+    stp xzr, xzr, [x9]
+    cbnz x24, 9f
+
+    // Re-open the clean rebuilt DB into *db_out and clear stale caches
+    str xzr, [x19, #SU_CACHE]
+    str xzr, [x19, #SU_OPENED]
+    ldr x0, [x19, #SU_DB]
+    mov x1, x21
+    bl SYM(db_open)
+    cbnz x0, 9f
     mov x0, #0
     b 10f
 
 9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(64 + STAT_STRUCT)
+    add sp, sp, #(128 + STAT_STRUCT)
     ret
 
 // w_precheck_ready(x0 = SETUP *su) -> NOT_MINE, before any lock, if a certificate beside the settled database is damaged and this command isn't one
@@ -4592,7 +4659,7 @@ FN(write_one)
     str x25, [x19, #SU_OPENED]
     mov x0, x19
     add x1, x23, #WW_HOLD
-    add x2, x23, #WW_TARGET
+    mov x2, x25                     // DB *db_out
     bl w_handle_settled_cert
     cbnz x0, .wo_drop_not_mine
     b 16f
@@ -5680,7 +5747,7 @@ FN(write_run)
     str x25, [x19, #SU_OPENED]
     mov x0, x19
     add x1, x23, #WR_HOLD
-    mov x2, #0
+    mov x2, x25                     // DB *db_out
     bl w_handle_settled_cert
     cbnz x0, .wr_drop_not_mine
     b 18f

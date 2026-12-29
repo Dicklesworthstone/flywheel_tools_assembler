@@ -9432,6 +9432,9 @@ hl_rebuild_from_jsonl:
     str xzr, [x20, #SU_OPENED]
     ADDR x9, SYM(g_ctx)
     str xzr, [x9, #CTX_SNAP]
+    ldr x10, [x19, #HL_EFF_VER]
+    cmp x10, #HL_SCHEMA_VER
+    b.eq 89f                        // schema 19 silent rebuild (e.g. duplicate config key): no upgrade notice
     ldr x25, [x9, #CTX_OUT_LEN]
     ADDR x9, SYM(g_notice)
     ldp x0, x1, [x9]
@@ -9447,7 +9450,7 @@ hl_rebuild_from_jsonl:
     mov x0, x25
     ADDR x1, SYM(g_notice)
     bl SYM(out_taken)
-    bl SYM(changes_done)            // the new database is whole: the command may begin again on it
+89: bl SYM(changes_done)            // the new database is whole: the command may begin again on it
     mov x0, #0
     b .Lhr_ret
 
@@ -10521,6 +10524,180 @@ hl_lines_checked:
 // 1: heal_startup left a database of an older schema as it is, without words of its own. No command may answer from it then
 BSS_SYM(g_heal_left, 8, 3)
 
+// hl_dup_cfg_cb(x0 = DB_ROW *, x1 = st { u64 count; u64 dup; STR keys[32] }) -> 0, 1 (dup found), NOT_MINE.
+.p2align 2
+hl_dup_cfg_cb:
+    sub sp, sp, #96
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..71] = DB_VAL[1] (24B), [sp, #80] = ncols
+    mov x19, x1                     // st
+    add x1, sp, #48
+    stp xzr, xzr, [x1]
+    str xzr, [x1, #16]
+    mov x2, #1
+    add x3, sp, #80
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #80]
+    cbz x9, 9f
+    ldr x9, [sp, #(48 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x20, x21, [sp, #(48 + DV_PTR)]
+    ldr x22, [x19, #0]              // count
+    mov x9, #0
+1:  cmp x9, x22
+    b.hs 2f
+    add x10, x19, #16
+    add x10, x10, x9, lsl #4
+    str x9, [sp, #88]
+    mov x0, x20
+    mov x1, x21
+    ldp x2, x3, [x10]
+    bl hl_str_eq
+    ldr x9, [sp, #88]
+    cbnz x0, 7f                     // duplicate key!
+    add x9, x9, #1
+    b 1b
+2:  cmp x22, #32
+    b.hs 9f
+    add x10, x19, #16
+    add x10, x10, x22, lsl #4
+    stp x20, x21, [x10]
+    add x22, x22, #1
+    str x22, [x19, #0]
+    mov x0, #0
+    b 10f
+7:  mov x9, #1
+    str x9, [x19, #8]
+    mov x0, #1
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #96
+    ret
+
+.p2align 2
+hl_v19_any_cb:
+    mov x9, #1
+    str x9, [x1]
+    mov x0, #1
+    ret
+
+.p2align 2
+hl_v19_pm_cb:
+    sub sp, sp, #80
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL[1] (24B), [sp, #64] = ncols
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    str xzr, [x1, #16]
+    mov x2, #1
+    add x3, sp, #64
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #64]
+    cbz x9, 8f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, hl_mk_pm_v1
+    mov x3, #hl_mk_pm_v1_len
+    bl hl_str_eq
+    cbnz x0, 7f
+    ldp x0, x1, [sp, #(32 + DV_PTR)]
+    ADDR x2, hl_mk_pm_v2
+    mov x3, #hl_mk_pm_v2_len
+    bl hl_str_eq
+    cbz x0, 8f
+7:  mov x9, #1
+    str x9, [x19]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #80
+    ret
+
+// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if schema-19 DB has duplicate config keys and clean JSONL rebuild is safe, else 0.
+// Uses HL_DB (already mapped by hl_open_any_db) so db_open/wal_load globals (g_wal_opened_ok etc.) are never perturbed!
+.p2align 2
+hl_v19_dup_cfg_rebuild_ok:
+    sub sp, sp, #576
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..559] = cfg_st (528B: count, dup, keys[32])
+    // [sp, #560..567] = flag u64
+    mov x19, x0                     // hl
+    add x20, x19, #HL_DB            // DB * already populated by hl_open_any_db
+    ldr x9, [x20, #(DB_MAIN + 8)]
+    cbz x9, 9f                      // 0-byte or unmapped DB
+    // Walk sqlite_master (root 1) to locate config, dirty_issues, metadata without touching db_open globals
+    mov x0, x20
+    mov w1, #1
+    ADDR x2, hl_any_master_cb
+    mov x3, x20
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    ldr w1, [x20, #DB_ROOT_CONFIG]
+    cbz w1, 9f
+    stp xzr, xzr, [sp, #32]         // count=0, dup=0
+    mov x0, x20
+    ADDR x2, hl_dup_cfg_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    ldr x9, [sp, #40]               // dup
+    cbz x9, 9f
+    // Refuse silent rebuild if dirty_issues is non-empty
+    ldr w1, [x20, #DB_ROOT_DIRTY]
+    cbz w1, 1f
+    str xzr, [sp, #560]
+    mov x0, x20
+    ADDR x2, hl_v19_any_cb
+    add x3, sp, #560
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    ldr x9, [sp, #560]
+    cbnz x9, 9f
+1:  // Refuse silent rebuild if pending sync-merge marker exists in metadata
+    ldr w1, [x20, #DB_ROOT_METADATA]
+    cbz w1, 2f
+    str xzr, [sp, #560]
+    mov x0, x20
+    ADDR x2, hl_v19_pm_cb
+    add x3, sp, #560
+    bl SYM(tree_walk)
+    tbnz x0, #63, 9f
+    ldr x9, [sp, #560]
+    cbnz x9, 9f
+2:  // Map SU_JSONL into HL_JSONL_RAW
+    ldr x9, [x19, #HL_SU]
+    ldr x0, [x9, #SU_JSONL]
+    add x1, x19, #HL_JSONL_RAW
+    bl SYM(file_map)
+    cbnz x0, 9f
+    mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #576
+    ret
+
 // int64_t heal_startup(SETUP *su, int64_t emit_fault)
 // Returns:
 //   0        = proceed normally (schema 19, ignored command, or clean stale DB handed to Part 2 / existing path)
@@ -10569,7 +10746,7 @@ FN(heal_startup)
     mov x0, x21
     bl hl_open_any_db
     cmp x0, #HP_CURRENT_19
-    b.eq .Lhs_ok
+    b.eq .Lhs_v19_dup
     cmp x0, #HP_UNHANDLED
     b.ne 104f
     ldr x9, [x21, #HL_WAL_BROKEN]
@@ -10921,6 +11098,40 @@ FN(heal_startup)
     bl SYM(fault_keep)
     b .Lhs_nm
 
+.Lhs_v19_dup:
+    // Schema-19 DB with duplicate config keys on a write command -> silent JSONL rebuild (matching br open_storage)
+    ldr x9, [x21, #HL_NO_DB]
+    cbnz x9, .Lhs_ok
+    tst x22, #(HCF_RO_FAST | HCF_OBSERVATIONAL)
+    b.ne .Lhs_ok
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, .Lhs_ok
+    ldr x9, [x21, #HL_LOOSE_NS]
+    cbnz x9, .Lhs_ok
+    ldr x9, [x21, #HL_HAS_TORN_WAL]
+    cbnz x9, .Lhs_ok
+    ldr x9, [x21, #HL_WAL_UNINDEXED]
+    cbnz x9, .Lhs_ok
+    ldr x9, [x21, #HL_HDR_VER]
+    ldr x10, [x21, #HL_EFF_VER]
+    cmp x9, x10
+    b.ne .Lhs_ok
+    mov x0, x21
+    bl hl_v19_dup_cfg_rebuild_ok
+    cbz x0, .Lhs_ok
+    mov x0, x21
+    bl hl_rebuild_from_jsonl
+    cbz x0, .Lhs_ok
+    cmp x0, #1
+    b.ne .Lhs_ok
+    ldr x9, [sp, #64]
+    add x9, x9, #1
+    cmp x9, #HL_TRIES
+    b.hs .Lhs_ok
+    str x9, [sp, #64]
+    ldr x20, [x21, #HL_EMIT_FAULT]
+    b .Lhs_begin
+
 .Lhs_ok:
     mov x0, #0
     b .Lhs_ret
@@ -10953,6 +11164,7 @@ FN(heal_startup)
     bl SYM(k_equal)
     ldr x20, [x21, #HL_EMIT_FAULT]
     cbz x0, .Lhs_begin
+
 5:  ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
     cmp x9, #0

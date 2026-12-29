@@ -8517,6 +8517,8 @@ u_write_one_cb:
     add x2, sp, #80
     add x3, sp, #176
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .uwoc_full
     cbnz x0, .uwoc_ret
     ldr x9, [sp, #176]
     str x9, [sp, #(80 + C_NUMBER)]
@@ -8549,6 +8551,11 @@ u_write_one_cb:
 
 .uwoc_ok:
     mov x0, #0
+    b .uwoc_ret
+.uwoc_full:
+    ADDR x0, u_e_db_full
+    mov x1, #u_e_db_full_len
+    bl SYM(error_database)
     b .uwoc_ret
 .uwoc_not_mine:
     mov x0, #NOT_MINE
@@ -8800,6 +8807,8 @@ u_write_run_cb:
     add x2, sp, #112
     add x3, sp, #208
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .uwrc_full
     cbnz x0, .uwrc_clear_ret
     ldr x9, [sp, #208]
     str x9, [sp, #(112 + C_NUMBER)]
@@ -8823,6 +8832,11 @@ u_write_run_cb:
 .uwrc_ok:
     ldr x0, [sp, #216]
     b .uwrc_ret
+.uwrc_full:
+    ADDR x0, u_e_db_full
+    mov x1, #u_e_db_full_len
+    bl SYM(error_database)
+    b .uwrc_clear_ret
 .uwrc_not_mine:
     mov x0, #NOT_MINE
     b .uwrc_ret
@@ -9481,6 +9495,8 @@ u_exec_txn:
     add x2, sp, #352
     add x3, sp, #336
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .uet_full
     cbnz x0, .uet_drop_rc
     ldr x9, [sp, #336]
     str x9, [sp, #(352 + C_NUMBER)]
@@ -9678,6 +9694,11 @@ u_exec_txn:
     bl u_emit_io_err
     b .uet_ret
 
+.uet_full:
+    ADDR x0, u_e_db_full
+    mov x1, #u_e_db_full_len
+    bl SYM(error_database)
+    b .uet_drop_rc
 .uet_drop_not_mine:
     mov x25, #NOT_MINE
     b .uet_drop_common

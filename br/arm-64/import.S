@@ -9801,8 +9801,7 @@ imp_merge_in_place:
     ldrsw x11, [x25, #IA_DB_IDX]
     ldr x9, [x28, #MP_SEEN]
     ldrb w10, [x9, x11]
-    tbnz w10, #1, .Lmp_no           // two UPDATED lines for one db_idx advance sqlite_sequence twice -> NOT_MINE
-    orr w10, w10, #2                // mark db_idx as replaced/updated
+    orr w10, w10, #2                // mark db_idx as replaced/updated (multiple alias lines execute in order)
     strb w10, [x9, x11]
     ldr x9, [x28, #MP_LAST_UPD]
     str w23, [x9, x11, lsl #2]      // last line index updating db_idx
@@ -9918,11 +9917,6 @@ imp_merge_in_place:
     add x4, x28, #MP_UNION
     cmp w10, #1
     b.ne 5f
-    // If an even later line ALSO updates this same db_idx, skip emitting an earlier IW_IN_PLACE (merge.rt:677)
-    ldr x9, [x28, #MP_LAST_UPD]
-    ldr w9, [x9, x11, lsl #2]
-    cmp w9, w23
-    b.ne .Lmp_other
     bl imp_union                    // a newer line: its own and those that only the database has
     cbnz x0, .Lmp_no
     // Union comments from any other JSONL lines targeting the same db_idx (merge.rt:689 incoming_comments)
@@ -10061,7 +10055,15 @@ imp_merge_in_place:
     stp x9, x10, [x0, #IW_LINKS]
     ldp x9, x10, [x28, #MP_UNION]
     stp x9, x10, [x0, #IW_CMTS]
-    mov x3, x0
+    ldr w9, [x25, #IA_KIND]
+    cmp w9, #1
+    b.ne 10f
+    ldrsw x11, [x25, #IA_DB_IDX]
+    ldr x9, [x28, #MP_LAST_UPD]
+    ldr w9, [x9, x11, lsl #2]
+    cmp w9, w23
+    b.ne .Lmp_other                 // earlier alias update: executed for comments/seq, superseded by later line
+10: mov x3, x0
     mov x0, x28
     mov x1, x25
     mov x2, x24

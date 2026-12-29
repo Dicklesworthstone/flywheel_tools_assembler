@@ -1367,6 +1367,8 @@ ec_apply:
     mov x2, x28
     add x3, sp, #160                // &new_cmt_id
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .eca_full
     cbnz x0, .eca_not_mine
     ldr x9, [sp, #160]
     str x9, [x28, #C_NUMBER]

@@ -1681,6 +1681,8 @@ df_write_cb:
     add x2, sp, #304
     add x3, sp, #400
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .dwc_full
     cbnz x0, .dwc_not_mine
     ldr x10, [sp, #400]
     str x10, [sp, #(304 + C_NUMBER)]
@@ -1749,6 +1751,14 @@ df_write_cb:
     mov x0, #0
     b .dwc_ret
 
+.dwc_full:
+    mov x0, #0
+    bl SYM(change_set_attribution)
+    str xzr, [x19, #WC_CH_WISH]
+    ADDR x0, df_e_db_full
+    mov x1, #df_e_db_full_len
+    bl SYM(error_database)
+    b .dwc_ret
 .dwc_not_mine:
     mov x0, #0
     bl SYM(change_set_attribution)

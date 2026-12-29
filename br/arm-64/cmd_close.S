@@ -2597,6 +2597,97 @@ cl_master_tbl_cb:
     add sp, sp, #160
     ret
 
+// cl_ghist_iss_cb(x0 = const DB_ROW *row, x1 = { STR iss_id; uint64_t hit } *st) -> 1 if row.issue_id == iss_id.
+.p2align 2
+cl_ghist_iss_cb:
+    sub sp, sp, #112
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..79] = DB_VAL[2] (48B), [sp, #80] = ncols
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    add x3, sp, #80
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #80]
+    cmp x9, #2
+    b.lo 8f
+    ldr x9, [sp, #(32 + 1 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 1 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x19, #0]
+    bl cl_str_eq
+    cbz x0, 8f
+    mov x9, #1
+    str x9, [x19, #16]
+    mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #112
+    ret
+
+// cl_table_root(x0 = WRITE_CTX *wc, x1 = tbl_p, x2 = tbl_n) -> rootpage (>=0), or NOT_MINE on err.
+.p2align 2
+cl_table_root:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32..47] = STR name, [sp, #48..51] = u32 root
+    mov x19, x0
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cbnz x9, 80f
+    ldr x0, [x19, #WC_CH_DB]
+    cbz x0, 80f
+    stp x1, x2, [sp, #32]
+    str wzr, [sp, #48]
+    mov w1, #1
+    ADDR x2, cl_master_tbl_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldr w0, [sp, #48]
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// cl_ghist_has_issue(x0 = WRITE_CTX *wc, w1 = ghist_root, x2 = const STR *iss_id) -> 0/1, or NOT_MINE.
+.p2align 2
+cl_ghist_has_issue:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    // [sp, #16..31] = STR iss_id, [sp, #32..39] = hit
+    cbz w1, 80f
+    ldp x9, x10, [x2]
+    stp x9, x10, [sp, #16]
+    str xzr, [sp, #32]
+    ldr x0, [x0, #WC_CH_DB]
+    cbz x0, 80f
+    ADDR x2, cl_ghist_iss_cb
+    add x3, sp, #16
+    bl SYM(tree_walk)
+    tbnz x0, #63, 95f
+    ldr x0, [sp, #32]
+    b 99f
+80: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldp x29, x30, [sp], #64
+    ret
+
 // cl_table_nonempty(x0 = WRITE_CTX *wc, x1 = tbl_p, x2 = tbl_n) -> 0 (absent/empty), 1 (non-empty), NOT_MINE (err).
 .p2align 2
 cl_table_nonempty:
@@ -3260,23 +3351,22 @@ cl_check_close_phase_b:
     ldr x23, [x20, #CCX_POLICY]
     cbz x23, 80f
 
-    // Detect DB gate_result_history rows if workflow.gates non-empty
+    // Resolve gate_result_history root once if workflow.gates non-empty (checked per closable issue!)
     mov x24, #0
     ldr x9, [x20, #CCX_FLAGS]
     tbnz x9, #CLB_BYPASS, 1f
     orr x24, x24, #PMF_CHECK_GRAPH
-1:  mov x0, x23
+1:  str wzr, [sp, #304]             // ghist_root = 0
+    mov x0, x23
     bl SYM(policy_has_gates)
     cbz x0, 2f
     mov x0, x19
     ADDR x1, cl_s_ghist
     mov x2, #19
-    bl cl_table_nonempty
+    bl cl_table_root
     tbnz x0, #63, 95f
-    cbz x0, 2f
-    orr x24, x24, #PMF_HAS_DB_GATE_HISTORY
-2:  str x24, [sp, #304]
-    str xzr, [sp, #312]             // any_gates = 0
+    str w0, [sp, #304]
+2:  str xzr, [sp, #312]             // any_gates = 0
 
     mov x25, #0                     // ci
 10: cmp x25, x22
@@ -3302,6 +3392,16 @@ cl_check_close_phase_b:
 11: bl cl_fill_move_ctx
     cbnz x0, 95f
 
+    mov x0, x19
+    ldr w1, [sp, #304]
+    add x2, x27, #I_ID
+    bl cl_ghist_has_issue
+    tbnz x0, #63, 95f
+    mov x9, x24
+    cbz x0, 12f
+    orr x9, x9, #PMF_HAS_DB_GATE_HISTORY
+12: str w9, [sp, #308]
+
     ldr x9, [x20, #CCX_FLAGS]
     tbz x9, #CLB_BYPASS, 30f
 
@@ -3309,7 +3409,7 @@ cl_check_close_phase_b:
     stp xzr, xzr, [sp, #288]
     mov x0, x23
     add x1, sp, #96
-    ldr x2, [sp, #304]
+    ldr w2, [sp, #308]
     add x3, sp, #288
     add x4, sp, #296
     bl SYM(policy_check_move)
@@ -3352,7 +3452,7 @@ cl_check_close_phase_b:
 
 30: mov x0, x23
     add x1, sp, #96
-    ldr x2, [sp, #304]
+    ldr w2, [sp, #308]
     mov x3, #0
     mov x4, #0
     bl SYM(policy_check_move)
@@ -3418,18 +3518,17 @@ cl_check_reopen_policy:
     cbnz x0, 99f
 
 1:  mov x24, #PMF_CHECK_GRAPH
+    str wzr, [sp, #304]             // ghist_root = 0
     mov x0, x23
     bl SYM(policy_has_gates)
     cbz x0, 2f
     mov x0, x19
     ADDR x1, cl_s_ghist
     mov x2, #19
-    bl cl_table_nonempty
+    bl cl_table_root
     tbnz x0, #63, 95f
-    cbz x0, 2f
-    orr x24, x24, #PMF_HAS_DB_GATE_HISTORY
-2:  str x24, [sp, #304]
-
+    str w0, [sp, #304]
+2:
     mov x25, #0
 10: cmp x25, x22
     b.hs 80f
@@ -3450,9 +3549,16 @@ cl_check_reopen_policy:
 11: bl cl_fill_move_ctx
     cbnz x0, 95f
 
-    mov x0, x23
+    mov x0, x19
+    ldr w1, [sp, #304]
+    add x2, x26, #I_ID
+    bl cl_ghist_has_issue
+    tbnz x0, #63, 95f
+    mov x2, x24
+    cbz x0, 12f
+    orr x2, x2, #PMF_HAS_DB_GATE_HISTORY
+12: mov x0, x23
     add x1, sp, #96
-    ldr x2, [sp, #304]
     mov x3, #0
     mov x4, #0
     bl SYM(policy_check_move)
@@ -4571,6 +4677,8 @@ cl_close_cb:
     add x2, sp, #256
     add x3, sp, #352
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .ccb_full
     cbnz x0, .ccb_ret
     ldr x12, [sp, #352]
     str x12, [sp, #(256 + C_NUMBER)]
@@ -4722,6 +4830,14 @@ cl_close_cb:
 75: mov x0, #0
     b .ccb_ret
 
+.ccb_full:
+    mov x0, #0
+    bl SYM(change_set_bypass)
+    str xzr, [x19, #WC_CH_WISH]
+    ADDR x0, cl_e_db_full
+    mov x1, #cl_e_db_full_len
+    bl SYM(error_database)
+    b .ccb_ret
 .ccb_not_mine:
     mov x0, #NOT_MINE
 .ccb_ret:
@@ -5474,6 +5590,8 @@ cl_reopen_cb:
     add x2, sp, #224
     add x3, sp, #320
     bl SYM(change_comment)
+    cmn x0, #2
+    b.eq .crb_full
     cbnz x0, .crb_ret
     ldr x12, [sp, #320]
     str x12, [sp, #(224 + C_NUMBER)]
@@ -5512,6 +5630,12 @@ cl_reopen_cb:
 70: mov x0, #0
     b .crb_ret
 
+.crb_full:
+    str xzr, [x19, #WC_CH_WISH]
+    ADDR x0, cl_e_db_full
+    mov x1, #cl_e_db_full_len
+    bl SYM(error_database)
+    b .crb_ret
 .crb_not_mine:
     mov x0, #NOT_MINE
 .crb_ret:

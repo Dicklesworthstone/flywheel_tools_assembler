@@ -1416,7 +1416,24 @@ rq_open_storage:
     add x1, x19, #RQ_SET
     bl SYM(issue_all)
     cbz x0, 25f
-    add x0, x19, #RQ_SETUP
+    // For `query list`: if DB is sound and ready without needing import (e.g. an issues row
+    // has an out-of-range datetime that `query list` never reads), open RQ_DB directly!
+    ldr x9, [x20, #CTX_FAULT]
+    cbnz x9, 21f
+    ldr w9, [x19, #(RQ_SETUP + SU_HAS_DB)]
+    cbz w9, 21f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_QUERY_LIST
+    b.ne 21f
+    ldr x0, [x19, #(RQ_SETUP + SU_DB)]
+    add x1, x19, #RQ_DB
+    bl SYM(db_open)
+    cbnz x0, 21f
+    add x0, x19, #RQ_DB
+    add x1, x19, #RQ_SETUP
+    bl SYM(store_ready)
+    cbz x0, 30f
+21: add x0, x19, #RQ_SETUP
     bl SYM(read_failed)
     b .Lros_err
 
