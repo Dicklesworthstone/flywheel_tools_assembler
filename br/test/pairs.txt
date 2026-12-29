@@ -5610,3 +5610,11 @@
 --db --later-add '{"id":"zz-9","title":"x","created_at":"2025-01-02T03:04:05Z","updated_at":"2025-01-02T03:04:05Z","comments":[{"text":1,"author":2,"id":"x","issue_id":"zz-9"}]}' -- sync --reconcile-additive
 --db --later-add '{"id":"zz-9","title":"x","created_at":"nope"}' -- sync --reconcile-additive
 --db --later-add '{"id":"zz-9","title":"x","created_at":"2025-01-02T03:04:05Z","updated_at":"2025-01-02T03:04:05Z","nix":1}' -- sync --reconcile-additive
+
+# doctor --repair in front of a database that can be read and has something wrong: what stands only there (unsaved changes, a deleted issue, the history) has to survive.
+# Until the port carries it over it has to refuse, with every row as it was
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z'); drop table labels" -- doctor --repair
+--db --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z'); drop table export_hashes" -- doctor --repair --json
+--db --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z'); drop table labels" -- doctor --repair + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z'); create table m as select * from metadata; drop table metadata; create table metadata(key text not null, value text not null); insert into metadata select key,value from m; insert into metadata select key,value from m; drop table m;" -- doctor --fix
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z'); insert or replace into metadata(key,value) values('blocked_cache_state','stale')" -- doctor --repair

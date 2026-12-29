@@ -15112,6 +15112,64 @@ dw_jsonl_rebuild_db_verified:
     ret
 
 // ---- JSONL rebuild core ----
+// dw_only_here(x0 = const DW_PREP *prep) -> 1: the database that a rebuild would replace holds rows that no issues.jsonl has (unsaved changes, deleted issues,
+// history), or can't be read; 0: there is none, or nothing of that kind in it
+dw_only_here:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..55] DDB*; [sp, #64..79] a text
+    ldr x9, [x0, #DWP_DB_EXISTS]
+    cbz x9, 9f
+    str xzr, [sp, #48]
+    ldr x0, [x0, #(DWP_SU + SU_DB)]
+    add x1, sp, #48
+    bl SYM(ddb_open_walk)
+    cbnz x0, 8f
+    ldr x19, [sp, #48]
+    cbz x19, 8f
+    ADDR x20, dw_only_tables
+1:  ldr x21, [x20], #8
+    cbz x21, 3f
+    mov x0, x21
+    bl dw_c_len
+    mov x2, x0
+    mov x0, x19
+    mov x1, x21
+    bl dw_find_ddb_table
+    cbz x0, 1b
+    ldr x9, [x0, #DTBL_NROWS]
+    cbz x9, 1b
+    b 8f
+3:  mov x0, x19
+    ADDR x1, dw_s_issues
+    mov x2, #6
+    bl dw_find_ddb_table
+    cbz x0, 9f
+    ldp x21, x22, [x0, #DTBL_ROWS]
+4:  cbz x22, 9f
+    ldr x0, [x21, #DROW_VALS]
+    ldr x1, [x21, #DROW_NCOLS]
+    mov x2, #7                      // status
+    add x3, sp, #64
+    bl dw_val_text
+    cbz x0, 5f
+    ldp x0, x1, [sp, #64]
+    ADDR x2, dw_s_tombstone
+    bl dw_str_eq_c
+    cbnz x0, 8f
+5:  add x21, x21, #DROW_SIZE
+    sub x22, x22, #1
+    b 4b
+8:  mov x0, #1
+    b 99f
+9:  mov x0, #0
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // dw_repair_database_from_jsonl(x0=REPAIR_SESS* sess, x1=DW_PREP* prep, x2=STR* sel_jl, x3=REB_RES* res_out, x4=STR* err_out)
 // Returns: 0 ok, 1 preflight/dry-run config error (*err_out), 2 generic rebuild error (*err_out)
 dw_repair_database_from_jsonl:
@@ -15192,6 +15250,17 @@ dw_repair_database_from_jsonl:
     b 99f
 3:  tbnz x0, #63, 92f
 
+    // br carries deleted issues, unsaved changes and the history over. Until this port does, it leaves such a database as it is
+    mov x0, x20
+    bl dw_only_here
+    cbz x0, 31f
+    mov w0, #2
+    ADDR x1, dw_s_only_here
+    mov x2, #dw_s_only_here_len
+    bl SYM(write_all)
+    mov w0, #97
+    bl SYM(sys_exit)
+31:
     // Acquire HOLD_JSONL around the actual rebuild
     add x0, x20, #DWP_SU
     mov x1, #(HOLD_JSONL | HOLD_USE_TIMEOUT)
@@ -15452,6 +15521,27 @@ dw_run_repair_live:
     bl dw_report_has_unported_fixer_warn
     cbnz x0, 97f
 
+    // A rebuild that would lose rows isn't begun
+    tbnz x19, #2, 24f               // --dry-run
+    ldr x9, [sp, #(96 + RR_OK)]
+    cbnz x9, 24f
+    ldr x0, [sp, #(96 + RR_SELJL_P)]
+    cbz x0, 24f
+    mov x0, x21
+    bl dw_filter_allows_rebuild
+    cbz x0, 24f
+    ldr x0, [sp, #(96 + RR_SELJL_P)]
+    add x1, sp, #1040
+    bl SYM(file_map)
+    cbnz x0, 24f
+    add x0, sp, #1040
+    add x1, sp, #1056
+    bl dw_preflight_jsonl_authority
+    cbnz x0, 24f                    // br refuses that file itself
+    mov x0, x22
+    bl dw_only_here
+    cbnz x0, 97f
+24:
     // 2. Acquire HOLD_TWO (write + db family lock; from here on ZERO NOT_MINE!)
     add x0, sp, #512
     mov x1, #H_SIZE
@@ -22458,6 +22548,7 @@ dw_ct_16: .asciz "metadata"
 dw_ct_17: .asciz "sqlite_sequence"
 
 // Migrate-schema plan strings
+TEXT_LIT dw_s_only_here, "br: this port doesn't carry unsaved changes and the history into a new database yet. The database is as it was\n"
 TEXT_LIT dw_s_no_look, "br: this port can't inspect the tracker after its first repairs. Nothing more was changed\n"
 TEXT_LIT dw_s_plan_note_nl, "database already has the current canonical schema; no migration is needed\n"
 dw_s_plan_j1:               .asciz "{\n  \"schema_version\": \"br.doctor.schema_migration.plan.v1\",\n  \"eligible\": false,\n  \"database_path\": "
@@ -22618,6 +22709,8 @@ RELRO
 .p2align 3
 dw_req_tbls:
     .quad dw_s_issues, dw_s_dirty_issues, dw_s_export_hashes, 0
+dw_only_tables:     // br's AUXILIARY_HISTORY_TABLES, and the list of unsaved issues
+    .quad dw_ct_09, dw_ct_10, dw_ct_13, dw_ct_12, dw_ct_05, dw_ct_03, dw_ct_02, dw_ct_01, 0
 
 dw_raw_sfxs:
     .quad dw_suf_empty, dw_suf_wal, dw_suf_shm, dw_suf_journal
