@@ -3865,6 +3865,42 @@ FN(db_precheck)
     ret
 END(db_precheck)
 
+// int64_t db_lockable(SETUP *setup): 0 if a command that only locks beside the database may go on: there is none, or it is an empty file, or
+// db_precheck finds nothing. Else NOT_MINE
+FN(db_lockable)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 8f
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cbnz x0, 1f
+    add x9, sp, #32
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 1f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbz x10, 8f
+1:  mov x0, x19
+    bl SYM(db_precheck)
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(db_lockable)
+
 // ============================================================================
 // DB `config` table deletion helpers (for `config delete`)
 // ============================================================================
@@ -4140,8 +4176,6 @@ FN(cmd_config_set)
     add x0, sp, #CS_SETUP
     bl SYM(setup_open_base)
     cbnz x0, 21f
-    bl SYM(setup_db_place)
-    cbnz x0, .ccs_not_mine
     mov x9, #1
     str x9, [sp, #CS_HAS_TRK]
     // Pre-check DB if it exists (pending merge / unreadable -> NOT_MINE before taking locks)
@@ -4151,7 +4185,12 @@ FN(cmd_config_set)
     bl SYM(db_precheck)
     cbnz x0, .ccs_not_mine
     b 24f
-21: bl SYM(tracker_missing)
+21: bl SYM(setup_db_folder_gone)
+    cbz x0, 211f
+    add x0, sp, #CS_SETUP
+    bl SYM(setup_open_fault)        // the same again, with br's words
+    b .ccs_not_mine
+211: bl SYM(tracker_missing)
     cbz x0, .ccs_not_mine
 
 24: // Detect rich TTY panel mode BEFORE taking locks or mutating files
@@ -4788,8 +4827,6 @@ FN(cmd_config_delete)
     add x0, x19, #CD_SETUP
     bl SYM(setup_open_base)
     cbnz x0, 21f
-    bl SYM(setup_db_place)
-    cbnz x0, .ccd_not_mine
     mov x9, #1
     str x9, [x19, #CD_HAS_TRK]
     bl SYM(setup_no_db)
@@ -4805,7 +4842,12 @@ FN(cmd_config_delete)
     add x4, x19, #CD_P_PATH
     bl cf_path_join
     b 24f
-21: bl SYM(tracker_missing)
+21: bl SYM(setup_db_folder_gone)
+    cbz x0, 211f
+    add x0, x19, #CD_SETUP
+    bl SYM(setup_open_fault)        // the same again, with br's words
+    b .ccd_not_mine
+211: bl SYM(tracker_missing)
     cbnz x0, 24f
     // Tracker exists, but setup_open_base failed: check invalid YAML in .beads/config.yaml under --no-db
     ADDR x9, SYM(g_ctx)

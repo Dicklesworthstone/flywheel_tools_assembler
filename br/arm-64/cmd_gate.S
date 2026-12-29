@@ -1540,9 +1540,7 @@ FN(cmd_gate_report)
 
 54: // Open tracker without blanket policy.yaml refusal
     add x0, x19, #GR_SETUP
-    bl SYM(setup_open_base)
-    cbnz x0, .cgr_not_mine
-    bl SYM(setup_db_place)
+    bl SYM(setup_open_said)
     cbnz x0, .cgr_not_mine
     bl SYM(setup_prefix_unusable)
     cbnz x0, .cgr_not_mine

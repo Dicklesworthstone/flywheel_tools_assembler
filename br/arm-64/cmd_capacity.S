@@ -2321,7 +2321,7 @@ cap_run:
 
 56: // Open tracker without blanket policy refusal
     add x0, x19, #CC_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbz x0, 57f
     bl cp_detect_no_tracker
     cbz x0, .cr_not_mine
@@ -2332,9 +2332,7 @@ cap_run:
     bl SYM(error_not_initialized)
     b .cr_ret
 
-57: bl SYM(setup_db_place)
-    cbnz x0, .cr_not_mine
-    bl SYM(setup_prefix_unusable)
+57: bl SYM(setup_prefix_unusable)
     cbnz x0, .cr_not_mine
 
     // Capture output flags after setup_open_base

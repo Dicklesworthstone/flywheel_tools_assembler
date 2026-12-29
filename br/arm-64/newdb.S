@@ -61,6 +61,7 @@
 #define IC_JSONL_CR    820 // u32
 #define IC_DB_EXISTED  824 // u32
 #define IC_DIR_EXISTED 828 // u32
+#define IC_CACHE       832 // STR (16): the folder of the database: IC_TARGET, or BEADS_CACHE_DIR
 #define IC_SIZE        848
 
 .macro ND_LOAD_MODE dst, base
@@ -2415,22 +2416,16 @@ FN(cmd_init)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .Lci_notmine
-1:  // Check BEADS_CACHE_DIR (non-blank -> NOT_MINE)
-    ADDR x0, nd_env_cache_dir
-    bl SYM(env_find)
-    cbz x0, 2f
-    mov x20, x0
-    bl nd_c_len
-    mov x1, x0
-    mov x0, x20
-    bl nd_trim_ascii
-    cbnz x1, .Lci_notmine
-
-2:  mov w0, #OPT_DB                 // the locks that br takes first lie beside this database
+1:  mov w0, #OPT_DB                 // the locks that br takes first lie beside this database
     bl SYM(line_global)
     cbz x0, 20f
     bl nd_db_is_here
     cbz x0, .Lci_notmine
+    add x0, x19, #IC_CACHE          // empty until now
+    mov x1, x0
+    bl SYM(cache_folder)
+    ldr x9, [x19, #IC_CACHE]
+    cbnz x9, .Lci_notmine
 20: bl nd_db_is_set
     cbnz x0, .Lci_notmine
     // 2. Determine output mode and flags
@@ -2564,7 +2559,11 @@ FN(cmd_init)
     cbz x0, .Lci_notmine
 
 33: // Build db_path = target + "/beads.db"
-    ldp x0, x1, [x19, #IC_TARGET]
+    add x0, x19, #IC_TARGET
+    add x1, x19, #IC_CACHE
+    bl SYM(cache_folder)
+    add x9, x19, #IC_CACHE
+    ldp x0, x1, [x9]
     ADDR x2, nd_f_beads_db
     add x3, x19, #IC_DB_PATH
     bl nd_join_path
@@ -2639,9 +2638,24 @@ FN(cmd_init)
     bl nd_memzero
     ldp x0, x1, [sp, #96]
     stp x0, x1, [x19, #(IC_LOCK_SETUP + SU_DIR)]
+    add x0, sp, #96
+    mov x1, x0
+    bl SYM(cache_folder)
+    ldp x0, x1, [sp, #96]
     ldr x2, [sp, #128]              // meta_db_name cstr
-    add x3, x19, #(IC_LOCK_SETUP + SU_DB)
+    ldrb w9, [x2]
+    cmp w9, #'/'
+    b.ne 41f
+    ldp x0, x1, [sp, #128]          // a whole path
+    stp x0, x1, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    b 42f
+41: add x3, x19, #(IC_LOCK_SETUP + SU_DB)
     bl nd_join_path
+42: add x0, x19, #IC_LOCK_SETUP
+    mov x1, #1
+    bl SYM(setup_db_folder_error)
+    tbnz x0, #63, .Lci_notmine
+    cbnz x0, .Lci_ret
     add x0, x19, #IC_LOCK_SETUP
     mov x1, #0
     bl SYM(recover_startup)
@@ -2681,7 +2695,10 @@ FN(cmd_init)
     cbnz w10, 53f
     // Already initialized!
     bl .Lci_drop_hold
-    ldp x0, x1, [x19, #IC_DISPLAY]
+    add x0, x19, #IC_DISPLAY
+    add x1, sp, #96
+    bl SYM(cache_folder)
+    ldp x0, x1, [sp, #96]
     ADDR x2, nd_f_beads_db
     add x3, sp, #96
     bl nd_join_path
@@ -2740,8 +2757,12 @@ FN(cmd_init)
     mov x1, #0777
     bl SYM(sys_mkdir)
     tbnz x0, #63, .Lci_io_err
-61: ldp x0, x1, [x19, #IC_DB_PATH]
-    ldp x2, x3, [x19, #IC_TARGET]
+61: ldr x0, [x19, #IC_DB_PATH]
+    bl SYM(file_folders)
+    cbnz x0, .Lci_io_err
+    ldp x0, x1, [x19, #IC_DB_PATH]
+    add x9, x19, #IC_CACHE
+    ldp x2, x3, [x9]
     bl nd_quarantine_sidecars
     add x0, x19, #IC_PAGER
     add x1, x19, #IC_DB
@@ -2919,7 +2940,11 @@ FN(cmd_init)
     tbz x0, #63, 83f
     ldp x0, x1, [x19, #IC_TARGET]
     stp x0, x1, [x19, #IC_CANON_DIR]
-83: ldp x0, x1, [x19, #IC_CANON_DIR]
+83: ldr x0, [x19, #IC_CACHE]
+    add x1, sp, #96
+    bl SYM(file_canon_dir)
+    cbnz x0, .Lci_io_err
+    ldp x0, x1, [sp, #96]
     ADDR x2, nd_f_beads_db
     add x3, x19, #IC_CANON_DB
     bl nd_join_path
@@ -3048,7 +3073,6 @@ nd_f_br_recovery:    .asciz ".br_recovery"
 nd_suf_orphaned:     .asciz ".orphaned-sidecar"
 
 nd_env_beads_dir:    .asciz "BEADS_DIR="
-nd_env_cache_dir:    .asciz "BEADS_CACHE_DIR="
 nd_env_rust_log:     .asciz "RUST_LOG="
 nd_env_br_fmt:       .asciz "BR_OUTPUT_FORMAT="
 nd_env_toon_fmt:     .asciz "TOON_DEFAULT_FORMAT="

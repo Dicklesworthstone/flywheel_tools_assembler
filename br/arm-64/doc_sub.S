@@ -1158,6 +1158,10 @@ ds_check_basename_beads:
 9:  mov x0, #0
     ret
 
+RODATA
+TEXT_LIT ds_s_beads_dir, "BEADS_DIR"
+TEXT
+
 // FN(doc_discover_beads_with_db)(x0=const char* cli_db_or_0, x1=uint64_t report_err, x2=DOC_WS* out)
 // Returns:
 //   -2        OK (check out->DWS_FOUND: 0 or 1; if cli_db!=0 & found, DWS_DB/JL/IS_STD filled)
@@ -1218,14 +1222,36 @@ FN(doc_discover_beads_with_db)
     mov x9, #1
     str x9, [x21, #DWS_FOUND]
     str x9, [x21, #DWS_IS_STD]
-    b 80f
+    mov x19, #1                     // br's error names the variable, too
+    b 51f
 
 5:  add x0, x21, #DWS_BD_P
     bl ds_walk_beads_dir
     str x0, [x21, #DWS_FOUND]
     mov x9, #1
     str x9, [x21, #DWS_IS_STD]
+    cbz x0, 80f
+51: add x0, x21, #DWS_BD_P          // where its redirect leads
+    add x1, sp, #80
+    bl SYM(redirects_follow)
+    cbnz x0, 52f
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [x21, #DWS_BD_P]
     b 80f
+52: cmp x0, #7
+    b.ne 97f
+    cbz x20, 97f
+    cbz x19, 53f
+    ADDR x9, ds_s_beads_dir
+    mov x10, #ds_s_beads_dir_len
+    stp x9, x10, [sp, #96]
+    add x0, sp, #96
+    add x1, sp, #80
+    bl SYM(setup_who_error)
+    b 99f
+53: ldp x0, x1, [sp, #80]
+    bl SYM(error_config)
+    b 99f
 
 20: // ---- Explicit --db PATH ----
     mov x0, x19

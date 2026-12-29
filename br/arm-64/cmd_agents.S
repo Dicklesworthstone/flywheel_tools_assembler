@@ -1264,19 +1264,17 @@ ag_locks:
     bl SYM(line_global)
     cbnz x0, 8f
     add x0, x19, #AG_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbz x0, 1f
     bl SYM(tracker_missing)
     cbz x0, 8f
     mov x0, #0
     b 9f
-1:  bl SYM(setup_db_place)
-    cbnz x0, 8f
-    mov x20, #HOLD_TWO
+1:  mov x20, #HOLD_TWO
     ldr w9, [x19, #(AG_SETUP + SU_HAS_DB)]
     cbz w9, 2f
     add x0, x19, #AG_SETUP
-    bl SYM(db_precheck)
+    bl SYM(db_lockable)
     cbnz x0, 8f
     mov x20, #(HOLD_TWO | HOLD_OPENERS_SH)
 2:  add x0, x19, #(AG_HOLD + H_TIMEOUT_MS)

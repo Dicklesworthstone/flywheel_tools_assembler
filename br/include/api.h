@@ -51,10 +51,22 @@ const char *line_global(uint32_t slot);                          /* last value o
 int64_t setup_open(SETUP *out);                                  /* discovers tracker, parses metadata.json & 4-layer config, validates env/files (with policy compat guard) */
 int64_t setup_open_base(SETUP *out);                             /* same as setup_open, without fault emission or policy.yaml / routes.jsonl refusal */
 int64_t setup_open_fault(SETUP *out);                            /* same as setup_open with fault emission, without policy_setup_compat (for route-aware commands) */
+int64_t setup_open_abroad(SETUP *out, const char *beads_dir_z);  /* the same, with br's error kept where it says NOT_MINE. SU_DB is 0 then if its settings can't be read */
 int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an explicit routed .beads directory (clears CLI/env db overrides, no policy_setup_compat) */
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
 int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for a folder that is known, quietly: 1: error_words says why */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
+uint64_t setup_db_folder_gone(void); /* 1 if the folder of the opened tracker's database isn't there */
+uint64_t setup_db_folder_named(void);
+int64_t setup_db_folder_error(const SETUP *setup, uint64_t locks);
+int64_t setup_who_error(const STR *who, const STR *words);
+uint64_t setup_db_spelled(void);
+uint64_t setup_jsonl_by_db(void);
+uint64_t setup_fell_back(void);
+uint64_t setup_db_joined(const STR *beads, STR *out);
+int64_t setup_open_said(SETUP *out);
+int64_t db_lockable(SETUP *setup);
+int64_t redirects_follow(const STR *start, STR *out); /* policy.S: routing::follow_redirects. 0 the folder; 7, 8 the words of br's error; or NOT_MINE */
 int64_t setup_db_name(STR *out);                                 /* 1 if that is a name in the tracker's folder, 0 if none names one, NOT_MINE if it may be elsewhere */
 int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
 int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command follows routes.jsonl / mayor/town.json, else 0 */
@@ -99,6 +111,7 @@ int64_t setup_retention_days(uint64_t *out);                     /* 1 if metadat
 int64_t setup_inherited_enabled(void);                           /* 1 if BR_INHERITED_CONTEXT or config inherited_context.enabled */
 int64_t setup_prefix_unusable(void);                             /* 1 if merged config sets an unusable issue_prefix/prefix */
 int64_t setup_has_configured_prefix(void);                       /* 1 if any config file or BD_ISSUE_PREFIX/BD_PREFIX sets a prefix */
+int64_t setup_jsonl_named(void);                                 /* 1 if BEADS_JSONL says where issues.jsonl is */
 int64_t setup_db_place(void);                                    /* DB_PLACE_STANDARD, DB_PLACE_NAMED, or DB_PLACE_EXTERNAL */
 uint64_t setup_source(STR *out);                                 /* out: the tracker's folder as it was found, before redirects. 1 if --db or a variable named it, 0 if it was found on the way up */
 int64_t setup_has_cli_db(void);                                  /* 1 if --db was given on the command line */
@@ -392,7 +405,7 @@ void store_look(const SETUP *setup, uint8_t out[LOOK_SIZE]);     /* what a commi
 int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a write: 0 if the list of free pages, and with is_strict the first page of each tree, is sound, or NOT_MINE */
 void fault_keep(int64_t status, uint64_t out_len);               /* errors.S: the error just made (CTX_OUT_LEN before it) is given out if the command ends with NOT_MINE */
 void out_taken(uint64_t out_len, STR *text);                     /* errors.S: what was put out since then, as a text of its own */
-int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl with its folder's whole name, as br's errors say it. 0 or NOT_MINE */
+int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl as br's errors say it: BEADS_JSONL as it's spelled, else with the whole name of its folder. 0 or NOT_MINE */
 int64_t autosync_skips(const SETUP *setup);                      /* autosync.S: 1 if .sync.lock is somebody else's, so that `br` leaves its import out */
 int64_t autosync_due(void);                                      /* autosync.S: 1 if `br` looks at issues.jsonl at the start of this command */
 int64_t autosync_settle(uint64_t status);                        /* main.S, at the end: the lock's file. 0 or NOT_MINE */
@@ -458,6 +471,7 @@ void hold_drop(HOLD *hold);
 int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra); /* preflight lock/folder/recovery fault via fault_keep; 1 if kept, 0 if untouched */
 int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readable regular orphan DB sidecars to .br_recovery/<name>.orphaned-sidecar when DB is absent; 0 ok, -1 if .br_recovery blocks */
 int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg); /* 1 + "Configuration error: ..." if .br-jsonl-write-*.lock is unsafe/unwritable, else 0 */
+int64_t file_check_db_leaf_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if the database isn't a plain file, else 0 */
 int64_t file_shut_reads(const SETUP *setup, uint64_t locks);     /* file.S: 1 if a command that writes nothing goes on in a folder that nobody may write in */
 int64_t file_family_refused(const STR *folder, const STR *db, STR *said); /* 1 + br's message if it can't have this database's lock, else 0 */
 int64_t file_is_shut(void);                                      /* 1 if this one does */
@@ -471,6 +485,10 @@ int64_t history_failed(SETUP *setup, int64_t rc);                /* with --no-db
 int64_t history_salvage(SETUP *setup, const STR *old, const DATE *now, STR *name);   /* the same, always, protected, and nothing is taken out: before lines are thrown away. The copy's name */
 int64_t history_keep(SETUP *setup, const STR *old, const DATE *now);   /* the old issues.jsonl into .br_history, and what is too old out of it (S12) */
 int64_t last_touched(SETUP *setup, const uint8_t *id, uint64_t n);
+void cache_folder(const STR *beads_dir, STR *out);
+int64_t file_folders(char *path);
+void touched_path(const SETUP *setup, STR *out);
+void touched_read(const SETUP *setup, STR *id, STR *actor);
 
 /* btree.S: lane 4. PG_* are in include/page.h, which lane 4 writes. Pages are read where they are mapped; the first change copies one. */
 typedef struct PAGER PAGER;
@@ -611,6 +629,7 @@ int64_t wal_loose(const STR *db, STR *words);                    /* wal.S: 1 and
 int64_t wal_marked(const char *db, size_t n);                    /* wal.S: 1 if the engine has looked through this database before */
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE. With JE_CHECK of page.h: 0 if there is none */
 int64_t date_read_loose(const uint8_t *p, uint64_t n, DATE *out);  /* as date_read, and each other form that chrono takes. For where date_read says no */
+int64_t typed_json(const uint8_t *p, uint64_t n, uint64_t which, void *out, STR *error); /* a record as serde reads it (typed.h): 0, 1 + its message, or NOT_MINE */
 int64_t error_metadata_json(const uint8_t *p, uint64_t n); /* jsonlerr.rt: diagnose metadata.json serde_json/UTF-8 error and emit it, or NOT_MINE */
 
 /* uni.S: what characters are. A text here is UTF-8 */
@@ -799,6 +818,10 @@ void read_release(SETUP *setup);                                 /* hold_take ca
 uint64_t read_has_write_lock(void);                              /* non-zero if held.S currently holds HOLD_WRITE */
 void clock_anew(void);                                           /* hold_take calls it: the time that this command writes down is now, but for --now */
 void run_keep(void *place, uint64_t n);                          /* what stands in this BSS_SYM outlasts another run of the command. n: a multiple of 8 */
+uint8_t *run_state(void);                                        /* a copy of all that the program knows now, but for the arena */
+void run_from(const uint8_t *state);                             /* and back to it */
+void run_over(void);
+void run_fresh(uint64_t elsewhere);                              /* as before the command's first run. elsewhere: for another tracker, whose locks this program doesn't hold */
 int64_t command_again(void);                                     /* main.S, for a command that ends with NOT_MINE behind read_again: -2 if it has to run once more, NOT_MINE, or a status */
 void changes_done(void);                                         /* what the command has changed so far is whole in itself (an old database, rebuilt): it may begin anew after it */
 SETUP *open_tracker(void);                                       /* whose database is open, for a read or under a write's locks, or 0 */
@@ -908,5 +931,19 @@ int64_t cmd_query_run(void);
 int64_t cmd_robot_docs(void);
 int64_t cmd_scheduler(void);
 int64_t cmd_schema(void);
+
+/* parts.S, parts.h: a command whose ids lead to other trackers */
+typedef struct PART PART;
+int64_t parts_ask(const SETUP *local, const char *const *words, uint64_t nwords, int64_t (*handler)(void), uint64_t before);
+                                                                 /* 0: all ids are the line's own tracker's. PARTS_DONE | status: the command has run, once for each
+                                                                  * tracker, and its answer is in CTX. Or NOT_MINE */
+PART *part_now(void);                                            /* in such a run: the part that it is for. Else 0 */
+void part_may_lead(void);                                       /* an id of the line may belong to another tracker */
+uint64_t part_leads(void);                                       /* 1 behind that */
+uint64_t part_gated(STR *said);                                  /* 1 if br's main has said that a sync merge is or may be pending */
+uint64_t part_no_sync(void);                                     /* 1 if this run neither imports nor exports, since br has turned that off */
+uint64_t part_is_abroad(void);                                   /* 1 if that is another tracker than the line's own */
+void part_opened(SETUP *setup);                                  /* the command says so once its tracker is open */
+void part_piece(uint64_t i);                                     /* what was put out so far is what id i of this part gives */
 
 #endif

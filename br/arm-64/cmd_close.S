@@ -11,7 +11,6 @@
 #include "panel.h"
 
 #define CL_MOST_TEXT     10485760
-#define CL_MOST_TOUCHED  4096
 
 // WRITE_CTX offsets (matching write.S)
 #define WC_SET           0       // SET *
@@ -193,7 +192,6 @@ cl_env_harness:     .asciz "BR_HARNESS="
 cl_env_model:       .asciz "BR_MODEL="
 cl_env_session:     .asciz "BR_SESSION="
 cl_lit_dumb:        .asciz "dumb"
-cl_suf_lt:          .asciz "/last-touched"
 
 cl_f_bypass_rsn:    .asciz "bypass-reason"
 cl_f_bypass_pol:    .asciz "bypass-policy"
@@ -856,71 +854,6 @@ cl_has_attr_cli:
     ldp x29, x30, [sp], #48
     ret
 
-// cl_read_last_touched(x0 = SETUP *, x1 = STR *id_out, x2 = STR *actor_out)
-.p2align 2
-cl_read_last_touched:
-    stp x29, x30, [sp, #-96]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79] = STR mapped
-    mov x19, x1                     // id_out
-    mov x20, x2                     // actor_out
-    stp xzr, xzr, [x19]
-    stp xzr, xzr, [x20]
-    ldp x21, x22, [x0, #SU_DIR]
-    cbz x21, 9f
-    add x0, x22, #16                // "/last-touched\0" = 14 bytes
-    bl SYM(arena_alloc)
-    mov x23, x0
-    mov x1, x21
-    mov x2, x22
-    bl cl_memcpy
-    add x0, x23, x22
-    ADDR x1, cl_suf_lt
-    mov x2, #14
-    bl cl_memcpy
-    mov x0, x23
-    add x1, sp, #64
-    bl SYM(file_map)
-    tbnz x0, #63, 9f
-    ldp x21, x22, [sp, #64]
-    cbz x22, 9f
-    cmp x22, #CL_MOST_TOUCHED
-    b.hi 9f
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_utf8)
-    cbz x0, 9f
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_line)
-    mov x23, x0
-    mov x0, x21
-    mov x1, x23
-    mov x2, x19
-    bl cl_trim_utf8
-    cmp x23, x22
-    b.hs 9f
-    add x24, x21, x23
-    add x24, x24, #1
-    sub x22, x22, x23
-    sub x22, x22, #1
-    cbz x22, 9f
-    mov x0, x24
-    mov x1, x22
-    bl SYM(k_line)
-    mov x1, x0
-    mov x0, x24
-    mov x2, x20
-    bl cl_trim_utf8
-9:  ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
-    ret
-
 // cl_str_among(x0 = p, x1 = n, x2 = const STR *arr, x3 = count) -> x0 (1 if present, else 0). Leaf.
 .p2align 2
 cl_str_among:
@@ -1121,7 +1054,7 @@ cl_check_idless:
     ldr x0, [x19, #CCX_SETUP]
     add x1, sp, #64
     add x2, sp, #80
-    bl cl_read_last_touched
+    bl SYM(touched_read)
     ldp x21, x22, [sp, #64]         // lt_id
     cbnz x22, 10f
     ADDR x9, cl_f_ids

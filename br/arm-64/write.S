@@ -2465,11 +2465,14 @@ FN(write_makes_db)
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY?
     b.ne 02f
+    bl SYM(part_is_abroad)          // that one br opens to write
+    cbnz x0, 03f
     mov x0, x19                     // br warns, lets issues.jsonl alone, and answers from the empty tables that it makes there
     bl SYM(wal_emit_empty_schema_warn)
     b 25f
 02: cmp x0, #1                      // RF_DISP_REFUSE (mutating command)?
     b.ne 05f
+03:
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 25f
     ldr x9, [x19, #SU_BAD_PREFIX]
@@ -2490,7 +2493,11 @@ FN(write_makes_db)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 9f
     b 8f
-0:  mov x0, x19
+0:  bl SYM(part_leads)
+    cbz x0, 02f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 9f
+02: mov x0, x19
     bl SYM(dep_import_waits)
     cbnz x0, 9f
     ldr x9, [x19, #SU_BAD_PREFIX]

@@ -359,30 +359,63 @@ imp_links_prune:
     ldp x29, x30, [sp], #64
     ret
 
-// int64_t jsonl_full_path(const SETUP *, STR *out): issues.jsonl with its folder's whole name, as `br` says it
+// int64_t jsonl_full_path(const SETUP *, STR *out): issues.jsonl as `br` says it: BEADS_JSONL as it's spelled (`sync` asks for its whole
+// name), else the whole name of the tracker's folder with the name that metadata.json has, or that of the folder of --db
 FN(jsonl_full_path)
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #64]
     // [sp, #48..63] = STR folder
     mov x20, x1
-    ldr x19, [x0, #SU_DIR]
+    ldp x23, x24, [x0, #SU_DIR]
     ldp x21, x22, [x0, #SU_JSONL]
     stp x21, x22, [x20]
+    cbz x22, 9f
     ldrb w9, [x21]
     cmp w9, #'/'
     b.eq 8f
-    mov x9, x22                     // its own name begins behind the last /
-1:  cbz x9, 9f
-    sub x9, x9, #1
-    ldrb w10, [x21, x9]
+    bl SYM(setup_jsonl_named)
+    cbz x0, 1f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.ne 8f
+    b 2f
+1:  bl SYM(setup_jsonl_by_db)
+    cbnz x0, 2f
+    cmp x22, x24                    // below the tracker's folder?
+    b.ls 2f
+    ldrb w9, [x21, x24]
+    cmp w9, #'/'
+    b.ne 2f
+    mov x0, x21
+    mov x1, x23
+    mov x2, x24
+    bl SYM(k_equal)
+    cbz x0, 2f
+    mov x0, x23
+    add x21, x21, x24
+    sub x22, x22, x24
+    b 5f
+2:  mov x24, x22                    // its own name begins behind the last /
+3:  cbz x24, 9f
+    sub x24, x24, #1
+    ldrb w10, [x21, x24]
     cmp w10, #'/'
-    b.ne 1b
-    add x21, x21, x9
-    sub x22, x22, x9
-    mov x0, x19
-    add x1, sp, #48
+    b.ne 3b
+    cbz x24, 9f
+    add x0, x24, #1
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x1, x21
+    mov x2, x24
+    bl imp_memcpy
+    strb wzr, [x23, x24]
+    mov x0, x23
+    add x21, x21, x24
+    sub x22, x22, x24
+5:  add x1, sp, #48
     bl SYM(file_canon_dir)
     cbnz x0, 9f
     ldr x9, [sp, #56]
@@ -402,9 +435,10 @@ FN(jsonl_full_path)
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
+10: ldp x23, x24, [sp, #64]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 END(jsonl_full_path)
 
@@ -13559,8 +13593,6 @@ FN(cmd_sync_import)
     mov x0, x20
     bl SYM(setup_open)
     cbnz x0, .Lcsi_nm
-    bl SYM(setup_db_place)
-    cbnz x0, .Lcsi_nm               // must be DB_PLACE_STANDARD (0)
 
     // If --no-db (CLI or config) -> handle --no-db path!
     bl SYM(setup_no_db)

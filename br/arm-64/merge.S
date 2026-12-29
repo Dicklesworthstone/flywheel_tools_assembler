@@ -821,10 +821,13 @@ TEXT_LIT mg_ij_c_cat,       ",\"created_at\":"
 mg_hex_digits:              .ascii "0123456789abcdef"
 
 // Reconcile-additive strings
-mg_suf_beads_db:            .asciz "/beads.db"
 mg_suf_issues_j:            .asciz "/issues.jsonl"
 TEXT_LIT mg_ra_role_db,     "database-authority"
 TEXT_LIT mg_ra_role_src,    "source"
+TEXT_LIT mg_ra_role_ws,     "reviewed-workspace"
+TEXT_LIT mg_ra_err_out1,    "Reviewed database path "
+TEXT_LIT mg_ra_err_out2,    " escapes its locked beads directory "
+TEXT_LIT mg_ra_err_out3,    " through a symlink"
 TEXT_LIT mg_ra_sha_mid,     " sha256="
 TEXT_LIT mg_ra_err_insp,    "Could not inspect reviewed database "
 TEXT_LIT mg_ra_err_enoent,  ": No such file or directory (os error 2)"
@@ -836,7 +839,6 @@ TEXT_LIT mg_ra_err_pol2,    " (path-sensitive detail suppressed)"
 TEXT_LIT mg_ra_err_canon,   "Could not canonicalize additive reconciliation source "
 TEXT_LIT mg_ra_err_open,    "Could not open reviewed reconciliation source "
 TEXT_LIT mg_ra_err_badj1,   "Invalid JSON at line "
-TEXT_LIT mg_ra_err_badj2,   ": invalid JSON record"
 TEXT_LIT mg_ra_err_col_sp,  ": "
 TEXT_LIT mg_rc_w_pend1,     "warning: could not prove that no sync merge is pending (Database error: "
 TEXT_LIT mg_rc_w_pend2,     "). Read-only command will proceed with automatic sync disabled; do not mutate until `br doctor` succeeds.\n"
@@ -859,8 +861,6 @@ TEXT_LIT mg_pm_c_malf,      "malformed"
 TEXT_LIT mg_pm_c_leg,       "legacy"
 TEXT_LIT mg_pm_k_both,      "sync_merge_pending_v1,sync_merge_pending_v2"
 TEXT_LIT mg_pm_d_leg,       "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation (1 metadata row(s))"
-TEXT_LIT mg_ra_err_dup1,    "Duplicate issue id '"
-TEXT_LIT mg_ra_err_dup2,    "' in additive reconciliation source at line "
 mg_s_del_ev_cmt:      .ascii "Deleted issue: merge deletion"
 mg_b36_alpha:         .ascii "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -871,7 +871,6 @@ TEXT_LIT mg_res_fj,          "force-jsonl"
 TEXT_LIT mg_res_fnewer,      "force-newer"
 
 // Merge note strings
-TEXT_LIT mg_note_ambig_pfx,  "Local export base cannot establish external revision ancestry - "
 TEXT_LIT mg_note_ambig_loc,  "Local export base cannot establish external revision ancestry - kept local"
 TEXT_LIT mg_note_ambig_ext,  "Local export base cannot establish external revision ancestry - kept external"
 TEXT_LIT mg_note_ambig_enew, "Local export base cannot establish external revision ancestry - kept external (newer timestamp)"
@@ -11247,12 +11246,14 @@ mg_run_merge:
     add x0, x19, #MC_SETUP
     bl SYM(setup_open)
     cbnz x0, .Lmm_nm
-    bl SYM(setup_db_place)
-    cbnz x0, .Lmm_nm
     bl SYM(setup_no_db)
     cbz x0, 21f
     mov x9, #1
     str x9, [x19, #MC_NO_DB]
+    add x0, x19, #MC_SETUP
+    mov x1, #1
+    bl SYM(setup_db_folder_error)
+    cbnz x0, .Lmm_ret
 21: add x0, x19, #MC_RET_DAYS
     bl SYM(setup_retention_days)
     str x0, [x19, #MC_HAS_RET]
@@ -14205,7 +14206,7 @@ mg_run_reconcile:
 
     // 1. Discover tracker via setup_open_base (ignores routes.jsonl; validates policy.yaml via policy_load)
     add x0, x19, #MC_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbz x0, 105f
     cmn x0, #1
     b.ne .Lmrr_ret
@@ -14225,6 +14226,10 @@ mg_run_reconcile:
     cbz x0, 11f
     mov x9, #1
     str x9, [x19, #MC_NO_DB]
+    add x0, x19, #MC_SETUP
+    mov x1, #1
+    bl SYM(setup_db_folder_error)
+    cbnz x0, .Lmrr_ret
 11: add x0, x19, #MC_RET_DAYS
     bl SYM(setup_retention_days)
     str x0, [x19, #MC_HAS_RET]
@@ -14242,9 +14247,6 @@ mg_run_reconcile:
     cbnz w10, 12f
     mov x9, #1
     str x9, [x20, #RC_IS_ALONE]
-    // Non-standard DB name when alone -> NOT_MINE
-    bl SYM(setup_db_place)
-    cbnz x0, .Lmrr_nm
 
 12: // Check FSQLITE_TRUSTED_UNIX_* env var (fetched_rec_shared)
     bl mg_is_shared_env
@@ -14568,6 +14570,8 @@ mg_run_reconcile:
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x25, x0
+    bl SYM(setup_db_place)          // the copy of it goes into .br_recovery beside it, under its own name
+    cbnz x0, .Lmrr_nm
     add x0, x19, #MC_JSONL_RAW
     add x1, x19, #MC_NOW
     add x2, sp, #96
@@ -16280,7 +16284,7 @@ mg_run_witness:
 
 2:  // Discover tracker via setup_open_base (with standard .beads fallback for symlink/dir issues.jsonl)
     add x0, x19, #MC_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbz x0, 25f
     cmn x0, #1
     b.ne .Lmw_ret
@@ -19098,17 +19102,19 @@ mg_run_migrate:
 
 1:  // Discover tracker via setup_open_base + policy_load
     add x0, x19, #MC_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbnz x0, .Lmrg_ret
     add x0, x19, #MC_SETUP
     bl SYM(policy_sync)
     cbnz x0, .Lmrg_ret
-    bl SYM(setup_db_place)
-    cbnz x0, .Lmrg_nm
     bl SYM(setup_no_db)
     cbz x0, 11f
     mov x9, #1
     str x9, [x19, #MC_NO_DB]
+    add x0, x19, #MC_SETUP
+    mov x1, #1
+    bl SYM(setup_db_folder_error)
+    cbnz x0, .Lmrg_ret
 11: movz x9, #0x7530
     str x9, [x19, #MC_TIMEOUT_MS]
     add x0, x19, #MC_TIMEOUT_MS
@@ -19735,6 +19741,27 @@ mg_ra_emit_desc:
     ldp x29, x30, [sp], #64
     ret
 
+// mg_is_below(p, n, const STR *folder) -> 1 if this path begins with the folder, else 0
+//   x0 p  x1 n  x9, x10 folder
+.p2align 2
+mg_is_below:
+    ldp x9, x10, [x2]
+    cmp x1, x10
+    b.ls 8f
+    ldrb w11, [x0, x10]
+    cmp w11, #'/'
+    b.ne 8f
+1:  cbz x10, 7f
+    sub x10, x10, #1
+    ldrb w11, [x0, x10]
+    ldrb w12, [x9, x10]
+    cmp w11, w12
+    b.eq 1b
+8:  mov x0, #0
+    ret
+7:  mov x0, #1
+    ret
+
 // mg_ra_take_and_drop(x0=M_CTX *mc, x1=uint64_t hold_kind): if apply, takes lock then immediately releases
 .p2align 2
 mg_ra_take_and_drop:
@@ -19773,6 +19800,7 @@ mg_run_rec_add:
     // [sp, #200..215]: STR msg_out
     // [sp, #216..223]: POLICY *
     // [sp, #224..231]: is_apply (0/1)
+    // [sp, #240..255]: STR the database as its path is spelled
     // [sp, #288..]:    STAT_STRUCT
     mov x19, x0                     // mc
     mov x9, #-1
@@ -19785,10 +19813,27 @@ mg_run_rec_add:
     and x9, x9, #1
     str x9, [sp, #224]
 
-    // 1. Discover workspace & standard DB place (read-only, zero locks!)
+    // 1. Discover workspace (read-only, zero locks!)
     add x0, x19, #MC_SETUP
     bl SYM(setup_open_base)
     cbz x0, 1f
+    bl SYM(setup_db_folder_gone)
+    cbz x0, 32f
+    ldr x9, [sp, #224]
+    cbz x9, 31f
+    add x0, x19, #MC_SETUP          // with --apply br has asked for its locks by now
+    bl SYM(setup_open_fault)
+    b .Lmra_ret
+31: ldr x0, [x19, #(MC_SETUP + SU_DIR)]
+    add x1, sp, #96
+    bl SYM(file_canon_dir)
+    cbnz x0, .Lmra_nm
+    add x0, sp, #96
+    add x1, sp, #240
+    bl SYM(setup_db_joined)
+    cbz x0, .Lmra_nm
+    b .Lmra_db_enoent
+32: mov x0, #NOT_MINE
     cmn x0, #1
     b.ne .Lmra_ret
     mov x0, x19
@@ -19798,30 +19843,44 @@ mg_run_rec_add:
 1:  add x0, x19, #MC_SETUP
     bl SYM(policy_sync)
     cbnz x0, .Lmra_ret
-    bl SYM(setup_db_place)
-    cbnz x0, .Lmra_nm
     movz x9, #0x7530
     str x9, [x19, #MC_TIMEOUT_MS]
     add x0, x19, #MC_TIMEOUT_MS
     bl SYM(setup_lock_timeout)
 
-    // Canonical paths: abs_db = canon_dir + "/beads.db", abs_jsonl = canon_dir + "/issues.jsonl"
+    // Canonical paths: abs_db, abs_jsonl = canon_dir + "/issues.jsonl"
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    add x1, sp, #112
+    bl SYM(policy_canonical_path)
+    cbnz x0, .Lmra_nm
     ldr x0, [x19, #(MC_SETUP + SU_DIR)]
     add x1, sp, #96
     bl SYM(file_canon_dir)
     cbnz x0, .Lmra_nm
-    ldp x0, x1, [sp, #96]
-    ADDR x2, mg_suf_beads_db
-    bl mg_join_cstr
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [sp, #240]
+    add x0, sp, #96
+    add x1, sp, #240
+    bl SYM(setup_db_joined)
+    mov w0, #OPT_DB                 // br makes the path of --db whole, but not the name alone of a file that isn't there: that has no folder
+    bl SYM(line_global)
+    cbz x0, 14f
     mov x20, x0
+    mov x9, x0
+12: ldrb w10, [x9], #1
+    cmp w10, #'/'
+    b.eq 14f
+    cbnz w10, 12b
+    add x1, sp, #288
+    bl SYM(sys_stat)
+    tbz x0, #63, 14f
+    mov x0, x20
     bl mg_c_len
-    stp x20, x0, [sp, #112]
-    ldp x0, x1, [sp, #96]
-    ADDR x2, mg_suf_issues_j
-    bl mg_join_cstr
-    mov x20, x0
-    bl mg_c_len
-    stp x20, x0, [sp, #128]
+    stp x20, x0, [sp, #240]
+14: add x0, x19, #MC_SETUP          // issues.jsonl, or what metadata.json calls it, or the file beside the database of --db
+    add x1, sp, #128
+    bl SYM(jsonl_full_path)
+    cbnz x0, .Lmra_nm
 
     // 2. Inspect beads.db via sys_statat (lstat; note: --reconcile-additive ignores --no-db!)
     mov x0, #AT_FDCWD
@@ -19840,7 +19899,15 @@ mg_run_rec_add:
     mov w11, #MG_S_IFREG
     cmp w10, w11
     b.ne .Lmra_db_nonreg
-    // Empty file (size == 0) -> requires existing current-schema database!
+    ldp x0, x1, [sp, #240]
+    add x2, sp, #96
+    bl mg_is_below
+    cbz x0, 21f
+    ldp x0, x1, [sp, #112]
+    add x2, sp, #96
+    bl mg_is_below
+    cbz x0, .Lmra_db_out
+21: // Empty file (size == 0) -> requires existing current-schema database!
     ldr x9, [sp, #(288 + STAT_SIZE_OFF)]
     cbz x9, .Lmra_db_schema
     // Try db_open read-only to confirm valid current schema
@@ -19867,12 +19934,36 @@ mg_run_rec_add:
     and w10, w10, #MG_S_IFMT
     mov w11, #MG_S_IFLNK
     cmp w10, w11
-    b.eq .Lmra_src_syml
+    b.eq 35f
     mov w11, #MG_S_IFREG
     cmp w10, w11
     b.ne .Lmra_src_syml
+    b 4f
+35: ldr x0, [x19, #(MC_SETUP + SU_JSONL)]     // a link that leads nowhere, but not out of the folder, passes br's look at the path
+    add x1, sp, #288
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.ne .Lmra_src_syml
+    ldr x9, [sp, #224]
+    cbnz x9, .Lmra_nm
+    mov x0, #1024
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    mov x2, #1024
+    bl SYM(sys_readlink)
+    tbnz x0, #63, .Lmra_nm
+    cmp x0, #1024
+    b.hs .Lmra_nm
+36: cbz x0, .Lmra_src_enoent
+    sub x0, x0, #1
+    ldrb w9, [x20, x0]
+    cmp w9, #'/'
+    b.ne 36b
+    b .Lmra_nm
 
-    // 4. Full AdditiveReconcilePlan & Apply (additive.S, fta-fyk.6.7)
+4:  // 4. Full AdditiveReconcilePlan & Apply (additive.S, fta-fyk.6.7)
     mov x0, x19                     // mc
     mov x1, x20                     // db
     add x2, sp, #96                 // &canon_dir
@@ -19880,76 +19971,6 @@ mg_run_rec_add:
     add x4, sp, #128                // &abs_jsonl
     bl SYM(additive_run)
     b .Lmra_ret
-
-    // Legacy Step 4 (retained unreachable below for reference only)
-    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
-    add x1, x19, #MC_JSONL_RAW
-    bl SYM(file_map)
-    tbnz x0, #63, .Lmra_nm
-    mov x0, #SG_SIZE
-    bl SYM(arena_alloc)
-    mov x21, x0
-    add x0, x19, #MC_JSONL_RAW
-    mov x1, x21
-    mov x2, #JC_SALVAGE
-    bl SYM(jsonl_check)
-    tbnz x0, #63, .Lmra_nm
-    cmp x0, #1
-    b.ne 40f
-    ldr x9, [x21, #SG_REJECTED]
-    ldr x9, [x9, #SGR_KIND]
-    cmp x9, #SGK_NOT_VALID
-    b.eq .Lmra_nm                   // br tells that first, in the words of its strict reader
-40: ldp x21, x22, [x19, #MC_JSONL_RAW]
-    add x23, x21, x22               // end
-    mov x24, x21                    // cur
-    mov x25, #0                     // line_no
-41: cmp x24, x23
-    b.hs .Lmra_nm                   // valid DB + valid JSONL -> full AdditiveReconcilePlan not yet ported!
-    add x25, x25, #1
-    mov x26, x24                    // line start
-42: cmp x24, x23
-    b.hs 43f
-    ldrb w9, [x24]
-    cmp w9, #10
-    b.eq 425f
-    add x24, x24, #1
-    b 42b
-425: mov x9, x24
-    add x24, x24, #1
-    b 435f
-43: mov x9, x24
-435: sub x10, x9, x26
-    stp x26, x10, [sp, #144]
-    add x0, sp, #144
-    bl SYM(text_trim)
-    ldp x0, x1, [sp, #144]
-    cbz x1, 41b
-    add x2, sp, #160
-    bl mg_parse_merge_line
-    cbz x0, 44f
-    mov x0, #(JSONV_SIZE + JSONV_ERR_SIZE)
-    bl SYM(arena_alloc)
-    mov x27, x0
-    ldp x0, x1, [sp, #144]
-    mov x2, x27
-    add x3, x27, #JSONV_SIZE
-    bl SYM(jsonv_parse)
-    cbz x0, .Lmra_nm                // it is JSON: which of br's many reasons it is belongs to the whole plan
-    b .Lmra_bad_json
-44:
-    // Check duplicate issue id in seen_ids
-    ldr x27, [sp, #160]             // M_REC *
-    add x0, sp, #176
-    mov x1, x27
-    bl mg_strvec_has
-    cbnz x0, .Lmra_dup_id
-    add x0, sp, #176
-    mov x1, #16
-    bl mg_vec_push
-    ldp x9, x10, [x27, #I_ID]
-    stp x9, x10, [x0]
-    b 41b
 
 .Lmra_db_enoent:
     ldr x9, [sp, #224]
@@ -19961,11 +19982,33 @@ mg_run_rec_add:
 51: ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_ra_err_insp
-    ldp x0, x1, [sp, #112]
+    ldp x0, x1, [sp, #240]
     ADDR x2, mg_ra_role_db
     mov x3, #mg_ra_role_db_len
     bl mg_ra_emit_desc
     MG_PUT mg_ra_err_enoent
+    b .Lmra_emit_cfg
+
+.Lmra_db_out:
+    ldr x9, [sp, #224]
+    cbz x9, 55f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl mg_ra_take_and_drop
+    cbnz x0, .Lmra_ret
+55: ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_out1
+    ldp x0, x1, [sp, #112]
+    ADDR x2, mg_ra_role_db
+    mov x3, #mg_ra_role_db_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_out2
+    ldp x0, x1, [sp, #96]
+    ADDR x2, mg_ra_role_ws
+    mov x3, #mg_ra_role_ws_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_out3
     b .Lmra_emit_cfg
 
 .Lmra_db_syml:
@@ -19978,7 +20021,7 @@ mg_run_rec_add:
 52: ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_ra_err_syml_db
-    ldp x0, x1, [sp, #112]
+    ldp x0, x1, [sp, #240]
     ADDR x2, mg_ra_role_db
     mov x3, #mg_ra_role_db_len
     bl mg_ra_emit_desc
@@ -19994,7 +20037,7 @@ mg_run_rec_add:
 53: ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_ra_err_reg_db
-    ldp x0, x1, [sp, #112]
+    ldp x0, x1, [sp, #240]
     ADDR x2, mg_ra_role_db
     mov x3, #mg_ra_role_db_len
     bl mg_ra_emit_desc
@@ -20053,39 +20096,6 @@ mg_run_rec_add:
     bl mg_ra_emit_desc
     MG_PUT mg_ra_err_enoent
     b .Lmra_emit_cfg
-
-.Lmra_bad_json:
-    ldr x9, [sp, #224]
-    cbz x9, 57f
-    mov x0, x19
-    mov x1, #HOLD_THREE
-    bl mg_ra_take_and_drop
-    cbnz x0, .Lmra_ret
-57: ADDR x21, SYM(g_ctx)
-    ldr x22, [x21, #CTX_OUT_LEN]
-    MG_PUT mg_ra_err_badj1
-    mov x0, x25
-    bl SYM(out_u64)
-    MG_PUT mg_ra_err_col_sp
-    ldp x0, x1, [x27, #JSONV_SIZE]
-    bl SYM(out_bytes)
-    b .Lmra_emit_cfg
-
-.Lmra_dup_id:
-    ldr x9, [sp, #224]
-    cbz x9, 58f
-    mov x0, x19
-    mov x1, #HOLD_THREE
-    bl mg_ra_take_and_drop
-    cbnz x0, .Lmra_ret
-58: ADDR x21, SYM(g_ctx)
-    ldr x22, [x21, #CTX_OUT_LEN]
-    MG_PUT mg_ra_err_dup1
-    ldp x0, x1, [x27, #I_ID]
-    bl SYM(out_bytes)
-    MG_PUT mg_ra_err_dup2
-    mov x0, x25
-    bl SYM(out_u64)
 
 .Lmra_emit_cfg:
     mov x0, x22

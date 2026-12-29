@@ -8,6 +8,7 @@
 #include "cards.h"
 #include "hold.h"
 #include "page.h"
+#include "parts.h"
 
 #define SH_OPT_FORMAT  1
 #define SH_OPT_WRAP    2
@@ -52,7 +53,6 @@ sh_leftovers:
     .asciz "/.br_recovery"
     .asciz "/.fsqlite-migration-state"
     .byte 0
-suf_touched: .asciz "/last-touched"
 fld_ids:     .asciz "ids"
 fld_id:      .asciz "id"
 str_empty_s: .asciz ""
@@ -922,74 +922,24 @@ sh_has_rust_log:
 1:  mov x0, #0
     LEAVE 16
 
-// sh_read_last_touched(SETUP *su, const char **id_out):
-// Reads <SU_DIR>/last-touched per write.rt::read_last_touched (max 4096 bytes, valid UTF-8, first line trimmed).
-// Returns: 1 = found id into *id_out (NUL-terminated in arena), 0 = absent/blank/invalid, never NOT_MINE.
+// sh_read_last_touched(SETUP *su, const char **id_out): 1 and the id in last-touched, ending with a NUL, or 0
 FN(touched_id)
 sh_read_last_touched:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0                     // su
-    mov x20, x1                     // id_out
-    ldp x21, x22, [x19, #SU_DIR]    // dir.p, dir.n
-    add x0, x22, #16
-    bl SYM(arena_alloc)
-    mov x9, x0                      // path buf
-    mov x10, #0
-1:  cmp x10, x22
-    b.hs 2f
-    ldrb w11, [x21, x10]
-    strb w11, [x9, x10]
-    add x10, x10, #1
-    b 1b
-2:  ADDR x11, suf_touched
-    add x12, x9, x22
-3:  ldrb w13, [x11], #1
-    strb w13, [x12], #1
-    cbnz w13, 3b
-    mov x0, x9
-    add x1, sp, #48                 // STR file
-    bl SYM(file_map)
-    cbnz x0, 80f                    // unreadable/missing -> no last-touched
-    ldp x21, x22, [sp, #48]         // file.p, file.n
-    cbz x22, 80f
-    cmp x22, #4096
-    b.hi 80f
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_utf8)
-    cbz x0, 80f
-    // First line up to '\n'
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_line)
-    mov x22, x0
-    stp x21, x22, [sp, #48]
-    add x0, sp, #48
-    bl SYM(text_trim)
-    ldp x21, x22, [sp, #48]
-    cbz x22, 80f
-14: add x0, x22, #1
-    bl SYM(arena_alloc)
-    mov x9, #0
-15: cmp x9, x22
-    b.hs 16f
-    ldrb w10, [x21, x9]
-    strb w10, [x0, x9]
-    add x9, x9, #1
-    b 15b
-16: strb wzr, [x0, x22]
-    str x0, [x20]
-    mov x0, #1
-    b 99f
-80: mov x0, #0
-    b 99f
-95: mov x0, #NOT_MINE
-99: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    str x20, [sp, #16]
+    // [sp, #32]: STR id. [sp, #48]: STR actor
+    mov x20, x1
+    add x1, sp, #32
+    add x2, sp, #48
+    bl SYM(touched_read)
+    ldp x9, x10, [sp, #32]
+    cmp x10, #0
+    cset x0, ne
+    cbz x0, 9f
+    str x9, [x20]
+9:  ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // ---- ID resolution: exact -> prefix -> partial via issue_all
@@ -3593,23 +3543,53 @@ FN(cmd_show)
     add x2, x19, #SW_LINE
     bl SYM(line_options)
     cbnz x0, 9f
-    ldr w20, [x19, #(SW_LINE + L_NWORDS)]
-    cbz w20, 01f
+    bl SYM(part_now)
+    cbz x0, 11f
+    ldp x9, x10, [x0, #PT_WORDS]    // the ids of this tracker only
+    str x9, [x19, #(SW_LINE + L_WORDS)]
+    str w10, [x19, #(SW_LINE + L_NWORDS)]
+    b 12f
+11: ldr w9, [x19, #(SW_LINE + L_NWORDS)]
+    cbnz w9, 12f
+    mov x0, x19                     // without words it is the id touched last, and that can lead elsewhere, too
+    bl sh_touched_word
+    cbz x0, 13f
+    mov x1, x0
     mov x0, x19
+    mov x2, #1
+    b 125f
+12: mov x0, x19
     ldr x1, [x19, #(SW_LINE + L_WORDS)]
-    mov w2, w20
+    ldr w2, [x19, #(SW_LINE + L_NWORDS)]
+125: ADDR x3, SYM(cmd_show)
     bl sh_open_routed
-    cbnz x0, 10f
-    b 02f
-01: add x0, x19, #SW_SETUP
+    cbz x0, 15f
+    b 14f
+13: add x0, x19, #SW_SETUP
     bl SYM(setup_open)
     cbnz x0, 9f
-02: mov x0, x19
+    b 15f
+14: tbnz x0, #63, 9f
+    and x0, x0, #255                // the command has run already, for each tracker
+    b 10f
+15: mov x0, x19
     bl sh_check_inherit
     cbnz x0, 9f
     mov x0, x19
     bl sh_parse_opts
     cbnz x0, 9f
+    bl SYM(part_now)
+    cbz x0, 17f
+    mov x9, #PTH_LIST
+    ldr w10, [x19, #SW_IS_JSON]
+    cbnz w10, 16f
+    str wzr, [x19, #SW_INHERIT]     // br leaves them out where one id is of another tracker
+    mov x9, #PTH_TEXTS
+    ldr w10, [x19, #SW_IS_QUIET]
+    cbz w10, 16f
+    mov x9, #PTH_QUIET
+16: str x9, [x0, #PT_HOW]
+17:
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB
@@ -3704,6 +3684,8 @@ FN(cmd_show)
     bl sh_gather
     cbnz x0, 9f
     cbz x23, 3f
+    bl SYM(part_now)
+    cbnz x0, 3f
     mov x0, x23                     // [ or , or, between two texts, a new line
     mov x1, #1
     bl SYM(out_bytes)
@@ -3734,11 +3716,17 @@ FN(cmd_show)
     mov x1, x22
     bl sh_text_one
     cbnz x0, 9f
-5:
-    subs w20, w20, #1
+5:  bl SYM(part_now)
+    cbz x0, 55f
+    ldr x9, [sp, #72]
+    sub x0, x9, w20, uxtw
+    bl SYM(part_piece)
+55: subs w20, w20, #1
     b.ne 1b
     ldr w9, [x19, #SW_IS_JSON]
     cbz w9, 6f
+    bl SYM(part_now)
+    cbnz x0, 6f
     SAY lit_rbrack_nl
 6:  mov x0, #0
     b 10f
@@ -3910,9 +3898,13 @@ FN(cmd_comments)
     mov x0, x19
     mov x1, x21
     mov x2, #1
+    ADDR x3, SYM(cmd_comments)
     bl sh_open_routed
-    cbnz x0, 10f
-    mov x0, x19
+    tbnz x0, #63, 9f
+    cbz x0, 3f
+    and x0, x0, #255                // the command has run already
+    b 10f
+3:  mov x0, x19
     ldr x1, [x21]
     mov x2, x22
     bl sh_asked_more
@@ -7185,11 +7177,15 @@ sh_run_no_db:
     ldr w9, [x19, #SW_IS_JSON]
     cbz w9, 30f
     // JSON array
-    SAY lit_lbrack
     mov x26, #0
+    bl SYM(part_now)
+    cbnz x0, 21f
+    SAY lit_lbrack
 21: cmp x26, x24
     b.hs 22f
     cbz x26, 215f
+    bl SYM(part_now)
+    cbnz x0, 215f
     SAY lit_comma
 215:
     mov x0, x19
@@ -7198,9 +7194,16 @@ sh_run_no_db:
     ldr x3, [x25, x26, lsl #3]
     bl nd_json_one
     cbnz x0, 95f
+    bl SYM(part_now)
+    cbz x0, 216f
+    mov x0, x26
+    bl SYM(part_piece)
+216:
     add x26, x26, #1
     b 21b
-22: SAY lit_rbrack_nl
+22: bl SYM(part_now)
+    cbnz x0, 80f
+    SAY lit_rbrack_nl
     b 80f
 
 30: // Plain text or rich TTY panel
@@ -7208,6 +7211,8 @@ sh_run_no_db:
 31: cmp x26, x24
     b.hs 80f
     cbz x26, 315f
+    bl SYM(part_now)
+    cbnz x0, 315f
     SAY lit_nl
 315:
     ldr w9, [x19, #SW_INHERIT]
@@ -7237,6 +7242,11 @@ sh_run_no_db:
     bl nd_text_one
     cbnz x0, 95f
 318:
+    bl SYM(part_now)
+    cbz x0, 319f
+    mov x0, x26
+    bl SYM(part_piece)
+319:
     add x26, x26, #1
     b 31b
 
@@ -8152,173 +8162,338 @@ nd_emit_inh_text:
     ldp x29, x30, [sp], #160
     ret
 
-// sh_open_routed(x0 = SW *sw, x1 = const char *const *words, x2 = uint64_t nwords):
-// Opens local tracker via setup_open_fault, validates policy.yaml (unless show --no-db),
-// and follows routes.jsonl / mayor/town.json for prefixed IDs when all requested IDs resolve
-// to a single workspace (local or external). For an external route, settles local pending DB
-// first, opens target .beads via setup_open_dir, checks its policy.yaml, and touches HOLD_TWO
-// when target DB already exists or --no-db (matching acquire_routed_workspace_write_lock).
-// Returns 0 ok, >0 emitted br error status, or NOT_MINE.
+// sh_policy(SETUP *): policy.yaml as br reads it once the database is open, and its warning. show --no-db doesn't look. 0, or NOT_MINE with br's error kept
+//   x19 SETUP
+.p2align 2
+sh_policy:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] = POLICY *
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW
+    b.ne 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 7f
+1:  mov x0, x19
+    add x1, sp, #32
+    bl SYM(policy_load_quiet)
+    cbz x0, 2f
+    cmp x0, #1
+    b.ne 8f
+    mov x0, x19
+    bl SYM(policy_setup_compat)     // keeps the error
+    b 8f
+2:  ldr x0, [sp, #32]
+    bl SYM(policy_warn_unknown)
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_leads(const char *const *words, n) -> 1 if one of them has a '-': only then br looks where it leads
+.p2align 2
+sh_leads:
+    cbz x1, 8f
+1:  ldr x9, [x0], #8
+2:  ldrb w10, [x9], #1
+    cbz w10, 3f
+    cmp w10, #'-'
+    b.ne 2b
+    mov x0, #1
+    ret
+3:  subs x1, x1, #1
+    b.ne 1b
+8:  mov x0, #0
+    ret
+
+// sh_opens_first() -> 1 if br opens the line's own tracker before the command begins: it wants to look for an import. The settings have to be read
+.p2align 2
+sh_opens_first:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 8f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 8f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// sh_open_routed(SW *sw, const char *const *words, uint64_t nwords, int64_t (*handler)(void)): the tracker that the words belong to, into SW_SETUP.
+// 0 if it is open. NOT_MINE. Or PARTS_DONE | status where one of them leads to another tracker: then the handler has run for each of them, and all is
+// done. In such a run (parts.S) this opens that part's tracker.
+//   x19 sw  x20 words  x21 nwords  x22 handler  x23 1 once it has looked where they lead  x24 1 if one may lead elsewhere  x25 PART *
+//   x26 CTX_FLAGS as the line has them  [sp, #80] = STR, what br's look at the own tracker has said  [sp, #96] = u64, 1 if it couldn't be inspected  [sp, #104] = u64, 1 once it has looked
 .p2align 2
 sh_open_routed:
-    sub sp, sp, #(192 + H_SIZE)
-    stp x29, x30, [sp]
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..103]  = POLICY *
-    // [sp, #104..111] = ROUTES *
-    // [sp, #112..127] = w_str STR
-    // [sp, #128..143] = tdir STR
-    // [sp, #144..151] = is_local
-    // [sp, #160..175] = first_tdir STR
-    // [sp, #176..183] = first_is_local
-    // [sp, #192..]    = HOLD (H_SIZE)
-    mov x19, x0                     // sw
-    mov x20, x1                     // words
-    mov x21, x2                     // nwords
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, #0
+    mov x24, #0
+    stp xzr, xzr, [sp, #80]
+    stp xzr, xzr, [sp, #96]
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_FLAGS]
+    bl SYM(part_now)
+    mov x25, x0
+    cbnz x25, 1f
+    mov x0, x20
+    mov x1, x21
+    bl sh_leads
+    mov x24, x0
+    cbz x24, 3f
+    ADDR x9, SYM(g_ctx)             // then br doesn't open its own tracker before it knows
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 2f
+    mov w0, #OPT_NO_AUTO_IMPORT
+    bl SYM(line_global)
+    cbnz x0, 2f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 2f
+    b 3f
 
-    // 1. Open local tracker (emits setup faults via fault_keep)
+1:  ldr x1, [x25, #PT_DIR]          // one part
+    cbz x1, 3f
     add x0, x19, #SW_SETUP
-    bl SYM(setup_open_fault)
-    cbnz x0, .sor_nm
+    bl SYM(setup_open_abroad)
+    mov x24, x0
+    ldr x9, [x19, #(SW_SETUP + SU_DB)]
+    cbz x9, 11f                     // br reads its settings, and only then takes its lock
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x25, #PT_SETUP]
+    mov x9, #0
+10: add x10, x19, x9
+    ldp x11, x12, [x10, #SW_SETUP]
+    add x10, x0, x9
+    stp x11, x12, [x10]
+    add x9, x9, #16
+    cmp x9, #SU_SIZE
+    b.lo 10b
+11: cbnz x24, 8f
+    b 4f
 
-    // 2. Validate local policy.yaml unless show --no-db
-    bl SYM(line_cmd_id)
-    mov x22, x0                     // cmd_id
-    cmp x22, #CMD_SHOW
-    b.ne 1f
+2:  mov x23, #1                     // only the settings, and where the words lead
+    add x0, x19, #SW_SETUP
+    bl SYM(setup_settings)
+    cbnz x0, 21f
+    ldr x9, [sp, #96]
+    cbnz x9, 22f
+    add x0, x19, #SW_SETUP
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, #PARTS_ONLY_ASK
+    bl SYM(parts_ask)
+    cbz x0, 21f
+    cmp x0, #1
+    b.ne 9f                         // the error of a route: that is all
+    ldr x9, [sp, #104]              // elsewhere. With a database br has a look at its own one first, if it hasn't yet
+    cbnz x9, 22f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
-    tbnz x9, #1, 2f
-1:  add x0, x19, #SW_SETUP
-    add x1, sp, #96
-    bl SYM(policy_load_quiet)
-    cbz x0, 15f
-    cmp x0, #1
-    b.ne .sor_nm
-    add x0, x19, #SW_SETUP
-    bl SYM(policy_setup_compat)     // emits policy fault via fault_keep
-    b .sor_nm
-15: ldr x0, [sp, #96]
-    bl SYM(policy_warn_unknown)
-
-2:  // 3. Check if any requested word contains '-' (otherwise routing::extract_prefix is None)
-    mov x23, #0                     // i
-    mov x24, #0                     // has_dash
-3:  cmp x23, x21
-    b.hs 4f
-    ldr x9, [x20, x23, lsl #3]
-31: ldrb w10, [x9], #1
-    cbz w10, 32f
-    cmp w10, #'-'
-    b.ne 31b
-    mov x24, #1
-    b 4f
-32: add x23, x23, #1
-    b 3b
-4:  cbz x24, .sor_ok
-
-    // 4. Load routes (local + town)
-    add x0, x19, #SW_SETUP
-    add x1, sp, #104
-    bl SYM(routes_load)
-    cbnz x0, .sor_ret
-
-    // 5. Resolve each word; require all words to share one target workspace
-    ldr x25, [sp, #104]             // rt
-    mov x23, #0
-5:  cmp x23, x21
-    b.hs 6f
-    ldr x26, [x20, x23, lsl #3]     // C str word
-    mov x9, #0
-51: ldrb w10, [x26, x9]
-    cbz w10, 52f
-    add x9, x9, #1
-    b 51b
-52: stp x26, x9, [sp, #112]
-    mov x0, x25
-    add x1, sp, #112
-    add x2, sp, #128
-    add x3, sp, #144
-    bl SYM(routes_resolve_one)
-    cbnz x0, .sor_ret
-    cbnz x23, 53f
-    ldp x9, x10, [sp, #128]
-    stp x9, x10, [sp, #160]         // first_tdir
-    ldr x9, [sp, #144]
-    str x9, [sp, #176]              // first_is_local
-    b 54f
-53: ldr x9, [sp, #144]
-    ldr x10, [sp, #176]
-    cmp x9, x10
-    b.ne .sor_nm
-    ldp x0, x1, [sp, #128]
-    ldp x2, x3, [sp, #160]
-    cmp x1, x3
-    b.ne .sor_nm
-    mov x2, x1
-    ldr x1, [sp, #160]
-    bl SYM(k_equal)
-    cbz x0, .sor_nm
-54: add x23, x23, #1
-    b 5b
-
-6:  ldr x9, [sp, #176]              // first_is_local
-    cbnz x9, .sor_ok
-
-    // 6. External route: settle local pending DB first (matches br main.rs opening local storage first)
+    tst x9, #F_NO_DB
+    b.ne 22f
+    bl SYM(run_over)
     ADDR x9, SYM(g_ctx)
-    ldr x26, [x9, #CTX_FLAGS]       // ctx_flags
-    tbnz x26, #1, 7f                // F_NO_DB -> no pending DB
-    bl SYM(pending_settle)
-    cbnz x0, .sor_nm
-
-7:  // Open target external .beads directory into sw->SW_SETUP
+    str x26, [x9, #CTX_FLAGS]
+    bl SYM(part_may_lead)
     add x0, x19, #SW_SETUP
-    ldr x1, [sp, #160]              // first_tdir.p (NUL-terminated)
-    bl SYM(setup_open_dir)
-    cbnz x0, .sor_nm
-
-    // Validate target policy.yaml unless show --no-db
-    cmp x22, #CMD_SHOW
-    b.ne 71f
-    tbnz x26, #1, 72f
-71: add x0, x19, #SW_SETUP
-    add x1, sp, #96
-    bl SYM(policy_load_quiet)
-    cbnz x0, .sor_nm
-    ldr x0, [sp, #96]
-    bl SYM(policy_warn_unknown)
-
-72: // Match acquire_routed_workspace_write_lock when pending_settle won't run on target
-    tbnz x26, #1, 73f
-    ldr w9, [x19, #(SW_SETUP + SU_HAS_DB)]
-    cbz w9, .sor_ok                 // pending_settle for target DB will take HOLD_THREE
-73: add x0, x19, #SW_SETUP
-    mov x1, #HOLD_TWO
-    add x2, sp, #192
-    bl SYM(hold_take)
-    cbnz x0, .sor_nm
-    add x0, sp, #192
-    bl SYM(hold_drop)
-
-.sor_ok:
+    bl SYM(setup_open_fault)
+    cbz x0, 23f
     mov x0, #0
-    b .sor_ret
-.sor_nm:
-    mov x0, #NOT_MINE
-.sor_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
+    bl SYM(part_gated)
+    cbnz x0, 23f
+    ldr w9, [x19, #(SW_SETUP + SU_HAS_DB)]
+    cbnz w9, 8f
+23: add x0, sp, #80
+    bl sh_looked
+    cbnz x0, 8f
+    add x0, x19, #SW_SETUP
+    bl SYM(setup_settings)
+    cbnz x0, 8f
+22: add x0, x19, #SW_SETUP
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, #0
+    ldr x9, [sp, #96]
+    cbz x9, 24f
+    add x4, sp, #80
+24: bl SYM(parts_ask)
+    cbnz x0, 9f
+21: bl SYM(run_over)
+    ADDR x9, SYM(g_ctx)
+    str x26, [x9, #CTX_FLAGS]
+3:  cbz x24, 31f
+    cbnz x23, 31f
+    bl SYM(part_may_lead)
+31: add x0, x19, #SW_SETUP
+    bl SYM(setup_open_fault)
+    cbz x0, 4f
+    cbz x24, 8f
+    cbnz x23, 8f
+    mov x0, #0
+    bl SYM(part_gated)              // then br goes on, and opens it only when an id leads there
+    cbnz x0, 32f
+    bl sh_opens_first
+    cbnz x0, 8f
+32: add x0, sp, #80
+    bl sh_looked
+    cbnz x0, 8f
+    b 2b
+4:  add x0, x19, #SW_SETUP
+    bl sh_policy
+    cbnz x0, 8f
+    cbz x25, 5f
+    ldr x9, [x25, #PT_FLAGS]
+    tst x9, #PTF_NOTHING
+    b.ne 41f
+    add x0, x19, #SW_SETUP
+    bl SYM(part_opened)
+    mov x0, #0
+    b 9f
+41: ldr w9, [x19, #(SW_SETUP + SU_HAS_DB)]
+    cbz w9, 42f
+    add x0, x19, #SW_SETUP          // nobody asks for its issues, but br has opened it
+    bl SYM(rows_open)
+    cbnz x0, 8f
+42: add x0, x19, #SW_SETUP
+    bl SYM(part_opened)
+    mov x0, #PARTS_DONE
+    b 9f
+5:  mov x0, #0
+    cbz x24, 9f
+    cbnz x23, 9f
+    bl SYM(setup_fell_back)
+    cbz x0, 51f
+    add x0, x19, #SW_SETUP          // that was before br looks where the ids lead. Elsewhere it would go on without a database, too
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov x4, #PARTS_ONLY_ASK
+    bl SYM(parts_ask)
+    cbz x0, 9f
+    tst x0, #PARTS_DONE
+    b.eq 8f
+    b 9f
+51: bl sh_opens_first
+    cbnz x0, 6f
+    add x0, sp, #80                 // the settings say that br doesn't
+    bl sh_looked
+    cbnz x0, 8f
+    b 2b
+6:  mov x4, #1
+    add x0, x19, #SW_SETUP
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl SYM(parts_ask)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #(192 + H_SIZE)
+    ldp x29, x30, [sp], #112
+    ret
+
+// sh_looked(out): the look at the line's own tracker is over, and all is as before it. out: STR, what it has said; u64, 1 if br has turned the import
+// off; u64, 1. 0, or 1 if it has changed something
+//   x19 what it said  x20 how long  x21 1 if br has turned the import off  x22 out
+.p2align 2
+sh_looked:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x22, x0
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    mov x0, x22
+    bl SYM(part_gated)
+    mov x21, x0
+    ldp x19, x20, [x22]
+    bl SYM(run_over)
+    ADDR x9, SYM(g_ctx)
+    str x26, [x9, #CTX_FLAGS]
+    ADDR x9, SYM(g_notice)          // what it says of a database made anew stays by itself
+    ldr x9, [x9, #8]
+    add x19, x19, x9
+    sub x20, x20, x9
+    stp x19, x20, [x22]
+    mov x9, #1
+    stp x21, x9, [x22, #16]
+    mov x0, #0
+    b 9f
+8:  mov x0, #1
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sh_touched_word(SW *sw) -> const char *const[1], the id of .beads/last-touched, if there is one with a '-', else 0. Only the settings are read for it, and
+// then all is as before
+//   x19 sw  x20 the words  x21 CTX_FLAGS
+.p2align 2
+sh_touched_word:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = const char *
+    mov x19, x0
+    mov x20, #0
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_FLAGS]
+    add x0, x19, #SW_SETUP
+    bl SYM(setup_settings)
+    cbnz x0, 7f
+    add x0, x19, #SW_SETUP
+    add x1, sp, #48
+    bl sh_read_last_touched
+    cmp x0, #1
+    b.ne 7f
+    mov x0, #16
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldr x9, [sp, #48]
+    str x9, [x20]
+    mov x1, #1
+    bl sh_leads
+    cbnz x0, 7f
+    mov x20, #0
+7:  bl SYM(run_over)
+    ADDR x9, SYM(g_ctx)
+    str x21, [x9, #CTX_FLAGS]
+    mov x0, x20
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // int64_t show_can_collect_inherited(SETUP *su, const STR *id):

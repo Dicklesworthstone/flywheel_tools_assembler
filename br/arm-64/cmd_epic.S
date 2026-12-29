@@ -150,18 +150,6 @@ TEXT_LIT ec_p_cls_sg,    " epic\n"
 TEXT_LIT ec_p_cls_pl,    " epics\n"
 TEXT_LIT ec_p_bul,       "  \xe2\x80\xa2 "
 TEXT_LIT ec_p_sp,        " "
-ec_leftovers:
-    .asciz "/beads.db-wal"
-    .asciz "/beads.db-journal"
-    .asciz "/beads.db-shm"
-    .asciz "/beads.db-wal-cert"
-    .asciz "/beads.db-wal-cert-head"
-    .asciz "/beads.db-fsqlite-ns-gate"
-    .asciz "/beads.db-fsqlite-ns-use"
-    .asciz "/beads.db.fsqlite-migration-state"
-    .asciz "/.br_recovery"
-    .asciz "/.fsqlite-migration-state"
-    .byte 0
 
 TEXT
 
@@ -1502,99 +1490,6 @@ ec_emit_none_rich:
     ldp x29, x30, [sp], #32
     ret
 
-// ec_make_empty_db(x0 = SETUP *su) -> 0 ok (DB created, SU_HAS_DB=1), >0 emitted err, or NOT_MINE.
-.p2align 2
-ec_make_empty_db:
-    sub sp, sp, #(112 + H_SIZE + STAT_STRUCT)
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    mov x19, x0
-    str xzr, [sp, #80]
-    ldp x20, x21, [x19, #SU_DIR]
-    add x0, x21, #64
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x9, #0
-1:  cmp x9, x21
-    b.hs 2f
-    ldrb w10, [x20, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b 1b
-2:  ADDR x23, ec_leftovers
-3:  ldrb w10, [x23]
-    cbz w10, 5f
-    add x11, x22, x21
-4:  ldrb w10, [x23], #1
-    strb w10, [x11], #1
-    cbnz w10, 4b
-    mov x0, #AT_FDCWD
-    mov x1, x22
-    add x2, sp, #(96 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.eq 3b
-    b .Leme_nm
-5:  mov x0, #PG_SIZE
-    bl SYM(arena_alloc)
-    str x0, [sp, #64]
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    str x0, [sp, #72]
-    ldr x0, [sp, #64]
-    ldr x1, [sp, #72]
-    bl SYM(newdb_fresh)
-    cbnz x0, .Leme_nm
-    mov x0, x19
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
-    add x2, sp, #96
-    bl SYM(hold_take)
-    cbnz x0, .Leme_ret
-    mov x9, #1
-    str x9, [sp, #80]
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #SU_DB]
-    add x2, sp, #(96 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne .Leme_nm
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #SU_JSONL]
-    add x2, sp, #(96 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne .Leme_nm
-    ldr x0, [sp, #64]
-    mov x1, x19
-    add x2, sp, #96
-    bl SYM(pager_commit)
-    cbnz x0, .Leme_nm
-    add x0, sp, #96
-    bl SYM(hold_drop)
-    str xzr, [sp, #80]
-    mov w9, #1
-    str w9, [x19, #SU_HAS_DB]
-    str xzr, [x19, #SU_CACHE]
-    str xzr, [x19, #SU_OPENED]
-    mov x0, #0
-    b .Leme_ret
-.Leme_nm:
-    ldr x9, [sp, #80]
-    cbz x9, 9f
-    add x0, sp, #96
-    bl SYM(hold_drop)
-9:  mov x0, #NOT_MINE
-.Leme_ret:
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #(112 + H_SIZE + STAT_STRUCT)
-    ret
-
 // ============================================================================
 // Public entry points: cmd_epic, cmd_epic_close_eligible
 // ============================================================================
@@ -1676,9 +1571,7 @@ FN(cmd_epic_close_eligible)
 
 2:  // Open tracker without blanket policy.yaml refusal
     add x0, x19, #EC_SETUP
-    bl SYM(setup_open_base)
-    cbnz x0, .cec_not_mine
-    bl SYM(setup_db_place)
+    bl SYM(setup_open_said)
     cbnz x0, .cec_not_mine
     bl SYM(setup_prefix_unusable)
     cbnz x0, .cec_not_mine
@@ -1705,19 +1598,7 @@ FN(cmd_epic_close_eligible)
     mov w9, #1
     str w9, [x19, #EC_IS_RICH]
 
-3:  // Empty .beads/ (no DB and no JSONL, !--no-db): create empty schema-19 cookie-61 DB first
-    ldr w9, [x19, #EC_IS_NO_DB]
-    cbnz w9, 35f
-    ldr w9, [x19, #(EC_SETUP + SU_HAS_DB)]
-    cbnz w9, 35f
-    ldr w9, [x19, #(EC_SETUP + SU_HAS_JSONL)]
-    cbnz w9, 35f
-    add x0, x19, #EC_SETUP
-    bl ec_make_empty_db
-    cmn x0, #1
-    b.eq .cec_not_mine
-    cbnz x0, .cec_ret
-
+3:
 35: // Special read-only path for --dry-run --no-db (no lock files created!)
     ldr w9, [x19, #EC_DRY_RUN]
     cbz w9, 10f

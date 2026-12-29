@@ -14,11 +14,13 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
   --sql TEXT           SQL that another program runs on the database that br has made (--db), for rows that this br wouldn't write itself
   --lost TEXT          SQL of a program that dies right behind it (--db): its frames are in -wal, and -shm is gone. "" leaves a -wal of 32 bytes
-  --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find)
+  --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find), but in front of what --after puts
+                       there if it stands in front of that
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT, --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
-                       file all the time), --mode PATH=755 (a folder): something else in the tracker's folder.
-  --after              what stands behind it of these five is put there last, when br has made the database, and in the place of what is there;
+                       file all the time), --mode PATH=755 (a folder), --gone PATH (it isn't there any more): something else in the
+                       tracker's folder.
+  --after              what stands behind it of these six is put there last, when br has made the database, and in the place of what is there;
                        --mode then changes a file, too
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
   --git 'DATE WORDS'   runs git with these words in the tracker's folder, as somebody at this date
@@ -29,6 +31,7 @@ jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database, 
 (blocked_issues_cache, dirty_issues, child_counters). An id that a program made up is random: it is shown as NEW, its number among the new
 ones by title, and its length, and then the order of the lines in issues.jsonl isn't compared. Needs br 0.7.6 in PATH. exit: 0 all the same, 1 something isn't, 2 wrong use
 """
+import hashlib
 import concurrent.futures
 import fcntl
 import hashlib
@@ -42,6 +45,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 COMMON = {"source_repo": ".", "compaction_level": 0, "original_size": 0}
 ISSUES = [
@@ -55,16 +59,21 @@ ISSUES = [
     {"id": "zz-3", "title": "Closed", "status": "closed", "priority": 3, "issue_type": "task", "created_at": "2025-03-01T12:00:00Z",
      "created_by": "ann", "updated_at": "2025-03-05T10:00:00Z", "closed_at": "2025-03-05T10:00:00Z", "close_reason": "done", **COMMON}]
 TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitignore")
-ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
+ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|-(?:wal(?:-cert(?:-head)?)?|shm|journal|fsqlite-ns-(?:gate|use))$|\.fsqlite-migration-state$|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
 STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
-HASH = re.compile(r'("(?:content_hash|plan_sha256|(?:expected_)?(?:export_hash|metadata|blocked_cache)_payload_sha256|stable_metadata":\{"rows":\d+,"payload_sha256)":"|\bplan_sha256=|--expect-plan-sha256 )[0-9a-f]{64}')          # over this run's dates, over the inode of the file, and over rows whose order is chance: br differs from itself in them
+HASH = re.compile(r'("(?:content_hash|plan_sha256|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 )[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
+ENTRY = re.compile(r"\bint-[0-9a-f]{16}\b")                                        # an audit entry's id is random
+AGE = re.compile(r"\bage: \d{5,}m")                                            # so old that the minute may pass between the two programs
+WRITTEN = re.compile(r'("jsonl_content_hash":\s*")[0-9a-f]{64}')                # behind a command that has written its own time into the file; the file is compared
+DB_HASH = re.compile(r'("path":"[^"]*\.db","op":"[^"]*","before_hash":")[^"]*(","after_hash":")[^"]*')     # over the times in a database; its rows are compared
+PLAN = re.compile(r'"plan_sha256":\s*"([0-9a-f]{64})')                         # PLAN in a later command: this one
 STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--git")
+WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--git")
 
 
 def wrong(text):
@@ -76,6 +85,8 @@ def tables_of(file, mask):
     """every table's rows, and what SQLite says of the file"""
     if not file.exists():
         return None
+    if file.is_file() and os.access(file, os.R_OK) and (head := file.read_bytes()[:16]) and head != b"SQLite format 3\0":
+        return {"(no database)": [f"{file.stat().st_size} bytes, {hashlib.sha256(file.read_bytes()).hexdigest()}"]}
     con, alone = sqlite3.connect(file), {}
     try:
         sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
@@ -154,7 +165,7 @@ def compare(port, words, base):
     text = "".join(json.dumps(i, separators=(",", ":")) + "\n" for i in ISSUES)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
-    place_it, place_after, later, sql, has_db, has_file, at = [], [], None, [], False, True, 0
+    place_it, place_after, later, sql, has_db, has_file, at, first_before = [], [], None, [], False, True, 0, []
     lost, first = None, []
     where = place_it
     while at < len(head):
@@ -188,7 +199,7 @@ def compare(port, words, base):
         elif word == "--lost":
             lost = value
         elif word == "--br":
-            first.append(shlex.split(value))
+            (first if where is place_after or "--after" not in head else first_before).append(shlex.split(value))
         elif word == "--env" and "=" not in value:
             env.pop(value, None)
         elif word == "--env":
@@ -212,14 +223,17 @@ def compare(port, words, base):
         for digest in own:
             out = out.replace(digest, "IDENTITY")
         out = LOCK.sub(r"\1HASH", HASH.sub(r"\1HASH", STAMP.sub("STAMP", NOW.sub("NOW", out))))
-        return out.replace(str(base / "at"), "PLACE")
+        return AGE.sub("age: Nm", ENTRY.sub("int-ID", out)).replace(str(base / "at"), "PLACE")
 
-    def identities(beads):
+    def identities():
         # br's identity of a file is the digest of its path, device and number: each side has to say that of its own files
-        for path in (beads, beads / "issues.jsonl", beads / "beads.db"):
-            if path.exists():
-                at = path.stat()
-                own.add(hashlib.sha256(json.dumps([os.path.realpath(path), [at.st_dev, at.st_ino]], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())
+        for path in (base / "at").rglob("*"):
+            try:
+                if path.suffix in (".db", ".jsonl") or path.is_dir():
+                    at = path.stat()
+                    own.add(hashlib.sha256(json.dumps([os.path.realpath(path), [at.st_dev, at.st_ino]], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())
+            except OSError:
+                pass            # nobody may look there, or a link leads nowhere
 
     for side, program in (("br", shutil.which("br")), ("port", port)):
         place = base / "at" / "w"      # the same path for both, one behind the other: br's words can hold a digest of it
@@ -237,7 +251,9 @@ def compare(port, words, base):
                 return
             to = place / path
             to.parent.mkdir(parents=True, exist_ok=True)
-            if kind == "--put":
+            if kind == "--gone":
+                os.replace(to, base / f"gone-{len(list(base.iterdir()))}")
+            elif kind == "--put":
                 to.write_bytes(ESCAPE.sub(lambda m: ESCAPES[m[1]], what).encode(errors="surrogateescape"))
             elif kind == "--link":
                 link = to.with_name("link.new")
@@ -274,22 +290,32 @@ def compare(port, words, base):
             file.write_bytes(as_it_was[0])
             wal.write_bytes(as_it_was[1] if lost else as_it_was[1][:32])
             index.unlink(missing_ok=True)
+        for words_first in first_before:
+            subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
         for one in place_after:
             put(*one)
         for words_first in first:
             subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
-        said[side] = []
+        said[side], plan = [], "PLAN"
         own.clear()
         for run in runs:
-            identities(place / ".beads")
-            done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)
-            identities(place / ".beads")
-            said[side].append((done.returncode, mask(done.stdout), LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
+            identities()
+            done = bounded([program, *(plan if word == "PLAN" else word for word in run)], place, here)
+            identities()
+            plan = found[1] if (found := PLAN.search(done.stdout)) else plan
+            shown = WRITTEN.sub(r"\1HASH", mask(done.stdout)) if said[side] else mask(done.stdout)
+            said[side].append((done.returncode, shown, LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
         for lock in held:
             lock.close()
         beads = place / ".beads"
         read = lambda f: text_of(beads / f, mask)
-        left[side] = {"files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
+        shut = {}
+        for top, folders, plain in os.walk(place):                              # what nobody may read or write: its mode is told, and then it is read
+            for p in (pathlib.Path(top, name) for name in (*folders, *plain)):
+                if not p.is_symlink() and (rights := p.stat().st_mode & 0o7777) & 0o600 != 0o600:
+                    shut[str(p.relative_to(place))] = f"{rights:o}"
+                    p.chmod(rights | (0o700 if p.is_dir() else 0o600))
+        left[side] = {"rights": shut, "files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
                       **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask), "more": {}}
         others = {}
         for p in sorted(place.rglob("*")):                                      # other databases, and the trackers in other folders
@@ -298,7 +324,7 @@ def compare(port, words, base):
                 continue
             content = tables_of(p, mask) if p.suffix == ".db" else mask(p.read_bytes().decode(errors="replace"))
             if p.name == "actions.jsonl":                                       # when each step of a repair began and ended
-                content = STEP.sub(r"\1N", content)
+                content = DB_HASH.sub(r"\1HASH\2HASH", STEP.sub(r"\1N", content))
             others.setdefault(STAMP.sub("PID", name), []).append(content)
         for name, all_so in others.items():                                     # two runs of doctor have one name then, and br's order of them is chance
             left[side]["more"] |= {name + "'" * i: content for i, content in enumerate(sorted(all_so, key=repr))}
@@ -313,7 +339,7 @@ def compare(port, words, base):
     for run, a, b in zip(runs, said["br"], said["port"]):
         if a != b:
             out += [f"answer of {shlex.join(run)}", *apart(a, b)]
-    for what in ("files", "issues.jsonl", *TEXTS):
+    for what in ("rights", "files", "issues.jsonl", *TEXTS):
         a, b = left["br"][what], left["port"][what]
         if a != b:
             out += [what, *apart(a, b)]
@@ -356,6 +382,38 @@ def lines_of(file, only):
             words = shlex.split(line)
             cut = words.index("--") if "--" in words else 0
             yield [w for word in words[:cut] for w in (names.get(word, [word]) if word.startswith("@") else [word])] + words[cut:]
+
+
+
+def number_in(path, field, unit):
+    """a number of /proc in MB, or 0 where there is no such file"""
+    try:
+        with open(path) as f:
+            return int(f.read().split()[field]) * unit / 1e6 if field >= 0 else next(int(line.split()[1]) * 1024 / 1e6 for line in f if line.startswith("MemAvailable"))
+    except (OSError, StopIteration, IndexError, ValueError):
+        return 0
+
+
+def bounded(args, place, env):
+    """like subprocess.run, but a program that goes round in a loop is stopped after 60 s, or when it holds more than 256 MB (100 MB when the machine has less
+    than 10 GB left), and its answer says so"""
+    child = subprocess.Popen(args, cwd=place, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, errors="replace")
+    end, why = time.monotonic() + 60, None
+    while True:
+        try:
+            said, complained = child.communicate(timeout=0.5)
+            break
+        except subprocess.TimeoutExpired:
+            holds, left = number_in(f"/proc/{child.pid}/statm", 1, 4096), number_in("/proc/meminfo", -1, 0)
+            if holds > 256 or holds > 100 and left < 10_000:
+                why = f"STOPPED: it held {holds:.0f} MB"
+            elif time.monotonic() > end:
+                why = "STOPPED: 60 seconds"
+            if why:
+                child.kill()
+                said, complained = child.communicate()
+                break
+    return subprocess.CompletedProcess(args, child.returncode, said, complained + why if why else complained)
 
 
 def main():

@@ -156,11 +156,8 @@
 #define PLC_NDEF_DEPS   64
 #define PLC_SIZE        72
 
-#define RG_DIR          0
-#define RG_IS_LOCAL     16
-#define RG_INDICES      24
-#define RG_COUNT        32
-#define RG_SIZE         40
+#include "parts.h"
+#include "typed.h"
 
 #define PMF_CHECK_GRAPH         1
 #define PMF_HAS_DB_GATE_HISTORY 2
@@ -13322,8 +13319,8 @@ p_load_one_routes_file:
     // [sp, #96..111]  = path STR
     // [sp, #112..127] = file STR
     // [sp, #128..143] = trimmed STR
-    // [sp, #144..167] = JSONV (24B)
-    // [sp, #168..199] = JSONV_ERR (32B)
+    // [sp, #144..175] = TYR_SIZE bytes, the record
+    // [sp, #176..191] = STR, serde's message
     // [sp, #200..231] = err_buf PVEC (32B)
     // [sp, #232..239] = emit
     // [sp, #240..247] = out_entries PVEC*
@@ -13424,48 +13421,23 @@ p_load_one_routes_file:
     cmp w11, #'#'
     b.eq .plrf_line
 
-    // Strict JSON parse via jsonv_parse
-    mov x0, x25
+    mov x0, x25                     // as serde reads a RouteEntry
     mov x1, x26
-    add x2, sp, #144                // JSONV
-    add x3, sp, #168                // JSONV_ERR
-    bl SYM(jsonv_parse)
-    cbnz x0, .plrf_json_err
-
-    // Must be JSON object
-    ldr x9, [sp, #(144 + JV_KIND)]
-    cmp x9, #JV_OBJECT
-    b.ne .plrf_type_err
-
-    // Look up "prefix"
-    add x0, sp, #144
-    ADDR x1, p_rt_k_prefix
-    mov x2, #6
-    bl SYM(jsonv_get)
-    cbz x0, .plrf_miss_pfx
-    mov x27, x0
-    ldr x9, [x27, #JV_KIND]
-    cmp x9, #JV_STR
-    b.ne .plrf_type_err
-
-    // Look up "path"
-    add x0, sp, #144
-    ADDR x1, p_rt_k_path
-    mov x2, #4
-    bl SYM(jsonv_get)
-    cbz x0, .plrf_miss_path
-    mov x28, x0
-    ldr x9, [x28, #JV_KIND]
-    cmp x9, #JV_STR
-    b.ne .plrf_type_err
+    mov x2, #TYPED_ROUTE
+    add x3, sp, #144
+    add x4, sp, #176
+    bl SYM(typed_json)
+    cmp x0, #1
+    b.eq .plrf_json_err
+    tbnz x0, #63, .plrf_type_err
 
     // Push ROUTE_ENTRY { prefix, path }
     ldr x0, [sp, #240]
     mov x1, #RE_SIZE
     bl p_vec_push
-    ldp x9, x10, [x27, #JV_A]
+    ldp x9, x10, [sp, #(144 + TYR_PREFIX)]
     stp x9, x10, [x0, #RE_PFX]
-    ldp x9, x10, [x28, #JV_A]
+    ldp x9, x10, [sp, #(144 + TYR_PATH)]
     stp x9, x10, [x0, #RE_PATH]
     b .plrf_line
 
@@ -13491,41 +13463,8 @@ p_load_one_routes_file:
     ADDR x1, p_lit_colon_sp
     bl p_buf_push_c
     mov x0, x27
-    ldp x1, x2, [sp, #(168 + JVE_MSG_P)]
+    ldp x1, x2, [sp, #176]
     bl p_buf_push
-    ldp x0, x1, [x27, #PV_PTR]
-    bl SYM(error_config)
-    b .plrf_ret
-
-.plrf_miss_pfx:
-    ADDR x28, p_rt_miss_pfx
-    b .plrf_miss_emit
-.plrf_miss_path:
-    ADDR x28, p_rt_miss_path
-.plrf_miss_emit:
-    ldr x9, [sp, #232]
-    cbz x9, .plrf_qerr
-    add x27, sp, #200
-    stp xzr, xzr, [x27]
-    str xzr, [x27, #16]
-    mov x0, x27
-    ADDR x1, p_rt_inv_pfx
-    bl p_buf_push_c
-    mov x0, x27
-    ldp x1, x2, [sp, #96]
-    bl p_buf_push
-    mov x0, x27
-    mov w1, #':'
-    bl p_buf_push_b
-    mov x0, x27
-    mov x1, x24
-    bl p_buf_push_u64
-    mov x0, x27
-    mov x1, x28
-    bl p_buf_push_c
-    mov x0, x27
-    ldr x1, [sp, #256]
-    bl p_buf_push_u64
     ldp x0, x1, [x27, #PV_PTR]
     bl SYM(error_config)
     b .plrf_ret
@@ -13833,6 +13772,307 @@ p_routes_match_entry:
     ldp x29, x30, [sp], #96
     ret
 
+// p_real_path(x0 = const STR *path, x1 = STR *out): dunce::canonicalize, or the path as it is where that fails -> 0, or NOT_MINE
+//   x19 path  x20 out
+p_real_path:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldp x0, x1, [x19]
+    bl p_has_nul
+    cbnz x0, 1f
+    ldr x0, [x19]
+    add x1, sp, #32
+    bl SYM(sys_stat)
+    tbnz x0, #63, 1f
+    ldr x0, [x19]                   // a folder, perhaps one that can't be opened
+    mov x1, x20
+    bl SYM(file_canon_dir)
+    cbz x0, 2f
+    ldr x0, [x19]
+    mov x1, x20
+    bl SYM(policy_canonical_path)
+    b 2f
+1:  ldp x9, x10, [x19]
+    stp x9, x10, [x20]
+    mov x0, #0
+2:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
+// p_push_path(x0 = const STR *folder, x1 = p, x2 = n, x3 = STR *out): PathBuf::join, with a NUL behind it
+//   x19 folder  x20 p  x21 n  x22 out
+p_push_path:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    cbz x21, 1f
+    ldrb w9, [x20]
+    cmp w9, #'/'
+    b.ne 1f
+    mov x0, x20
+    mov x1, x21
+    mov x2, x22
+    bl p_dup_z
+    b 3f
+1:  ldr x9, [x19, #8]
+    add x0, x9, x21
+    add x0, x0, #2
+    bl SYM(arena_alloc)
+    str x0, [x22]
+    ldp x1, x2, [x19]
+    bl p_copy_n
+    ldr x9, [x22]
+    cmp x0, x9
+    b.eq 2f
+    sub x9, x0, #1
+    ldrb w10, [x9]
+    cmp w10, #'/'
+    b.eq 2f
+    mov w10, #'/'
+    strb w10, [x0], #1
+2:  mov x1, x20
+    mov x2, x21
+    bl p_copy_n
+    strb wzr, [x0]
+    ldr x9, [x22]
+    sub x0, x0, x9
+    str x0, [x22, #8]
+3:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// p_names_beads(x0 = p, x1 = n): 1 if Path::file_name of it is .beads or _beads, else 0
+p_names_beads:
+    cbz x1, 8f                      // a '/' and a "." at the end don't count
+    sub x9, x1, #1
+    ldrb w10, [x0, x9]
+    cmp w10, #'/'
+    b.eq 1f
+    cmp w10, #'.'
+    b.ne 2f
+    cbz x9, 2f
+    sub x11, x9, #1
+    ldrb w12, [x0, x11]
+    cmp w12, #'/'
+    b.ne 2f
+1:  mov x1, x9
+    b p_names_beads
+2:  mov x9, x1
+3:  cbz x9, 4f
+    sub x10, x9, #1
+    ldrb w11, [x0, x10]
+    cmp w11, #'/'
+    b.eq 4f
+    mov x9, x10
+    b 3b
+4:  add x0, x0, x9
+    sub x1, x1, x9
+    b p_is_beads_dir_leaf
+8:  mov x0, #0
+    ret
+
+// p_has_nul(x0 = p, x1 = n): 1 if there is a NUL in it, which can't be in a path, else 0
+p_has_nul:
+1:  cbz x1, 2f
+    ldrb w9, [x0], #1
+    sub x1, x1, #1
+    cbnz w9, 1b
+    mov x0, #1
+    ret
+2:  mov x0, #0
+    ret
+
+// int64_t redirects_follow(const STR *start, STR *out): routing::follow_redirects(start, 10). 0: out is the folder at the end. 7: the words of br's
+// configuration error, 8: those of its I/O error. Or NOT_MINE. It changes nothing
+//   x19 start  x20 out  x21 how many folders are seen  x22 a folder that is seen  x23 how many are left
+#define RF_CUR   64                 // STR, the folder
+#define RF_FILE  80                 // STR, its redirect
+#define RF_TEXT  96                 // STR, what that says
+#define RF_RAW   112                // STR, where it leads
+#define RF_NEXT  128                // STR, the same as a real path
+#define RF_ERR   144                // PVEC
+#define RF_SEEN  176                // 11 STR
+#define RF_STAT  352
+FN(redirects_follow)
+    sub sp, sp, #(RF_STAT + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    stp xzr, xzr, [sp, #RF_ERR]
+    str xzr, [sp, #(RF_ERR + PV_CAP)]
+    add x1, sp, #RF_CUR
+    bl p_real_path
+    cbnz x0, 90f
+    ldp x9, x10, [sp, #RF_CUR]
+    stp x9, x10, [sp, #RF_SEEN]
+    mov x21, #1
+
+1:  ldp x0, x1, [sp, #RF_CUR]        // is there a redirect?
+    bl p_has_nul
+    cbnz x0, 61f
+    add x0, sp, #RF_CUR
+    ADDR x1, p_rf_redirect
+    mov x2, #p_rf_redirect_len
+    add x3, sp, #RF_FILE
+    bl p_push_path
+    ldr x0, [sp, #RF_FILE]
+    add x1, sp, #RF_STAT
+    bl SYM(sys_stat)
+    tbnz x0, #63, 6f
+    add x9, sp, #RF_STAT
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 6f
+    ldr x9, [sp, #(RF_STAT + STAT_SIZE_OFF)]
+    cmp x9, #4096
+    b.ls 2f
+    add x0, sp, #RF_ERR
+    ADDR x1, p_rf_long
+    bl p_buf_push_c
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [sp, #RF_FILE]
+    bl p_buf_push
+    b 80f
+2:  ldr x0, [sp, #RF_FILE]
+    add x1, sp, #RF_TEXT
+    bl SYM(file_map)
+    cbz x0, 21f
+    mov x1, x20
+    bl SYM(error_os)
+    cbnz x0, 90f
+    mov x0, #8
+    b 99f
+21: ldp x0, x1, [sp, #RF_TEXT]
+    cbz x1, 6f
+    bl SYM(k_utf8)
+    cbnz x0, 22f
+    add x0, sp, #RF_ERR
+    ADDR x1, p_rf_utf8
+    bl p_buf_push_c
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [sp, #RF_FILE]
+    bl p_buf_push
+    add x0, sp, #RF_ERR
+    ADDR x1, p_rf_colon
+    bl p_buf_push_c
+    add x0, sp, #RF_TEXT
+    add x1, sp, #RF_RAW
+    bl SYM(utf8_fault)
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [sp, #RF_RAW]
+    bl p_buf_push
+    b 80f
+22: ldp x0, x1, [sp, #RF_TEXT]
+    add x2, sp, #RF_TEXT
+    bl p_trim_uni
+    ldp x0, x1, [sp, #RF_TEXT]
+    cbz x1, 6f
+    add x0, sp, #RF_CUR
+    ldp x1, x2, [sp, #RF_TEXT]
+    add x3, sp, #RF_RAW
+    bl p_push_path
+    cmp x21, #10
+    b.ls 3f
+    add x0, sp, #RF_ERR
+    ADDR x1, p_rf_chain
+    bl p_buf_push_c
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [x19]
+    bl p_buf_push
+    b 80f
+3:  add x0, sp, #RF_RAW
+    add x1, sp, #RF_NEXT
+    bl p_real_path
+    cbnz x0, 90f
+    ldp x0, x1, [sp, #RF_NEXT]
+    ldp x2, x3, [sp, #RF_CUR]
+    bl p_memeq
+    cbnz x0, 6f
+    add x22, sp, #RF_SEEN
+    mov x23, x21
+4:  ldp x0, x1, [sp, #RF_NEXT]
+    ldp x2, x3, [x22]
+    bl p_memeq
+    cbnz x0, 5f
+    add x22, x22, #16
+    subs x23, x23, #1
+    b.ne 4b
+    ldp x9, x10, [sp, #RF_NEXT]
+    stp x9, x10, [x22]
+    stp x9, x10, [sp, #RF_CUR]
+    add x21, x21, #1
+    b 1b
+5:  add x0, sp, #RF_ERR
+    ADDR x1, p_rf_loop
+    bl p_buf_push_c
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [sp, #RF_CUR]
+    bl p_buf_push
+    add x0, sp, #RF_ERR
+    ADDR x1, p_rf_arrow
+    bl p_buf_push_c
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [sp, #RF_RAW]
+    bl p_buf_push
+    b 80f
+
+6:  ldr x0, [sp, #RF_CUR]           // the end: is it there, and what is its name?
+    add x1, sp, #RF_STAT
+    bl SYM(sys_stat)
+    tbnz x0, #63, 61f
+    add x9, sp, #RF_STAT
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.eq 62f
+61: ADDR x1, p_rt_not_found
+    b 63f
+62: ldp x0, x1, [sp, #RF_CUR]
+    bl p_names_beads
+    cbnz x0, 7f
+    ADDR x1, p_rf_name
+63: add x0, sp, #RF_ERR
+    bl p_buf_push_c
+    add x0, sp, #RF_ERR
+    ldp x1, x2, [sp, #RF_CUR]
+    bl p_buf_push
+    b 80f
+7:  ldp x9, x10, [sp, #RF_CUR]
+    stp x9, x10, [x20]
+    mov x0, #0
+    b 99f
+
+80: ldp x0, x1, [sp, #RF_ERR]
+    stp x0, x1, [x20]
+    bl SYM(k_utf8)
+    cbz x0, 90f
+    mov x0, #7
+    b 99f
+90: mov x0, #NOT_MINE
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(RF_STAT + STAT_STRUCT)
+    ret
+END(redirects_follow)
+
 // p_routes_resolve_one_impl(x0 = const ROUTES *rt, x1 = const STR *id, x2 = emit, x3 = STR *target_out, x4 = u64 *is_local_out)
 #define PRRO_FRAME (288 + STAT_STRUCT)
 p_routes_resolve_one_impl:
@@ -13848,11 +14088,7 @@ p_routes_resolve_one_impl:
     // [sp, #112..127] = rel STR
     // [sp, #128..143] = target_root STR
     // [sp, #144..159] = cand STR
-    // [sp, #160..175] = followed STR
-    // [sp, #176..191] = canon STR
-    // [sp, #192..207] = tmp_par STR
-    // [sp, #208..223] = tmp_leaf STR
-    // [sp, #224..255] = err_buf PVEC
+    // [sp, #176..191] = canon STR, or the words of an error
     // [sp, #256..263] = emit
     // [sp, #264..271] = target_out
     // [sp, #272..279] = is_local_out
@@ -13873,103 +14109,43 @@ p_routes_resolve_one_impl:
     mov x11, #1
     b .prro_store_ok
 
-1:  // Trim rel
-    ldp x0, x1, [sp, #112]
-    add x2, sp, #112
-    bl p_trim_uni
-    ldp x20, x21, [sp, #112]        // rel_p, rel_n
-    cbz x21, 11f
+1:  ldp x20, x21, [sp, #112]        // the path of the route, as it stands there
+    add x0, sp, #96
     cmp x21, #1
-    b.ne 12f
+    b.ne 13f
     ldrb w9, [x20]
     cmp w9, #'.'
-    b.ne 12f
-11: // "." or empty -> base
-    ldp x9, x10, [sp, #96]
-    stp x9, x10, [sp, #128]
-    b 2f
-12: ldrb w9, [x20]
-    cmp w9, #'/'
-    b.ne 13f
-    mov x0, x20
-    mov x1, x21
-    add x2, sp, #128
-    bl p_dup_z
-    b 2f
-13: ldp x0, x1, [sp, #96]
-    mov x2, x20
-    mov x3, x21
-    add x4, sp, #128
-    bl p_path_join
-
-2:  // Check if leaf of target_root is .beads or _beads
-    ldp x0, x1, [sp, #128]
-    add x2, sp, #192
-    add x3, sp, #208
-    bl p_split_parent_leaf
-    cbz x0, 22f
-    ldp x0, x1, [sp, #208]
-    bl p_is_beads_dir_leaf
-    cbz x0, 22f
-    // Leaf is .beads / _beads: cand = target_root
-    ldp x9, x10, [sp, #128]
-    stp x9, x10, [sp, #144]
-    mov x0, x9
-    add x1, sp, #288
-    bl SYM(sys_stat)
-    tbnz x0, #63, .prro_missing
-    add x9, sp, #288
-    P_LOAD_MODE w10, x9
-    and w10, w10, #S_IFMT
-    cmp w10, #S_IFDIR
-    b.eq 3f
-    b .prro_missing
-
-22: // Try <target_root>/.beads then <target_root>/_beads
-    ldp x0, x1, [sp, #128]
-    ADDR x2, p_rt_dot_beads
-    mov x3, #6
-    add x4, sp, #144                // cand = <target_root>/.beads
-    bl p_path_join
-    ldr x0, [sp, #144]
-    add x1, sp, #288
-    bl SYM(sys_stat)
-    tbnz x0, #63, 23f
-    add x9, sp, #288
-    P_LOAD_MODE w10, x9
-    and w10, w10, #S_IFMT
-    cmp w10, #S_IFDIR
-    b.eq 3f
-23: ldp x0, x1, [sp, #128]
-    ADDR x2, p_rt_und_beads
-    mov x3, #6
-    add x4, sp, #160                // tmp = <target_root>/_beads
-    bl p_path_join
-    ldr x0, [sp, #160]
-    add x1, sp, #288
-    bl SYM(sys_stat)
-    tbnz x0, #63, .prro_missing     // err_target stays [sp, #144] (<target_root>/.beads)!
-    add x9, sp, #288
-    P_LOAD_MODE w10, x9
-    and w10, w10, #S_IFMT
-    cmp w10, #S_IFDIR
-    b.ne .prro_missing
-    ldp x9, x10, [sp, #160]
-    stp x9, x10, [sp, #144]
-
-3:  // Follow .beads/redirect chains
+    b.eq 14f                        // ".": the folder of the routes itself
+13: mov x1, x20
+    mov x2, x21
+    add x3, sp, #144
+    bl p_push_path
     ldp x0, x1, [sp, #144]
-    add x2, sp, #160
-    bl SYM(setup_follow_redirects)
-    cbz x0, .prro_redir_fail
+    bl p_names_beads
+    cbnz x0, 3f
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [sp, #128]
+    add x0, sp, #128
+14: ADDR x1, p_rt_dot_beads
+    mov x2, #6
+    add x3, sp, #144
+    bl p_push_path
 
-    // Canonicalize followed dir
-    ldr x0, [sp, #160]
+3:  add x0, sp, #144
     add x1, sp, #176
-    bl SYM(policy_canonical_path)
+    bl SYM(redirects_follow)
+    tbnz x0, #63, .prro_nm
     cbz x0, 35f
-    ldp x9, x10, [sp, #160]
-    stp x9, x10, [sp, #176]
+    ldr x9, [sp, #256]
+    cbz x9, .prro_qerr
+    mov x20, x0
+    ldp x0, x1, [sp, #176]
+    cmp x20, #8
+    b.eq 34f
+    bl SYM(error_config)
+    b .prro_ret
+34: bl SYM(error_io)
+    b .prro_ret
 
 35: // Check is_local by (dev, ino)
     ldr x0, [sp, #176]
@@ -14001,32 +14177,6 @@ p_routes_resolve_one_impl:
 42: mov x0, #0
     b .prro_ret
 
-.prro_missing:
-    ldr x9, [sp, #256]
-    cbz x9, .prro_qerr
-    // Canonicalize err_target if it exists as a file/link, else use as-is
-    ldr x0, [sp, #144]
-    add x1, sp, #176
-    bl SYM(policy_canonical_path)
-    cbz x0, 51f
-    ldp x9, x10, [sp, #144]
-    stp x9, x10, [sp, #176]
-51: add x20, sp, #224
-    stp xzr, xzr, [x20]
-    str xzr, [x20, #16]
-    mov x0, x20
-    ADDR x1, p_rt_not_found
-    bl p_buf_push_c
-    mov x0, x20
-    ldp x1, x2, [sp, #176]
-    bl p_buf_push
-    ldp x0, x1, [x20, #PV_PTR]
-    bl SYM(error_config)
-    b .prro_ret
-
-.prro_redir_fail:
-    ldr x9, [sp, #256]
-    cbz x9, .prro_qerr
 .prro_nm:
     mov x0, #NOT_MINE
     b .prro_ret
@@ -14904,11 +15054,15 @@ p_rk_pr: .asciz "pr"
 p_rk_reviewer: .asciz "reviewer"
 p_rt_dot_beads: .asciz ".beads"
 p_rt_inv_pfx: .asciz "Invalid route at "
-p_rt_k_path: .asciz "path"
-p_rt_k_prefix: .asciz "prefix"
-p_rt_miss_path: .asciz ": missing field `path` at line 1 column "
-p_rt_miss_pfx: .asciz ": missing field `prefix` at line 1 column "
 p_rt_not_found: .asciz "Redirect target not found: "
+p_rf_long: .asciz "Redirect file exceeds maximum size of 4096 bytes: "
+p_rf_utf8: .asciz "Redirect file must be valid UTF-8: "
+p_rf_chain: .asciz "Redirect chain exceeds max depth (10): "
+p_rf_loop: .asciz "Redirect loop detected: "
+p_rf_arrow: .asciz " -> "
+p_rf_colon: .asciz ": "
+p_rf_name: .asciz "Redirect target must be a .beads or _beads directory: "
+TEXT_LIT p_rf_redirect, "redirect"
 p_rt_routes_jsonl: .asciz "routes.jsonl"
 p_rt_town_json: .asciz "mayor/town.json"
 p_rt_und_beads: .asciz "_beads"

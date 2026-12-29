@@ -738,6 +738,8 @@ wh_database:
     b 2b
 3:  // When BEADS_CACHE_DIR is set (without --db), br's canonicalize_lossy returns raw "<cache>/beads.db" verbatim when absent!
     cbnz x22, 31f
+    bl SYM(setup_db_folder_named)   // and so it does with a name that has a folder, too
+    cbnz x0, 55f
     ADDR x0, wh_env_cache
     bl SYM(env_find)
     cbz x0, 31f

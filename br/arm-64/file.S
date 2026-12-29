@@ -133,6 +133,7 @@ f_name_sync_lock:   .asciz ".sync.lock"
 f_name_recovery:    .asciz ".br_recovery"
 f_name_history:     .asciz ".br_history"
 f_name_last_touch:  .asciz "last-touched"
+f_env_cache:        .asciz "BEADS_CACHE_DIR="
 f_name_config_yaml: .asciz "config.yaml"
 f_name_issues:      .asciz "issues"
 f_suf_jsonl:        .asciz ".jsonl"
@@ -5111,6 +5112,30 @@ f_history_make:
     add x0, sp, #160
     add x2, sp, #112
     bl f_join_c
+    ldr x0, [x19, #SU_DIR]          // spelled in another way it may still lie below the tracker's folder
+    add x1, sp, #160
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 5f
+    ldp x22, x23, [sp, #112]
+    ldp x24, x25, [sp, #160]
+    add x9, x25, #1
+    cmp x23, x9
+    b.ls 5f
+    mov x0, x22
+    mov x1, x24
+    mov x2, x25
+    bl SYM(k_equal)
+    cbz x0, 5f
+    ldrb w9, [x22, x25]
+    cmp w9, #'/'
+    b.ne 5f
+    add x9, x22, x25
+    add x9, x9, #1
+    sub x10, x23, x25
+    sub x10, x10, #1
+    stp x9, x10, [sp, #112]
+    mov x9, #1
+    str x9, [sp, #320]
 
 5:  // 4. SHA-256 of old
     ldp x0, x1, [x20]
@@ -5656,8 +5681,160 @@ f_resolve_process_actor:
     ldp x29, x30, [sp], #48
     ret
 
+// void cache_folder(const STR *beads_dir, STR *out): the folder of the database and of last-touched: BEADS_CACHE_DIR if that names something, else the
+// tracker's (br's util::resolve_cache_dir). As it is written there. Ends with a NUL if beads_dir does
+//   x19 beads_dir  x20 out  x21 the variable's text
+FN(cache_folder)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x20, x1
+    ldp x9, x10, [x0]
+    stp x9, x10, [x20]
+    ADDR x0, f_env_cache
+    bl SYM(env_find)
+    cbz x0, 9f
+    mov x21, x0
+    bl f_c_len
+    cbz x0, 9f
+    mov x19, x0
+    mov x1, x0
+    mov x0, x21
+    bl SYM(k_utf8)                  // env::var gives nothing for others
+    cbz x0, 9f
+    stp x21, x19, [x20]
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(cache_folder)
+
+// void touched_path(const SETUP *setup, STR *out): where br keeps last-touched (br's util::last_touched_path). Ends with a NUL
+FN(touched_path)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR folder
+    mov x19, x1
+    add x0, x0, #SU_DIR
+    add x1, sp, #32
+    bl SYM(cache_folder)
+    add x0, sp, #32
+    ADDR x1, f_name_last_touch
+    mov x2, x19
+    bl f_join_c
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(touched_path)
+
+// void touched_read(const SETUP *setup, STR *id, STR *actor): the two lines of last-touched, trimmed; empty if it isn't there, holds more than 4096
+// bytes, or isn't UTF-8 (br's util::get_last_touched). The id ends with a NUL
+FN(touched_read)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR path, then the file's text. [sp, #64]: STR line
+    mov x19, x1
+    mov x20, x2
+    stp xzr, xzr, [x19]
+    stp xzr, xzr, [x20]
+    add x1, sp, #48
+    bl SYM(touched_path)
+    ldr x0, [sp, #48]
+    add x1, sp, #48
+    bl SYM(file_map)
+    cbnz x0, 9f
+    ldp x21, x22, [sp, #48]
+    cbz x22, 9f
+    cmp x22, #4096
+    b.hi 9f
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_utf8)
+    cbz x0, 9f
+    mov x0, x21
+    mov x1, x22
+    bl SYM(k_line)
+    stp x21, x0, [sp, #64]
+    add x21, x21, x0
+    sub x22, x22, x0
+    add x0, sp, #64
+    bl SYM(text_trim)
+    ldr x9, [sp, #72]
+    cbz x9, 1f
+    add x0, x9, #1
+    bl SYM(arena_alloc)
+    ldp x1, x2, [sp, #64]
+    stp x0, x2, [x19]
+    bl f_copy_n
+    strb wzr, [x0]
+1:  cmp x22, #1                     // the line's end, and one more line
+    b.ls 9f
+    add x0, x21, #1
+    sub x1, x22, #1
+    str x0, [x20]
+    bl SYM(k_line)
+    str x0, [x20, #8]
+    mov x0, x20
+    bl SYM(text_trim)
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(touched_read)
+
+// int64_t file_folders(char *path): makes the folders that the file at `path` needs, as fs::create_dir_all does: 0 or -errno. It writes into path, and
+// puts back what was there
+//   x19 path  x20 where in it  x21 what mkdir said
+FN(file_folders)
+    stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: stat
+    mov x19, x0
+    mov x20, #0
+    mov x21, #0
+1:  add x20, x20, #1
+    ldrb w9, [x19, x20]
+    cbz w9, 8f
+    cmp w9, #'/'
+    b.ne 1b
+    cbnz x21, 7f                    // a file, and something below it
+    strb wzr, [x19, x20]
+    mov x0, x19
+    mov x1, #0777
+    bl SYM(sys_mkdir)
+    mov x21, x0
+    cbz x0, 2f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(sys_stat)
+    cbnz x0, 2f
+    add x9, sp, #48
+    LOAD_MODE w9, x9
+    and w9, w9, #0170000
+    cmp w9, #0040000
+    csel x21, xzr, x21, eq          // there is one
+2:  mov w9, #'/'
+    strb w9, [x19, x20]
+    cbz x21, 1b
+    cmn x21, #E_EXIST
+    b.eq 1b
+    b 8f
+7:  mov x21, #-E_NOTDIR
+8:  mov x0, x21
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + STAT_STRUCT)
+    ret
+END(file_folders)
+
 // int64_t last_touched(SETUP *setup, const uint8_t *id, uint64_t n)
-// Writes "<id>\n<actor>\n" (or "<id>\n" if actor has line break) to <SU_DIR>/last-touched.
+// Writes "<id>\n<actor>\n" (or "<id>\n" if actor has line break) to last-touched (touched_path).
 // Mode 0600 if new; follows symlinks (S13.6). Errors are ignored (returns 0, matching write.rt::touch).
 FN(last_touched)
     stp x29, x30, [sp, #-96]!
@@ -5675,10 +5852,9 @@ FN(last_touched)
     mov x0, x19
     add x1, sp, #80
     bl f_resolve_process_actor
-    add x0, x19, #SU_DIR
-    ADDR x1, f_name_last_touch
-    add x2, sp, #64
-    bl f_join_c
+    mov x0, x19
+    add x1, sp, #64
+    bl SYM(touched_path)
     // Build payload: id + '\n' + (actor ? actor + '\n' : "")
     ldr x22, [sp, #88]              // actor.n
     add x23, x21, #1
@@ -5704,7 +5880,15 @@ FN(last_touched)
     NUMBER w1, (O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC)
     mov x2, #0600
     bl f_open_retry
-    tbnz x0, #63, .Llt_done
+    cmn x0, #E_NOENT
+    b.ne 3f
+    ldr x0, [sp, #64]
+    bl SYM(file_folders)            // BEADS_CACHE_DIR isn't there yet
+    ldr x0, [sp, #64]
+    NUMBER w1, (O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC)
+    mov x2, #0600
+    bl f_open_retry
+3:  tbnz x0, #63, .Llt_done
     mov x22, x0                     // fd
     mov x1, x24
     mov x2, x23
@@ -6235,8 +6419,6 @@ f_db_clean_for_auto_import:
     cbz w9, 8f
     ldr x9, [x19, #SU_BAD_PREFIX]
     cbnz x9, 8f
-    bl SYM(setup_db_place)
-    cbnz x0, 8f
     bl SYM(setup_no_auto_import)
     cbnz x0, 8f
     mov w0, #OPT_ALLOW_STALE
@@ -10905,6 +11087,89 @@ FN(file_check_jsonl_lock_err)
     add sp, sp, #(160 + STAT_STRUCT)
     ret
 END(file_check_jsonl_lock_err)
+
+// int64_t file_check_db_leaf_err(const SETUP *setup, STR *out_msg): 1 with the words behind "Configuration error: " if there is something else than a plain
+// file where the database should be, which br looks at before it takes a lock; else 0. It changes nothing
+FN(file_check_db_leaf_err)
+    sub sp, sp, #(112 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR of the tracker's folder. [sp, #48]: STR of the database's. [sp, #64]: STR of its name. [sp, #80]: STR of its whole path. [sp, #96]: stat
+    mov x19, x0
+    mov x20, x1
+    ldr x1, [x19, #SU_DB]
+    cbz x1, 8f
+    mov x0, #AT_FDCWD
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 8f
+    cbnz x0, 1f
+    add x9, sp, #96
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.eq 8f
+1:  ldr x0, [x19, #SU_DIR]
+    cbz x0, 8f
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 8f
+    add x0, sp, #48
+    ldr x1, [sp, #64]
+    add x2, sp, #80
+    bl f_join_c
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    tbnz x0, #63, 2f
+    add x0, sp, #80
+    ADDR x1, f_role_db_leaf
+    ADDR x2, f_desc_db_auth
+    mov x3, #0
+    mov x4, x20
+    bl f_check_lock_err_msg
+    b 9f
+2:  add x1, sp, #48                 // it can't be looked at
+    bl SYM(error_os)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #80]
+    ADDR x2, f_desc_db_auth
+    add x3, sp, #64
+    bl f_path_descriptor
+    ADDR x0, f_msg_colon
+    add x1, sp, #48
+    add x2, sp, #48
+    bl f_cat_pfx
+    ldr x0, [sp, #64]
+    add x1, sp, #48
+    add x2, sp, #48
+    bl f_cat_pfx
+    ADDR x0, f_msg_leaf_shut
+    add x1, sp, #48
+    mov x2, x20
+    bl f_cat_pfx
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT)
+    ret
+END(file_check_db_leaf_err)
+RODATA
+f_msg_colon:        .asciz ": "
+f_msg_leaf_shut:    .asciz "Could not inspect configured database leaf "
+TEXT
 
 // int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg): 1 with the words behind "Configuration error: " if br can't lock the database file
 // itself, which it opens for that behind the two locks beside it; else 0, also where there is none. It changes nothing

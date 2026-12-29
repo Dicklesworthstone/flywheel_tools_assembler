@@ -11,7 +11,6 @@
 #include "hold.h"
 
 #define U_MOST_TEXT 10485760
-#define U_MOST_TOUCHED 4096
 
 // CHANGE struct offsets (matching api.h & write.S)
 #define CH_PAGER 0
@@ -350,7 +349,6 @@ u_env_harness:      .asciz "BR_HARNESS="
 u_env_model:        .asciz "BR_MODEL="
 u_env_session:      .asciz "BR_SESSION="
 u_suf_policy:       .asciz "/policy.yaml"
-u_suf_last_touched: .asciz "/last-touched"
 u_sqlite_magic:     .ascii "SQLite format 3\0"
 u_sync_pend1:       .ascii "sync_merge_pending_v1"
 u_sync_pend2:       .ascii "sync_merge_pending_v2"
@@ -4024,65 +4022,6 @@ u_chrono_rfc3339_err:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
-    ret
-
-// u_read_last_touched(x0 = SETUP *su, x1 = STR *id_out, x2 = STR *actor_out):
-// Reads <SU_DIR>/last-touched (<= 4096B, valid UTF-8): line 1 trimmed -> id_out, line 2 trimmed -> actor_out.
-.p2align 2
-u_read_last_touched:
-    stp x29, x30, [sp, #-96]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79] = STR mapped
-    mov x19, x1                     // id_out
-    mov x20, x2                     // actor_out
-    stp xzr, xzr, [x19]
-    stp xzr, xzr, [x20]
-    ldp x0, x1, [x0, #SU_DIR]
-    cbz x0, 9f
-    ADDR x2, u_suf_last_touched
-    bl u_join_suffix
-    add x1, sp, #64
-    bl SYM(file_map)
-    tbnz x0, #63, 9f
-    ldp x21, x22, [sp, #64]
-    cbz x22, 9f
-    cmp x22, #U_MOST_TOUCHED
-    b.hi 9f
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_utf8)
-    cbz x0, 9f
-    // Line 1
-    mov x0, x21
-    mov x1, x22
-    bl SYM(k_line)
-    mov x23, x0                     // line1_len
-    mov x0, x21
-    mov x1, x23
-    mov x2, x19
-    bl u_trim_utf8
-    // Line 2 (if newline present)
-    cmp x23, x22
-    b.hs 9f
-    add x24, x21, x23
-    add x24, x24, #1                // start of line 2
-    sub x22, x22, x23
-    sub x22, x22, #1                // remaining len
-    cbz x22, 9f
-    mov x0, x24
-    mov x1, x22
-    bl SYM(k_line)
-    mov x1, x0
-    mov x0, x24
-    mov x2, x20
-    bl u_trim_utf8
-9:  ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
     ret
 
 // u_has_policy_file(x0 = SETUP *su) -> x0 = 1 if <SU_DIR>/policy.yaml exists (or stat error != ENOENT), else 0.
@@ -11355,7 +11294,7 @@ FN(cmd_update)
     mov x0, x23
     add x1, sp, #96                 // lt_id
     add x2, sp, #112                // lt_actor
-    bl u_read_last_touched
+    bl SYM(touched_read)
     ldp x25, x26, [sp, #96]
     cbnz x26, 421f
     mov x9, #1

@@ -6,6 +6,7 @@
 #include "sysdef.h"
 #include "line.h"
 #include "panel.h"
+#include "typed.h"
 
 // ID_RES offsets (matching ids.S)
 #define IDR_ID         0
@@ -4214,12 +4215,6 @@ dw_fld_path:     .asciz "path"
 
 dw_lit_blocks:   .asciz "blocks"
 dw_lit_unknown:  .ascii "unknown"
-dw_lit_id_k:     .ascii "id"
-dw_lit_iid_k:    .ascii "issue_id"
-dw_lit_did_k:    .ascii "depends_on_id"
-dw_lit_type_k:   .ascii "type"
-dw_lit_dtype_k:  .ascii "dep_type"
-dw_lit_deps_k:   .ascii "dependencies"
 
 TEXT_LIT dw_j_st_ok,     "{\"status\":\"ok\",\"issue_id\":"
 TEXT_LIT dw_j_st_ex,     "{\"status\":\"exists\",\"issue_id\":"
@@ -4278,6 +4273,7 @@ TEXT_LIT dw_e_mul_t3,    "; specify --type to remove one relationship"
 TEXT_LIT dw_e_imp_no1,   "dependency import file '"
 TEXT_LIT dw_e_imp_no2,   "' did not contain any dependency edges"
 TEXT_LIT dw_e_imp_ln,    "invalid dependency JSONL at line "
+TEXT_LIT dw_e_utf8,      "stream did not contain valid UTF-8"
 TEXT_LIT dw_e_imp_dl,    "dependency JSONL line "
 TEXT_LIT dw_e_imp_emp,   " contains an empty issue id"
 TEXT_LIT dw_e_imp_noown, " has a dependencies array but no id or issue_id"
@@ -6190,33 +6186,6 @@ di_emit_bad_type_err:
     ldp x29, x30, [sp], #144
     ret
 
-// di_opt_str_field(x0 = const JSONV *obj, x1 = key.p, x2 = key.n, x3 = STR *out) -> 0 ok (out.p=0 if absent/null), NOT_MINE if wrong JSON type.
-.p2align 2
-di_opt_str_field:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x19, [sp, #16]
-    mov x19, x3
-    stp xzr, xzr, [x19]
-    bl SYM(jsonv_get)
-    cbz x0, 8f
-    ldr x9, [x0, #JV_KIND]
-    cmp x9, #JV_NULL
-    b.eq 8f
-    cmp x9, #JV_STR
-    b.ne 9f
-    ldp x9, x10, [x0, #JV_A]
-    // Ensure non-null ptr even for empty string "" so callers distinguish present "" from absent/null!
-    cbnz x9, 1f
-    ADDR x9, dw_lit_blocks          // any valid non-null ptr with len=0
-1:  stp x9, x10, [x19]
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
-    ret
-
 // dw_dep_import_cb(x0 = WRITE_CTX *wc, x1 = DI_CTX *ctx) -> 0 ok, NOT_MINE, or emitted br error status.
 .p2align 2
 dw_dep_import_cb:
@@ -6262,19 +6231,14 @@ dw_dep_import_cb:
     bl SYM(error_io)
     b .di_ret
 
-1:  // Validate UTF-8
-    ldp x0, x1, [sp, #96]
-    bl SYM(k_utf8)
-    cbz x0, .di_not_mine
-
-    str xzr, [sp, #176]
+1:  str xzr, [sp, #176]
     str xzr, [sp, #184]
     str xzr, [sp, #192]
     str xzr, [sp, #200]
     str xzr, [sp, #208]
     str xzr, [sp, #216]
 
-    // 2. Parse lines
+    // 2. Parse lines, each as serde reads a DepImportLine
     ldp x22, x23, [sp, #96]         // cur, len
     add x23, x22, x23               // file_end
     mov x24, #0                     // line_no
@@ -6290,8 +6254,15 @@ dw_dep_import_cb:
     cmp x26, x23
     b.hs 2f
     add x26, x26, #1                // skip '\n'
-2:  // Strip trailing '\r'
-    cbz x25, 25f
+2:  mov x0, x22
+    mov x1, x25
+    bl SYM(k_utf8)
+    cbnz x0, 21f
+    ADDR x0, dw_e_utf8
+    mov x1, #dw_e_utf8_len
+    bl SYM(error_io)
+    b .di_ret
+21: cbz x25, 25f                    // Strip trailing '\r'
     sub x9, x25, #1
     ldrb w10, [x22, x9]
     cmp w10, #'\r'
@@ -6302,12 +6273,16 @@ dw_dep_import_cb:
     bl SYM(write_is_blank)
     cbnz x0, .di_line_next
 
-    // Parse JSON line
+    mov x0, #TYL_SIZE
+    bl SYM(arena_alloc)
+    mov x27, x0
     mov x0, x22
     mov x1, x25
-    add x2, sp, #112
-    add x3, sp, #144
-    bl SYM(jsonv_parse)
+    mov x2, #TYPED_DEP_LINE
+    mov x3, x27
+    add x4, sp, #144
+    bl SYM(typed_json)
+    tbnz x0, #63, .di_not_mine
     cbz x0, 3f
     // JSON syntax error -> VALIDATION_FAILED("jsonl", "invalid dependency JSONL at line N: <jerr.msg>")
     mov x0, x24
@@ -6321,7 +6296,7 @@ dw_dep_import_cb:
     ADDR x9, dp_colon_sp
     mov x10, #dp_colon_sp_len
     stp x9, x10, [sp, #368]
-    ldp x9, x10, [sp, #(144 + JVERR_MSG)]
+    ldp x9, x10, [sp, #144]
     stp x9, x10, [sp, #384]
     add x0, sp, #336
     mov x1, #4
@@ -6332,56 +6307,14 @@ dw_dep_import_cb:
     bl SYM(error_validation)
     b .di_ret
 
-3:  // Must be JSON object
-    ldr x9, [sp, #(112 + JV_KIND)]
-    cmp x9, #JV_OBJECT
-    b.ne .di_not_mine
-    // Refuse if BOTH "type" and "dep_type" appear in the same object (duplicate alias error)
-    add x0, sp, #112
-    ADDR x1, dw_lit_type_k
-    mov x2, #4
-    bl SYM(jsonv_get)
-    mov x27, x0
-    add x0, sp, #112
-    ADDR x1, dw_lit_dtype_k
-    mov x2, #8
-    bl SYM(jsonv_get)
-    cbz x27, 31f
-    cbnz x0, .di_not_mine
-31: // Extract id, issue_id, depends_on_id, type/dep_type
-    add x0, sp, #112
-    ADDR x1, dw_lit_id_k
-    mov x2, #2
-    add x3, sp, #224
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    add x0, sp, #112
-    ADDR x1, dw_lit_iid_k
-    mov x2, #8
-    add x3, sp, #240
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    add x0, sp, #112
-    ADDR x1, dw_lit_did_k
-    mov x2, #13
-    add x3, sp, #256
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    cbz x27, 32f
-    add x0, sp, #112
-    ADDR x1, dw_lit_type_k
-    mov x2, #4
-    add x3, sp, #272
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    b 33f
-32: add x0, sp, #112
-    ADDR x1, dw_lit_dtype_k
-    mov x2, #8
-    add x3, sp, #272
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-
+3:  ldp x9, x10, [x27, #TYL_ID]
+    stp x9, x10, [sp, #224]
+    ldp x9, x10, [x27, #TYL_ISSUE_ID]
+    stp x9, x10, [sp, #240]
+    ldp x9, x10, [x27, #TYL_TARGET]
+    stp x9, x10, [sp, #256]
+    ldp x9, x10, [x27, #TYL_TYPE]
+    stp x9, x10, [sp, #272]
 33: mov x28, #0                     // line_edges_added
     // Top-level flat edge if issue_id && depends_on_id both present
     ldr x9, [sp, #240]
@@ -6403,15 +6336,7 @@ dw_dep_import_cb:
     add x28, x28, #1
 
 34: // Nested dependencies array if present
-    add x0, sp, #112
-    ADDR x1, dw_lit_deps_k
-    mov x2, #12
-    bl SYM(jsonv_get)
-    cbz x0, 38f
-    ldr x9, [x0, #JV_KIND]
-    cmp x9, #JV_ARRAY
-    b.ne .di_not_mine               // e.g. null dependencies array -> NOT_MINE
-    ldp x27, x25, [x0, #JV_A]       // elem_arr, elem_cnt
+    ldp x27, x25, [x27, #TYL_NESTED]
     cbz x25, 38f
     // Determine parent_owner: id_opt else iid_opt, else error
     ldr x9, [sp, #224]
@@ -6450,60 +6375,13 @@ dw_dep_import_cb:
     cbz x9, 38f
     sub x9, x9, #1
     str x9, [sp, #456]
-    ldr x10, [x27, #JV_KIND]
-    cmp x10, #JV_OBJECT
-    b.ne .di_not_mine
-    // Check both type & dep_type
-    mov x0, x27
-    ADDR x1, dw_lit_type_k
-    mov x2, #4
-    bl SYM(jsonv_get)
-    mov x25, x0
-    mov x0, x27
-    ADDR x1, dw_lit_dtype_k
-    mov x2, #8
-    bl SYM(jsonv_get)
-    cbz x25, 361f
-    cbnz x0, .di_not_mine
-361:
-    // Extract nested issue_id (opt), depends_on_id (required non-null str), type/dep_type (opt)
-    mov x0, x27
-    ADDR x1, dw_lit_iid_k
-    mov x2, #8
-    add x3, sp, #336                // n_iid
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    mov x0, x27
-    ADDR x1, dw_lit_did_k
-    mov x2, #13
-    add x3, sp, #352                // n_did
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    ldr x9, [sp, #352]
-    cbz x9, .di_not_mine            // missing/null depends_on_id -> NOT_MINE
-    cbz x25, 362f
-    mov x0, x27
-    ADDR x1, dw_lit_type_k
-    mov x2, #4
-    add x3, sp, #368                // n_type
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-    b 363f
-362:
-    mov x0, x27
-    ADDR x1, dw_lit_dtype_k
-    mov x2, #8
-    add x3, sp, #368
-    bl di_opt_str_field
-    cbnz x0, .di_not_mine
-363:
-    ldr x0, [sp, #336]
-    add x9, sp, #336
+    ldr x9, [x27, #TYN_ISSUE_ID]
     ldr x10, [sp, #448]             // parent_owner ptr
-    cmp x0, #0
-    csel x0, x9, x10, ne
-    add x1, sp, #352
-    add x2, sp, #368
+    add x0, x27, #TYN_ISSUE_ID
+    cmp x9, #0
+    csel x0, x0, x10, ne
+    add x1, x27, #TYN_TARGET
+    add x2, x27, #TYN_TYPE
     mov x3, x24
     add x4, sp, #288
     bl di_build_edge
@@ -6514,7 +6392,7 @@ dw_dep_import_cb:
     add x3, sp, #288
     bl di_push_edge
     add x28, x28, #1
-    add x27, x27, #JV_SIZE
+    add x27, x27, #TYN_SIZE
     b 36b
 
 38: // If 0 edges on this line AND id is absent -> error!

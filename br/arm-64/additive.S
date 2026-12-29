@@ -1839,8 +1839,8 @@ ad_place_of:
     add sp, sp, #(160 + STAT_STRUCT)
     ret
 
-// ad_lock_authority_sha(x0=const STR *canon_beads, x1=const STR *canon_db, x2=STR *sha_out) -> 0
-// Computes sha256(canon_beads + "/.br-db-write-" + first24hex(sha256("beads-rust-database-write-authority-v1\0" || canon_db)) + ".lock")
+// ad_lock_authority_sha(x0=const STR *canon_db, x1=STR *sha_out) -> 0
+// Computes sha256(the database's folder + "/.br-db-write-" + first24hex(sha256("beads-rust-database-write-authority-v1\0" || canon_db)) + ".lock")
 .p2align 2
 ad_lock_authority_sha:
     stp x29, x30, [sp, #-112]!
@@ -1850,9 +1850,16 @@ ad_lock_authority_sha:
     // [sp, #48..63]: STR tmp1
     // [sp, #64..79]: STR h64
     // [sp, #80..95]: STR lock_path
-    mov x19, x0                     // canon_beads STR*
-    mov x20, x1                     // canon_db STR*
-    mov x21, x2                     // sha_out STR*
+    // [sp, #96..111]: STR the database's folder
+    mov x20, x0                     // canon_db STR*
+    mov x21, x1                     // sha_out STR*
+    add x1, sp, #96
+    bl ad_parent_dir
+    ldr x9, [sp, #104]
+    cmp x9, #1                      // "/" alone: the lock's name brings its own
+    b.ne 1f
+    str xzr, [sp, #104]
+1:
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
     AD_PUT ad_db_auth_tag
@@ -1867,7 +1874,7 @@ ad_lock_authority_sha:
 
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [x19]
+    ldp x0, x1, [sp, #96]
     bl SYM(out_bytes)
     AD_PUT ad_lock_pfx
     ldr x0, [sp, #64]
@@ -11784,9 +11791,8 @@ ad_do_apply:
     ldp x2, x3, [x19, #(AD_DBP + AP_PATH_SHA)]
     bl SYM(add_mg_str_eq)
     cbz x0, 551f
-    ldr x0, [sp, #432]
-    add x1, sp, #(336 + AP_CANON)
-    add x2, sp, #416
+    add x0, sp, #(336 + AP_CANON)
+    add x1, sp, #416
     bl ad_lock_authority_sha
     ldp x0, x1, [sp, #416]
     ldp x2, x3, [x19, #AD_LOCK_SHA]
@@ -12125,9 +12131,8 @@ FN(additive_run)
     bl ad_place_of
     cbnz x0, .Lar_nm_drop
 
-    add x0, x19, #(AD_WS + AP_CANON)
-    add x1, x19, #(AD_DBP + AP_CANON)
-    add x2, x19, #AD_LOCK_SHA
+    add x0, x19, #(AD_DBP + AP_CANON)
+    add x1, x19, #AD_LOCK_SHA
     bl ad_lock_authority_sha
 
     // Preflight DB health gate (trees + rows + 14-table FK + positive comments + non-neg seq)

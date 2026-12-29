@@ -105,18 +105,6 @@ gl_mk_wit:          .ascii "runtime_schema_witness_v1"
 .equ gl_mk_wit_len, . - gl_mk_wit
 gl_mv_wit61:        .ascii "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-61"
 .equ gl_mv_wit61_len, . - gl_mv_wit61
-gl_leftovers:
-    .asciz "/beads.db-wal"
-    .asciz "/beads.db-journal"
-    .asciz "/beads.db-shm"
-    .asciz "/beads.db-wal-cert"
-    .asciz "/beads.db-wal-cert-head"
-    .asciz "/beads.db-fsqlite-ns-gate"
-    .asciz "/beads.db-fsqlite-ns-use"
-    .asciz "/beads.db.fsqlite-migration-state"
-    .asciz "/.br_recovery"
-    .asciz "/.fsqlite-migration-state"
-    .byte 0
 
 TEXT_LIT gl_j_open,         "{\"issue_id\":"
 TEXT_LIT gl_j_cur_st,       ",\"current_status\":"
@@ -1580,121 +1568,6 @@ gl_emit_text:
     ldp x29, x30, [sp], #112
     ret
 
-// gl_make_empty_db(x0 = SETUP *su) -> 0 ok (DB created, SU_HAS_DB=1), >0 emitted err, or NOT_MINE.
-// When .beads/ exists with neither beads.db nor issues.jsonl, br gate list initializes an empty
-// schema-19 cookie-61 beads.db under HOLD_TWO | HOLD_OPENERS_EX before resolving the issue ID.
-.p2align 2
-gl_make_empty_db:
-    sub sp, sp, #(112 + H_SIZE + STAT_STRUCT)
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64]: PAGER *
-    // [sp, #72]: DB *
-    // [sp, #80]: hold active (0/1)
-    // [sp, #96]: HOLD (H_SIZE)
-    // [sp, #(96 + H_SIZE)]: stat buf (STAT_STRUCT)
-    mov x19, x0
-    str xzr, [sp, #80]
-
-    bl SYM(setup_db_place)
-    cbnz x0, .Lgme_nm
-
-    // Verify no leftover DB sidecars or recovery state in .beads/ before taking locks
-    ldp x20, x21, [x19, #SU_DIR]
-    add x0, x21, #64
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x9, #0
-1:  cmp x9, x21
-    b.hs 2f
-    ldrb w10, [x20, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b 1b
-2:  ADDR x23, gl_leftovers
-3:  ldrb w10, [x23]
-    cbz w10, 5f
-    add x11, x22, x21
-4:  ldrb w10, [x23], #1
-    strb w10, [x11], #1
-    cbnz w10, 4b
-    mov x0, #AT_FDCWD
-    mov x1, x22
-    add x2, sp, #(96 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.eq 3b
-    b .Lgme_nm
-
-5:  // Build empty schema-19 cookie-61 DB in memory before taking locks
-    mov x0, #PG_SIZE
-    bl SYM(arena_alloc)
-    str x0, [sp, #64]
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    str x0, [sp, #72]
-    ldr x0, [sp, #64]
-    ldr x1, [sp, #72]
-    bl SYM(newdb_fresh)
-    cbnz x0, .Lgme_nm
-
-    // Acquire HOLD_TWO | HOLD_OPENERS_EX and re-verify both beads.db & issues.jsonl are still absent
-    mov x0, x19
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
-    add x2, sp, #96
-    bl SYM(hold_take)
-    cbnz x0, .Lgme_ret
-    mov x9, #1
-    str x9, [sp, #80]
-
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #SU_DB]
-    add x2, sp, #(96 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne .Lgme_nm
-
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #SU_JSONL]
-    add x2, sp, #(96 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne .Lgme_nm
-
-    // Commit empty DB
-    ldr x0, [sp, #64]
-    mov x1, x19
-    add x2, sp, #96
-    bl SYM(pager_commit)
-    cbnz x0, .Lgme_nm
-
-    add x0, sp, #96
-    bl SYM(hold_drop)
-    str xzr, [sp, #80]
-    mov w9, #1
-    str w9, [x19, #SU_HAS_DB]
-    str xzr, [x19, #SU_CACHE]
-    str xzr, [x19, #SU_OPENED]
-    mov x0, #0
-    b .Lgme_ret
-
-.Lgme_nm:
-    ldr x9, [sp, #80]
-    cbz x9, 9f
-    add x0, sp, #96
-    bl SYM(hold_drop)
-9:  mov x0, #NOT_MINE
-.Lgme_ret:
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #(112 + H_SIZE + STAT_STRUCT)
-    ret
-
 // ============================================================================
 // Public entry point: cmd_gate_list (`br gate list <id>`)
 // ============================================================================
@@ -1781,17 +1654,7 @@ FN(cmd_gate_list)
     bl gl_seed_nodb_if_unset_tmpdir
     b 15f
 
-14: // Empty .beads/ (no beads.db and no issues.jsonl): initialize empty schema-19 cookie-61 DB
-    ldr w9, [x19, #(GC_SETUP + SU_HAS_DB)]
-    cbnz w9, 15f
-    ldr w9, [x19, #(GC_SETUP + SU_HAS_JSONL)]
-    cbnz w9, 15f
-    add x0, x19, #GC_SETUP
-    bl gl_make_empty_db
-    cmn x0, #1
-    b.eq .Lcgl_nm
-    cbnz x0, .Lcgl_ret
-
+14:
 15: // Load issues (triggers any needed auto-import into pending DB)
     add x0, x19, #GC_SETUP
     add x1, x19, #GC_SET

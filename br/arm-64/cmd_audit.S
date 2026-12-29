@@ -546,37 +546,6 @@ au_detect_no_tracker:
     add sp, sp, #(80 + STAT_STRUCT)
     ret
 
-// au_db_precheck(x0 = SETUP *): if beads.db exists, verify db_open + store_ready + write_ready so pending
-// sync-merge or corrupt DB returns NOT_MINE before taking locks.
-.p2align 2
-au_db_precheck:
-    sub sp, sp, #(32 + DB_SIZE)
-    stp x29, x30, [sp]
-    mov x29, sp
-    str x19, [sp, #16]
-    mov x19, x0
-    ldr w9, [x19, #SU_HAS_DB]
-    cbz w9, 8f
-    ldr x0, [x19, #SU_DB]
-    add x1, sp, #32
-    bl SYM(db_open)
-    cbnz x0, 9f
-    add x0, sp, #32
-    mov x1, x19
-    bl SYM(store_ready)
-    cbnz x0, 9f
-    mov x0, x19
-    add x1, sp, #32
-    bl SYM(write_ready)
-    cbnz x0, 9f
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldr x19, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #(32 + DB_SIZE)
-    ret
-
 // ============================================================================
 // Shared interactions.jsonl path validator and reader (for cmd_audit + panels)
 // ============================================================================
@@ -1595,10 +1564,13 @@ au_enter:
 
     // Open tracker (no blanket policy refusal; audit commands don't load policy.yaml)
     add x0, x20, #AU_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbz x0, 2f
-    cmp x0, #NOT_MINE
+    cmn x0, #1
     b.ne .ae_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .ae_not_mine
     // Check if definitely no tracker -> emit NOT_INITIALIZED
     bl au_detect_no_tracker
     cbz x0, .ae_not_mine
@@ -1606,10 +1578,7 @@ au_enter:
     bl SYM(error_not_initialized)
     b .ae_ret
 
-2:  bl SYM(setup_db_place)
-    cbnz x0, .ae_not_mine
-
-    // Record output flags after setup_open_base
+2:  // Record output flags after setup_open_base
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]
     mov x11, #0
@@ -1623,7 +1592,7 @@ au_enter:
 
     // Pre-check DB if present (pending sync merge / corrupt DB -> NOT_MINE before taking locks)
     add x0, x20, #AU_SETUP
-    bl au_db_precheck
+    bl SYM(db_lockable)
     cbnz x0, .ae_not_mine
 
     // Resolve actor

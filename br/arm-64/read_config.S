@@ -109,6 +109,7 @@ rc_env_beads_dir:   .asciz "BEADS_DIR="
 rc_env_bd_db:       .asciz "BD_DB="
 rc_env_bd_db2:      .asciz "BD_DATABASE="
 rc_env_beads_db:    .asciz "BEADS_DB="
+rc_env_beads_jsonl: .asciz "BEADS_JSONL="
 rc_env_cache_dir:   .asciz "BEADS_CACHE_DIR="
 rc_env_br_fmt:      .asciz "BR_OUTPUT_FORMAT="
 rc_env_toon_fmt:    .asciz "TOON_DEFAULT_FORMAT="
@@ -963,6 +964,11 @@ rc_discover_light:
     ldrb w9, [x0]
     cbnz w9, .Ldl_nm
 3:  ADDR x0, rc_env_beads_db
+    bl SYM(env_find)
+    cbz x0, 31f
+    ldrb w9, [x0]
+    cbnz w9, .Ldl_nm
+31: ADDR x0, rc_env_beads_jsonl
     bl SYM(env_find)
     cbz x0, 4f
     ldrb w9, [x0]

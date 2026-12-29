@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "line.h"
 #include "sysdef.h"
+#include "typed.h"
 
 #define S_IFMT   0xF000
 #define S_IFIFO  0x1000
@@ -128,12 +129,15 @@
 #define SC_DB_BAD               393     // u8: 1 if SU_DB exists and is non-reg/symlink/unreadable/nlink!=1/ro-fast-open
 #define SC_DB_EXISTS            394     // u8: 1 if lstat(SU_DB) succeeded
 #define SC_DB_PAR_MISSING       395     // u8: 1 if SU_DB parent directory does not exist (ENOENT)
-#define SC_DB_FROM_CACHE        396     // u8: 1 if SU_DB came from BEADS_CACHE_DIR
+#define SC_DB_FROM_CACHE        396     // u8: 1 if SU_DB came from BEADS_CACHE_DIR, 2 if metadata.json names a folder, too
 #define SC_DB_RAW_P             400     // STR: exact database_path string for <database-authority sha256=...>
 #define SC_DB_RAW_N             408
 #define SC_ONLY_PATHS           416     // u8: 1 for setup_settings
 #define SC_FOUND                417     // u8: 1 once the tracker's folder is found
 #define SC_JSONL_OUTSIDE        418     // u8: 1 if BEADS_JSONL points outside SU_DIR (non-sync storage cmd)
+#define SC_JSONL_NAMED          419     // u8: 1 if SU_JSONL is what BEADS_JSONL says, as it's spelled there
+#define SC_JSONL_BY_DB          420     // u8: 1 if SU_JSONL is the file beside the database of --db
+#define SC_FELL_BACK            421     // u8: 1 if br goes on without the database, as it can't bring it to the new schema
 #define SC_OVERRIDE_DIR         424     // const char *: explicit routed beads_dir for setup_open_dir
 #define SC_SIZE                 512
 
@@ -1347,6 +1351,48 @@ s_jval_skip:
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// s_take_metadata(x0 = p, x1 = n): s_parse_metadata, and what serde takes besides that: a list with the fields in their order. 0, or NOT_MINE
+//   x19 p  x20 n
+s_take_metadata:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR  [sp, #48] = TYM_SIZE bytes
+    mov x19, x0
+    mov x20, x1
+    bl s_parse_metadata
+    cbz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(k_utf8)
+    cbz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, #TYPED_METADATA
+    add x3, sp, #48
+    add x4, sp, #32
+    bl SYM(typed_json)
+    cbnz x0, 8f
+    ADDR x19, SYM(g_setup_cfg)
+    ldp x0, x1, [sp, #(48 + TYM_DATABASE)]
+    bl s_trim_ascii_ws
+    cbz x1, 1f                      // blank, or not there: beads.db
+    ldp x0, x1, [sp, #(48 + TYM_DATABASE)]
+    bl s_dup_z
+    stp x0, x1, [x19, #SC_META_DB_P]
+1:  ldp x0, x1, [sp, #(48 + TYM_JSONL)]
+    bl s_trim_ascii_ws
+    cbz x1, 2f
+    ldp x0, x1, [sp, #(48 + TYM_JSONL)]
+    bl s_dup_z
+    stp x0, x1, [x19, #SC_META_JSONL_P]
+2:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
     ret
 
 // s_parse_metadata(x0 = ptr, x1 = len):
@@ -4522,7 +4568,7 @@ s_db_name_in_dir:
     strb wzr, [x20, #SC_HAS_RETENTION]
     str xzr, [x20, #SC_RETENTION_DAYS]
     ldp x0, x1, [sp, #48]
-    bl s_parse_metadata
+    bl s_take_metadata
     cbnz x0, 8f
     ldp x0, x1, [x20, #SC_META_DB_P]
     cbz x0, 8f
@@ -5114,6 +5160,212 @@ FN(setup_open_dir)
     ret
 END(setup_open_dir)
 
+// int64_t setup_who_error(const STR *who, const STR *words): br's error (7) "WHO is invalid: Configuration error: WORDS" for a tracker that --db or a
+// variable names
+FN(setup_who_error)
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR, WHO is invalid. [sp, #48]: the same, quoted. [sp, #64]: the context's name. [sp, #72]: STR, the context. [sp, #88]: 3 STR
+    mov x19, x1
+    ldp x0, x1, [x0]
+    ADDR x2, su_is_invalid
+    mov x3, #su_is_invalid_len
+    add x4, sp, #32
+    bl s_cat2
+    ldp x0, x1, [sp, #32]
+    add x2, sp, #48
+    bl SYM(err_jtext)
+    ADDR x9, su_wrapper
+    str x9, [sp, #64]
+    add x0, sp, #64
+    add x1, sp, #48
+    mov x2, #1
+    add x3, sp, #72
+    bl SYM(err_ctx_object)
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [sp, #88]
+    ADDR x9, su_config_error
+    mov x10, #su_config_error_len
+    stp x9, x10, [sp, #104]
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #120]
+    ADDR x0, su_code_config
+    add x1, sp, #88
+    mov x2, #3
+    mov x3, #0
+    add x4, sp, #72
+    bl SYM(error_put)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+END(setup_who_error)
+
+// s_db_gone_words(x0 = p, x1 = n, x2 = STR *out): br's words, behind "Configuration error: ", for a database whose folder isn't there. 0, or NOT_MINE
+s_db_gone_words:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32], [sp, #48], [sp, #64]: STRs
+    mov x19, x2
+    ADDR x2, s_role_db_auth
+    add x3, sp, #32
+    bl s_desc_path
+    ADDR x0, err_db_par_pre
+    mov x1, #err_db_par_pre_len
+    ldp x2, x3, [sp, #32]
+    add x4, sp, #48
+    bl s_cat2
+    ldp x0, x1, [sp, #48]
+    ADDR x2, err_colon_sp
+    mov x3, #err_colon_sp_len
+    add x4, sp, #32
+    bl s_cat2
+    mov x0, #-AT_ENOENT
+    add x1, sp, #64
+    bl SYM(error_os)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #32]
+    ldp x2, x3, [sp, #64]
+    mov x4, x19
+    bl s_cat2
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t setup_db_folder_error(const SETUP *setup, uint64_t locks): br's error (7) if the folder of this database isn't there; else 0. With locks it has
+// taken the tracker's first lock by then. NOT_MINE for a name that is no file's
+FN(setup_db_folder_error)
+    stp x29, x30, [sp, #-(64 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32], [sp, #48]: STRs. [sp, #64]: stat
+    mov x19, x0
+    mov x20, x1
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #32
+    add x3, sp, #48
+    bl s_split_parent_file
+    cbz x0, 8f
+    ldp x0, x1, [sp, #32]
+    bl s_dup_z
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    mov x0, #0
+    b.ne 9f
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #32
+    bl s_db_gone_words
+    cbnz x0, 9f
+    cbz x20, 1f
+    mov x0, x19
+    mov x1, #1                      // HOLD_WRITE
+    bl s_touch_hold
+    cbnz x0, 8f
+1:  ldp x0, x1, [sp, #32]
+    bl SYM(error_config)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(64 + STAT_STRUCT)
+    ret
+END(setup_db_folder_error)
+
+// uint64_t setup_db_folder_named(void): 1 if metadata.json names the database with its folder
+FN(setup_db_folder_named)
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w0, [x9, #SC_DB_FROM_CACHE]
+    lsr w0, w0, #1
+    ret
+END(setup_db_folder_named)
+
+// uint64_t setup_db_spelled(void): 1 if br shows the database's path as metadata.json and BEADS_CACHE_DIR spell it, and not without its links and dots
+FN(setup_db_spelled)
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w0, [x9, #SC_DB_FROM_CACHE]
+    cmp w0, #0
+    cset w0, ne
+    ret
+END(setup_db_spelled)
+
+// uint64_t setup_db_joined(const STR *beads, STR *out): 1 and the database's path as br joins it, if metadata.json gives a folder with its name, or
+// BEADS_CACHE_DIR is set; else 0. beads: the tracker's folder
+FN(setup_db_joined)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w10, [x9, #SC_DB_FROM_CACHE]
+    cbz w10, 8f
+    cmp w10, #2
+    b.ne 1f
+    ldp x2, x3, [x9, #SC_META_DB_P]
+    ldrb w10, [x2]
+    cmp w10, #'/'
+    b.eq 1f
+    mov x4, x1
+    ldp x0, x1, [x0]
+    bl s_path_join
+    b 7f
+1:  ldp x10, x11, [x9, #SC_DB_RAW_P]
+    stp x10, x11, [x1]
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+END(setup_db_joined)
+
+// uint64_t setup_db_folder_gone(void): 1 if the folder of the opened tracker's database isn't there
+FN(setup_db_folder_gone)
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w0, [x9, #SC_DB_PAR_MISSING]
+    ret
+END(setup_db_folder_gone)
+
+// int64_t setup_open_said(SETUP *out): setup_open_base, and where the folder of the database isn't there, br's error is kept (fault_keep)
+FN(setup_open_said)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(setup_open_base)
+    cbz x0, 9f
+    bl SYM(setup_db_folder_gone)
+    cbz x0, 8f
+    mov x0, x19
+    bl SYM(setup_open_fault)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(setup_open_said)
+
+// int64_t setup_open_abroad(SETUP *out, const char *beads_dir_z): the same, with br's error kept (fault_keep) where it says NOT_MINE. If SU_DB
+// is 0 then, the settings can't be read
+FN(setup_open_abroad)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x2, x1
+    mov x1, #1
+    bl s_setup_open_impl
+    cbnz x0, 9f
+    ldp x9, x10, [x19, #SU_DIR]
+    ADDR x11, SYM(g_sync)           // commit.S
+    stp x9, x10, [x11]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(setup_open_abroad)
+
 // int64_t setup_settings(SETUP *out): only the tracker's folder and the settings, for a command that looks at no file by itself (cmd_vcs.S).
 // SU_DB and SU_JSONL are the two names as metadata.json has them, the second one 0 if it has none. -> 0; 1 if the folder is there, but the
 // settings can't be read, with br's error kept (fault_keep); or NOT_MINE, with br's error kept if it has one
@@ -5450,7 +5702,9 @@ s_setup_open_impl:
 .su_discover:
     ldr x21, [x20, #SC_OVERRIDE_DIR]
     cbz x21, 0f
-    // External routed workspace (cli_for_routed_workspace clears db override)
+    // External routed workspace (cli_for_routed_workspace clears db override and read_only_fast_open)
+    mov w9, #1
+    strb w9, [x20, #SC_FAST_OPEN_DISABLED]
     str xzr, [x20, #SC_CLI_DB]
     strb wzr, [x20, #SC_HAS_CLI_DB]
     str xzr, [x20, #SC_ENV_BD_DB]
@@ -5988,7 +6242,7 @@ s_setup_open_impl:
     b.eq .su_fault_redir_long
     cmp x0, #5
     b.eq .su_fault_redir_loop
-    b .su_fail
+    b .su_fault_redir_words
 
     // 3. We have resolved SU_DIR! Policy & routes are validated by policy.S (or policy_setup_compat).
 .su_have_dir:
@@ -6072,7 +6326,7 @@ s_setup_open_impl:
     tbnz x0, #63, .su_maybe_io_fault
     cbnz x0, .su_meta_done           // ENOENT -> defaults
     ldp x0, x1, [sp, #128]
-    bl s_parse_metadata
+    bl s_take_metadata
     cbz x0, .su_meta_done
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
@@ -6148,7 +6402,9 @@ s_setup_open_impl:
     b.ne 207f
     mov w0, #1
     strb w0, [x20, #SC_NO_AUTO_IMPORT]
-207: mov w0, #OPT_NO_AUTO_IMPORT
+207: bl SYM(part_no_sync)
+    cbnz x0, 2071f
+    mov w0, #OPT_NO_AUTO_IMPORT
     bl SYM(line_global)
     cbnz x0, 2071f
     mov w0, #OPT_ALLOW_STALE
@@ -6190,10 +6446,12 @@ s_setup_open_impl:
     b.ne 212f
     mov w0, #1
     strb w0, [x20, #SC_NO_AUTO_FLUSH]
-212: mov w0, #OPT_NO_AUTO_FLUSH
+212: bl SYM(part_no_sync)
+    cbnz x0, 2121f
+    mov w0, #OPT_NO_AUTO_FLUSH
     bl SYM(line_global)
     cbz x0, 213f
-    mov w0, #1
+2121: mov w0, #1
     strb w0, [x20, #SC_NO_AUTO_FLUSH]
 
 213: // history_enabled (default 1): sync.history_enabled / sync.history.enabled else !no_history / !no.history
@@ -6431,16 +6689,37 @@ s_setup_open_impl:
     b .su_jsonl_resolve
 
 .su_db_from_meta:
-    // Reject metadata database containing '/'
     ldp x21, x22, [x20, #SC_META_DB_P]
     mov x3, #0
 2:  cmp x3, x22
     b.hs 25f
     ldrb w4, [x21, x3]
     cmp w4, #'/'
-    b.eq .su_fail
+    b.eq 21f
     add x3, x3, #1
     b 2b
+21: cbz x3, 23f                     // it names a folder, too: a whole path, or one from the tracker's folder
+    ldr x0, [x20, #SC_ENV_BEADS_CACHE]
+    cbz x0, 22f
+    ldrb w1, [x0]
+    cbnz w1, 25f
+22: ldr x0, [x19, #SU_DIR]
+    add x1, sp, #144
+    bl SYM(policy_canonical_path)
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #144]
+    mov x2, x21
+    mov x3, x22
+    add x4, x19, #SU_DB
+    bl s_path_join
+    mov w9, #2
+    b 24f
+23: mov x0, x21
+    mov x1, x22
+    bl s_dup_z
+    stp x0, x1, [x19, #SU_DB]
+    mov w9, #2
+    b 24f
 25: // Check non-empty BEADS_CACHE_DIR (util::resolve_cache_dir: non-empty raw env path)
     ldr x0, [x20, #SC_ENV_BEADS_CACHE]
     cbz x0, 3f
@@ -6454,13 +6733,17 @@ s_setup_open_impl:
     add x4, x19, #SU_DB
     bl s_path_join
     mov w9, #1
-    strb w9, [x20, #SC_DB_FROM_CACHE]
+24: strb w9, [x20, #SC_DB_FROM_CACHE]
     ldp x0, x1, [x19, #SU_DB]
     stp x0, x1, [x20, #SC_DB_RAW_P]
     add x2, sp, #112                // parent STR
     add x3, sp, #128                // file STR
     bl s_split_parent_file
     cbz x0, .su_fail
+    ldp x0, x1, [sp, #128]
+    bl s_dup_z
+    mov x21, x0
+    mov x22, x1
     ldp x0, x1, [sp, #112]
     bl s_dup_z
     stp x0, x1, [x20, #SC_DB_PARENT_P]
@@ -6521,6 +6804,9 @@ s_setup_open_impl:
     cbnz w2, .su_fail
     bl s_dup_z
     stp x0, x1, [sp, #112]          // full BEADS_JSONL path
+    bl s_has_dots
+    cbnz x0, .su_fail               // `br` refuses to read or write it, each command in its own words
+    ldp x0, x1, [sp, #112]
     // Validate boundary: parent dir must be inside SU_DIR (by walking up to SC_DIR_DEV/INO)
     add x2, sp, #128                // parent
     add x3, sp, #144                // file
@@ -6530,10 +6816,30 @@ s_setup_open_impl:
     ldp x2, x3, [x20, #SC_DIR_DEV]
     bl s_is_inside_dir
     cbnz x0, 1f
-    // BEADS_JSONL outside SU_DIR: handle non-sync storage-opening commands unless path targets .git
+    // BEADS_JSONL outside SU_DIR. `br` asks where it lies only if it's there, if it writes it, or with --no-db
     ldr x0, [sp, #192]              // cmd_id
     cmp x0, #CMD_SYNC
     b.eq .su_fail
+    ldr x0, [sp, #112]
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    tbz x0, #63, 3f
+    cmn x0, #AT_ENOENT
+    b.ne .su_fail
+    ldr x0, [sp, #192]
+    bl SYM(setup_cmd_is_write)
+    cbnz x0, .su_fail
+    ldrb w9, [x20, #SC_NO_DB]
+    cbnz w9, 2f
+    ldr x9, [sp, #200]
+    tbz x9, #1, 1f                  // F_NO_DB
+2:  ldp x0, x1, [sp, #128]          // without its folder `br` says that it can't tell its whole name
+    cbz x1, 3f
+    bl s_dup_z
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    tbnz x0, #63, .su_fail
+3:  ldr x0, [sp, #192]
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
     ldp x0, x1, [sp, #112]
@@ -6543,7 +6849,9 @@ s_setup_open_impl:
     strb w9, [x20, #SC_JSONL_OUTSIDE]
 1:  ldp x0, x1, [sp, #112]
     stp x0, x1, [x19, #SU_JSONL]
-    b .su_guards
+    mov w9, #1
+    strb w9, [x20, #SC_JSONL_NAMED]
+    b .su_jsonl_way
 
 .su_jsonl_meta:
     ldp x21, x22, [x20, #SC_META_JSONL_P]
@@ -6557,11 +6865,38 @@ s_setup_open_impl:
     mov x1, x22
     bl s_is_excluded_jsonl
     cbnz x0, .su_jsonl_db_or_def
-    ldp x0, x1, [x19, #SU_DIR]
+    mov x0, x21
+    mov x1, x22
+    bl s_has_dots
+    cbnz x0, .su_fail
+    cbz x22, 2f
+    ldrb w9, [x21]
+    cmp w9, #'/'
+    b.ne 2f
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #128                // parent
+    add x3, sp, #144                // file
+    bl s_split_parent_file
+    cbz x0, .su_fail
+    ldp x0, x1, [sp, #128]
+    ldp x2, x3, [x20, #SC_DIR_DEV]
+    bl s_is_inside_dir
+    cbz x0, .su_fail                // outside the tracker's folder: only for BEADS_JSONL so far
+2:  ldp x0, x1, [x19, #SU_DIR]
     mov x2, x21
     mov x3, x22
     add x4, x19, #SU_JSONL
     bl s_path_join
+.su_jsonl_way:                      // `br` neither reads nor writes the file through a linked folder
+    ldr x0, [sp, #192]
+    cmp x0, #CMD_SYNC
+    b.eq 5f
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_guards
+5:  mov x0, x19
+    bl s_jsonl_by_link
+    cbnz x0, .su_fail
     b .su_guards
 
 .su_jsonl_db_or_def:
@@ -6576,6 +6911,8 @@ s_setup_open_impl:
     ldp x0, x1, [x19, #SU_DIR]
     stp x0, x1, [x20, #SC_DB_PARENT_P]
 3:  ldp x23, x24, [x20, #SC_DB_PARENT_P]
+    ldrb w0, [x20, #SC_HAS_CLI_DB]
+    strb w0, [x20, #SC_JSONL_BY_DB]
     b 32f
 31: ldp x23, x24, [x19, #SU_DIR]
 32: mov x0, x23
@@ -6615,13 +6952,21 @@ s_setup_open_impl:
     str x22, [x1, #CTX_FLAGS]
 
 .su_g_db_par:
-    // 7b. Missing DB parent dir (BEADS_CACHE_DIR, --db, config db: / BD_DB) & existing BEADS_CACHE_DIR write guard
+    // 7b. Missing DB parent dir (BEADS_CACHE_DIR, --db, config db: / BD_DB)
     ldrb w0, [x20, #SC_DB_PAR_MISSING]
     cbz w0, 1f
     tbz x22, #1, .su_fault_db_par_missing
+    ldr x0, [x20, #SC_OVERRIDE_DIR]
+    cbnz x0, .su_fault_db_par_missing       // another tracker's locks br takes also with --no-db
     cmp x21, #CMD_WHERE
     b.eq .su_g_color                // where --no-db succeeds even when DB parent is absent!
-    ldrb w0, [x20, #SC_HAS_CLI_DB]
+    ldrb w0, [x20, #SC_DB_FROM_CACHE]
+    cbz w0, 2f
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbnz x0, .su_fault_db_par_missing
+    b .su_g_color                   // issues.jsonl isn't there, and is all that it reads
+2:  ldrb w0, [x20, #SC_HAS_CLI_DB]
     cbz w0, .su_fail
     mov x0, x21
     bl SYM(setup_cmd_is_write)
@@ -6629,14 +6974,7 @@ s_setup_open_impl:
     cmp x21, #CMD_SHOW
     b.eq .su_fault_show_no_file
     b .su_fault_jsonl_traverse
-1:  ldrb w0, [x20, #SC_DB_FROM_CACHE]
-    cbz w0, .su_g_color
-    cmp x21, #CMD_WHERE
-    b.eq .su_g_color
-    mov x0, x21
-    bl SYM(setup_cmd_is_write)
-    cbnz x0, .su_fail               // defer existing-cache writes until last_touched supports BEADS_CACHE_DIR
-
+1:
 .su_g_color:
     // 7c. display.color: true / BD_DISPLAY_COLOR=true on non-JSON/non-quiet/non-no-color text output:
     // br forces ANSI color even on pipes unless NO_COLOR is non-empty or TERM=="dumb" (exact lowercase!).
@@ -6995,6 +7333,7 @@ s_setup_open_impl:
 .su_heal_nodb:
     mov w9, #1
     strb w9, [x20, #SC_NO_DB]
+    strb w9, [x20, #SC_FELL_BACK]
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]
     orr x10, x10, #F_NO_DB
@@ -7067,17 +7406,7 @@ s_setup_open_impl:
     b.eq .su_ok_non_storage
     cmp x12, x10
     b.ne 1b
-    // CMD_GATE_LIST & CMD_EPIC_CLOSE_ELIGIBLE with empty .beads/ (no DB and no JSONL)
-    // initialize their empty cookie-61 DB in read_gate.S / cmd_epic.S
-    cmp x10, #CMD_GATE_LIST
-    b.eq 11f
-    cmp x10, #CMD_EPIC_CLOSE_ELIGIBLE
-    b.ne 12f
-11: ldr w9, [x19, #SU_HAS_DB]
-    cbnz w9, 12f
-    ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, .su_ret
-12: ADDR x9, SYM(g_ctx)
+    ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
     bl SYM(write_makes_db)
@@ -7151,38 +7480,34 @@ s_setup_open_impl:
     b.eq 1f
     cmp x21, #CMD_CONFIG_GET
     b.eq 1f
+    cmp x21, #CMD_CONFIG_SET
+    b.eq 1f
+    cmp x21, #CMD_CONFIG_DELETE
+    b.eq 1f
+    cmp x21, #CMD_INFO
+    b.eq 1f
+    cmp x21, #CMD_SYNC
+    b.eq 1f
+    cmp x21, #CMD_AUDIT_RECORD
+    b.eq 1f
+    cmp x21, #CMD_AUDIT_LABEL
+    b.eq 1f
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
 1:  ldp x0, x1, [x20, #SC_DB_RAW_P]
     cbz x0, .su_fail
-    ADDR x2, s_role_db_auth
-    add x3, sp, #112                // desc STR
-    bl s_desc_path
-    ADDR x0, err_db_par_pre
-    mov x1, #err_db_par_pre_len
-    ldp x2, x3, [sp, #112]
-    add x4, sp, #128
-    bl s_cat2
-    ldp x0, x1, [sp, #128]
-    ADDR x2, err_colon_sp
-    mov x3, #err_colon_sp_len
-    add x4, sp, #112
-    bl s_cat2
-    mov x0, #-AT_ENOENT
-    add x1, sp, #144
-    bl SYM(error_os)
+    add x2, sp, #128
+    bl s_db_gone_words
     cbnz x0, .su_fail
-    ldp x0, x1, [sp, #112]
-    ldp x2, x3, [sp, #144]
-    add x4, sp, #128
-    bl s_cat2
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     ldp x0, x1, [sp, #128]
     bl SYM(error_config)
     cmp x0, #0
     b.le .su_restore_fail
+    ldr x9, [x20, #SC_OVERRIDE_DIR]
+    cbnz x9, .su_keep_fault         // parts.S takes them
     mov x25, x0
     mov x0, x19
     mov x1, #1                      // HOLD_WRITE (.beads/.write.lock ONLY!)
@@ -7466,39 +7791,16 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_redir_named:              // named source: WHO is invalid: Configuration error: <prefix><detail>
-    ldp x0, x1, [x20, #SC_WHO]
-    ADDR x2, su_is_invalid
-    mov x3, #su_is_invalid_len
-    add x4, sp, #208                // STR: WHO is invalid
+    mov x0, x25
+    mov x1, x27
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
     bl s_cat2
-    ldp x0, x1, [sp, #208]
-    add x2, sp, #224                // STR, quoted
-    bl SYM(err_jtext)
-    ADDR x9, su_wrapper
-    str x9, [sp, #240]
-    add x0, sp, #240
-    add x1, sp, #224
-    mov x2, #1
-    add x3, sp, #248                // STR: the context
-    bl SYM(err_ctx_object)
-    ADDR x9, su_config_error
-    mov x10, #su_config_error_len
-    stp x9, x10, [sp, #264]
-    ldp x9, x10, [sp, #208]
-    stp x9, x10, [sp, #280]
-    ldp x9, x10, [sp, #264]
-    stp x9, x10, [sp, #296]
-    stp x25, x27, [sp, #312]        // prefix
-    ldp x9, x10, [sp, #112]
-    stp x9, x10, [sp, #328]         // detail
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
-    ADDR x0, su_code_config
-    add x1, sp, #280
-    mov x2, #4
-    mov x3, #0
-    add x4, sp, #248
-    bl SYM(error_put)
+    add x0, x20, #SC_WHO
+    add x1, sp, #128
+    bl SYM(setup_who_error)
     b .su_keep_fault
 
 .su_fault_redir_name:
@@ -7528,6 +7830,41 @@ s_setup_open_impl:
     stp x9, x10, [sp, #112]
     ADDR x25, err_redir_long
     mov x27, #err_redir_long_len
+    b .su_fault_redir_emit
+
+.su_fault_redir_words:              // all others: redirects_follow has the whole message
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldp x0, x1, [x20, #SC_SOURCE_P]
+    stp x0, x1, [sp, #128]
+    ldrb w9, [x20, #SC_SOURCE_NAMED]
+    cbnz w9, 2f                     // the folder as BEADS_DIR has it
+    ldrb w9, [x0]
+    cmp w9, #'/'
+    b.eq 2f
+    add x2, sp, #112                // else as br finds it, from the working folder up
+    add x3, sp, #144
+    bl s_split_parent_file
+    cbz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    cbnz x1, 1f
+    ADDR x0, str_dot
+    mov x1, #1
+1:  bl s_dup_z
+    add x1, sp, #112
+    bl SYM(policy_canonical_path)
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #144]
+    add x4, sp, #128
+    bl s_path_join
+2:  add x0, sp, #128
+    add x1, sp, #112
+    bl SYM(redirects_follow)
+    cmp x0, #7
+    b.ne .su_fail
+    ldp x25, x27, [sp, #112]
+    stp xzr, xzr, [sp, #112]
     b .su_fault_redir_emit
 
 .su_fault_redir_loop:               // Redirect loop detected: CUR -> NEXT
@@ -8057,6 +8394,13 @@ FN(setup_no_db)
     ret
 END(setup_no_db)
 
+// uint64_t setup_fell_back(void): 1 if nobody asked for --no-db, but br goes on so, as the database's schema is too old
+FN(setup_fell_back)
+    ADDR x1, SYM(g_setup_cfg)
+    ldrb w0, [x1, #SC_FELL_BACK]
+    ret
+END(setup_fell_back)
+
 FN(setup_no_auto_import)
     ADDR x1, SYM(g_setup_cfg)
     ldrb w0, [x1, #SC_NO_AUTO_IMPORT]
@@ -8143,6 +8487,20 @@ FN(setup_has_configured_prefix)
     ret
 END(setup_has_configured_prefix)
 
+// int64_t setup_jsonl_named(void): 1 if BEADS_JSONL says where issues.jsonl is. `br` then spells it in its messages as it's spelled there
+FN(setup_jsonl_named)
+    ADDR x1, SYM(g_setup_cfg)
+    ldrb w0, [x1, #SC_JSONL_NAMED]
+    ret
+END(setup_jsonl_named)
+
+// uint64_t setup_jsonl_by_db(void): 1 if it's the file beside the database of --db. `br` makes that folder's path whole, without its links
+FN(setup_jsonl_by_db)
+    ADDR x1, SYM(g_setup_cfg)
+    ldrb w0, [x1, #SC_JSONL_BY_DB]
+    ret
+END(setup_jsonl_by_db)
+
 FN(setup_db_place)
     ADDR x1, SYM(g_setup_cfg)
     ldrb w0, [x1, #SC_DB_PLACE]
@@ -8164,6 +8522,82 @@ FN(setup_has_cli_db)
     ldrb w0, [x1, #SC_HAS_CLI_DB]
     ret
 END(setup_has_cli_db)
+
+// s_jsonl_by_link(x0 = const SETUP *): 1 if a folder between the tracker's and issues.jsonl is a link
+.p2align 2
+s_jsonl_by_link:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldp x9, x10, [x0, #SU_DIR]
+    ldp x20, x21, [x0, #SU_JSONL]
+    cmp x21, x10
+    b.ls 8f
+    mov x22, x10                    // for a file that isn't spelled below the folder every component counts
+    ldrb w11, [x20, x10]
+    cmp w11, #'/'
+    b.eq 1f
+    mov x22, #0
+1:  mov x0, x20
+    mov x1, x21
+    bl s_dup_z
+    mov x20, x0
+2:  add x22, x22, #1
+    cmp x22, x21
+    b.hs 8f
+    ldrb w9, [x20, x22]
+    cmp w9, #'/'
+    b.ne 2b
+    strb wzr, [x20, x22]
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    mov w9, #'/'
+    strb w9, [x20, x22]
+    cbnz x0, 2b
+    add x9, sp, #64
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFLNK
+    b.ne 2b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
+// s_has_dots(x0 = p, x1 = n): 1 if a component of the path is "..", else 0 (leaf)
+.p2align 2
+s_has_dots:
+    add x2, x0, x1
+1:  mov x3, #0                      // the component's length, and x4 = 1 while it has only points
+    mov x4, #1
+2:  cmp x0, x2
+    b.hs 3f
+    ldrb w9, [x0]
+    add x0, x0, #1
+    cmp w9, #'/'
+    b.eq 3f
+    add x3, x3, #1
+    cmp w9, #'.'
+    b.eq 2b
+    mov x4, #0
+    b 2b
+3:  cbz x4, 4f
+    cmp x3, #2
+    b.eq 5f
+4:  cmp x0, x2
+    b.lo 1b
+    mov x0, #0
+    ret
+5:  mov x0, #1
+    ret
 
 // s_has_git_comp(x0 = p, x1 = n): 1 if any '/'-separated component is ".git", else 0 (leaf)
 .p2align 2

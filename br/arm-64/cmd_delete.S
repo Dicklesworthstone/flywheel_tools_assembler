@@ -40,7 +40,6 @@
 #define DL_MODE_HARD        6
 #define DL_MODE_PURGE       7
 
-#define DL_MOST_TOUCHED     4096
 #define DL_MAX_FROM_FILE    (16 * 1024 * 1024)
 
 // DL_CTX: context for `delete` (all fields < 504 bytes)
@@ -87,7 +86,6 @@ dl_lit_dumb:        .asciz "dumb"
 dl_lit_default_rsn: .ascii "delete"
 dl_lit_tombstone:   .ascii "tombstone"
 dl_lit_closed:      .ascii "closed"
-dl_lit_lt_suffix:   .ascii "/last-touched"
 
 // Error fields & messages
 dl_f_ids:           .asciz "ids"
@@ -620,98 +618,33 @@ dl_read_file_text:
     ret
 
 // dl_clear_last_touched(x0 = const SETUP *setup, x1 = const STR *deleted, x2 = ndeleted):
-// Removes <SU_DIR>/last-touched if its trimmed first line is in deleted[] (errors ignored).
+// Removes last-touched if its first line is in deleted[] (errors ignored).
 .p2align 2
 dl_clear_last_touched:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    // [sp, #64..79] = STR trimmed
-    cbz x2, .Lclt_ret
+    str x21, [sp, #32]
+    // [sp, #48]: STR id, then the path. [sp, #64]: STR actor
+    cbz x2, 9f
     mov x19, x1                     // deleted
     mov x20, x2                     // ndeleted
-
-    // Build "<SU_DIR>/last-touched\0"
-    ldp x21, x22, [x0, #SU_DIR]
-    add x0, x22, #14
-    bl SYM(arena_alloc)
-    mov x23, x0                     // lt_path
-    mov x9, #0
-1:  cmp x9, x22
-    b.hs 2f
-    ldrb w10, [x21, x9]
-    strb w10, [x23, x9]
-    add x9, x9, #1
-    b 1b
-2:  ADDR x10, dl_lit_lt_suffix
-    mov x11, #0
-3:  cmp x11, #13
-    b.hs 4f
-    ldrb w12, [x10, x11]
-    strb w12, [x23, x9]
-    add x9, x9, #1
-    add x11, x11, #1
-    b 3b
-4:  strb wzr, [x23, x9]
-
-    mov x0, x23
-    NUMBER w1, O_RDONLY
-    mov x2, #0
-    bl SYM(sys_open)
-    tbnz x0, #63, .Lclt_ret
-    mov x21, x0                     // fd
-
-    mov x0, #(DL_MOST_TOUCHED + 16)
-    bl SYM(arena_alloc)
-    mov x22, x0                     // buf
-    mov x24, #0                     // total read
-5:  mov x9, #(DL_MOST_TOUCHED + 1)
-    cmp x24, x9
-    b.hs 6f
-    mov x0, x21
-    add x1, x22, x24
-    sub x2, x9, x24
-    bl SYM(sys_read)
-    cbz x0, 6f
-    tbnz x0, #63, 55f
-    add x24, x24, x0
-    b 5b
-55: cmn x0, #E_INTR
-    b.eq 5b
-    mov x0, x21
-    bl SYM(sys_close)
-    b .Lclt_ret
-
-6:  mov x0, x21
-    bl SYM(sys_close)
-    mov x9, #DL_MOST_TOUCHED
-    cmp x24, x9
-    b.hi .Lclt_ret
-    mov x0, x22
-    mov x1, x24
-    bl SYM(k_utf8)
-    cbz x0, .Lclt_ret
-
-    mov x0, x22
-    mov x1, x24
-    bl SYM(k_line)
-    mov x1, x0
-    mov x0, x22
+    mov x21, x0
+    add x1, sp, #48
     add x2, sp, #64
-    bl dl_trim_utf8
-    ldp x2, x3, [sp, #64]
-    cbz x3, .Lclt_ret
+    bl SYM(touched_read)
+    ldp x2, x3, [sp, #48]
+    cbz x3, 9f
     mov x0, x19
     mov x1, x20
     bl dl_strs_has
-    cbz x0, .Lclt_ret
-    mov x0, x23
+    cbz x0, 9f
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(touched_path)
+    ldr x0, [sp, #48]
     bl SYM(sys_unlink)
-.Lclt_ret:
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
+9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret

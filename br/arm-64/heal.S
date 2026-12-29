@@ -1076,6 +1076,8 @@ hl_fast_open_disabled:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     str x19, [sp, #16]
+    bl SYM(part_is_abroad)
+    cbnz x0, 7f
     ADDR x0, hl_env_fast_off
     bl SYM(env_find)
     cbz x0, 8f
@@ -12420,6 +12422,8 @@ FN(heal_emit_pm_unknown_for_db)
 106: mov x0, x19
     bl hl_c_len
     mov x21, x0                     // db_path len
+    bl SYM(setup_db_spelled)
+    cbnz x0, 13f
     mov x9, x21
 11: cbz x9, 12f
     sub x9, x9, #1

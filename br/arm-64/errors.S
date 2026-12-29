@@ -6,6 +6,7 @@
 #include "line.h"
 #include "sysdef.h"
 #include "page.h"
+#include "typed.h"
 
 RODATA
 // ---- Error code strings
@@ -783,7 +784,7 @@ e_parse_fmt_word:
     ret
 
 // uint64_t error_is_json(void): exact beads_rattle/shell/src/lib.rt::error_json (br src/main.rs:2025).
-// 1. --json or --robot -> 1
+// 1. --json, --robot or doctor's --robot-triage -> 1
 // 2. If command is one of the 13 commands with its own --format and --format was given -> 1 iff "json" or "toon" (beats env!)
 // 3. Else BR_OUTPUT_FORMAT -> TOON_DEFAULT_FORMAT (even with -q): 1 iff json or toon.
 FN(error_is_json)
@@ -797,6 +798,9 @@ FN(error_is_json)
     bl SYM(line_global)
     cbnz x0, 81f
     mov w0, #OPT_ROBOT
+    bl SYM(line_global)
+    cbnz x0, 81f
+    mov w0, #OPT_ROBOT_TRIAGE
     bl SYM(line_global)
     cbnz x0, 81f
     ADDR x9, e_fmt_cmds
@@ -9604,7 +9608,10 @@ FN(error_jsonl)
     cbz x11, 95f
     ldrb w12, [x10]
     cmp w12, #'/'
-    b.ne 95f                        // relative path -> NOT_MINE (needs abs_jsonl_path)
+    b.eq 301f
+    bl SYM(setup_jsonl_named)       // only BEADS_JSONL is said as it's spelled
+    cbz x0, 95f
+301:
     ADDR x28, SYM(g_ctx)
     ldr x26, [x28, #CTX_OUT_LEN]
     ADDR x0, je_cm_head
@@ -10860,42 +10867,102 @@ jr_parse_opt_u64:
     ldp x29, x30, [sp], #32
     ret
 
-// jr_parse_metadata_struct(x0 = JR*) -> 0 ok, 1 err, NOT_MINE
-// Exact serde_json::from_str::<Metadata> error reproduction (jsonlerr.rt::METADATA).
-jr_parse_metadata_struct:
+// ---- Records that serde reads by a table (typed.h): a line of routes.jsonl, metadata.json, a line of `dep import`
+
+RODATA
+TEXT_LIT ty_e_route,     "struct RouteEntry"
+TEXT_LIT ty_l_route,     ", expected struct RouteEntry with 2 elements"
+TEXT_LIT ty_l_metadata,  ", expected struct Metadata with 4 elements"
+TEXT_LIT ty_e_line,      "struct DepImportLine"
+TEXT_LIT ty_l_line,      ", expected struct DepImportLine with 5 elements"
+TEXT_LIT ty_e_nested,    "struct DepImportNestedDependency"
+TEXT_LIT ty_l_nested,    ", expected struct DepImportNestedDependency with 3 elements"
+ty_prefix:               .asciz "prefix"
+ty_path:                 .asciz "path"
+ty_dep_type:             .asciz "dep_type"
+ty_dependencies:         .asciz "dependencies"
+
+// A table: what serde calls the record, the end of its message about a list that is too short, how many fields there are, a bit for each that has no
+// default, the bytes of what comes out. Then for each field: its name, another name or 0, how it is read (TK_), where it goes
+#define TY_WHAT     0
+#define TY_SHORT    16
+#define TY_FIELDS   32
+#define TY_NEEDED   40
+#define TY_BYTES    48
+#define TY_ROWS     56
+#define TR_NAME     0
+#define TR_ALIAS    8
+#define TR_KIND     16
+#define TR_TO       24
+#define TR_SIZE     32
+#define TK_TEXT     0      // String: a STR
+#define TK_MAY_TEXT 1      // Option<String>: a STR, its address 0 for null
+#define TK_MAY_U64  2      // Option<u64>: thrown away
+#define TK_NESTED   3      // Vec<DepImportNestedDependency>: address and count
+RELRO
+.p2align 3
+ty_tables:
+    .quad ty_route, ty_metadata, ty_line
+ty_route:
+    .quad ty_e_route, ty_e_route_len, ty_l_route, ty_l_route_len, 2, 3, TYR_SIZE
+    .quad ty_prefix, 0, TK_TEXT, TYR_PREFIX
+    .quad ty_path, 0, TK_TEXT, TYR_PATH
+ty_metadata:
+    .quad je_e_metadata, je_e_metadata_len, ty_l_metadata, ty_l_metadata_len, 4, 0, TYM_SIZE
+    .quad jf_meta_db, 0, TK_TEXT, TYM_DATABASE
+    .quad jf_meta_jsonl, 0, TK_TEXT, TYM_JSONL
+    .quad jf_meta_backend, 0, TK_MAY_TEXT, TYM_BACKEND
+    .quad jf_meta_ret, 0, TK_MAY_U64, 0
+ty_line:
+    .quad ty_e_line, ty_e_line_len, ty_l_line, ty_l_line_len, 5, 0, TYL_SIZE
+    .quad jf_id, 0, TK_MAY_TEXT, TYL_ID
+    .quad jf_issue_id, 0, TK_MAY_TEXT, TYL_ISSUE_ID
+    .quad jf_depends_on_id, 0, TK_MAY_TEXT, TYL_TARGET
+    .quad jf_type, ty_dep_type, TK_MAY_TEXT, TYL_TYPE
+    .quad ty_dependencies, 0, TK_NESTED, TYL_NESTED
+ty_nested:
+    .quad ty_e_nested, ty_e_nested_len, ty_l_nested, ty_l_nested_len, 3, 2, TYN_SIZE
+    .quad jf_issue_id, 0, TK_MAY_TEXT, TYN_ISSUE_ID
+    .quad jf_depends_on_id, 0, TK_TEXT, TYN_TARGET
+    .quad jf_type, ty_dep_type, TK_MAY_TEXT, TYN_TYPE
+TEXT
+
+// jr_parse_typed(x0 = JR*, x1 = out, x2 = table) -> 0 ok, 1 err, NOT_MINE. What has a default and isn't there stays as it is in out
+//   x19 JR  x20 out  x21 table  x22 a bit for each field that was there  x23 how many of a list are read, or -1  x24 where the key ended  x25 a field's row
+//   x26 its number
+jr_parse_typed:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..63] = key STR
-    mov x19, x0                     // jr
-    mov x21, #0                     // seen_mask (bits 0..3)
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80] = STR, the key
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #0
+    mov x23, #-1
     bl jr_skip_ws
     tbnz x0, #63, 80f
-    cmp w0, #'['
-    b.eq 95f
     cmp w0, #'{'
-    b.eq 2f
+    b.eq 10f
+    cmp w0, #'['
+    b.eq 20f
     mov x0, x19
-    ADDR x1, je_e_metadata
-    mov x2, #je_e_metadata_len
+    ldp x1, x2, [x21, #TY_WHAT]
     bl jr_unexpected_type
     b 99f
-2:  ldr x9, [x19, #JR_POS]
+
+10: ldr x9, [x19, #JR_POS]          // an object
     add x9, x9, #1
     str x9, [x19, #JR_POS]
     mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #'}'
-    b.ne 3f
-    ldr x9, [x19, #JR_POS]
-    add x9, x9, #1
-    str x9, [x19, #JR_POS]
-    mov x0, x19
-    bl jr_expect_eof
-    b 99f
-3:  mov x0, x19
+    b.eq 16f
+11: mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #'"'
@@ -10905,11 +10972,37 @@ jr_parse_metadata_struct:
     str x9, [x19, #JR_POS]
     mov x0, x19
     mov x1, #1
-    add x2, sp, #48                 // key STR
+    add x2, sp, #80
     bl jr_parse_str_body
     cbnz x0, 99f
-    ldr x22, [x19, #JR_POS]         // key_end
+    ldr x24, [x19, #JR_POS]
+    add x25, x21, #TY_ROWS
+    mov x26, #0
+12: ldr x9, [x21, #TY_FIELDS]
+    cmp x26, x9
+    b.hs 14f
+    ldp x0, x1, [sp, #80]
+    ldr x2, [x25, #TR_NAME]
+    bl e_str_eq_c
+    cbnz x0, 13f
+    ldr x2, [x25, #TR_ALIAS]
+    cbz x2, 125f
+    ldp x0, x1, [sp, #80]
+    bl e_str_eq_c
+    cbnz x0, 13f
+125: add x25, x25, #TR_SIZE
+    add x26, x26, #1
+    b 12b
+13: lsr x9, x22, x26                // it is known: only once
+    tbz x9, #0, 14f
     mov x0, x19
+    ADDR x1, je_dup_f1
+    mov x2, #je_dup_f1_len
+    ldr x3, [x25, #TR_NAME]
+    mov x4, x24
+    bl jr_dup_or_miss
+    b 99f
+14: mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #':'
@@ -10917,60 +11010,17 @@ jr_parse_metadata_struct:
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
-
-    // Dispatch Metadata fields: database (String), jsonl_export (String), backend (Option<String>), deletions_retention_days (Option<u64>)
-    ldp x0, x1, [sp, #48]
-    ADDR x2, jf_meta_db
-    bl e_str_eq_c
-    cbz x0, 11f
-    tbnz x21, #0, 70f
-    orr x21, x21, #1
+    ldr x9, [x21, #TY_FIELDS]
+    cmp x26, x9
+    b.lo 30f
     mov x0, x19
-    mov x1, #0
-    bl jr_parse_string
-    cbnz x0, 99f
-    b 50f
-11: ldp x0, x1, [sp, #48]
-    ADDR x2, jf_meta_jsonl
-    bl e_str_eq_c
-    cbz x0, 12f
-    tbnz x21, #1, 71f
-    orr x21, x21, #2
-    mov x0, x19
-    mov x1, #0
-    bl jr_parse_string
-    cbnz x0, 99f
-    b 50f
-12: ldp x0, x1, [sp, #48]
-    ADDR x2, jf_meta_backend
-    bl e_str_eq_c
-    cbz x0, 13f
-    tbnz x21, #2, 72f
-    orr x21, x21, #4
-    mov x0, x19
-    mov x1, #0
-    bl jr_parse_opt_string
-    cbnz x0, 99f
-    b 50f
-13: ldp x0, x1, [sp, #48]
-    ADDR x2, jf_meta_ret
-    bl e_str_eq_c
-    cbz x0, 14f
-    tbnz x21, #3, 73f
-    orr x21, x21, #8
-    mov x0, x19
-    bl jr_parse_opt_u64
-    cbnz x0, 99f
-    b 50f
-14: mov x0, x19
     bl jr_ignore_value
     cbnz x0, 99f
-
-50: mov x0, x19
+15: mov x0, x19
     bl jr_skip_ws
     tbnz x0, #63, 81f
     cmp w0, #','
-    b.ne 51f
+    b.ne 155f
     ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
@@ -10978,73 +11028,173 @@ jr_parse_metadata_struct:
     bl jr_skip_ws
     cmp w0, #'}'
     b.eq 84f
-    b 3b
-51: cmp w0, #'}'
+    b 11b
+155: cmp w0, #'}'
     b.ne 85f
-    ldr x9, [x19, #JR_POS]
+16: ldr x9, [x19, #JR_POS]
     add x9, x9, #1
     str x9, [x19, #JR_POS]
-    mov x0, x19
-    bl jr_expect_eof
-    b 99f
-
-70: ADDR x3, jf_meta_db
-    b 79f
-71: ADDR x3, jf_meta_jsonl
-    b 79f
-72: ADDR x3, jf_meta_backend
-    b 79f
-73: ADDR x3, jf_meta_ret
-79: mov x0, x19
-    ADDR x1, je_dup_f1
-    mov x2, #je_dup_f1_len
-    mov x4, x22
+    ldr x9, [x21, #TY_NEEDED]       // the first that has no default and wasn't there
+    bic x9, x9, x22
+    cbz x9, 98f
+    add x25, x21, #TY_ROWS
+17: tbnz x9, #0, 18f
+    lsr x9, x9, #1
+    add x25, x25, #TR_SIZE
+    b 17b
+18: mov x0, x19
+    ADDR x1, je_miss_f1
+    mov x2, #je_miss_f1_len
+    ldr x3, [x25, #TR_NAME]
+    mov x4, #-1
     bl jr_dup_or_miss
     b 99f
-80: mov x0, x19
-    ADDR x1, je_eof_val
+
+20: ldr x9, [x19, #JR_POS]          // a list, with the fields in their order
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    mov x23, #0
+21: mov x0, x19
+    mov x1, x23
+    ldr x2, [x21, #TY_FIELDS]
+    bl jr_seq_next
+    cmp x0, #1
+    b.eq 99f
+    b.hi 22f
+    mov x26, x23
+    add x25, x21, #TY_ROWS
+    mov x9, #TR_SIZE
+    madd x25, x26, x9, x25
+    add x23, x23, #1
+    b 30f
+22: mov x0, x19
+    mov x1, x22
+    ldr x2, [x21, #TY_NEEDED]
+    ldp x3, x4, [x21, #TY_SHORT]
+    bl jr_seq_short
+    b 99f
+
+30: mov x9, #1                      // the value of field x26
+    lsl x9, x9, x26
+    orr x22, x22, x9
+    ldp x9, x10, [x25, #TR_KIND]
+    add x1, x20, x10
+    mov x0, x19
+    cmp x9, #TK_MAY_TEXT
+    b.lo 31f
+    b.eq 32f
+    cmp x9, #TK_MAY_U64
+    b.eq 33f
+    mov x3, x1
+    add x4, x1, #8
+    mov x1, #TYN_SIZE
+    ADDR x2, jr_parse_nested
+    bl jr_parse_vec_elem
+    b 34f
+31: bl jr_parse_string
+    cbnz x0, 99f
+    b 325f
+32: str x1, [sp, #80]
+    bl jr_skip_ws
+    cmp w0, #'n'
+    cset x24, eq                    // null
+    mov x0, x19
+    ldr x1, [sp, #80]
+    bl jr_parse_opt_string
+    cbnz x0, 99f
+    cbnz x24, 35f
+325: ldr x9, [x25, #TR_TO]          // an empty text is there, too
+    ldr x10, [x20, x9]
+    cbnz x10, 35f
+    ADDR x10, je_t_bt
+    str x10, [x20, x9]
+    b 35f
+33: bl jr_parse_opt_u64
+34: cbnz x0, 99f
+35: tbz x23, #63, 21b
+    b 15b
+
+80: ADDR x1, je_eof_val
     mov x2, #je_eof_val_len
-    bl jr_peek_err
-    b 99f
-81: mov x0, x19
-    ADDR x1, je_eof_obj
+    b 89f
+81: ADDR x1, je_eof_obj
     mov x2, #je_eof_obj_len
-    bl jr_peek_err
-    b 99f
-82: mov x0, x19
-    ADDR x1, je_key_str
+    b 89f
+82: ADDR x1, je_key_str
     mov x2, #je_key_str_len
-    bl jr_peek_err
-    b 99f
-83: mov x0, x19
-    ADDR x1, je_exp_colon
+    b 89f
+83: ADDR x1, je_exp_colon
     mov x2, #je_exp_colon_len
-    bl jr_peek_err
-    b 99f
-84: mov x0, x19
-    ADDR x1, je_trail_c
+    b 89f
+84: ADDR x1, je_trail_c
     mov x2, #je_trail_c_len
-    bl jr_peek_err
-    b 99f
-85: mov x0, x19
-    ADDR x1, je_exp_c_rc
+    b 89f
+85: ADDR x1, je_exp_c_rc
     mov x2, #je_exp_c_rc_len
+89: mov x0, x19
     bl jr_peek_err
     b 99f
-95: mov x0, #NOT_MINE
-99: ldp x21, x22, [sp, #32]
+98: mov x0, #0
+99: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
 
-// int64_t error_metadata_json(const uint8_t *p, uint64_t n):
-// Diagnoses metadata.json UTF-8 / serde_json error and emits exact br IO_ERROR or JSON_ERROR; returns status or NOT_MINE.
+// jr_parse_nested(x0 = JR*, x1 = out): one of the dependencies in a line of `dep import`
+jr_parse_nested:
+    ADDR x2, ty_nested
+    b jr_parse_typed
+
+// int64_t typed_json(const uint8_t *p, uint64_t n, uint64_t which, void *out, STR *error): serde_json::from_str of the record TYPED_..., whose text is
+// UTF-8. 0: out has it, zero where nothing was. 1: serde's message, with its place. Or NOT_MINE
+//   x19 out  x20 error
+#define TJ_JR 48
+FN(typed_json)
+    sub sp, sp, #(TJ_JR + JR_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x3
+    mov x20, x4
+    stp x0, x1, [sp, #(TJ_JR + JR_PTR)]
+    stp xzr, xzr, [sp, #(TJ_JR + JR_POS)]
+    stp xzr, xzr, [sp, #(TJ_JR + JR_ERR_N)]
+    stp xzr, xzr, [sp, #(TJ_JR + JR_ERR_CL)]
+    ADDR x9, ty_tables
+    ldr x21, [x9, x2, lsl #3]
+    ldr x9, [x21, #TY_BYTES]
+1:  subs x9, x9, #8
+    str xzr, [x19, x9]
+    b.ne 1b
+    add x0, sp, #TJ_JR
+    mov x1, x19
+    mov x2, x21
+    bl jr_parse_typed
+    cbnz x0, 2f
+    add x0, sp, #TJ_JR
+    bl jr_expect_eof
+2:  cbz x0, 9f
+    tbnz x0, #63, 9f
+    add x0, sp, #TJ_JR
+    mov x1, x20
+    bl jr_format_serde
+    mov x0, #1
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(TJ_JR + JR_SIZE)
+    ret
+END(typed_json)
+
+// int64_t error_metadata_json(const uint8_t *p, uint64_t n): br's error for a metadata.json that it can't read. NOT_MINE if it can, or in doubt
 FN(error_metadata_json)
     stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..95]  = JR (64B)
-    // [sp, #96..111] = STR msg
+    // [sp, #32] = STR, the message  [sp, #48] = TYM_SIZE bytes
     mov x19, x0
     mov x20, x1
     cbz x20, 1f
@@ -11054,18 +11204,15 @@ FN(error_metadata_json)
     mov x1, #je_bad_utf8_len
     bl SYM(error_io)
     b 9f
-1:  stp x19, x20, [sp, #32]
-    stp xzr, xzr, [sp, #48]
-    stp xzr, xzr, [sp, #64]
-    stp xzr, xzr, [sp, #80]
-    add x0, sp, #32
-    bl jr_parse_metadata_struct
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, #TYPED_METADATA
+    add x3, sp, #48
+    add x4, sp, #32
+    bl SYM(typed_json)
     cmp x0, #1
     b.ne 8f
-    add x0, sp, #32
-    add x1, sp, #96
-    bl jr_format_serde
-    ldp x0, x1, [sp, #96]
+    ldp x0, x1, [sp, #32]
     bl SYM(error_json)
     b 9f
 8:  mov x0, #NOT_MINE

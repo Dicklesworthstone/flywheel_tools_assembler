@@ -93,6 +93,8 @@ he_is_fast:
     mov x19, x0
     cmp x19, #HE_LOCKED
     b.eq 7f
+    bl SYM(part_is_abroad)
+    cbnz x0, 7f
     ADDR x0, he_env
     bl SYM(env_find)
     cbz x0, 2f
@@ -260,6 +262,20 @@ he_anew:
     b.hs 8f
     add x10, x10, #1
     str x10, [x9, #HE_RUNS]
+    bl he_back
+    bl SYM(clock_anew)
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// he_back(): everything is as it was before the first run, but for what this module knows, what is taken of the arena, and which files are open
+.p2align 2
+he_back:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_held)
     str xzr, [x9, #HE_SETUP]
     str xzr, [x9, #HE_TRACKER]
     str xzr, [x9, #HE_SNAP]
@@ -283,11 +299,7 @@ he_anew:
     ldr x0, [x9, #HE_STATE]
     ldr x2, [x9, #(HE_STATE + 8)]
     bl he_copy
-    bl SYM(clock_anew)
-    mov x0, #1
-    b 9f
-8:  mov x0, #0
-9:  ldp x29, x30, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 
 // he_close_all(): no file is open any more, and so no lock is held
@@ -685,3 +697,168 @@ FN(read_has_write_lock)
     and x0, x0, #HOLD_WRITE
     ret
 END(read_has_write_lock)
+
+// A command that runs once for each tracker (parts.S) puts away what it knows, and takes it up again.
+BSS_SYM(g_first, 8, 3)              // u8 *: how everything was before the command's first run, or 0 before run_fresh
+
+TEXT
+
+// uint8_t *run_state(void): a copy of all that this program knows now, but for the arena
+FN(run_state)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_held)
+    ldr x0, [x9, #(HE_STATE + 8)]
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x9, SYM(g_held)
+    ldr x1, [x9, #HE_STATE]
+    ldr x2, [x9, #(HE_STATE + 8)]
+    bl he_copy
+    mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(run_state)
+
+// void run_from(const uint8_t *state): what run_state gave is true again. What was taken of the arena since then stays, and so do x25 to x28: on x86-64
+// they lie in this memory
+//   x19 state  x20 CTX_ARENA_CUR  x21 rt_changed
+FN(run_from)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_ARENA_CUR]
+    ADDR x9, SYM(rt_changed)
+    ldr x21, [x9]
+    ADDR x9, SYM(g_held)
+    ldr x0, [x9, #HE_STATE]
+    ldr x2, [x9, #(HE_STATE + 8)]
+    mov x1, x19
+    bl he_copy
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_ARENA_CUR]
+    ADDR x9, SYM(rt_changed)
+    ldr x10, [x9]
+    orr x10, x10, x21
+    str x10, [x9]
+    ldp x27, x28, [sp, #64]
+    ldp x25, x26, [sp, #48]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(run_from)
+
+// void run_over(void): everything is as it was before this run of the command, for one that had to look first what it is about. How often it has run, the
+// locks that it has, the open files, the time and rt_changed stay
+FN(run_over)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x25, x26, [sp, #16]
+    stp x27, x28, [sp, #32]
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    stp x10, x11, [sp, #48]
+    ADDR x9, SYM(rt_changed)
+    ldr x10, [x9]
+    str x10, [sp, #64]
+    bl he_back
+    ADDR x9, SYM(rt_changed)
+    ldr x10, [sp, #64]
+    str x10, [x9]
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [sp, #48]
+    stp x10, x11, [x9, #CTX_NOW_SEC]
+    ldp x27, x28, [sp, #32]
+    ldp x25, x26, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(run_over)
+
+// void run_fresh(uint64_t elsewhere): everything is as it was before the command's first run. The files that are open belong to the runs before:
+// this one doesn't close them. elsewhere: it is for another tracker, so the locks that this program holds aren't that one's
+//   x19 the copy that this run gets  x20 elsewhere
+FN(run_fresh)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x25, x26, [sp, #32]
+    stp x27, x28, [sp, #48]
+    mov x20, x0
+    ADDR x9, SYM(g_first)
+    ldr x9, [x9]
+    cbnz x9, 1f
+    ADDR x9, SYM(g_held)            // the first time: the copy that read_begin made, with the locks of now
+    ldr x0, [x9, #(HE_STATE + 8)]
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x9, SYM(g_held)
+    ldr x1, [x9, #HE_COPY]
+    ldr x2, [x9, #(HE_STATE + 8)]
+    bl he_copy
+    ADDR x9, SYM(g_held)
+    str x19, [x9, #HE_COPY]
+    ADDR x0, SYM(g_held)
+    bl he_place
+    ADDR x1, SYM(g_held)
+    mov x2, #HE_SIZE
+    bl he_copy
+    ADDR x9, SYM(g_first)
+    str x19, [x9]
+1:  ADDR x9, SYM(g_held)
+    ldr x0, [x9, #(HE_STATE + 8)]
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x9, SYM(g_first)
+    ldr x1, [x9]
+    ADDR x9, SYM(g_held)
+    ldr x2, [x9, #(HE_STATE + 8)]
+    bl he_copy
+    ADDR x9, SYM(g_held)
+    str x19, [x9, #HE_COPY]
+    ADDR x0, SYM(g_held)
+    bl he_place
+    str x19, [x0, #HE_COPY]
+    str xzr, [x0, #HE_RUNS]
+    str xzr, [x0, #HE_SETUP]
+    str xzr, [x0, #HE_DOUBTS]
+    str xzr, [x0, #HE_TRACKER]
+    str xzr, [x0, #HE_SNAP]
+    cbz x20, 2f
+    str xzr, [x0, #HE_HELD]
+2:  ADDR x0, SYM(g_first)
+    bl he_place
+    ADDR x9, SYM(g_first)
+    ldr x9, [x9]
+    str x9, [x0]
+    ADDR x0, SYM(rt_files)
+    bl he_place
+    str xzr, [x0]
+    ADDR x0, SYM(rt_changed)
+    bl he_place
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    str x9, [x0]
+    ADDR x0, SYM(g_ctx)
+    bl he_place
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_ARENA_CUR]
+    str x9, [x0, #CTX_ARENA_CUR]
+    ADDR x9, SYM(g_held)
+    mov x1, x19
+    ldr x0, [x9, #HE_STATE]
+    ldr x2, [x9, #(HE_STATE + 8)]
+    bl he_copy
+    ldp x27, x28, [sp, #48]
+    ldp x25, x26, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(run_fresh)

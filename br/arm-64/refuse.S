@@ -135,7 +135,8 @@ END(open_refused_warned)
 
 // int64_t open_refused_disposition(void):
 // Classifies the current CLI command per beads_rust v0.7.6 src/main.rs::pending_merge_startup_disposition:
-//   0 (RF_DISP_SKIP)     = doctor, sync --merge, or no parsed CLI command
+//   0 (RF_DISP_SKIP)     = doctor, sync --merge, a mere plan of sync --reconcile-additive (sync_mode_opens_storage: br never looks for a merge
+//                          before that one), or no parsed CLI command
 //   1 (RF_DISP_REFUSE)   = mutating command (must refuse on unknown pending sync-merge state)
 //   2 (RF_DISP_READONLY) = read-only command (emits sync_merge_pending_unknown warning)
 FN(open_refused_disposition)
@@ -211,7 +212,7 @@ FN(open_refused_disposition)
     mov w1, #OPT_APPLY
     bl SYM(line_value)
     cbnz x0, .rd_refuse
-    b .rd_readonly
+    b .rd_skip
 
 .rd_epic_ce:
     mov x0, x19

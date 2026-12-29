@@ -1713,6 +1713,29 @@ doc_parse_u64_ascii:
 9:  mov x0, #0
     ret
 
+// doc_named_jsonl(x0=STR* out) -> 1 and the place of issues.jsonl, as BEADS_JSONL spells it, or 0 if it's not set or blank
+doc_named_jsonl:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x0, doc_env_beads_jsonl
+    bl SYM(env_find)
+    cbz x0, 9f
+    str x0, [x19]
+    str x0, [sp, #32]
+    bl doc_c_len
+    str x0, [x19, #8]
+    str x0, [sp, #40]
+    add x0, sp, #32
+    bl SYM(text_trim)
+    ldr x9, [sp, #40]
+    cmp x9, #0
+    cset x0, ne
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // doc_env_nonempty(x0=env_eq_cstr) -> 1 if set & len > 0, else 0
 doc_env_nonempty:
     stp x29, x30, [sp, #-16]!
@@ -10177,11 +10200,14 @@ doc_check_sync_jsonl_path:
     bl SYM(file_canon_dir)
     cbnz x0, 97f
 
-    // Must end with ".jsonl"
+    // Must end with ".jsonl", and go up nowhere
     ldp x0, x1, [x19]
     ADDR x2, doc_s_dot_jsonl
     bl doc_ends_with_c
     cbz x0, 97f
+    ldp x0, x1, [x19]
+    bl doc_has_parent_comp
+    cbnz x0, 97f
 
     ldr x0, [x19]
     add x1, sp, #192
@@ -10197,9 +10223,6 @@ doc_check_sync_jsonl_path:
 
 10: cmn x0, #E_NOENT
     b.ne 97f
-    ldp x0, x1, [x19]
-    bl doc_has_parent_comp
-    cbnz x0, 97f
 
 20: // Parent directory must canonicalize inside canon_bd
     mov x0, x19
@@ -11840,7 +11863,8 @@ doc_check_wal_oversized:
     add sp, sp, #(176 + STAT_STRUCT)
     ret
 
-// doc_recovery_artifacts_for_db(x0=const STR* beads_dir, x1=const STR* db_path, x2=DVEC* out_paths)
+// doc_recovery_artifacts_for_db(x0=const STR* beads_dir, x1=const STR* db_path, x2=DVEC* out_paths) -> 0, or -errno of a folder that can't be read
+// (br_doctor.rs 3290). br's recovery folder lies beside the database
 FN(doc_recovery_artifacts_for_db)
     sub sp, sp, #272
     stp x29, x30, [sp]
@@ -11878,8 +11902,15 @@ FN(doc_recovery_artifacts_for_db)
     add x1, sp, #96
     bl doc_sb_to_str
 
-    // 1. <beads_dir>/.br_recovery entries starting with prefix
-    mov x0, x19
+    mov x0, x20
+    add x1, sp, #128
+    bl doc_parent_dir
+    cbnz x0, 9f
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #128]
+
+9:  // 1. <db_parent>/.br_recovery entries starting with prefix
+    add x0, sp, #128
     ADDR x1, doc_s_br_recovery
     add x2, sp, #112
     bl doc_join_c
@@ -11891,7 +11922,7 @@ FN(doc_recovery_artifacts_for_db)
     ldr x0, [sp, #112]
     add x1, sp, #144
     bl doc_list_dir
-    tbnz x0, #63, 10f
+    tbnz x0, #63, 98f
     ldp x22, x23, [sp, #144]
 2:  cbz x23, 10f
     ldp x0, x1, [x22]
@@ -11912,18 +11943,12 @@ FN(doc_recovery_artifacts_for_db)
     b 2b
 
 10: // 2. db_parent entries starting with "{prefix}.bad_"
-    mov x0, x20
-    add x1, sp, #128
-    bl doc_parent_dir
-    cbnz x0, 11f
-    ldp x9, x10, [x19]
-    stp x9, x10, [sp, #128]
-11: stp xzr, xzr, [sp, #144]
+    stp xzr, xzr, [sp, #144]
     str xzr, [sp, #160]
     ldr x0, [sp, #128]
     add x1, sp, #144
     bl doc_list_dir
-    tbnz x0, #63, 20f
+    tbnz x0, #63, 98f
     ldp x22, x23, [sp, #144]
 12: cbz x23, 20f
     ldp x0, x1, [x22]
@@ -11944,11 +11969,14 @@ FN(doc_recovery_artifacts_for_db)
     b 12b
 
 20: ldp x0, x1, [x21, #DV_PTR]
-    cbz x1, 99f
+    cbz x1, 21f
     bl SYM(doc_sort_strs)
     ldp x0, x1, [x21, #DV_PTR]
     bl SYM(doc_dedup_strs)
     str x0, [x21, #DV_LEN]
+21: mov x0, #0
+    b 99f
+98: str xzr, [x21, #DV_LEN]
 99: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -12427,6 +12455,45 @@ FN(doc_collect_preservation_info)
     ret
 END(doc_collect_preservation_info)
 
+// doc_push_unread(x0=DVEC* checks, x1=name_cstr, x2=context cstr, x3=-errno) -> 0 or NOT_MINE: br's push_inspection_error, "CONTEXT: I/O error: WHY"
+doc_push_unread:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] why STR, [sp, #48..71] SBUF, [sp, #72..87] msg STR
+    mov x19, x0
+    mov x20, x1
+    str x2, [sp, #88]
+    mov x0, x3
+    add x1, sp, #32
+    bl SYM(error_os)
+    cbnz x0, 9f
+    add x0, sp, #48
+    mov x1, #192
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    ldr x1, [sp, #88]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    ADDR x1, doc_s_io_error
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    ldp x1, x2, [sp, #32]
+    bl SYM(doc_sb_put)
+    add x0, sp, #48
+    add x1, sp, #72
+    bl doc_sb_to_str
+    mov x0, x19
+    mov x1, x20
+    mov x2, #2
+    add x3, sp, #72
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // doc_check_recovery_preservation(x0=const DVEC* artifacts, x1=const STR* db_path, x2=DVEC* checks) -> 0
 doc_check_recovery_preservation:
     sub sp, sp, #192
@@ -12531,8 +12598,23 @@ doc_check_recovery_and_debris:
     add x1, x19, #PR_DBPATH_P
     add x2, sp, #96
     bl SYM(doc_recovery_artifacts_for_db)
+    cbz x0, 9f
+    mov x21, x0
+    mov x3, x0
+    mov x0, x20
+    ADDR x1, doc_chk_rec_art
+    ADDR x2, doc_s_unread_art
+    bl doc_push_unread
+    cbnz x0, 97f
+    mov x0, x20
+    ADDR x1, doc_chk_rec_aged
+    ADDR x2, doc_s_unread_aged
+    mov x3, x21
+    bl doc_push_unread
+    cbnz x0, 97f
+    b 20f
 
-    // 1. db.recovery_preservation (if any marker exists -> NOT_MINE)
+9:  // 1. db.recovery_preservation (if any marker exists -> NOT_MINE)
     add x0, sp, #96
     add x1, x19, #PR_DBPATH_P
     mov x2, x20
@@ -12589,6 +12671,23 @@ doc_check_recovery_and_debris:
     stp xzr, xzr, [sp, #120]
     str xzr, [sp, #136]
     ldp x21, x22, [sp, #96]
+151: cbz x22, 153f                   // beside the traces of a failed rebuild br calls nothing aged
+    mov x0, x21
+    add x1, sp, #240
+    bl doc_file_name
+    cbz x0, 152f
+    ldp x0, x1, [sp, #240]
+    ADDR x2, doc_s_pm_rebfail_mid
+    bl doc_contains_c
+    cbnz x0, 18f
+    ldp x0, x1, [sp, #240]
+    ADDR x2, doc_s_ver_fail_suf
+    bl doc_ends_with_c
+    cbnz x0, 18f
+152: add x21, x21, #16
+    sub x22, x22, #1
+    b 151b
+153: ldp x21, x22, [sp, #96]
 16: cbz x22, 18f
     ldr x0, [x21]
     add x1, sp, #416
@@ -14165,15 +14264,6 @@ doc_run_flat:
     ldp x9, x10, [x11, #DWS_BD_P]
     stp x9, x10, [x23, #PR_BD_P]
 
-    // 2. prepare_flat: refuse if .beads/redirect exists
-    add x0, x23, #PR_BD_P
-    ADDR x1, doc_s_redirect
-    add x2, sp, #560
-    bl doc_join_c
-    ldr x0, [sp, #560]
-    bl doc_stat_exists
-    cbnz x0, 97f
-
     // repo_root = parent(bd) else bd
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_ROOT_P
@@ -14259,11 +14349,26 @@ doc_run_flat:
     bl doc_c_len
     mov x10, x0
 4:  stp x9, x10, [x23, #PR_DBNAME_P]
-    // db_path = join(bd, db_name)
-    ldp x0, x1, [x23, #PR_BD_P]
+    // db_path = join(its folder, db_name)
+    add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    bl SYM(cache_folder)
+    ldp x0, x1, [x23, #PR_DBPATH_P]
     ldp x2, x3, [x23, #PR_DBNAME_P]
     add x4, x23, #PR_DBPATH_P
     bl doc_join_path
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x23, #PR_BD_P]
+    stp x9, x10, [x0, #SU_DIR]
+    ldp x9, x10, [x23, #PR_DBPATH_P]
+    stp x9, x10, [x0, #SU_DB]
+    ldr x9, [x23, #PR_NO_DB]
+    cbnz x9, 41f
+    mov x1, #1
+    bl SYM(setup_db_folder_error)
+    cbnz x0, 99f
+41:
 
     // configured_jsonl = join(bd, meta.jl or "issues.jsonl")
     ldp x9, x10, [sp, #(304 + MI_JL_P)]
@@ -14278,7 +14383,13 @@ doc_run_flat:
     add x4, x23, #PR_CFGJL_P
     bl doc_join_path
 
-6:  // PR_WLOCK_HELD = (flags & (DFB_PRESERV_RPT | DFB_REPAIR_SNAP)) ? 1 : (!PR_NO_DB && !(flags & DFB_COLLECT))
+6:  add x0, sp, #560
+    bl doc_named_jsonl
+    cbz x0, 60f
+    add x9, sp, #560
+    ldp x9, x10, [x9]
+    stp x9, x10, [x23, #PR_CFGJL_P]
+60: // PR_WLOCK_HELD = (flags & (DFB_PRESERV_RPT | DFB_REPAIR_SNAP)) ? 1 : (!PR_NO_DB && !(flags & DFB_COLLECT))
     ldr x10, [sp, #880]
     mov x11, #(DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
     tst x10, x11
@@ -14451,7 +14562,14 @@ doc_run_flat:
     // permissions.recovery_dir (only if !no_db)
     ldr x9, [x23, #PR_NO_DB]
     cbnz x9, 13f
-    add x0, x23, #PR_BD_P
+    add x0, x23, #PR_DBPATH_P
+    add x1, sp, #560
+    bl doc_parent_dir
+    cbnz x0, 12f
+    ldp x9, x10, [x23, #PR_BD_P]
+    add x11, sp, #560
+    stp x9, x10, [x11]
+12: add x0, sp, #560
     ADDR x1, doc_s_br_recovery
     add x2, sp, #560
     bl doc_join_c
@@ -14601,6 +14719,9 @@ doc_run_flat:
     cbnz x0, 23f
     ldr x9, [sp, #(304 + MI_JL_P)]
     cbnz x9, 23f                    // metadata declared jsonl_export -> use configured_jsonl even if missing
+    add x0, sp, #560
+    bl doc_named_jsonl
+    cbnz x0, 23f                    // and so for BEADS_JSONL
     // Check if configured_jsonl == bd/issues.jsonl
     add x0, x23, #PR_BD_P
     ADDR x1, doc_s_issues_jsonl
@@ -14709,7 +14830,15 @@ doc_run_flat:
     add x1, x23, #PR_DBPATH_P
     add x2, sp, #664
     bl SYM(doc_recovery_artifacts_for_db)
-    add x0, sp, #664
+    cbz x0, 34f
+    mov x3, x0
+    mov x0, x24
+    ADDR x1, doc_chk_rec_pres
+    ADDR x2, doc_s_unread_pres
+    bl doc_push_unread
+    cbnz x0, 97f
+    b 50f
+34: add x0, sp, #664
     add x1, x23, #PR_DBPATH_P
     mov x2, x24
     bl doc_check_recovery_preservation
@@ -14870,6 +14999,7 @@ doc_run_flat:
     add x1, x23, #PR_DBPATH_P
     add x2, sp, #664
     bl SYM(doc_recovery_artifacts_for_db)
+    cbnz x0, 97f
     ldr x9, [sp, #(664 + DV_LEN)]
     str x9, [x28, #PRPT_ART_CNT]
     add x0, sp, #664
@@ -15054,6 +15184,7 @@ doc_run_flat:
     add x1, x23, #PR_DBPATH_P
     add x2, sp, #664
     bl SYM(doc_recovery_artifacts_for_db)
+    cbnz x0, 97f
     ldr x9, [sp, #(664 + DV_LEN)]
     cbz x9, 97f
 
@@ -15371,7 +15502,18 @@ FN(cmd_doctor)
     mov w1, #OPT_DB
     bl SYM(line_value)
     mov x24, x0                     // cli_db_or_0
+    cbnz x24, 3f
 
+    // Whatever it does: br finds the tracker first, and ends if its redirect is broken
+    mov x0, #0
+    mov x1, #1
+    add x2, sp, #112
+    bl SYM(doc_discover_beads_with_db)
+    cmn x0, #1
+    b.eq 97f
+    cmn x0, #2
+    b.ne 99f
+3:
     // ---- Dispatch doctor capabilities / robot-docs ----
     cmp x19, #CMD_DOCTOR_CAPABILITIES
     b.eq 30f
@@ -15754,6 +15896,7 @@ doc_s_cargo_toml:           .asciz "Cargo.toml"
 doc_s_dot_beads:            .asciz ".beads"
 doc_s_redirect:             .asciz "redirect"
 doc_s_beads_db:             .asciz "beads.db"
+doc_env_beads_jsonl:        .asciz "BEADS_JSONL="
 doc_s_issues_jsonl:         .asciz "issues.jsonl"
 doc_s_beads_jsonl:          .asciz "beads.jsonl"
 doc_s_beads_base_jsonl:     .asciz "beads.base.jsonl"
@@ -15925,6 +16068,10 @@ doc_chk_wal_size:           .asciz "wal_size"
 doc_chk_rec_pres:           .asciz "db.recovery_preservation"
 doc_chk_rec_art:            .asciz "db.recovery_artifacts"
 doc_chk_rec_aged:           .asciz "db.recovery_artifacts.aged"
+doc_s_io_error:             .asciz ": I/O error: "
+doc_s_unread_pres:          .asciz "Failed to inspect retained preservation evidence"
+doc_s_unread_art:           .asciz "Failed to inspect preserved recovery artifacts"
+doc_s_unread_aged:          .asciz "Failed to inspect aged recovery artifacts"
 doc_chk_for_debris:         .asciz "db.foreign_recovery_debris"
 doc_chk_db_sidecars:        .asciz "db.sidecars"
 doc_chk_db_exists:          .asciz "db.exists"

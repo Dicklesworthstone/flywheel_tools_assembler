@@ -1655,7 +1655,10 @@ w_emit_schema_warn:
     add x2, sp, #48
     bl w_make_tmp_setup
     cbz x0, 9f
-    ADDR x9, SYM(g_ctx)
+    bl SYM(setup_db_spelled)
+    cbz x0, 1f
+    stp x19, x20, [sp, #48]
+1:  ADDR x9, SYM(g_ctx)
     ldr x21, [x9, #CTX_OUT_LEN]
     ADDR x0, w_s_sch_warn1
     mov x1, #w_s_sch_warn1_len
