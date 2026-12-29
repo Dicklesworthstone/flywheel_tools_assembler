@@ -4851,12 +4851,19 @@ s_db_is_aged:
     ldp x29, x30, [sp], #16
     ret
 
+RODATA
+s_shut_reads:       // those that change nothing, but take the locks for it
+    .byte CMD_STATS, CMD_STATUS, CMD_AUDIT_LOG, CMD_LABEL_LIST, CMD_WHERE, CMD_INFO, CMD_CONFIG_GET, CMD_CONFIG_LIST, 255
+TEXT
+.p2align 2
+
 // s_check_dirs_ok(x0 = SETUP *su, x1 = cmd_id): 0 if .beads & DB parent dir writable and sidecars/locks clean, else 1.
 s_check_dirs_ok:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str x1, [sp, #48]               // the command
     mov x19, x0                     // su
     ADDR x20, SYM(g_setup_cfg)      // cfg
     mov x22, #1                     // look at the files beside the database
@@ -4928,10 +4935,30 @@ s_check_dirs_ok:
     mov x21, #(31 | 32 | 64)        // missing DB with JSONL: jsonl-write + write/db-write + .br_recovery + openers + transition + has_jsonl + safe orphans
 3:  ldr w0, [x20, #SC_DIR_MODE]
     tst w0, #S_IWUSR
-    b.eq 9f
+    b.eq 32f
     ldr w0, [x20, #SC_DB_PAR_MODE]
     tst w0, #S_IWUSR
+    b.ne 35f
+32: ldr w0, [x19, #SU_HAS_DB]       // nobody may write in it: a command that only reads still can, where nothing has to be made
+    cbz w0, 9f
+    ldr x0, [x19, #SU_DB]
+    bl s_db_header_ver
+    cmp x0, #19
+    b.ne 9f
+    mov x1, #0
+    tbnz w21, #7, 34f               // it takes only the lease
+    ldr x0, [sp, #48]
+    ADDR x9, s_shut_reads
+33: ldrb w10, [x9], #1
+    cmp w10, #255
     b.eq 9f
+    cmp x10, x0
+    b.ne 33b
+    mov x1, #1
+34: mov x0, x19
+    bl SYM(file_shut_reads)
+    cbz x0, 9f
+35:
     ldp x0, x1, [x20, #SC_DIR_DEV]
     ldp x2, x3, [x20, #SC_DB_PAR_DEV]
     cmp x0, x2
@@ -5150,6 +5177,31 @@ FN(setup_db_setting)
     cset x0, ne
     ret
 END(setup_db_setting)
+
+// int64_t setup_db_name(STR *out): behind setup_settings: 1 if a setting names the database, by a name without a folder: br looks for it in the tracker's folder,
+// whatever metadata.json says. 0 if none names one, NOT_MINE if it may be elsewhere
+FN(setup_db_name)
+    ADDR x9, SYM(g_setup_cfg)
+    ldp x10, x11, [x9, #SC_DB_OV_P]
+    cbz x10, 8f
+    ldr x12, [x9, #SC_ENV_BEADS_CACHE]
+    cbnz x12, 7f
+    mov x12, #0
+1:  cmp x12, x11
+    b.hs 2f
+    ldrb w13, [x10, x12]
+    cmp w13, #'/'
+    b.eq 7f
+    add x12, x12, #1
+    b 1b
+2:  stp x10, x11, [x0]
+    mov x0, #1
+    ret
+7:  mov x0, #NOT_MINE
+    ret
+8:  mov x0, #0
+    ret
+END(setup_db_name)
 
 #define SO_FRAME (448 + STAT_STRUCT)
 s_setup_open_impl:
@@ -6304,10 +6356,33 @@ s_setup_open_impl:
     // 6a. SU_DB
     ldp x21, x22, [x20, #SC_DB_OV_P]
     cbz x21, .su_db_from_meta
-    // Relative config db: / BD_DB override (absolute rejected per setup.rt::database_name)
+    // db: / BD_DB: a whole path as it stands there, with the file beside it. In the tracker's own folder it's the same as its name alone
     ldrb w3, [x21]
     cmp w3, #'/'
-    b.eq .su_fail
+    b.ne 105f
+    mov x0, x21
+    mov x1, x22
+    bl s_dup_z
+    stp x0, x1, [x19, #SU_DB]
+    add x2, sp, #112
+    add x3, sp, #128
+    bl s_split_parent_file
+    cbz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+    cbz x1, .su_fail                // a file in "/"
+    bl s_dup_z
+    add x1, sp, #448
+    bl SYM(sys_stat)
+    cbnz x0, 13f
+    add x9, sp, #448
+    LOAD_DEV_INO x4, x5, x9
+    ldp x6, x7, [x20, #SC_DIR_DEV]
+    cmp x4, x6
+    b.ne 13f
+    cmp x5, x7
+    b.ne 13f
+    ldp x21, x22, [sp, #128]
+105:
     // Join onto canonical SU_DIR (matching br's canonical beads_dir.join(db_val))
     ldr x0, [x19, #SU_DIR]
     add x1, sp, #144
@@ -6320,7 +6395,7 @@ s_setup_open_impl:
     mov x3, x22
     add x4, x19, #SU_DB
     bl s_path_join
-    // Split parent/file and verify parent dir exists
+13: // Split parent/file and verify parent dir exists
     ldp x0, x1, [x19, #SU_DB]
     add x2, sp, #112                // parent STR
     add x3, sp, #128                // file STR
@@ -6817,7 +6892,13 @@ s_setup_open_impl:
     mov x0, x19
     mov x1, x21
     bl s_check_dirs_ok
+    cbnz x0, 21f
+    bl SYM(file_is_shut)
     cbz x0, .su_ok
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_ok
+    b .su_fault_dirs                // a .sync.lock that has to be made
+21:
     ldrb w1, [x20, #SC_EMIT_FAULT]
     cbz w1, .su_fail
     mov x0, x19
@@ -6875,13 +6956,29 @@ s_setup_open_impl:
     tst w9, #S_IWUSR
     b.ne 3f
 2:  orr x3, x3, #8                  // FSF_DIR_UNWRITABLE
-3:  mov x0, x19
+3:  mov x24, x3
+    cmp x21, #CMD_STATS
+    b.eq 31f
+    cmp x21, #CMD_STATUS
+    b.eq 31f
+    cmp x21, #CMD_AUDIT_LOG
+    b.eq 31f
+    cmp x21, #CMD_LABEL_LIST
+    b.ne 32f
+31: mov x0, x21
+    bl s_cmd_is_pure_read           // with some options these take only the lease
+    cbnz x0, 32f
+    orr x24, x24, #256              // FSF_LOCKS
+32: mov x3, x24
+    mov x0, x19
     mov x1, x21
     mov x2, x22
     bl SYM(file_setup_fault)
     cmp x0, #2
     b.eq .su_heal_nodb
-    b .su_fail
+    cbnz x0, .su_fail
+    bl SYM(file_is_shut)
+    cbz x0, .su_fail
 
 .su_ok:                             // `br` rebuilds a database of an older schema, then makes the database of the file, or takes a changed file over
     ADDR x9, SYM(g_ctx)
@@ -7674,7 +7771,29 @@ s_setup_open_impl:
     cbnz w9, .su_fail
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
-    mov x0, #-AT_ENOENT
+    ldr x27, [x9, #CTX_FLAGS]
+    mov x0, #L_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    mov x1, x0
+    mov x0, #CMD_SHOW
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x27, [x9, #CTX_FLAGS]
+    cbnz x0, .su_fail
+    ldr w9, [x28, #L_NWORDS]
+    cbnz w9, 1f
+    mov x0, x19                     // without an id it asks for that before it reads the file
+    add x1, sp, #144
+    bl SYM(touched_id)
+    tbnz x0, #63, .su_fail
+    cbnz x0, 1f
+    ADDR x0, su_ids
+    ADDR x1, su_no_ids
+    mov x2, #su_no_ids_len
+    bl SYM(error_validation)
+    b .su_keep_fault
+1:  mov x0, #-AT_ENOENT
     add x1, sp, #144
     bl SYM(error_os)
     cbnz x0, .su_fail
@@ -8270,6 +8389,8 @@ TEXT_LIT err_jsonl_leaf_pre,  "JSONL source leaf for "
 TEXT_LIT err_leaf_sym,        " must not be a symlink"
 TEXT_LIT err_colon_sp,        ": "
 TEXT_LIT s_desc_mid,          " sha256="
+su_ids: .asciz "ids"
+TEXT_LIT su_no_ids, "no issue IDs provided and no last-touched issue"
 s_role_db_auth:               .asciz "database-authority"
 s_role_ext_path:              .asciz "external-path"
 TEXT_LIT err_sym_arrow,       " -> "

@@ -31,6 +31,7 @@ ones by title, and its length, and then the order of the lines in issues.jsonl i
 """
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -57,8 +58,8 @@ TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitign
 ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)")     # a process and its time in the name of a file, a file's age, a run of doctor
-HASH = re.compile(r'("(?:content_hash|plan_sha256)":"|\bplan_sha256=|--expect-plan-sha256 )[0-9a-f]{64}')          # over this run's dates, and over the inode of the file
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
+HASH = re.compile(r'("(?:content_hash|plan_sha256|(?:expected_)?(?:export_hash|metadata|blocked_cache)_payload_sha256|stable_metadata":\{"rows":\d+,"payload_sha256)":"|\bplan_sha256=|--expect-plan-sha256 )[0-9a-f]{64}')          # over this run's dates, over the inode of the file, and over rows whose order is chance: br differs from itself in them
 STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
@@ -204,11 +205,21 @@ def compare(port, words, base):
             runs.append([])
         else:
             runs[-1].append(word)
-    said, left = {}, {}
+    said, left, own = {}, {}, set()
 
     def mask(value):
-        out = LOCK.sub(r"\1HASH", HASH.sub(r"\1HASH", STAMP.sub("STAMP", NOW.sub("NOW", str(value)))))
+        out = str(value)
+        for digest in own:
+            out = out.replace(digest, "IDENTITY")
+        out = LOCK.sub(r"\1HASH", HASH.sub(r"\1HASH", STAMP.sub("STAMP", NOW.sub("NOW", out))))
         return out.replace(str(base / "at"), "PLACE")
+
+    def identities(beads):
+        # br's identity of a file is the digest of its path, device and number: each side has to say that of its own files
+        for path in (beads, beads / "issues.jsonl", beads / "beads.db"):
+            if path.exists():
+                at = path.stat()
+                own.add(hashlib.sha256(json.dumps([os.path.realpath(path), [at.st_dev, at.st_ino]], separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())
 
     for side, program in (("br", shutil.which("br")), ("port", port)):
         place = base / "at" / "w"      # the same path for both, one behind the other: br's words can hold a digest of it
@@ -268,8 +279,11 @@ def compare(port, words, base):
         for words_first in first:
             subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
         said[side] = []
+        own.clear()
         for run in runs:
+            identities(place / ".beads")
             done = subprocess.run([program, *run], cwd=place, env=here, capture_output=True, text=True, errors="replace", timeout=60)
+            identities(place / ".beads")
             said[side].append((done.returncode, mask(done.stdout), LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
         for lock in held:
             lock.close()

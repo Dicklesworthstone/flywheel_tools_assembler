@@ -846,7 +846,9 @@ FN(store_ready)
     cbnz x9, 9f                     // two keys for it, and which one `br` takes is chance. Else the command says it (config_refused)
 85: mov x0, #0
     b 10f
-95: mov x0, x20
+95: bl SYM(file_is_shut)
+    cbnz x0, 9f                     // br writes into the database's own file, and the port puts a new one in its place
+    mov x0, x20
     bl SYM(autosync_skips)
     cbnz x0, 8b                     // somebody else has .sync.lock
     ADDR x9, SYM(rw_need_import)

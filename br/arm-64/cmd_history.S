@@ -209,7 +209,6 @@ hs_s_redirect:      .asciz "redirect"
 hs_s_recovery:      .asciz ".br_recovery"
 hs_s_hist_dir:      .asciz ".br_history"
 hs_s_meta_json:     .asciz "metadata.json"
-hs_s_cfg_yaml:      .asciz "config.yaml"
 hs_s_beads_db:      .asciz "beads.db"
 hs_s_issues_jsonl:  .asciz "issues.jsonl"
 hs_s_beads_jsonl:   .asciz "beads.jsonl"
@@ -225,8 +224,6 @@ hs_s_protected:     .asciz "protected"
 hs_s_raw_sha256:    .asciz "raw_sha256"
 hs_s_database:      .asciz "database"
 hs_s_jsonl_export:  .asciz "jsonl_export"
-hs_s_lock_timeout:  .asciz "lock_timeout"
-hs_s_db_key:        .asciz "db"
 hs_s_pend1:         .ascii "sync_merge_pending_v1"
 hs_s_pend2:         .ascii "sync_merge_pending_v2"
 
@@ -1322,7 +1319,19 @@ hs_check_no_redirect:
     add sp, sp, #(48 + STAT_STRUCT)
     ret
 
-// hs_discover(HX *hx) -> 0 ok, NOT_MINE if unsupported env/worktree/redirect/db, or br exit status (2/7) after error
+// hs_needs_db(HX *) -> 1 if the command takes the locks of the database, 0 if it only reads the folder of the backups
+.p2align 2
+hs_needs_db:
+    ldr x9, [x0, #HX_CMD]
+    mov x0, #1
+    cmp x9, #CMD_HISTORY_RESTORE
+    b.eq 1f
+    cmp x9, #CMD_HISTORY_PRUNE
+    b.eq 1f
+    mov x0, #0
+1:  ret
+
+// hs_discover(HX *hx) -> 0 ok, NOT_MINE if unsupported env/db, or br exit status (2/7) after error
 .p2align 2
 hs_discover:
     sub sp, sp, #(224 + STAT_STRUCT)
@@ -1343,10 +1352,10 @@ hs_discover:
     // [sp, #224..]:    STAT_STRUCT
     mov x19, x0                     // hx
 
-    // Check env overrides: if CLI --db, BEADS_DIR, BD_DB, BD_DATABASE, BEADS_DB, BEADS_CACHE_DIR are set -> handle or NOT_MINE
+    // Check env overrides: if CLI --db, BEADS_DIR, BD_DB, BD_DATABASE, BEADS_DB, BEADS_CACHE_DIR are set
     mov w0, #OPT_DB
     bl SYM(line_global)
-    cbnz x0, .hd_not_mine           // --db override: defer cleanly if exotic
+    cbnz x0, .hd_other
     ADDR x0, hs_env_beads_dir
     bl SYM(env_find)
     cbz x0, 1f
@@ -1357,27 +1366,30 @@ hs_discover:
     add x2, sp, #80
     bl hs_trim_ascii
     ldr x9, [sp, #88]
-    cbnz x9, .hd_not_mine
+    cbnz x9, .hd_other
 1:  ADDR x0, hs_env_bd_db
     bl SYM(env_find)
     cbz x0, 2f
     ldrb w9, [x0]
-    cbnz w9, .hd_not_mine
+    cbnz w9, .hd_other
 2:  ADDR x0, hs_env_bd_database
     bl SYM(env_find)
     cbz x0, 3f
     ldrb w9, [x0]
-    cbnz w9, .hd_not_mine
+    cbnz w9, .hd_other
 3:  ADDR x0, hs_env_beads_db
     bl SYM(env_find)
     cbz x0, 4f
     ldrb w9, [x0]
-    cbnz w9, .hd_not_mine
+    cbnz w9, .hd_other
 4:  ADDR x0, hs_env_beads_cache
     bl SYM(env_find)
     cbz x0, 5f
     ldrb w9, [x0]
-    cbnz w9, .hd_not_mine
+    cbz w9, 5f
+    mov x0, x19
+    bl hs_needs_db                  // that folder is the database's alone
+    cbnz x0, .hd_other
 
 5:  // Canonicalize "." -> absolute cwd in [sp, #64..79]
     ADDR x0, hs_s_dot
@@ -1403,7 +1415,7 @@ hs_discover:
     bl hs_path_join_c
     ldr x0, [sp, #96]
     bl hs_stat_reg_follow
-    cbnz x0, .hd_not_mine
+    cbnz x0, .hd_other
     b .hd_found_dir
 
 .hd_try_under:
@@ -1421,7 +1433,7 @@ hs_discover:
     bl hs_path_join_c
     ldr x0, [sp, #96]
     bl hs_stat_reg_follow
-    cbnz x0, .hd_not_mine
+    cbnz x0, .hd_other
 
     // Step up to parent
     cmp x21, #MAX_DEPTH
@@ -1444,7 +1456,7 @@ hs_discover:
     add x0, sp, #80
     add x1, x19, #(HX_SETUP + SU_DIR)
     bl hs_check_no_redirect
-    cbnz x0, .hd_not_mine
+    cbnz x0, .hd_other
     // Canonicalize beads_dir into HX_CANON_DIR
     ldr x0, [x19, #(HX_SETUP + SU_DIR)]
     add x1, x19, #HX_CANON_DIR
@@ -1513,49 +1525,32 @@ hs_discover:
     stp x0, x1, [sp, #200]
 
 .hd_read_cfg:
-    // Parse <SU_DIR>/config.yaml if present (for db: or lock_timeout:)
-    add x0, x19, #(HX_SETUP + SU_DIR)
-    ADDR x1, hs_s_cfg_yaml
-    add x2, sp, #96
-    bl hs_path_join_c
-    ldr x0, [sp, #96]
-    add x1, sp, #112
-    bl hs_read_file_all
-    cmn x0, #E_NOENT
-    b.eq .hd_paths
-    tbnz x0, #63, .hd_not_mine
-    ldp x0, x1, [sp, #112]
-    add x2, sp, #152                // YAML_NODE (32B)
-    bl SYM(yaml_parse)
+    // The settings. What they say of the output isn't for this command
+    ADDR x24, SYM(g_ctx)
+    ldr x20, [x24, #CTX_OUT_LEN]
+    ldr x21, [x24, #CTX_FLAGS]
+    ldp x22, x23, [x24, #CTX_NOTE]
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    ldr x1, [x19, #(HX_SETUP + SU_DIR)]
+    bl SYM(setup_settings_of)
+    str x20, [x24, #CTX_OUT_LEN]
+    str x21, [x24, #CTX_FLAGS]
+    stp x22, x23, [x24, #CTX_NOTE]
     cbnz x0, .hd_not_mine
-    add x0, sp, #152
-    add x1, sp, #216                // YAML_KV **
-    bl SYM(yaml_flatten)
-    mov x22, x0                     // count
-    ldr x23, [sp, #216]             // kv ptr
-    mov x24, #0
-11: cmp x24, x22
-    b.hs .hd_paths
-    ldp x0, x1, [x23, #YKV_KEY]
-    ADDR x2, hs_s_db_key
-    bl hs_str_eq_c
-    cbnz x0, .hd_not_mine           // custom db: in config.yaml -> defer safely
-    ldp x0, x1, [x23, #YKV_KEY]
-    ADDR x2, hs_s_lock_timeout
-    bl hs_str_eq_c
-    cbz x0, 12f
-    ldp x0, x1, [x23, #YKV_VAL]
-    add x2, sp, #96
-    bl hs_trim_ascii
-    ldp x0, x1, [sp, #96]
-    add x2, x19, #HX_LOCK_TO
-    bl hs_parse_u64_exact
-    cbnz x0, 12f
-    mov x9, #1
-    str x9, [x19, #HX_HAS_LOCK_TO]
-12: add x23, x23, #YKV_SIZE
-    add x24, x24, #1
-    b 11b
+    mov x0, x19
+    bl hs_needs_db
+    cbz x0, 11f
+    add x0, sp, #96
+    bl SYM(setup_db_name)
+    tbnz x0, #63, .hd_not_mine
+    cbz x0, 11f
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [sp, #184]
+11:
+    add x0, x19, #HX_LOCK_TO
+    bl SYM(setup_lock_timeout)
+    str x0, [x19, #HX_HAS_LOCK_TO]
 
 .hd_paths:
     // Resolve SU_DB: if meta_db starts with '/', use directly; else <SU_DIR>/<meta_db>
@@ -1640,6 +1635,69 @@ hs_discover:
 .hd_ok:
     mov x0, #0
     b .hd_ret
+.hd_other:
+    // Somebody names the tracker or its database: found as for every other command, which says nothing
+    ADDR x24, SYM(g_ctx)
+    ldr x20, [x24, #CTX_OUT_LEN]
+    ldr x21, [x24, #CTX_FLAGS]
+    ldp x22, x23, [x24, #CTX_NOTE]
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #216]
+    bl SYM(setup_open_base)
+    str x20, [x24, #CTX_OUT_LEN]
+    str x21, [x24, #CTX_FLAGS]
+    stp x22, x23, [x24, #CTX_NOTE]
+    cbnz x0, .hd_not_mine
+    ldr x20, [sp, #216]
+    ldp x9, x10, [x20, #SU_DIR]
+    stp x9, x10, [x19, #(HX_SETUP + SU_DIR)]
+    ldp x9, x10, [x20, #SU_DB]
+    stp x9, x10, [x19, #(HX_SETUP + SU_DB)]
+    ldp x9, x10, [x20, #SU_JSONL]
+    stp x9, x10, [x19, #(HX_SETUP + SU_JSONL)]
+    ldr x0, [x19, #(HX_SETUP + SU_DIR)]
+    add x1, x19, #HX_CANON_DIR
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .hd_not_mine
+    // `br` goes on with the folder's real path; a file inside it is named by that, too
+    ldp x20, x21, [x19, #(HX_SETUP + SU_DIR)]
+    ldp x9, x10, [x19, #HX_CANON_DIR]
+    stp x9, x10, [x19, #(HX_SETUP + SU_DIR)]
+    ldp x22, x23, [x19, #(HX_SETUP + SU_JSONL)]
+    cmp x23, x21
+    b.ls 12f
+    ldrb w9, [x22, x21]
+    cmp w9, #'/'
+    b.ne 12f
+    mov x9, #0
+11: ldrb w10, [x22, x9]
+    ldrb w11, [x20, x9]
+    cmp w10, w11
+    b.ne 12f
+    add x9, x9, #1
+    cmp x9, x21
+    b.lo 11b
+    ldp x0, x1, [x19, #HX_CANON_DIR]
+    add x2, x22, x21
+    add x2, x2, #1
+    sub x3, x23, x21
+    sub x3, x3, #1
+    add x4, x19, #(HX_SETUP + SU_JSONL)
+    bl hs_path_join
+    b 13f
+12: ldrb w9, [x22]
+    cmp w9, #'/'
+    b.ne .hd_not_mine
+13:
+    add x0, x19, #(HX_SETUP + SU_DIR)
+    ADDR x1, hs_s_hist_dir
+    add x2, x19, #HX_HIST_DIR
+    bl hs_path_join_c
+    add x0, x19, #HX_LOCK_TO
+    bl SYM(setup_lock_timeout)
+    str x0, [x19, #HX_HAS_LOCK_TO]
+    b .hd_ok
 .hd_not_mine:
     mov x0, #NOT_MINE
 .hd_ret:
@@ -7582,7 +7640,13 @@ FN(cmd_history)
 7:  mov x0, x19
     bl hs_cmd_restore
     b .ch_ret
-8:  mov x0, x19
+8:  add x0, x19, #HX_SETUP           // it opens the database before it deletes anything
+    sub sp, sp, #16
+    mov x1, sp
+    bl SYM(file_lease_refused)
+    add sp, sp, #16
+    cbnz x0, .ch_not_mine
+    mov x0, x19
     bl hs_cmd_prune
     b .ch_ret
 

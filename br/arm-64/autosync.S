@@ -93,6 +93,17 @@ as_kind:
 9:  ldp x29, x30, [sp], #48
     ret
 
+// int64_t autosync_due(void): 1 if `br` looks at the start of this command whether issues.jsonl has changed, else 0
+FN(autosync_due)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl as_kind
+    cmp x0, #0
+    cset x0, ne
+    ldp x29, x30, [sp], #16
+    ret
+END(autosync_due)
+
 // int64_t autosync_skips(const SETUP *): asked where an import is due before the command. 1 if `br` leaves it out, since somebody else has
 // the lock: then setup_no_auto_import() says so from now on. Else 0
 FN(autosync_skips)

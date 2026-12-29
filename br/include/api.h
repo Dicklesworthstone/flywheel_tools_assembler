@@ -55,6 +55,7 @@ int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an exp
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
 int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for a folder that is known, quietly: 1: error_words says why */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
+int64_t setup_db_name(STR *out);                                 /* 1 if that is a name in the tracker's folder, 0 if none names one, NOT_MINE if it may be elsewhere */
 int64_t setup_follow_redirects(const char *path, uint64_t path_n, STR *out); /* follows .beads/redirect chains (<=10 hops, cycle check); 1 ok, 0 err */
 int64_t setup_cmd_is_routed(int64_t cmd_id);                     /* 1 if command follows routes.jsonl / mayor/town.json, else 0 */
 int64_t setup_cmd_opens_storage(int64_t cmd_id);                 /* 1 if setup_open makes a database for this command where only issues.jsonl is there (write_makes_db), else 0 */
@@ -393,6 +394,7 @@ void fault_keep(int64_t status, uint64_t out_len);               /* errors.S: th
 void out_taken(uint64_t out_len, STR *text);                     /* errors.S: what was put out since then, as a text of its own */
 int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl with its folder's whole name, as br's errors say it. 0 or NOT_MINE */
 int64_t autosync_skips(const SETUP *setup);                      /* autosync.S: 1 if .sync.lock is somebody else's, so that `br` leaves its import out */
+int64_t autosync_due(void);                                      /* autosync.S: 1 if `br` looks at issues.jsonl at the start of this command */
 int64_t autosync_settle(uint64_t status);                        /* main.S, at the end: the lock's file. 0 or NOT_MINE */
 void setup_leave_import(void);                                   /* setup.S: as with --no-auto-import from here on */
 uint64_t import_locks(const SETUP *setup);                    /* write.S: HOLD_* for an import before a command */
@@ -456,6 +458,12 @@ void hold_drop(HOLD *hold);
 int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra); /* preflight lock/folder/recovery fault via fault_keep; 1 if kept, 0 if untouched */
 int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readable regular orphan DB sidecars to .br_recovery/<name>.orphaned-sidecar when DB is absent; 0 ok, -1 if .br_recovery blocks */
 int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg); /* 1 + "Configuration error: ..." if .br-jsonl-write-*.lock is unsafe/unwritable, else 0 */
+int64_t file_shut_reads(const SETUP *setup, uint64_t locks);     /* file.S: 1 if a command that writes nothing goes on in a folder that nobody may write in */
+int64_t file_family_refused(const STR *folder, const STR *db, STR *said); /* 1 + br's message if it can't have this database's lock, else 0 */
+int64_t file_is_shut(void);                                      /* 1 if this one does */
+int64_t file_unread(SETUP *setup);                               /* file.S: 1 if info, where and config may not look into the database: the warning is out. 0, NOT_MINE */
+int64_t file_lease_refused(const SETUP *setup, STR *out_msg);    /* 1 + the words behind "Configuration error: " if br can't have the lease of a database of version 19; 2 if it stops; 3 + the words behind "Database error: " if the index of its WAL is shut; else 0 */
+int64_t file_wal_shut(const SETUP *setup);                      /* 1 if its owner may not write the WAL */
 int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if br can't lock the database file itself, else 0 */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
 int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
@@ -599,6 +607,7 @@ extern struct { uint64_t n; STR first; } g_je_unread;            /* .. and how m
 extern uint64_t g_heal_left;                                     /* heal.S: 1 a database of an older schema is as it was, and br's words aren't ported */
 int64_t recover_ours(const char *db, size_t n);                  /* recover.S: 0 if the engine's two files beside this database name another one */
 int64_t recover_unable(const char *db, size_t n, STR *said);      /* recover.S: 1 if br can't open this database because of its other names */
+int64_t wal_loose(const STR *db, STR *words);                    /* wal.S: 1 and br's words if a namespace sidecar may be read by more people than the database */
 int64_t wal_marked(const char *db, size_t n);                    /* wal.S: 1 if the engine has looked through this database before */
 int64_t error_jsonl(const STR *file, const STR *path, uint64_t use_preflight); /* jsonlerr.rt: diagnose issues.jsonl error and emit it, or NOT_MINE. With JE_CHECK of page.h: 0 if there is none */
 int64_t date_read_loose(const uint8_t *p, uint64_t n, DATE *out);  /* as date_read, and each other form that chrono takes. For where date_read says no */
@@ -629,6 +638,12 @@ int64_t sys_pipe(int32_t fds[2]);
 int64_t sys_poll(void *fds, uint64_t n, int64_t milliseconds);
 int64_t sys_wait(int64_t pid, int32_t *status, uint64_t how);    /* how: 0, or WAIT_NOHANG */
 int64_t sys_kill(int64_t pid, uint64_t signal);
+void sys_pipe_signal(uint64_t ignore);                           /* 1: a write that nobody reads gives -EPIPE; 0: SIGPIPE ends us */
+void files_begin(void);                                          /* process.S: a closed file of 0 to 2 becomes /dev/null */
+int64_t folder_gone(uint64_t is_sync);                           /* 0; br's error if the working folder was deleted and it asks for it; or NOT_MINE */
+int64_t answer_out(const uint8_t *text, uint64_t n, int64_t status, uint64_t is_page);   /* to standard output: the status to end with */
+void run_abort(void);                                            /* as Rust ends where it can't print. Doesn't return */
+void usage_name(STR *text);                                      /* "Usage: br" with the name that we were called by */
 
 /* panel.S: what br draws at a terminal: styled texts, panels and tables, as rich_rust 0.2.3 does. Styles (ST_*), TXT, COL and TABLE are in
  * panel.h. All of it goes to the out buffer. Call rich_mode first: without it nothing has a color. */
@@ -793,6 +808,13 @@ SETUP *open_tracker(void);                                       /* whose databa
 int64_t damage_open_failed(SETUP *setup, uint64_t flags);        /* behind a db_open or store_ready that failed: finds out why */
 int64_t damage_btree_page_err(const DB *db, uint32_t page, uint64_t is_index);
 int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   /* walks the whole tree for the first fault */
+/* ixcheck.S: `br doctor`'s integrity checks. DDB is ddb.h's */
+int64_t rows_slot(void *dtbl);                                   /* DTBL of ddb.h: rows of `comments` and `events` without the slot of the row number get it. 0 or NOT_MINE */
+int64_t issues_known(const void *ddb, uint32_t version);         /* 1 if `issues` has no column but br's own, and since schema 13 in their order */
+int64_t null_count(void *ddb, const char *table, const char *column);   /* how many rows have a NULL there; 0 if there is no such column. NOT_MINE: the statement isn't understood */
+int64_t index_check(const void *ddb, STR *said);                /* 0 sound; 1 the engine finds a fault, in its words; 2 only sqlite3 may; or NOT_MINE */
+uint64_t index_fault_text(const STR *said, STR *out);           /* 1 a warning, 2 an error, and br's message */
+uint64_t page_is_counted(const uint8_t *page, uint64_t head, uint64_t usable);   /* 1 if every byte of it is used once or counted as lost */
 int64_t damage_import_page_err_any(const DB *db);                /* like damage_import_page_err, for both read-only and write under locks */
 int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B-tree page error under HOLD_TWO (non-LATE roots + CMD_Q) */
 int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
@@ -811,6 +833,7 @@ int64_t rows_check_labels_corrupt(void);                         /* rows.S: 0, o
 /* heal.S: databases of older schemas */
 int64_t heal_startup(SETUP *setup, int64_t emit_fault);          /* 0 go on, 1 go on as with --no-db, NOT_MINE */
 int64_t heal_on_dir_fail(SETUP *setup, int64_t emit_fault);
+int64_t heal_observed(SETUP *setup, uint32_t *found);                /* 0: an older schema that opens; NOT_MINE. Says nothing */
 int64_t heal_open_any_schema(const char *path, DB *out);         /* reads only, and changes nothing. 0 or NOT_MINE */
 int64_t schema_text_odd(const uint8_t *text, uint64_t len);     /* db.S: 1 where a text of the schema has the word "without" or "virtual" */
 int64_t heal_schema_opens(DB *db);                               /* 0 if br's engine can read each row of the schema. NOT_MINE otherwise, or if that isn't sure */

@@ -20,7 +20,8 @@
 #define WH_RANK (WH_TMP + 32)          // u64: which of its three names the prefix in `config` has
 #define WH_STORED (WH_RANK + 16)       // STR, and whether the database is open
 #define WH_DATABASE (WH_STORED + 16)
-#define WH_SIZE (WH_DATABASE + DB_SIZE)
+#define WH_UNREAD (WH_DATABASE + DB_SIZE)   // u64: 1 if br reads nothing in the database, and has said why
+#define WH_SIZE (WH_UNREAD + 16)
 #define SAYS 5
 
 // How each of them is said: in JSON, in plain text, in the panel
@@ -120,9 +121,20 @@ FN(cmd_where)
     mov x0, x19
     bl wh_ro_lock_fault
     b 9f
-05: add x0, x19, #WH_SETUP
+05: ldr w9, [x19, #(WH_SETUP + SU_HAS_DB)]
+    cbz w9, 06f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 06f
+    add x0, x19, #WH_SETUP
+    bl SYM(file_unread)
+    str x0, [x19, #WH_UNREAD]
+    tbnz x0, #63, 9f
+    cbnz x0, 07f
+06: add x0, x19, #WH_SETUP
     bl SYM(read_watch)
-    mov x0, x19
+07: mov x0, x19
     bl wh_places
     cbnz x0, 9f
     mov x0, x19
@@ -266,6 +278,10 @@ wh_ro_lock_fault:
     cbz x20, 9f
     ldr x21, [x19, #(WH_SETUP + SU_DIR + 8)]
     cbz x21, 9f
+    add x0, x19, #WH_SETUP
+    add x1, sp, #48
+    bl SYM(file_lease_refused)
+    cbnz x0, 9f
     ldr x9, [x19, #(WH_SETUP + SU_JSONL)]
     cbz x9, 9f
     mov x0, x20
@@ -840,6 +856,8 @@ wh_open:
     mov x19, x0
     ldr w9, [x19, #(WH_SETUP + SU_HAS_DB)]
     cbz w9, 8f
+    ldr x9, [x19, #WH_UNREAD]
+    cbnz x9, 8f
     mov x9, #1
     str x9, [x19, #(WH_RANK + 8)]
     add x0, x19, #WH_SETUP

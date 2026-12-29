@@ -5280,3 +5280,333 @@
 @slote7 -- label add zz-2 new
 @slote7 -- delete zz-2 --force
 @slote7 -- reopen zz-3 + comments add zz-3 -m again --author bob + sync --flush-only --force
+
+# folders and files that nobody may write, an index of the WAL that is too short, and what `doctor` says of indexes
+@shutd --db --after --mode .beads=555
+@shutshm --db --after --mode .beads/beads.db-shm=444
+@shutwal --db --after --mode .beads/beads.db-wal=444
+@shutgate --db --after --mode .beads/beads.db-fsqlite-ns-gate=444
+@shutuse --db --after --mode .beads/beads.db-fsqlite-ns-use=444
+@shortshm --db --after --put .beads/beads.db-shm=x
+@ixnarrow --db --sql "PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql='CREATE INDEX idx_issues_status ON issues(status) WHERE priority=1' WHERE name='idx_issues_status'"
+@ixmine --db --sql "CREATE INDEX mine ON issues(title DESC, priority) WHERE status='open' OR assignee IS NOT NULL"
+@ixcoll --db --sql "CREATE INDEX mine ON issues(title COLLATE NOCASE)"
+@ixexpr --db --sql "CREATE INDEX mine ON issues(lower(title))"
+@ixtable --db --sql "CREATE TABLE mine(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c UNIQUE); INSERT INTO mine VALUES(1,'x',2),(2,'y',NULL),(3,'z',NULL)"
+@ixview --db --sql "CREATE VIEW mine AS SELECT id FROM issues"
+@freed --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); DROP TABLE mine"
+@shutd -- list --json
+@shutd -- show zz-1
+@shutd -- stats --json
+@shutd -- sync --status --json
+@shutd -- config list --json
+@shutd -- config get issue_prefix
+@shutd -- where --json
+@shutd -- info --json
+@shutd -- audit log zz-2 --json
+@shutd -- label list zz-1
+@shutd -- history prune
+@shutd -- history list
+@shutd -- doctor --quick
+@shutd -- doctor --json
+@shutshm -- list --json
+@shutshm -- show zz-1
+@shutshm -- stats --json
+@shutshm -- sync --status --json
+@shutshm -- config list --json
+@shutshm -- config get issue_prefix
+@shutshm -- audit log zz-2 --json
+@shutshm -- label list zz-1
+@shutshm -- history list
+@shutshm -- update zz-1 --priority 3 --json
+@shutshm -- doctor --quick
+@shutshm -- doctor --json
+@shutwal -- list --json
+@shutwal -- show zz-1
+@shutwal -- sync --status --json
+@shutwal -- config list --json
+@shutwal -- config get issue_prefix
+@shutwal -- history prune
+@shutwal -- history list
+@shutwal -- update zz-1 --priority 3 --json
+@shutwal -- doctor --quick
+@shutwal -- doctor --json
+@shutgate -- list --json
+@shutgate -- config list --json
+@shutgate -- config get issue_prefix
+@shutgate -- history list
+@shutgate -- update zz-1 --priority 3 --json
+@shutgate -- doctor --quick
+@shutuse -- list --json
+@shutuse -- config list --json
+@shutuse -- config get issue_prefix
+@shutuse -- history list
+@shutuse -- update zz-1 --priority 3 --json
+@shutuse -- doctor --quick
+@shortshm -- list --json
+@shortshm -- show zz-1
+@shortshm -- stats --json
+@shortshm -- sync --status --json
+@shortshm -- config list --json
+@shortshm -- config get issue_prefix
+@shortshm -- where --json
+@shortshm -- info --json
+@shortshm -- audit log zz-2 --json
+@shortshm -- label list zz-1
+@shortshm -- history prune
+@shortshm -- history list
+@shortshm -- update zz-1 --priority 3 --json
+@shortshm -- doctor --quick
+@shortshm -- doctor --json
+@ixnarrow -- doctor
+@ixnarrow -- doctor --quick
+@ixnarrow -- list --json
+@ixmine -- list --json
+@ixmine -- update zz-1 --priority 3 --json
+@ixcoll -- list --json
+@ixcoll -- update zz-1 --priority 3 --json
+@ixexpr -- list --json
+@ixexpr -- update zz-1 --priority 3 --json
+@ixtable -- list --json
+@ixtable -- update zz-1 --priority 3 --json
+@ixview -- doctor
+@ixview -- doctor --json
+@ixview -- doctor --quick
+@ixview -- list --json
+@ixview -- update zz-1 --priority 3 --json
+@freed -- doctor
+@freed -- doctor --json
+@freed -- doctor --quick
+@freed -- list --json
+@freed -- update zz-1 --priority 3 --json
+
+# doctor beside lines that are no valid issue, sidecars whose mode the engine refuses, and a database that the settings name
+@badid --db --later '"id":"zz-1"=>"id":"zz 1"'
+@badline --db --later-add '{"id":"zz-9","title":"x"}'
+@badjson --db --later-add '{"id":'
+@badtitle --db --later '"First thing"=>""'
+@badtwice --db --later '"id":"zz-3"=>"id":"zz-1"'
+@badprio --db --later '"priority":1=>"priority":9'
+@badstat --db --later '"status":"open"=>"status":""'
+@badmark --db --later-add '<<<<<<< HEAD'
+@badcomment --db --later '"text":"hello"=>"text":""'
+@badnbsp --db --later-add ' '
+@loosegate --db --after --mode .beads/beads.db-fsqlite-ns-gate=664
+@looseuse --db --after --mode .beads/beads.db-fsqlite-ns-use=664
+@loosetwo --db --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=604
+@loosebound --db --after --mode .beads/beads.db=664 --mode .beads/beads.db-fsqlite-ns-use=664
+@namedsame --put '.beads/config.yaml=issue_prefix: zz\ndb: beads.db\n' --db
+@named --put '.beads/config.yaml=issue_prefix: zz\ndb: other.db\n' --db
+@namedmeta --put '.beads/config.yaml=issue_prefix: zz\ndb: beads.db\n' --put '.beads/metadata.json={"database":"x.db","jsonl_export":"issues.jsonl"}' --db
+@namedbad --put '.beads/config.yaml=db: [1\n'
+@badid -- doctor
+@badid -- doctor --json
+@badid -- doctor --quick
+@badline -- doctor
+@badline -- doctor --json
+@badline -- doctor --quick
+@badjson -- doctor
+@badjson -- doctor --json
+@badjson -- doctor --quick
+@badtitle -- doctor
+@badtitle -- doctor --json
+@badtitle -- doctor --quick
+@badtwice -- doctor
+@badtwice -- doctor --json
+@badtwice -- doctor --quick
+@badprio -- doctor
+@badprio -- doctor --json
+@badprio -- doctor --quick
+@badstat -- doctor
+@badstat -- doctor --json
+@badstat -- doctor --quick
+@badmark -- doctor
+@badmark -- doctor --json
+@badmark -- doctor --quick
+@badcomment -- doctor --quick
+@badnbsp -- doctor --quick
+@loosegate -- doctor
+@loosegate -- doctor --json
+@loosegate -- doctor --quick
+@loosegate -- list --json
+@looseuse -- doctor
+@looseuse -- doctor --json
+@looseuse -- doctor --quick
+@looseuse -- list --json
+@loosetwo -- doctor
+@loosetwo -- doctor --json
+@loosetwo -- doctor --quick
+@loosetwo -- list --json
+@loosebound -- doctor
+@loosebound -- doctor --json
+@loosebound -- doctor --quick
+@loosebound -- list --json
+@namedsame -- doctor
+@namedsame -- doctor --json
+@namedsame -- doctor --quick
+@namedsame -- history list
+@namedsame -- history list --json
+@namedsame -- history prune
+@named -- doctor
+@named -- doctor --json
+@named -- doctor --quick
+@named -- history list
+@named -- history list --json
+@named -- history prune
+@namedmeta -- doctor
+@namedmeta -- doctor --json
+@namedmeta -- doctor --quick
+@namedmeta -- history list
+@namedmeta -- history list --json
+@namedmeta -- history prune
+@namedbad -- doctor
+@namedbad -- doctor --json
+@namedbad -- doctor --quick
+
+# sync --reconcile --dry-run beside older schemas, sidecars that others may read, and no issues.jsonl
+@v16 --db --sql 'PRAGMA user_version=16'
+@v0 --db --sql 'PRAGMA user_version=0'
+@v16more --db --sql "UPDATE issues SET id='zz-77' WHERE id='zz-3'; PRAGMA user_version=16"
+@v16gone --db --sql 'PRAGMA user_version=16' --after --put .beads/issues.jsonl=
+@v3bad --db --later-add '{"id":"zz 1","title":"x"}' --sql 'PRAGMA user_version=3'
+@v0none --no-jsonl --db --sql 'PRAGMA user_version=0'
+@shutdb --db --after --mode .beads/beads.db=444
+@nofile --no-jsonl
+@nofilelast --no-jsonl --put '.beads/last-touched=zz-9\n'
+@deadlink --no-jsonl --link .beads/issues.jsonl=nowhere
+@deadlinklast --no-jsonl --link .beads/issues.jsonl=nowhere --put '.beads/last-touched=zz-9\n'
+@bak --db --put '.beads/.br_history/issues.20260102_030405_000000001.jsonl={"id":"zz-1","title":"old","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}\n'
+@v16 -- sync --reconcile --dry-run
+@v16 -- sync --reconcile --dry-run --json
+@v0 -- sync --reconcile --dry-run
+@v0 -- sync --reconcile --dry-run --json
+@v16more -- sync --reconcile --dry-run
+@v16more -- sync --reconcile --dry-run --json
+@v16gone -- sync --reconcile --dry-run
+@v16gone -- sync --reconcile --dry-run --json
+@v3bad -- sync --reconcile --dry-run
+@v3bad -- sync --reconcile --dry-run --json
+@v0none -- sync --reconcile --dry-run
+@v0none -- sync --reconcile --dry-run --json
+@v0none -- sync --import-only
+@v0none -- sync --import-only --json
+@v0none -- show zz-1
+@v0none -- list
+@loosegate -- info
+@loosegate -- where
+@loosegate -- where --json
+@loosegate -- config get issue_prefix
+@loosegate -- config list
+@loosegate -- sync --import-only
+@loosegate -- config set a.b c
+@looseuse -- info
+@looseuse -- where
+@looseuse -- where --json
+@looseuse -- config get issue_prefix
+@looseuse -- config list
+@looseuse -- sync --import-only
+@looseuse -- config set a.b c
+@shutdb -- config list
+@shutdb -- config get issue_prefix
+@shutdb -- config list --json
+@shutdb -- list
+@nofile -- --no-db show zz-1
+@nofile -- --no-db show zz-1 --json
+@nofile -- --no-db show
+@nofilelast -- --no-db show zz-1
+@nofilelast -- --no-db show zz-1 --json
+@nofilelast -- --no-db show
+@deadlink -- --no-db show
+@deadlink -- --no-db show zz-1
+@deadlink -- --no-db show --json
+@deadlinklast -- --no-db show
+@deadlinklast -- --no-db show zz-1
+@deadlinklast -- --no-db show --json
+@bak  -- history list
+@bak  -- history list --json
+@bak  -- history diff issues.20260102_030405_000000001.jsonl
+@bak  -- history prune --keep 0
+@bak --env BEADS_CACHE_DIR=HERE/cache --put cache/note=x -- history list
+@bak --env BEADS_CACHE_DIR=HERE/cache --put cache/note=x -- history list --json
+@bak --env BEADS_CACHE_DIR=HERE/cache --put cache/note=x -- history diff issues.20260102_030405_000000001.jsonl
+@bak --env BEADS_CACHE_DIR=HERE/cache --put cache/note=x -- history prune --keep 0
+@bak --env BEADS_DIR=HERE/.beads -- history list
+@bak --env BEADS_DIR=HERE/.beads -- history list --json
+@bak --env BEADS_DIR=HERE/.beads -- history diff issues.20260102_030405_000000001.jsonl
+@bak --env BEADS_DIR=HERE/.beads -- history prune --keep 0
+@bak --env BD_DB=HERE/.beads/beads.db -- history list
+@bak --env BD_DB=HERE/.beads/beads.db -- history list --json
+@bak --env BD_DB=HERE/.beads/beads.db -- history diff issues.20260102_030405_000000001.jsonl
+@bak --env BD_DB=HERE/.beads/beads.db -- history prune --keep 0
+@bak --env BEADS_DB=HERE/.beads/beads.db -- history list
+@bak --env BEADS_DB=HERE/.beads/beads.db -- history list --json
+@bak --env BEADS_DB=HERE/.beads/beads.db -- history diff issues.20260102_030405_000000001.jsonl
+@bak --env BEADS_DB=HERE/.beads/beads.db -- history prune --keep 0
+@bak --put '.beads/redirect=../other/.beads\n' --put other/.beads/config.yaml= -- history list
+@bak --put '.beads/redirect=../other/.beads\n' --put other/.beads/config.yaml= -- history list --json
+@bak --put '.beads/redirect=../other/.beads\n' --put other/.beads/config.yaml= -- history diff issues.20260102_030405_000000001.jsonl
+@bak --put '.beads/redirect=../other/.beads\n' --put other/.beads/config.yaml= -- history prune --keep 0
+@bak -- --db HERE/.beads/beads.db history list
+@bak -- --db HERE/none/x.db history list
+
+# a database named by its whole path
+@whole0 --put other/.beads/config.yaml= --env BD_DB=HERE/.beads/beads.db
+@whole0 -- list
+@whole0 -- create Two
+@whole0 -- where --json
+@whole0 -- config get db
+@whole0 -- config list
+@whole0 -- update zz-1 -p 0
+@whole0 -- sync --status
+@whole0 -- comments add zz-2 hi
+@whole0 -- sync --merge
+@whole1 --put other/.beads/config.yaml= --env BD_DB=HERE/.beads/x.db
+@whole1 -- list
+@whole1 -- create Two
+@whole1 -- where --json
+@whole1 -- config get db
+@whole1 -- config list
+@whole1 -- update zz-1 -p 0
+@whole1 -- sync --status
+@whole1 -- comments add zz-2 hi
+@whole1 -- sync --merge
+@whole2 --put other/.beads/config.yaml= --env BD_DB=HERE/loose.db
+@whole2 -- list
+@whole2 -- create Two
+@whole2 -- where --json
+@whole2 -- config get db
+@whole2 -- config list
+@whole2 -- update zz-1 -p 0
+@whole2 -- sync --status
+@whole2 -- comments add zz-2 hi
+@whole2 -- sync --merge
+@whole3 --put other/.beads/config.yaml= --env BD_DB=HERE/other/.beads/beads.db
+@whole3 -- list
+@whole3 -- create Two
+@whole3 -- where --json
+@whole3 -- config get db
+@whole3 -- config list
+@whole3 -- update zz-1 -p 0
+@whole3 -- sync --status
+@whole3 -- comments add zz-2 hi
+@whole3 -- sync --merge
+@whole4 --put other/.beads/config.yaml= --env BD_DB=HERE/.beads/../.beads/beads.db
+@whole4 -- list
+@whole4 -- create Two
+@whole4 -- where --json
+@whole4 -- config get db
+@whole4 -- config list
+@whole4 -- update zz-1 -p 0
+@whole4 -- sync --status
+@whole4 -- comments add zz-2 hi
+@whole4 -- sync --merge
+
+# sync --reconcile-additive beside a line that is no issue: the error names no column
+--db --later-add '{}' -- sync --reconcile-additive
+--db --later-add '{"title":"x"}' -- sync --reconcile-additive
+--db --later-add '{"id":1,"title":2}' -- sync --reconcile-additive
+--db --later-add '{"id":"zz-9","title":"x","created_at":"2025-01-02T03:04:05Z","updated_at":"2025-01-02T03:04:05Z","priority":"a"}' -- sync --reconcile-additive
+--db --later-add '{"id":"zz-9","title":"x","created_at":"2025-01-02T03:04:05Z","updated_at":"2025-01-02T03:04:05Z","labels":["a",3]}' -- sync --reconcile-additive
+--db --later-add '{"id":"zz-9","title":"x","created_at":"2025-01-02T03:04:05Z","updated_at":"2025-01-02T03:04:05Z","comments":[{"text":1,"author":2,"id":"x","issue_id":"zz-9"}]}' -- sync --reconcile-additive
+--db --later-add '{"id":"zz-9","title":"x","created_at":"nope"}' -- sync --reconcile-additive
+--db --later-add '{"id":"zz-9","title":"x","created_at":"2025-01-02T03:04:05Z","updated_at":"2025-01-02T03:04:05Z","nix":1}' -- sync --reconcile-additive

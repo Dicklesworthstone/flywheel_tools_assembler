@@ -375,6 +375,11 @@ FN(sys_pipe)                       // i32 fds[2]: the end to read from, and the 
     ldp x29, x30, [sp], #32
     ret
 END(sys_pipe)
+FN(sys_pipe_signal)                // 1: SIGPIPE is ignored, 0: it ends us
+    mov x1, x0
+    mov w0, #SIG_PIPE
+    CALL_LIBC _signal
+END(sys_pipe_signal)
 FN(sys_poll)                       // struct pollfd *, how many, milliseconds or -1
     CALL_LIBC32 _poll
 END(sys_poll)
@@ -747,6 +752,19 @@ FN(sys_pipe)                       // i32 fds[2]: the end to read from, and the 
     mov x1, #O_CLOEXEC
     CALL_KERNEL NR_pipe2
 END(sys_pipe)
+FN(sys_pipe_signal)                // 1: SIGPIPE is ignored, 0: it ends us
+    sub sp, sp, #32
+    stp x0, xzr, [sp]              // struct sigaction
+    stp xzr, xzr, [sp, #16]
+    mov x0, #SIG_PIPE
+    mov x1, sp
+    mov x2, #0
+    mov x3, #8
+    mov x8, #NR_rt_sigaction
+    svc #0
+    add sp, sp, #32
+    ret
+END(sys_pipe_signal)
 FN(sys_poll)                       // struct pollfd *, how many, milliseconds or -1
     sub sp, sp, #16
     mov x9, #1000

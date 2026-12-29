@@ -35,7 +35,8 @@
 #define IN_PROJ_CBLK (IN_PROJ_DEPS + 8)
 #define IN_PROJ_CHILD (IN_PROJ_CBLK + 8)
 #define IN_PROJ_OUT (IN_PROJ_CHILD + 8)     // uint64_t[8] from projection_counts
-#define IN_SIZE (IN_PROJ_OUT + 64)
+#define IN_UNREAD (IN_PROJ_OUT + 64)       // u64: 1 if br reads nothing in the database, and has said why
+#define IN_SIZE (IN_UNREAD + 16)
 
 // A row of `config`
 #define CF_KEY 0
@@ -268,9 +269,20 @@ FN(cmd_info)
     cbnz x10, 9f
     str x21, [x9, #CTX_FLAGS]       // an error is never TOON
     b 2f
-1:  add x0, x19, #IN_SETUP
+1:  ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
+    cbz w9, 11f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 11f
+    add x0, x19, #IN_SETUP
+    bl SYM(file_unread)
+    str x0, [x19, #IN_UNREAD]
+    tbnz x0, #63, 9f
+    cbnz x0, 12f
+11: add x0, x19, #IN_SETUP
     bl SYM(read_watch)
-    mov x0, x19
+12: mov x0, x19
     bl in_files
     cbnz x0, 9f
     mov x0, x19
@@ -351,6 +363,10 @@ in_ro_lock_fault:
     cbz x20, 9f
     ldr x21, [x19, #(IN_SETUP + SU_DIR + 8)]
     cbz x21, 9f
+    add x0, x19, #IN_SETUP
+    add x1, sp, #48
+    bl SYM(file_lease_refused)
+    cbnz x0, 9f
     ldr x9, [x19, #(IN_SETUP + SU_JSONL)]
     cbz x9, 9f                      // setup_open failed before dir check (e.g. bad config.yaml)
     // Verify SU_DIR lacks owner-write (S_IWUSR = 0200)
@@ -524,6 +540,8 @@ in_open:
     str x9, [x19, #IN_COUNT]
     ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbz w9, 1f
+    ldr x9, [x19, #IN_UNREAD]
+    cbnz x9, 1f
     add x0, x19, #IN_SETUP
     add x1, x19, #IN_DATABASE
     bl SYM(heal_look_open)
@@ -557,6 +575,8 @@ in_rows:
     mov x19, x0
     ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbz w9, 8f
+    ldr x9, [x19, #IN_UNREAD]
+    cbnz x9, 8f
     str xzr, [x19, #IN_COUNT]
     add x0, x19, #IN_DATABASE
     ldr w1, [x0, #DB_ROOT_ISSUES]
@@ -1005,6 +1025,8 @@ in_engine:
     ldr x0, [x19, #(IN_SETUP + SU_DB)]          // `br` names the files by the path without the last link, if it is one
     bl in_is_link
     cbnz x0, 8f
+    ldr x9, [x19, #IN_UNREAD]
+    cbnz x9, 2f                     // br has made no lease then
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB

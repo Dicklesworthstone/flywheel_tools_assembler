@@ -6522,8 +6522,6 @@ TEXT_LIT f_ns_mode_1,   " because it has mode "
 TEXT_LIT f_ns_orph,     " and there is no regular database file beside it to bound that mode against. The sidecar is an orphaned, regenerable lock file; move it out of the way (or restore the database) and retry"
 TEXT_LIT f_ns_rule,     ". Database integrity remains unverified. FrankenSQLite 0.4.10 (linked into this br) accepts a namespace lock sidecar only when it is owner-only (0600) or grants no group/other permission beyond the database file's. "
 TEXT_LIT f_ns_bnd,      "The sidecar grants nothing beyond the database file itself, so this is either an older engine that still requires owner-only sidecars or a filesystem that will not hold the repaired mode"
-TEXT_LIT f_ns_loose_1,  "The sidecar is looser than the database file (mode "
-TEXT_LIT f_ns_loose_2,  "), which no engine version accepts"
 TEXT_LIT f_ns_tail_1,   ". br repairs the mode automatically when it opens the database under its database-family authority; otherwise run `br doctor --repair`, or have the workspace owner run `chmod 0600 "
 TEXT_LIT f_ns_tail_2,   "` while no br process is using the workspace"
 
@@ -7208,7 +7206,7 @@ f_check_ns_sidecar_unsafe:
 
 // f_check_ns_sidecar_err(const STR *canon_db, STR *out_body, uint64_t *out_kind):
 // Exact replica of doctordb.rt::check_ns_sidecar_err.
-// Returns 1 if error found (out_kind: 0=config [NS_REFUSED], 4=database [NS_UNABLE]), else 0.
+// Returns 1 if error found (out_kind: 0=config [NS_REFUSED], 4=database [NS_UNABLE]), 2 if br would first take bits of the file's mode away, else 0.
 f_check_ns_sidecar_err:
     sub sp, sp, #(96 + STAT_STRUCT * 2)
     stp x29, x30, [sp]
@@ -7408,15 +7406,8 @@ f_check_ns_sidecar_err:
     mov x2, #f_ns_bnd_len
     bl f_copy_n
     b 34f
-33: mov x24, x10                    // save db_mode across copy
-    ADDR x1, f_ns_loose_1
-    mov x2, #f_ns_loose_1_len
-    bl f_copy_n
-    mov x1, x24
-    bl f_put_oct4
-    ADDR x1, f_ns_loose_2
-    mov x2, #f_ns_loose_2_len
-    bl f_copy_n
+33: mov x0, #2
+    b .Lcns_ret
 34: ADDR x1, f_ns_tail_1
     mov x2, #f_ns_tail_1_len
     bl f_copy_n
@@ -9631,6 +9622,8 @@ FN(file_setup_fault)
     add x2, sp, #328
     bl f_check_ns_sidecar_err
     cbz x0, 2065f
+    cmp x0, #2
+    b.eq 2062f
     ldr x9, [sp, #328]
     cbz x9, 2061f
     ldr x0, [x19, #SU_DB]
@@ -9644,6 +9637,8 @@ FN(file_setup_fault)
     ldr x10, [x9, #CTX_FAULT]
     cbz x10, .Lfsf_none
     mov x0, #1
+    b .Lfsf_ret
+2062: mov x0, #1                     // not ported
     b .Lfsf_ret
 2061: mov x0, x19
     mov x1, #HOLD_TWO
@@ -9938,6 +9933,8 @@ FN(file_setup_fault)
     add x2, sp, #328
     bl f_check_ns_sidecar_err
     cbz x0, 252f
+    cmp x0, #2
+    b.eq 2062b
     ldr x9, [sp, #328]
     ADDR x0, f_pfx_cfg_s
     cbz x9, 2511f
@@ -10064,7 +10061,29 @@ FN(file_setup_fault)
     ldr x3, [sp, #288]
     bl f_emit_br_err
     b .Lfsf_ret
-2531: // Only op_lock failed: if sync --status, acquire+drop HOLD_TWO first!
+2531: // Then the database's own lock, before the lease is asked for again
+    add x0, sp, #192
+    ADDR x1, f_role_db
+    ADDR x2, f_desc_db_auth
+    mov x3, #1
+    add x4, sp, #368
+    bl f_check_lock_err_msg
+    cbz x0, 2533f
+    mov x0, x19                     // br has made .write.lock by then
+    mov x1, #HOLD_WRITE
+    add x2, sp, #400
+    mov x3, #0
+    bl f_hold_take_impl
+    cbnz x0, .Lfsf_restore_none
+    add x0, sp, #400
+    bl SYM(hold_drop)
+    mov x0, #0
+    add x1, sp, #368
+    add x2, sp, #352
+    ldr x3, [sp, #288]
+    bl f_emit_br_err
+    b .Lfsf_ret
+2533: // Only op_lock failed: if sync --status, acquire+drop HOLD_TWO first!
     ldr x9, [sp, #384]              // is_status_sync
     cbnz x9, 25315f
     // Non-sync read beside aged DB (ver < 19) with JSONL: route to 256: for aged-DB ws/db/fallback checks!
@@ -10301,6 +10320,16 @@ FN(file_setup_fault)
     b .Lfsf_ret
 
 26: // ver == 19 read: unindexed (sync --status or fixed-ro), shm busy_recovery (sync --status), fast-open disabled, or auto-import
+    tbz x22, #8, 2600f              // FSF_LOCKS: it takes the locks of a command that writes
+    ldr x0, [sp, #176]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbnz x0, .Lfsf_fail_ws
+    ldr x0, [sp, #192]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbnz x0, .Lfsf_fail_db
+2600:
     // 26a. Unindexed (-wal >= 32B, no -shm) with valid v19 WAL:
     add x0, sp, #336
     bl f_is_unindexed
@@ -10381,6 +10410,8 @@ FN(file_setup_fault)
     b .Lfsf_read_auth_touch_db
 261: ldr x9, [sp, #384]              // is_status_sync
     cbnz x9, .Lfsf_none
+    bl SYM(autosync_due)            // the others never take .sync.lock
+    cbz x0, .Lfsf_none
     mov x0, x19
     bl f_db_clean_for_auto_import
     cbz x0, .Lfsf_none
@@ -10914,6 +10945,331 @@ FN(file_check_db_lock_err)
     ldp x29, x30, [sp], #112
     ret
 END(file_check_db_lock_err)
+
+BSS_SYM(g_dir_shut, 8, 3)           // 1: the command goes on in a folder that nobody may write in
+
+// f_lock_err(x0 = const SETUP *setup, x1 = 0 .write.lock, 1 the database's, 2 the lease of those that have it open, x2 = STR *out_msg):
+// 1 with the words behind "Configuration error: " if br can't have this lock, else 0; -1 where that isn't known. It changes nothing
+f_lock_err:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: STR of the tracker's folder. [sp, #64]: STR of the database's. [sp, #80]: STR of its name. [sp, #96]: STR of the lock
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, 8f
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    cbnz x20, 1f
+    add x0, sp, #48
+    ADDR x1, f_name_write_lock
+    add x2, sp, #96
+    bl f_join_c
+    add x0, sp, #96
+    ADDR x1, f_role_workspace
+    mov x2, #0
+    b 3f
+1:  add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #48
+    add x3, sp, #64
+    add x4, sp, #80
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 8f
+    mov x0, #0
+    mov x9, #2
+    cmp x20, #1
+    csel x0, x0, x9, eq
+    add x1, sp, #64
+    add x2, sp, #80
+    add x3, sp, #96
+    bl f_authority_path
+    add x0, sp, #96
+    ADDR x1, f_role_db
+    ADDR x2, f_desc_db_auth
+    cmp x20, #1
+    b.eq 3f
+    ADDR x1, f_role_openers
+    mov x2, #0
+3:  mov x3, #1
+    mov x4, x21
+    bl f_check_lock_err_msg
+    b 9f
+8:  mov x0, #-1
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// f_beside(x0 = const STR *db, x1 = suffix): 1 if there is such a file, else 0
+f_beside:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    add x2, sp, #16
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #16]
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cmp x0, #0
+    cset x0, eq
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
+// f_owner_shut(x0 = const STR *db, x1 = suffix): 1 if there is such a file, it is ours, and its mode doesn't let us read and write it, else 0
+f_owner_shut:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    add x2, sp, #16
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #16]
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cbnz x0, 8f
+    bl SYM(sys_geteuid)
+    cbz x0, 8f                      // root may
+    add x9, sp, #32
+    ldr w10, [x9, #STAT_UID_OFF]
+    cmp w10, w0
+    b.ne 8f
+    LOAD_MODE w10, x9
+    mvn w10, w10
+    tst w10, #0600
+    b.eq 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
+// int64_t file_wal_shut(const SETUP *setup): 1 if the WAL's owner may not write it: the engine that `doctor` opens then fails. Else 0
+FN(file_wal_shut)
+    add x0, x0, #SU_DB
+    ADDR x1, f_suf_wal
+    b f_owner_shut
+END(file_wal_shut)
+
+// int64_t file_shut_reads(const SETUP *setup, uint64_t locks): 1 if a command that writes nothing goes on in this folder though nobody may write in it: all files
+// are there that br would make. locks: the command takes the locks of one that writes, and then the engine makes its own files, too. Else 0
+FN(file_shut_reads)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR, the words that nobody needs here
+    mov x19, x0
+    mov x20, x1
+    bl SYM(sys_geteuid)
+    cbz x0, 8f                      // root may write everywhere
+    mov x0, x19
+    mov x1, #2
+    add x2, sp, #32
+    bl f_lock_err
+    cbnz x0, 8f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_wal
+    bl f_beside
+    cbz x0, 1f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_shm
+    bl f_beside
+    cbz x0, 8f
+    cbz x20, 7f
+    mov x0, x19
+    mov x1, #0
+    add x2, sp, #32
+    bl f_lock_err
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #32
+    bl f_lock_err
+    cbnz x0, 8f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_ns_gate
+    bl f_beside
+    cbz x0, 8f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_ns_use
+    bl f_beside
+    cbz x0, 8f
+    b 7f
+1:  cbnz x20, 8f
+7:  ADDR x9, SYM(g_dir_shut)
+    mov x0, #1
+    str x0, [x9]
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(file_shut_reads)
+
+// int64_t file_is_shut(void): 1 if this command reads in a folder that nobody may write in. Whatever would change something there isn't ported
+FN(file_is_shut)
+    ADDR x9, SYM(g_dir_shut)
+    ldr x0, [x9]
+    ret
+END(file_is_shut)
+
+// int64_t file_family_refused(const STR *folder, const STR *db, STR *said): 1 with br's whole message if it can't have the lock of this database, else 0
+FN(file_family_refused)
+    sub sp, sp, #(48 + SU_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    // [sp, #32]: STR, the words. [sp, #48]: SETUP, of which two are asked
+    ldp x9, x10, [x0]
+    stp x9, x10, [sp, #(48 + SU_DIR)]
+    ldp x9, x10, [x1]
+    stp x9, x10, [sp, #(48 + SU_DB)]
+    add x0, sp, #48
+    mov x1, #1
+    add x2, sp, #32
+    bl f_lock_err
+    cmp x0, #1
+    b.ne 8f
+    ADDR x0, f_pfx_cfg_s
+    add x1, sp, #32
+    mov x2, x19
+    bl f_cat_pfx
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + SU_SIZE)
+    ret
+END(file_family_refused)
+
+// int64_t file_unread(SETUP *setup): for info, where and config, which look into a database only if nothing stands in the way. 1: something does, the warning is
+// out, and nothing in there may be read; 0 go on; NOT_MINE
+FN(file_unread)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x0
+    add x1, sp, #32
+    bl SYM(file_check_db_lock_err)
+    cbz x0, 05f
+    ldr x0, [x19, #SU_DB]
+    bl f_db_header_version
+    tbnz x0, #63, 05f               // one that nobody can read, or an empty one, stops nothing
+    cmp x0, #19
+    b.ne 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #32]
+    bl SYM(error_config)
+    tbnz x0, #63, 8f
+    mov x1, x19
+    bl SYM(fault_keep)
+    b 8f
+05: mov x0, x19
+    add x1, sp, #32
+    bl SYM(file_lease_refused)
+    cbz x0, 1f
+    cmp x0, #2
+    b.eq 8f
+    mov x1, #(2 | 8)                // REFUSE_KIND_CONFIG | REFUSE_WARN_ONLY
+    mov x9, #8                      // REFUSE_KIND_DB | REFUSE_WARN_ONLY
+    csel x1, x9, x1, hi
+    b 2f
+1:  ldr x0, [x19, #SU_DB]
+    cbz x0, 9f
+    bl f_db_header_version
+    cmp x0, #19
+    mov x0, #0
+    b.ne 9f
+    add x0, x19, #SU_DB
+    add x1, sp, #32
+    bl SYM(wal_loose)
+    tbnz x0, #63, 9f
+    cbz x0, 9f
+    mov x1, #(1 | 8)                // REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY
+2:  mov x0, x19
+    add x2, sp, #32
+    bl SYM(open_refused)
+    cbnz x0, 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(file_unread)
+
+// int64_t file_lease_refused(const SETUP *setup, STR *out_msg): before a command looks into a database of version 19. 1 with the words behind "Configuration error: "
+// if br can't have the lease for it: then it reads nothing in there. 2: it stops, since the WAL is there, its index isn't, and nobody may make it.
+// 3 with the words behind "Database error: ": its owner may not write the index, and it reads nothing in there. Else 0
+FN(file_lease_refused)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #SU_DB]
+    cbz x0, 8f
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne 8f
+    mov x0, x19
+    mov x1, #2
+    mov x2, x20
+    bl f_lock_err
+    cmp x0, #1
+    b.eq 9f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_shm
+    bl f_owner_shut
+    cbz x0, 3f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_wal
+    bl f_beside
+    mov x9, x0
+    mov x0, #2                      // without a WAL: not measured
+    cbz x9, 9f
+    ADDR x10, f_io_eacces_f
+    mov x11, #f_io_eacces_f_len
+    stp x10, x11, [x20]
+    mov x0, #3
+    b 9f
+3:  ldr x0, [x19, #SU_DIR]
+    add x1, sp, #32
+    bl SYM(sys_stat)
+    cbnz x0, 8f
+    add x9, sp, #32
+    LOAD_MODE w10, x9
+    tbnz w10, #7, 8f
+    bl SYM(sys_geteuid)
+    cbz x0, 8f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_wal
+    bl f_beside
+    cbz x0, 8f
+    add x0, x19, #SU_DB
+    ADDR x1, f_suf_shm
+    bl f_beside
+    cbnz x0, 8f
+    mov x0, #2
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(file_lease_refused)
 
 // f_stage_rebuild_failed(x0 = SETUP *su, x1 = const STR *db_cpar, x2 = const STR *db_base, x3 = const STR *op_lock, x4 = uint64_t is_transition):
 // Called while HOLD_THREE is held on a failed JSONL rebuild (broken openers or transition lock).

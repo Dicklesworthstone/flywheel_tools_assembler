@@ -3475,6 +3475,33 @@ sh_has_temp:
     ldp x29, x30, [sp], #(32 + STAT_STRUCT)
     ret
 
+// sh_no_file_err(x0 = SETUP *su): the status behind br's words if --no-db leaves only a file that isn't there; NOT_MINE if it isn't that
+.p2align 2
+sh_no_file_err:
+    stp x29, x30, [sp, #-(32 + STAT_STRUCT)]!
+    mov x29, sp
+    ldr w9, [x0, #SU_HAS_JSONL]
+    cbnz w9, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.eq 9f
+    ldr x1, [x0, #SU_JSONL]
+    cbz x1, 9f
+    mov x0, x1
+    add x1, sp, #32
+    bl SYM(sys_stat)
+    tbz x0, #63, 9f
+    add x1, sp, #16
+    bl SYM(error_os)
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #16]
+    bl SYM(error_io)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x29, x30, [sp], #(32 + STAT_STRUCT)
+    ret
+
 // sh_try_jsonl_err(x0 = SETUP *su): if storage load failed on JSONL (no DB + no leftovers, or --no-db + TMPDIR),
 // diagnose via error_jsonl. Returns exit status or NOT_MINE.
 .p2align 2
@@ -6989,8 +7016,18 @@ sh_run_no_db:
     // [sp, #128..143] = rows ptr / nrows
     mov x19, x0                     // sw
     ldr w9, [x19, #(SW_SETUP + SU_HAS_JSONL)]
-    cbz w9, 95f
-    ldr x0, [x19, #(SW_SETUP + SU_JSONL)]
+    cbnz w9, 04f
+    ldr w9, [x19, #(SW_LINE + L_NWORDS)]
+    cbnz w9, 03f
+    add x0, x19, #SW_SETUP
+    add x1, sp, #112
+    bl sh_read_last_touched
+    tbnz x0, #63, 95f
+    cbz x0, 56f
+03: add x0, x19, #SW_SETUP
+    bl sh_no_file_err
+    b 99f
+04: ldr x0, [x19, #(SW_SETUP + SU_JSONL)]
     add x1, sp, #96
     bl SYM(file_map)
     cbnz x0, 95f

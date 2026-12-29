@@ -1230,10 +1230,13 @@ hl_classify_cmd:
     // sync --flush-only: NODB_WRITE | STORAGE_CMD
     mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD)
     b .Lhcc_store
-11: // sync --import-only: NODB_WRITE (for --no-db pending-merge gate!); if !no-db, leave to import.S (IGNORED)
+11: // sync --import-only: NODB_WRITE (for --no-db pending-merge gate!); if !no-db, leave to import.S (IGNORED), but for a file that isn't there
     ldr x9, [x19, #HL_NO_DB]
-    cbz x9, .Lhcc_ign
-    mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD)
+    cbnz x9, 12f
+    ldr x9, [x19, #HL_SU]
+    ldr w9, [x9, #SU_HAS_JSONL]
+    cbnz w9, .Lhcc_ign
+12: mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD)
     b .Lhcc_store
 
 .Lhcc_nonsync:
@@ -11058,6 +11061,44 @@ FN(heal_on_dir_fail)
     ldp x29, x30, [sp], #48
     ret
 END(heal_on_dir_fail)
+
+// int64_t heal_observed(SETUP *su, uint32_t *found) -> 0: the database has the older schema *found and opens; NOT_MINE. For a command that never upgrades it. Takes no
+// lock, says nothing
+FN(heal_observed)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, #HL_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x0, x19
+    add x1, x21, #HL_LOOK
+    bl SYM(store_look)
+    str x19, [x21, #HL_SU]
+    mov x0, x21
+    bl hl_classify_cmd
+    mov x0, x21
+    bl hl_open_any_db
+    cmp x0, #HP_STALE
+    b.ne 9f
+    ldr x9, [x21, #HL_WAL_UNINDEXED]
+    cbnz x9, 9f
+    add x0, x21, #HL_DB
+    bl hl_validate_old_schema
+    cbnz x0, 9f
+    ldr x9, [x21, #HL_EFF_VER]
+    str w9, [x20]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(heal_observed)
 
 // hl_any_master_cb(x0=DB_ROW*, x1=DB *db) -> 0 ok, NOT_MINE corrupt
 // Populates DB_ROOT_* table rootpages for any schema version (used by heal_open_any_schema).

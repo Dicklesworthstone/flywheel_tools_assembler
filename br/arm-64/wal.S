@@ -4182,6 +4182,151 @@ FN(wal_quarantine_torn_locked)
     ret
 END(wal_quarantine_torn_locked)
 
+// int64_t wal_loose(const STR *db, STR *words) -> 1 if one of its namespace sidecars may be read by more people than the database, with br's words for that; 0; NOT_MINE
+FN(wal_loose)
+    sub sp, sp, #(112 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64]: STR, the database's name as br says it    [sp, #112]: stat
+    mov x19, x0
+    mov x20, x1
+    ldr x1, [x19]
+    mov x0, #AT_FDCWD
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    mov x9, x0
+    mov x0, #0
+    tbnz x9, #63, 9f                // no database
+    add x9, sp, #112
+#ifdef OS_MAC
+    ldrh w23, [x9, #STAT_MODE_OFF]
+#else
+    ldr w23, [x9, #STAT_MODE_OFF]
+#endif
+    ldr x22, [x19, #8]
+    add x0, x22, #32
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x1, [x19]
+    mov x2, x22
+    bl w_memcpy
+    mov x24, #0
+1:  add x0, x21, x22
+    ADDR x1, w_suf_gate
+    mov x2, #w_suf_gate_len
+    cbz x24, 2f
+    ADDR x1, w_suf_use
+    mov x2, #w_suf_use_len
+2:  strb wzr, [x0, x2]
+    bl w_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x21
+    add x2, sp, #112
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.eq 3f
+    tbnz x0, #63, 8f
+    bl SYM(sys_geteuid)
+    ldr w9, [sp, #(112 + STAT_UID_OFF)]
+    cmp w9, w0
+    b.ne 8f
+    add x9, sp, #112
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_LINKS_OFF]
+    ldrh w2, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_LINKS_OFF]
+    ldr w2, [x9, #STAT_MODE_OFF]
+#endif
+    cmp w10, #1
+    b.ne 8f
+    and w10, w2, #0170000
+    cmp w10, #0100000
+    b.ne 8f
+    ldr w3, [x9, #STAT_GID_OFF]
+    mov x0, x21
+    mov x1, x22
+    mov w4, w23
+    bl w_check_not_loose
+    tbnz x0, #63, 8f
+    cbnz x0, 4f
+3:  add x24, x24, #1
+    cmp x24, #2
+    b.ne 1b
+    mov x0, #0
+    b 9f
+4:  strb wzr, [x21, x22]
+    mov x0, x21
+    mov x1, x22
+    add x2, sp, #64
+    bl w_make_tmp_setup
+    cbz x0, 8f
+    mov x0, x20
+    add x1, sp, #64
+    bl w_loose_words
+    mov x0, #1
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT)
+    ret
+END(wal_loose)
+
+// w_loose_words(x0 = STR *out, x1 = const STR *db): what br says of a loose sidecar beside it
+.p2align 2
+w_loose_words:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_s_loose_w1
+    mov x1, #w_s_loose_w1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x20]
+    bl SYM(out_bytes)
+    ADDR x0, w_s_loose_w2
+    mov x1, #w_s_loose_w2_len
+    bl SYM(out_bytes)
+    mov x0, x21
+    mov x1, x19
+    bl SYM(out_taken)
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// w_mend_later(x20 the database's path, x21 its length, x22 the caller's mode, x23 the modes that were found): for wal_settle, with a copy of the path. Changes x24
+.p2align 2
+w_mend_later:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    add x0, x21, #32
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x1, x20
+    mov x2, x21
+    bl w_memcpy
+    strb wzr, [x24, x21]
+    ADDR x9, SYM(g_wal_mend)
+    mov x10, #1
+    str x10, [x9, #WMEND_ACTIVE]
+    str x24, [x9, #WMEND_PBUF]
+    str x21, [x9, #WMEND_PLEN]
+    str x22, [x9, #WMEND_CMODE]
+    str x23, [x9, #WMEND_MODES]
+    ldp x29, x30, [sp], #16
+    ret
+
 // w_mend_loose_on_ok(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode, x4 = gate_mode | (use_mode << 32)) -> 0 ok, NOT_MINE
 // Handles loose -fsqlite-ns-{gate,use} sidecars on schema-19 read-only commands (br sqlite.rs:18643, store.rt:208-268, lib.rt:505-590):
 // verifies main_v == 19 && eff_v == 19, records deferred mend state in g_wal_mend (zero disk/lock side effects here!),
@@ -4227,6 +4372,8 @@ w_mend_loose_on_ok:
     bl w_can_fault
     cmp x0, #RF_DISP_REFUSE
     b.ne 0f
+    and x22, x22, #~32              // WM_ALREADY_LOCKED: no longer, when wal_settle looks
+    bl w_mend_later
     mov x0, #0
     b .Lwml_ret
 
@@ -4248,36 +4395,11 @@ w_mend_loose_on_ok:
     bl w_make_tmp_setup
     cbz x0, .Lwml_nm
 
-    // Copy pbuf[0..plen] into dedicated arena buffer (+ 32 spare bytes) for wal_settle()
-    add x0, x21, #32
-    bl SYM(arena_alloc)
-    mov x24, x0
-    mov x1, x20
-    mov x2, x21
-    bl w_memcpy
-    strb wzr, [x24, x21]
+    bl w_mend_later
 
-    ADDR x9, SYM(g_wal_mend)
-    mov x10, #1
-    str x10, [x9, #WMEND_ACTIVE]
-    str x24, [x9, #WMEND_PBUF]
-    str x21, [x9, #WMEND_PLEN]
-    str x22, [x9, #WMEND_CMODE]
-    str x23, [x9, #WMEND_MODES]
-
-    ADDR x9, SYM(g_ctx)
-    ldr x25, [x9, #CTX_OUT_LEN]
-    ADDR x0, w_s_loose_w1
-    mov x1, #w_s_loose_w1_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #80]           // canon_db
-    bl SYM(out_bytes)
-    ADDR x0, w_s_loose_w2
-    mov x1, #w_s_loose_w2_len
-    bl SYM(out_bytes)
-    mov x0, x25
-    add x1, sp, #96
-    bl SYM(out_taken)
+    add x0, sp, #96
+    add x1, sp, #80                 // canon_db
+    bl w_loose_words
     mov x0, #0
     mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY)
     add x2, sp, #96

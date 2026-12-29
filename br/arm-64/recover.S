@@ -2593,6 +2593,8 @@ FN(recover_startup)
     bl rc_lost
     cbz x0, 9f
     mov x20, x0
+    bl SYM(file_is_shut)
+    cbnz x0, 8f
     mov x0, x21
     bl rc_asks
     cbz x0, 9f

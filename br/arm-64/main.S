@@ -112,18 +112,31 @@ FN(br_main)
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
     ADDR x19, SYM(g_ctx)
+    bl SYM(files_begin)
     bl SYM(line_read)               // the global options and the command, into g_ctx
     cmn x0, #1
     b.eq 8f
     mov x20, x0
     cmp x0, #1
-    b.hi 2f                         // wrong use: the message is in the note, and no command runs
+    b.lo 22f
+    b.eq 21f
+    add x0, x19, #CTX_NOTE          // wrong use: the message is in the note, and no command runs
+    bl SYM(usage_name)
+    mov x0, #1
+    bl SYM(sys_pipe_signal)
+    mov x21, #1
+    b 2f
+21: add x0, x19, #CTX_OUT_PTR       // help: the answer is there already
+    bl SYM(usage_name)
     mov x20, #0
-    b.eq 5f                         // help: the answer is there already
+    mov x21, #1
+    b 5f
+22: mov x20, #0
     bl SYM(line_cmd_id)
     cmp x0, #CMD_VERSION_FLAG
     b.ne 10f
     bl SYM(cmd_version_flag)
+    mov x21, #1
     b 5f
 10: // each handler in the table: name, function
     ADDR x20, handlers
@@ -140,7 +153,15 @@ FN(br_main)
     b 1b
 4:  mov x21, x20
     bl quiet_log
-    bl SYM(read_begin)
+    mov x0, #0
+    bl SYM(folder_gone)
+    cmn x0, #1
+    b.eq 8f
+    cbz x0, 44f
+    mov x20, x0
+    mov x21, #0
+    b 45f
+44: bl SYM(read_begin)
 41: ldr x1, [x21, #8]
     blr x1
     bl SYM(read_again)              // a commit came between two pages
@@ -193,13 +214,21 @@ FN(br_main)
     stp xzr, xzr, [x19, #CTX_NOTE]
     mov x0, #2
     bl SYM(write_all)
-6:  ldp x1, x2, [x19, #CTX_OUT_PTR]
-    mov x0, #1
-    bl SYM(write_all)
+6:  ldp x0, x1, [x19, #CTX_OUT_PTR]
+    mov x2, x20
+    cmp x21, #1
+    cset x3, eq
+    bl SYM(answer_out)
+    mov x20, x0
 2:  ldp x1, x2, [x19, #CTX_NOTE]
     cbz x2, 3f
     mov x0, #2
     bl SYM(write_all)
+    cbz x0, 3f
+    cbz x20, 3f
+    cmp x21, #1
+    b.eq 3f
+    bl SYM(run_abort)               // an error goes through eprintln!, which panics where it can't write
 3:  mov x0, x20
     b 9f
 8:  ldr x9, [x19, #CTX_FAULT]       // the command didn't come to its work, and for br neither
@@ -237,13 +266,17 @@ FN(command_ends)
     ldp x1, x2, [x9]
     mov x0, #2
     bl SYM(write_all)
-    ldp x1, x2, [x20, #FT_OUT]
-    mov x0, #1
-    bl SYM(write_all)
-    ldp x1, x2, [x20, #FT_NOTE]
+    ldp x0, x1, [x20, #FT_NOTE]
+    stp x0, x1, [x19, #CTX_NOTE]
+    ldp x0, x1, [x20, #FT_OUT]
+    ldr x2, [x20, #FT_STATUS]
+    mov x3, #0
+    bl SYM(answer_out)
+    mov x20, x0
+    ldp x1, x2, [x19, #CTX_NOTE]
     mov x0, #2
     bl SYM(write_all)
-    ldr x0, [x20, #FT_STATUS]
+    mov x0, x20
     bl SYM(sys_exit)
 1:  mov x0, #2
     ADDR x1, not_ported

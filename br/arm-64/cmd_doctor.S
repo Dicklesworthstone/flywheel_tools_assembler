@@ -7,6 +7,9 @@
 #include "line.h"
 #include "sysdef.h"
 #include "engine.h"
+#include "page.h"
+#undef DV_LEN
+#undef DV_PTR                       // those of db.h; here they are a DVEC's
 
 // ---- Shared struct layouts (MUST match doctordb.S & doc_sub.S byte-for-byte) ----
 // DVEC / SBUF (24 bytes)
@@ -2732,6 +2735,33 @@ FN(doc_acquire_final_locks)
     bl SYM(sys_close)
 
 2:  // 2. .beads/.br-db-write-<24hex>.lock
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, doc_s_db_lock_key_pfx
+    mov x3, #doc_s_db_lock_key_pfx_len
+    ADDR x4, doc_s_db_wlock_pfx
+    bl doc_leave_db_lock
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(240 + STAT_STRUCT)
+    ret
+END(doc_acquire_final_locks)
+
+// doc_leave_db_lock(x0=const STR* beads_dir, x1=const STR* db_name, x2=key, x3=its length, x4=the file's name up to its number):
+// makes the lock file that belongs to this database, if there is none, and leaves it, as br does
+doc_leave_db_lock:
+    sub sp, sp, #(272 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #(240 + STAT_STRUCT)]
+    mov x19, x0                     // beads_dir
+    mov x20, x1                     // db_name
+    mov x22, x2                     // key
+    mov x23, x3
+    mov x24, x4                     // name
     ldr x0, [x19]
     add x1, sp, #64
     bl SYM(file_canon_dir)
@@ -2740,8 +2770,8 @@ FN(doc_acquire_final_locks)
     mov x1, #192
     bl SYM(doc_sb_init)
     add x0, sp, #80
-    ADDR x1, doc_s_db_lock_key_pfx
-    mov x2, #doc_s_db_lock_key_pfx_len
+    mov x1, x22
+    mov x2, x23
     bl SYM(doc_sb_put)
     add x0, sp, #80
     ldp x1, x2, [sp, #64]
@@ -2758,12 +2788,12 @@ FN(doc_acquire_final_locks)
     add x0, sp, #104
     add x1, sp, #136
     bl SYM(hex32)
-    // Build ".br-db-write-" + hex[0..24] + ".lock"
+    // Build the name + hex[0..24] + ".lock"
     add x0, sp, #208
     mov x1, #64
     bl SYM(doc_sb_init)
     add x0, sp, #208
-    ADDR x1, doc_s_db_wlock_pfx
+    mov x1, x24
     bl SYM(doc_sb_put_c)
     add x0, sp, #208
     add x1, sp, #136
@@ -2794,17 +2824,13 @@ FN(doc_acquire_final_locks)
     mov w2, #0666
     bl SYM(sys_open)
     tbnz x0, #63, 9f
-    mov x21, x0
-    NUMBER w1, (LOCK_EX | LOCK_NB)
-    bl SYM(sys_flock)
-    mov x0, x21
     bl SYM(sys_close)
-9:  ldp x21, x22, [sp, #32]
+9:  ldp x23, x24, [sp, #(240 + STAT_STRUCT)]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(240 + STAT_STRUCT)
+    add sp, sp, #(272 + STAT_STRUCT)
     ret
-END(doc_acquire_final_locks)
 
 // doc_emit_ro_write_lock_startup(x0=const STR* beads_dir, x1=const STR* detail, x2=is_json, x3=robot_triage) -> exit 1
 doc_emit_ro_write_lock_startup:
@@ -10506,6 +10532,23 @@ doc_check_jsonl_parse:
     str xzr, [sp, #400]
     str xzr, [sp, #408]
 
+    stp xzr, xzr, [sp, #416]        // from here: the next bad line that jsonl_check has found, and how many are left. 0: the loop here looks for them itself
+    mov x0, #SG_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0
+    add x0, sp, #112
+    mov x1, x23
+    mov x2, #JC_RECORDS
+    bl SYM(jsonl_check)
+    cmp x0, #1
+    b.hi 11f                        // merge markers: that is for the loop here
+    ldp x9, x10, [x23, #SG_REJECTED]
+    stp x9, x10, [sp, #416]
+    ldr x11, [x23, #SG_VALID]
+    add x11, x11, x10
+    str x11, [sp, #392]
+    b 39f
+11:
     ldp x21, x22, [sp, #112]
     add x22, x21, x22               // end
 
@@ -10705,8 +10748,19 @@ doc_check_jsonl_parse:
     add x0, sp, #336
     bl doc_sb_to_str
 
-39: mov x21, x24
+39: ldp x9, x10, [sp, #416]
+    cbnz x9, 395f
+    mov x21, x24
     b 2b
+395: cbz x10, 40f
+    ldr x11, [x9, #SGR_LINE]
+    str x11, [sp, #408]
+    ldp x11, x12, [x9, #SGR_ERROR]
+    stp x11, x12, [sp, #320]
+    add x9, x9, #SGR_SIZE
+    sub x10, x10, #1
+    stp x9, x10, [sp, #416]
+    b 25b
 
 40: ldr x25, [sp, #400]             // invalid_count
     ldr x26, [sp, #392]             // record_count
@@ -14131,9 +14185,7 @@ doc_run_flat:
 3:  // config_says_no_db(bd, no_db_flag, has_db_override)
     add x0, x23, #PR_BD_P
     mov x1, x22
-    ldr x9, [sp, #(816 + DWS_DB_P)]
-    cmp x9, #0
-    cset x2, ne
+    mov x2, #1                      // the name of the database: further down
     add x3, x23, #PR_NO_DB
     bl SYM(doc_config_says_no_db)
     cbnz x0, 301f
@@ -14193,7 +14245,13 @@ doc_run_flat:
     bl doc_join_path
     b 6f
 
-35: // No --db override: db_name = meta.db or "beads.db"
+35: // No --db override: db_name = the setting's, meta.db or "beads.db"
+    add x0, sp, #560
+    bl SYM(setup_db_name)
+    tbnz x0, #63, 97f
+    add x9, sp, #560
+    ldp x9, x10, [x9]
+    cbnz x0, 4f
     ldp x9, x10, [sp, #(304 + MI_DB_P)]
     cbnz x9, 4f
     ADDR x9, doc_s_beads_db
@@ -14248,7 +14306,27 @@ doc_run_flat:
     bl SYM(doc_precheck_startup_locks)
     cmn x0, #1
     b.eq 97f
+    cbnz x0, 7f
+    add x0, x23, #PR_BD_P           // then the database's
+    add x1, x23, #PR_DBPATH_P
+    add x2, sp, #576
+    bl SYM(file_family_refused)
+    cbnz x0, 8f
+    mov x0, #SU_SIZE                // without the lease it says so in sync.merge_pending: not ported
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x23, #PR_BD_P]
+    stp x9, x10, [x0, #SU_DIR]
+    ldp x9, x10, [x23, #PR_DBPATH_P]
+    stp x9, x10, [x0, #SU_DB]
+    str x0, [sp, #592]
+    add x1, sp, #576
+    bl SYM(file_lease_refused)
+    cbnz x0, 97f
+    ldr x0, [sp, #592]
+    bl SYM(file_wal_shut)
     cbz x0, 10f
+    b 97f
+7:
     cmp x0, #SL_UNWRITABLE
     b.ne 8f
     add x0, x23, #PR_BD_P
@@ -14282,9 +14360,17 @@ doc_run_flat:
     tbnz x0, #63, 97f
     bl SYM(sys_close)
 101:
+    ldr x9, [sp, #880]
+    mov x10, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
+    tst x9, x10
+    cset x10, eq                    // a repair needs the database as it is on the disk
+    ADDR x9, SYM(g_ddb_lost_ok)
+    str x10, [x9]
     ldr x0, [x23, #PR_DBPATH_P]
     add x1, x23, #PR_DDB
     bl SYM(ddb_open_walk)
+    ADDR x9, SYM(g_ddb_lost_ok)
+    str xzr, [x9]
 
 11: // now from g_ctx
     // 2b. Snapshot current wall clock (fresh sys_clock for DFB_REPAIR_SNAP so newly created locks never look in-future)
@@ -14705,7 +14791,12 @@ doc_run_flat:
     stp x9, x10, [x27, #DIA_JL_STATE]
     ldr x9, [x23, #PR_LIVE]
     lsl x9, x9, #1
-    orr x9, x9, x21                 // bit0=is_quick, bit1=live_inspectable
+    orr x9, x9, x21                 // bit0=is_quick, bit1=live_inspectable, bit2=nothing will be repaired
+    ldr x10, [sp, #880]
+    mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
+    tst x10, x11
+    cset x10, eq
+    orr x9, x9, x10, lsl #2
     str x9, [x27, #DIA_FLAGS]
     ldr x9, [x23, #PR_NOW_SEC]
     str x9, [x27, #DIA_NOW_SEC]
@@ -14979,7 +15070,17 @@ doc_run_flat:
     add x1, x23, #PR_DBNAME_P
     bl SYM(doc_acquire_final_locks)
 
-51: // Emit policy.yaml unknown-keys stderr warning if DB workflow audit ran
+51: // br registers as one that has the database open, with --no-db too, and the file for that stays: the next doctor says "lease free"
+    ldr x9, [x23, #PR_DB_EXISTS]
+    cbz x9, 511f
+    add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBNAME_P
+    ADDR x2, doc_s_openers_key
+    mov x3, #doc_s_openers_key_len
+    ADDR x4, doc_s_openers_pfx
+    bl doc_leave_db_lock
+511:
+    // Emit policy.yaml unknown-keys stderr warning if DB workflow audit ran
 
     // If --robot-triage, emit br.doctor.triage.v1 and return 0!
     ldr x9, [sp, #880]
@@ -15763,6 +15864,7 @@ doc_s_wal_sc:               .asciz "WAL sidecar"
 doc_s_shm_sc:               .asciz "SHM sidecar"
 
 TEXT_LIT doc_s_db_lock_key_pfx, "beads-rust-database-write-authority-v1\0"
+TEXT_LIT doc_s_openers_key, "beads-rust-database-openers-v1\0"
 
 // Environment variable keys (with trailing '=')
 doc_env_beads_dir:          .asciz "BEADS_DIR="

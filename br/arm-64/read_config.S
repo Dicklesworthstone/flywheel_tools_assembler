@@ -1795,6 +1795,21 @@ rc_probe_db:
     mov w20, w0                     // w20 = eff_no_db
 0:  // Register DB with held.S::read_watch before first read (config list/get don't call rows_open)
     cbnz w20, 02f
+    mov x0, #SU_SIZE                // without the lease br leaves out what the database says, warns, and changes nothing from there on
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x19, #(RC_SETUP + SU_DIR)]
+    ldp x11, x12, [x19, #(RC_SETUP + SU_DB)]
+    cbnz x12, 04f                   // a setup that stopped early may know the folder alone
+    ldp x9, x10, [x19, #RC_BEADS_DIR]
+    ldp x11, x12, [x19, #RC_EFF_DB]
+04: stp x9, x10, [x0, #SU_DIR]
+    stp x11, x12, [x0, #SU_DB]
+    mov w9, #1
+    str w9, [x0, #SU_HAS_DB]
+    bl SYM(file_unread)
+    tbnz x0, #63, 9f
+    cbnz x0, 03f
+06:
     ldr x9, [x19, #(RC_SETUP + SU_DB + 8)]
     cbz x9, 02f
     ldr x0, [x19, #RC_EFF_DB]

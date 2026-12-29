@@ -14501,7 +14501,32 @@ mg_run_reconcile:
     str x9, [x20, #RC_FROM_FILE]
     b 36f
 
-26: // Aged schema (< 19) probe! Map JSONL first
+26: // Aged schema (< 19) probe!
+    cbz x21, 260f
+    // Dry run: no DB write, no locks. br reads the file instead, whatever rows only the database has
+    add x0, x19, #MC_SETUP
+    add x1, sp, #208
+    bl SYM(heal_observed)
+    cbnz x0, .Lmrr_nm
+    mov x9, #1
+    str x9, [x20, #RC_FROM_FILE]
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_rc_w_aged1
+    ldr w0, [sp, #208]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_w_aged2
+    ldr w0, [sp, #208]
+    bl SYM(out_u64)
+    MG_PUT mg_rc_w_aged3
+    mov x0, x22
+    bl SYM(out_as_note)
+    ldr x9, [x19, #(MC_SETUP + SU_BAD_PREFIX)]
+    cbz x9, 35f
+    mov x0, x19
+    bl mg_rec_emit_unusable_prefix
+    b .Lmrr_ret
+260: // Map JSONL first
     mov x0, #AT_FDCWD
     ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
     add x2, sp, #224
@@ -14525,22 +14550,7 @@ mg_run_reconcile:
     cbnz x0, .Lmrr_nm               // refused or corrupt -> NOT_MINE
     mov x9, #1
     str x9, [x20, #RC_FROM_FILE]
-    ldr x9, [x20, #RC_DRY_RUN]
-    cbz x9, 266f
-    // Aged dry-run: emit exact read-only schema-mismatch warning via out_as_note, no DB write, no locks!
-    ADDR x21, SYM(g_ctx)
-    ldr x22, [x21, #CTX_OUT_LEN]
-    MG_PUT mg_rc_w_aged1
-    ldr w0, [sp, #208]
-    bl SYM(out_u64)
-    MG_PUT mg_rc_w_aged2
-    ldr w0, [sp, #208]
-    bl SYM(out_u64)
-    MG_PUT mg_rc_w_aged3
-    mov x0, x22
-    bl SYM(out_as_note)
-    b 36f
-266: // Aged live apply: take HOLD_JSONL | HOLD_ADD, back up pre-heal DB to .br_recovery, rebuild fresh schema-19 DB!
+    // Aged live apply: take HOLD_JSONL | HOLD_ADD, back up pre-heal DB to .br_recovery, rebuild fresh schema-19 DB!
     add x0, x19, #MC_SETUP
     mov x1, #(HOLD_JSONL | HOLD_ADD)
     add x2, x19, #MC_HOLD

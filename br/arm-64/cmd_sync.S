@@ -10019,6 +10019,9 @@ FN(cmd_sync)
     bl sy_validate_mode_args
     cmn x0, #2
     b.ne .Lcs_ret
+    mov x0, #1
+    bl SYM(folder_gone)
+    cbnz x0, .Lcs_ret
 
     // 4. Dispatch valid mode
     ldr x20, [x19, #SY_MODES]

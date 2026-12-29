@@ -536,6 +536,7 @@ TEXT_LIT ad_e_unk2,       " field '"
 TEXT_LIT ad_e_unk3,       "' in additive reconciliation source at line "
 TEXT_LIT ad_e_ign_ch1,    "Additive reconciliation source must not contain ignored field 'content_hash' at line "
 TEXT_LIT ad_e_bad_iss1,   "Invalid issue at line "
+TEXT_LIT ad_e_place,      " at line 1 column "
 TEXT_LIT ad_e_req_str1,   "Additive reconciliation requires '"
 TEXT_LIT ad_e_req_str2,   "' to be a string at line "
 TEXT_LIT ad_e_norm_st1,   "Status '"
@@ -3248,6 +3249,37 @@ ad_normalize_rec_dates:
     ldp x29, x30, [sp], #64
     ret
 
+// ad_without_place(x0, x1: the reader's error) -> the same without " at line 1 column N" at its end. `br` reads the line as a value first, and
+// makes the issue out of that, where no place is known. Changes x9..x14
+.p2align 2
+ad_without_place:
+    mov x9, x1
+1:  cbz x9, 9f                      // the digits
+    sub x10, x9, #1
+    ldrb w11, [x0, x10]
+    sub w11, w11, #'0'
+    cmp w11, #9
+    b.hi 2f
+    mov x9, x10
+    b 1b
+2:  cmp x9, x1
+    b.eq 9f
+    mov x12, #ad_e_place_len
+    cmp x9, x12
+    b.lo 9f
+    sub x9, x9, x12
+    ADDR x13, ad_e_place
+    add x14, x0, x9
+3:  sub x12, x12, #1
+    ldrb w10, [x14, x12]
+    ldrb w11, [x13, x12]
+    cmp w10, w11
+    b.ne 9f
+    cbnz x12, 3b
+    mov x1, x9
+9:  ret
+
+
 // ad_strict_issue(x0=AD_CTX *ad, x1=line_p, x2=line_n, x3=line_no, x4=M_REC **out) -> 0 ok, >0 emitted err, NOT_MINE
 .p2align 2
 ad_strict_issue:
@@ -3396,6 +3428,7 @@ ad_strict_issue:
     bl SYM(out_u64)
     AD_PUT ad_e_col_sp
     ldp x0, x1, [x24, #SGR_ERROR]
+    bl ad_without_place
     bl SYM(out_bytes)
     mov x0, x25
     bl ad_err_cfg_from

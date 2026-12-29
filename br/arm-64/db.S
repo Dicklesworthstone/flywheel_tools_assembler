@@ -2677,7 +2677,7 @@ L_schema_cb:
     ldr x23, [x19, #SC_DB]                  // x23 = db
     ldr x0, [x19, #SC_OLD]
     cmp x0, #2
-    b.ne 00f
+    b.ne 31f
     // Under --no-db (SC_OLD == 2): triggers (rootpage == 0) are ignored by br (store.rt:2924)
     cbnz x22, 0f
     ldr x0, [x21, #(0*DV_SIZE + DV_LEN)]
@@ -2695,14 +2695,14 @@ L_schema_cb:
     ldr x0, [x21, #(4*DV_SIZE + DV_LEN)]
     cbz x0, 9f
     b 7f
-00: cbnz x22, 0f
+31: cbnz x22, 0f
     cmp x0, #3
-    b.ne 001f
+    b.ne 32f
     mov x0, x21                     // a view, or a virtual table
     bl L_is_foreign
     cbz x0, 9f
-    b 01f
-001: cmp x0, #1
+    b 33f
+32: cmp x0, #1
     b.ne 0f
     ldr x0, [x21, #(0*DV_SIZE + DV_PTR)]    // only a view has no page
     ldr x1, [x21, #(0*DV_SIZE + DV_LEN)]
@@ -2711,7 +2711,7 @@ L_schema_cb:
     ldrb w0, [x0]
     cmp w0, #'v'
     b.ne 9f
-    b 01f
+    b 33f
 0:  cmp x22, #2
     b.lt 9f
     ldr x0, [x23, #DB_PAGE_COUNT]
@@ -2728,7 +2728,7 @@ L_schema_cb:
     b.ne 9f
     orr w3, w3, w2
     strb w3, [x24, x0]
-01: // Check col4 (sql): NULL or non-empty TEXT
+33: // Check col4 (sql): NULL or non-empty TEXT
     ldr x0, [x21, #(4*DV_SIZE + DV_TYPE)]
     cbz x0, 1f                      // DB_VAL_NULL (0) -> len = 0
     cmp x0, #DB_VAL_TEXT
@@ -2978,7 +2978,10 @@ FN(pending_set)
     // [sp, #32..47] = STR image
     mov x19, x0
     ADDR x20, SYM(g_pending)
-    mov x0, x1
+    str x1, [sp, #32]
+    bl SYM(file_is_shut)
+    cbnz x0, 8f
+    ldr x0, [sp, #32]
     add x1, sp, #32
     bl SYM(newdb_serialize)
     cbnz x0, 9f
@@ -3005,6 +3008,8 @@ FN(pending_set)
     ldp x9, x10, [sp, #32]
     stp x9, x10, [x20, #PN_IMAGE]
     mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret

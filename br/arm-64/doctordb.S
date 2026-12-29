@@ -6,6 +6,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "db.h"
+#include "ddb.h"
 
 #define S_IFMT   0xf000
 #define S_IFDIR  0x4000
@@ -52,53 +53,6 @@
 #define AN_SEV     32
 #define AN_SIZE    48
 
-// DOCTOR_DB (320 bytes; DB embedded at offset 0 so db_page(ddb, pgno) works directly)
-#define DDB_HDR_UVER      256
-#define DDB_EFF_UVER      260
-#define DDB_SCHEMA_COOKIE 264
-#define DDB_FLAGS         268
-#define DDB_SCHEMAS       272
-#define DDB_NSCHEMAS      280
-#define DDB_TABLES        288
-#define DDB_NTABLES       296
-#define DDB_SIZE          320
-
-#define DDB_F_CANON_V19   1
-#define DDB_F_CLEAN       2
-
-// DDB_SCHEMA (80 bytes)
-#define DS_TYPE_P  0
-#define DS_TYPE_N  8
-#define DS_NAME_P  16
-#define DS_NAME_N  24
-#define DS_TBL_P   32
-#define DS_TBL_N   40
-#define DS_SQL_P   48
-#define DS_SQL_N   56
-#define DS_ROOT    64
-#define DS_KNOWN   68
-#define DS_SIZE    80
-
-// DDB_ROW (24 bytes)
-#define DROW_ROWID 0
-#define DROW_VALS  8
-#define DROW_NCOLS 16
-#define DROW_SIZE  24
-
-// DDB_TABLE (32 bytes)
-#define DTBL_NAME_P 0
-#define DTBL_NAME_N 8
-#define DTBL_ROWS   16
-#define DTBL_NROWS  24
-#define DTBL_SIZE   32
-
-// DDB_INDEX_CAPTURED (32 bytes, temporary during ddb_open_walk)
-#define DIDX_NAME_P 0
-#define DIDX_NAME_N 8
-#define DIDX_ROWS   16
-#define DIDX_NROWS  24
-#define DIDX_SIZE   32
-
 // DDB_INSPECT_ARGS (96 bytes)
 #define DIA_DB_P         0
 #define DIA_DB_N         8
@@ -140,6 +94,14 @@
     ldrh \dst, [\base, #STAT_MODE_OFF]
 #else
     ldr \dst, [\base, #STAT_MODE_OFF]
+#endif
+.endm
+
+.macro DDB_LOAD_LINKS dst, base
+#ifdef OS_MAC
+    ldrh \dst, [\base, #STAT_LINKS_OFF]
+#else
+    ldr \dst, [\base, #STAT_LINKS_OFF]
 #endif
 .endm
 
@@ -840,7 +802,7 @@ ddb_walk_tree:
     // Validate every cell pointer >= begin and < usable
     mov w17, #0
 16: cmp w17, w13
-    b.hs 20f
+    b.hs 161f
     add x9, x11, x17, lsl #1
     ldrh w10, [x26, x9]
     rev16 w10, w10
@@ -851,6 +813,17 @@ ddb_walk_tree:
     b.hs 9f
     add w17, w17, #1
     b 16b
+161:
+    mov x0, x26
+    cmp w27, #1
+    mov x9, #100
+    csel x1, x9, xzr, eq
+    ldr x2, [x19, #DB_USABLE]
+    bl SYM(page_is_counted)
+    cbnz x0, 20f
+    ldr x9, [x19, #DDB_ODD]
+    orr x9, x9, #DDB_ODD_SPACE
+    str x9, [x19, #DDB_ODD]
 
 20: // Determine (i, end): leaf -> (0, cells), interior -> (child-1, child) if child>0 else (0,0)
     ldr w10, [sp, #200]             // cur_kind
@@ -1541,6 +1514,10 @@ ddb_is_known_schema_row:
     ldp x29, x30, [sp], #96
     ret
 
+BSS_SYM(g_ddb_alone, 8, 3)           // 1: beads.db without its WAL
+BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
+BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
+
 // ============================================================================
 // FN(ddb_open_walk)(x0=const char *db_path, x1=DDB **out) -> 0 ok, NOT_MINE (-1)
 // Maps db + optional -wal/-shm, verifies header & committed WAL frames, walks freelist,
@@ -1586,6 +1563,10 @@ FN(ddb_open_walk)
     mov x0, #DDB_SIZE
     bl SYM(arena_alloc)
     mov x20, x0                     // x20 = ddb
+    str xzr, [sp, #360]
+    ADDR x9, SYM(g_ddb_alone)
+    ldr x9, [x9]
+    cbnz x9, 21f
 
     // 1. Read optional -shm (first snapshot)
     add x0, sp, #96
@@ -1621,7 +1602,7 @@ FN(ddb_open_walk)
     bl ddb_map_opt_file
     cbnz x0, 99f
 
-    // 3. Read main db (must exist and be >= 100 bytes)
+21: // 3. Read main db (must exist and be >= 100 bytes)
     mov x0, x19
     add x1, x20, #DB_MAIN
     mov x2, #0
@@ -1631,6 +1612,9 @@ FN(ddb_open_walk)
     cbz x9, 99f
     cmp x10, #100
     b.lo 99f
+    ADDR x9, SYM(g_ddb_alone)
+    ldr x9, [x9]
+    cbnz x9, 4f
 
     // 4. Re-check -shm header[0..48] unchanged
     add x0, sp, #96
@@ -1654,6 +1638,20 @@ FN(ddb_open_walk)
     cbz x0, 99f
     b 4f
 3:  cbnz x11, 99f                   // shm disappeared concurrently
+    cbnz x9, 31f
+    ldr x0, [sp, #112]              // empty, or not there?
+    add x1, sp, #360
+    bl ddb_open_reg
+    tbnz x0, #63, 4f
+    bl SYM(sys_close)
+    mov x10, #0
+31: cmp x10, #SHM_MIN_SZ
+    b.hs 4f
+    ldr x9, [x20, #(DB_WAL + 8)]
+    cmp x9, #WAL_HDR_SZ
+    b.lo 4f
+    mov x9, #1
+    str x9, [x20, #DDB_SHORT]
 
 4:  // 5. Validate main SQLite 100-byte header
     ldp x0, x1, [x20, #DB_MAIN]
@@ -1717,11 +1715,37 @@ FN(ddb_open_walk)
     bfi x9, x2, #0, #32
     bfi x9, x3, #32, #32
     str x9, [sp, #288]              // running_sum
-    // If shm absent: only valid if wal.n == 32
-    cbnz x25, 52f
+    str xzr, [sp, #360]             // from here: 1 if the frames are counted without an index
+    cbz x25, 511f
+    ldr x9, [x20, #DDB_SHORT]
+    cbz x9, 52f
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
+    cbz x9, 99f
+511: mov x9, #1
+    str x9, [x20, #DDB_LOST]
     cmp x24, #WAL_HDR_SZ
+    b.eq 60f
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
+    cbz x9, 99f
+    // br reads a copy of which the engine makes the index anew: every frame has to be sound, and the last one has to end a transaction
+    sub x0, x24, #WAL_HDR_SZ
+    add x1, x21, #24
+    udiv x28, x0, x1
+    mul x2, x28, x1
+    cmp x2, x0
     b.ne 99f
-    b 60f
+    lsr x9, x28, #31
+    cbnz x9, 99f
+    sub x2, x2, x1
+    add x2, x2, x23
+    ldr w0, [x2, #(WAL_HDR_SZ + 4)]
+    rev w0, w0
+    cbz w0, 99f
+    mov x9, #1
+    str x9, [sp, #360]
+    b 563f
 52: // SHM present: must be >= 32768, copy1 == copy2, ver==3007000, isInit==1, cksum ok
     cmp x26, #SHM_MIN_SZ
     b.lo 99f
@@ -1804,7 +1828,7 @@ FN(ddb_open_walk)
     // nPage = le32(shm, 20)
     ldr w0, [x25, #20]
     cbz w0, 99f
-    add x1, x22, x28
+563: add x1, x22, x28
     cmp x0, x1
     b.hi 99f
     str x0, [x20, #DB_PAGE_COUNT]
@@ -1872,6 +1896,8 @@ FN(ddb_open_walk)
     b.ne 99f
     cmp x1, x24
     b.hi 99f
+    ldr x9, [sp, #360]
+    cbnz x9, 60f
     ldr w2, [x25, #24]
     ldr w3, [x25, #28]
     ldr x9, [sp, #288]
@@ -1918,6 +1944,7 @@ FN(ddb_open_walk)
     rev w26, w26                    // next trunk
     ldr w9, [x23, #36]
     rev w9, w9
+    str x9, [sp, #408]              // so many it should have, and it is counted down
     cbz w9, 65f
     cbz w26, 65f
     add x0, x24, #1
@@ -1939,9 +1966,14 @@ FN(ddb_open_walk)
     ldr x10, [sp, #272]
     bic x10, x10, #2
     str x10, [sp, #272]
+    mov x10, #DDB_ODD_PAGES
+    str x10, [x20, #DDB_ODD]
 611:
     mov w9, #1
     strb w9, [x25, x26]
+    ldr x9, [sp, #408]
+    sub x9, x9, #1
+    str x9, [sp, #408]
     mov x0, x20
     mov x1, x26
     bl SYM(db_page)
@@ -1958,21 +1990,36 @@ FN(ddb_open_walk)
     ldr w9, [x22], #4
     rev w9, w9
     sub w19, w19, #1
+    ldr x10, [sp, #408]
+    sub x10, x10, #1
+    str x10, [sp, #408]
     cmp w9, #2
-    b.lo 62b
+    b.lo 622f
     cmp x9, x24
-    b.hi 62b
+    b.hi 622f
     ldrb w10, [x25, x9]
     cbz w10, 621f
     ldr x11, [sp, #272]
     bic x11, x11, #2
     str x11, [sp, #272]
+    mov x11, #DDB_ODD_PAGES
+    str x11, [x20, #DDB_ODD]
 621:
     mov w10, #1
     strb w10, [x25, x9]
     b 62b
+622:
+    mov x11, #DDB_ODD_PAGES         // no page that could be free
+    str x11, [x20, #DDB_ODD]
+    b 62b
 
-65: // 10. Walk sqlite_master (root = 1)
+65: ldr x9, [sp, #408]
+    orr x9, x9, x26                 // too few, too many, or one that isn't there
+    cbz x9, 651f
+    mov x9, #DDB_ODD_PAGES
+    str x9, [x20, #DDB_ODD]
+651:
+    // 10. Walk sqlite_master (root = 1)
     stp xzr, xzr, [sp, #144]        // raw_schema
     str xzr, [sp, #160]
     stp xzr, xzr, [sp, #168]        // schemas
@@ -2109,6 +2156,8 @@ FN(ddb_open_walk)
     stp x9, x10, [x0, #DTBL_NAME_P]
     ldp x9, x10, [sp, #240]
     stp x9, x10, [x0, #DTBL_ROWS]
+    bl SYM(rows_slot)
+    cbnz x0, 99f
     b 79f
 
 72: // Walk index B-tree (root = x21)
@@ -2137,6 +2186,8 @@ FN(ddb_open_walk)
     stp x9, x10, [x20, #DDB_SCHEMAS]
     ldp x9, x10, [sp, #192]
     stp x9, x10, [x20, #DDB_TABLES]
+    ldp x9, x10, [sp, #216]
+    stp x9, x10, [x20, #DDB_INDEXES]
 
     // 12. Check every page 1..=page_count was visited (no unreferenced pages!)
     mov x9, #1
@@ -2144,6 +2195,7 @@ FN(ddb_open_walk)
     b.hi 82f
     ldrb w10, [x25, x9]
     cbnz w10, 811f
+    str x9, [x20, #DDB_UNUSED]
     ldr x11, [sp, #272]
     bic x11, x11, #2
     str x11, [sp, #272]
@@ -2903,6 +2955,141 @@ ddb_ns_sidecars_need_repair:
     add sp, sp, #(64 + STAT_STRUCT)
     ret
 
+// ddb_sb_str(x0 = STR *, x1 = const SBUF *): what has been put together so far
+ddb_sb_str:
+    ldp x9, x10, [x1]
+    stp x9, x10, [x0]
+    ret
+
+// ddb_put_unable(x0 = SBUF *, x1, x2 = the database's path, x3 = the end of a name): the engine's words for a file beside it that it can't open
+ddb_put_unable:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ADDR x1, ddb_unable_1
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl SYM(doc_sb_put)
+    mov x0, x19
+    mov x1, x22
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ADDR x1, ddb_unable_2
+    bl SYM(doc_sb_put_c)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ddb_copy_refused(x0 = const STR *db, x1 = DVEC *checks) -> 0 or NOT_MINE. db.open: br's copy lies in a folder of its own in the one for such files, .tmp and six
+// letters or digits by chance
+ddb_copy_refused:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] SBUF    [sp, #72] SBUF    [sp, #96] STR    [sp, #112] by chance
+    mov x19, x0
+    mov x20, x1
+    ADDR x0, ddb_env_tmpdir
+    bl SYM(env_find)
+    mov x21, x0
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cmp w9, #'/'
+    b.ne 97f                        // br puts the folder that it works in before it
+    b 2f
+1:  ADDR x21, ddb_tmp
+2:  add x0, sp, #48
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    mov x1, x21
+    bl SYM(doc_sb_put_c)
+    ldp x9, x10, [sp, #48]
+    sub x10, x10, #1
+    ldrb w9, [x9, x10]
+    cmp w9, #'/'
+    b.eq 3f
+    add x0, sp, #48
+    ADDR x1, ddb_slash
+    bl SYM(doc_sb_put_c)
+3:  add x0, sp, #48
+    ADDR x1, ddb_dot_tmp
+    bl SYM(doc_sb_put_c)
+    mov x22, #6
+4:  add x0, sp, #112
+    mov x1, #8
+    bl SYM(sys_random)
+    tbnz x0, #63, 97f
+    ldrb w9, [sp, #112]
+    and w9, w9, #63
+    cmp w9, #62
+    b.hs 4b
+    ADDR x10, ddb_letters
+    ldrb w9, [x10, x9]
+    strb w9, [sp, #112]
+    add x0, sp, #48
+    add x1, sp, #112
+    mov x2, #1
+    bl SYM(doc_sb_put)
+    subs x22, x22, #1
+    b.ne 4b
+    ldp x9, x10, [x19]              // the name behind the last /
+    mov x11, x10
+5:  cbz x11, 6f
+    sub x11, x11, #1
+    ldrb w12, [x9, x11]
+    cmp w12, #'/'
+    b.ne 5b
+6:  add x0, sp, #48
+    add x1, x9, x11
+    sub x2, x10, x11
+    bl SYM(doc_sb_put)
+    add x0, sp, #72
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #72
+    ADDR x1, ddb_copy_1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #72
+    ldp x1, x2, [sp, #48]
+    ADDR x3, SYM(g_ddb_refused)
+    ldr x3, [x3]
+    bl ddb_put_unable
+    add x0, sp, #96
+    add x1, sp, #72
+    bl ddb_sb_str
+    add x0, sp, #48
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    ADDR x1, ddb_copy_d
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_jstr)
+    mov x0, x20
+    ADDR x1, ddb_chk_db_open
+    mov x2, #2
+    add x3, sp, #96
+    add x4, sp, #48
+    bl SYM(doc_push_check_fid)
+    mov x0, #0
+    b 98f
+97: mov x0, #NOT_MINE
+98: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
 // ============================================================================
 // FN(ddb_namespace_identity)(x0=const STR *db_path, x1=DVEC *checks) -> 1 (live), 0 (blocked), NOT_MINE (-1)
 // ============================================================================
@@ -2928,6 +3115,8 @@ FN(ddb_namespace_identity)
     ADDR x1, ddb_suf_use
     add x2, sp, #80
     bl SYM(doc_sidecar_path)
+    ADDR x9, SYM(g_ddb_refused)
+    str xzr, [x9]
     // lstat gate
     mov x0, #AT_FDCWD
     ldr x1, [sp, #64]
@@ -3005,7 +3194,8 @@ FN(ddb_namespace_identity)
     ldr w1, [x9, #STAT_GID_OFF]
     ldr x2, [x19]
     bl ddb_sidecar_mode_admitted
-    cbz x0, 99f                     // unadmitted gate mode -> fsqlite refuses open -> NOT_MINE
+    ADDR x24, ddb_suf_gate
+    cbz x0, 25f
     add x9, sp, #(160 + STAT_STRUCT)
     DDB_LOAD_MODE w10, x9
     and w11, w10, #S_IFMT
@@ -3015,7 +3205,8 @@ FN(ddb_namespace_identity)
     ldr w1, [x9, #STAT_GID_OFF]
     ldr x2, [x19]
     bl ddb_sidecar_mode_admitted
-    cbz x0, 99f                     // unadmitted use mode -> fsqlite refuses open -> NOT_MINE
+    ADDR x24, ddb_suf_use
+    cbz x0, 25f
     add x9, sp, #(160 + STAT_STRUCT)
     ldr x10, [x9, #STAT_SIZE_OFF]
     cmp x10, #40
@@ -3047,6 +3238,83 @@ FN(ddb_namespace_identity)
     ldrb w9, [sp, #(120 + 9)]
     cmp w9, #1
     b.ne 99f
+    b 26f
+
+25: // The engine refuses the file that ends in x24 for its mode. Another owner or a second name would have other words
+    bl SYM(sys_geteuid)
+    mov x23, x0
+    add x9, sp, #160
+    mov x10, #2
+251: ldr w11, [x9, #STAT_UID_OFF]
+    cmp w11, w23
+    b.ne 99f
+    DDB_LOAD_LINKS w11, x9
+    cmp w11, #1
+    b.ne 99f
+    add x9, x9, #STAT_STRUCT
+    subs x10, x10, #1
+    b.ne 251b
+    ADDR x9, SYM(g_ddb_refused)
+    str x24, [x9]
+    add x0, sp, #120                // SBUF: the engine's words
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #120
+    ldp x1, x2, [x19]
+    mov x3, x24
+    bl ddb_put_unable
+    add x0, sp, #144                // STR
+    add x1, sp, #120
+    bl ddb_sb_str
+    add x0, sp, #96
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, ddb_ns_unav_d1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #96
+    ADDR x1, ddb_ns_d_sidecars
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    add x1, sp, #64
+    mov x2, #2
+    bl SYM(doc_sb_jstr_arr)
+    add x0, sp, #96
+    ADDR x1, ddb_ns_ref_d2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #144]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #96
+    ADDR x1, ddb_ns_ref_d3
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #120
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #120
+    ADDR x1, ddb_ns_ref_m1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #120
+    ldp x1, x2, [sp, #144]
+    bl SYM(doc_sb_put)
+    add x0, sp, #120
+    ADDR x1, ddb_ns_ref_m2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #144
+    add x1, sp, #120
+    bl ddb_sb_str
+    mov x0, x20
+    ADDR x1, ddb_chk_ns_id
+    mov x2, #1
+    add x3, sp, #144
+    add x4, sp, #96
+    bl SYM(doc_push_check_raw)
+    mov x0, #0
+    b 98f
+26:
     // Extract rec_dev (BE u64 at +10) and rec_ino (BE u64 at +18)
     // Byte-by-byte load (unaligned +10/+18)
     add x9, sp, #120
@@ -3520,6 +3788,26 @@ FN(ddb_sync_merge_pending)
     bl ddb_stale_index_present
     cbnz x0, 99f
     cbz x21, 99f
+    ldr x9, [x21, #DDB_SHORT]
+    cbz x9, 200f
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    add x0, sp, #64
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_busy_1
+    bl SYM(doc_sb_put_c)
+    b 25f
+200:
     ldr w9, [x21, #DDB_FLAGS]
     tbnz w9, #0, 30f                // is_canonical_v19
     ldr w10, [x21, #DDB_EFF_UVER]
@@ -4527,7 +4815,17 @@ ddb_check_ro_open_obs:
     bl ddb_sum_obs_copied_bytes
     cbnz x0, 99f
     cbz x21, 99f
-    add x0, sp, #72
+    ldr x9, [x21, #DDB_SHORT]
+    cbz x9, 20f
+    mov x0, x22
+    ADDR x1, ddb_chk_ro_obs
+    mov x2, #2
+    ADDR x3, ddb_ro_busy_msg_str
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    mov x0, #0
+    b 98f
+20: add x0, sp, #72
     mov x1, #128
     bl SYM(doc_sb_init)
     ldr w9, [x21, #DDB_FLAGS]
@@ -6178,7 +6476,7 @@ ddb_check_recoverable_anomalies:
 
 // ddb_check_null_defaults(x0=ddb, x1=checks)
 #define ND_FRAME 208
-ddb_check_null_defaults:
+ddb_check_null_defaults:            // -> 0 or NOT_MINE
     sub sp, sp, #ND_FRAME
     stp x29, x30, [sp]
     mov x29, sp
@@ -6197,37 +6495,18 @@ ddb_check_null_defaults:
     str xzr, [sp, #112]
     stp xzr, xzr, [sp, #120]
     str xzr, [sp, #136]
-    ADDR x21, ddb_null_specs        // 32 bytes/entry: +0 tbl, +8 col, +16 idx(u64), +24 fix_sql
+    ADDR x21, ddb_null_specs        // 24 bytes each: table, column, what mends it
 1:  ldr x22, [x21, #0]
     cbz x22, 5f
     mov x0, x19
     mov x1, x22
-    bl ddb_find_table
-    cbz x0, 19f
-    ldr x23, [x0, #DTBL_ROWS]
-    ldr x24, [x0, #DTBL_NROWS]
-    ldr x25, [x21, #16]             // col idx
-    mov x26, #0                     // null_count
-    mov x27, #0                     // ri
-2:  cmp x27, x24
-    b.hs 3f
-    mov x9, #DROW_SIZE
-    mul x9, x27, x9
-    add x10, x23, x9
-    ldr x11, [x10, #DROW_NCOLS]
-    cmp x25, x11
-    b.hs 29f
-    ldr x12, [x10, #DROW_VALS]
-    mov x13, #DV_SIZE
-    mul x13, x25, x13
-    ldr x14, [x12, x13]             // DV_TYPE
-    cbnz x14, 29f
-    add x26, x26, #1
-29: add x27, x27, #1
-    b 2b
-3:  cbz x26, 19f
+    ldr x2, [x21, #8]
+    bl SYM(null_count)
+    tbnz x0, #63, 97f
+    mov x26, x0                     // null_count
+    cbz x26, 19f
     ldr x27, [x21, #8]              // col cstr
-    ldr x28, [x21, #24]             // fix_sql cstr
+    ldr x28, [x21, #16]             // what mends it
     // If first_msg not set yet, format it
     ldr x9, [sp, #(120 + VEC_PTR)]
     cbnz x9, 31f
@@ -6291,9 +6570,11 @@ ddb_check_null_defaults:
     bl ddb_vec_grow
     ldp x9, x10, [sp, #144]
     stp x9, x10, [x0]
-19: add x21, x21, #32
+19: add x21, x21, #24
     b 1b
 
+97: mov x0, #NOT_MINE
+    b 9f
 5:  ldr x25, [sp, #(96 + VEC_LEN)]
     cbnz x25, 51f
     mov x0, x20
@@ -6320,7 +6601,8 @@ ddb_check_null_defaults:
     add x4, sp, #168
     bl SYM(doc_push_check_fid)
 
-8:  ldp x27, x28, [sp, #80]
+8:  mov x0, #0
+9:  ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -8088,6 +8370,54 @@ ddb_check_counts_db_vs_jsonl:
     add sp, sp, #CNT_FRAME
     ret
 
+// ddb_dep_indexes(const DDB *) -> what br's step to schema 19 says of the indexes that somebody made on `dependencies`: 0 all are its own;
+// 1 one is not, and it refuses; 2 one is from before br, which some of the steps before take away
+ddb_dep_indexes:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    ldp x19, x20, [x0, #DDB_SCHEMAS]
+    mov x23, #0
+1:  cbz x20, 9f
+    ldp x0, x1, [x19, #DS_TYPE_P]
+    ADDR x2, ddb_s_index
+    bl ddb_str_eq_c
+    cbz x0, 7f
+    ldp x0, x1, [x19, #DS_TBL_P]
+    ADDR x2, ddb_s_deps_tbl
+    bl ddb_str_eq_c
+    cbz x0, 7f
+    ldr x9, [x19, #DS_SQL_P]
+    cbz x9, 7f
+    ADDR x21, ddb_dep_own
+    mov x22, #0
+2:  ldrb w9, [x21]
+    cbz w9, 5f
+    ldp x0, x1, [x19, #DS_NAME_P]
+    mov x2, x21
+    bl ddb_str_eq_c
+    cbnz x0, 6f
+3:  ldrb w9, [x21], #1
+    cbnz w9, 3b
+    add x22, x22, #1
+    b 2b
+5:  mov x23, #1
+    b 9f
+6:  cmp x22, #6
+    b.lo 7f
+    mov x23, #2
+7:  add x19, x19, #DS_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  mov x0, x23
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ddb_check_sync_metadata(x0=ddb, x1=const STR *jsonl_path_or_0, x2=const STR *computed_hash, x3=checks)
 #define SMET_FRAME (224 + STAT_STRUCT)
 ddb_check_sync_metadata:
@@ -8195,9 +8525,36 @@ ddb_check_sync_metadata:
     cbz x20, 10f
     ldr x9, [x20]
     cbz x9, 10f
+    str xzr, [sp, #208]             // 1: br may have failed to open it, and then only the dirty issues count
     ldr w9, [x19, #DDB_EFF_UVER]
     cmp w9, #19
     b.hi 10f                        // > 19 -> fallback (false, dirty > 0)
+    b.eq 501f
+    mov x0, x19
+    bl ddb_dep_indexes
+    cmp x0, #1
+    b.ne 502f
+    mov x0, x19
+    ldr w1, [x19, #DDB_EFF_UVER]
+    bl SYM(issues_known)            // what comes before the step to 19 has to pass
+    mov x9, x0
+    mov x0, #NOT_MINE
+    cbz x9, 98f
+    ADDR x9, SYM(g_ctx)
+    ldr x23, [x9, #CTX_OUT_LEN]
+    ADDR x0, ddb_smet_refused
+    mov x1, #ddb_smet_refused_len
+    bl SYM(out_bytes)
+    mov x0, x23
+    bl SYM(out_as_note)
+    b 10f
+502:
+    ldr w9, [x19, #DDB_EFF_UVER]
+    cmp w9, #13
+    cset x9, lo
+    orr x9, x9, x0
+    str x9, [sp, #208]
+501:
     // needs_flush == "true"
     mov x0, x19
     ADDR x1, ddb_k_needs_flush
@@ -8256,7 +8613,16 @@ ddb_check_sync_metadata:
     bl ddb_str_eq
     eor x26, x0, #1
 
-10: // Append boolean fields to details
+10: ldr x9, [sp, #208]              // not known: both have to give the same
+    cbz x9, 101f
+    cmp x24, #0
+    cset x9, ne
+    eor x9, x9, x27
+    orr x9, x9, x26
+    cbz x9, 101f
+    mov x0, #NOT_MINE
+    b 98f
+101: // Append boolean fields to details
     add x0, sp, #160
     ADDR x1, ddb_smet_b1
     bl SYM(doc_sb_put_c)
@@ -8336,8 +8702,8 @@ ddb_check_sync_metadata:
     ADDR x1, ddb_chk_sync_meta
     add x4, sp, #160
     bl SYM(doc_push_check_fid)
-
-    ldp x27, x28, [sp, #80]
+    mov x0, #0
+98: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -8510,13 +8876,14 @@ ddb_has_sqlite3_on_path:
 // FN(ddb_inspect_existing)(x0=const DDB_INSPECT_ARGS *args, x1=const DDB *ddb_or_0, x2=DVEC *checks) -> 0 or NOT_MINE
 // ============================================================================
 FN(ddb_inspect_existing)
-    sub sp, sp, #96
+    sub sp, sp, #144
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    // [sp, #64..79] STR computed_hash (p==0 if none)
+    // [sp, #64..79] STR computed_hash (p==0 if none)    [sp, #80] what the engine says    [sp, #96] the same as br writes it
+    // [sp, #112] beads.db by itself    [sp, #120] what index_check found
     mov x19, x0                     // args
     mov x20, x1                     // ddb
     mov x21, x2                     // checks
@@ -8532,9 +8899,35 @@ FN(ddb_inspect_existing)
 
     // 2. Require valid & integrity-clean DDB (every page, freelist, btree, overflow & all 55 indexes verified!)
     cbz x20, 99f
+    ADDR x9, SYM(g_ddb_refused)
+    ldr x9, [x9]
+    cbz x9, 20f
+    tbz x22, #2, 99f
+    add x0, x19, #DIA_DB_P
+    mov x1, x21
+    bl ddb_copy_refused
+    cbnz x0, 99f
+    tbnz x22, #0, 7f
+    mov x0, x20
+    add x1, sp, #80
+    bl SYM(index_check)
+    str x0, [sp, #120]
+    b 13f
+20:
+    tbnz x22, #2, 21f               // a repair needs more than somebody who only looks
     ldr w9, [x20, #DDB_FLAGS]
     tbz w9, #1, 99f
-
+21: mov x0, x20
+    add x1, sp, #80
+    bl SYM(index_check)
+    tbnz x0, #63, 99f
+    str x0, [sp, #120]
+    cmp x0, #1
+    b.ne 22f
+    tbz x22, #2, 99f
+    ldr x9, [x20, #DDB_LOST]
+    cbnz x9, 99f
+22:
     // 3. schema.tables + schema.columns
     mov x0, x20
     mov x1, x21
@@ -8551,12 +8944,21 @@ FN(ddb_inspect_existing)
     mov x0, x20
     mov x1, x21
     bl ddb_check_null_defaults
+    cbnz x0, 99f
 
     // 6. sqlite.integrity_check (genuinely proven clean by ddb_open_walk above!)
-    mov x0, x21
-    ADDR x1, ddb_chk_sq_int
     mov x2, #0
     mov x3, #0
+    ldr x9, [sp, #120]
+    cmp x9, #1
+    b.ne 11f
+    add x0, sp, #80
+    add x1, sp, #96
+    bl SYM(index_fault_text)
+    mov x2, x0
+    add x3, sp, #96
+11: mov x0, x21
+    ADDR x1, ddb_chk_sq_int
     mov x4, #0
     bl SYM(doc_push_check_fid)
 
@@ -8607,14 +9009,33 @@ FN(ddb_inspect_existing)
     add x2, sp, #64
     mov x3, x21
     bl ddb_check_sync_metadata
+    cbnz x0, 99f
 
     mov x0, x20
     mov x1, x21
     bl ddb_check_write_probe
     cbnz x0, 99f
 
-    bl ddb_has_sqlite3_on_path
+13: bl ddb_has_sqlite3_on_path
     cbz x0, 2f
+    // It reads beads.db with immutable=1, so what is in the WAL isn't there for it
+    ldr x0, [sp, #120]
+    ldr w9, [x20, #DB_FLAGS]
+    tst w9, #DBF_HAS_WAL
+    b.eq 12f
+    ADDR x9, SYM(g_ddb_alone)
+    mov x10, #1
+    str x10, [x9]
+    ldr x0, [x19, #DIA_DB_P]
+    add x1, sp, #112
+    bl SYM(ddb_open_walk)
+    ADDR x9, SYM(g_ddb_alone)
+    str xzr, [x9]
+    cbnz x0, 99f
+    ldr x0, [sp, #112]
+    add x1, sp, #80
+    bl SYM(index_check)
+12: cbnz x0, 99f                    // something, in words that depend on its version
     mov x0, x21
     ADDR x1, ddb_chk_sq3_int
     mov x2, #0
@@ -8636,7 +9057,7 @@ FN(ddb_inspect_existing)
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #96
+    add sp, sp, #144
     ret
 END(ddb_inspect_existing)
 
@@ -9092,6 +9513,14 @@ FN(ddb_append_check_anomalies)
     b 89f
 
 20: // Checks that fire on status 1 (or 1/2, or any status for sync.metadata)
+    cmp x24, #1
+    b.ne 201f
+    mov x0, x22
+    mov x1, x23
+    ADDR x2, ddb_chk_sq_int
+    bl ddb_str_eq_c
+    cbnz x0, 121b
+201:
     // db.recovery_artifacts.aged && status == 1
     cmp x24, #1
     b.ne 30f
@@ -9630,6 +10059,19 @@ ddb_chk_sch_tbl:    .asciz "schema.tables"
 ddb_chk_sch_col:    .asciz "schema.columns"
 ddb_chk_rec_anom:   .asciz "db.recoverable_anomalies"
 ddb_chk_null_def:   .asciz "db.null_defaults"
+TEXT_LIT ddb_smet_refused, "run_migrations failed: Config(\"schema migrate v19 refused: dependencies has unreviewed indexes\")\n"
+ddb_s_deps_tbl:     .asciz "dependencies"
+ddb_dep_own:                        // its own six, and then the three old ones
+    .asciz "idx_dependencies_issue"
+    .asciz "idx_dependencies_depends_on"
+    .asciz "idx_dependencies_type"
+    .asciz "idx_dependencies_depends_on_type"
+    .asciz "idx_dependencies_thread"
+    .asciz "idx_dependencies_blocking"
+    .asciz "idx_dependencies_issue_id"
+    .asciz "idx_dependencies_depends_on_id"
+    .asciz "idx_dependencies_composite"
+    .byte 0
 ddb_chk_sq_int:     .asciz "sqlite.integrity_check"
 ddb_chk_ehc:        .asciz "db.export_hash_cache"
 ddb_chk_bmpf:       .asciz "base_jsonl.missing_post_flush"
@@ -9673,6 +10115,19 @@ ddb_k_pend_exp:     .asciz "pending_export"
 // Namespace identity strings
 ddb_ns_na_det:      .asciz "\"state\":\"not_applicable\",\"database\":"
 ddb_ns_unav_d1:     .asciz "\"state\":\"unavailable\",\"database\":"
+ddb_ns_ref_m1:      .asciz "Namespace identity evidence is unavailable: "
+ddb_ns_ref_m2:      .asciz ". This does not establish a foreign sidecar family; preserve all database-family files."
+ddb_ns_ref_d2:      .asciz ",\"reason\":"
+ddb_ns_ref_d3:      .asciz ",\"automatic_repair\":false"
+ddb_unable_1:       .asciz "Database error: unable to open database file: '"
+ddb_unable_2:       .asciz "'"
+ddb_copy_1:         .asciz "Failed to open DB snapshot for inspection: "
+ddb_copy_d:         .asciz "\"path\":"
+ddb_env_tmpdir:     .asciz "TMPDIR="
+ddb_tmp:            .asciz "/tmp"
+ddb_slash:          .asciz "/"
+ddb_dot_tmp:        .asciz ".tmp"
+ddb_letters:        .ascii "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 ddb_ns_d_sidecars:  .asciz ",\"sidecars\":"
 ddb_ns_unav_d2:     .asciz ",\"reason\":\"Configuration error: Namespace sidecar pair is incomplete; identity cannot be established\",\"automatic_repair\":false"
 ddb_ns_match_d1:    .asciz "\"state\":\"matched\",\"database\":"
@@ -9717,6 +10172,7 @@ TEXT_LIT ddb_smp_malf_msg,    "Pending sync merge state is malformed; generic re
 TEXT_LIT ddb_smp_leg_msg,     "Pending sync merge state is legacy; generic repair and non-merge mutations are disabled"
 ddb_smp_sc_m1:      .asciz "Could not prove that no sync merge is pending: Sync conflict: Pending sync-merge state is unknown because an fsqlite namespace sidecar beside database '"
 ddb_smp_sc_m2:      .asciz "' is group/other accessible; the repair to owner-only (0600) runs once the database-family authority is held"
+ddb_smp_busy_1:     .asciz "Could not prove that no sync merge is pending: Database error: database is busy (recovery in progress)"
 ddb_smp_ns_m1:      .asciz "Could not prove that no sync merge is pending: Sync conflict: Pending sync-merge state is unknown because database '"
 ddb_smp_ns_m2:      .asciz "' does not have the current supported schema"
 ddb_smp_unk_d1:     .asciz "\"pending\":\"unknown\",\"database_path\":"
@@ -9780,6 +10236,7 @@ ddb_sc_det_q:       .asciz ",\"quarantine_candidates\":"
 // db.read_only_open_observational strings
 TEXT_LIT ddb_ro_blk_msg, "Live open probe skipped to preserve the namespace identity evidence"
 TEXT_LIT ddb_ro_blk_det, "\"opened\":false,\"blocked_by\":\"db.namespace_identity\""
+TEXT_LIT ddb_ro_busy_msg, "Failed to probe the read-only open contract: Database error: database is busy (recovery in progress)"
 TEXT_LIT ddb_ro_na_msg,  "Read-only current-schema open is not applicable (schema is not current or a sidecar repair is pending)"
 ddb_ro_big_1:       .asciz "main database file is "
 ddb_ro_big_2:       .asciz " bytes, above the 67108864-byte probe limit"
@@ -10147,6 +10604,7 @@ DDB_STR_REF ddb_smp_leg_msg
 DDB_STR_REF ddb_ro_blk_msg
 DDB_STR_REF ddb_ro_blk_det
 DDB_STR_REF ddb_ro_na_msg
+DDB_STR_REF ddb_ro_busy_msg
 DDB_STR_REF ddb_sc_col_msg
 DDB_STR_REF ddb_ehc_msg
 DDB_STR_REF ddb_bmpf_sync_msg
@@ -10198,25 +10656,25 @@ ddb_req_col_groups:
 // 19 null-defaults specs (32 bytes each: tbl, col, idx, fix_sql)
 .p2align 3
 ddb_null_specs:
-    .quad ddb_s_issues,       ddb_c_desc,        3,  ddb_nf_1
-    .quad ddb_s_issues,       ddb_c_design,      4,  ddb_nf_2
-    .quad ddb_s_issues,       ddb_c_ac,          5,  ddb_nf_3
-    .quad ddb_s_issues,       ddb_c_notes,       6,  ddb_nf_4
-    .quad ddb_s_issues,       ddb_c_status,      7,  ddb_nf_5
-    .quad ddb_s_issues,       ddb_c_priority,    8,  ddb_nf_6
-    .quad ddb_s_issues,       ddb_c_issue_type,  9,  ddb_nf_7
-    .quad ddb_s_issues,       ddb_c_source_repo, 23, ddb_nf_8
-    .quad ddb_s_issues,       ddb_c_ephemeral,   33, ddb_nf_9
-    .quad ddb_s_issues,       ddb_c_pinned,      34, ddb_nf_10
-    .quad ddb_s_issues,       ddb_c_is_template, 35, ddb_nf_11
-    .quad ddb_s_dependencies, ddb_c_type,        2,  ddb_nf_12
-    .quad ddb_s_dependencies, ddb_c_created_by,  4,  ddb_nf_13
-    .quad ddb_s_comments,     ddb_c_author,      2,  ddb_nf_14
-    .quad ddb_s_comments,     ddb_c_text,        3,  ddb_nf_15
-    .quad ddb_s_comments,     ddb_c_created_at,  4,  ddb_nf_16
-    .quad ddb_s_events,       ddb_c_event_type,  2,  ddb_nf_17
-    .quad ddb_s_events,       ddb_c_actor,       3,  ddb_nf_18
-    .quad ddb_s_events,       ddb_c_created_at,  7,  ddb_nf_19
+    .quad ddb_s_issues,       ddb_c_desc,        ddb_nf_1
+    .quad ddb_s_issues,       ddb_c_design,      ddb_nf_2
+    .quad ddb_s_issues,       ddb_c_ac,          ddb_nf_3
+    .quad ddb_s_issues,       ddb_c_notes,       ddb_nf_4
+    .quad ddb_s_issues,       ddb_c_status,      ddb_nf_5
+    .quad ddb_s_issues,       ddb_c_priority,    ddb_nf_6
+    .quad ddb_s_issues,       ddb_c_issue_type,  ddb_nf_7
+    .quad ddb_s_issues,       ddb_c_source_repo, ddb_nf_8
+    .quad ddb_s_issues,       ddb_c_ephemeral,   ddb_nf_9
+    .quad ddb_s_issues,       ddb_c_pinned,      ddb_nf_10
+    .quad ddb_s_issues,       ddb_c_is_template, ddb_nf_11
+    .quad ddb_s_dependencies, ddb_c_type,        ddb_nf_12
+    .quad ddb_s_dependencies, ddb_c_created_by,  ddb_nf_13
+    .quad ddb_s_comments,     ddb_c_author,      ddb_nf_14
+    .quad ddb_s_comments,     ddb_c_text,        ddb_nf_15
+    .quad ddb_s_comments,     ddb_c_created_at,  ddb_nf_16
+    .quad ddb_s_events,       ddb_c_event_type,  ddb_nf_17
+    .quad ddb_s_events,       ddb_c_actor,       ddb_nf_18
+    .quad ddb_s_events,       ddb_c_created_at,  ddb_nf_19
     .quad 0, 0, 0, 0
 
 // All 55 canonical br 0.7.6 index specs (32 bytes each):
