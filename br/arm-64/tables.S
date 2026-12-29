@@ -163,7 +163,12 @@
 #define BN_ID          0    // STR
 #define BN_STATUS      16   // STR
 #define BN_BLOCKERS    32   // VEC of STR (32 bytes)
-#define BN_FLAGS       64   // u32: bit0=terminal, bit1=template, bit2=epic, bit3=seen
+#define BN_FLAGS       64   // u32: bit0=terminal, bit1=template, bit2=epic, bit3=seen, and
+#define BN_LOST        16   //   only links know it: its issue isn't there
+#define BN_SEED        32   //   this command has touched it
+#define BN_WAITED      64   //   and those who wait for it are touched, too
+#define BN_ROOT        128  //   stands for a family that has a touched one
+#define BN_ANEW        256  //   its row is made anew
 #define BN_SIZE        80
 
 // ---- Blocked cache parent-child edge (32 bytes)
@@ -3374,9 +3379,24 @@ tb_meta_upsert:
     ldrb w9, [x1]
     cmp w9, #'b'
     b.ne 10f
-    mov x10, #1
     ADDR x9, SYM(tb_marked_stale)
+    ldr x10, [x9]
+    cbnz x10, 10f
+    mov x10, #1
     str x10, [x9]
+    stp x3, x4, [sp, #64]           // marked before: then the whole table is made anew
+    add x3, sp, #96
+    bl tb_meta_get
+    tbnz x0, #63, 11f
+    cbnz x0, 9f
+    add x0, sp, #96
+    ADDR x1, tb_s_stale
+    mov x2, #5
+    bl tb_str_eq
+    cbz x0, 9f
+11: bl tb_whole
+9:  ldp x1, x2, [sp, #48]
+    ldp x3, x4, [sp, #64]
 10: add x0, sp, #96
     bl tb_set_text
     add x0, sp, #(96 + DV_SIZE)
@@ -4502,7 +4522,109 @@ tb_sort_kvs:
 #define BCS_HASH  64    // uint32_t * (node_idx + 1)
 #define BCS_MASK  72    // uint64_t
 #define BCS_EXIST 80    // VEC of BR_* (32B)
-#define BCS_SIZE  112
+#define BCS_IN_PART 112 // uint64_t: only the rows of the touched ones, and of their families
+#define BCS_SIZE  128
+
+// ---- What this command has touched of who is blocked, for the settling at its end
+#define BS_SEEDS  0     // VEC of BE_*
+#define BS_WHOLE  32    // uint64_t: `br` makes the whole table anew
+#define BS_CLOSES 40    // uint64_t: changes of the status refresh a part, as in `close`
+#define BS_SIZE   48
+#define BE_ID     0     // STR
+#define BE_WAITED 16    // uint64_t: those who wait for it, too
+#define BE_SIZE   32
+
+BSS_SYM(tb_touched, BS_SIZE, 3)
+TEXT
+
+// tb_seed(x0 = const STR *id, x1 = 1 if those who wait for it are touched, too)
+tb_seed:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x0, SYM(tb_touched)
+    mov x1, #BE_SIZE
+    bl tb_vec_push
+    ldp x9, x10, [x19]
+    stp x9, x10, [x0, #BE_ID]
+    str x20, [x0, #BE_WAITED]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// tb_whole(): the whole table
+tb_whole:
+    ADDR x9, SYM(tb_touched)
+    mov x10, #1
+    str x10, [x9, #BS_WHOLE]
+    ret
+
+// tb_like_external(x0 = p, x1 = n) -> 1 if SQL's LIKE 'external:%' takes it: capitals or not
+tb_like_external:
+    cmp x1, #9
+    b.lo 8f
+    ADDR x9, tb_s_external
+    mov x10, #0
+1:  ldrb w11, [x0, x10]
+    ldrb w12, [x9, x10]
+    sub w13, w11, #'A'
+    cmp w13, #26
+    b.hs 2f
+    add w11, w11, #32
+2:  cmp w11, w12
+    b.ne 8f
+    add x10, x10, #1
+    cmp x10, #9
+    b.lo 1b
+    mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// tb_bc_hash(x0 = BC_STATE *): the table over all nodes, at most half full
+tb_bc_hash:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ldp x20, x21, [x19, #(BCS_NODES + V_P)]
+    lsl x9, x21, #2
+    mov x22, #16
+1:  cmp x22, x9
+    b.hs 2f
+    lsl x22, x22, #1
+    b 1b
+2:  lsl x0, x22, #2
+    bl SYM(arena_alloc)
+    sub x22, x22, #1
+    str x0, [x19, #BCS_HASH]
+    str x22, [x19, #BCS_MASK]
+    mov x23, x0
+    mov x24, #0
+3:  cmp x24, x21
+    b.hs 9f
+    ldp x0, x1, [x20, #BN_ID]
+    bl SYM(k_hash)
+    and x10, x0, x22
+4:  ldr w11, [x23, x10, lsl #2]
+    cbz w11, 5f
+    add x10, x10, #1
+    and x10, x10, x22
+    b 4b
+5:  add x24, x24, #1
+    str w24, [x23, x10, lsl #2]
+    add x20, x20, #BN_SIZE
+    b 3b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 
 // tb_bc_lookup(x0 = BC_STATE *, x1 = const STR *id) -> x0 = node index, or -1.
 tb_bc_lookup:
@@ -4539,6 +4661,175 @@ tb_bc_lookup:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// tb_bc_add(x0 = BC_STATE *, x1 = const STR *id) -> x0 = node index: a new one that is BN_LOST where no issue has this id. `br` asks
+// `dependencies` without looking whether the issues are there
+tb_bc_add:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl tb_bc_lookup
+    tbz x0, #63, 9f
+    add x0, x19, #BCS_NODES
+    mov x1, #BN_SIZE
+    bl tb_vec_push
+    ldp x9, x10, [x20]
+    stp x9, x10, [x0, #BN_ID]
+    mov w9, #BN_LOST
+    str w9, [x0, #BN_FLAGS]
+    ldr x20, [x19, #(BCS_NODES + V_N)]
+    ldr x9, [x19, #BCS_MASK]
+    lsl x10, x20, #1
+    cmp x9, x10
+    b.hs 1f
+    mov x0, x19
+    bl tb_bc_hash
+    b 3f
+1:  ldr x9, [x19, #(BCS_NODES + V_P)]
+    mov x10, #BN_SIZE
+    madd x9, x20, x10, x9
+    sub x9, x9, #BN_SIZE
+    ldp x0, x1, [x9, #BN_ID]
+    bl SYM(k_hash)
+    ldr x9, [x19, #BCS_HASH]
+    ldr x10, [x19, #BCS_MASK]
+    and x0, x0, x10
+2:  ldr w11, [x9, x0, lsl #2]
+    cbz w11, 21f
+    add x0, x0, #1
+    and x0, x0, x10
+    b 2b
+21: str w20, [x9, x0, lsl #2]
+3:  sub x0, x20, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// tb_bc_seeds(x0 = BC_STATE *): the touched ones among the nodes
+tb_bc_seeds:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ADDR x9, SYM(tb_touched)
+    ldp x20, x21, [x9, #(BS_SEEDS + V_P)]
+1:  cbz x21, 9f
+    mov x0, x19
+    add x1, x20, #BE_ID
+    bl tb_bc_add
+    ldr x9, [x19, #(BCS_NODES + V_P)]
+    mov x10, #BN_SIZE
+    madd x9, x0, x10, x9
+    ldr w10, [x9, #BN_FLAGS]
+    orr w10, w10, #BN_SEED
+    ldr x11, [x20, #BE_WAITED]
+    cbz x11, 2f
+    orr w10, w10, #BN_WAITED
+2:  str w10, [x9, #BN_FLAGS]
+    add x20, x20, #BE_SIZE
+    sub x21, x21, #1
+    b 1b
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_bc_root(x0 = uint32_t *up, x1 = node) -> x0 = who stands for its family
+tb_bc_root:
+1:  ldr w9, [x0, x1, lsl #2]
+    cmp x9, x1
+    b.eq 2f
+    ldr w10, [x0, x9, lsl #2]
+    str w10, [x0, x1, lsl #2]
+    mov x1, x10
+    b 1b
+2:  mov x0, x1
+    ret
+
+// tb_bc_reach(x0 = BC_STATE *): BN_ANEW for each touched one and all that parent and child links join to it, up and down
+//   x19 bcs  x20 nodes  x21 how many  x22 up: u32 for each  x23 edges  x24 how many  x25, x26
+tb_bc_reach:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0
+    ldp x20, x21, [x19, #(BCS_NODES + V_P)]
+    lsl x0, x21, #2
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #0
+1:  cmp x9, x21
+    b.hs 2f
+    str w9, [x22, x9, lsl #2]
+    add x9, x9, #1
+    b 1b
+2:  ldp x23, x24, [x19, #(BCS_EDGES + V_P)]
+3:  cbz x24, 4f
+    mov x0, x19
+    add x1, x23, #PE_PARENT
+    bl tb_bc_lookup
+    mov x1, x0
+    mov x0, x22
+    bl tb_bc_root
+    mov x25, x0
+    mov x0, x19
+    add x1, x23, #PE_CHILD
+    bl tb_bc_lookup
+    mov x1, x0
+    mov x0, x22
+    bl tb_bc_root
+    str w25, [x22, x0, lsl #2]
+    add x23, x23, #PE_SIZE
+    sub x24, x24, #1
+    b 3b
+4:  mov x25, #0                     // the families
+    mov x26, x20
+5:  cmp x25, x21
+    b.hs 6f
+    ldr w9, [x26, #BN_FLAGS]
+    tst w9, #BN_SEED
+    b.eq 51f
+    mov x0, x22
+    mov x1, x25
+    bl tb_bc_root
+    mov x10, #BN_SIZE
+    madd x10, x0, x10, x20
+    ldr w9, [x10, #BN_FLAGS]
+    orr w9, w9, #BN_ROOT
+    str w9, [x10, #BN_FLAGS]
+51: add x26, x26, #BN_SIZE
+    add x25, x25, #1
+    b 5b
+6:  mov x25, #0                     // and all of theirs
+    mov x26, x20
+7:  cmp x25, x21
+    b.hs 9f
+    mov x0, x22
+    mov x1, x25
+    bl tb_bc_root
+    mov x10, #BN_SIZE
+    madd x10, x0, x10, x20
+    ldr w9, [x10, #BN_FLAGS]
+    tst w9, #BN_ROOT
+    b.eq 71f
+    ldr w9, [x26, #BN_FLAGS]
+    orr w9, w9, #BN_ANEW
+    str w9, [x26, #BN_FLAGS]
+71: add x26, x26, #BN_SIZE
+    add x25, x25, #1
+    b 7b
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
     ret
 
 // Walk callback over `issues` for tb_blocked_cache_rebuild.
@@ -4639,13 +4930,14 @@ b.lo 0b
     cbz x0, 3f
     // Ignore external targets
     ldp x0, x1, [sp, #(48 + 1 * DV_SIZE + DV_PTR)]
-    bl tb_starts_external
+    bl tb_like_external
     cbnz x0, 8f
-    // Lookup issue_id
+    // its issue, there or not
+    ldr x9, [sp, #(48 + 0 * DV_SIZE + DV_LEN)]
+    cbz x9, 8f
     mov x0, x19
     add x1, sp, #(48 + 0 * DV_SIZE + DV_PTR)
-    bl tb_bc_lookup
-    tbnz x0, #63, 8f
+    bl tb_bc_add
     mov x20, x0                     // src node idx
     // Lookup depends_on_id
     mov x0, x19
@@ -4656,7 +4948,15 @@ b.lo 0b
     ldr x9, [x19, #(BCS_NODES + V_P)]
     mov x10, #BN_SIZE
     madd x21, x0, x10, x9           // target node
+    madd x11, x20, x10, x9
     ldr w9, [x21, #BN_FLAGS]
+    tst w9, #BN_WAITED
+    b.eq 11f
+    ldr w10, [x11, #BN_FLAGS]
+    orr w10, w10, #BN_SEED
+    str w10, [x11, #BN_FLAGS]
+11: tst w9, #BN_LOST
+    b.ne 1f
     tst w9, #3                      // terminal or template -> does not block
     b.ne 8f
     // Build "<depends_on_id>:<target.status>"
@@ -4703,11 +5003,17 @@ b.lo 0b
     bl tb_str_eq
     cbz x0, 8f
     ldp x0, x1, [sp, #(48 + 0 * DV_SIZE + DV_PTR)]
-    bl tb_starts_external
+    bl tb_like_external
     cbnz x0, 8f
     ldp x0, x1, [sp, #(48 + 1 * DV_SIZE + DV_PTR)]
-    bl tb_starts_external
+    bl tb_like_external
     cbnz x0, 8f
+    mov x0, x19
+    add x1, sp, #(48 + 0 * DV_SIZE + DV_PTR)
+    bl tb_bc_add
+    mov x0, x19
+    add x1, sp, #(48 + 1 * DV_SIZE + DV_PTR)
+    bl tb_bc_add
     add x0, x19, #BCS_EDGES
     mov x1, #PE_SIZE
     bl tb_vec_push
@@ -4762,7 +5068,7 @@ b.lo 0b
     ldp x29, x30, [sp], #144
     ret
 
-// tb_blocked_cache_rebuild(x0 = TB_CTX *tc) -> 0 or NOT_MINE.
+// tb_blocked_cache_rebuild(x0 = TB_CTX *tc, x1 = 1 for only what tb_touched names) -> 0 or NOT_MINE.
 tb_blocked_cache_rebuild:
     sub sp, sp, #256
     stp x29, x30, [sp]
@@ -4780,9 +5086,11 @@ tb_blocked_cache_rebuild:
     // [sp, #240]      = next_arr (u32 *)
     // [sp, #248]      = child_arr (u32 *)
     mov x19, x0                     // tc
+    mov x21, x1
     mov x0, #BCS_SIZE
     bl SYM(arena_alloc)
     mov x20, x0                     // bcs
+    str x21, [x20, #BCS_IN_PART]
 
     mov x0, x19
     bl tb_sync_view
@@ -4796,37 +5104,12 @@ tb_blocked_cache_rebuild:
     cbnz x0, 99f
 
     // 2. Build hash table over nodes
-    ldr x21, [x20, #(BCS_NODES + V_N)]
-    cbz x21, 50f                    // no issues -> just clear cache
-    lsl x9, x21, #1
-    mov x22, #16
-1:  cmp x22, x9
-    b.hs 2f
-    lsl x22, x22, #1
-    b 1b
-2:  lsl x0, x22, #2
-    bl SYM(arena_alloc)
-    sub x22, x22, #1                // mask
-    str x0, [x20, #BCS_HASH]
-    str x22, [x20, #BCS_MASK]
-    mov x23, x0                     // htab
-    ldr x24, [x20, #(BCS_NODES + V_P)]
-    mov x25, #0                     // i
-3:  cmp x25, x21
-    b.hs 4f
-    mov x9, #BN_SIZE
-    madd x10, x25, x9, x24
-    ldp x0, x1, [x10, #BN_ID]
-    bl SYM(k_hash)
-    and x10, x0, x22
-31: ldr w11, [x23, x10, lsl #2]
-    cbz w11, 32f
-    add x10, x10, #1
-    and x10, x10, x22
-    b 31b
-32: add x25, x25, #1
-    str w25, [x23, x10, lsl #2]
-    b 3b
+    mov x0, x20
+    bl tb_bc_hash
+    ldr x9, [x20, #BCS_IN_PART]
+    cbz x9, 4f
+    mov x0, x20
+    bl tb_bc_seeds
 
 4:  // 3. Walk `dependencies`
     add x0, x19, #TC_VIEW
@@ -4836,7 +5119,12 @@ tb_blocked_cache_rebuild:
     bl SYM(tree_walk)
     cbnz x0, 99f
 
-    // 4. Build CSR adjacency for parent-child edges (if any)
+    ldr x9, [x20, #BCS_IN_PART]
+    cbz x9, 40f
+    mov x0, x20
+    bl tb_bc_reach
+40: // 4. Build CSR adjacency for parent-child edges (if any)
+    ldr x21, [x20, #(BCS_NODES + V_N)]
     ldr x22, [x20, #(BCS_EDGES + V_N)]
     cbz x22, 50f
     // head[n_nodes] initialized to 0xffffffff, next[n_edges], child[n_edges], parent[n_edges]
@@ -4996,6 +5284,8 @@ tb_blocked_cache_rebuild:
     ldr w11, [x28, #BN_FLAGS]
     tst w11, #3                     // child must be non-terminal & non-template
     b.ne 482f
+    tst w11, #BN_LOST               // and there
+    b.ne 482f
     ldp x0, x1, [x28, #BN_ID]
     ADDR x2, tb_s_child_open
     mov x3, #11
@@ -5010,7 +5300,8 @@ tb_blocked_cache_rebuild:
     add x24, x24, #1
     b 481b
 
-50: // 7. Drop all existing rows in blocked_issues_cache
+50: // 7. Drop all existing rows in blocked_issues_cache, or those that are made anew
+    mov x25, #0                     // the last number of those that stay
     add x0, x19, #TC_VIEW
     ldr w1, [x19, #(TC_ROOTS + TR_BLOCKED)]
     ADDR x2, tb_bc_exist_cb
@@ -5018,9 +5309,24 @@ tb_blocked_cache_rebuild:
     bl SYM(tree_walk)
     cbnz x0, 99f
     ldp x22, x23, [x20, #(BCS_EXIST + V_P)]
-51: cbz x23, 60f
+51: cbz x23, 59f
     ldr x24, [x22, #BCR_ROWID]
-    add x0, sp, #128
+    ldr x9, [x20, #BCS_IN_PART]
+    cbz x9, 53f
+    mov x0, x20
+    add x1, x22, #BCR_ID
+    bl tb_bc_lookup
+    tbnz x0, #63, 52f
+    ldr x9, [x20, #(BCS_NODES + V_P)]
+    mov x10, #BN_SIZE
+    madd x9, x0, x10, x9
+    ldr w9, [x9, #BN_FLAGS]
+    tst w9, #BN_ANEW
+    b.ne 53f
+52: cmp x24, x25
+    csel x25, x24, x25, gt
+    b 54f
+53: add x0, sp, #128
     ldp x1, x2, [x22, #BCR_ID]
     bl tb_set_text
     add x0, sp, #(128 + DV_SIZE)
@@ -5045,11 +5351,12 @@ tb_blocked_cache_rebuild:
     mov x2, x24
     bl SYM(table_drop)
     cbnz x0, 99f
-    add x22, x22, #BCR_SIZE
+54: add x22, x22, #BCR_SIZE
     sub x23, x23, #1
     b 51b
+59: str x25, [sp, #232]
 
-60: // 8. Serialize non-empty blocker lists and collect (id, json) KVs
+    // 8. Serialize non-empty blocker lists and collect (id, json) KVs
     stp xzr, xzr, [sp, #96]         // out_kvs VEC
     str xzr, [sp, #112]
     ldp x22, x21, [x20, #(BCS_NODES + V_P)]
@@ -5058,6 +5365,12 @@ tb_blocked_cache_rebuild:
     b.hs 70f
     mov x9, #BN_SIZE
     madd x24, x23, x9, x22          // node
+    ldr x9, [x20, #BCS_IN_PART]
+    cbz x9, 611f
+    ldr w9, [x24, #BN_FLAGS]
+    tst w9, #BN_ANEW
+    b.eq 65f
+611:
     ldp x25, x26, [x24, #(BN_BLOCKERS + V_P)]
     cbz x26, 65f
     mov x0, x25
@@ -5127,7 +5440,9 @@ tb_blocked_cache_rebuild:
 71: cmp x24, x23
     b.hs 80f
     add x25, x22, x24, lsl #5       // &kv[i]
-    add x26, x24, #1                // rowid = i + 1
+    ldr x9, [sp, #232]
+    add x26, x24, x9
+    add x26, x26, #1                // behind those that stay
     add x0, sp, #128
     ldp x1, x2, [x25, #KV_KEY]
     bl tb_set_text
@@ -7103,6 +7418,12 @@ cbnz x0, .ci_fail
     cbnz x0, .ci_fail
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
+    add x0, x22, #CI_ISS_ID
+    mov x1, #0
+    bl tb_seed
+    add x0, x28, #D_TARGET
+    mov x1, #0
+    bl tb_seed
     add x27, x27, #1
     b 41b
 
@@ -7167,23 +7488,7 @@ mov x5, #0
     bl tb_event_put
     cbnz x0, .ci_fail
 
-    // Check if any existing dep references this newly created ID as depends_on_id
-    ldr x9, [x22, #CI_NEED_BC]
-    cbnz x9, .ci_finish
-    mov x0, x23
-    bl tb_sync_view
-    mov x0, x23
-    ldr w1, [x23, #(TC_ROOTS + TR_D_TARGET)]
-    add x2, x22, #CI_ISS_ID
-    add x3, x22, #CI_TMP1
-    add x4, x22, #CI_TMP2
-    bl tb_find_one_text
-    cbnz x0, .ci_fail
-    ldr x9, [x22, #CI_TMP2]
-    cbz x9, .ci_finish
-    mov x9, #1
-    str x9, [x22, #CI_NEED_BC]
-    b .ci_finish
+    b .ci_finish                    // links that waited for this id already change nothing: `br` doesn't look for them
 
     // ==== UPDATE pre-checks (before != 0) ====
 .ci_update_pre:
@@ -7425,10 +7730,21 @@ mov x5, #0
     cbz x9, 30f
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
+    bl tb_whole
     b 30f
 200:
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
+    ADDR x9, SYM(tb_touched)
+    ldr x9, [x9, #BS_CLOSES]
+    cbz x9, 201f
+    add x0, x22, #CI_ISS_ID
+    mov x1, #1
+    bl tb_seed
+    b 202f
+201:
+    bl tb_whole
+202:
     // Determine was_terminal, now_closed, now_tombstone
     ldp x0, x1, [x22, #CI_TMP1]
     bl tb_is_terminal
@@ -7663,11 +7979,17 @@ mov x5, #0
     add x0, x22, #CI_TMP1
     add x1, x24, #(9 * DV_SIZE + DV_PTR)
     bl tb_str_eq_str
-    cbz x0, 321f
+    cbnz x0, 320f
+    add x0, x22, #CI_ISS_ID
+    mov x1, #0
+    bl tb_seed
+    b 321f
+320:
     ldr w9, [x20, #I_BITS]
     ldr w10, [x21, #I_BITS]
     eor w9, w9, w10
     tbz w9, #1, 35f                 // IB_TEMPLATE unchanged
+    bl tb_whole
 321:
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
@@ -7897,6 +8219,7 @@ mov x5, #0
     cbnz x0, .ci_fail
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
+    bl tb_whole
 55: add x27, x27, #1
     b 53b
 
@@ -7959,6 +8282,7 @@ mov x5, #0
     cbnz x0, .ci_fail
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
+    bl tb_whole
 59: add x27, x27, #1
     b 57b
 
@@ -8537,14 +8861,14 @@ FN(change_parent)
     sub x26, x26, #1
     b 4b
 6:  cbnz x21, 7f
-    cbz x22, .cl_ok                 // none before and none now
+    cbz x22, 14f                    // none before and none now: `br` makes the table of blocked issues again all the same
     b 8f
 7:  cmp x22, #1
     b.ne 8f
     add x0, x24, #(DBD_VALS + 1 * DV_SIZE + DV_PTR)
     add x1, x21, #D_TARGET
     bl tb_str_eq_str
-    cbnz x0, .cl_ok                 // the same
+    cbnz x0, 14f                    // the same
 8:  ldp x25, x26, [sp, #CL_ROWS]
 9:  cbz x26, 11f
     add x0, x25, #(DBD_VALS + 2 * DV_SIZE + DV_PTR)
@@ -8582,6 +8906,7 @@ FN(change_parent)
 13: mov x0, sp
     bl tb_wish_tell
     cbnz x0, .cl_fail
+14: bl tb_whole
     mov x0, x19                     // who is blocked can be different now
     ADDR x1, tb_mk_blocked_state
     mov x2, #19
@@ -8796,7 +9121,8 @@ tb_update_import_omitted:
     ret
 
 // tb_blocked_settle(x0 = TB_CTX *) -> 0, or not 0 on a fault: makes blocked_issues_cache again where this command marked it "stale".
-// A mark from before stays, when nothing of this command changes who is blocked: `br` leaves it so.
+// A mark from before stays, when nothing of this command changes who is blocked: `br` leaves it so. Where the table was right before, `br`
+// makes only the rows of what the command touched. In a sound database that is the same, but not behind somebody's own SQL.
 .p2align 2
 tb_blocked_settle:
     stp x29, x30, [sp, #-48]!
@@ -8822,9 +9148,19 @@ tb_blocked_settle:
     ADDR x9, SYM(tb_marked_stale)
     ldr x9, [x9]
     cbz x9, 2f
+    ADDR x9, SYM(tb_touched)
+    ldr x10, [x9, #(BS_SEEDS + V_N)]
+    cmp x10, #0
+    cset x1, ne
+    ldr x10, [x9, #BS_WHOLE]
+    cmp x10, #0
+    csel x1, xzr, x1, ne
     mov x0, x21
     bl tb_blocked_cache_rebuild
     cbnz x0, 3f
+    ADDR x9, SYM(tb_touched)
+    str xzr, [x9, #(BS_SEEDS + V_N)]
+    str xzr, [x9, #BS_WHOLE]
 1:  mov x0, x21
     ADDR x1, tb_mk_blocked_state
     mov x2, #19
@@ -10122,6 +10458,36 @@ FN(change_metadata)
     ret
 END(change_metadata)
 
+// int64_t change_waits_anew(CHANGE *change): `br` makes blocked_issues_cache anew at the command's end, though perhaps no issue changes. 0 or NOT_MINE
+FN(change_waits_anew)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ADDR x9, SYM(tb_touched)
+    ldr x10, [x9, #BS_WHOLE]
+    cbnz x10, 8f
+    bl tb_whole
+    add x1, sp, #16
+    bl tb_init_ctx
+    cbnz x0, 9f
+    ldr x0, [sp, #16]
+    ADDR x1, tb_mk_blocked_state
+    mov x2, #19
+    ADDR x3, tb_s_stale
+    mov x4, #5
+    bl tb_meta_upsert
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+END(change_waits_anew)
+
+// uint64_t change_is_anew(void): 1 once this command makes that whole table anew
+FN(change_is_anew)
+    ADDR x9, SYM(tb_touched)
+    ldr x0, [x9, #BS_WHOLE]
+    ret
+END(change_is_anew)
+
 // int64_t change_import(CHANGE *change, IMPORT_PLAN *plan): what an import changes, row by row and in br's order, so that the rows have the
 // numbers that br gives them. No events, and nothing is dirty for it. 0 or NOT_MINE.
 FN(change_import)
@@ -10182,6 +10548,7 @@ FN(change_import)
     cbnz x0, 9f
 
     mov x0, x19
+    mov x1, #0
     bl tb_blocked_cache_rebuild
     cbnz x0, 9f
     mov x0, x19
@@ -11026,6 +11393,15 @@ FN(change_blocked_now)
 10: ldp x29, x30, [sp], #32
     ret
 END(change_blocked_now)
+
+// change_closes(): the changes of the status that follow are those of `close`: who is blocked is worked out again for these issues, those
+// who wait for them, and their parents and children. `update --status`, `reopen` and `defer` work it out for all.
+FN(change_closes)
+    mov x9, #1
+    ADDR x10, SYM(tb_touched)
+    str x9, [x10, #BS_CLOSES]
+    ret
+END(change_closes)
 
 // change_touch(x0 = CHANGE *, x1 = before, x2 = after) -> as change_issue, where `br` writes nothing but updated_at (links and labels):
 // the content_hash stays as it is stored
@@ -12237,6 +12613,7 @@ FN(change_unlink_all)
     mov x1, x20
     bl tb_bump_updated_dirty
     cbnz x0, 9f
+    bl tb_whole
     mov x0, x22
     ADDR x1, tb_mk_blocked_state
     mov x2, #19
@@ -13001,6 +13378,7 @@ FN(change_purge_issues)
     bl tb_meta_upsert
     cbnz x0, .cpi_fail
 
+    bl tb_whole
     mov x0, x20
     ADDR x1, tb_mk_blocked_state
     mov x2, #19

@@ -178,8 +178,33 @@ lm_table_row:
 
 // int64_t table_rows(SETUP *setup, const uint8_t *name, uint64_t n, int64_t (*row)(DB_ROW *, void *), void *context) -> 0, or what a row gave
 // that isn't 0: each row of a table by its rowid. A table that isn't there has no rows. For a command that has asked for the issues before
-//   x19 DB  x20 row  x21 context
+//   x19 SETUP  x20 row  x21 context
 FN(table_rows)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = STR name
+    mov x20, x3
+    mov x21, x4
+    stp x1, x2, [sp, #48]
+    mov x19, x0
+    bl SYM(rows_open)
+    cbnz x0, 9f
+    ldr x0, [x19, #SU_OPENED]
+    ldp x1, x2, [sp, #48]
+    mov x3, x20
+    mov x4, x21
+    bl SYM(db_rows)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(table_rows)
+
+// int64_t db_rows(DB *db, const uint8_t *name, uint64_t n, int64_t (*row)(DB_ROW *, void *), void *context): the same of a database that is open
+//   x19 DB  x20 row  x21 context
+FN(db_rows)
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -190,10 +215,6 @@ FN(table_rows)
     stp x1, x2, [sp, #48]
     str xzr, [sp, #64]
     mov x19, x0
-    bl SYM(rows_open)
-    cbnz x0, 9f
-    ldr x19, [x19, #SU_OPENED]
-    mov x0, x19
     mov w1, #1                      // sqlite_master
     ADDR x2, lm_table_row
     add x3, sp, #48
@@ -209,7 +230,7 @@ FN(table_rows)
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
-END(table_rows)
+END(db_rows)
 
 // lm_as_written(p, n) -> 1 if there is no A to Z in it, and neither end is white space: as br writes these. 1 for no text at all (leaf)
 .p2align 2

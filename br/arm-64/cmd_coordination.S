@@ -1591,7 +1591,31 @@ co_compute:
     // [sp, #192..]    = full ISSUE scratch (ISSUE_SIZE = 640)
 
     mov x19, x0                     // CSTATE*
-    ldr x20, [x19, #(CS_SET + S_COUNT)]
+    add x0, x19, #CS_SETUP          // `br` counts the rows of blocked_issues_cache, also where the issue is gone
+    add x1, sp, #112
+    add x2, sp, #128
+    bl SYM(store_waits)
+    cbz x0, 1f
+    cmp x0, #1
+    b.ne .Lcc_nm
+    add x0, x19, #CS_SET
+    bl SYM(set_lost_waits)
+    cbz x0, 3f
+    b .Lcc_nm
+1:  ldr x20, [sp, #112]
+    ldr x21, [sp, #128]
+2:  cbz x21, 3f
+    add x0, x19, #CS_SET
+    ldp x1, x2, [x20]
+    bl SYM(set_find)
+    add x20, x20, #32
+    sub x21, x21, #1
+    tbz x0, #63, 2b
+    ldr x9, [x19, #CS_WS_BLOCKED]
+    add x9, x9, #1
+    str x9, [x19, #CS_WS_BLOCKED]
+    b 2b
+3:  ldr x20, [x19, #(CS_SET + S_COUNT)]
     cbz x20, .Lcc_ok
 
     // 1. blocked_marks(&setup, &set, &bmarks)
@@ -1788,6 +1812,24 @@ co_compute:
     b .Lcc_in_outer
 
 .Lcc_claims_init:
+    // links whose own issue is gone count, too: `br` counts rows
+    ldr x9, [x19, #(CS_SET + S_LOST)]
+    cbz x9, 48f
+    ldp x23, x24, [x9, #LO_DEPS]
+41:
+    cbz x24, 48f
+    add x0, x19, #CS_SET
+    ldp x1, x2, [x23, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 42f
+    ldr x9, [x25, x0, lsl #3]
+    add x9, x9, #1
+    str x9, [x25, x0, lsl #3]
+42:
+    add x23, x23, #DEP_SIZE
+    sub x24, x24, #1
+    b 41b
+48:
     // 5. Allocate CLAIM_ROW[nclaims] and scan_limit = (has_res_snap && cmt_limit == 0) ? 1 : cmt_limit
     mov x9, #CL_SIZE
     mul x0, x22, x9
@@ -1830,6 +1872,8 @@ co_compute:
     ldp x1, x2, [x10, #D_TARGET]
     bl SYM(set_find)
     tbz x0, #63, 11f
+    ldr x9, [x19, #(CS_SET + S_FROM_DB)]
+    cbnz x9, 11f                    // `br` counts the rows of a database
     ldr x10, [sp, #144]
     ldp x0, x1, [x10, #D_TARGET]
     bl co_is_external_exact

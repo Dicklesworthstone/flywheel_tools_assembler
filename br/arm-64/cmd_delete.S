@@ -680,7 +680,8 @@ dl_is_valid_target:
 
 // dl_direct_deps_mark(x0 = const SET *set, x1 = const uint8_t *in_targets, x2 = uint8_t *mark_out):
 // Sets mark_out[i] = 1 for every non-target issue i that directly depends on in_targets
-// (blocking edge i -> target, OR parent-child edge target -> i; S29.11 / Deleting.antt). 0, or NOT_MINE.
+// (blocking edge i -> target, OR parent-child edge target -> i; S29.11 / Deleting.antt). 0, or NOT_MINE: also where a link to a target has
+// lost its own issue. `br` names that one, too, and a mark has no place for it.
 .p2align 2
 dl_direct_deps_mark:
     stp x29, x30, [sp, #-96]!
@@ -703,7 +704,24 @@ dl_direct_deps_mark:
     add x9, x9, #1
     b 1b
 
-2:  mov x24, #0                     // u = 0..count-1
+2:  ldr x9, [x19, #S_LOST]
+    cbz x9, 29f
+    ldp x27, x28, [x9, #LO_DEPS]
+21: cbz x28, 29f
+    ldp x0, x1, [x27, #D_TYPE]
+    bl SYM(link_kind)
+    cmp x0, #1
+    b.ne 22f
+    mov x0, x19
+    ldp x1, x2, [x27, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 22f
+    ldrb w9, [x20, x0]
+    cbnz w9, 66f
+22: add x27, x27, #DEP_SIZE
+    sub x28, x28, #1
+    b 21b
+29: mov x24, #0                     // u = 0..count-1
 3:  cmp x24, x23
     b.hs 9f
     mov x9, #ISSUE_SIZE

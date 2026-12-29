@@ -8292,6 +8292,17 @@ u_wish:
     ldp x29, x30, [sp], #32
     ret
 
+// u_waits_anew(x0 = U_CTX *, x1 = CHANGE *): a status or a parent that the line names lets `br` make the table of blocked issues anew. 0 or NOT_MINE
+.p2align 2
+u_waits_anew:
+    ldr x9, [x0, #UC_HAS]
+    mov x0, x1
+    tbnz x9, #UB_STATUS, 1f
+    tbnz x9, #UB_PARENT, 1f
+    mov x0, #0
+    ret
+1:  b SYM(change_waits_anew)
+
 // u_change(x0 = CHANGE *, x1 = before, x2 = after, x3 = 1 if a column of the issue was set): labels and parents alone only touch it
 .p2align 2
 u_change:
@@ -8494,7 +8505,10 @@ u_write_one_cb:
     mov x1, x19
     bl SYM(change_parent)
     cbnz x0, .uwoc_ret
-4:
+4:  mov x0, x21
+    mov x1, x20
+    bl u_waits_anew
+    cbnz x0, .uwoc_ret
 
     // Transition comment in DB mode
     ldr x9, [x21, #UC_HAS]
@@ -8677,6 +8691,12 @@ u_write_run_cb:
     cbnz x9, 5f
     str xzr, [x20, #WC_CHANGED]
     str xzr, [x20, #WC_NCHANGED]
+    ldr x9, [x20, #WC_IS_NO_DB]
+    cbnz x9, .uwrc_ok
+    mov x0, x19
+    add x1, x20, #WC_CHANGE
+    bl u_waits_anew
+    cbnz x0, .uwrc_ret
     b .uwrc_ok
 
 5:  ldr x9, [x20, #WC_IS_NO_DB]
@@ -8825,6 +8845,10 @@ u_write_run_cb:
     mov x0, x19
     add x1, x20, #WC_CHANGE
     bl u_wish_rest
+    cbnz x0, .uwrc_ret
+    mov x0, x19
+    add x1, x20, #WC_CHANGE
+    bl u_waits_anew
     cbnz x0, .uwrc_ret
     str x27, [x20, #WC_CHANGED]
     str x28, [x20, #WC_NCHANGED]

@@ -1,6 +1,7 @@
 // cmd_stats.S (arm64): `br stats`, which is also `br status` (cli/commands/stats.rs).
 #include "asm.h"
 #include "layout.h"
+#include "parts.h"
 #include "line.h"
 #include "panel.h"
 #include "asked.h"
@@ -513,10 +514,13 @@ sx_count:
     subs x21, x21, #1
     b.ne 1b
     cbz x23, 8f
-    add x0, x19, #SX_SET            // what do other projects say?
-    bl SYM(setup_asks_others)
-    cmp x0, #0
-    csetm x0, ne
+    bl SYM(line_cmd_id)             // what do other projects say?
+    ADDR x1, SYM(cmd_stats)
+    ADDR x9, SYM(cmd_status)
+    cmp x0, #CMD_STATUS
+    csel x1, x9, x1, eq
+    add x0, x19, #SX_SETUP
+    bl SYM(projects_ask)
     b 9f
 8:  mov x0, #0
 9:  ldr x25, [sp, #64]
@@ -754,7 +758,11 @@ sx_command:
     ldr x20, [x9, #CTX_FLAGS]
     mov x0, x19
     bl sx_count
-    cbnz x0, 9f
+    cbz x0, 10f
+    tbnz x0, #63, 9f
+    and x0, x0, #(PARTS_DONE - 1)   // it has run again, with what they say
+    b 9f
+10:
     add x0, x19, #SX_SETUP
     add x1, x19, #SX_SET
     add x2, x19, #SX_LIMITS

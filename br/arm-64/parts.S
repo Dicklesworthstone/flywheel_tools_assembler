@@ -33,8 +33,19 @@ TEXT
 FN(part_now)
     ADDR x9, SYM(g_part)
     ldr x0, [x9]
-    ret
+    cbz x0, 1f
+    ldr x9, [x0, #PT_FLAGS]
+    tst x9, #PTF_ALONE
+    csel x0, xzr, x0, ne
+1:  ret
 END(part_now)
+
+// PART *part_running(void): the same, but also where it is the whole command (projects.S)
+FN(part_running)
+    ADDR x9, SYM(g_part)
+    ldr x0, [x9]
+    ret
+END(part_running)
 
 // void part_may_lead(void): an id of the line may belong to another tracker, and nobody has looked yet
 FN(part_may_lead)
@@ -311,14 +322,27 @@ pt_go:
     stp x19, x20, [sp, #16]
     mov x19, x0
     mov x20, x1
-1:  str xzr, [x19, #PT_OPENED]
+1:  ldr x9, [x19, #PT_ASKS]
+    cmp x9, #PTA_ASKS
+    b.ne 2f
+    mov x0, x19                     // it needs what other projects have: they come first
+    bl SYM(projects_look)
+    cbnz x0, 8f
+2:  str xzr, [x19, #PT_OPENED]
     str xzr, [x19, #PT_SETUP]
     str xzr, [x19, #PT_NOTED]
     blr x20
+    ldr x9, [x19, #PT_ASKS]
+    cmp x9, #PTA_ASKS
+    b.eq 1b
     bl SYM(read_again)
     cmn x0, #2
-    b.eq 1b
-    str x0, [x19, #PT_STATUS]
+    b.eq 2b
+    b 9f
+8:  ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
+    mov x0, #NOT_MINE
+9:  str x0, [x19, #PT_STATUS]
     mov x0, x19
     mov x1, #1
     bl pt_gather
@@ -354,6 +378,17 @@ pt_fresh:
     ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+
+// The same three for projects.S
+FN(part_fresh)
+    b pt_fresh
+END(part_fresh)
+FN(part_go)
+    b pt_go
+END(part_go)
+FN(part_settle)
+    b pt_settle
+END(part_settle)
 
 // pt_busy(PART *part): br's error where hold_take gave one for this part's tracker -> its status
 //   x19 part
@@ -455,6 +490,66 @@ pt_has_db:
     add sp, sp, #(32 + STAT_STRUCT)
     ret
 
+// pt_locks(SETUP *, STR *words): br's locks on another tracker, in its order: taken, and let go. 0 if it gets them; 1 if it doesn't, with the reason in words;
+// 2 if the reason is in the output already; or NOT_MINE
+//   x19 SETUP *  x20 words
+.p2align 2
+pt_locks:
+    sub sp, sp, #(32 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = HOLD
+    mov x19, x0
+    mov x20, x1
+    bl SYM(file_check_db_leaf_err)  // what isn't a plain file br refuses before it locks
+    cbnz x0, 9f
+    bl SYM(setup_db_folder_gone)    // then the first lock is all that it gets
+    cbz x0, 1f
+    mov x0, x19
+    mov x1, #HOLD_WRITE
+    add x2, sp, #32
+    bl SYM(hold_take)
+    tbnz x0, #63, 9f
+    cbnz x0, 7f
+    add x0, sp, #32
+    bl SYM(hold_drop)
+    b 7f                            // the error of its opening is the last one
+1:  mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, sp, #32
+    bl SYM(hold_take)
+    tbnz x0, #63, 9f
+    cbnz x0, 7f
+    mov x0, x19                     // and behind its two locks it opens the database
+    bl pt_has_db
+    mov x0, x19
+    mov x1, x20
+    bl SYM(file_check_db_lock_err)
+    mov x19, x0
+    add x0, sp, #32
+    bl SYM(hold_drop)
+    mov x0, x19
+    b 9f
+7:  mov x0, #2
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + H_SIZE)
+    ret
+
+// int64_t setup_can_lock(SETUP *): 0 if br gets its locks on this other tracker, 1 if it doesn't, or NOT_MINE. They are let go again
+FN(setup_can_lock)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x1, sp, #16
+    bl pt_locks
+    tbnz x0, #63, 9f
+    cmp x0, #0
+    cset x0, ne
+9:  ldp x29, x30, [sp], #32
+    ret
+END(setup_can_lock)
+
 // pt_settle(PART *part, handler): what main.S does behind a command, for this part. 0, 1 if its status is another one now, or NOT_MINE
 //   x19 part  x20 handler  x21 the status before  x22 the status  x23 how often it may run again  x24 1 once its .write.lock is there
 #define PS_WORDS 64
@@ -486,42 +581,18 @@ pt_settle:
     b 2f
 14: cbnz x24, 2f
     mov x24, #1
-    add x1, sp, #PS_WORDS           // what isn't a plain file br refuses before it locks
-    bl SYM(file_check_db_leaf_err)
-    cbnz x0, 12f
-    bl SYM(setup_db_folder_gone)    // then the first lock is all that it gets
-    cbz x0, 11f
-    ldr x0, [x19, #PT_SETUP]
-    mov x1, #HOLD_WRITE
-    add x2, sp, #PS_HOLD
-    bl SYM(hold_take)
-    tbnz x0, #63, 9f
-    cbnz x0, 13f
-    add x0, sp, #PS_HOLD
-    bl SYM(hold_drop)
-    b 13f                           // the error of its opening is the last one
-11: ldr x0, [x19, #PT_SETUP]
-    mov x1, #HOLD_TWO
-    add x2, sp, #PS_HOLD
-    bl SYM(hold_take)
-    tbnz x0, #63, 9f
-    cbnz x0, 13f
-    ldr x0, [x19, #PT_SETUP]        // and behind its two locks it opens the database
-    bl pt_has_db
-    ldr x0, [x19, #PT_SETUP]
     add x1, sp, #PS_WORDS
-    bl SYM(file_check_db_lock_err)
-    cbz x0, 15f
-    add x0, sp, #PS_HOLD
-    bl SYM(hold_drop)
+    bl pt_locks
+    tbnz x0, #63, 9f
+    cbz x0, 2f
+    cmp x0, #1
+    b.ne 13f
 12: ldp x0, x1, [sp, #PS_WORDS]
     bl SYM(error_config)
 13: mov x0, x19
     bl pt_busy
     mov x22, x0
     b 7f
-15: add x0, sp, #PS_HOLD
-    bl SYM(hold_drop)
 2:  cmn x22, #1                     // an error before the command's own work: there is nothing more to settle
     b.ne 3f
     ldr x9, [x19, #PT_SETUP]        // but another tracker has its database by then
@@ -579,7 +650,11 @@ pt_settle:
     bl pt_gather
 8:  mov x9, #1
     str x9, [x19, #PT_DONE]
-    cmp x22, x21
+    ldr x9, [x19, #PT_DIR]          // br lets go of another tracker here. The next part may look into the same one, as a project
+    cbz x9, 81f
+    ldr x0, [x19, #PT_SETUP]
+    bl SYM(read_release)
+81: cmp x22, x21
     cset x0, ne
     b 10f
 9:  mov x0, #NOT_MINE
@@ -588,6 +663,47 @@ pt_settle:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(PS_HOLD + H_SIZE)
+    ret
+
+// pt_close(PART *part, handler): pt_settle, and then the projects that this part has looked into. If one of these says something else by then, the
+// command runs for this part once more. 0, 1 if its status is another one now, or NOT_MINE
+//   x19 part  x20 handler  x21 the status before
+.p2align 2
+pt_close:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x19, #PT_STATUS]
+1:  mov x0, x19
+    mov x1, x20
+    bl pt_settle
+    tbnz x0, #63, 9f
+    mov x0, x19
+    bl SYM(projects_settle)
+    tbnz x0, #63, 9f
+    cbz x0, 7f
+    str xzr, [x19, #PT_DONE]
+    mov x0, x19
+    bl pt_fresh
+    mov x0, x19
+    mov x1, x20
+    bl pt_go
+    ldr x9, [x19, #PT_STATUS]
+    cmn x9, #1
+    b.ne 1b
+    ldr x9, [x19, #PT_FAULT]
+    cbnz x9, 1b
+    mov x0, #NOT_MINE
+    b 9f
+7:  ldr x9, [x19, #PT_STATUS]
+    cmp x9, x21
+    cset x0, ne
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // pt_join(parts, before or 0, last, nwords): the one answer. last: the part with the error, or the last one of all -> its status
@@ -836,7 +952,7 @@ pt_run:
     cbnz x9, 4f
     mov x0, x21
     mov x1, x22
-    bl pt_settle
+    bl pt_close
     tbnz x0, #63, 9f
     ldr x9, [x21, #PT_FLAGS]
     tst x9, #PTF_NOTHING
@@ -849,7 +965,7 @@ pt_run:
     cbnz x9, 51f
     mov x0, x23
     mov x1, x22
-    bl pt_settle
+    bl pt_close
     tbnz x0, #63, 9f
 51: ldr x9, [x23, #PT_STATUS]
     cbnz x9, 6f
@@ -877,6 +993,22 @@ pt_run:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// int64_t parts_alone(PART *part, int64_t (*handler)(void)): the whole command runs again as this one part, which has other projects to look into.
+// PARTS_DONE | its status, or NOT_MINE
+FN(parts_alone)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x3, x1
+    mov x1, #1
+    mov x2, #0
+    mov x4, #0
+    bl pt_run
+    tbnz x0, #63, 9f
+    orr x0, x0, #PARTS_DONE
+9:  ldp x29, x30, [sp], #16
+    ret
+END(parts_alone)
 
 // int64_t parts_ask(const SETUP *local, const char *const *words, uint64_t nwords, int64_t (*handler)(void), uint64_t before): 0 if all ids belong to the
 // line's own tracker. Else the command has run, as many times as there are trackers, and it is done: PARTS_DONE | its status, or NOT_MINE.
@@ -935,6 +1067,10 @@ FN(parts_ask)
 4:  mov x0, #1
     cmp x22, #PARTS_ONLY_ASK
     b.eq 10f
+    ADDR x9, SYM(g_part)            // somebody has changed the routes since the command began
+    ldr x9, [x9]
+    mov x0, #NOT_MINE
+    cbnz x9, 10f
     ldp x23, x25, [sp, #80]         // one of them isn't
     add x0, x25, #1
     mov x9, #PT_SIZE

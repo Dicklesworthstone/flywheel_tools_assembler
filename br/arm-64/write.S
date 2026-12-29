@@ -3994,7 +3994,9 @@ w_db_export:
     cbnz x9, 5f
     ADDR x9, SYM(w_purged_ids)
     ldr x9, [x9, #8]
-    cbz x9, .wde_ok                 // nothing written, nothing exported
+    cbnz x9, 5f
+    bl SYM(change_is_anew)
+    cbz x0, .wde_ok                 // nothing written, nothing exported
 5:  mov x0, x20
     mov x1, #0
     bl SYM(change_done)
@@ -4069,7 +4071,9 @@ w_db_export:
     cbnz x9, 16f
     ADDR x9, SYM(w_purged_ids)
     ldr x9, [x9, #8]
-    cbz x9, .wde_ok                 // pure no-op: wx->out = 0
+    cbnz x9, 16f
+    bl SYM(change_is_anew)
+    cbz x0, .wde_ok                 // pure no-op: wx->out = 0
 16: mov x0, x20
     mov x1, #0
     bl SYM(change_done)

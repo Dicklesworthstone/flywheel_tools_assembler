@@ -2351,7 +2351,21 @@ ls_count_ties:
     add x26, x26, #4
     sub x21, x21, #1
     b 1b
-9:  ldp x25, x26, [sp, #64]
+9:  ldr x9, [x19, #(LS_SET + S_LOST)]
+    cbz x9, 95f
+    ldp x20, x21, [x9, #LO_DEPS]    // links whose own issue is gone count, too
+91: cbz x21, 95f
+    add x0, x19, #LS_SET
+    ldp x1, x2, [x20, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 92f
+    ldr w9, [x23, x0, lsl #2]
+    add w9, w9, #1
+    str w9, [x23, x0, lsl #2]
+92: add x20, x20, #DEP_SIZE
+    sub x21, x21, #1
+    b 91b
+95: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]

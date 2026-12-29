@@ -3,6 +3,7 @@
 // Reference: beads_rattle/src/scheduler.rt, shell/src/scheduler.rt, beads_rust v0.7.6 src/cli/commands/scheduler.rs.
 #include "asm.h"
 #include "layout.h"
+#include "parts.h"
 #include "line.h"
 #include "asked.h"
 
@@ -677,6 +678,10 @@ sc_compute:
 
 .Lcmp_scan_done:
     cbz x22, .Lcmp_empty
+    add x0, x19, #SC_SETUP          // one of them may wait for another project
+    ADDR x1, SYM(cmd_scheduler)
+    bl SYM(projects_ask)
+    cbnz x0, .Lcmp_ret
 
     // 3. Sort ready candidates by Order::Priority and apply --candidate-limit
     mov x0, x19
@@ -721,6 +726,24 @@ sc_compute:
     b .Lcmp_in_outer
 
 .Lcmp_domains:
+    // links whose own issue is gone count, too: `br` counts rows
+    ldr x9, [x19, #(SC_SET + S_LOST)]
+    cbz x9, 48f
+    ldp x23, x24, [x9, #LO_DEPS]
+41:
+    cbz x24, 48f
+    add x0, x19, #SC_SET
+    ldp x1, x2, [x23, #D_TARGET]
+    bl SYM(set_find)
+    tbnz x0, #63, 42f
+    ldr x9, [x25, x0, lsl #3]
+    add x9, x9, #1
+    str x9, [x25, x0, lsl #3]
+42:
+    add x23, x23, #DEP_SIZE
+    sub x24, x24, #1
+    b 41b
+48:
     // 5. Allocate SCAND[nrdy] + domain STR[nrdy], fill primary domains & tally them
     lsl x0, x22, #7                 // nrdy * CD_SIZE (128)
     bl SYM(arena_alloc)
@@ -810,6 +833,8 @@ sc_compute:
     ldp x1, x2, [x10, #D_TARGET]
     bl SYM(set_find)
     tbz x0, #63, 21f
+    ldr x9, [x19, #(SC_SET + S_FROM_DB)]
+    cbnz x9, 21f                    // `br` counts the rows of a database
     ldr x10, [sp, #136]
     ldp x0, x1, [x10, #D_TARGET]
     bl sc_is_external_exact
@@ -1721,7 +1746,11 @@ FN(cmd_scheduler)
 6:  // 7. Compute ready candidates, domain contention, scores, and ranking
     mov x0, x19
     bl sc_compute
-    cbnz x0, .Lcs_nm
+    tbnz x0, #63, .Lcs_nm
+    cbz x0, 65f
+    and x0, x0, #(PARTS_DONE - 1)   // it has run again, with what the other projects say
+    b .Lcs_ret
+65:
 
     // returned_count = (limit != 0 && limit < nrdy) ? limit : nrdy
     ldr x21, [x19, #SC_NRDY]

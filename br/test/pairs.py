@@ -17,7 +17,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find), but in front of what --after puts
                        there if it stands in front of that
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
-  --put PATH=TEXT, --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
+  --put PATH=TEXT (HERE/ in it is the tracker's folder, too), --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
                        file all the time), --mode PATH=755 (a folder), --gone PATH (it isn't there any more): something else in the
                        tracker's folder.
   --copied             the tracker's folder is a copy (--db): what br's engine notes beside the database names another file
@@ -70,6 +70,7 @@ AGE = re.compile(r"\bage: \d{5,}m|\bage_minutes=\d{5,}|(?<=age_minutes\":)\d{5,}
 WRITTEN = re.compile(r'("jsonl_content_hash":\s*")[0-9a-f]{64}')                # behind a command that has written its own time into the file; the file is compared
 DB_HASH = re.compile(r'("path":"[^"]*\.db(?:-wal-cert(?:-head)?|-fsqlite-ns-use|\.fsqlite-migration-state)?","op":"[^"]*","before_hash":")[^"]*(","after_hash":")[^"]*')     # over the times in a database; its rows are compared
 PLAN = re.compile(r'"plan_sha256":\s*"([0-9a-f]{64})')                         # PLAN in a later command: this one
+MINUTES = re.compile(r'(?<="updated_age_minutes":)\d+')                          # one may pass between the two programs
 STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
 BESIDE = re.compile(r"(OK db\.namespace_identity): No persistent namespace sidecars; identity comparison is not applicable|(OK db\.sidecars): SHM sidecar at [^\n]*"
                     r"|(Preserved recovery artifacts remain for this database family \()\d+")     # a database that br has made anew has the engine's files beside it
@@ -82,6 +83,12 @@ WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "
 def wrong(text):
     print(f"pairs.py: {text}", file=sys.stderr)
     sys.exit(2)
+
+
+def a_minute_later(a, b):
+    """whether two answers are the same but for ages that differ by one minute at most"""
+    ages = [[int(n) for n in MINUTES.findall(x[1])] for x in (a, b)]
+    return (a[0], MINUTES.sub("N", a[1]), a[2]) == (b[0], MINUTES.sub("N", b[1]), b[2]) and all(abs(m - n) < 2 for m, n in zip(*ages, strict=True))
 
 
 def tables_of(file, mask):
@@ -259,7 +266,7 @@ def compare(port, words, base):
             if kind == "--gone":
                 os.replace(to, base / f"gone-{len(list(base.iterdir()))}")
             elif kind == "--put":
-                to.write_bytes(ESCAPE.sub(lambda m: ESCAPES[m[1]], what).encode(errors="surrogateescape"))
+                to.write_bytes(ESCAPE.sub(lambda m: ESCAPES[m[1]], what.replace("HERE/", f"{place}/")).encode(errors="surrogateescape"))
             elif kind == "--link":
                 link = to.with_name("link.new")
                 link.symlink_to(what)
@@ -347,7 +354,7 @@ def compare(port, words, base):
             left[side]["more"] = {name: "\n".join(sorted(v.splitlines())) if name.endswith("issues.jsonl") else v for name, v in left[side]["more"].items()}
     out = []
     for run, a, b in zip(runs, said["br"], said["port"]):
-        if a != b:
+        if a != b and not a_minute_later(a, b):
             out += [f"answer of {shlex.join(run)}", *apart(a, b)]
     for what in ("rights", "files", "issues.jsonl", *TEXTS):
         a, b = left["br"][what], left["port"][what]

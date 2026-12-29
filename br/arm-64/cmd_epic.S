@@ -1340,6 +1340,7 @@ ec_apply:
     ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 35f
 
+    bl SYM(change_closes)
     add x0, x19, #WC_CHANGE
     mov x1, x26                     // before
     mov x2, x27                     // after

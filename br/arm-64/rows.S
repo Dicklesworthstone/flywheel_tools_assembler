@@ -47,6 +47,7 @@ BSS_SYM(rw_stop, 8, 3)              // 1: an import found settings that end the 
 #define W_LIST 16        // V_*
 #define W_ORDER 48       // u32[]: the labels as the index has them, and how many
 #define W_SIZE 64
+#define RW_LOST 0xFFFFFFFF          // in the place of an issue's index: there is none
 
 BSS_SYM(rw_need_import, 8, 3)
 BSS_SYM(rw_pfx_key, 16, 3)
@@ -1103,7 +1104,8 @@ rw_label_row:
     ldr x0, [x20, #W_SET]
     ldp x1, x2, [sp, #(32 + DV_PTR)]
     bl SYM(set_find)
-    tbnz x0, #63, 9f
+    mov x19, #RW_LOST               // its issue is gone, as behind a delete by another program: br reads past it
+    tbnz x0, #63, 1f
     mov x19, x0
     ldr x9, [x20, #W_SET]           // and the issue has one more
     ldr x9, [x9, #S_ISSUES]
@@ -1112,7 +1114,7 @@ rw_label_row:
     ldr w10, [x9, #I_NLABELS]
     add w10, w10, #1
     str w10, [x9, #I_NLABELS]
-    add x0, x20, #W_LIST
+1:  add x0, x20, #W_LIST
     mov x1, #32
     bl rw_room
     str x19, [x0, #16]
@@ -1182,14 +1184,22 @@ rw_label_entry:
     b.ne 9f
     ldr w9, [x19, #16]
     ldr x10, [x20, #W_SET]
-    ldr x10, [x10, #S_ISSUES]
+    mov x11, #RW_LOST
+    cmp x9, x11
+    b.ne 3f
+    mov x0, x10
+    ldp x1, x2, [sp, #(32 + DV_PTR)]
+    bl SYM(set_find)
+    tbz x0, #63, 9f
+    b 4f
+3:  ldr x10, [x10, #S_ISSUES]
     mov x11, #ISSUE_SIZE
     madd x9, x9, x11, x10
     ldp x1, x2, [x9, #I_ID]
     add x0, sp, #(32 + DV_PTR)
     bl rw_is
     cbz x0, 9f
-    mov x0, #0
+4:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
@@ -1263,8 +1273,11 @@ rw_link_row:
     ldr x0, [x20, #W_SET]
     ldp x1, x2, [x21, #D_ISSUE_ID]
     bl SYM(set_find)
-    tbnz x0, #63, 9f
-    str x0, [x21, #DEP_SIZE]
+    tbz x0, #63, 1f
+    mov x9, #RW_LOST
+    str x9, [x21, #DEP_SIZE]
+    b 2f
+1:  str x0, [x21, #DEP_SIZE]
     ldr x9, [x20, #W_SET]
     ldr x9, [x9, #S_ISSUES]
     mov x10, #ISSUE_SIZE
@@ -1272,7 +1285,7 @@ rw_link_row:
     ldr w10, [x9, #I_NDEPS]
     add w10, w10, #1
     str w10, [x9, #I_NDEPS]
-    mov x0, #0
+2:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldr x21, [sp, #32]
@@ -1722,6 +1735,53 @@ FN(rows_check_labels_corrupt)
     ret
 END(rows_check_labels_corrupt)
 
+// rw_lose(SET *, LO_LABELS or LO_DEPS, the row as read, how many may come at most): one more row without its issue
+//   x19 LOST *  x20 which list  x21 the row  x22 the most
+rw_lose:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldr x19, [x0, #S_LOST]
+    cbnz x19, 1f
+    mov x19, x0
+    mov x0, #LO_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #S_LOST]
+    mov x19, x0
+1:  add x19, x19, x20
+    ldr x9, [x19]
+    cbnz x9, 2f
+    mov x0, #DEP_SIZE
+    mul x0, x0, x22
+    bl SYM(arena_alloc)
+    str x0, [x19]
+2:  ldp x9, x10, [x19]
+    add x11, x10, #1
+    str x11, [x19, #8]
+    cmp x20, #LO_DEPS
+    b.eq 3f
+    ldr q0, [x21]
+    add x9, x9, x10, lsl #4
+    str q0, [x9]
+    b 9f
+3:  add x9, x9, x10, lsl #7
+    ldp q0, q1, [x21]
+    ldp q2, q3, [x21, #32]
+    ldp q4, q5, [x21, #64]
+    ldp q6, q7, [x21, #96]
+    stp q0, q1, [x9]
+    stp q2, q3, [x9, #32]
+    stp q4, q5, [x9, #64]
+    stp q6, q7, [x9, #96]
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // SET *rows_set(SETUP *): the issues of the database in the order of their rows, with labels (in the order of their index, which sorts
 // them) and links (in the order of theirs), or 0 for what isn't ported yet
 FN(rows_set)
@@ -1896,6 +1956,16 @@ FN(rows_set)
 2:  ldr w9, [x27], #4
     add x12, x22, x9, lsl #5
     ldr w9, [x12, #16]
+    mov x10, #RW_LOST
+    cmp x9, x10
+    b.ne 20f
+    mov x0, x20
+    mov x1, #LO_LABELS
+    mov x2, x12
+    mov x3, x23
+    bl rw_lose
+    b 21f
+20:
     ldr x10, [x20, #S_ISSUES]
     mov x11, #ISSUE_SIZE
     madd x13, x9, x11, x10          // the issue
@@ -1906,7 +1976,7 @@ FN(rows_set)
     str w15, [x13, #I_NLABELS]
     ldr q0, [x12]
     str q0, [x14]
-    subs x23, x23, #1
+21: subs x23, x23, #1
     b.ne 2b
 
     // Links
@@ -1939,7 +2009,16 @@ FN(rows_set)
     sub x10, x10, #1
     b 4b
 5:  ldr x9, [x22, #DEP_SIZE]
-    ldr x10, [x20, #S_ISSUES]
+    mov x10, #RW_LOST
+    cmp x9, x10
+    b.ne 51f
+    mov x0, x20
+    mov x1, #LO_DEPS
+    mov x2, x22
+    mov x3, x23
+    bl rw_lose
+    b 52f
+51: ldr x10, [x20, #S_ISSUES]
     mov x11, #ISSUE_SIZE
     madd x24, x9, x11, x10
     ldr x25, [x24, #I_DEPS]
@@ -1955,7 +2034,7 @@ FN(rows_set)
     stp q2, q3, [x25, #32]
     stp q4, q5, [x25, #64]
     stp q6, q7, [x25, #96]
-    add x22, x22, #(DEP_SIZE + 16)
+52: add x22, x22, #(DEP_SIZE + 16)
     subs x23, x23, #1
     b.ne 5b
 7:  mov x0, x20
@@ -2709,7 +2788,7 @@ rw_said_row:
     ldr x0, [x20, #8]
     ldp x1, x2, [sp, #32]
     bl SYM(set_find)
-    tbnz x0, #63, 9f
+    tbnz x0, #63, 2f                // nobody's: its issue is gone
     mov x19, x0
     add x0, sp, #(48 + 3 * DV_SIZE)
     add x1, sp, #32
@@ -3199,5 +3278,277 @@ rw_config_sure:
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// uint64_t set_lost_waits(const SET *set): links in the database whose own issue isn't there: 2 if one of them waits for another project,
+// 1 if one of them lets somebody wait at all, or 0
+FN(set_lost_waits)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x21, #0
+    ldr x9, [x0, #S_LOST]
+    cbz x9, 9f
+    ldp x19, x20, [x9, #LO_DEPS]
+1:  cbz x20, 9f
+    ldp x0, x1, [x19, #D_TYPE]
+    bl SYM(link_kind)
+    cbz x0, 3f
+    cbnz x21, 2f
+    mov x21, #1
+2:  cmp x0, #1
+    b.ne 3f
+    ldp x0, x1, [x19, #D_TARGET]
+    bl SYM(id_is_external)
+    cbz x0, 3f
+    mov x21, #2
+3:  add x19, x19, #DEP_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  mov x0, x21
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(set_lost_waits)
+
+// sg_add(x0 = STR *): an id for the list of set_ghosts, if no issue has it. It is set_ghosts' own: x19 the set, x21 which, x22 the list, x23 how many
+sg_add:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x24, [sp, #16]
+    mov x24, x0
+    ldp x1, x2, [x24]
+    mov x0, x19
+    bl SYM(set_find)
+    tbz x0, #63, 9f
+    ldp x0, x1, [x24]
+    bl SYM(id_is_external)
+    mov x9, #GHOSTS_OUTSIDE
+    mov x10, #GHOSTS_MISSING
+    cmp x0, #0
+    csel x9, x9, x10, ne
+    and x9, x9, x21
+    cbz x9, 9f
+    ldp x9, x10, [x24]
+    add x11, x22, x23, lsl #4
+    stp x9, x10, [x11]
+    add x23, x23, #1
+9:  ldr x24, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// void set_ghosts(SET *set, const STR *status, uint64_t which): `br` walks along links also where no issue is: the set gets a made-up issue behind
+// all others for each such id (GHOSTS_*), with "[missing issue: ID]", this status, priority 2, no date, and the links that are left of it
+//   x19 the set  x20 the status  x21 which  x22 the ids  x23 how many  x24 to x28 for loops
+FN(set_ghosts)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96] the new issues  [sp, #104] how many there were
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldp x24, x25, [x19, #S_ISSUES]
+    mov x26, #1
+1:  cbz x25, 2f
+    ldr w9, [x24, #I_NDEPS]
+    add x26, x26, x9
+    add x24, x24, #ISSUE_SIZE
+    sub x25, x25, #1
+    b 1b
+2:  ldr x9, [x19, #S_LOST]
+    cbz x9, 3f
+    ldr x9, [x9, #LO_NDEPS]
+    add x26, x26, x9, lsl #1
+3:  lsl x0, x26, #4
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x23, #0
+    tbnz x21, #2, 6f                // GHOSTS_LINKED
+    ldp x24, x25, [x19, #S_ISSUES]
+4:  cbz x25, 6f
+    ldr x27, [x24, #I_DEPS]
+    ldr w28, [x24, #I_NDEPS]
+5:  cbz w28, 55f
+    add x0, x27, #D_TARGET
+    bl sg_add
+    add x27, x27, #DEP_SIZE
+    sub w28, w28, #1
+    b 5b
+55: add x24, x24, #ISSUE_SIZE
+    sub x25, x25, #1
+    b 4b
+6:  ldr x9, [x19, #S_LOST]
+    cbz x9, 8f
+    ldp x27, x28, [x9, #LO_DEPS]
+7:  cbz x28, 8f
+    add x0, x27, #D_ISSUE_ID
+    bl sg_add
+    tbnz x21, #2, 75f
+    add x0, x27, #D_TARGET
+    bl sg_add
+75: add x27, x27, #DEP_SIZE
+    sub x28, x28, #1
+    b 7b
+8:  cbz x23, 90f
+    mov x0, x22
+    mov x1, x23
+    bl SYM(strs_sort)
+    mov x24, #1                     // each once
+    mov x25, #1
+9:  cmp x25, x23
+    b.hs 11f
+    add x0, x22, x25, lsl #4
+    add x1, x22, x24, lsl #4
+    sub x1, x1, #16
+    bl SYM(k_compare)
+    cbz x0, 10f
+    add x9, x22, x25, lsl #4
+    ldr q0, [x9]
+    add x9, x22, x24, lsl #4
+    str q0, [x9]
+    add x24, x24, #1
+10: add x25, x25, #1
+    b 9b
+11: mov x23, x24
+
+    ldp x24, x25, [x19, #S_ISSUES]
+    str x25, [sp, #104]
+    add x26, x25, x23               // all of them
+    mov x9, #ISSUE_SIZE
+    mul x0, x26, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #96]
+    mov x9, #ISSUE_SIZE
+    mul x9, x25, x9
+12: cbz x9, 13f
+    ldp q0, q1, [x24]
+    stp q0, q1, [x0]
+    add x24, x24, #32
+    add x0, x0, #32
+    sub x9, x9, #32
+    b 12b
+13: mov x27, x0                     // the first new one
+    mov x28, #0
+14: cmp x28, x23
+    b.hs 15f
+    add x9, x22, x28, lsl #4
+    ldp x0, x1, [x9]
+    stp x0, x1, [x27, #I_ID]
+    add x2, x27, #I_TITLE
+    bl SYM(title_missing)
+    ldp x9, x10, [x20]
+    add x11, x27, #I_STATUS
+    stp x9, x10, [x11]
+    mov w9, #2
+    str w9, [x27, #I_PRIORITY]
+    mov x9, #0x8000000000000000     // behind all others
+    str x9, [x27, #I_CREATED_SEC]
+    add x27, x27, #ISSUE_SIZE
+    add x28, x28, #1
+    b 14b
+
+15: lsl x9, x26, #1                 // their table
+    mov x24, #16
+16: cmp x24, x9
+    b.hs 17f
+    lsl x24, x24, #1
+    b 16b
+17: lsl x0, x24, #2
+    bl SYM(arena_alloc)
+    str x0, [x19, #S_HASH]
+    sub x24, x24, #1
+    str x24, [x19, #S_HASH_MASK]
+    ldr x27, [sp, #96]
+    stp x27, x26, [x19, #S_ISSUES]
+    mov x28, #0
+18: cmp x28, x26
+    b.hs 20f
+    ldp x0, x1, [x27, #I_ID]
+    bl SYM(k_hash)
+    and x9, x0, x24
+    ldr x10, [x19, #S_HASH]
+19: ldr w11, [x10, x9, lsl #2]
+    cbz w11, 195f
+    add x9, x9, #1
+    and x9, x9, x24
+    b 19b
+195:
+    add x28, x28, #1
+    str w28, [x10, x9, lsl #2]
+    add x27, x27, #ISSUE_SIZE
+    b 18b
+
+20: ldr x9, [x19, #S_LOST]          // what is left of them: how many links, room for them, and the links
+    cbz x9, 90f
+    ldp x27, x28, [x9, #LO_DEPS]
+21: cbz x28, 23f
+    mov x0, x19
+    ldp x1, x2, [x27, #D_ISSUE_ID]
+    bl SYM(set_find)
+    tbnz x0, #63, 22f
+    ldr x9, [sp, #96]
+    mov x10, #ISSUE_SIZE
+    madd x9, x0, x10, x9
+    ldr w10, [x9, #I_NDEPS]
+    add w10, w10, #1
+    str w10, [x9, #I_NDEPS]
+22: add x27, x27, #DEP_SIZE
+    sub x28, x28, #1
+    b 21b
+23: ldr x9, [sp, #96]
+    ldr x28, [sp, #104]
+    mov x10, #ISSUE_SIZE
+    madd x27, x28, x10, x9
+24: cmp x28, x26
+    b.hs 26f
+    ldr w0, [x27, #I_NDEPS]
+    cbz w0, 25f
+    lsl x0, x0, #7                  // DEP_SIZE is 128
+    bl SYM(arena_alloc)
+    str x0, [x27, #I_DEPS]
+    str wzr, [x27, #I_NDEPS]
+25: add x27, x27, #ISSUE_SIZE
+    add x28, x28, #1
+    b 24b
+26: ldr x9, [x19, #S_LOST]
+    ldp x27, x28, [x9, #LO_DEPS]
+27: cbz x28, 90f
+    mov x0, x19
+    ldp x1, x2, [x27, #D_ISSUE_ID]
+    bl SYM(set_find)
+    tbnz x0, #63, 28f
+    ldr x9, [sp, #96]
+    mov x10, #ISSUE_SIZE
+    madd x9, x0, x10, x9
+    ldr w10, [x9, #I_NDEPS]
+    add w11, w10, #1
+    str w11, [x9, #I_NDEPS]
+    ldr x9, [x9, #I_DEPS]
+    add x9, x9, x10, lsl #7
+    ldp q0, q1, [x27]
+    ldp q2, q3, [x27, #32]
+    ldp q4, q5, [x27, #64]
+    ldp q6, q7, [x27, #96]
+    stp q0, q1, [x9]
+    stp q2, q3, [x9, #32]
+    stp q4, q5, [x9, #64]
+    stp q6, q7, [x9, #96]
+28: add x27, x27, #DEP_SIZE
+    sub x28, x28, #1
+    b 27b
+90: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+END(set_ghosts)
 
 NOTE_STACK

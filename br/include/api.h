@@ -99,8 +99,9 @@ int64_t setup_config_get(const char *key, STR *out);             /* canonical ke
 int64_t setup_no_db(void);                                       /* 1 if config/env/CLI enables no-db */
 int64_t routes_touched(const SETUP *setup);                    /* 0 if the issue touched last is this tracker's, or none is, else NOT_MINE */
 int64_t touched_id(SETUP *setup, const char **id);             /* 1 and the id in .beads/last-touched, or 0 */
+uint64_t setup_project(uint64_t i, STR *name, STR *path);        /* the i-th project that the configuration names. 1 or 2, or 0 if there is none */
+uint64_t path_climbs(const uint8_t *p, uint64_t n);              /* 1 if a component of the path is ".." */
 int64_t setup_external_projects(void);                           /* 1 if the configuration names the folder of another project */
-int64_t setup_asks_others(const SET *set);                       /* 1 if that is so, and a link leads out of this tracker: br asks the other one, after an import there */
 int64_t setup_no_auto_import(void);                              /* 1 if config/env/CLI disables auto-import */
 int64_t setup_no_auto_flush(void);                               /* 1 if config/env/CLI disables auto-flush */
 int64_t setup_history_enabled(void);                             /* 1 if history enabled (default 1), 0 if disabled */
@@ -762,6 +763,9 @@ int64_t export_old_ids(const STR *old, STR **ids_out, uint64_t *count_out);
 int64_t change_all(CHANGE *change, uint64_t days, ISSUES *out);   /* all issues that stand in the file, sorted by id: no wisps, no tombstones older than so many days */
 int64_t change_done_all(CHANGE *change, const uint8_t file_hash[32], const STR *new_file, const ISSUES *all);
 int64_t change_touch(CHANGE *change, const ISSUE *before, const ISSUE *after);   /* change_issue where `br` writes only updated_at: the stored content_hash stays */
+void change_closes(void);                          /* the changes of the status that follow are those of close: see tables.S */
+int64_t change_waits_anew(CHANGE *change);                           /* br makes blocked_issues_cache anew at the end, though perhaps no issue changes */
+uint64_t change_is_anew(void);                                       /* 1 once this command makes the whole table anew */
 int64_t change_blocked_now(CHANGE *change);        /* makes blocked_issues_cache now: what comes behind it leaves it marked "stale" */
 int64_t change_hashes(CHANGE *change, const ISSUES *exported);     /* behind change_done, where all is exported: the stored content_hash of each into export_hashes */
 
@@ -796,7 +800,10 @@ void limits_json(const POLICY_CAP_WARN *rows, uint64_t n);
 void limits_text(const POLICY_CAP_WARN *rows, uint64_t n);
 void limits_panel(TXT *into, const POLICY_CAP_WARN *rows, uint64_t n);
 int64_t rows_owned(const DB *db);                                    /* limits.S: 0 if each row that belongs to an issue has one, or NOT_MINE. `br` looks after each import, and stops */
+void set_ghosts(SET *set, const STR *status, uint64_t which);         /* rows.S: a made-up issue for each id that is only in links. GHOSTS_* */
+uint64_t set_lost_waits(const SET *set);                             /* rows.S: links whose own issue isn't there: 0 none that lets wait, 1, or 2 if one waits for another project */
 void title_missing(const uint8_t *id, uint64_t n, STR *out);         /* cmd_show.S: "[missing issue: ID]" */
+int64_t db_rows(DB *db, const uint8_t *name, uint64_t n, int64_t (*row)(DB_ROW *, void *), void *context);   /* table_rows of a database that is open */
 int64_t table_rows(SETUP *setup, const uint8_t *name, uint64_t n, int64_t (*row)(DB_ROW *, void *), void *context);   /* each row of a table, by its rowid. 0, or what `row` gave that isn't 0 */
 
 int64_t issue_asked(const char *word, SETUP **setup, ISSUE **issue);   /* opens the tracker, too. 0, a status after br's message, or NOT_MINE */
@@ -940,10 +947,27 @@ int64_t parts_ask(const SETUP *local, const char *const *words, uint64_t nwords,
                                                                  /* 0: all ids are the line's own tracker's. PARTS_DONE | status: the command has run, once for each
                                                                   * tracker, and its answer is in CTX. Or NOT_MINE */
 PART *part_now(void);                                            /* in such a run: the part that it is for. Else 0 */
+PART *part_running(void);                                        /* the same, but also if the whole command is one part (projects.S) */
+int64_t setup_can_lock(SETUP *setup);                             /* 0 if br gets its locks on this other tracker, 1 if not, or NOT_MINE; they're let go */
+void part_fresh(PART *part);                                     /* all is as before the command's first run, for this part */
+void part_go(PART *part, int64_t (*handler)(void));              /* runs it */
+int64_t part_settle(PART *part, int64_t (*handler)(void));       /* writes what it has to write. 0, 1 if its status is another one now, or NOT_MINE */
+int64_t parts_alone(PART *part, int64_t (*handler)(void));       /* the whole command as one part: PARTS_DONE | status, or NOT_MINE */
 void part_may_lead(void);                                       /* an id of the line may belong to another tracker */
 uint64_t part_leads(void);                                       /* 1 behind that */
 uint64_t part_gated(STR *said);                                  /* 1 if br's main has said that a sync merge is or may be pending */
 uint64_t part_no_sync(void);                                     /* 1 if this run neither imports nor exports, since br has turned that off */
+
+/* projects.S: links to external:PROJECT:CAPABILITY, where the configuration names PROJECT's folder */
+uint64_t projects_known(void);                                   /* for a link that keeps an issue waiting: 1 if project_has can answer. 0: not yet. The command goes on as
+                                                                  * without that link, and calls projects_ask where br asks */
+int64_t projects_ask(SETUP *own, int64_t (*handler)(void));      /* 0: go on, all is known. Else that is the command's status, perhaps with PARTS_DONE, or NOT_MINE */
+int64_t projects_links(const SET *set);                          /* calls projects_known if any issue waits for another project. 0 or NOT_MINE */
+void project_title(const uint8_t *p, uint64_t n, STR *title, STR *status);   /* how br shows such a link; each of the two may be 0 */
+uint64_t project_has(const uint8_t *p, uint64_t n);              /* 1 if this link is satisfied */
+int64_t projects_look(PART *part);                               /* parts.S: looks into them. 0 or NOT_MINE */
+int64_t projects_settle(PART *part);                             /* parts.S: writes what was imported there. 0, 1 if one says something else now, or NOT_MINE */
+
 uint64_t part_is_abroad(void);                                   /* 1 if that is another tracker than the line's own */
 void part_opened(SETUP *setup);                                  /* the command says so once its tracker is open */
 void part_piece(uint64_t i);                                     /* what was put out so far is what id i of this part gives */

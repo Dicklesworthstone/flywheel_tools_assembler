@@ -119,7 +119,6 @@ TEXT_LIT lit_cmt_open,    "  ["
 TEXT_LIT lit_cmt_mid,     "] "
 TEXT_LIT lit_cmt_sep,     ": "
 TEXT_LIT lit_utc,         " UTC"
-TEXT_LIT lit_hourglass,   "\xe2\x8f\xb3 "
 
 TEXT_LIT ico_open,        "\xe2\x97\x8b"
 TEXT_LIT ico_in_prog,     "\xe2\x97\x90"
@@ -1678,44 +1677,11 @@ sh_ties:
     cbz x0, 28f
     ldp x9, x10, [x26]
     stp x9, x10, [x24, #TI_ID]
-    // Its title: an hourglass, and what stands behind external: if that has a colon, else all of it
-    sub x11, x10, #9
-    add x12, x9, #9
-    mov x13, #0
-2:  cmp x13, x11
-    b.hs 21f
-    ldrb w14, [x12, x13]
-    add x13, x13, #1
-    cmp w14, #':'
-    b.ne 2b
-    mov x9, x12
-    mov x10, x11
-21: mov x26, x9
-    mov x27, x10
-    mov x16, #lit_hourglass_len
-    add x0, x27, x16
-    str x0, [x24, #(TI_TITLE + 8)]
-    bl SYM(arena_alloc)
-    str x0, [x24, #TI_TITLE]
-    ADDR x9, lit_hourglass
-    mov x16, #lit_hourglass_len
-    mov x10, #0
-22: ldrb w11, [x9, x10]
-    strb w11, [x0, x10]
-    add x10, x10, #1
-    cmp x10, x16
-    b.lo 22b
-    add x0, x0, x16
-    mov x10, #0
-23: cmp x10, x27
-    b.hs 24f
-    ldrb w11, [x26, x10]
-    strb w11, [x0, x10]
-    add x10, x10, #1
-    b 23b
-24: ADDR x9, str_blocked
-    mov x10, #7
-    stp x9, x10, [x24, #TI_STATUS]
+    mov x0, x9
+    mov x1, x10
+    add x2, x24, #TI_TITLE
+    add x3, x24, #TI_STATUS
+    bl SYM(project_title)
     mov w9, #2
     mov w10, #1
     str w9, [x24, #TI_PRIO]
@@ -3606,8 +3572,15 @@ FN(cmd_show)
     mov x9, #1
     str x9, [x19, #SW_HAS_ALL]
     add x0, x19, #SW_ALL
-    bl SYM(setup_asks_others)
+    bl SYM(projects_links)
     cbnz x0, 9f
+    add x0, x19, #SW_SETUP
+    ADDR x1, SYM(cmd_show)
+    bl SYM(projects_ask)
+    cbz x0, 24f
+    tbnz x0, #63, 9f
+    and x0, x0, #(PARTS_DONE - 1)   // it has run again, with what they say
+    b 10f
 24:
     ldr w20, [x19, #(SW_LINE + L_NWORDS)]
     ldr x21, [x19, #(SW_LINE + L_WORDS)]
@@ -6026,65 +5999,6 @@ nd_resolve_one:
     ldp x29, x30, [sp], #192
     ret
 
-// nd_format_ext_title(x0 = dep_id_p, x1 = dep_id_n, x2 = STR *out): "⏳ proj:cap" or "⏳ dep_id"
-.p2align 2
-nd_format_ext_title:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    // Check if rest (after "external:", 9 bytes) has non-empty proj ':' non-empty cap
-    mov x22, x19                    // chosen src
-    mov x9, x20                     // chosen len
-    cmp x20, #11
-    b.lo 3f
-    add x10, x19, #9
-    sub x11, x20, #9
-    mov x12, #0
-1:  cmp x12, x11
-    b.hs 3f
-    ldrb w13, [x10, x12]
-    cmp w13, #':'
-    b.eq 2f
-    add x12, x12, #1
-    b 1b
-2:  cbz x12, 3f
-    add x13, x12, #1
-    cmp x13, x11
-    b.hs 3f
-    mov x22, x10                    // proj:cap!
-    mov x9, x11
-3:  mov x20, x9                     // save chosen len in x20
-    mov x16, #lit_hourglass_len
-    add x0, x20, x16
-    bl SYM(arena_alloc)
-    mov x16, #lit_hourglass_len
-    add x10, x20, x16
-    stp x0, x10, [x21]
-    ADDR x11, lit_hourglass
-    mov x12, #0
-4:  cmp x12, x16
-    b.hs 5f
-    ldrb w13, [x11, x12]
-    strb w13, [x0, x12]
-    add x12, x12, #1
-    b 4b
-5:  add x11, x0, x16
-    mov x12, #0
-6:  cmp x12, x20
-    b.hs 7f
-    ldrb w13, [x22, x12]
-    strb w13, [x11, x12]
-    add x12, x12, #1
-    b 6b
-7:  ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-
 // title_missing: nd_format_missing_title for others
 FN(title_missing)
     b nd_format_missing_title
@@ -6225,12 +6139,10 @@ nd_build_ties:
     bl SYM(k_equal)
     cbz x0, 4f
     ldr x10, [sp, #96]
-    ADDR x12, str_blocked
-    mov x13, #7
-    stp x12, x13, [x10, #TI_STATUS]
     ldp x0, x1, [x21, #NDD_TARGET]
     add x2, x10, #TI_TITLE
-    bl nd_format_ext_title
+    add x3, x10, #TI_STATUS
+    bl SYM(project_title)
     b 9f
 4:  ldr x10, [sp, #96]
     ADDR x12, str_tombstone
@@ -7056,10 +6968,18 @@ sh_run_no_db:
 14: cbz x23, 145f
     ldp x0, x1, [x22, #NDD_TARGET]
     bl SYM(id_is_external)
-    cbnz x0, 95f
+    cbnz x0, 146f
     add x22, x22, #NDD_SIZE
     sub x23, x23, #1
     b 14b
+146: bl SYM(projects_known)
+    add x0, x19, #SW_SETUP
+    ADDR x1, SYM(cmd_show)
+    bl SYM(projects_ask)
+    cbz x0, 15f
+    tbnz x0, #63, 95f
+    and x0, x0, #(PARTS_DONE - 1)
+    b 99f
 145: add x20, x20, #NDR_SIZE
     sub x21, x21, #1
     b 13b

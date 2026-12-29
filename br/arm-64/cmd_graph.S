@@ -609,9 +609,12 @@ gr_room:
 // gr_links() -> how many dependencies all issues have together (leaf)
 .p2align 2
 gr_links:
-    ldr x9, [x19, #(GR_SET + S_ISSUES)]
-    ldr x10, [x19, #(GR_SET + S_COUNT)]
     mov x0, #0
+    ldr x9, [x19, #(GR_SET + S_LOST)]
+    cbz x9, 0f
+    ldr x0, [x9, #LO_NDEPS]
+0:  ldr x9, [x19, #(GR_SET + S_ISSUES)]
+    ldr x10, [x19, #(GR_SET + S_COUNT)]
 1:  cbz x10, 2f
     ldr w11, [x9, #I_NDEPS]
     add x0, x0, x11
@@ -619,6 +622,41 @@ gr_links:
     sub x10, x10, #1
     b 1b
 2:  ret
+
+// gr_outside(x0 = STR *): the node of an id that no issue has, a new one at x26 if there is none yet. It is gr_around's own: x25 ids -> nodes,
+// x26 the nodes so far, and it changes x27. x1 is where the length of x25 is: 2^k - 1
+gr_outside:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    // [sp, #32] a node
+    mov x20, x0
+    mov x21, x1
+    ldp x0, x1, [x20]
+    bl SYM(k_hash)
+    mov w27, w0
+5:  and x27, x27, x21
+    ldr w0, [x25, x27, lsl #2]
+    cbz w0, 6f
+    str x0, [sp, #32]
+    bl gr_id
+    mov x1, x20
+    bl SYM(k_compare)
+    cmp x0, #0
+    ldr x0, [sp, #32]
+    b.eq 7f
+    add x27, x27, #1
+    b 5b
+6:  mov x0, x26
+    str w0, [x25, x27, lsl #2]
+    add x26, x26, #1
+    bl gr_id
+    ldp x9, x10, [x20]
+    stp x9, x10, [x0]
+    sub x0, x26, #1
+7:  ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 
 // gr_around(root): the edges on the ways from the root, and the nodes on them in the order in which a walk into the depth comes to them; and their depths
 //   x20 the issue  x21 how many are left  x22 its next dependency  x23 how many are left, or 2^k - 1  x24 the kind  x25 ids -> nodes: u32[2^k], 0 is empty
@@ -677,32 +715,12 @@ gr_around:
     ldp x0, x1, [x22, #D_TARGET]
     bl SYM(id_is_external)
     cbz x0, 8f
-45: ldp x0, x1, [x22, #D_TARGET]
-    bl SYM(k_hash)
-    mov w27, w0
-5:  ldr x9, [sp, #112]
-    and x27, x27, x9
-    ldr w0, [x25, x27, lsl #2]
-    cbz w0, 6f
-    str x0, [sp, #120]
-    bl gr_id
-    add x1, x22, #D_TARGET
-    bl SYM(k_compare)
-    cmp x0, #0
-    ldr x0, [sp, #120]
-    b.eq 7f
-    add x27, x27, #1
-    b 5b
-6:  mov x0, x26
-    str w0, [x25, x27, lsl #2]
-    add x26, x26, #1
-    bl gr_id
-    ldp x9, x10, [x22, #D_TARGET]
-    stp x9, x10, [x0]
-    sub x0, x26, #1
+45: add x0, x22, #D_TARGET
+    ldr x1, [sp, #112]
+    bl gr_outside
 7:  ldr x9, [x19, #(GR_SET + S_COUNT)]      // this issue x9 waits for x0; of a parent the other way round: it waits for its children
     sub x9, x9, x21
-    cmp x24, #2
+71: cmp x24, #2
     csel x10, x0, x9, eq
     csel x11, x9, x0, eq
     ldr x9, [x19, #GR_TURNED]
@@ -710,6 +728,7 @@ gr_around:
     csel x12, x11, x10, eq          // the one nearer to the root
     csel x13, x10, x11, eq
     stp w12, w13, [x28], #AR_SIZE
+    cbz x20, 93f
 8:  add x22, x22, #DEP_SIZE
     sub w23, w23, #1
     b 4b
@@ -717,7 +736,33 @@ gr_around:
     sub x21, x21, #1
     b 3b
 
-10: str x26, [x19, #GR_COUNT]
+10: ldr x9, [x19, #(GR_SET + S_LOST)]       // links whose own issue is gone: x20 is 0, x21 how many are left
+    cbz x9, 95f
+    ldp x22, x21, [x9, #LO_DEPS]
+    mov x20, #0
+91: cbz x21, 95f
+    ldp x0, x1, [x22, #D_TYPE]
+    bl SYM(link_kind)
+    mov x24, x0
+    cbz x24, 93f
+    add x0, x22, #D_ISSUE_ID
+    ldr x1, [sp, #112]
+    bl gr_outside
+    str x0, [sp, #120]
+    add x0, x19, #GR_SET
+    ldp x1, x2, [x22, #D_TARGET]
+    bl SYM(set_find)
+    tbz x0, #63, 92f
+    add x0, x22, #D_TARGET
+    ldr x1, [sp, #112]
+    bl gr_outside
+92: ldr x9, [sp, #120]
+    b 71b
+93: add x22, x22, #DEP_SIZE
+    sub x21, x21, #1
+    b 91b
+
+95: str x26, [x19, #GR_COUNT]
     ldr x9, [x19, #GR_ARCS]
     sub x27, x28, x9
     lsr x27, x27, #3

@@ -232,10 +232,13 @@ lr_tally_project:
     str x27, [sp, #80]
     mov x19, x0                     // st
     ldp x20, x21, [x19, #(LR_SET + S_ISSUES)]
-    cbz x21, 90f
 
-    // Pass 1: count total label occurrences on non-tombstone issues
+    // Pass 1: count total label occurrences on non-tombstone issues, and those whose issue is gone
     mov x22, #0                     // total
+    ldr x9, [x19, #(LR_SET + S_LOST)]
+    cbz x9, 7f
+    ldr x22, [x9, #LO_NLABELS]
+7:
     mov x23, #0                     // i
 1:  cmp x23, x21
     b.hs 2f
@@ -256,7 +259,17 @@ lr_tally_project:
     bl SYM(arena_alloc)
     mov x25, x0                     // STR *raw
     mov x26, #0                     // k = 0
-    mov x23, #0
+    ldr x9, [x19, #(LR_SET + S_LOST)]
+    cbz x9, 72f
+    ldp x9, x10, [x9, #LO_LABELS]
+71: cmp x26, x10
+    b.hs 72f
+    lsl x11, x26, #4
+    ldr q0, [x9, x11]
+    str q0, [x25, x11]
+    add x26, x26, #1
+    b 71b
+72: mov x23, #0
 3:  cmp x23, x21
     b.hs 4f
     mov x9, #ISSUE_SIZE

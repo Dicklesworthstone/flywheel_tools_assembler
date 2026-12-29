@@ -4,6 +4,7 @@
 // What isn't ported yet: restore CTX_OUT_LEN and return NOT_MINE.
 #include "asm.h"
 #include "layout.h"
+#include "parts.h"
 #include "sysdef.h"
 
 // Local RSTATE struct (allocated zeroed in arena)
@@ -58,7 +59,8 @@
 #define RS_RECURSIVE      528   // u32
 #define RS_ACTOR          532   // u32: --assignee without a value: whoever asks
 #define RS_DONE_WAITS     536   // u8[N]: which done issues blocked_issues_cache has, too
-#define RSTATE_SIZE       544
+#define RS_OPEN           544   // u8[N]: who waits itself for another project that isn't as far, 0 if nobody
+#define RSTATE_SIZE       560
 
 // Option slots
 #define OPT_LIMIT            1
@@ -370,7 +372,15 @@ cmd_common:
     bl ready_asks
     tbnz x0, #63, .Lcc_not_mine
     cbnz x0, .Lcc_done
-1:  mov x0, x19
+1:  cbz w21, 15f                    // `blocked` looks at the other projects before it reads what it was asked for
+    ldr x9, [x19, #RS_EXT]
+    cbz x9, 15f
+    add x0, x19, #RS_SETUP
+    ADDR x1, SYM(cmd_blocked)
+    bl SYM(projects_ask)
+    tbnz x0, #63, .Lcc_not_mine
+    cbnz x0, .Lcc_parts
+15: mov x0, x19
     bl check_priorities
     tbnz x0, #63, .Lcc_not_mine
     cbnz x0, .Lcc_done
@@ -381,6 +391,8 @@ cmd_common:
     b 4f
 3:  bl run_blocked
 4:  tbnz x0, #63, .Lcc_not_mine
+.Lcc_parts:
+    and x0, x0, #(PARTS_DONE - 1)   // the command has run again for that, perhaps
     b .Lcc_done
 
 .Lcc_not_mine:
@@ -1357,6 +1369,18 @@ build_graph:
     str x0, [x19, #RS_EXT]
 12: mov w10, #1
     strb w10, [x0, x22]
+    bl SYM(projects_known)
+    cbz x0, .Lbg_dep_next           // `br` looks at them later
+    ldp x0, x1, [x21, #D_TARGET]
+    bl SYM(project_has)
+    cbnz x0, .Lbg_dep_next
+    ldr x0, [x19, #RS_OPEN]
+    cbnz x0, 13f
+    mov x0, x20
+    bl SYM(arena_alloc)
+    str x0, [x19, #RS_OPEN]
+13: mov w10, #1
+    strb w10, [x0, x22]
     b .Lbg_dep_next
 
 .Lbg_dep_pc:
@@ -1442,7 +1466,7 @@ build_graph:
 
 .Lbg_ok:
     mov x0, #0
-    ldr x9, [x19, #RS_EXT]
+    ldr x9, [x19, #RS_OPEN]
     cbz x9, .Lbg_ret
     mov x0, x19
     mov x1, x26
@@ -1459,7 +1483,7 @@ build_graph:
     ret
 
 // add_external(RSTATE *, u32 *room for all): RS_MARKS gets who waits for another project and all of their children, and RS_LOCAL what it was.
-// As no other project is configured, none of its work counts as done. 0 or NOT_MINE
+// 0 or NOT_MINE
 add_external:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -1468,8 +1492,6 @@ add_external:
     str x23, [sp, #48]
     mov x19, x0
     mov x21, x1
-    bl SYM(setup_external_projects)
-    cbnz x0, 9f
     ldp x9, x20, [x19, #(RS_SET + S_ISSUES)]
     mov x10, #0
 1:  cmp x10, x20                    // `br` goes through wisps here, and the graph doesn't
@@ -1483,7 +1505,7 @@ add_external:
     bl SYM(arena_alloc)
     str x0, [x19, #RS_LOCAL]
     ldr x22, [x19, #RS_MARKS]
-    ldr x23, [x19, #RS_EXT]
+    ldr x23, [x19, #RS_OPEN]
     mov x10, #0
     mov x11, #0                     // how many are in the room
 3:  ldrb w12, [x22, x10]
@@ -2444,7 +2466,14 @@ run_ready:
     mov x23, x9                         // truncated!
 1:  bl rs_others_refused
     cbnz x0, .Lrr_ret
-    ldr w10, [x19, #RS_IS_JSON]
+    cbz x22, 12f                    // nothing left that could wait for another project
+    ldr x9, [x19, #RS_EXT]
+    cbz x9, 12f
+    add x0, x19, #RS_SETUP
+    ADDR x1, SYM(cmd_ready)
+    bl SYM(projects_ask)
+    cbnz x0, .Lrr_ret
+12: ldr w10, [x19, #RS_IS_JSON]
     cbnz w10, .Lrr_json
     ldr w10, [x19, #RS_IS_QUIET]
     cbnz w10, .Lrr_ok                   // quiet text prints nothing
@@ -3023,6 +3052,9 @@ build_reasons_for:
     bl is_external
     cbz x0, .Lbrf_dep_next
     ldp x0, x1, [x26, #D_TARGET]
+    bl SYM(project_has)
+    cbnz x0, .Lbrf_dep_next
+    ldp x0, x1, [x26, #D_TARGET]
     ADDR x2, lit_blocked_word
     mov x3, #lit_blocked_word_len
     add x4, x23, x24, lsl #4
@@ -3150,9 +3182,20 @@ check_waits:
     add x1, sp, #64
     add x2, sp, #72
     bl SYM(store_waits)
-    cmp x0, #1
+    mov x20, x0
+    add x0, x19, #RS_SET
+    bl SYM(set_lost_waits)
+    cbz x0, 5f
+    cmp x0, #2
+    b.eq 9f
+    cbnz x20, 9f                        // `br` goes on through issues that aren't there, and this graph has no place for them
+    ldr x9, [x19, #RS_LOCAL]
+    ldr x10, [x19, #RS_EXT]
+    orr x9, x9, x10
+    cbnz x9, 9f
+5:  cmp x20, #1
     b.eq 7f
-    cbnz x0, 9f
+    cbnz x20, 9f
     ldp x20, x21, [sp, #64]             // WAIT *, how many
     str x20, [x19, #RS_WAITS]
     str x21, [x19, #RS_NWAITS]

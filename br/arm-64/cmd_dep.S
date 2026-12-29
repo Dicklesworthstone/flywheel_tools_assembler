@@ -7,6 +7,7 @@
 #include "line.h"
 #include "panel.h"
 #include "typed.h"
+#include "parts.h"
 
 // ID_RES offsets (matching ids.S)
 #define IDR_ID         0
@@ -130,6 +131,7 @@ dp_lit_inprog:    .ascii "in_progress"
 dp_lit_deferred:  .ascii "deferred"
 dp_lit_closed:    .ascii "closed"
 dp_lit_tombstone: .ascii "tombstone"
+dp_word_open:     .ascii "open"
 dp_lit_deleted:   .ascii "deleted"
 
 // Allowed dependency types (11 canonical lowercase names, exact order of DEP_TYPE_NAMES)
@@ -236,6 +238,8 @@ TEXT_LIT dt_t_repeat,    "\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80 (shown above) "
 // `graph` literals
 
 RELRO
+dp_str_open:      .quad dp_word_open, 4
+dp_str_tombstone: .quad dp_lit_tombstone, 9
 .p2align 3
 dp_dt_table:
     .quad dp_dt_0, 6
@@ -441,59 +445,6 @@ dp_title_of:
     mov x2, x1
     mov x1, #I_TITLE
     b SYM(issue_text)
-
-// dp_ext_title(x0 = ext.p, x1 = ext.n, x2 = STR *out): builds "\xe2\x8f\xb3 " + (ext[9..] if ':' in ext[9..] else ext).
-.p2align 2
-dp_ext_title:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0                     // ext.p
-    mov x20, x1                     // ext.n
-    mov x21, x2                     // out
-    mov x22, x19                    // body.p (default full ext)
-    mov x9, x20                     // body.n
-    cmp x20, #9
-    b.ls 2f
-    add x10, x19, #9
-    sub x11, x20, #9
-    mov x12, #0
-1:  cmp x12, x11
-    b.hs 2f
-    ldrb w13, [x10, x12]
-    cmp w13, #':'
-    b.eq 15f
-    add x12, x12, #1
-    b 1b
-15: mov x22, x10
-    mov x9, x11
-2:  str x9, [sp, #48]               // body.n
-    add x0, x9, #4
-    bl SYM(arena_alloc)
-    mov w10, #0xe2
-    strb w10, [x0]
-    mov w10, #0x8f
-    strb w10, [x0, #1]
-    mov w10, #0xb3
-    strb w10, [x0, #2]
-    mov w10, #' '
-    strb w10, [x0, #3]
-    ldr x9, [sp, #48]
-    mov x10, #0
-3:  cmp x10, x9
-    b.hs 4f
-    ldrb w11, [x22, x10]
-    add x12, x10, #4
-    strb w11, [x0, x12]
-    add x10, x10, #1
-    b 3b
-4:  add x9, x9, #4
-    stp x0, x9, [x21]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
 
 // dp_mergesort(x0 = u32 *arr, x1 = u64 n, x2 = int64_t (*cmp)(u32 a, u32 b, void *ctx), x3 = void *ctx):
 // Stable O(N log N) bottom-up merge sort on u32 array.
@@ -1883,7 +1834,20 @@ dep_cmd_cycles:
     cbnz x9, .dcc_not_mine
 
     // Collect blocking & parent-child arcs
-    ldp x20, x21, [x19, #(DW_SET + S_ISSUES)] // issues, N
+    str xzr, [sp, #248]             // 1 once ids without an issue have a place
+    ldr x9, [x19, #(DW_SET + S_LOST)]
+    cbz x9, 35f
+34: mov x9, #1
+    str x9, [sp, #248]
+    add x0, x19, #DW_SET
+    ADDR x1, dp_str_open            // one that isn't closed: `br` doesn't find it among the closed ones
+    mov x2, #GHOSTS_OUTSIDE
+    ldr x9, [x19, #(DW_SET + S_FROM_DB)]
+    cbz x9, 341f
+    mov x2, #(GHOSTS_OUTSIDE | GHOSTS_MISSING)
+341:
+    bl SYM(set_ghosts)
+35: ldp x20, x21, [x19, #(DW_SET + S_ISSUES)] // issues, N
     str xzr, [sp, #168]             // nrings = 0
     str xzr, [sp, #176]             // active_cnt = 0
     str xzr, [sp, #184]             // over_cnt = 0
@@ -1922,8 +1886,11 @@ dep_cmd_cycles:
     add x0, x19, #DW_SET
     ldp x1, x2, [x27, #D_TARGET]
     bl SYM(set_find)
-    tbnz x0, #63, 75f
-    ldr x9, [sp, #192]
+    tbz x0, #63, 71f
+    ldr x9, [sp, #248]
+    cbz x9, 34b
+    b 75f
+71: ldr x9, [sp, #192]
     cmp x9, #2                      // parent-child: target -> u
     csel x10, x0, x26, eq           // from
     csel x11, x26, x0, eq           // to
@@ -2507,12 +2474,12 @@ dl_cmp_text:
 // dl_emit_json_row(x0 = DLC *, x1 = const DEP_ROW *, x2 = is_first) -> 0 or NOT_MINE.
 .p2align 2
 dl_emit_json_row:
-    stp x29, x30, [sp, #-80]!
+    stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     str x23, [sp, #48]
-    // [sp, #64..79] = STR title
+    // [sp, #64..79] = STR title, [sp, #80..95] = STR, the status of a link that leads out
     mov x19, x0                     // dlc
     mov x20, x1                     // row
     cbnz x2, 1f
@@ -2531,7 +2498,8 @@ dl_emit_json_row:
     b 3f
 2:  ldp x0, x1, [x20, #DR_EXT]
     add x2, sp, #64
-    bl dp_ext_title
+    add x3, sp, #80
+    bl SYM(project_title)
 3:  DPUT dl_j_iid
     ldr w9, [x20, #DR_DOWN]
     cbnz w9, 31f
@@ -2559,8 +2527,7 @@ dl_emit_json_row:
     cbnz w21, 41f
     ldp x0, x1, [x22, #I_STATUS]
     b 42f
-41: ADDR x0, dp_lit_blocked
-    mov x1, #7
+41: ldp x0, x1, [sp, #80]
 42: bl SYM(out_quoted)
     DPUT dl_j_prio
     mov x0, #2
@@ -2574,7 +2541,7 @@ dl_emit_json_row:
 99: ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #80
+    ldp x29, x30, [sp], #96
     ret
 
 // dl_room_for_missing(): if the issue at x23 has links to issues that aren't there, x20 and x23 lead to a copy of all issues with room
@@ -2595,8 +2562,16 @@ dl_room_for_missing:
     add x0, x19, #DW_SET
     ldp x1, x2, [x26, #D_TARGET]
     bl SYM(set_find)
-    tbz x0, #63, 2f
-    ldp x0, x1, [x26, #D_TARGET]
+    tbnz x0, #63, 11f
+    mov x9, #ISSUE_SIZE             // one of set_ghosts is missing, too
+    madd x9, x0, x9, x20
+    ldr x9, [x9, #I_CREATED_SEC]
+    mov x10, #0x8000000000000000
+    cmp x9, x10
+    b.ne 2f
+    add x28, x28, #1
+    b 2f
+11: ldp x0, x1, [x26, #D_TARGET]
     bl SYM(id_is_external)
     mov x9, #1
     lsl x10, x9, #32
@@ -2638,7 +2613,7 @@ dl_room_for_missing:
 // dep_cmd_list(void) -> exit status or NOT_MINE.
 .p2align 2
 dep_cmd_list:
-    sub sp, sp, #240
+    sub sp, sp, #256
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -2659,6 +2634,7 @@ dep_cmd_list:
     // [sp, #176..207] = DLC (32 bytes)
     // [sp, #208..223] = STR title tmp
     // [sp, #224] = 1 for a rich terminal, [sp, #232] = what else is counted
+    // [sp, #240..255] = STR, the status of a link that leads out
     str xzr, [sp, #224]
     bl dp_has_rust_log
     cbnz x0, .dcl_not_mine
@@ -2727,9 +2703,17 @@ dep_cmd_list:
     b .dcl_ret
 5:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .dcl_not_mine
-    add x0, x19, #DW_SET
-    bl SYM(setup_asks_others)
+    add x0, x19, #DW_SET            // br asks the other projects before it looks for the id
+    bl SYM(projects_links)
     cbnz x0, .dcl_not_mine
+    add x0, x19, #DW_SETUP
+    ADDR x1, SYM(cmd_dep)
+    bl SYM(projects_ask)
+    cbz x0, 75f
+    tbnz x0, #63, .dcl_not_mine
+    and x0, x0, #(PARTS_DONE - 1)   // it has run again, with what they say
+    b .dcl_ret
+75:
     ldr x9, [sp, #224]
     cbz x9, 51f
     bl SYM(view_mode)
@@ -2770,6 +2754,13 @@ dep_cmd_list:
 6:  // Quiet non-JSON prints nothing once ID & type validated
     ldr x9, [sp, #120]
     cbnz x9, .dcl_ok
+    ldr x9, [x19, #(DW_SET + S_LOST)]
+    cbz x9, 61f
+    add x0, x19, #DW_SET            // those that wait for it can be gone
+    ADDR x1, dp_str_tombstone
+    mov x2, #(GHOSTS_MISSING | GHOSTS_LINKED)
+    bl SYM(set_ghosts)
+61:
 
     // Count upper bound for rows_arr (all deps across all issues + root's deps)
     ldp x20, x21, [x19, #(DW_SET + S_ISSUES)] // issues, N
@@ -3037,7 +3028,8 @@ dep_cmd_list:
     b 43f
 42: ldp x0, x1, [x22, #DR_EXT]
     add x2, sp, #208
-    bl dp_ext_title
+    add x3, sp, #240
+    bl SYM(project_title)
 43: ldr w9, [x22, #DR_DOWN]
     cbz w9, 44f
     DPUT dl_t_arr_down
@@ -3066,8 +3058,7 @@ dep_cmd_list:
     cbnz w26, 49f
     ldp x0, x1, [x27, #I_STATUS]
     b 50f
-49: ADDR x0, dp_lit_blocked
-    mov x1, #7
+49: ldp x0, x1, [sp, #240]
 50: mov x2, #0
     bl SYM(out_clean)
     DPUT dp_rbrack_ln
@@ -3124,11 +3115,9 @@ dep_cmd_list:
     b 65f
 64: ldp x0, x1, [x22, #DR_EXT]
     stp x0, x1, [x27]
-    ADDR x9, dp_lit_blocked
-    mov x10, #7
-    stp x9, x10, [x27, #32]
     add x2, x27, #48
-    bl dp_ext_title
+    add x3, x27, #32
+    bl SYM(project_title)
 65: add x21, x21, #1
     b 61b
 66: add x0, x23, #I_ID
@@ -3152,7 +3141,7 @@ dep_cmd_list:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #240
+    add sp, sp, #256
     ret
 
 // ============================================================================
@@ -3266,7 +3255,9 @@ dt_cmp_item:
 #define DTC_DIR        32     // u64 (0 down, 1 up, 2 both)
 #define DTC_UP_OFF     40     // const u32 *
 #define DTC_UP_DST     48     // const u32 *
-#define DTC_SIZE       56
+#define DTC_LOST_OFF   56      // what issues that aren't there wait for, or 0: as DTC_UP_OFF
+#define DTC_LOST_DST   64
+#define DTC_SIZE       72
 
 // dt_find_ext(x0 = items, x1 = nlocal, x2 = mtotal, x3 = target.p, x4 = target.n) -> x0 = idx or -1. Leaf.
 .p2align 2
@@ -3312,18 +3303,29 @@ dt_get_neighbors:
     ldr x22, [x19, #DTC_ITEMS]
     add x9, x22, x20, lsl #6
     ldr w10, [x9, #TI_IS_EXT]
-    cbnz w10, 90f
+    cmp w10, #1
+    b.eq 90f
 
     ldr x23, [x19, #DTC_SET]
     ldr x9, [x23, #S_ISSUES]
-    mov x10, #ISSUE_SIZE
-    madd x24, x20, x10, x9          // &issues[u]
+    mov x11, #ISSUE_SIZE
+    madd x24, x20, x11, x9          // &issues[u], or 0 for one that isn't there
+    cmp w10, #0
+    csel x24, x24, xzr, eq
     mov x25, #0                     // cap
     ldr x26, [x19, #DTC_DIR]
     cmp x26, #DIR_UP
     b.eq 1f
+    cbz x24, 6f
     ldr w9, [x24, #I_NDEPS]
     add x25, x25, x9
+    b 1f
+6: ldr x9, [x19, #DTC_LOST_OFF]
+    cbz x9, 1f
+    add x9, x9, x20, lsl #2
+    ldp w10, w11, [x9]
+    sub w11, w11, w10
+    add x25, x25, x11
 1:  cmp x26, #DIR_DOWN
     b.eq 2f
     ldr x9, [x19, #DTC_UP_OFF]
@@ -3340,7 +3342,20 @@ dt_get_neighbors:
     // Down neighbors
     cmp x26, #DIR_UP
     b.eq 15f
-    ldr x25, [x24, #I_DEPS]
+    cbnz x24, 9f
+    ldr x9, [x19, #DTC_LOST_OFF]
+    cbz x9, 15f
+    add x9, x9, x20, lsl #2
+    ldp w10, w11, [x9]
+    ldr x12, [x19, #DTC_LOST_DST]
+8:  cmp w10, w11
+    b.hs 15f
+    ldr w13, [x12, x10, lsl #2]
+    str w13, [x27, x28, lsl #2]
+    add x28, x28, #1
+    add w10, w10, #1
+    b 8b
+9:  ldr x25, [x24, #I_DEPS]
     ldr w24, [x24, #I_NDEPS]
 10: cbz w24, 15f
     mov x0, x23
@@ -3433,10 +3448,65 @@ dt_grow_buf:
     ldp x29, x30, [sp], #48
     ret
 
+// dt_item_of(id p, n) -> its place among the items, or -1: a link to an issue that a file without a database doesn't have. It is
+// dep_cmd_tree's own, and has its registers: x19 DW, x21 the issues, x23 the items, x24 how many. One from outside, or that isn't there, is new
+// behind them, if it isn't yet
+.p2align 2
+dt_item_of:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    str x28, [sp, #32]
+    mov x1, x0
+    ldr x2, [sp, #24]
+    add x0, x19, #DW_SET
+    bl SYM(set_find)
+    tbz x0, #63, 9f
+    mov x0, x23
+    mov x1, x21
+    mov x2, x24
+    ldp x3, x4, [sp, #16]
+    bl dt_find_ext
+    tbz x0, #63, 9f
+    add x28, x23, x24, lsl #6
+    ldp x0, x1, [sp, #16]
+    bl SYM(id_is_external)
+    cbnz x0, 1f
+    ldr x9, [x19, #(DW_SET + S_FROM_DB)]
+    cbz x9, 8f
+    ldp x0, x1, [sp, #16]
+    stp x0, x1, [x28, #TI_ID]
+    add x2, x28, #TI_TITLE
+    bl SYM(title_missing)
+    ADDR x9, dp_lit_deleted
+    mov x10, #7
+    stp x9, x10, [x28, #TI_STATUS]
+    mov w9, #5
+    mov w10, #2                     // walked as any other
+    b 2f
+1:  ldp x0, x1, [sp, #16]
+    stp x0, x1, [x28, #TI_ID]
+    add x2, x28, #TI_TITLE
+    add x3, x28, #TI_STATUS
+    bl SYM(project_title)
+    mov w9, #2
+    mov w10, #1
+2:  str w9, [x28, #TI_RANK]
+    str w10, [x28, #TI_IS_EXT]
+    mov w9, #2
+    str w9, [x28, #TI_PRIO]
+    mov x0, x24
+    add x24, x24, #1
+    b 9f
+8:  mov x0, #-1
+9:  ldr x28, [sp, #32]
+    ldp x29, x30, [sp], #48
+    ret
+
 // dep_cmd_tree(void) -> exit status or NOT_MINE.
 .p2align 2
 dep_cmd_tree:
-    sub sp, sp, #304
+    sub sp, sp, #384
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -3449,7 +3519,7 @@ dep_cmd_tree:
     // [sp, #112] = mode (0 text, 1 json/toon, 2 mermaid)
     // [sp, #120] = is_silent
     // [sp, #128] = root_idx
-    // [sp, #136..191] = DTC (56 bytes)
+    // [sp, #304..375] = DTC
     // [sp, #192] = expanded (u8 *)
     // [sp, #200] = nodes_arr (TNODE *)
     // [sp, #208] = nodes_len
@@ -3595,9 +3665,17 @@ dep_cmd_tree:
     b .dct_ret
 7:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .dct_not_mine
-    add x0, x19, #DW_SET
-    bl SYM(setup_asks_others)
+    add x0, x19, #DW_SET            // br asks the other projects before it looks for the id
+    bl SYM(projects_links)
     cbnz x0, .dct_not_mine
+    add x0, x19, #DW_SETUP
+    ADDR x1, SYM(cmd_dep)
+    bl SYM(projects_ask)
+    cbz x0, 75f
+    tbnz x0, #63, .dct_not_mine
+    and x0, x0, #(PARTS_DONE - 1)   // it has run again, with what they say
+    b .dct_ret
+75:
 
     ldr x9, [x19, #(DW_LINE + L_WORDS)]
     ldr x1, [x9]
@@ -3622,7 +3700,11 @@ dep_cmd_tree:
     add x9, x9, #ISSUE_SIZE
     sub x10, x10, #1
     b 8b
-9:  add x0, x21, x22
+9:  ldr x9, [x19, #(DW_SET + S_LOST)]
+    cbz x9, 95f
+    ldr x9, [x9, #LO_NDEPS]
+    add x22, x22, x9, lsl #1        // each has two ends
+95: add x0, x21, x22
     add x0, x0, #1
     lsl x0, x0, #6                  // TI_SIZE = 64
     bl SYM(arena_alloc)
@@ -3662,77 +3744,71 @@ dep_cmd_tree:
     ldr w27, [x9, #I_NDEPS]
 14: cbz w27, 17f
     ldp x0, x1, [x26, #D_TARGET]
-    bl SYM(id_is_external)
-    cbnz x0, 145f
-    ldr x9, [x19, #(DW_SET + S_FROM_DB)]
-    cbz x9, 16f
-    add x0, x19, #DW_SET
-    ldp x1, x2, [x26, #D_TARGET]
-    bl SYM(set_find)
-    tbz x0, #63, 16f
-    mov x0, x23                     // an issue that isn't there
-    mov x1, x21
-    mov x2, x24
-    ldp x3, x4, [x26, #D_TARGET]
-    bl dt_find_ext
-    tbz x0, #63, 16f
-    add x28, x23, x24, lsl #6
-    ldp x0, x1, [x26, #D_TARGET]
-    stp x0, x1, [x28, #TI_ID]
-    add x2, x28, #TI_TITLE
-    bl SYM(title_missing)
-    ADDR x9, dp_lit_deleted
-    mov x10, #7
-    stp x9, x10, [x28, #TI_STATUS]
-    mov w9, #2
-    str w9, [x28, #TI_PRIO]
-    mov w9, #5
-    str w9, [x28, #TI_RANK]
-    mov w9, #1
-    str w9, [x28, #TI_IS_EXT]
-    add x24, x24, #1
-    b 16f
-145:
-    mov x0, x23
-    mov x1, x21
-    mov x2, x24
-    ldp x3, x4, [x26, #D_TARGET]
-    bl dt_find_ext
-    tbz x0, #63, 16f                // already present
-    add x28, x23, x24, lsl #6
-    ldp x9, x10, [x26, #D_TARGET]
-    stp x9, x10, [x28, #TI_ID]
-    mov x0, x9
-    mov x1, x10
-    add x2, x28, #TI_TITLE
-    bl dp_ext_title
-    ADDR x9, dp_lit_blocked
-    mov x10, #7
-    stp x9, x10, [x28, #TI_STATUS]
-    mov w9, #2
-    str w9, [x28, #TI_PRIO]
-    str w9, [x28, #TI_RANK]
-    mov w9, #1
-    str w9, [x28, #TI_IS_EXT]
-    add x24, x24, #1
-16: add x26, x26, #DEP_SIZE
+    bl dt_item_of
+    add x26, x26, #DEP_SIZE
     sub w27, w27, #1
     b 14b
 17: add x25, x25, #1
     b 13b
 
-18: // Populate DTC at [sp, #136]
+18: ldr x9, [x19, #(DW_SET + S_LOST)]
+    cbz x9, 185f
+    ldp x26, x27, [x9, #LO_DEPS]    // links whose own issue isn't there: both ends
+181: cbz x27, 185f
+    ldp x0, x1, [x26, #D_ISSUE_ID]
+    bl dt_item_of
+    ldp x0, x1, [x26, #D_TARGET]
+    bl dt_item_of
+    add x26, x26, #DEP_SIZE
+    sub x27, x27, #1
+    b 181b
+185:
+    // Populate DTC
+    str xzr, [sp, #(304 + DTC_LOST_OFF)]
+    str xzr, [sp, #(304 + DTC_LOST_DST)]
     add x9, x19, #DW_SET
-    str x9, [sp, #(136 + DTC_SET)]
-    str x23, [sp, #(136 + DTC_ITEMS)]
-    str x21, [sp, #(136 + DTC_NLOCAL)]
-    str x24, [sp, #(136 + DTC_MTOTAL)]
+    str x9, [sp, #(304 + DTC_SET)]
+    str x23, [sp, #(304 + DTC_ITEMS)]
+    str x21, [sp, #(304 + DTC_NLOCAL)]
+    str x24, [sp, #(304 + DTC_MTOTAL)]
     ldr x9, [sp, #96]
-    str x9, [sp, #(136 + DTC_DIR)]
-    str xzr, [sp, #(136 + DTC_UP_OFF)]
-    str xzr, [sp, #(136 + DTC_UP_DST)]
+    str x9, [sp, #(304 + DTC_DIR)]
+    str xzr, [sp, #(304 + DTC_UP_OFF)]
+    str xzr, [sp, #(304 + DTC_UP_DST)]
 
-    // If dir != DIR_DOWN, build reverse CSR of local deps (target -> src)
+    // What issues that aren't there wait for
+    ldr x10, [x19, #(DW_SET + S_LOST)]
+    cbz x10, 189f
+    cmp x9, #DIR_UP
+    b.eq 189f
+    ldp x26, x27, [x10, #LO_DEPS]
+    add x0, x27, #1
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    mov x25, x0
+    mov x28, #0
+186: cbz x27, 187f
+    ldp x0, x1, [x26, #D_ISSUE_ID]
+    bl dt_item_of
+    add x9, x25, x28, lsl #3
+    str w0, [x9]
+    ldp x0, x1, [x26, #D_TARGET]
+    bl dt_item_of
+    add x9, x25, x28, lsl #3
+    str w0, [x9, #4]
+    add x28, x28, #1
+    add x26, x26, #DEP_SIZE
+    sub x27, x27, #1
+    b 186b
+187: mov x0, x25
+    mov x1, x28
+    mov x2, x24
+    add x3, sp, #(304 + DTC_LOST_OFF)
+    add x4, sp, #(304 + DTC_LOST_DST)
+    bl dc_build_csr
+189:
+    // If dir != DIR_DOWN, build reverse CSR of all links (target -> src)
+    ldr x9, [sp, #96]
     cmp x9, #DIR_DOWN
     b.eq 25f
     add x0, x22, #1
@@ -3752,9 +3828,8 @@ dep_cmd_tree:
     cbz x9, 21f
     sub x9, x9, #1
     str x9, [sp, #280]
-    add x0, x19, #DW_SET
-    ldp x1, x2, [x28, #D_TARGET]
-    bl SYM(set_find)
+    ldp x0, x1, [x28, #D_TARGET]
+    bl dt_item_of
     tbnz x0, #63, 205f
     add x10, x25, x26, lsl #3
     stp w0, w27, [x10]              // target -> src
@@ -3764,11 +3839,27 @@ dep_cmd_tree:
     b 20b
 21: add x27, x27, #1
     b 19b
-22: mov x0, x25
+22: ldr x9, [x19, #(DW_SET + S_LOST)]
+    cbz x9, 23f
+    ldp x28, x27, [x9, #LO_DEPS]
+221: cbz x27, 23f
+    ldp x0, x1, [x28, #D_TARGET]
+    bl dt_item_of
+    add x9, x25, x26, lsl #3
+    str w0, [x9]
+    ldp x0, x1, [x28, #D_ISSUE_ID]
+    bl dt_item_of
+    add x9, x25, x26, lsl #3
+    str w0, [x9, #4]
+    add x26, x26, #1
+    add x28, x28, #DEP_SIZE
+    sub x27, x27, #1
+    b 221b
+23: mov x0, x25
     mov x1, x26
-    mov x2, x21
-    add x3, sp, #(136 + DTC_UP_OFF)
-    add x4, sp, #(136 + DTC_UP_DST)
+    mov x2, x24
+    add x3, sp, #(304 + DTC_UP_OFF)
+    add x4, sp, #(304 + DTC_UP_DST)
     bl dc_build_csr
 
 25: // Initialize tree_walk buffers
@@ -3830,7 +3921,7 @@ dep_cmd_tree:
     b 30b
 
 31: // Get sorted unique neighbors of w20
-    add x0, sp, #136
+    add x0, sp, #304
     mov w1, w20
     add x2, sp, #280                // nbrs_ptr
     bl dt_get_neighbors
@@ -4130,7 +4221,7 @@ dep_cmd_tree:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #304
+    add sp, sp, #384
     ret
 
 // ============================================================================

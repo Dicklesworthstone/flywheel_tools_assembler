@@ -1773,7 +1773,29 @@ s_cfg_insert:
     bl s_dup_z
     ADDR x5, SYM(g_setup_cfg)
     stp x0, x1, [x5, #SC_DB_OV_P]
-2:  ldp x0, x1, [sp, #48]
+2:  ldp x0, x1, [sp, #64]           // the name of another project stays as it is written
+    ADDR x2, sp_ext_key
+    bl s_starts_n
+    cbz x0, 4f
+    stp x19, x20, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_trim)
+    ldr x0, [sp, #88]
+    bl SYM(arena_alloc)
+    ldp x1, x2, [sp, #80]
+    ldr x3, [sp, #64]
+    mov x4, #0
+3:  add x5, x1, x4
+    cmp x4, #18
+    csel x5, x3, x5, lo             // the first eighteen are small letters
+    csel x6, x4, xzr, lo
+    ldrb w7, [x5, x6]
+    strb w7, [x0, x4]
+    add x4, x4, #1
+    cmp x4, x2
+    b.lo 3b
+    stp x0, x2, [sp, #64]
+4:  ldp x0, x1, [sp, #48]
     bl s_is_startup_key
     ADDR x5, SYM(g_setup_cfg)
     cbnz x0, 1f
@@ -8325,68 +8347,72 @@ FN(setup_config_get)
     ret
 END(setup_config_get)
 
-// int64_t setup_external_projects(void): 1 if the configuration names the folder of another project (external_projects.NAME)
-FN(setup_external_projects)
-    ADDR x0, SYM(g_setup_cfg)
-    mov w9, #2                      // the values of the start, and the others
-1:  ldp x1, x2, [x0, #YV_PTR]
-2:  cbz x2, 5f
-    ldp x3, x4, [x1, #YKV_KEY_P]
-    add x1, x1, #YKV_SIZE
-    sub x2, x2, #1
-    cmp x4, #18
-    b.lo 2b
-    ADDR x5, sp_ext_proj
-    mov x6, #0
-3:  ldrb w7, [x3, x6]
-    ldrb w8, [x5, x6]
-    cmp w7, #'_'
-    mov w10, #'-'
-    csel w7, w10, w7, eq
-    cmp w7, w8
-    b.ne 2b
-    add x6, x6, #1
-    cmp x6, #18
-    b.lo 3b
-    mov x0, #1
-    ret
-5:  add x0, x0, #SC_RUN_P
-    subs w9, w9, #1
-    b.ne 1b
-    mov x0, #0
-    ret
-END(setup_external_projects)
-
-// int64_t setup_asks_others(const SET *set): 1 if `br` would ask another project's tracker, after an import there if that one is old:
-// a link leads out of this tracker, and the folder of a project is known
-FN(setup_asks_others)
-    stp x29, x30, [sp, #-48]!
+// uint64_t setup_project(uint64_t i, STR *name, STR *path): the i-th project that the configuration names (external_projects.NAME: PATH), both without
+// the blanks around them. 1 for a value of the start, 2 for one that counts more, or 0 if there is none any more
+//   x19 a vector's entry  x20 how many are left  x21 i  x22 name  x23 path  x24 which vector
+FN(setup_project)
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    mov x19, x0
-    bl SYM(setup_external_projects)
-    cbz x0, 9f
-    ldp x19, x20, [x19, #S_ISSUES]
-1:  cbz x20, 8f
-    ldr x21, [x19, #I_DEPS]
-    ldr w22, [x19, #I_NDEPS]
-2:  cbz w22, 3f
-    ldp x0, x1, [x21, #D_TARGET]
-    bl SYM(id_is_external)
-    cbnz x0, 9f
-    add x21, x21, #DEP_SIZE
-    sub w22, w22, #1
-    b 2b
-3:  add x19, x19, #ISSUE_SIZE
+    stp x23, x24, [sp, #48]
+    mov x21, x0
+    mov x22, x1
+    mov x23, x2
+    mov x24, #1
+    ADDR x9, SYM(g_setup_cfg)
+    ldp x19, x20, [x9, #YV_PTR]
+1:  cbz x20, 3f
+    ldp x0, x1, [x19, #YKV_KEY_P]
+    ADDR x2, sp_ext_key
+    bl s_starts_n
+    cbz x0, 2f
+    ldp x9, x10, [x19, #YKV_KEY_P]
+    add x9, x9, #18
+    sub x10, x10, #18
+    stp x9, x10, [x22]
+    mov x0, x22
+    bl SYM(text_trim)
+    ldr x9, [x22, #8]
+    cbz x9, 2f                      // it has no name
+    cbz x21, 7f
+    sub x21, x21, #1
+2:  add x19, x19, #YKV_SIZE
     sub x20, x20, #1
     b 1b
-8:  mov x0, #0
-9:  ldp x21, x22, [sp, #32]
+3:  mov x0, #0
+    cmp x24, #2
+    b.eq 9f
+    mov x24, #2
+    ADDR x9, SYM(g_setup_cfg)
+    add x9, x9, #SC_RUN_P
+    ldp x19, x20, [x9, #YV_PTR]
+    b 1b
+7:  ldp x9, x10, [x19, #YKV_VAL_P]
+    stp x9, x10, [x23]
+    mov x0, x23
+    bl SYM(text_trim)
+    mov x0, x24
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(setup_project)
+
+// int64_t setup_external_projects(void): 1 if the configuration names the folder of another project
+FN(setup_external_projects)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    mov x0, #0
+    add x1, sp, #16
+    add x2, sp, #32
+    bl SYM(setup_project)
+    cmp x0, #0
+    cset x0, ne
     ldp x29, x30, [sp], #48
     ret
-END(setup_asks_others)
+END(setup_external_projects)
 
 FN(setup_no_db)
     ADDR x1, SYM(g_setup_cfg)
@@ -8572,9 +8598,9 @@ s_jsonl_by_link:
     add sp, sp, #(64 + STAT_STRUCT)
     ret
 
-// s_has_dots(x0 = p, x1 = n): 1 if a component of the path is "..", else 0 (leaf)
-.p2align 2
-s_has_dots:
+// uint64_t path_climbs(const uint8_t *p, uint64_t n): 1 if a component of the path is "..", else 0
+FN(path_climbs)
+s_has_dots:                         // (leaf)
     add x2, x0, x1
 1:  mov x3, #0                      // the component's length, and x4 = 1 while it has only points
     mov x4, #1
@@ -8598,6 +8624,7 @@ s_has_dots:
     ret
 5:  mov x0, #1
     ret
+END(path_climbs)
 
 // s_has_git_comp(x0 = p, x1 = n): 1 if any '/'-separated component is ".git", else 0 (leaf)
 .p2align 2
@@ -8737,6 +8764,7 @@ sp_directory:           .asciz "directory."
 sp_sync:                .asciz "sync."
 sp_display:             .asciz "display."
 sp_ext_proj:            .asciz "external-projects."
+sp_ext_key:             .asciz "external_projects."
 
 se_no_db:               .asciz "no-db"
 se_no_daemon:           .asciz "no-daemon"

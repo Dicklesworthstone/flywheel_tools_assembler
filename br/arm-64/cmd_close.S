@@ -1798,7 +1798,7 @@ cl_live_close_blockers:
     ret
 
 // cl_compute_blocked(x0 = const SET *set, x1 = int64_t closed_idx [-1 if none], x2 = uint8_t *out_blocked)
-// Exact Graph.antt S4.4 blocked bitmap: direct blockers + external: + parent-child propagation + epic open-child.
+// What br's cache of blocked issues has: direct blockers + parent-child propagation + epic open-child. A link to external:.. never gets into it.
 // If closed_idx >= 0, treats set->issues[closed_idx] as status="closed" (does not hold others).
 .p2align 2
 cl_compute_blocked:
@@ -1835,7 +1835,7 @@ cl_compute_blocked:
 11: add x26, x26, #1
     b 1b
 
-2:  // Step 1: marks[u] = 1 if u has any blocking dep to holding target OR exact "external:" target
+2:  // Step 1: marks[u] = 1 if u has any blocking dep to holding target
     mov x26, #0
 20: cmp x26, x23
     b.hs 30f
@@ -1851,14 +1851,14 @@ cl_compute_blocked:
     b.ne 24f
     ldp x0, x1, [x27, #D_TARGET]
     bl cl_is_external_exact
-    cbnz x0, 23f
+    cbnz x0, 24f
     mov x0, x19
     ldp x1, x2, [x27, #D_TARGET]
     bl SYM(set_find)
     tbnz x0, #63, 24f
     ldrb w9, [x24, x0]
     cbz w9, 24f
-23: mov w9, #1
+    mov w9, #1
     strb w9, [x25, x26]
     b 25f
 24: add x27, x27, #DEP_SIZE
@@ -4649,6 +4649,7 @@ cl_close_cb:
     add x0, x20, #CCX_BYPASS_TRIM
 641:
     bl SYM(change_set_bypass)
+    bl SYM(change_closes)
     add x0, x19, #WC_CHANGE
     mov x1, x28                     // before
     add x2, x28, #ISSUE_SIZE        // after

@@ -178,7 +178,18 @@
 #define S_HASH_MASK 24
 #define S_DUP_CMTS 32      /* uint64_t, only from jsonl_read: comments that were there twice */
 #define S_FROM_DB 40       /* uint64_t: 1 if it is of the database, where a link may lead to an issue that isn't there. An import drops such links */
+#define S_LOST 48          /* LOST *, only of the database: rows whose issue isn't there, as behind another program's delete. br counts and follows some; or 0 */
 #define SET_SIZE 64
+
+/* LOST: labels and links without their issue */
+#define LO_LABELS 0        /* STRs, and how many */
+#define LO_NLABELS 8
+#define LO_DEPS 16         /* DEPs, and how many */
+#define LO_NDEPS 24
+#define LO_SIZE 32
+#define GHOSTS_OUTSIDE 1   /* set_ghosts: ids that begin with external: */
+#define GHOSTS_MISSING 2   /* ids that no issue has */
+#define GHOSTS_LINKED 4    /* of these only the ones that links are left of */
 
 /* RUN: a program that br starts too, for run_program (spawn.S) */
 #define RUN_NAME 0         /* C string: a path, or a name without a slash, which is looked for in PATH */
