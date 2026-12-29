@@ -100,6 +100,7 @@ sm_line:
 // sm_pretty(p, n): puts compact JSON out as serde_json's to_string_pretty writes it. It is sound: this program wrote it
 //   x19 the next byte  x20 the end  x21 depth  x22 what isn't put out yet begins here
 .p2align 2
+FN(json_pretty)
 sm_pretty:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -179,6 +180,7 @@ sm_pretty:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+END(json_pretty)
 
 // int64_t cmd_schema(void)
 //   x19 the target  x20 the word, later the unpacked pages  x21 the next page  x22 how many are left  x23 the flags  x24 what was put out before

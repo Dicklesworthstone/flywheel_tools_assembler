@@ -13437,6 +13437,53 @@ FN(doc_render_no_workspace)
     ret
 END(doc_render_no_workspace)
 
+// FN(doc_put_check)(x0 = SBUF *, x1 = const CHK_ITEM *): the check as the report's JSON has it
+FN(doc_put_check)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x1, doc_s_rj_chk_1
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x20, #CHK_NAME_P]
+    bl SYM(doc_sb_jstr)
+    mov x0, x19
+    ADDR x1, doc_s_rj_chk_2
+    bl SYM(doc_sb_put_c)
+    ldr x0, [x20, #CHK_STATUS]
+    bl doc_status_lower
+    mov x1, x0
+    mov x0, x19
+    bl SYM(doc_sb_jstr_c)
+    ldr x9, [x20, #CHK_MSG_P]
+    cbz x9, 1f
+    mov x0, x19
+    ADDR x1, doc_s_rj_ano_3
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x20, #CHK_MSG_P]
+    bl SYM(doc_sb_jstr)
+1:  ldr x9, [x20, #CHK_DET_P]
+    cbz x9, 2f
+    mov x0, x19
+    ADDR x1, doc_s_rj_chk_det
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x20, #CHK_DET_P]
+    bl SYM(doc_sb_put)
+    mov x0, x19
+    mov w1, #'}'
+    bl SYM(doc_sb_byte)
+2:  mov x0, x19
+    mov w1, #'}'
+    bl SYM(doc_sb_byte)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(doc_put_check)
+
 // doc_render_report, without health and engine where x4 is 0 (x0=mode (0 plain, 1 json, 2 rich), x1=is_quiet, x2=is_quick, x3=const ENGINE* eng_or_0, x4=const DVEC* anomalies, x5=const DVEC* checks) -> exit status (0 or 1) or NOT_MINE
 doc_render_report:
     sub sp, sp, #176
@@ -13733,43 +13780,9 @@ doc_render_report:
     add x0, sp, #120
     mov w1, #','
     bl SYM(doc_sb_byte)
-27: ldr x28, [x26, x25, lsl #3]
+27: ldr x1, [x26, x25, lsl #3]
     add x0, sp, #120
-    ADDR x1, doc_s_rj_chk_1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #120
-    ldp x1, x2, [x28, #CHK_NAME_P]
-    bl SYM(doc_sb_jstr)
-    add x0, sp, #120
-    ADDR x1, doc_s_rj_chk_2
-    bl SYM(doc_sb_put_c)
-    ldr x0, [x28, #CHK_STATUS]
-    bl doc_status_lower
-    mov x1, x0
-    add x0, sp, #120
-    bl SYM(doc_sb_jstr_c)
-    ldr x9, [x28, #CHK_MSG_P]
-    cbz x9, 28f
-    add x0, sp, #120
-    ADDR x1, doc_s_rj_ano_3
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #120
-    ldp x1, x2, [x28, #CHK_MSG_P]
-    bl SYM(doc_sb_jstr)
-28: ldr x9, [x28, #CHK_DET_P]
-    cbz x9, 29f
-    add x0, sp, #120
-    ADDR x1, doc_s_rj_chk_det
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #120
-    ldp x1, x2, [x28, #CHK_DET_P]
-    bl SYM(doc_sb_put)
-    add x0, sp, #120
-    mov w1, #'}'
-    bl SYM(doc_sb_byte)
-29: add x0, sp, #120
-    mov w1, #'}'
-    bl SYM(doc_sb_byte)
+    bl SYM(doc_put_check)
     add x25, x25, #1
     b 26b
 
@@ -15200,6 +15213,8 @@ doc_run_flat:
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_DBNAME_P
     bl SYM(doc_acquire_final_locks)
+    ldr x0, [x23, #PR_DBPATH_P]
+    bl SYM(ddb_opened_write)
 
 51: // br registers as one that has the database open, with --no-db too, and the file for that stays: the next doctor says "lease free"
     ldr x9, [x23, #PR_DB_EXISTS]

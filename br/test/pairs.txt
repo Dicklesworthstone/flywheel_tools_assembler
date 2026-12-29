@@ -6230,10 +6230,106 @@
 --db --after --sql 'pragma user_version=12' --mode .beads/.br_recovery=555 --put '.beads/routes.jsonl={' -- show zz-1 --json
 --db --after --sql 'pragma user_version=12' --mode .beads/.br_recovery=555 --put .beads/policy.yaml=nix -- show zz-1 --json
 
-# doctor --repair in front of a database that can be read and has something wrong: what stands only there (unsaved changes, a deleted issue, the history) has to survive.
-# Until the port carries it over it has to refuse, with every row as it was
---db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z'); drop table labels" -- doctor --repair
---db --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z'); drop table export_hashes" -- doctor --repair --json
---db --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z'); drop table labels" -- doctor --repair + list --all
---db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z'); create table m as select * from metadata; drop table metadata; create table metadata(key text not null, value text not null); insert into metadata select key,value from m; insert into metadata select key,value from m; drop table m;" -- doctor --fix
---db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z'); insert or replace into metadata(key,value) values('blocked_cache_state','stale')" -- doctor --repair
+# doctor --repair in front of a database that can be read and has something wrong: what stands only there (unsaved changes, a deleted issue, the history) is in the new one
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table labels" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table export_hashes" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table comments" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table dependencies" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table events" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table config" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table child_counters" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table close_metadata" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table metadata" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table dirty_issues" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');drop table labels" -- doctor --fix + list --all + show zz-1
+--db --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table labels" -- doctor --repair + list --all + show zz-3
+--db --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');drop table labels" -- doctor --repair + sync --flush-only
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');create table m as select * from config; drop table config; create table config(key text not null, value text not null); insert into config select * from m; insert into config select * from m; drop table m" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');create table m as select * from metadata; drop table metadata; create table metadata(key text not null, value text not null); insert into metadata select * from m; insert into metadata select * from m; drop table m" -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');drop table labels" --after --put '.beads/config.yaml=issue_prefix: other' -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');drop table labels" --env BD_ISSUE_PREFIX=other -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');drop table labels" --after --put '.beads/config.yaml=issue_prefix: ""' -- doctor --repair
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');drop table labels" -- doctor --repair --dry-run + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');drop table labels" -- doctor + doctor --robot-triage
+# What an import makes of unsaved and deleted issues, and beside a key of metadata that stands there twice
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');" -- sync --import-only --rebuild + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');" -- sync --import-only --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');" -- sync --import-only --rebuild --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');" -- sync --import-only --rebuild + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');" -- sync --import-only --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');" -- sync --import-only --rebuild --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');" -- sync --import-only --rebuild + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');" -- sync --import-only --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2025-03-06T10:00:00Z');" -- sync --import-only --rebuild --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');insert into metadata(key,value) values('last_import_time','x'),('last_import_time','y')" -- sync --import-only + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');insert into metadata(key,value) values('last_import_time','x'),('last_import_time','y')" -- sync --import-only --force + list --all
+--db --sql "insert into events(issue_id,event_type,actor,created_at) values('zz-1','updated','ann','2025-03-06T10:00:00Z');update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z');insert into metadata(key,value) values('last_import_time','x'),('last_import_time','y')" -- sync --import-only --rebuild + list --all
+# init with a database that --db names in ./.beads: br makes beads.db all the same
+--db -- --db ./.beads/other.db init
+--db -- --db .beads/beads.db init
+--db -- --db .beads/other.db init --force
+--db -- --db .beads/other.db init --force --json
+--db -- --db .beads/other.db init --prefix qq
+--no-jsonl -- --db ./.beads/other.db init
+--no-jsonl -- --db .beads/beads.db init
+--no-jsonl -- --db .beads/other.db init --force
+--no-jsonl -- --db .beads/other.db init --force --json
+--no-jsonl -- --db .beads/other.db init --prefix qq
+--no-jsonl -- --db sub/x.db init
+--no-jsonl -- --db sub/.beads/x.db init
+--no-jsonl -- --db .beads/sub/x.db init
+--no-jsonl -- --db .beadsx/x.db init
+# A key that stands twice in `config` or `metadata`: br makes the database anew of issues.jsonl when it opens it for writing. What is unsaved comes along, and what is deleted stays so
+@c2 --db --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z')" --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'" --sql "insert into config(key,value) values('own','x'),('own','y')"
+@c2s --db --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'" --sql "insert into config(key,value) values('own','x'),('own','y')"
+@c2 -- update zz-2 --title New + list --all --json
+@c2 -- create Another + list --all --json
+@c2 -- close zz-2 --reason done + list --all --json
+@c2 -- sync --flush-only + sync --status --json
+@c2 -- delete zz-2 --reason gone + list --all --json
+@c2 -- comments add zz-1 word + comments zz-1
+@c2 -- label add zz-1 more + label list zz-1
+@c2 -- audit log zz-1
+@c2 -- stats
+@c2 -- list --all --json
+@c2 -- show zz-3 --json
+@c2 -- lint zz-1
+@c2 -- where
+@c2 -- config get own
+@c2 -- doctor --repair + list --all --json
+@c2s -- update zz-2 --title New + list --all --json
+@c2s -- sync --flush-only
+@c2s -- reopen zz-3 + list --all --json
+@m2 --db --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z')" --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'" --sql "insert into metadata(key,value) values('own','x'),('own','y')"
+@m2s --db --sql "update issues set status='tombstone', deleted_at='2025-03-06T10:00:00Z', deleted_by='ann', updated_at='2025-03-06T10:00:00Z' where id='zz-3'" --sql "insert into metadata(key,value) values('own','x'),('own','y')"
+@m2 -- update zz-2 --title New + list --all --json
+@m2 -- create Another + list --all --json
+@m2 -- close zz-2 --reason done + list --all --json
+@m2 -- sync --flush-only + sync --status --json
+@m2 -- delete zz-2 --reason gone + list --all --json
+@m2 -- comments add zz-1 word + comments zz-1
+@m2 -- label add zz-1 more + label list zz-1
+@m2 -- audit log zz-1
+@m2 -- stats
+@m2 -- list --all --json
+@m2 -- show zz-3 --json
+@m2 -- lint zz-1
+@m2 -- where
+@m2 -- config get own
+@m2 -- doctor --repair + list --all --json
+@m2s -- update zz-2 --title New + list --all --json
+@m2s -- sync --flush-only
+@m2s -- reopen zz-3 + list --all --json
+# A tracker that was copied: a repair takes the file for br's own, and finds nothing to do
+--db --copied -- doctor
+--db --copied -- doctor --repair
+--db --copied -- doctor --repair --json
+--db --copied -- doctor --repair + doctor
+--db --copied -- doctor --no-db --repair
+--db --copied -- doctor --repair --only x
+--db --copied -- doctor --repair --dry-run
+--db --copied -- doctor --repair-indexes
+--db --copied -- update zz-2 --title New + show zz-2 --json
+--db --copied --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z')" -- doctor --repair
+--db --copied --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z')" -- doctor --repair --json
+--db --copied --sql "update issues set title='Unsaved', updated_at='2025-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2025-03-06T10:00:00Z')" -- doctor --repair + sync --flush-only

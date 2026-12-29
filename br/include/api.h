@@ -404,6 +404,7 @@ int64_t pending_settle(void);                                    /* main.S: writ
 void store_look(const SETUP *setup, uint8_t out[LOOK_SIZE]);     /* what a commit by anybody changes */
 int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a write: 0 if the list of free pages, and with is_strict the first page of each tree, is sound, or NOT_MINE */
 void fault_keep(int64_t status, uint64_t out_len);               /* errors.S: the error just made (CTX_OUT_LEN before it) is given out if the command ends with NOT_MINE */
+void json_pretty(const uint8_t *p, uint64_t n);                       /* cmd_schema.S: puts sound, compact JSON out with line ends and spaces, as serde_json's to_string_pretty */
 void out_taken(uint64_t out_len, STR *text);                     /* errors.S: what was put out since then, as a text of its own */
 int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl as br's errors say it: BEADS_JSONL as it's spelled, else with the whole name of its folder. 0 or NOT_MINE */
 int64_t autosync_skips(const SETUP *setup);                      /* autosync.S: 1 if .sync.lock is somebody else's, so that `br` leaves its import out */

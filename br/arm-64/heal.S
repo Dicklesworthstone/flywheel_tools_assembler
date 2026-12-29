@@ -9361,6 +9361,9 @@ hl_rebuild_from_jsonl:
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x22, x0                     // new_db
+    ldr x9, [x19, #HL_EFF_VER]
+    cmp x9, #HL_SCHEMA_VER
+    b.eq 51f
     add x0, x19, #HL_JSONL_RAW
     add x1, sp, #80                 // &now
     add x2, sp, #96                 // &pfx
@@ -9370,6 +9373,27 @@ hl_rebuild_from_jsonl:
     mov x6, #0                      // res_out = NULL
     bl SYM(import_build_fresh)
     cbnz x0, .Lhr_nm
+    b 59f
+51: mov x0, #(IMA_SIZE + IK_SIZE)   // the same schema: what is deleted or unsaved there stays so
+    bl SYM(arena_alloc)
+    add x9, x19, #HL_DB
+    str x9, [x0, #IMA_OLD_DB]
+    add x9, x19, #HL_JSONL_RAW
+    str x9, [x0, #IMA_JSONL]
+    add x9, x20, #SU_JSONL
+    str x9, [x0, #IMA_JSONL_PATH]
+    add x9, sp, #80
+    str x9, [x0, #IMA_NOW]
+    add x9, sp, #96
+    str x9, [x0, #IMA_PREFIX]
+    str x21, [x0, #IMA_PAGER_OUT]
+    str x22, [x0, #IMA_DB_OUT]
+    add x9, x0, #IMA_SIZE
+    str x9, [x0, #IMA_RES_OUT]
+    str x20, [x0, #IMA_SETUP]
+    bl SYM(import_build_recovered)
+    cbnz x0, .Lhr_nm
+59:
 
     // 6. Acquire HOLD_ALL_WRITE (workspace write + db + jsonl + exclusive opener lease)
     add x23, sp, #160               // &hold
@@ -9434,7 +9458,7 @@ hl_rebuild_from_jsonl:
     str xzr, [x9, #CTX_SNAP]
     ldr x10, [x19, #HL_EFF_VER]
     cmp x10, #HL_SCHEMA_VER
-    b.eq 89f                        // schema 19 silent rebuild (e.g. duplicate config key): no upgrade notice
+    b.eq 89f                        // the same schema: `br` doesn't say anything
     ldr x25, [x9, #CTX_OUT_LEN]
     ADDR x9, SYM(g_notice)
     ldp x0, x1, [x9]
@@ -10582,11 +10606,56 @@ hl_dup_cfg_cb:
     add sp, sp, #96
     ret
 
+// hl_opens_to_write(x0 = HCF_*) -> 1 if `br` opens a database of this schema for writing though nothing is to be imported. It only reads for the commands with
+// HCF_RO_FAST, but for orphans, lint with ids, and stats and status, which show the activity (supports_auto_import_read_only_probe). where, info and config look at it in another way
 .p2align 2
-hl_v19_any_cb:
-    mov x9, #1
-    str x9, [x1]
-    mov x0, #1
+hl_opens_to_write:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    tbnz x19, #2, 8f                // HCF_OBSERVATIONAL
+    bl SYM(line_cmd_id)
+    str x0, [sp, #24]
+    cmp x0, #CMD_SYNC
+    b.eq 7f
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, 9f
+    tbz x19, #1, 7f                 // HCF_RO_FAST
+    ldr x0, [sp, #24]
+    cmp x0, #CMD_STATS
+    b.eq 1f
+    cmp x0, #CMD_STATUS
+    b.eq 1f
+    cmp x0, #CMD_ORPHANS
+    b.eq 7f
+    cmp x0, #CMD_LINT
+    b.ne 8f
+1:  ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_FLAGS]
+    add x1, sp, #32                 // LINE
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x19, [x9, #CTX_FLAGS]       // line_command has set them back to those of the line alone
+    cbnz x0, 8f
+    ldr x0, [sp, #24]
+    cmp x0, #CMD_LINT
+    b.ne 2f
+    ldr w0, [sp, #(32 + L_NWORDS)]
+    cmp w0, #0
+    cset x0, ne
+    b 9f
+2:  add x0, sp, #32
+    mov w1, #OPT_NO_ACTIVITY
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x0, eq
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 .p2align 2
@@ -10631,7 +10700,7 @@ hl_v19_pm_cb:
     add sp, sp, #80
     ret
 
-// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if schema-19 DB has duplicate config keys and clean JSONL rebuild is safe, else 0.
+// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if a schema-19 database has a key twice in `config` or `metadata`, and may be made anew of issues.jsonl, else 0.
 // Uses HL_DB (already mapped by hl_open_any_db) so db_open/wal_load globals (g_wal_opened_ok etc.) are never perturbed!
 .p2align 2
 hl_v19_dup_cfg_rebuild_ok:
@@ -10661,18 +10730,17 @@ hl_v19_dup_cfg_rebuild_ok:
     bl SYM(tree_walk)
     tbnz x0, #63, 9f
     ldr x9, [sp, #40]               // dup
-    cbz x9, 9f
-    // Refuse silent rebuild if dirty_issues is non-empty
-    ldr w1, [x20, #DB_ROOT_DIRTY]
-    cbz w1, 1f
-    str xzr, [sp, #560]
+    cbnz x9, 1f
+    ldr w1, [x20, #DB_ROOT_METADATA]
+    cbz w1, 9f
+    stp xzr, xzr, [sp, #32]
     mov x0, x20
-    ADDR x2, hl_v19_any_cb
-    add x3, sp, #560
+    ADDR x2, hl_dup_cfg_cb
+    add x3, sp, #32
     bl SYM(tree_walk)
     tbnz x0, #63, 9f
-    ldr x9, [sp, #560]
-    cbnz x9, 9f
+    ldr x9, [sp, #40]
+    cbz x9, 9f
 1:  // Refuse silent rebuild if pending sync-merge marker exists in metadata
     ldr w1, [x20, #DB_ROOT_METADATA]
     cbz w1, 2f
@@ -11102,8 +11170,9 @@ FN(heal_startup)
     // Schema-19 DB with duplicate config keys on a write command -> silent JSONL rebuild (matching br open_storage)
     ldr x9, [x21, #HL_NO_DB]
     cbnz x9, .Lhs_ok
-    tst x22, #(HCF_RO_FAST | HCF_OBSERVATIONAL)
-    b.ne .Lhs_ok
+    mov x0, x22
+    bl hl_opens_to_write
+    cbz x0, .Lhs_ok
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, .Lhs_ok
     ldr x9, [x21, #HL_LOOSE_NS]

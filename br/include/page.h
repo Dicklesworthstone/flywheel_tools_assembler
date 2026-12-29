@@ -70,6 +70,37 @@
 #define IMPF_ALREADY_LOCKED 32  /* caller holds HOLD * */
 #define IMPF_DEFER          64  /* a database that isn't there is made empty, and then the file is imported (--skip-invalid-records) */
 #define IMPF_TRY            128 /* all of it but for the writing */
+#define IMPF_NO_HISTORY     512 /* with IMPF_HISTORY, for the recovery behind the user's back: the history is left behind, as br leaves it */
+#define IMPF_HISTORY        256 /* `doctor --repair`: with IMPF_REBUILD. The history comes along, and a table that is gone is an empty one */
+
+/* ---- IMP_MERGE_ARGS (80 bytes): what import_build_kept takes */
+#define IMA_OLD_DB      0
+#define IMA_JSONL       8
+#define IMA_JSONL_PATH  16
+#define IMA_NOW         24
+#define IMA_PREFIX      32
+#define IMA_FLAGS       40
+#define IMA_PAGER_OUT   48
+#define IMA_DB_OUT      56
+#define IMA_RES_OUT     64
+#define IMA_SETUP       72
+#define IMA_SIZE        80
+
+/* ---- IMPORT_KEPT: what it answers: an IMPORT_RESULT, and what was carried over */
+#define IK_TOMBS       80  /* uint64_t: deleted issues that the file doesn't know as deleted */
+#define IK_DIRTY       88  /* STR *: the ids of the unsaved issues, in the order in which they were changed */
+#define IK_NDIRTY      96
+#define IK_NHIST       120 /* the tables of the history that had rows */
+#define IK_HIST        128 /* IKH_SIZE bytes each, 7 at most */
+#define IK_SIZE        (128 + 7 * 32)
+#define IKH_NAME       0   /* STR */
+#define IKH_RESTORED   16
+#define IKH_SKIPPED    24  /* rows of issues that aren't there any more */
+#define IKH_SIZE       32
+
+/* commit_kept: two names, each a NUL-terminated text */
+#define KEPT_FROM      0
+#define KEPT_TO        16
 
 /* ---- SALVAGE: what --skip-invalid-records did. jsonl_salvage in errors.S fills the first four */
 #define SG_KEPT        0   /* STR: the file without the bad lines */
@@ -205,7 +236,11 @@ int64_t cmd_init(void);
 typedef struct HOLD HOLD;
 int64_t btree_bulk_table(PAGER *pager, const BULK_ROW *rows, uint64_t count, uint64_t on_page_1, uint32_t *root_out);
 int64_t btree_bulk_index(PAGER *pager, const STR *keys, uint64_t count, uint32_t *root_out);
+const char *const *commit_kept(uint64_t which);
+void commit_name_db(const char *path);
 int64_t import_build_fresh(const STR *jsonl, const DATE *now, const STR *prefix, const STR *jsonl_path, PAGER *pager_out, DB *db_out, IMPORT_RESULT *res_out);
+int64_t import_build_recovered(void *args);       /* the same without the history */
+int64_t import_build_kept(void *args);            /* IMP_MERGE_ARGS: a new database of issues.jsonl, with what stands only in the old one */
 int64_t import_old_schema_safe(const char *db_path, const STR *jsonl, uint32_t *ver_out);
 int64_t import_jsonl_to_db(SETUP *setup, HOLD *hold_or_null, uint64_t flags, uint64_t orphan_mode, const DATE *now, IMPORT_RESULT *res_out);
 int64_t cmd_sync_import(void);

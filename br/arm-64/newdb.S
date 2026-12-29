@@ -2341,7 +2341,7 @@ nd_db_is_here:
     ldr x0, [sp, #32]
     add x1, sp, #32
     bl SYM(file_canon_dir)
-    cbnz x0, 8f
+    cbnz x0, 6f
     ldp x9, x10, [sp, #32]
     subs x10, x10, #6
     b.lo 7f
@@ -2360,6 +2360,25 @@ nd_db_is_here:
     b.ne 8f
     mov x1, x2
     mov x2, x3
+    bl SYM(k_equal)
+    b 9f
+6:  cmn x0, #E_NOENT                // the folder isn't there. It is made now, if it is ./.beads
+    b.ne 8f
+    add x20, x20, #1                // the text up to the slash, and with it
+    mov x0, x19
+    mov x1, x20
+    ldrb w9, [x0]
+    cmp w9, #'.'
+    b.ne 8f
+    ldrb w9, [x0, #1]
+    cmp w9, #'/'
+    b.ne 65f
+    add x0, x0, #2
+    sub x1, x1, #2
+65: cmp x1, #7
+    b.ne 8f
+    ADDR x1, nd_f_dot_beads         // ".beads"
+    mov x2, #6
     bl SYM(k_equal)
     b 9f
 7:  mov x0, #1
@@ -3120,6 +3139,7 @@ nd_empty_str: .byte 0
 
 // Templates (verbatim from beads_rattle/beads_rattle/src/starting.rt)
 TEXT_LIT nd_disp_dot_beads, "./.beads"
+    .byte 0                         // nd_db_is_here gives it to the kernel
 TEXT_LIT nd_tpl_meta, "{\n  \"database\": \"beads.db\",\n  \"jsonl_export\": \"issues.jsonl\"\n}"
 TEXT_LIT nd_tpl_cfg1, "# Beads Project Configuration\n# issue_prefix: "
 TEXT_LIT nd_tpl_cfg2, "\n# default_priority: 2\n# default_type: task\n"

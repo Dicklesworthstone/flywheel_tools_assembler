@@ -20,6 +20,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --put PATH=TEXT, --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
                        file all the time), --mode PATH=755 (a folder), --gone PATH (it isn't there any more): something else in the
                        tracker's folder.
+  --copied             the tracker's folder is a copy (--db): what br's engine notes beside the database names another file
   --after              what stands behind it of these six is put there last, when br has made the database, and in the place of what is there;
                        --mode then changes a file, too
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
@@ -27,7 +28,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   @NAME                the settings that a line `@NAME SETTING ..` further up in the file gives this name
 
 Not compared, since it is known and stands in the beads: row numbers of metadata, config and export_hashes, the three rows jsonl_mtime,
-jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database, and the order of rows that varies in br itself
+jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database and what doctor says of it behind a repair, and the order of rows that varies in br itself
 (blocked_issues_cache, dirty_issues, child_counters). An id that a program made up is random: it is shown as NEW, its number among the new
 ones by title, and its length, and then the order of the lines in issues.jsonl isn't compared. Needs br 0.7.6 in PATH. exit: 0 all the same, 1 something isn't, 2 wrong use
 """
@@ -65,11 +66,13 @@ LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")   
 STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
 HASH = re.compile(r'("(?:content_hash|plan_sha256|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 )[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
 ENTRY = re.compile(r"\bint-[0-9a-f]{16}\b")                                        # an audit entry's id is random
-AGE = re.compile(r"\bage: \d{5,}m")                                            # so old that the minute may pass between the two programs
+AGE = re.compile(r"\bage: \d{5,}m|\bage_minutes=\d{5,}|(?<=age_minutes\":)\d{5,}")                                            # so old that the minute may pass between the two programs
 WRITTEN = re.compile(r'("jsonl_content_hash":\s*")[0-9a-f]{64}')                # behind a command that has written its own time into the file; the file is compared
-DB_HASH = re.compile(r'("path":"[^"]*\.db","op":"[^"]*","before_hash":")[^"]*(","after_hash":")[^"]*')     # over the times in a database; its rows are compared
+DB_HASH = re.compile(r'("path":"[^"]*\.db(?:-wal-cert(?:-head)?|-fsqlite-ns-use|\.fsqlite-migration-state)?","op":"[^"]*","before_hash":")[^"]*(","after_hash":")[^"]*')     # over the times in a database; its rows are compared
 PLAN = re.compile(r'"plan_sha256":\s*"([0-9a-f]{64})')                         # PLAN in a later command: this one
 STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
+BESIDE = re.compile(r"(OK db\.namespace_identity): No persistent namespace sidecars; identity comparison is not applicable|(OK db\.sidecars): SHM sidecar at [^\n]*"
+                    r"|(Preserved recovery artifacts remain for this database family \()\d+")     # a database that br has made anew has the engine's files beside it
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
@@ -166,7 +169,7 @@ def compare(port, words, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
     place_it, place_after, later, sql, has_db, has_file, at, first_before = [], [], None, [], False, True, 0, []
-    lost, first = None, []
+    lost, first, copied = None, [], False
     where = place_it
     while at < len(head):
         word = head[at]
@@ -174,6 +177,8 @@ def compare(port, words, base):
         at += 2 if word in WITH_VALUE else 1
         if word == "--db":
             has_db = True
+        elif word == "--copied":
+            copied = True
         elif word == "--after":
             where = place_after
         elif word == "--no-jsonl":
@@ -290,6 +295,9 @@ def compare(port, words, base):
             file.write_bytes(as_it_was[0])
             wal.write_bytes(as_it_was[1] if lost else as_it_was[1][:32])
             index.unlink(missing_ok=True)
+        if copied:
+            shutil.copy2(place / ".beads/beads.db", place / ".beads/copy")
+            os.replace(place / ".beads/copy", place / ".beads/beads.db")
         for words_first in first_before:
             subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
         for one in place_after:
@@ -304,6 +312,8 @@ def compare(port, words, base):
             identities()
             plan = found[1] if (found := PLAN.search(done.stdout)) else plan
             shown = WRITTEN.sub(r"\1HASH", mask(done.stdout)) if said[side] else mask(done.stdout)
+            if {"--repair", "--fix"} & set(run):                                # and the port's has none, and doctor says so
+                shown = BESIDE.sub(lambda m: m[1] or m[2] or m[3], shown)
             said[side].append((done.returncode, shown, LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
         for lock in held:
             lock.close()
@@ -324,7 +334,7 @@ def compare(port, words, base):
                 continue
             content = tables_of(p, mask) if p.suffix == ".db" else mask(p.read_bytes().decode(errors="replace"))
             if p.name == "actions.jsonl":                                       # when each step of a repair began and ended
-                content = DB_HASH.sub(r"\1HASH\2HASH", STEP.sub(r"\1N", content))
+                content = DB_HASH.sub(r"\1HASH\2HASH", STEP.sub(r"\1N", re.sub(r'.*"path":"[^"]*\.db-(?:wal|shm)".*\n', "", content)))
             others.setdefault(STAMP.sub("PID", name), []).append(content)
         for name, all_so in others.items():                                     # two runs of doctor have one name then, and br's order of them is chance
             left[side]["more"] |= {name + "'" * i: content for i, content in enumerate(sorted(all_so, key=repr))}

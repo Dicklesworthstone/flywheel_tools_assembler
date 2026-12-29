@@ -5169,7 +5169,7 @@ imp_build_labels_comments_seq:
     bl imp_finish_idx
     cbnz x0, .Lblc_err
 
-    // ---- 3. sqlite_sequence (slot 31): extra preserved seq rows + ('comments', max_cmt_id) if > 0
+    // ---- 3. sqlite_sequence (slot 31): ('comments', max_cmt_id) if > 0, and the ones that come along
     ldp x21, x22, [x20, #(IM_RAW_SEQ + V_P)]
     ldr x26, [x20, #IM_MAX_CMT_ID]
     add x9, x22, #1
@@ -5179,8 +5179,25 @@ imp_build_labels_comments_seq:
     mov x24, x0
     mov x25, #0                     // out count
     mov x28, #0                     // idx in raw_seq
+    cbz x26, 5f
+    add x0, sp, #96
+    ADDR x1, imp_s_comments
+    mov x2, #8
+    bl imp_set_text
+    add x0, sp, #(96 + DV_SIZE)
+    mov x1, x26
+    bl imp_set_int
+    add x25, x25, #1
+    sub x10, x25, #1
+    mov x11, #BR_SIZE
+    madd x10, x10, x11, x24
+    str x25, [x10, #BR_ROWID]
+    add x0, sp, #96
+    mov x1, #2
+    add x2, x10, #BR_PTR
+    bl SYM(record_make)
 5:  cmp x28, x22
-    b.hs 6f
+    b.hs 7f
     add x9, x21, x28, lsl #5        // CC_SIZE = 32
     add x0, sp, #96
     ldp x1, x2, [x9, #CC_PARENT]
@@ -5200,23 +5217,6 @@ imp_build_labels_comments_seq:
     bl SYM(record_make)
     add x28, x28, #1
     b 5b
-6:  cbz x26, 7f
-    add x0, sp, #96
-    ADDR x1, imp_s_comments
-    mov x2, #8
-    bl imp_set_text
-    add x0, sp, #(96 + DV_SIZE)
-    mov x1, x26
-    bl imp_set_int
-    add x25, x25, #1
-    sub x10, x25, #1
-    mov x11, #BR_SIZE
-    madd x10, x10, x11, x24
-    str x25, [x10, #BR_ROWID]
-    add x0, sp, #96
-    mov x1, #2
-    add x2, x10, #BR_PTR
-    bl SYM(record_make)
 7:  ldr x27, [sp, #296]
     mov x0, x19
     mov x1, x24
@@ -6863,7 +6863,8 @@ END(import_build_fresh)
 #define HY_ISS_CMTS     528     // VEC * (array of n_db VECs of CMR)
 #define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the rows of `close_metadata` (AU_*)
 #define HY_NULLS        544     // VEC of uint8_t (32B): bit0=orig_size NULL, bit1=source_repo NULL/empty, bit2=closed_at NULL
-#define HY_SIZE         576
+#define HY_LAX          576     // u64: for a repair. A table that is gone is an empty one, and each table has br's own columns, or it is refused
+#define HY_SIZE         592
 
 // Per-incoming action descriptor (48 bytes)
 #define IA_KIND         0       // u32: 0=insert, 1=update, 2=skip, 3=tomb_skip
@@ -6872,6 +6873,202 @@ END(import_build_fresh)
 #define IA_TARGET_ID    16      // STR (16B)
 #define IA_INC_HASH     32      // STR (16B)
 #define IA_SIZE         48
+
+// imp_past_paren(x0 = p, x1 = end) -> behind the first "(", or the end
+.p2align 2
+imp_past_paren:
+1:  cmp x0, x1
+    b.hs 2f
+    ldrb w9, [x0], #1
+    cmp w9, #'('
+    b.ne 1b
+2:  ret
+
+// imp_col_next(x0 = STR *rest: where to read on, and the end; x1 = STR *name) -> 1 and the next column's name (or the first word of a rule), 0 at the end
+.p2align 2
+imp_col_next:
+    ldp x9, x10, [x0]
+    stp xzr, xzr, [x1]
+1:  cmp x9, x10
+    b.hs 8f
+    ldrb w11, [x9]
+    cmp w11, #' '
+    b.hi 2f
+    add x9, x9, #1
+    b 1b
+2:  cmp w11, #'-'
+    b.ne 4f
+3:  cmp x9, x10                     // a note, to the end of its line
+    b.hs 8f
+    ldrb w11, [x9], #1
+    cmp w11, #10
+    b.ne 3b
+    b 1b
+4:  mov x15, #0
+    cmp w11, #'"'
+    b.eq 5f
+    cmp w11, #'`'
+    b.eq 5f
+    cmp w11, #'['
+    b.ne 6f
+5:  mov x15, #1
+    add x9, x9, #1
+6:  mov x12, x9
+7:  cmp x9, x10
+    b.hs 75f
+    ldrb w11, [x9]
+    cmp w11, #'_'
+    b.eq 71f
+    sub w13, w11, #'0'
+    cmp w13, #9
+    b.ls 71f
+    orr w13, w11, #0x20
+    sub w13, w13, #'a'
+    cmp w13, #25
+    b.hi 75f
+71: add x9, x9, #1
+    b 7b
+75: sub x13, x9, x12
+    cbz x13, 8f
+    stp x12, x13, [x1]
+    add x9, x9, x15                 // the quote behind it
+    mov x14, #0
+76: cmp x9, x10
+    b.hs 79f
+    ldrb w11, [x9], #1
+    cmp w11, #'-'
+    b.ne 761f
+    cmp x9, x10
+    b.hs 79f
+    ldrb w12, [x9]
+    cmp w12, #'-'
+    b.ne 76b
+77: cmp x9, x10
+    b.hs 79f
+    ldrb w11, [x9], #1
+    cmp w11, #10
+    b.ne 77b
+    b 76b
+761:
+    cmp w11, #39
+    b.eq 78f
+    cmp w11, #'"'
+    b.eq 78f
+    cmp w11, #'('
+    b.ne 762f
+    add x14, x14, #1
+    b 76b
+762:
+    cmp w11, #')'
+    b.ne 763f
+    cbz x14, 79f
+    sub x14, x14, #1
+    b 76b
+763:
+    cmp w11, #','
+    b.ne 76b
+    cbnz x14, 76b
+    str x9, [x0]
+    mov x0, #1
+    ret
+78: mov w12, w11
+781:
+    cmp x9, x10
+    b.hs 79f
+    ldrb w11, [x9], #1
+    cmp w11, w12
+    b.ne 781b
+    b 76b
+79: str x10, [x0]
+    mov x0, #1
+    ret
+8:  str x10, [x0]
+    mov x0, #0
+    ret
+
+// imp_col_is_rule(x0 = const STR *name) -> 1: no column, but FOREIGN KEY and the like
+.p2align 2
+imp_col_is_rule:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, imp_rule_words
+1:  ldrb w2, [x20], #1
+    cbz w2, 2f
+    mov x0, x19
+    mov x1, x20
+    add x20, x20, x2
+    bl imp_str_eq
+    cbz x0, 1b
+    b 3f
+2:  mov x0, #0
+3:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_cols_same(x0 = p, x1 = n: a table's text, x2 = br's own text, NUL-terminated) -> 1: the same columns in the same order
+.p2align 2
+imp_cols_same:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..63] the rest of both, [sp, #64..95] a name of both
+    mov x19, x2
+    add x20, x0, x1
+    mov x1, x20
+    bl imp_past_paren
+    stp x0, x20, [sp, #32]
+    mov x0, x19
+    bl imp_c_len
+    add x20, x19, x0
+    mov x0, x19
+    mov x1, x20
+    bl imp_past_paren
+    stp x0, x20, [sp, #48]
+1:  add x0, sp, #32
+    add x1, sp, #64
+    bl imp_col_next
+    mov x19, x0
+    cbz x19, 2f
+    add x0, sp, #64
+    bl imp_col_is_rule
+    eor x19, x0, #1
+2:  add x0, sp, #48
+    add x1, sp, #80
+    bl imp_col_next
+    mov x20, x0
+    cbz x20, 3f
+    add x0, sp, #80
+    bl imp_col_is_rule
+    eor x20, x0, #1
+3:  cmp x19, x20
+    b.ne 8f
+    mov x0, #1
+    cbz x19, 9f
+    add x0, sp, #64
+    add x1, sp, #80
+    bl imp_str_eq_str
+    cbnz x0, 1b
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_hyd_walk(x0 = HYD *, x1 = the table's place in HY_ROOTS, x2 = what gets its rows, x3 = and with what) -> as tree_walk. One that is gone is refused,
+// and empty for a repair: br's opens the old database first, which makes it anew
+.p2align 2
+imp_hyd_walk:
+    add x9, x0, #HY_ROOTS
+    ldr w1, [x9, x1, lsl #2]
+    cbz w1, 1f
+    ldr x0, [x0, #HY_DB]
+    b SYM(tree_walk)
+1:  ldr x9, [x0, #HY_LAX]
+    mov x0, #0
+    cbnz x9, 2f
+    mov x0, #NOT_MINE
+2:  ret
 
 // imp_hyd_master_walk_cb(x0 = const DB_ROW *row, x1 = HYD *hy) -> 0 or NOT_MINE.
 .p2align 2
@@ -6925,6 +7122,23 @@ imp_hyd_master_walk_cb:
     ldrb w9, [x24]
     add x10, x19, #HY_ROOTS
     str w23, [x10, x9, lsl #2]
+    ldr x10, [x19, #HY_LAX]
+    cbz x10, 8f
+    NUMBER w10, 0x3F12F             // those whose rows are read by the columns' places
+    lsr w10, w10, w9
+    tbz w10, #0, 8f
+    mov x0, x21
+    mov x1, x22
+    mov x2, #0
+    bl SYM(newdb_own_row)
+    cbz x0, 9f
+    ldr x2, [x0, #ME_SQL]
+    ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [sp, #(64 + 4 * DV_SIZE + DV_PTR)]
+    bl imp_cols_same
+    cbz x0, 9f
     b 8f
 2:  ldrb w10, [x24, #1]
     add x24, x24, #2
@@ -7541,7 +7755,7 @@ imp_audit_row:
     ldp x29, x30, [sp], #48
     ret
 
-// imp_hydrate_old_db(x0 = DB *old_db, x1 = HYD **out, x2 = 1 if its rows stay where they are: HY_IN_PLACE) -> 0 or NOT_MINE.
+// imp_hydrate_old_db(x0 = DB *old_db, x1 = HYD **out, x2 = 1 if its rows stay where they are: HY_IN_PLACE, 2 for a repair: HY_LAX, and 4: nobody asks for the gates' rows) -> 0 or NOT_MINE.
 .p2align 2
 imp_hydrate_old_db:
     stp x29, x30, [sp, #-64]!
@@ -7556,7 +7770,10 @@ imp_hydrate_old_db:
     bl SYM(arena_alloc)
     mov x21, x0                     // hy
     str x19, [x21, #HY_DB]
-    str x22, [x21, #HY_IN_PLACE]
+    and x9, x22, #1
+    str x9, [x21, #HY_IN_PLACE]
+    ubfx x9, x22, #1, #1
+    str x9, [x21, #HY_LAX]
 
     // Read old file_change_counter from page 1 bytes 24..27 BE
     mov x0, x19
@@ -7575,10 +7792,18 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
+    ldr x9, [x21, #HY_LAX]
+    cbz x9, 101f
+    ldr w9, [x21, #(HY_ROOTS + 3 * 4)] // whose rows may lack the number's place (db.S, L_row_slot)
+    str w9, [x19, #DB_ROOT_COMMENTS]
+    ldr w9, [x21, #(HY_ROOTS + 5 * 4)]
+    str w9, [x19, #DB_ROOT_EVENTS]
+101:
     // Check the 4 gate/exemption tables (slots 13..16):
     // - On full materialize (HY_IN_PLACE == 0): refuse (NOT_MINE) if any has a row.
     // - On in-place merge (HY_IN_PLACE == 1): their pages stay untouched in the DB;
     //   record HY_BAD = 1 if any has a row so prefix-rename / displaced-collision still refuse.
+    tbnz x22, #2, 2f
     mov x22, #13
 1:  cmp x22, #17
     b.hs 2f
@@ -7618,51 +7843,48 @@ imp_hydrate_old_db:
     cbnz x0, .Lhy_err
 
     // Walk config (6), dirty_issues (8), events (5), close_metadata (12), capacity_occupancy (17), sqlite_sequence (4)
-    ldr w1, [x21, #(HY_ROOTS + 6 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #6
     ADDR x2, imp_hyd_kv_cb
     add x3, x21, #HY_CONFIG
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbz x0, 21f
     ldr x9, [x21, #HY_IN_PLACE]     // Use::Import tolerates damaged config table when in-place auto-importing
+    ldr x10, [x21, #HY_LAX]         // and a repair doesn't take anything of it
+    orr x9, x9, x10
     cbz x9, .Lhy_err
     stp xzr, xzr, [x21, #(HY_CONFIG + V_P)]
     str xzr, [x21, #(HY_CONFIG + V_CAP)]
 21:
 
-    ldr w1, [x21, #(HY_ROOTS + 8 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #8
     ADDR x2, imp_hyd_kv_cb
     add x3, x21, #HY_DIRTY
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
     ldr x9, [x21, #HY_IN_PLACE]     // then `events` waits for the issues, and the rest isn't needed
     cbz x9, 25f
-    ldr w1, [x21, #(HY_ROOTS + 12 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #12
     ADDR x2, imp_hyd_audit_cb
     add x3, x21, #HY_CLOSE
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
     b 35f
-25: ldr w1, [x21, #(HY_ROOTS + 5 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+25: mov x0, x21
+    mov x1, #5
     ADDR x2, imp_hyd_raw_cb
     add x3, x21, #HY_EVENTS
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
-    ldr w1, [x21, #(HY_ROOTS + 12 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #12
     ADDR x2, imp_hyd_raw_cb
     add x3, x21, #HY_CLOSE
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
     ldr w1, [x21, #(HY_ROOTS + 17 * 4)]
@@ -7673,12 +7895,11 @@ imp_hydrate_old_db:
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
 
-3:  ldr w1, [x21, #(HY_ROOTS + 4 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+3:  mov x0, x21
+    mov x1, #4
     ADDR x2, imp_hyd_seq_cb
     mov x3, x21
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
 35: // Walk issues (slot 0)
@@ -7716,38 +7937,34 @@ imp_hydrate_old_db:
     ldr w9, [x19, #DB_FLAGS]
     tst w9, #DBF_LABELS_ALIAS
     b.ne 365f                       // labels.rootpage aliases sqlite_master leaf & autoindex verified empty
-    ldr w1, [x21, #(HY_ROOTS + 2 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #2
     ADDR x2, imp_hyd_label_cb
     mov x3, x21
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
-365: ldr w1, [x21, #(HY_ROOTS + 1 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+365: mov x0, x21
+    mov x1, #1
     ADDR x2, imp_hyd_dep_cb
     mov x3, x21
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
-    ldr w1, [x21, #(HY_ROOTS + 3 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #3
     ADDR x2, imp_hyd_cmt_cb
     mov x3, x21
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
     ldr x9, [x21, #HY_IN_PLACE]
     cbz x9, 37f
-    ldr w1, [x21, #(HY_ROOTS + 5 * 4)]
-    cbz w1, .Lhy_err
-    mov x0, x19
+    mov x0, x21
+    mov x1, #5
     ADDR x2, imp_hyd_owned_cb
     mov x3, x21
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
     ldr w1, [x21, #(HY_ROOTS + 8 * 4)]
     mov x0, x19
@@ -8173,21 +8390,424 @@ imp_format_id_list_json:
     ldp x29, x30, [sp], #80
     ret
 
+// imp_tombs_in_order(x0 = VEC * of u64: the deleted issues that stay, by their index in HY_ISSUES, x1 = HYD *, x2 = IMP_MAT *) -> 0 or NOT_MINE: by their ids, and
+// each is marked as changed now
+.p2align 2
+imp_tombs_in_order:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    ldp x19, x20, [x0, #V_P]
+    mov x21, x1
+    mov x22, x2
+    cbz x20, 8f
+    lsl x0, x20, #4
+    bl SYM(arena_alloc)
+    mov x23, x0                     // their ids
+    ldr x24, [x21, #(HY_ISSUES + V_P)]
+    mov x25, #0
+1:  ldr x9, [x19, x25, lsl #3]
+    mov x10, #ISSUE_SIZE
+    madd x9, x9, x10, x24
+    ldp x10, x11, [x9, #I_ID]
+    add x9, x23, x25, lsl #4
+    stp x10, x11, [x9]
+    add x25, x25, #1
+    cmp x25, x20
+    b.lo 1b
+    mov x0, x23
+    mov x1, x20
+    ADDR x2, imp_cmp_str_lex
+    bl imp_sort_strs
+    mov x25, #0
+2:  add x9, x23, x25, lsl #4
+    cbz x25, 3f
+    mov x0, x9
+    sub x1, x9, #16
+    bl imp_str_eq_str
+    cbnz x0, 7f                     // the same id twice: `br` says that it doesn't know which one to keep
+3:  add x9, x23, x25, lsl #4
+    ldp x4, x5, [x9]
+    mov x0, x24
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x21, #HY_HT_TBL]
+    ldr x3, [x21, #HY_HT_MASK]
+    bl imp_ht_find
+    tbnz x0, #63, 7f
+    str x0, [x19, x25, lsl #3]
+    add x0, x22, #IM_RAW_DIRTY
+    mov x1, #KV_SIZE
+    bl imp_vec_push
+    add x9, x23, x25, lsl #4
+    ldp x10, x11, [x9]
+    stp x10, x11, [x0, #KV_K]
+    ldp x10, x11, [x22, #IM_NOW_RFC]
+    stp x10, x11, [x0, #KV_V]
+    add x25, x25, #1
+    cmp x25, x20
+    b.lo 2b
+8:  mov x0, #0
+    b 9f
+7:  mov x0, #NOT_MINE
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_dirty_in_order(x0 = VEC * of u64, x1 = HYD *, x2 = IMP_MAT *, x3 = const SET *file, x4 = VEC * of STR for their ids, or 0): the unsaved issues stay, too, in the
+// order in which they were changed. Not one that the file has as deleted, or as new or newer. Each is marked as changed now
+.p2align 2
+imp_dirty_in_order:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    ldp x24, x25, [x20, #(HY_DIRTY + V_P)]
+    cbz x25, 9f
+    lsl x0, x25, #5
+    bl SYM(arena_alloc)
+    mov x26, x0                     // time and id
+    mov x9, #0
+1:  add x10, x24, x9, lsl #5
+    add x11, x26, x9, lsl #5
+    ldp x12, x13, [x10, #KV_V]
+    stp x12, x13, [x11, #KV_K]
+    ldp x12, x13, [x10, #KV_K]
+    stp x12, x13, [x11, #KV_V]
+    add x9, x9, #1
+    cmp x9, x25
+    b.lo 1b
+    mov x0, x26
+    mov x1, x25
+    bl imp_sort_kvs
+2:  ldr x0, [x20, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x20, #HY_HT_TBL]
+    ldr x3, [x20, #HY_HT_MASK]
+    ldp x4, x5, [x26, #KV_V]
+    bl imp_ht_find
+    tbnz x0, #63, 8f                // it has no issue
+    mov x27, x0
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x28, x27, x10, x9          // the issue
+    add x0, x28, #I_STATUS
+    ADDR x1, imp_s_tombstone
+    mov x2, #9
+    bl imp_str_eq
+    cbnz x0, 8f                     // it was looked at above
+    mov x0, x22
+    ldp x1, x2, [x28, #I_ID]
+    bl SYM(set_find)
+    tbnz x0, #63, 3f
+    ldr x9, [x22, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x24, x0, x10, x9           // the file's
+    add x0, x24, #I_STATUS
+    ADDR x1, imp_s_tombstone
+    mov x2, #9
+    bl imp_str_eq
+    cbnz x0, 8f
+    ldr x0, [x24, #I_UPDATED_SEC]
+    ldr w1, [x24, #I_UPDATED_NS]
+    ldr x2, [x28, #I_UPDATED_SEC]
+    ldr w3, [x28, #I_UPDATED_NS]
+    bl imp_cmp_dates
+    cmp x0, #0
+    b.ge 8f
+3:  add x0, x21, #IM_RAW_DIRTY
+    ldp x1, x2, [x28, #I_ID]
+    bl imp_kv_find
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #8
+    bl imp_vec_push
+    str x27, [x0]
+    add x0, x21, #IM_RAW_DIRTY
+    mov x1, #KV_SIZE
+    bl imp_vec_push
+    ldp x9, x10, [x28, #I_ID]
+    stp x9, x10, [x0, #KV_K]
+    ldp x9, x10, [x21, #IM_NOW_RFC]
+    stp x9, x10, [x0, #KV_V]
+    cbz x23, 8f
+    mov x0, x23
+    mov x1, #16
+    bl imp_vec_push
+    ldp x9, x10, [x28, #I_ID]
+    stp x9, x10, [x0]
+8:  add x26, x26, #KV_SIZE
+    sub x25, x25, #1
+    cbnz x25, 2b
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_owner_in(x0 = const BULK_ROW *, x1 = how many, x2 = const STR *id) -> 1: one of them begins with this id
+.p2align 2
+imp_owner_in:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40..63] DB_ROW, [sp, #64..87] DB_VAL
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  cbz x20, 8f
+    ldp x9, x10, [x19, #BR_PTR]
+    stp x9, x10, [sp, #40]
+    ldr x9, [x19, #BR_ROWID]
+    str x9, [sp, #(40 + DR_ROWID)]
+    add x19, x19, #BR_SIZE
+    sub x20, x20, #1
+    add x0, sp, #40
+    mov x1, #0
+    add x2, sp, #64
+    bl SYM(record_column)
+    cbnz x0, 1b
+    ldr x9, [sp, #(64 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1b
+    add x0, sp, #(64 + DV_PTR)
+    mov x1, x21
+    bl imp_str_eq_str
+    cbz x0, 1b
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// imp_history_table(x0 = HC_*, x1 = const VEC *rows, x2 = VEC *out, x3 = how many columns, x4 = p, x5 = n: its name) -> 0 or NOT_MINE.
+// With 11 columns (`events`) the row's number is the first one and stays. In the others the issue is the key, and a row that came of issues.jsonl wins
+#define HC_KEPT 0
+#define HC_BASE 8
+#define HC_TBL  16
+#define HC_MASK 24
+.p2align 2
+imp_history_table:
+    sub sp, sp, #400
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..359] DB_VAL[11], [sp, #360..383] DB_ROW, [sp, #384] how many there were, [sp, #392] HC_*
+    mov x19, x1
+    mov x20, x2
+    mov x21, x3
+    str x0, [sp, #392]
+    cmp x3, #11
+    cset x22, eq                    // the issue's column
+    ldr x9, [x19, #V_N]
+    cbz x9, 7f
+    ldr x9, [x0, #HC_KEPT]
+    ldr x10, [x9, #IK_NHIST]
+    add x11, x10, #1
+    str x11, [x9, #IK_NHIST]
+    add x23, x9, x10, lsl #5
+    add x23, x23, #IK_HIST          // IKH_*
+    stp x4, x5, [x23, #IKH_NAME]
+    mov x24, #0
+    ldr x25, [x20, #V_N]            // how many came of the file
+1:  ldp x9, x10, [x19, #V_P]
+    cmp x24, x10
+    b.hs 7f
+    mov x10, #BR_SIZE
+    madd x26, x24, x10, x9
+    add x24, x24, #1
+    ldp x9, x10, [x26, #BR_PTR]
+    str x9, [sp, #(360 + DR_PTR)]
+    str x10, [sp, #(360 + DR_LEN)]
+    ldr x9, [x26, #BR_ROWID]
+    str x9, [sp, #(360 + DR_ROWID)]
+    add x0, sp, #96
+    mov x1, #264
+    bl imp_memzero
+    add x0, sp, #360
+    add x1, sp, #96
+    mov x2, x21
+    add x3, sp, #384
+    bl SYM(record_decode)
+    cbnz x0, 8f
+    add x27, sp, #96
+    mov x9, #DV_SIZE
+    madd x27, x22, x9, x27
+    ldr x9, [x27, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 5f
+    ldr x9, [sp, #392]
+    ldr x0, [x9, #HC_BASE]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x9, #HC_TBL]
+    ldr x3, [x9, #HC_MASK]
+    ldp x4, x5, [x27, #DV_PTR]
+    bl imp_ht_find
+    tbnz x0, #63, 5f
+    cbnz x22, 3f
+    ldr x0, [x20, #V_P]
+    mov x1, x25
+    add x2, x27, #DV_PTR
+    bl imp_owner_in
+    cbnz x0, 1b
+    b 4f
+3:  str xzr, [sp, #(96 + DV_TYPE)]  // the number's place
+4:  mov x0, x20
+    mov x1, #BR_SIZE
+    bl imp_vec_push
+    mov x28, x0
+    ldr x9, [sp, #(360 + DR_ROWID)]
+    ldr x10, [x20, #V_N]
+    cmp x22, #0
+    csel x9, x9, x10, ne
+    str x9, [x28, #BR_ROWID]
+    add x0, sp, #96
+    mov x1, x21
+    add x2, x28, #BR_PTR
+    bl SYM(record_make)
+    ldr x9, [x23, #IKH_RESTORED]
+    add x9, x9, #1
+    str x9, [x23, #IKH_RESTORED]
+    b 1b
+5:  ldr x9, [x23, #IKH_SKIPPED]
+    add x9, x9, #1
+    str x9, [x23, #IKH_SKIPPED]
+    b 1b
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #400
+    ret
+
+// imp_history_over(x0 = IMPORT_KEPT *, x1 = const HYD *, x2 = IMP_MAT *) -> 0 or NOT_MINE: the rows of the history whose issue is still there. In a table with
+// numbers of its own they keep them. restore_auxiliary_history_tables in br's storage/sqlite.rs; gates and exemptions were refused above
+.p2align 2
+imp_history_over:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..79] HC_*
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    str x19, [sp, #(48 + HC_KEPT)]
+    ldp x0, x2, [x21, #(IM_ISSUES + V_P)]
+    str x0, [sp, #(48 + HC_BASE)]
+    mov x1, #ISSUE_SIZE
+    add x3, sp, #(48 + HC_TBL)
+    add x4, sp, #(48 + HC_MASK)
+    bl imp_ht_build
+    add x0, sp, #48
+    add x1, x20, #HY_EVENTS
+    add x2, x21, #IM_RAW_EVENTS
+    mov x3, #11
+    ADDR x4, imp_h_events
+    mov x5, #6
+    bl imp_history_table
+    cbnz x0, 9f
+    ldp x9, x10, [x21, #(IM_RAW_EVENTS + V_P)]
+    cbz x10, 1f
+    sub x10, x10, #1
+    mov x11, #BR_SIZE
+    madd x9, x10, x11, x9
+    ldr x19, [x9, #BR_ROWID]        // the last number given
+    add x0, x21, #IM_RAW_SEQ
+    mov x1, #CC_SIZE
+    bl imp_vec_push
+    ADDR x9, imp_h_events
+    mov x10, #6
+    stp x9, x10, [x0, #CC_PARENT]
+    str x19, [x0, #CC_LAST]
+1:  add x0, sp, #48
+    add x1, x20, #HY_CLOSE
+    add x2, x21, #IM_RAW_CLOSE
+    mov x3, #8
+    ADDR x4, imp_h_close
+    mov x5, #14
+    bl imp_history_table
+    cbnz x0, 9f
+    add x0, sp, #48
+    add x1, x20, #HY_CAPOCC
+    add x2, x21, #IM_RAW_CAPOCC
+    mov x3, #6
+    ADDR x4, imp_h_capocc
+    mov x5, #18
+    bl imp_history_table
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t import_build_kept(IMP_MERGE_ARGS *args): for `doctor --repair`. IMA_RES_OUT is an IMPORT_KEPT. 0 or NOT_MINE, and nothing is written in any case
+FN(import_build_kept)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x9, #(IMPF_REBUILD | IMPF_HISTORY)
+    str x9, [x19, #IMA_FLAGS]
+    ldr x0, [x19, #IMA_RES_OUT]
+    mov x1, #IK_SIZE
+    bl imp_memzero
+    mov x0, x19
+    bl imp_merge_into_db
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(import_build_kept)
+
+// int64_t import_build_recovered(IMP_MERGE_ARGS *args): what `br` does when it opens a database that has a key twice: only the deleted and the unsaved
+// issues come along, not the history
+FN(import_build_recovered)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x9, #(IMPF_REBUILD | IMPF_HISTORY | IMPF_NO_HISTORY)
+    str x9, [x19, #IMA_FLAGS]
+    ldr x0, [x19, #IMA_RES_OUT]
+    mov x1, #IK_SIZE
+    bl imp_memzero
+    mov x0, x19
+    bl imp_merge_into_db
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(import_build_recovered)
+
 // imp_merge_into_db(x0 = DB *old_db, x1 = const STR *jsonl, x2 = const STR *jsonl_path, x3 = const DATE *now,
 //                   x4 = const STR *prefix, x5 = uint64_t flags, x6 = PAGER *pager_out, x7 = DB *db_out,
 //                   [sp+0] = IMPORT_RESULT *res_out) -> 0 or NOT_MINE.
 // Wait: keep <= 8 args by passing a small IMP_MERGE_ARGS struct in x0! (Zero stack-arg ABI complexity on x86-64!)
-#define IMA_OLD_DB      0
-#define IMA_JSONL       8
-#define IMA_JSONL_PATH  16
-#define IMA_NOW         24
-#define IMA_PREFIX      32
-#define IMA_FLAGS       40
-#define IMA_PAGER_OUT   48
-#define IMA_DB_OUT      56
-#define IMA_RES_OUT     64
-#define IMA_SETUP       72
-#define IMA_SIZE        80
+// IMA_*: page.h
 
 // imp_merge_into_db(x0 = const IMP_MERGE_ARGS *args) -> 0 or NOT_MINE.
 // --force and --rebuild (with or without --rename-prefix) make a new database here. Any other import goes to imp_merge_in_place.
@@ -8228,9 +8848,11 @@ imp_merge_into_db:
     cbnz x0, .Lmid_err
 
     // Hydrate existing schema-19 DB
+    ldr x9, [x19, #IMA_FLAGS]
+    ubfx x2, x9, #8, #2             // IMPF_HISTORY, IMPF_NO_HISTORY
+    lsl x2, x2, #1
     ldr x0, [x19, #IMA_OLD_DB]
     add x1, sp, #416                // temp HYD*
-    mov x2, #0
     bl imp_hydrate_old_db
     cbnz x0, .Lmid_err
     ldr x20, [sp, #416]             // x20 = HYD *hy
@@ -8325,10 +8947,14 @@ imp_merge_into_db:
     // ========================================================================
 .Lmid_force_rebuild:
     // Start with config (preserve issue_prefix from old DB or configured)
-    ldp x9, x10, [x20, #(HY_CONFIG + V_P)]
+    tbz x23, #8, 1f                 // a repair takes nothing of it, and the counter of the file's changes begins anew
+    str wzr, [x21, #IM_OLD_FCC]
+    b 2f
+1:  ldp x9, x10, [x20, #(HY_CONFIG + V_P)]
     stp x9, x10, [x21, #(IM_RAW_CONFIG + V_P)]
     ldr x9, [x20, #(HY_CONFIG + V_CAP)]
     str x9, [x21, #(IM_RAW_CONFIG + V_CAP)]
+2:
     // Determine which old DB rows must be preserved:
     // - Always preserve DB tombstones whose id is NOT a tombstone in inc_set!
     // - On --rebuild (without --rename-prefix): ALSO preserve dirty live DB issues absent from inc_set OR strictly newer than inc_set!
@@ -8350,7 +8976,7 @@ imp_merge_into_db:
     mov x27, #0                     // d = 0
 .Lfr_scan_db:
     cmp x27, x26
-    b.hs .Lfr_build
+    b.hs .Lfr_order
     ldr x9, [x20, #(HY_ISSUES + V_P)]
     mov x10, #ISSUE_SIZE
     madd x23, x27, x10, x9          // db_iss
@@ -8364,7 +8990,7 @@ imp_merge_into_db:
     ADDR x1, imp_s_tombstone
     mov x2, #9
     bl imp_str_eq
-    cbz x0, .Lfr_chk_dirty
+    cbz x0, .Lfr_next_db            // the others: imp_dirty_in_order
     // DB is tombstone: preserve unless inc_set ALSO has it as tombstone!
     tbnz x24, #63, .Lfr_keep_tomb
     ldr x9, [sp, #(96 + 48 + S_ISSUES)]
@@ -8384,61 +9010,31 @@ imp_merge_into_db:
     mov x1, #8
     bl imp_vec_push
     str x27, [x0]
-    // Preserved DB tombstone is not in JSONL as tombstone -> mark dirty with now_rfc!
-    add x0, x21, #IM_RAW_DIRTY
-    ldp x1, x2, [x23, #I_ID]
-    ldp x3, x4, [x21, #IM_NOW_RFC]
-    bl imp_kv_upsert
-    b .Lfr_next_db
-
-.Lfr_chk_dirty:
-    // Only --rebuild without --rename-prefix preserves dirty live DB issues!
-    ldr x9, [x19, #IMA_FLAGS]
-    tbz x9, #1, .Lfr_next_db        // IMPF_REBUILD = 2 (bit 1)
-    tbnz x9, #2, .Lfr_next_db       // skip if IMPF_RENAME_PREFIX
-    add x0, x20, #HY_DIRTY
-    ldp x1, x2, [x23, #I_ID]
-    bl imp_kv_find
-    cbz x0, .Lfr_next_db
-    // Dirty live DB issue! Check if inc_set has it as tombstone (tombstone wins) or >= updated_at
-    tbnz x24, #63, .Lfr_keep_dirty
-    ldr x9, [sp, #(96 + 48 + S_ISSUES)]
-    mov x10, #ISSUE_SIZE
-    madd x9, x24, x10, x9           // inc_iss
-    stp x9, xzr, [sp, #-16]!
-    add x0, x9, #I_STATUS
-    ADDR x1, imp_s_tombstone
-    mov x2, #9
-    bl imp_str_eq
-    ldp x9, xzr, [sp], #16
-    cbnz x0, .Lfr_next_db
-    ldr x0, [x9, #I_UPDATED_SEC]
-    ldr w1, [x9, #I_UPDATED_NS]
-    ldr x2, [x23, #I_UPDATED_SEC]
-    ldr w3, [x23, #I_UPDATED_NS]
-    bl imp_cmp_dates
-    cmp x0, #0
-    b.ge .Lfr_next_db               // JSONL >= DB -> JSONL wins
-.Lfr_keep_dirty:
-    mov x0, sp
-    mov x1, #8
-    bl imp_vec_push
-    str x27, [x0]
-    // Preserve dirty_issues entry too!
-    add x0, x20, #HY_DIRTY
-    ldp x1, x2, [x23, #I_ID]
-    bl imp_kv_find
-    cbz x0, .Lfr_next_db
-    mov x24, x0
-    add x0, x21, #IM_RAW_DIRTY
-    mov x1, #KV_SIZE
-    bl imp_vec_push
-    ldp q0, q1, [x24]
-    stp q0, q1, [x0]
 
 .Lfr_next_db:
     add x27, x27, #1
     b .Lfr_scan_db
+
+.Lfr_order:                         // both kinds in the order in which `br` puts them back
+    mov x0, sp
+    mov x1, x20
+    mov x2, x21
+    bl imp_tombs_in_order
+    cbnz x0, .Lmid_err_sp48
+    ldr x9, [x19, #IMA_FLAGS]
+    tbz x9, #1, .Lfr_build          // only --rebuild (IMPF_REBUILD) without --rename-prefix keeps unsaved changes
+    tbnz x9, #2, .Lfr_build
+    mov x4, #0
+    tbz x9, #8, 1f
+    ldr x4, [x19, #IMA_RES_OUT]
+    ldr x9, [sp, #V_N]
+    str x9, [x4, #IK_TOMBS]
+    add x4, x4, #IK_DIRTY
+1:  mov x0, sp
+    mov x1, x20
+    mov x2, x21
+    add x3, sp, #(96 + 48)
+    bl imp_dirty_in_order
 
 .Lfr_build:
     // A new database of every line of the file, as `br` makes it, and then the issues that stay, on top of it
@@ -8655,6 +9251,11 @@ imp_merge_into_db:
     bl imp_sort_cmrs_by_id
     ldr x9, [sp, #40]               // res_attempts
     ldr x10, [x19, #IMA_FLAGS]
+    tbz x10, #8, 755f
+    ldr x11, [sp, #(96 + 48 + S_COUNT)] // a repair tells of the file's issues
+    str x11, [x22, #IR_CREATED]
+    b 77f
+755:
     tst x10, #IMPF_REBUILD
     b.eq 76f
     tst x10, #IMPF_RENAME_PREFIX
@@ -8673,6 +9274,14 @@ imp_merge_into_db:
     ldr x11, [sp, #(96 + 48 + S_DUP_CMTS)]
     str x11, [x22, #IR_DUP_CMTS]
 77: add sp, sp, #48
+    ldr x9, [x19, #IMA_FLAGS]
+    tbz x9, #8, .Lmid_finalize_meta
+    tbnz x9, #9, .Lmid_finalize_meta // IMPF_NO_HISTORY
+    ldr x0, [x19, #IMA_RES_OUT]
+    mov x1, x20
+    mov x2, x21
+    bl imp_history_over
+    cbnz x0, .Lmid_err
 
     // ========================================================================
     // COMMON METADATA RECEIPT & MATERIALIZATION
@@ -11563,6 +12172,68 @@ imp_db_is_current_for_sync:
     add sp, sp, #240
     ret
 
+// imp_key_once_cb(x0 = const DB_ROW *, x1 = {how many, STR *keys}): the rows of `metadata`. 1: this key was there before
+#define KEYS_MOST 512
+.p2align 2
+imp_key_once_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40..63] DB_VAL
+    mov x19, x1
+    mov x1, #0
+    add x2, sp, #40
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(40 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x20, x21, [x19]
+1:  cbz x20, 2f
+    add x0, sp, #(40 + DV_PTR)
+    mov x1, x21
+    bl imp_str_eq_str
+    cbnz x0, 7f
+    add x21, x21, #16
+    sub x20, x20, #1
+    b 1b
+2:  ldr x9, [x19]
+    cmp x9, #KEYS_MOST
+    b.hs 7f
+    ldp x10, x11, [sp, #(40 + DV_PTR)]
+    stp x10, x11, [x21]
+    add x9, x9, #1
+    str x9, [x19]
+8:  mov x0, #0
+    b 10f
+7:  mov x0, #1
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_keys_twice(x0 = DB *) -> 0: every key of `metadata` stands there once. Else `br` finds the database unsound as it opens it (detect_recoverable_open_anomaly)
+.p2align 2
+imp_keys_twice:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, #(KEYS_MOST * 16)
+    bl SYM(arena_alloc)
+    stp xzr, x0, [sp, #32]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, imp_key_once_cb
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // imp_auto_db_is_dirty(x0 = DB *db) -> 1 if dirty_issues non-empty or needs_flush=='true', 0 if clean, NOT_MINE on pending/err.
 .p2align 2
 imp_auto_nf_cb:
@@ -12024,6 +12695,11 @@ FN(import_jsonl_to_db)
     mov x1, x19
     bl SYM(config_sure)
     cbnz x0, .Lijd_drop_nm
+    tbnz x21, #1, 1f                // IMPF_REBUILD
+    add x0, sp, #IJD_OLD_DB
+    bl imp_keys_twice
+    cbnz x0, .Lijd_drop_nm
+1:
     // Explicit sync --import-only on schema-19 DB: check current shortcut if !force && !rebuild!
     tst x21, #(IMPF_FORCE | IMPF_REBUILD)
     b.ne .Lijd_do_merge
@@ -14341,6 +15017,21 @@ imp_c_created_at:    .asciz "created_at"
 imp_c_updated_at:    .asciz "updated_at"
 
 // 18 schema-19 tables for HY_ROOTS lookup: (slot, len, bytes...), terminated by 255
+imp_rule_words:
+    .byte 7
+    .ascii "FOREIGN"
+    .byte 7
+    .ascii "PRIMARY"
+    .byte 6
+    .ascii "UNIQUE"
+    .byte 5
+    .ascii "CHECK"
+    .byte 10
+    .ascii "CONSTRAINT"
+    .byte 0
+imp_h_events:     .ascii "events"
+imp_h_close:      .ascii "close_metadata"
+imp_h_capocc:     .ascii "capacity_occupancy"
 imp_hyd_tbl_names:
     .byte 0,  6
     .ascii "issues"

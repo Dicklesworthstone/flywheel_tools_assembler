@@ -1515,6 +1515,7 @@ ddb_is_known_schema_row:
     ret
 
 BSS_SYM(g_ddb_alone, 8, 3)           // 1: beads.db without its WAL
+BSS_SYM(g_ddb_opened, 8, 3)          // 1: br has had the database open as for a write by now, and the engine's record names this file
 BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
 BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
 
@@ -3090,6 +3091,23 @@ ddb_copy_refused:
     ldp x29, x30, [sp], #144
     ret
 
+// void ddb_opened(void): from now on the engine's record is of this file for ddb_namespace_identity
+FN(ddb_opened)
+    ADDR x9, SYM(g_ddb_opened)
+    mov x10, #1
+    str x10, [x9]
+    ret
+END(ddb_opened)
+
+// void ddb_opened_write(const char *path): and writes that down, once the answer is sure
+FN(ddb_opened_write)
+    ADDR x9, SYM(g_ddb_opened)
+    ldr x9, [x9]
+    cbz x9, 1f
+    b SYM(commit_name_db)
+1:  ret
+END(ddb_opened_write)
+
 // ============================================================================
 // FN(ddb_namespace_identity)(x0=const STR *db_path, x1=DVEC *checks) -> 1 (live), 0 (blocked), NOT_MINE (-1)
 // ============================================================================
@@ -3339,8 +3357,11 @@ FN(ddb_namespace_identity)
     ldr x11, [x9, #STAT_INO_OFF]
     cmp x23, x10
     ccmp x24, x11, #0, eq
-    b.ne 30f
-    // Matched!
+    b.eq 27f
+    ADDR x9, SYM(g_ddb_opened)
+    ldr x9, [x9]
+    cbz x9, 30f
+27: // Matched!
     add x0, sp, #96
     mov x1, #512
     bl SYM(doc_sb_init)
@@ -3808,6 +3829,31 @@ FN(ddb_sync_merge_pending)
     bl SYM(doc_sb_put_c)
     b 25f
 200:
+    ldr w10, [x21, #DDB_EFF_UVER]
+    cmp w10, #19
+    b.ne 201f
+    mov x0, x21
+    ADDR x1, ddb_s_metadata
+    bl ddb_find_table
+    cbnz x0, 201f
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    add x0, sp, #64
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_no_meta
+    bl SYM(doc_sb_put_c)
+    b 25f
+201:
     ldr w9, [x21, #DDB_FLAGS]
     tbnz w9, #0, 30f                // is_canonical_v19
     ldr w10, [x21, #DDB_EFF_UVER]
@@ -6243,6 +6289,28 @@ ddb_check_recoverable_anomalies:
     stp xzr, xzr, [sp, #208]
     mov x28, #1                     // all_cache = 1 (becomes 0 on non-cache finding)
 
+    // br asks `config` and `metadata` before it says anything: without one of them the engine's words are all there is
+    ADDR x22, ddb_ra_no_cfg
+    mov x23, #ddb_ra_no_cfg_len
+    ADDR x1, ddb_s_config
+    bl ddb_find_table
+    cbz x0, 101f
+    ADDR x22, ddb_ra_no_meta
+    mov x23, #ddb_ra_no_meta_len
+    mov x0, x19
+    ADDR x1, ddb_s_metadata
+    bl ddb_find_table
+    cbnz x0, 102f
+101: stp x22, x23, [sp, #168]
+    mov x0, x21
+    ADDR x1, ddb_chk_rec_anom
+    mov x2, #2
+    add x3, sp, #168
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    b 109f
+102:
+
     // 1. Duplicate sqlite_master entries for blocked_issues_cache / idx_blocked_cache_blocked_at
     ldr x22, [x19, #DDB_SCHEMAS]
     ldr x23, [x19, #DDB_NSCHEMAS]
@@ -6465,6 +6533,7 @@ ddb_check_recoverable_anomalies:
     add x4, sp, #144
     bl SYM(doc_push_check_fid)
 
+109:
 8:  ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -7422,7 +7491,18 @@ ddb_check_suspect_close_reasons:
     mov x0, x19
     ADDR x1, ddb_s_labels
     bl ddb_find_table
-    cbz x0, 10f
+    cbnz x0, 101f
+    ADDR x9, ddb_scr_no_lab
+    mov x10, #ddb_scr_no_lab_len
+    stp x9, x10, [sp, #192]
+    mov x0, x20
+    ADDR x1, ddb_chk_scr
+    mov x2, #1
+    add x3, sp, #192
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    b 109f
+101:
     ldr x21, [x0, #DTBL_ROWS]
     ldr x22, [x0, #DTBL_NROWS]
     mov x23, #0
@@ -7628,6 +7708,7 @@ ddb_check_suspect_close_reasons:
     add x4, sp, #168
     bl SYM(doc_push_check_fid)
 
+109:
 8:  ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -10172,6 +10253,7 @@ TEXT_LIT ddb_smp_malf_msg,    "Pending sync merge state is malformed; generic re
 TEXT_LIT ddb_smp_leg_msg,     "Pending sync merge state is legacy; generic repair and non-merge mutations are disabled"
 ddb_smp_sc_m1:      .asciz "Could not prove that no sync merge is pending: Sync conflict: Pending sync-merge state is unknown because an fsqlite namespace sidecar beside database '"
 ddb_smp_sc_m2:      .asciz "' is group/other accessible; the repair to owner-only (0600) runs once the database-family authority is held"
+ddb_smp_no_meta:    .asciz "Could not prove that no sync merge is pending: Database error: no such table: metadata"
 ddb_smp_busy_1:     .asciz "Could not prove that no sync merge is pending: Database error: database is busy (recovery in progress)"
 ddb_smp_ns_m1:      .asciz "Could not prove that no sync merge is pending: Sync conflict: Pending sync-merge state is unknown because database '"
 ddb_smp_ns_m2:      .asciz "' does not have the current supported schema"
@@ -10254,6 +10336,9 @@ ddb_sc_col_obj2:    .asciz ",\"missing\":"
 TEXT_LIT ddb_sc_col_msg, "Missing required columns"
 
 // db.recoverable_anomalies strings
+TEXT_LIT ddb_ra_no_cfg,  "Failed to inspect recoverable anomalies: Database error: no such table: config"
+TEXT_LIT ddb_ra_no_meta, "Failed to inspect recoverable anomalies: Database error: no such table: metadata"
+TEXT_LIT ddb_scr_no_lab, "Failed to query closed beads for close_reason audit: no such table: labels"
 ddb_ra_sm_1:        .asciz "sqlite_master contains duplicate "
 ddb_ra_sm_2:        .asciz " entries for '"
 ddb_ra_cfg_1:       .asciz "config contains duplicate rows for key '"

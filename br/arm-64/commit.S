@@ -858,6 +858,44 @@ c_name_file:
     add sp, sp, #(96 + STAT_STRUCT)
     ret
 
+// void commit_name_db(const char *path): the same with the database as it is, for one that br opens for a write and doesn't change. Somebody who
+// keeps the engine's locks has it open, and then the record is right already
+FN(commit_name_db)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, #0
+1:  ldrb w9, [x19, x20]
+    cbz w9, 2f
+    add x20, x20, #1
+    b 1b
+2:  add x0, x20, #32
+    bl SYM(arena_alloc)
+    str x0, [sp, #48]
+    mov x1, x19
+    bl c_copy_c
+    ldr x0, [sp, #48]
+    add x1, x0, x20
+    add x2, sp, #32
+    bl c_engine
+    cbnz x0, 3f
+    ldr x0, [sp, #32]               // without the first file the engine only reads, and leaves the record
+    tbnz x0, #63, 3f
+    ldr x0, [sp, #40]
+    mov x1, x19
+    bl c_name_file
+3:  ldr x0, [sp, #40]
+    tbnz x0, #63, 4f
+    bl SYM(sys_close)
+4:  ldr x0, [sp, #32]
+    tbnz x0, #63, 5f
+    bl SYM(sys_close)
+5:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(commit_name_db)
+
 // ============================================================================
 // The database that a new one takes the place of. `br` keeps it with all that belongs to it in .br_recovery, beside it: NAME.STAMP.bak where
 // it makes the database again of issues.jsonl, NAME.vacuum-PID-STAMP.bak where `sync --import-only` packs it.
@@ -915,6 +953,30 @@ c_keep_names:
     strb w10, [x12], #1
     cbnz w10, 6b
     ret
+
+// const char *const *commit_kept(uint64_t which): the old name of a file that the last commit moved into .br_recovery, and behind it (KF_TO) the
+// new one; 0 if there was no such file. `which` goes from 0 to 8, in br's order. The names hold until the next call
+FN(commit_kept)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_keep)
+    ldr x19, [x9, #8]
+    mov x1, x0
+    mov x0, #0
+    cbz x19, 9f
+    cmp x1, #KF_COUNT
+    b.hs 9f
+    ldr x9, [x19, #KF_MOVED]
+    lsr x9, x9, x1
+    tbz x9, #0, 9f
+    mov x0, x19
+    bl c_keep_names
+    mov x0, x19
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(commit_kept)
 
 // c_keep_back(x0 = KF_*): what was moved goes back to its place, the last first
 .p2align 2

@@ -35,7 +35,7 @@ def masked(data, folder):
     text = (data or b"").decode("latin1").replace(folder, "FOLDER")
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+(Z|\+00:00)?", "<time>", text)
     text = re.sub(r"\(\d+\) panicked", "(<pid>) panicked", re.sub("sha256=[0-9a-f]{64}", "sha256=#", text))
-    return re.sub(r"\bzz-(?!none)[a-z0-9]*[a-z][a-z0-9]*\b", "<new id>", text)
+    return re.sub(r"\bzz-(?!none\b)[a-z0-9]{3,}\b", "<new id>", text)
 
 
 def rows(tracker, is_cut):
