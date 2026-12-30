@@ -43,15 +43,15 @@ env_rustlog: .asciz "RUST_LOG="
 sh_tmpdir:   .asciz "TMPDIR="
 sh_tmp:      .asciz "/tmp"
 sh_leftovers:
-    .asciz "/beads.db-wal"
-    .asciz "/beads.db-journal"
-    .asciz "/beads.db-shm"
-    .asciz "/beads.db-wal-cert"
-    .asciz "/beads.db-wal-cert-head"
-    .asciz "/beads.db-fsqlite-ns-gate"
-    .asciz "/beads.db-fsqlite-ns-use"
-    .asciz "/.br_recovery"
-    .asciz "/.fsqlite-migration-state"
+    .ascii SEP_S "beads.db-wal\0"
+    .ascii SEP_S "beads.db-journal\0"
+    .ascii SEP_S "beads.db-shm\0"
+    .ascii SEP_S "beads.db-wal-cert\0"
+    .ascii SEP_S "beads.db-wal-cert-head\0"
+    .ascii SEP_S "beads.db-fsqlite-ns-gate\0"
+    .ascii SEP_S "beads.db-fsqlite-ns-use\0"
+    .ascii SEP_S ".br_recovery\0"
+    .ascii SEP_S ".fsqlite-migration-state\0"
     .byte 0
 fld_ids:     .asciz "ids"
 fld_id:      .asciz "id"
@@ -8243,8 +8243,11 @@ sh_open_routed:
     bl SYM(part_may_lead)
     add x0, x19, #SW_SETUP
     bl SYM(setup_open_fault)
+    cbnz x0, 221f
+    bl SYM(setup_fell_back)
     cbz x0, 23f
-    mov x0, #0
+    b 8f                            // br goes on without a database elsewhere, too
+221: mov x0, #0
     bl SYM(part_gated)
     cbnz x0, 23f
     ldr w9, [x19, #(SW_SETUP + SU_HAS_DB)]

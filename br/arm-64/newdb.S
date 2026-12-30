@@ -62,7 +62,8 @@
 #define IC_DB_EXISTED  824 // u32
 #define IC_DIR_EXISTED 828 // u32
 #define IC_CACHE       832 // STR (16): the folder of the database: IC_TARGET, or BEADS_CACHE_DIR
-#define IC_SIZE        848
+#define IC_ODD         848 // u32: 1 if something else than a file stands in the place of the database
+#define IC_SIZE        864
 
 .macro ND_LOAD_MODE dst, base
 #ifdef OS_MAC
@@ -195,13 +196,18 @@ nd_join_path:
     mov x0, x21
     bl nd_c_len
     mov x23, x0                     // name_n
-    // Need trailing slash if dir_n > 0 && dir[dir_n - 1] != '/'
+    // Need trailing separator if dir_n > 0 && dir[dir_n - 1] is not a separator
     mov x24, #0
     cbz x20, 1f
     sub x4, x20, #1
     ldrb w5, [x19, x4]
     cmp w5, #'/'
-    cset x24, ne                    // add_slash
+    b.eq 1f
+#ifdef OS_WIN
+    cmp w5, #'\\'
+    b.eq 1f
+#endif
+    mov x24, #1                     // add_slash
 1:  add x0, x20, x24
     add x0, x0, x23
     add x0, x0, #1                  // + NUL
@@ -217,7 +223,11 @@ nd_join_path:
     ldp x9, xzr, [sp], #16
     add x11, x9, x20
     cbz x24, 2f
+#ifdef OS_WIN
+    mov w4, #'\\'
+#else
     mov w4, #'/'
+#endif
     strb w4, [x11], #1
 2:  stp x9, xzr, [sp, #-16]!
     mov x0, x11
@@ -1272,14 +1282,14 @@ FN(newdb_bootstrap_prefix)
 62: cbz x1, 7f
     sub x1, x1, #1
     ldrb w2, [x0, x1]
-    cmp w2, #'/'
+    CMP_SEP w2
     b.ne 62b
 63: // Take basename after last '/'
     mov x2, x1
 64: cbz x2, 65f
     sub x3, x2, #1
     ldrb w4, [x0, x3]
-    cmp w4, #'/'
+    CMP_SEP w4
     b.eq 65f
     mov x2, x3
     b 64b
@@ -1970,13 +1980,13 @@ nd_discover_existing_dir:
     sub x9, x21, #1
 13: cbz x9, 14f
     ldrb w10, [x20, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 15f
     sub x9, x9, #1
     b 13b
 14: // Hit index 0
     ldrb w10, [x20]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 90f
     mov x21, #1
     b 10b
@@ -2331,7 +2341,15 @@ nd_db_is_here:
     sub x20, x20, #1
     ldrb w9, [x19, x20]
     cmp w9, #'/'
+    b.eq 2f
+#ifdef OS_WIN
+    cmp w9, #'\\'
     b.ne 1b
+2:
+#else
+    b.ne 1b
+2:
+#endif
     add x0, x20, #2
     bl SYM(arena_alloc)
     str x0, [sp, #32]
@@ -2371,7 +2389,7 @@ nd_db_is_here:
     cmp w9, #'.'
     b.ne 8f
     ldrb w9, [x0, #1]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 65f
     add x0, x0, #2
     sub x1, x1, #2
@@ -2555,7 +2573,7 @@ FN(cmd_init)
     cbz x9, 322f
     sub x10, x9, #1
     ldrb w11, [x20, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 322f
     mov x9, x10
     b 321b
@@ -2589,6 +2607,49 @@ FN(cmd_init)
 
     // 4. Pre-check existing DB on `init --force` BEFORE taking any locks so NOT_MINE never locks disk!
     str wzr, [sp, #148]             // schema_mismatch_ver = 0
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #IC_DB_PATH]
+    add x2, sp, #256
+    bl SYM(sys_statat)
+    cbnz x0, 339f
+    add x1, sp, #256
+    ND_LOAD_MODE w9, x1
+    and w9, w9, #S_IFMT
+    cmp w9, #S_IFREG
+    b.eq 339f
+    mov w9, #1
+    str w9, [x19, #IC_ODD]
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 40f                 // br says so when it asks what a killed br has left (recover_startup). With --no-db it says so in other words
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #SU_SIZE
+    bl nd_memzero
+    ldp x9, x10, [x19, #IC_TARGET]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DIR)]
+    ldp x9, x10, [x19, #IC_DB_PATH]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    add x0, x19, #IC_LOCK_SETUP
+    add x1, sp, #96
+    bl SYM(file_check_db_leaf_err)
+    cbz x0, .Lci_notmine
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lci_ret
+339:
+    add x0, x19, #IC_LOCK_SETUP     // 2: a file that can't be opened to be written. br finds out behind its locks, before it asks anything else
+    mov x1, #SU_SIZE
+    bl nd_memzero
+    ldp x9, x10, [x19, #IC_TARGET]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DIR)]
+    ldp x9, x10, [x19, #IC_DB_PATH]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    add x0, x19, #IC_LOCK_SETUP
+    add x1, sp, #96
+    bl SYM(file_db_shut)
+    lsl w0, w0, #1
+    str w0, [x19, #IC_ODD]
+    cbnz w0, 40f
     ldr x0, [x19, #IC_TARGET]
     add x1, sp, #256
     bl SYM(sys_stat)
@@ -2620,6 +2681,9 @@ FN(cmd_init)
     add x1, x19, #IC_DB
     bl SYM(db_open)
     cbnz x0, 345f
+    add x0, x19, #IC_DB
+    bl SYM(db_witness_fits)
+    cbnz x0, .Lci_notmine
     add x0, x19, #IC_DB
     add x1, x19, #IC_PAGER
     bl SYM(pager_open)
@@ -2677,7 +2741,7 @@ FN(cmd_init)
     ldp x0, x1, [sp, #96]
     ldr x2, [sp, #128]              // meta_db_name cstr
     ldrb w9, [x2]
-    cmp w9, #'/'
+    CMP_ABS x2, w9
     b.ne 41f
     ldp x0, x1, [sp, #128]          // a whole path
     stp x0, x1, [x19, #(IC_LOCK_SETUP + SU_DB)]
@@ -2692,6 +2756,9 @@ FN(cmd_init)
     add x0, x19, #IC_LOCK_SETUP
     mov x1, #0
     bl SYM(recover_startup)
+    ldr w9, [x19, #IC_ODD]
+    cmp w9, #1
+    b.eq .Lci_notmine
     add x0, x19, #IC_LOCK_SETUP
     mov x1, #HOLD_TWO
     add x2, x19, #IC_HOLD
@@ -2700,8 +2767,18 @@ FN(cmd_init)
     cbnz x0, .Lci_ret               // hold_take emitted br's lock error
     mov w9, #1
     str w9, [x19, #IC_HAVE_HOLD]
+    add x0, x19, #IC_LOCK_SETUP
+    add x1, sp, #96
+    bl SYM(file_db_shut)
+    cbz x0, 50f
+    bl .Lci_drop_hold
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lci_ret
 
-50: // 6. Check target_beads directory and existing beads.db
+50: ldr w9, [x19, #IC_ODD]
+    cbnz w9, .Lci_notmine
+    // 6. Check target_beads directory and existing beads.db
     ldr x0, [x19, #IC_TARGET]
     add x1, sp, #256
     bl SYM(sys_stat)
@@ -3152,7 +3229,11 @@ TEXT_LIT nd_im_k6, "last_import_time"
 nd_empty_str: .byte 0
 
 // Templates (verbatim from beads_rattle/beads_rattle/src/starting.rt)
+#ifdef OS_WIN
+TEXT_LIT nd_disp_dot_beads, ".\\.beads"
+#else
 TEXT_LIT nd_disp_dot_beads, "./.beads"
+#endif
     .byte 0                         // nd_db_is_here gives it to the kernel
 TEXT_LIT nd_tpl_meta, "{\n  \"database\": \"beads.db\",\n  \"jsonl_export\": \"issues.jsonl\"\n}"
 TEXT_LIT nd_tpl_cfg1, "# Beads Project Configuration\n# issue_prefix: "

@@ -88,7 +88,7 @@ wh_merges:
     .byte 21
     .ascii "sync_merge_pending_v2"
     .byte 0
-wh_s_wlock: .asciz "/.write.lock"
+wh_s_wlock: .ascii SEP_S ".write.lock\0"
 
 RELRO
 .p2align 3
@@ -121,12 +121,17 @@ FN(cmd_where)
     mov x0, x19
     bl wh_ro_lock_fault
     b 9f
-05: ldr w9, [x19, #(WH_SETUP + SU_HAS_DB)]
-    cbz w9, 06f
-    ADDR x9, SYM(g_ctx)
+05: ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB
     b.ne 06f
+    add x0, x19, #WH_SETUP
+    bl SYM(file_db_passed)
+    str x0, [x19, #WH_UNREAD]
+    tbnz x0, #63, 9f
+    cbnz x0, 07f
+    ldr w9, [x19, #(WH_SETUP + SU_HAS_DB)]
+    cbz w9, 06f
     add x0, x19, #WH_SETUP
     bl SYM(file_unread)
     str x0, [x19, #WH_UNREAD]
@@ -430,7 +435,7 @@ wh_split:
 1:  cbz x9, 2f
     sub x10, x9, #1
     ldrb w11, [x0, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 3f
     mov x9, x10
     b 1b
@@ -504,7 +509,7 @@ wh_join:
     mov w5, #1
     sub x9, x1, #1
     ldrb w9, [x0, x9]
-    cmp w9, #'/'
+    CMP_SEP w9
     csel w5, wzr, w5, eq
     b wh_put
 wh_copy:
@@ -531,7 +536,7 @@ wh_put:
     sub x20, x20, #1
     b 1b
 2:  cbz w24, 3f
-    mov w10, #'/'
+    mov w10, #SEP
     strb w10, [x9], #1
 3:  cbz x22, 4f
     ldrb w10, [x21], #1
@@ -640,14 +645,14 @@ wh_is_above:
     b.ne 2f
     cmp w11, #'.'
     b.ne 2f
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 2f
     add x0, x0, #3
     b 1b
 2:  cmp x0, x1
     b.hs 3f
     ldrb w10, [x0], #1
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2b
     mov x0, #0
     ret
@@ -663,12 +668,22 @@ wh_same:
     cmp x0, x1
     b.hs 8f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 8f
+#ifdef OS_WIN
+    ldrb w10, [x2]
+    CMP_ABS x2, w10
+    b.ne 8f
+    eor w9, w9, w10                 // the disk's letter, large or small
+    tst w9, #0xffffffdf
+    b.ne 8f
+    add x0, x0, #2
+    add x2, x2, #2
+#endif
 1:  cmp x0, x1                      // to the next name of p
     b.hs 5f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 2f
     cmp w9, #'.'
     b.ne 3f
@@ -676,19 +691,19 @@ wh_same:
     cmp x10, x1
     b.hs 2f
     ldrb w9, [x10]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 3f
 2:  add x0, x0, #1
     b 1b
 3:  cmp x2, x3                      // q has a slash there, and then the same name
     b.hs 8f
     ldrb w9, [x2], #1
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 8f
 4:  cmp x0, x1
     b.hs 41f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 41f
     cmp x2, x3
     b.hs 8f
@@ -700,7 +715,7 @@ wh_same:
 41: cmp x2, x3
     b.hs 1b
     ldrb w9, [x2]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 8f
     b 1b
 5:  cmp x2, x3
@@ -756,7 +771,7 @@ wh_database:
     cbz x0, 9f
     // If parent dir doesn't exist and path is already absolute (e.g. canonical beads_dir + relative BD_DB), keep verbatim!
     ldrb w9, [x20]
-    cmp w9, #'/'
+    CMP_ABS x20, w9
     b.eq 55f
 4:  mov x0, #NOT_MINE
     b 9f
@@ -807,15 +822,15 @@ wh_jsonl:
     cmp x21, x9
     b.ls 4f
     ldrb w9, [x20, x1]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 4f
     mov x2, x1
     mov x1, x20
     bl SYM(k_equal)
     cbz x0, 4f
-    ldr x9, [x19, #(WH_SETUP + SU_DIR)]
-    ldrb w9, [x9]
-    cmp w9, #'/'
+    ldr x10, [x19, #(WH_SETUP + SU_DIR)]
+    ldrb w9, [x10]
+    CMP_ABS x10, w9
     b.ne 3f
     ldr x0, [x19, #(WH_SETUP + SU_DIR)]     // an absolute name in metadata.json could look the same
     ldr x1, [x19, #(WH_SETUP + SU_DIR + 8)]
@@ -836,7 +851,7 @@ wh_jsonl:
     bl wh_beside
     cbz x0, 9f
     ldrb w9, [x20]
-    cmp w9, #'/'
+    CMP_ABS x20, w9
     b.ne 7f
     stp x20, x21, [x19, #WH_JSONL]
     b 8f

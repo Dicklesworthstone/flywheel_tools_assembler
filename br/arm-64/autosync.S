@@ -11,7 +11,7 @@
 
 BSS_SYM(g_autosync, 24, 3)          // STR: the tracker's folder. u64: 0 no import was needed, 1 it had the lock, 2 it was done without it
 
-TEXT_LIT as_name, "/.sync.lock"
+TEXT_LIT as_name, SEP_S ".sync.lock"
 
 RODATA
 as_startup:         // should_auto_import(): the commands with that import. Behind the first 0xff those that look again by themselves

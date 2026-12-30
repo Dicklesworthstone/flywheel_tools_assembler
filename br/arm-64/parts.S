@@ -25,7 +25,7 @@ TEXT_LIT pt_gate_1, "warning: could not prove that no sync merge is pending"
 TEXT_LIT pt_gate_2, "warning: pending sync merge is "
 TEXT_LIT pt_gate_3, "{\"level\":\"warning\",\"code\":\"sync_merge_pending"
 TEXT_LIT pt_busy_1, "Routed external workspace is busy: target write lock at "
-TEXT_LIT pt_busy_2, "/.write.lock could not be acquired: "
+TEXT_LIT pt_busy_2, SEP_S ".write.lock could not be acquired: "
 
 TEXT
 
@@ -64,6 +64,9 @@ END(part_leads)
 
 // uint64_t part_is_abroad(void): 1 if this run reads another tracker than the line's own: br opens that one never read-only
 FN(part_is_abroad)
+    ADDR x9, SYM(g_elsewhere)
+    ldr x9, [x9]                    // EL_DIR
+    cbnz x9, 2f
     ADDR x9, SYM(g_part)
     ldr x9, [x9]
     cbz x9, 1f
@@ -72,6 +75,8 @@ FN(part_is_abroad)
     cset x0, ne
     ret
 1:  mov x0, #0
+    ret
+2:  mov x0, #1
     ret
 END(part_is_abroad)
 
@@ -114,15 +119,25 @@ FN(part_gated)
     ret
 END(part_gated)
 
+// void part_hush(STR *text): without the lines that br says of the line's own tracker only
+FN(part_hush)
+    mov x1, #0
+    b pt_gates
+END(part_hush)
+
 // uint64_t part_no_sync(void): 1 if this run neither imports nor exports: br has turned that off, for every tracker of the line
 FN(part_no_sync)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(elsewhere_gated)
+    cbnz x0, 1f
     ADDR x9, SYM(g_part)
     ldr x9, [x9]
-    mov x0, #0
     cbz x9, 1f
     ldr x9, [x9, #PT_FLAGS]
     ubfx x0, x9, #2, #1             // PTF_NO_SYNC
-1:  ret
+1:  ldp x29, x30, [sp], #16
+    ret
 END(part_no_sync)
 
 // void part_opened(SETUP *setup): the tracker of this run is open. What is said on standard error from now on is the command's own
@@ -151,6 +166,7 @@ END(part_piece)
 // pt_more(STR *text, const uint8_t *p, uint64_t n): p goes behind the text, in a new place
 //   x19 text  x20 p  x21 n
 .p2align 2
+FN(text_more)
 pt_more:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -256,6 +272,12 @@ pt_gates:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// void part_gate_lines(STR *text): only what br's main has said in it of the line's own tracker, before the command began
+FN(part_gate_lines)
+    mov x1, #1
+    b pt_gates
+END(part_gate_lines)
 
 // pt_gather(PART *part, uint64_t out): what this run has said, and all that the program knows behind it. out: its answer is new, too
 //   x19 part
@@ -390,6 +412,9 @@ FN(part_settle)
     b pt_settle
 END(part_settle)
 
+BSS_SYM(parts_failed, 8, 3)         // 1: this line has run in parts, and that came to nothing. Then elsewhere.S has nothing to try either
+BSS_SYM(g_said_busy, 8, 3)          // 1: hold_take's error has these words already (part_says_busy)
+
 // pt_busy(PART *part): br's error where hold_take gave one for this part's tracker -> its status
 //   x19 part
 .p2align 2
@@ -399,6 +424,10 @@ pt_busy:
     str x19, [sp, #16]
     // [sp, #32] = STR, the error of the lock  [sp, #48] = STR, the message
     mov x19, x0
+    ADDR x9, SYM(g_said_busy)
+    ldr x9, [x9]
+    mov x0, #7
+    cbnz x9, 8f
     add x0, sp, #32
     bl SYM(error_words)
     stp xzr, xzr, [sp, #48]
@@ -427,9 +456,110 @@ pt_busy:
     str xzr, [x9, #CTX_FAULT]
     ldp x0, x1, [sp, #48]
     bl SYM(error_config)
-    ldr x19, [sp, #16]
+8:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
+
+// int64_t part_busy(const char *dir): a command came to nothing in this other tracker (elsewhere.S). br's error and its status if its locks are the reason.
+// NOT_MINE if not: with what setup.S has kept, if its settings are
+//   x19 a PART for it  x20 SETUP  x21 dir  x22 run_state as the command has left it
+FN(part_busy)
+    stp x29, x30, [sp, #-(80 + L_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = STR  [sp, #64] = STR, the answer so far: with --json the command's error is there  [sp, #80] = LINE
+    mov x21, x0
+    stp xzr, xzr, [sp, #64]
+    ADDR x9, SYM(g_ctx)
+    ldp x1, x2, [x9, #CTX_OUT_PTR]
+    add x0, sp, #64
+    bl pt_more
+    bl SYM(run_state)
+    mov x22, x0
+    mov x0, #PT_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    str x21, [x19, #PT_DIR]
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    mov x0, #1
+    bl SYM(run_fresh)
+    bl SYM(line_cmd_id)
+    add x1, sp, #80
+    bl SYM(line_command)            // its --no-db
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(setup_open_abroad)
+    cbz x0, 2f
+    ldr x9, [x20, #SU_DB]
+    cbz x9, 9f                      // its settings can't be read: br looks at them before its locks
+2:  ADDR x9, SYM(g_ctx)             // and at everything else behind them
+    str xzr, [x9, #CTX_FAULT]
+    mov x0, x20
+    add x1, sp, #48
+    bl pt_locks
+    tbnz x0, #63, 8f
+    cbz x0, 3f
+    cmp x0, #1
+    b.ne 1f
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_config)
+    b 1f
+3:  mov x0, #1
+    bl SYM(run_fresh)
+    bl SYM(line_cmd_id)
+    add x1, sp, #80
+    bl SYM(line_command)
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(setup_open_abroad)
+    cbnz x0, 9f
+    mov x0, x22                     // neither: then it is what the command itself has kept, if it has
+    bl SYM(run_from)
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #64]
+    cbz x1, 9f
+    bl SYM(out_bytes)
+    b 9f
+1:  mov x0, x19
+    bl pt_busy
+    b 10f
+8:  ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(80 + L_SIZE)
+    ret
+END(part_busy)
+
+// int64_t part_says_busy(const char *dir): hold_take has given its error for this other tracker: as br words it there -> its status
+FN(part_says_busy)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x0, #PT_SIZE
+    bl SYM(arena_alloc)
+    str x19, [x0, #PT_DIR]
+    ADDR x9, SYM(g_said_busy)
+    str xzr, [x9]
+    bl pt_busy
+    ADDR x9, SYM(g_said_busy)
+    mov x10, #1
+    str x10, [x9]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(part_says_busy)
 
 // pt_shut(const PART *part, STR *words): 1 with br's words if nothing in the folder of this other tracker can be looked at, else 0
 //   x19 words  x20 the folder  x21 a SETUP
@@ -987,6 +1117,11 @@ pt_run:
     b 10f
 9:  mov x0, #0
     bl pt_fresh
+    ADDR x0, SYM(parts_failed)
+    mov x9, #1
+    str x9, [x0]
+    mov x1, #8
+    bl SYM(run_keep)
     mov x0, #NOT_MINE
 10: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]

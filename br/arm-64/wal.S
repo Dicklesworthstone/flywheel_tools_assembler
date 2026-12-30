@@ -101,10 +101,10 @@ TEXT_LIT w_suf_wal,     "-wal\0"
 TEXT_LIT w_suf_shm,     "-shm\0"
 TEXT_LIT w_suf_cert,    "-wal-cert\0"
 TEXT_LIT w_suf_chead,   "-wal-cert-head\0"
-TEXT_LIT w_suf_jsonl,   "/issues.jsonl\0"
-TEXT_LIT w_suf_recdir,  "/.br_recovery\0"
+TEXT_LIT w_suf_jsonl,   SEP_S "issues.jsonl\0"
+TEXT_LIT w_suf_recdir,  SEP_S ".br_recovery\0"
 TEXT_LIT w_suf_trunc,   ".truncated-wal\0"
-TEXT_LIT w_suf_wlock,   "/.write.lock\0"
+TEXT_LIT w_suf_wlock,   SEP_S ".write.lock\0"
 w_str_dot:       .asciz "."
 w_str_slash:     .asciz "/"
 w_cert_magic:    .ascii "FSQLCERT\004\000"
@@ -112,8 +112,8 @@ w_ec_sync_conf:  .asciz "SYNC_CONFLICT"
 w_ec_db_err:     .asciz "DATABASE_ERROR"
 
 TEXT_LIT w_s_priv_ctx1,   "engine recovery failed at private-recovery; complete pre-state retained at "
-TEXT_LIT w_s_priv_ctx2,   "/.br_recovery/schema-migrations/"
-TEXT_LIT w_s_priv_ctx3,   "/recovery-before"
+TEXT_LIT w_s_priv_ctx2,   SEP_S ".br_recovery" SEP_S "schema-migrations" SEP_S
+TEXT_LIT w_s_priv_ctx3,   SEP_S "recovery-before"
 TEXT_LIT w_s_priv_mid,    ": Sync conflict: "
 TEXT_LIT w_s_priv_inner,  "WAL page size disagrees with the database during index recovery"
 TEXT_LIT w_s_priv_j1,     "{\"message\":\"WAL page size disagrees with the database during index recovery\",\"wrapper_context\":"
@@ -926,7 +926,7 @@ w_build_trunc_path:
     mov x2, x20
     bl w_memcpy
     add x25, x25, x20
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x25], #1
     // copy base_p
     mov x0, x25
@@ -960,335 +960,6 @@ w_build_trunc_path:
     ldp x29, x30, [sp], #96
     ret
 
-// w_quarantine_torn(x0 = DB *db, x1 = uint8_t *pbuf, x2 = uint64_t plen, x3 = uint64_t wal_len) -> 0 or NOT_MINE
-.p2align 2
-w_quarantine_torn:
-    stp x29, x30, [sp, #-(208 + STAT_STRUCT)]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // Stack layout:
-    //   [sp, #96..111]:  STR canon_parent (p, n)
-    //   [sp, #112..127]: DATE now (16B)
-    //   [sp, #128..159]: uint8_t stamp[25] (32B)
-    //   [sp, #160..175]: STR wal_dst (p, n)
-    //   [sp, #176..191]: STR shm_dst (p, n)
-    //   [sp, #192..207]: STR rec_dir (p, n)
-    //   [sp, #208..]:    STAT_STRUCT
-    mov x19, x0                     // db
-    mov x20, x1                     // pbuf
-    mov x21, x2                     // plen
-    // Only quarantine on schema-19 DBs (keeps aged-DB rebuild & imp_notice_old untouched)
-    bl w_concurrent_busy
-    cbnz x0, .Lqt_nm
-    ldr x9, [x19, #DB_MAIN]
-    ldr w10, [x9, #60]
-    rev w10, w10
-    cmp w10, #19
-    b.ne .Lqt_nm
-
-    // Split pbuf[0..plen] into parent_cstr (x22, x23) and base (x24, x25)
-    mov x9, x21
-1:  cbz x9, 2f
-    sub x9, x9, #1
-    ldrb w10, [x20, x9]
-    cmp w10, #'/'
-    b.ne 1b
-    // Found '/' at x9
-    cbnz x9, 15f
-    ADDR x22, w_str_slash
-    mov x23, #1
-    b 16f
-15: mov x23, x9
-    add x0, x23, #1
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x1, x20
-    mov x2, x23
-    bl w_memcpy
-    strb wzr, [x22, x23]
-16: add x10, x23, #1
-    sub x25, x21, x10
-    cbz x25, .Lqt_nm
-    add x0, x25, #1
-    bl SYM(arena_alloc)
-    mov x24, x0
-    add x1, x20, x23
-    add x1, x1, #1
-    mov x2, x25
-    bl w_memcpy
-    strb wzr, [x24, x25]
-    b 3f
-2:  ADDR x22, w_str_dot
-    mov x23, #1
-    mov x25, x21
-    add x0, x25, #1
-    bl SYM(arena_alloc)
-    mov x24, x0
-    mov x1, x20
-    mov x2, x25
-    bl w_memcpy
-    strb wzr, [x24, x25]
-
-3:  // Copy clean NUL-terminated db path into arena (x26)
-    add x0, x21, #1
-    bl SYM(arena_alloc)
-    mov x26, x0
-    mov x1, x20
-    mov x2, x21
-    bl w_memcpy
-    strb wzr, [x26, x21]
-
-    // Allocate temporary SETUP + HOLD in arena (x27 = tmp_setup, x28 = hold)
-    mov x0, #(SU_SIZE + H_SIZE)
-    bl SYM(arena_alloc)
-    mov x27, x0
-    add x28, x27, #SU_SIZE
-    stp x22, x23, [x27, #SU_DIR]
-    stp x26, x21, [x27, #SU_DB]
-    mov w9, #1
-    str w9, [x27, #SU_HAS_DB]
-    str xzr, [x28, #H_TIMEOUT_MS]   // 0ms non-blocking wait (doctordb.rt:5111)
-
-    // Take database write lock + exclusive openers lease (HOLD_TWO | HOLD_OPENERS_EX | HOLD_USE_TIMEOUT)
-    mov x0, x27
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_USE_TIMEOUT)
-    mov x2, x28
-    bl SYM(hold_take)
-    cbnz x0, .Lqt_nm
-
-    // Re-stat <db>-wal under locks; must still be S_IFREG with 1 <= size < 32
-    add x0, x20, x21
-    ADDR x1, w_suf_wal
-    mov x2, #w_suf_wal_len
-    bl w_memcpy
-    mov x0, #AT_FDCWD
-    mov x1, x20
-    add x2, sp, #208
-    bl SYM(sys_statat)
-    tbnz x0, #63, .Lqt_drop_nm
-    add x9, sp, #208
-    W_LOAD_MODE w10, x9
-    and w10, w10, #W_S_IFMT
-    cmp w10, #W_S_IFREG
-    b.ne .Lqt_drop_nm
-    ldr x26, [x9, #STAT_SIZE_OFF]   // x26 = verified wal_len (db_cstr no longer needed)
-    cbz x26, .Lqt_drop_nm
-    cmp x26, #W_WAL_HDR_SZ
-    b.hs .Lqt_drop_nm
-
-    // Canonicalize parent folder
-    mov x0, x22
-    add x1, sp, #96
-    bl SYM(file_canon_dir)
-    tbnz x0, #63, .Lqt_drop_nm
-
-    // Build timestamp (25 bytes YYYYMMDD_HHMMSS_NNNNNNNNN) at [sp, #128]
-    ADDR x9, SYM(g_ctx)
-    ldp x10, x11, [x9, #CTX_NOW_SEC]
-    str x10, [sp, #112]
-    str w11, [sp, #120]
-    str wzr, [sp, #124]
-    cbnz x10, 4f
-    add x0, sp, #112
-    bl SYM(sys_clock)
-4:  add x0, sp, #112
-    add x1, sp, #128
-    bl SYM(stamp_text)
-
-    // Build rec_dir = "<canon_parent>/.br_recovery" at [sp, #192]
-    ldp x9, x10, [sp, #96]          // canon_parent.p, canon_parent.n
-    add x27, x10, #13               // len of "/.br_recovery" = 13
-    add x0, x27, #1
-    bl SYM(arena_alloc)
-    stp x0, x27, [sp, #192]
-    ldp x1, x2, [sp, #96]
-    mov x27, x0                     // rec_dir.p
-    bl w_memcpy
-    ldr x10, [sp, #104]             // canon_parent.n
-    add x0, x27, x10
-    ADDR x1, w_suf_recdir
-    mov x2, #w_suf_recdir_len
-    bl w_memcpy
-
-    // Ensure rec_dir exists and is a directory
-    mov x0, #AT_FDCWD
-    mov x1, x27
-    add x2, sp, #208
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.eq 5f
-    tbnz x0, #63, .Lqt_drop_nm
-    add x9, sp, #208
-    W_LOAD_MODE w10, x9
-    and w10, w10, #W_S_IFMT
-    cmp w10, #W_S_IFDIR
-    b.ne .Lqt_drop_nm
-    b 6f
-5:  mov x0, x27
-    mov x1, #0777
-    bl SYM(sys_mkdir)
-    tbnz x0, #63, .Lqt_drop_nm
-
-6:  // Build wal_dst and verify it does not exist yet
-    ldp x0, x1, [sp, #192]          // rec_dir
-    mov x2, x24                     // base_p
-    mov x3, x25                     // base_n
-    ADDR x4, w_suf_wal
-    add x5, sp, #128                // stamp25
-    add x6, sp, #160                // &wal_dst
-    bl w_build_trunc_path
-    mov x0, #AT_FDCWD
-    ldr x1, [sp, #160]
-    add x2, sp, #208
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne .Lqt_drop_nm
-
-    // Check if <db>-shm exists; if so build shm_dst and verify absent
-    stp xzr, xzr, [sp, #176]
-    add x0, x20, x21
-    ADDR x1, w_suf_shm
-    mov x2, #w_suf_shm_len
-    bl w_memcpy
-    mov x0, #AT_FDCWD
-    mov x1, x20
-    add x2, sp, #208
-    bl SYM(sys_statat)
-    tbnz x0, #63, 7f
-    ldp x0, x1, [sp, #192]
-    mov x2, x24
-    mov x3, x25
-    ADDR x4, w_suf_shm
-    add x5, sp, #128
-    add x6, sp, #176                // &shm_dst
-    bl w_build_trunc_path
-    mov x0, #AT_FDCWD
-    ldr x1, [sp, #176]
-    add x2, sp, #208
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.eq 7f
-    stp xzr, xzr, [sp, #176]        // collision on shm_dst -> skip moving shm
-
-7:  // Rename <db>-wal -> wal_dst
-    add x0, x20, x21
-    ADDR x1, w_suf_wal
-    mov x2, #w_suf_wal_len
-    bl w_memcpy
-    mov x0, x20
-    ldr x1, [sp, #160]
-    bl SYM(sys_rename)
-    tbnz x0, #63, .Lqt_drop_nm
-
-    // Rename <db>-shm -> shm_dst (if shm present & dest free)
-    ldr x9, [sp, #176]
-    cbz x9, 8f
-    add x0, x20, x21
-    ADDR x1, w_suf_shm
-    mov x2, #w_suf_shm_len
-    bl w_memcpy
-    mov x0, x20
-    ldr x1, [sp, #176]
-    bl SYM(sys_rename)
-    tbz x0, #63, 8f
-    stp xzr, xzr, [sp, #176]
-
-8:  // Fsync recovery dir and parent dir, then release locks
-    ldr x0, [sp, #192]
-    bl w_fsync_dir
-    ldr x0, [sp, #96]
-    bl w_fsync_dir
-    mov x0, x28
-    bl SYM(hold_drop)
-
-    // Clear DB_WAL and DB_SHM on db struct
-    stp xzr, xzr, [x19, #DB_WAL]
-    stp xzr, xzr, [x19, #DB_SHM]
-
-    // Refresh CTX_SNAP so main.S::store_unchanged() sees the post-quarantine state!
-    ADDR x9, SYM(g_ctx)
-    ldr x10, [x9, #CTX_SNAP]
-    cbz x10, 9f
-    ldr x0, [x10, #0]               // SN_SETUP
-    add x1, x10, #16                // SN_BYTES
-    bl SYM(store_look)
-
-9:  // Append torn_wal_quarantined warning (JSON or text) into g_notice
-    ADDR x22, SYM(g_ctx)
-    ldr x23, [x22, #CTX_OUT_LEN]    // saved_len
-    ADDR x9, SYM(g_notice)
-    ldp x0, x1, [x9]
-    cbz x1, 91f
-    bl SYM(out_bytes)               // preserve any prior notice
-91: ldr x9, [x22, #CTX_FLAGS]
-    tbz x9, #0, 95f                 // F_JSON?
-    // JSON warning
-    ADDR x0, w_tw_j1
-    mov x1, #w_tw_j1_len
-    bl SYM(out_bytes)
-    mov x0, x26                     // wal_len
-    bl SYM(out_u64)
-    ADDR x0, w_tw_j2
-    mov x1, #w_tw_j2_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #160]          // wal_dst
-    bl SYM(out_quoted)
-    ldp x0, x1, [sp, #176]          // shm_dst
-    cbz x0, 92f
-    ADDR x0, w_tw_comma
-    mov x1, #w_tw_comma_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #176]
-    bl SYM(out_quoted)
-92: ADDR x0, w_tw_j3
-    mov x1, #w_tw_j3_len
-    bl SYM(out_bytes)
-    b 98f
-95: // Plain text warning
-    ADDR x0, w_tw_t1
-    mov x1, #w_tw_t1_len
-    bl SYM(out_bytes)
-    mov x0, x26                     // wal_len
-    bl SYM(out_u64)
-    ADDR x0, w_tw_t2
-    mov x1, #w_tw_t2_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #160]          // wal_dst
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #176]          // shm_dst
-    cbz x0, 96f
-    ADDR x0, w_tw_csp
-    mov x1, #w_tw_csp_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #176]
-    bl SYM(out_bytes)
-96: ADDR x0, w_tw_nl
-    mov x1, #w_tw_nl_len
-    bl SYM(out_bytes)
-98: mov x0, x23
-    ADDR x1, SYM(g_notice)
-    bl SYM(out_taken)
-    mov x0, #0
-    b .Lqt_ret
-
-.Lqt_drop_nm:
-    mov x0, x28
-    bl SYM(hold_drop)
-.Lqt_nm:
-    mov x0, #NOT_MINE
-.Lqt_ret:
-    ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #(208 + STAT_STRUCT)
-    ret
-
 // ============================================================================
 // Step 3: Exact WAL / SHM / preflight refusal helpers (calling refuse.S & errors.S)
 // ============================================================================
@@ -1316,13 +987,13 @@ w_concurrent_busy:
 1:  cbz x21, 2f
     sub x21, x21, #1
     ldrb w9, [x19, x21]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     // parent = (x21 == 0) ? "/" (1) : pbuf[0..x21]
     cbnz x21, 3f
     mov x0, #16
     bl SYM(arena_alloc)
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0]
     mov x21, #1
     b 4f
@@ -1419,7 +1090,7 @@ w_make_tmp_setup:
 1:  cbz x9, 2f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 1b
     cbnz x9, 15f
     ADDR x22, w_str_slash
@@ -1478,14 +1149,14 @@ w_make_tmp_setup:
     cmp x10, #1
     b.ne 41f
     ldrb w11, [x9]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 41f
     // parent is "/" -> "/" + base
     add x0, x25, #2
     bl SYM(arena_alloc)
     add x12, x25, #1
     stp x0, x12, [x21]
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
     mov x1, x24
     mov x2, x25
@@ -1503,7 +1174,7 @@ w_make_tmp_setup:
     bl w_memcpy
     ldr x10, [sp, #88]
     add x19, x19, x10
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x19], #1
     mov x0, x19
     mov x1, x24
@@ -2479,6 +2150,9 @@ w_refuse_no_header:
     // Open & read -shm (optional)
     mov x27, #0                     // shm_p
     mov x28, #0                     // shm_n
+#ifdef OS_WIN
+    b 4f
+#endif
     add x0, x20, x21
     ADDR x1, w_suf_shm
     mov x2, #w_suf_shm_len
@@ -3523,7 +3197,10 @@ w_emit_auto_rec_open_err:
     add x2, sp, #64                 // &canon_db
     bl w_make_tmp_setup
     cbz x0, 9f
-    ldr x0, [x0, #SU_DIR]
+    mov x24, x0
+    bl SYM(refused_elsewhere)
+    cbnz x0, 9f
+    ldr x0, [x24, #SU_DIR]
     add x1, sp, #96                 // &canon_parent
     bl SYM(file_canon_dir)
     tbnz x0, #63, 9f
@@ -3902,6 +3579,42 @@ FN(wal_emit_empty_schema_warn)
     ret
 END(wal_emit_empty_schema_warn)
 
+// uint64_t wal_said_only(void): 1 if g_notice says nothing, or only that a torn WAL was moved away: then br may still have more to say of the database
+FN(wal_said_only)
+    ADDR x9, SYM(g_notice)
+    ldp x0, x1, [x9]
+    cbz x1, 8f
+    mov x10, #0
+1:  ldrb w11, [x0, x10]             // one line
+    add x10, x10, #1
+    cmp x10, x1
+    b.hs 2f
+    cmp w11, #10
+    b.ne 1b
+    b 9f
+2:  ADDR x2, w_tw_t1
+    mov x3, #w_tw_t1_len
+    ldrb w11, [x0]
+    cmp w11, #'{'
+    b.ne 3f
+    ADDR x2, w_tw_j1
+    mov x3, #w_tw_j1_len
+3:  cmp x1, x3
+    b.lo 9f
+    mov x10, #0
+4:  ldrb w11, [x0, x10]
+    ldrb w12, [x2, x10]
+    cmp w11, w12
+    b.ne 9f
+    add x10, x10, #1
+    cmp x10, x3
+    b.lo 4b
+8:  mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+END(wal_said_only)
+
 // int64_t wal_quarantine_torn_locked(SETUP *setup):
 // Quarantines a 1..31 byte torn -wal (and -shm if present) into <canon_parent>/.br_recovery/<base>-{wal,shm}.<stamp>.truncated-wal
 // while the caller ALREADY holds HOLD_ALL_WRITE (e.g. heal.S::hl_rebuild_from_jsonl on aged DB + torn WAL),
@@ -3939,7 +3652,7 @@ FN(wal_quarantine_torn_locked)
 1:  cbz x9, 2f
     sub x9, x9, #1
     ldrb w10, [x20, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 1b
     cbnz x9, 15f
     ADDR x22, w_str_slash
@@ -4850,6 +4563,9 @@ FN(wal_load)
     // Mark has_shm (bit 1 of [sp, #172]) even when shm_size == 0!
     mov w9, #2
     str w9, [sp, #172]
+#ifdef OS_WIN
+    b 51f                           // the engine's index is in its memory there, made from the WAL
+#endif
     ldr x23, [sp, #112]             // shm_size
     cbz x23, 51f
     mov x0, x22
@@ -5092,17 +4808,18 @@ FN(wal_load)
 
     // ---- Case A: wal.n < 32 ----
     cbz x26, .Lwl_empty_wal
-    // 1..31 bytes: torn WAL!
+    // 1..31 bytes: a torn one is no WAL for the engine. br moves it away only when it starts, and only in the command's own tracker (recover_startup)
     ldr x9, [sp, #120]
     mov x10, #(WM_NO_DB | WM_IS_STATUS | WM_IS_FIXED)
     tst x9, x10
     b.ne .Lwl_ok
-    mov x0, x19
-    ldr x1, [sp, #136]
-    ldr x2, [sp, #144]
-    mov x3, x26
-    bl w_quarantine_torn
+    bl w_concurrent_busy            // somebody may be writing its header just now
     cbnz x0, .Lwl_nm
+    ldr x9, [x19, #DB_MAIN]
+    ldr w10, [x9, #60]
+    rev w10, w10
+    cmp w10, #19                    // beside an older schema: heal.S
+    b.ne .Lwl_nm
     b .Lwl_ok
 
 .Lwl_empty_wal:
@@ -5450,6 +5167,20 @@ FN(wal_load)
     stp xzr, xzr, [x19, #DB_SHM]
     b .Lwl_ok
 607:
+#ifdef OS_WIN
+    // FrankenSQLite's WindowsVfs keeps its index in memory: the committed frames are read from the WAL itself
+    cmp x26, #W_WAL_HDR_SZ
+    b.eq .Lwl_ok
+    mov x0, x19
+    mov x1, x25
+    mov x2, x26
+    mov x3, x23
+    ldr w4, [sp, #108]
+    mov x5, x22
+    bl w_private_frames
+    cbz x0, .Lwl_ok
+    b .Lwl_ref_busy
+#endif
     // Check stale index (is_stale_index)
     mov x0, x27
     mov x1, x28

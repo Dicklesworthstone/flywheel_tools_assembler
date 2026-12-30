@@ -135,6 +135,7 @@
 #define SM_MP_V2_CNT     400    // u64: count of sync_merge_pending_v2 rows
 #define SM_MP_V1_VAL     408    // STR (16): first sync_merge_pending_v1 value
 #define SM_MP_V2_VAL     424    // STR (16): first sync_merge_pending_v2 value
+#define SM_EXP_SEEN      440    // u64: SM_EXP_ISSUES, and the tombstones that are too old for the file
 #define SM_SIZE          448
 
 // SY_BYPASS_REC (32 bytes): close_metadata bypassed_policy==1 entry
@@ -220,12 +221,12 @@ sy_suf_wal_cert:       .asciz "-wal-cert"
 sy_suf_wal_cert_head:  .asciz "-wal-cert-head"
 sy_suf_mig_state:      .asciz ".fsqlite-migration-state"
 sy_cert_magic:         .ascii "FSQLCERT\004\000"
-sy_suf_beads_lock:     .asciz "/.beads.lock"
-sy_suf_base_jsonl:     .asciz "/beads.base.jsonl"
-sy_suf_manifest:       .asciz "/.manifest.json"
-sy_suf_policy_yaml:    .asciz "/policy.yaml"
-sy_suf_jlock_pfx:      .asciz "/.br-jsonl-write-"
-sy_suf_olock_pfx:      .asciz "/.br-db-openers-"
+sy_suf_beads_lock:     .ascii SEP_S ".beads.lock\0"
+sy_suf_base_jsonl:     .ascii SEP_S "beads.base.jsonl\0"
+sy_suf_manifest:       .ascii SEP_S ".manifest.json\0"
+sy_suf_policy_yaml:    .ascii SEP_S "policy.yaml\0"
+sy_suf_jlock_pfx:      .ascii SEP_S ".br-jsonl-write-\0"
+sy_suf_olock_pfx:      .ascii SEP_S ".br-db-openers-\0"
 sy_suf_lock_ext:       .asciz ".lock"
 sy_auth_jsonl_v1:      .ascii "beads-rust-jsonl-write-authority-v1\0"
 sy_auth_openers_v1:    .ascii "beads-rust-database-openers-v1\0"
@@ -296,7 +297,7 @@ TEXT_LIT sy_fk_defer,      "defer_until"
 TEXT_LIT sy_fk_extref,     "external_ref"
 TEXT_LIT sy_fk_srcsys,     "source_system"
 TEXT_LIT sy_fk_srcrepo,    "source_repo"
-sy_suf_slash_jsonl:        .asciz "/issues.jsonl"
+sy_suf_slash_jsonl:        .ascii SEP_S "issues.jsonl\0"
 sy_suf_gate:               .asciz "-fsqlite-ns-gate"
 sy_suf_use:                .asciz "-fsqlite-ns-use"
 
@@ -417,6 +418,14 @@ TEXT_LIT sy_fo_j_g,         ",\"policy\":"
 TEXT_LIT sy_fo_j_h,         ",\"success_rate\":1.0,\"errors\":[]"
 TEXT_LIT sy_fo_j_mp,        ",\"manifest_path\":"
 TEXT_LIT sy_fo_j_end,       "}\n"
+#ifdef OS_WIN
+TEXT_LIT sy_fo_j_plain,     ",\"publication_atomicity\":\"replace-under-authority\""
+sy_fo_t_plain: .ascii "Publication downgraded to replace-under-authority: this filesystem does not support "
+    .ascii "flagged rename, so the JSONL was installed with a witness-checked plain rename under the write lock\n"
+.set sy_fo_t_plain_len, . - sy_fo_t_plain
+TEXT_LIT sy_rf_plain,       "Publication   "
+TEXT_LIT sy_rf_plain_how,   "replace-under-authority (filesystem lacks flagged rename)"
+#endif
 TEXT_LIT sy_fo_t_pol,       "Export completed with policy: "
 TEXT_LIT sy_fo_t_head,      "Exported:\n  "
 TEXT_LIT sy_fo_t_nl2,       "\n  "
@@ -1058,7 +1067,7 @@ sy_emit_conflict_markers:
     ldp x9, x10, [x19, #SU_JSONL]
     stp x9, x10, [sp, #64]
     ldrb w11, [x9]
-    cmp w11, #'/'
+    CMP_ABS x9, w11
     b.eq 1f
     ldr x0, [x19, #SU_DIR]
     add x1, sp, #80
@@ -1070,7 +1079,7 @@ sy_emit_conflict_markers:
 90: cbz x11, 1f
     sub x11, x11, #1
     ldrb w12, [x9, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 90b
     add x2, x9, x11                 // "/issues.jsonl" C string
     ldp x0, x1, [sp, #80]
@@ -1135,8 +1144,88 @@ sy_emit_conflict_markers:
     ldp x29, x30, [sp], #96
     ret
 
+// An SV's memory: SV_CAP STRs, and behind them an index with twice as many places: u32, the number of a text + 1, or 0. SV_CAP is a power of two
+
+// sy_sv_enter(x0=SV *v, x1=i): its text i gets a place in the index.
+sy_sv_enter:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #SV_P]
+    add x9, x9, x20, lsl #4
+    ldp x0, x1, [x9]
+    bl SYM(k_hash)
+    ldr x9, [x19, #SV_P]
+    ldr x10, [x19, #SV_CAP]
+    add x9, x9, x10, lsl #4
+    lsl x10, x10, #1
+    sub x10, x10, #1
+1:  and x0, x0, x10
+    ldr w11, [x9, x0, lsl #2]
+    cbz w11, 2f
+    add x0, x0, #1
+    b 1b
+2:  add w11, w20, #1
+    str w11, [x9, x0, lsl #2]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // sy_sv_push(x0=SV *v, x1=p, x2=n): appends STR to dynamic vector in arena.
+//   x22 the new SV_CAP  x23 its memory  x24 which text
 sy_sv_push:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x10, [x19, #SV_N]
+    ldr x11, [x19, #SV_CAP]
+    cmp x10, x11
+    b.lo 3f
+    lsl x22, x11, #1
+    mov x12, #16
+    cmp x22, x12
+    csel x22, x22, x12, hs
+    mov x9, #24
+    mul x0, x22, x9
+    bl SYM(arena_alloc)
+    mov x23, x0
+    ldp x1, x2, [x19, #SV_P]
+    lsl x2, x2, #4
+    bl sy_memcpy
+    str x23, [x19, #SV_P]
+    str x22, [x19, #SV_CAP]
+    mov x24, #0
+1:  ldr x9, [x19, #SV_N]
+    cmp x24, x9
+    b.hs 3f
+    mov x0, x19
+    mov x1, x24
+    bl sy_sv_enter
+    add x24, x24, #1
+    b 1b
+3:  ldp x9, x1, [x19, #SV_P]
+    add x11, x9, x1, lsl #4
+    stp x20, x21, [x11]
+    add x10, x1, #1
+    str x10, [x19, #SV_N]
+    mov x0, x19
+    bl sy_sv_enter
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sy_sv_contains(x0=SV *v, x1=p, x2=n) -> 1 if found, 0 else. Not behind sy_sv_sort.
+//   x22 the place in the index
+sy_sv_contains:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1144,50 +1233,28 @@ sy_sv_push:
     mov x19, x0
     mov x20, x1
     mov x21, x2
-    ldp x9, x10, [x19, #SV_P]
-    ldr x11, [x19, #SV_CAP]
-    cmp x10, x11
-    b.lo 2f
-    lsl x11, x11, #1
-    mov x12, #16
-    cmp x11, x12
-    csel x11, x11, x12, hs
-    str x11, [x19, #SV_CAP]
-    lsl x0, x11, #4
-    bl SYM(arena_alloc)
+    ldr x9, [x19, #SV_N]
+    cbz x9, 8f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(k_hash)
     mov x22, x0
-    ldp x1, x2, [x19, #SV_P]
-    lsl x2, x2, #4
-    bl sy_memcpy
-    str x22, [x19, #SV_P]
-    mov x9, x22
-    ldr x10, [x19, #SV_N]
-2:  lsl x11, x10, #4
-    add x11, x9, x11
-    stp x20, x21, [x11]
-    add x10, x10, #1
-    str x10, [x19, #SV_N]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// sy_sv_contains(x0=SV *v, x1=p, x2=n) -> 1 if found, 0 else.
-sy_sv_contains:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    ldp x19, x20, [x0, #SV_P]
-    mov x21, x1
-    mov x22, x2
-1:  cbz x20, 8f
-    ldp x0, x1, [x19], #16
-    mov x2, x21
-    mov x3, x22
+1:  ldr x9, [x19, #SV_P]
+    ldr x10, [x19, #SV_CAP]
+    add x11, x9, x10, lsl #4
+    lsl x10, x10, #1
+    sub x10, x10, #1
+    and x22, x22, x10
+    ldr w12, [x11, x22, lsl #2]
+    cbz w12, 8f
+    sub w12, w12, #1
+    add x9, x9, x12, lsl #4
+    ldp x0, x1, [x9]
+    mov x2, x20
+    mov x3, x21
     bl sy_str_eq
     cbnz x0, 7f
-    sub x20, x20, #1
+    add x22, x22, #1
     b 1b
 7:  mov x0, #1
     b 9f
@@ -1285,7 +1352,7 @@ sy_jsonl_lock_path:
     sub x1, x0, x22                 // total key len
     mov x0, x22
     add x2, sp, #64
-    bl SYM(sha256)
+    LOCK_SHA256 #36
     add x0, sp, #64
     add x1, sp, #96
     bl SYM(hex32)
@@ -2829,7 +2896,7 @@ sy_abs_jsonl_path:
     ldp x21, x22, [x19, #SU_JSONL]
     cbz x22, 1f
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.ne 1f
     // Already absolute
     stp x21, x22, [x20]
@@ -2839,7 +2906,7 @@ sy_abs_jsonl_path:
 2:  cbz x9, 3f
     sub x9, x9, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2b
     add x21, x21, x9                // points to "/basename"
     sub x22, x22, x9                // len of "/basename"
@@ -4132,6 +4199,7 @@ sy_build_export:
     bl SYM(arena_alloc)
     mov x24, x0                     // order ptr
     str x24, [x21, #SM_EXP_ORDER]
+    str xzr, [x21, #SM_EXP_SEEN]
     mov x25, #0                     // n_exp
     mov x26, #0                     // i
     ldr x27, [x19, #SY_NOW]         // now_sec
@@ -4143,6 +4211,14 @@ sy_build_export:
     mov x1, x27
     mov x2, x28
     bl sy_issue_is_exportable
+    mov x9, #ISSUE_SIZE             // a wisp isn't even looked at
+    madd x9, x26, x9, x22
+    ldr w9, [x9, #I_BITS]
+    ubfx x9, x9, #2, #1             // IB_WISP
+    ldr x10, [x21, #SM_EXP_SEEN]
+    add x10, x10, #1
+    sub x10, x10, x9
+    str x10, [x21, #SM_EXP_SEEN]
     cbz x0, 11f
     str w26, [x24, x25, lsl #2]
     add x25, x25, #1
@@ -4483,6 +4559,9 @@ sy_emit_flush_output:
     b .Lfo_done
 
 .Lfo_txt_exp:
+    ldr x0, [x22, #SM_EXP_SEEN]
+    bl SYM(bars_exported)
+    ldr x9, [x19, #SY_OPTS]
     tbnz x9, #SO_B_IS_RICH, .Lfo_rich
     // If policy != "strict", print "Export completed with policy: <policy>\n"
     ldp x0, x1, [x19, #SY_POLICY_CANON]
@@ -4549,13 +4628,23 @@ sy_emit_flush_output:
 186: ADDR x0, sy_s_nl
     mov x1, #1
     bl SYM(out_bytes)
-19: cbz x21, .Lfo_done
+19:
+#ifdef OS_WIN
+    cbz x21, 191f
+#else
+    cbz x21, .Lfo_done
+#endif
     SY_PUT sy_fo_t_man
     ldp x0, x1, [x21]
     bl SYM(out_bytes)
     ADDR x0, sy_s_nl
     mov x1, #1
     bl SYM(out_bytes)
+#ifdef OS_WIN
+191: ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
+    cbz w9, .Lfo_done
+    SY_PUT sy_fo_t_plain
+#endif
     b .Lfo_done
 
 .Lfo_rich:
@@ -4605,7 +4694,15 @@ sy_emit_flush_output:
     SY_PUT sy_fo_j_mp
     ldp x0, x1, [x21]
     bl SYM(out_quoted)
-21: SY_PUT sy_fo_j_end
+21:
+#ifdef OS_WIN
+    cbnz x20, 22f
+    ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
+    cbz w9, 22f
+    SY_PUT sy_fo_j_plain
+22:
+#endif
+    SY_PUT sy_fo_j_end
 
 .Lfo_done:
     mov x0, #0
@@ -4788,7 +4885,28 @@ sy_emit_flush_rich:
     ldp x2, x3, [x20]
     bl SYM(txt_add)
 
-2:  mov x0, #ST_NONE
+2:
+#ifdef OS_WIN
+    ldr w9, [x19, #(SY_SETUP + SU_HAS_JSONL)]
+    cbz w9, 3f
+    mov x0, x22
+    mov x1, #PC_PLAIN
+    ADDR x2, sy_s_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_DIM
+    ADDR x2, sy_rf_plain
+    mov x3, #sy_rf_plain_len
+    bl SYM(txt_add)
+    mov x0, x22
+    mov x1, #ST_WARNING
+    ADDR x2, sy_rf_plain_how
+    mov x3, #sy_rf_plain_how_len
+    bl SYM(txt_add)
+3:
+#endif
+    mov x0, #ST_NONE
     ADDR x1, sy_rf_title
     mov x2, #sy_rf_title_len
     bl SYM(txt_of)
@@ -4830,7 +4948,7 @@ sy_abs_db_path:
     ldp x21, x22, [x19, #SU_DB]
     cbz x22, 1f
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.ne 1f
     stp x21, x22, [x20]
     b 9f
@@ -4838,7 +4956,7 @@ sy_abs_db_path:
 2:  cbz x9, 9f
     sub x9, x9, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2b
     add x21, x21, x9                // "/basename"
     sub x22, x22, x9
@@ -6215,7 +6333,7 @@ sy_check_openers_lock:
 1:  cbz x9, 9f
     sub x9, x9, #1
     ldrb w10, [x20, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 1b
     add x20, x20, x9                // "/basename"
     sub x21, x21, x9                // len
@@ -6243,7 +6361,7 @@ sy_check_openers_lock:
     sub x1, x0, x22
     mov x0, x22
     add x2, sp, #64
-    bl SYM(sha256)
+    LOCK_SHA256 #31
     add x0, sp, #64
     add x1, sp, #96
     bl SYM(hex32)
@@ -7192,6 +7310,14 @@ sy_run_flush_only:
     mov x0, x19
     bl sy_check_db_write_health
     cbnz x0, .Lf_notmine
+    ldr x9, [x19, #SY_OPTS]
+    tbnz x9, #SO_B_FORCE, 120f      // --force asks nothing about it
+    ldr x0, [x19, #SY_META]         // a row import_omitted_ids that br can't read: it says why, in serde_json's words
+    add x0, x0, #SM_OMITTED_RAW
+    add x1, sp, #320
+    bl SYM(omitted_ids_read)
+    cbnz x0, .Lf_notmine
+120:
     // Check rich TTY mode & width BEFORE acquiring any locks!
     mov x0, x19
     bl sy_check_rich_tty

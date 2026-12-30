@@ -5,6 +5,9 @@
 #if defined(__APPLE__) && !defined(OS_MAC)      /* as in asm.h, for the tests in C */
 #define OS_MAC 1
 #endif
+#if defined(_WIN32) && !defined(OS_WIN)
+#define OS_WIN 1
+#endif
 
 #define O_RDONLY 0
 #define O_WRONLY 1
@@ -65,6 +68,7 @@
 #define STAT_STRUCT 144
 #define RENAME_F_EXCHANGE 2
 #define RENAME_F_NOREPLACE 4
+#define E_NOSYS 78
 #else
 #define O_NONBLOCK 0x800
 #define O_APPEND 0x400
@@ -93,6 +97,7 @@
 #define DE_NAME 19
 #define RENAME_F_NOREPLACE 1
 #define RENAME_F_EXCHANGE 2
+#define E_NOSYS 38
 #if defined(__aarch64__) && !defined(BR_FOR_X64)
 #define O_DIRECTORY 0x4000
 #define O_NOFOLLOW 0x8000

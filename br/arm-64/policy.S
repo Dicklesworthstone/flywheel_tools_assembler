@@ -4,6 +4,7 @@
 // Every exported function takes <= 5 arguments and follows the arm64 C ABI.
 #include "asm.h"
 #include "layout.h"
+#include "db.h"
 #include "line.h"
 #include "hold.h"
 #include "sysdef.h"
@@ -341,6 +342,7 @@
 #define PN_GATE_SPEC               14
 
 // BSS: warning-once guard + cached policy
+BSS_SYM(g_gate_db, 8, 3)            // DB*: where policy_check_move finds what `gate report` stored
 BSS_SYM(g_pol_state, 32, 4)
 #define PS_WARNED 0
 
@@ -888,7 +890,7 @@ p_path_join:
     b.ls 2f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     sub x20, x20, #1
     b 1b
@@ -897,7 +899,7 @@ p_path_join:
     cmp x20, #1
     b.ne 22f
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 22f
 21: mov x24, #0
 22: add x0, x20, x24
@@ -911,7 +913,7 @@ p_path_join:
     mov x2, x20
     bl p_copy_n
     cbz x24, 3f
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
 3:  mov x1, x21
     mov x2, x22
@@ -939,7 +941,7 @@ p_split_parent_leaf:
     b.ls 2f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     sub x20, x20, #1
     b 1b
@@ -949,7 +951,7 @@ p_split_parent_leaf:
 3:  cbz x23, 5f
     sub x23, x23, #1
     ldrb w10, [x19, x23]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     // Found '/' at x23
     add x10, x23, #1
@@ -1027,6 +1029,21 @@ p_canon_dir:
     and w2, w2, #S_IFMT
     cmp w2, #S_IFDIR
     b.ne .pcd_fail
+#ifdef OS_WIN
+    mov x0, #1040
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ldr x0, [sp, #128]
+    mov x1, x21
+    bl SYM(sys_realpath)
+    tbnz x0, #63, .pcd_fail
+    mov x0, x21
+    bl p_c_len
+    ldr x9, [sp, #160]
+    stp x21, x0, [x9]
+    mov x0, #0
+    b .pcd_ret
+#endif
     P_LOAD_DEV_INO x2, x3, x9
     stp x2, x3, [sp, #168]          // cur_dev, cur_ino
 
@@ -1179,7 +1196,7 @@ p_canon_dir:
     cbz x0, .pcd_fail
     mov x19, x0
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_ABS x19, w9
     b.ne .pcd_fail
     add x1, sp, #192
     bl SYM(sys_stat)
@@ -1217,7 +1234,7 @@ p_canon_dir:
 2:  cbz x22, 3f
     sub x22, x22, #1
     mov x0, x21
-    mov w1, #'/'
+    mov w1, #SEP
     bl p_buf_push_b
     add x9, x19, x22, lsl #4
     ldp x1, x2, [x9]
@@ -1318,7 +1335,7 @@ FN(policy_canonical_path)
     mov x23, x0
     strb wzr, [x22, x23]
     ldrb w9, [x22]
-    cmp w9, #'/'
+    CMP_ABS x22, w9
     b.ne 1f
     stp x22, x23, [sp, #64]
     b .pcp_try
@@ -8287,6 +8304,693 @@ p_emit_policy_violation:
     ldp x29, x30, [sp], #288
     ret
 
+// ---- Reported gate results (`br gate report`): the table gate_result_history, for one move of one issue
+#define GH_GATE   0     // GH: a POLICY_GATE_VERDICT, and
+#define GH_PROV   16
+#define GH_PASSED 32
+#define GH_REV    40    // i64: the issue's status revision at that time
+#define GH_SIZE   48
+#define GL_ID     0     // GL: STR
+#define GL_FROM   16    // STR, in small letters, as br stores it
+#define GL_TO     32
+#define GL_ROWS   48    // PVEC of GH, as they were reported
+#define GL_REV    80    // i64: the revision now, the number of the last event that changed the status. 0: none
+#define GL_SIZE   96
+
+// void policy_results_in(DB *db): policy_check_move with PMF_HAS_DB_GATE_HISTORY reads the reported results there
+FN(policy_results_in)
+    ADDR x9, SYM(g_gate_db)
+    str x0, [x9]
+    ret
+END(policy_results_in)
+
+// p_event_row(DB_ROW*, GL*) -> 0, or NOT_MINE
+.p2align 2
+p_event_row:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..103] = DB_VAL[3]  [sp, #112] = how many
+    mov x19, x0
+    mov x20, x1
+    add x1, sp, #32
+    mov x2, #3
+    add x3, sp, #112
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #112]
+    cmp x9, #3
+    b.lo 9f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 2 * DV_SIZE + DV_PTR)]
+    ADDR x2, p_lit_status_changed
+    mov x3, #14
+    bl p_memeq
+    cbz x0, 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x20, #GL_ID]
+    bl p_memeq
+    cbz x0, 8f
+    ldr x9, [x19, #DR_ROWID]
+    tbnz x9, #63, 9f
+    str x9, [x20, #GL_REV]          // the rows come in the order of their numbers
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// p_result_row(DB_ROW*, GL*) -> 0, or NOT_MINE
+//   x19 GL  x20 the GH
+.p2align 2
+p_result_row:
+    stp x29, x30, [sp, #-240]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..223] = DB_VAL[8]  [sp, #224] = how many
+    mov x19, x1
+    add x1, sp, #32
+    mov x2, #8
+    add x3, sp, #224
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #224]
+    cmp x9, #8
+    b.lo 9f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x19, #GL_ID]
+    bl p_memeq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 2 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x19, #GL_FROM]
+    bl p_memeq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [sp, #(32 + 3 * DV_SIZE + DV_PTR)]
+    ldp x2, x3, [x19, #GL_TO]
+    bl p_memeq
+    cbz x0, 8f
+    ldr x9, [sp, #(32 + 5 * DV_SIZE + DV_TYPE)]     // br reads past a gate or a provider that isn't text
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 6 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 9f
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_INT)]
+    tbnz x9, #63, 9f
+    ldr x9, [sp, #(32 + 7 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_FLOAT
+    b.eq 9f
+    add x0, x19, #GL_ROWS
+    mov x1, #GH_SIZE
+    bl p_vec_push
+    mov x20, x0
+    ldr x9, [sp, #(32 + 4 * DV_SIZE + DV_INT)]
+    str x9, [x20, #GH_REV]
+    ldr x9, [sp, #(32 + 7 * DV_SIZE + DV_TYPE)]
+    ldr x10, [sp, #(32 + 7 * DV_SIZE + DV_INT)]
+    mov x11, #0
+    cmp x9, #DB_VAL_INT
+    b.ne 1f
+    cmp x10, #0
+    cset x11, ne
+1:  str x11, [x20, #GH_PASSED]
+    ldp x0, x1, [sp, #(32 + 5 * DV_SIZE + DV_PTR)]
+    add x2, x20, #GH_GATE
+    bl p_dup_z
+    ldp x0, x1, [sp, #(32 + 6 * DV_SIZE + DV_PTR)]
+    add x2, x20, #GH_PROV
+    bl p_dup_z
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #240
+    ret
+
+// p_gates_load(const POLICY_MOVE_CTX*) -> GL*, or NOT_MINE: what was ever reported for this move, and the issue's status revision
+.p2align 2
+p_gates_load:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = STR
+    mov x19, x0
+    ADDR x9, SYM(g_gate_db)
+    ldr x21, [x9]
+    cbz x21, 9f
+    mov x0, #GL_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    ldp x9, x10, [x19, #PMC_ID]
+    stp x9, x10, [x20, #GL_ID]
+    ldp x0, x1, [x19, #PMC_FROM]
+    add x2, sp, #48
+    bl p_trim_uni
+    ldp x0, x1, [sp, #48]
+    add x2, x20, #GL_FROM
+    bl p_ascii_lower
+    ldp x0, x1, [x19, #PMC_TO]
+    add x2, sp, #48
+    bl p_trim_uni
+    ldp x0, x1, [sp, #48]
+    add x2, x20, #GL_TO
+    bl p_ascii_lower
+    mov x0, x21
+    ADDR x1, p_lit_events_table
+    mov x2, #6
+    ADDR x3, p_event_row
+    mov x4, x20
+    bl SYM(db_rows)
+    cbnz x0, 9f
+    mov x0, x21
+    ADDR x1, p_lit_gate_history
+    mov x2, #19
+    ADDR x3, p_result_row
+    mov x4, x20
+    bl SYM(db_rows)
+    cbnz x0, 9f
+    mov x0, x20
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// p_ci_order(p, n, q, m) -> -1, 0, 1: the order of both texts in small letters (leaf)
+.p2align 2
+p_ci_order:
+1:  cbz x1, 7f
+    cbz x3, 9f
+    ldrb w9, [x0], #1
+    ldrb w10, [x2], #1
+    sub w11, w9, #'A'
+    cmp w11, #25
+    b.hi 2f
+    add w9, w9, #32
+2:  sub w11, w10, #'A'
+    cmp w11, #25
+    b.hi 3f
+    add w10, w10, #32
+3:  sub x1, x1, #1
+    sub x3, x3, #1
+    cmp w9, w10
+    b.eq 1b
+    b.lo 8f
+    b 9f
+7:  cbnz x3, 8f
+    mov x0, #0
+    ret
+8:  mov x0, #-1
+    ret
+9:  mov x0, #1
+    ret
+
+// p_gates_at(GL*, i64 revision, PVEC *out): the last word of each provider about each gate at that revision, in the order of gate and provider
+//   x19 GL  x20 revision  x21 out  x22 number of a row  x23 GH  x24 place in out
+.p2align 2
+p_gates_at:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    stp xzr, xzr, [x21]
+    str xzr, [x21, #16]
+    mov x22, #0
+1:  ldr x9, [x19, #(GL_ROWS + PV_LEN)]
+    cmp x22, x9
+    b.hs 9f
+    ldr x9, [x19, #(GL_ROWS + PV_PTR)]
+    mov x10, #GH_SIZE
+    madd x23, x22, x10, x9
+    add x22, x22, #1
+    ldr x9, [x23, #GH_REV]
+    cmp x9, x20
+    b.ne 1b
+    mov x24, #0
+2:  ldp x9, x10, [x21, #PV_PTR]
+    cmp x24, x10
+    b.hs 3f
+    mov x11, #PGV_SIZE
+    madd x9, x24, x11, x9
+    ldp x0, x1, [x9, #PGV_GATE]
+    ldp x2, x3, [x23, #GH_GATE]
+    bl p_ci_order
+    cbnz x0, 21f
+    ldr x9, [x21, #PV_PTR]
+    mov x11, #PGV_SIZE
+    madd x9, x24, x11, x9
+    ldp x0, x1, [x9, #PGV_PROV]
+    ldp x2, x3, [x23, #GH_PROV]
+    bl p_ci_order
+    cbz x0, 5f                      // a later word of the same
+21: tbz x0, #63, 3f                 // behind the new one
+    add x24, x24, #1
+    b 2b
+3:  mov x0, x21
+    mov x1, #PGV_SIZE
+    bl p_vec_push
+    ldp x9, x10, [x21, #PV_PTR]     // make room at x24
+    mov x11, #PGV_SIZE
+    sub x10, x10, #1
+4:  cmp x10, x24
+    b.ls 5f
+    madd x12, x10, x11, x9
+    sub x13, x12, #PGV_SIZE
+    ldp x0, x1, [x13]
+    stp x0, x1, [x12]
+    ldp x0, x1, [x13, #16]
+    stp x0, x1, [x12, #16]
+    ldr x0, [x13, #32]
+    str x0, [x12, #32]
+    sub x10, x10, #1
+    b 4b
+5:  ldr x9, [x21, #PV_PTR]
+    mov x11, #PGV_SIZE
+    madd x9, x24, x11, x9
+    ldp x0, x1, [x23, #GH_GATE]
+    stp x0, x1, [x9, #PGV_GATE]
+    ldp x0, x1, [x23, #GH_PROV]
+    stp x0, x1, [x9, #PGV_PROV]
+    ldr x0, [x23, #GH_PASSED]
+    str x0, [x9, #PGV_PASSED]
+    b 1b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// p_later_revision(GL*, i64 after) -> the smallest revision above `after` that isn't the one now, or -1 (leaf)
+.p2align 2
+p_later_revision:
+    ldp x9, x10, [x0, #(GL_ROWS + PV_PTR)]
+    ldr x11, [x0, #GL_REV]
+    mov x0, #-1
+1:  cbz x10, 9f
+    ldr x12, [x9, #GH_REV]
+    add x9, x9, #GH_SIZE
+    sub x10, x10, #1
+    cmp x12, x11
+    b.eq 1b
+    cmp x12, x1
+    b.le 1b
+    cmp x12, x0                     // -1 is the largest without a sign
+    b.hs 1b
+    mov x0, x12
+    b 1b
+9:  ret
+
+// p_gate_check(const POLICY_MOVE_CTX*, const POLICY_GATE_SPEC*, PVEC *viols, GL* or 0, bypass): one violation more if the gate isn't satisfied.
+// With a bypass br doesn't look for passes of earlier revisions
+//   x19 the move  x20 the gate  x21 viols  x22 GL  x23 bypass  x24 1 for min_reviewers  x25 the message  x26 number  x27 how many fields  x28 revision
+.p2align 2
+p_gate_check:
+    sub sp, sp, #496
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]  = PVEC of verdicts       [sp, #128] = PVEC, the message      [sp, #160] = PVEC of STR, providers
+    // [sp, #192] = PVEC, "1, 2"           [sp, #224] = names[10]              [sp, #304] = STR[10]
+    // [sp, #464] = STR gate               [sp, #480] = STR message
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    stp xzr, xzr, [sp, #96]
+    str xzr, [sp, #112]
+    stp xzr, xzr, [sp, #160]
+    str xzr, [sp, #176]
+    cbz x22, 1f
+    mov x0, x22
+    ldr x1, [x22, #GL_REV]
+    add x2, sp, #96
+    bl p_gates_at
+1:  mov x0, x20
+    ldp x1, x2, [sp, #96]
+    bl SYM(policy_gate_spec_satisfied)
+    cbnz x0, .pgc_ret
+    ldr x24, [x20, #PGS_IS_MIN_REV]
+
+    // Who failed it, or for min_reviewers who passed it
+    mov x26, #0
+2:  ldp x9, x10, [sp, #96]
+    cmp x26, x10
+    b.hs 4f
+    mov x11, #PGV_SIZE
+    madd x28, x26, x11, x9
+    add x26, x26, #1
+    ldr x9, [x28, #PGV_PASSED]
+    cbnz x24, 21f
+    cbnz x9, 2b
+    ldp x0, x1, [x28, #PGV_GATE]
+    ldp x2, x3, [x20, #PGS_NAME]
+    bl p_ascii_ci_eq
+    b 22f
+21: cbz x9, 2b
+    ldp x0, x1, [x28, #PGV_PROV]
+    bl p_is_reviewer_provider
+22: cbz x0, 2b
+    add x0, sp, #160
+    mov x1, #16
+    bl p_vec_push
+    ldp x9, x10, [x28, #PGV_PROV]
+    stp x9, x10, [x0]
+    b 2b
+4:  cbz x24, 41f
+    ldp x0, x1, [sp, #160]
+    bl p_sort_dedup_strs
+    str x0, [sp, #(160 + PV_LEN)]
+41:
+    // The message
+    add x25, sp, #128
+    stp xzr, xzr, [x25]
+    str xzr, [x25, #16]
+    mov x0, x25
+    ADDR x1, p_tr_err1
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x19, #PMC_FROM]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_tr_err2
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x19, #PMC_TO]
+    bl p_buf_push
+    cbnz x24, 5f
+    mov x0, x25
+    ADDR x1, p_gv_nam1
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x20, #PGS_NAME]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_nam2
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x19, #PMC_ID]
+    bl p_buf_push
+    ldr x9, [sp, #(160 + PV_LEN)]
+    cbnz x9, 42f
+    mov x0, x25
+    ADDR x1, p_gv_nobody
+    bl p_buf_push_c
+    b 45f
+42: mov x0, x25
+    ADDR x1, p_gv_failing
+    bl p_buf_push_c
+    mov x26, #0
+43: ldp x9, x10, [sp, #160]
+    cmp x26, x10
+    b.hs 45f
+    cbz x26, 44f
+    mov x0, x25
+    ADDR x1, p_gv_comma
+    bl p_buf_push_c
+44: ldr x9, [sp, #160]
+    add x9, x9, x26, lsl #4
+    ldp x1, x2, [x9]
+    mov x0, x25
+    bl p_buf_push
+    add x26, x26, #1
+    b 43b
+45: mov x0, x25
+    ADDR x1, p_gv_nam3
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x19, #PMC_ID]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_nam4
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x20, #PGS_NAME]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_nam5
+    bl p_buf_push_c
+    b 6f
+5:  mov x0, x25
+    ADDR x1, p_gv_mr1
+    bl p_buf_push_c
+    mov x0, x25
+    ldr x1, [x20, #PGS_MIN_REV]
+    bl p_buf_push_u64
+    mov x0, x25
+    ADDR x1, p_gv_mr2
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x19, #PMC_ID]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_only
+    bl p_buf_push_c
+    mov x0, x25
+    ldr x1, [sp, #(160 + PV_LEN)]
+    bl p_buf_push_u64
+    mov x0, x25
+    ADDR x1, p_gv_mr3
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [x19, #PMC_ID]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_mr4
+    bl p_buf_push_c
+6:  mov x0, x25
+    ldp x1, x2, [x19, #PMC_TO]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_tail
+    bl p_buf_push_c
+
+    // The details: issue_id, gate, from, to, and failing_providers, or required, actual and reviewers
+    ADDR x9, p_lit_issue_id
+    ADDR x10, p_lit_gate
+    stp x9, x10, [sp, #224]
+    ADDR x9, p_lit_from
+    ADDR x10, p_lit_to
+    stp x9, x10, [sp, #240]
+    ldp x0, x1, [x19, #PMC_ID]
+    add x2, sp, #304
+    bl SYM(err_jtext)
+    ldp x0, x1, [x20, #PGS_NAME]
+    cbz x24, 61f
+    ADDR x0, p_lit_min_rev
+    mov x1, #13
+61: add x2, sp, #320
+    bl SYM(err_jtext)
+    ldp x0, x1, [x19, #PMC_FROM]
+    add x2, sp, #336
+    bl SYM(err_jtext)
+    ldp x0, x1, [x19, #PMC_TO]
+    add x2, sp, #352
+    bl SYM(err_jtext)
+    cbnz x24, 62f
+    ADDR x9, p_lit_fail_provs
+    str x9, [sp, #256]
+    ldp x0, x1, [sp, #160]
+    add x2, sp, #368
+    bl p_jtexts_str
+    mov x27, #5
+    b 7f
+62: ADDR x9, p_lit_required
+    ADDR x10, p_lit_actual
+    stp x9, x10, [sp, #256]
+    ADDR x9, p_lit_reviewers
+    str x9, [sp, #272]
+    ldr x0, [x20, #PGS_MIN_REV]
+    add x1, sp, #368
+    bl p_u64_str
+    ldr x0, [sp, #(160 + PV_LEN)]
+    add x1, sp, #384
+    bl p_u64_str
+    ldp x0, x1, [sp, #160]
+    add x2, sp, #400
+    bl p_jtexts_str
+    mov x27, #7
+
+7:  // A pass from an earlier time in this status doesn't count, and br says so
+    cbz x22, 8f
+    cbnz x23, 8f
+    stp xzr, xzr, [sp, #192]
+    str xzr, [sp, #208]
+    mov x28, #-1
+71: mov x0, x22
+    mov x1, x28
+    bl p_later_revision
+    tbnz x0, #63, 73f
+    mov x28, x0
+    mov x0, x22
+    mov x1, x28
+    add x2, sp, #96
+    bl p_gates_at
+    mov x0, x20
+    ldp x1, x2, [sp, #96]
+    bl SYM(policy_gate_spec_satisfied)
+    cbz x0, 71b
+    ldr x9, [sp, #(192 + PV_LEN)]
+    cbz x9, 72f
+    add x0, sp, #192
+    ADDR x1, p_gv_comma
+    bl p_buf_push_c
+72: add x0, sp, #192
+    mov x1, x28
+    bl p_buf_push_u64
+    b 71b
+73: ldr x9, [sp, #(192 + PV_LEN)]
+    cbz x9, 8f
+    mov x0, x25
+    ADDR x1, p_gv_stale1
+    bl p_buf_push_c
+    mov x0, x25
+    ldp x1, x2, [sp, #192]
+    bl p_buf_push
+    mov x0, x25
+    ADDR x1, p_gv_stale2
+    bl p_buf_push_c
+    mov x0, x25
+    ldr x1, [x22, #GL_REV]
+    bl p_buf_push_u64
+    mov x0, x25
+    mov w1, #'.'
+    bl p_buf_push_b
+    add x26, sp, #224
+    add x26, x26, x27, lsl #3
+    ADDR x9, p_gv_reason
+    ADDR x10, p_gv_cur_rev
+    stp x9, x10, [x26]
+    ADDR x9, p_gv_stale_revs
+    str x9, [x26, #16]
+    add x26, sp, #304
+    add x26, x26, x27, lsl #4
+    ADDR x9, p_gv_stale_reason
+    mov x10, #23
+    stp x9, x10, [x26]
+    ldr x0, [x22, #GL_REV]
+    add x1, x26, #16
+    bl p_u64_str
+    // [1,2]: the same list without the spaces
+    ldr x0, [sp, #(192 + PV_LEN)]
+    add x0, x0, #2
+    bl SYM(arena_alloc)
+    str x0, [x26, #32]
+    mov w9, #'['
+    strb w9, [x0], #1
+    ldp x10, x11, [sp, #192]
+74: cbz x11, 76f
+    ldrb w9, [x10], #1
+    sub x11, x11, #1
+    cmp w9, #' '
+    b.eq 74b
+    strb w9, [x0], #1
+    b 74b
+76: mov w9, #']'
+    strb w9, [x0], #1
+    ldr x9, [x26, #32]
+    sub x9, x0, x9
+    str x9, [x26, #40]
+    add x27, x27, #3
+
+8:  add x0, sp, #224
+    add x1, sp, #304
+    mov x2, x27
+    add x3, sp, #192
+    bl SYM(err_ctx_object)          // STR at [sp, #192]
+    ADDR x9, p_gate_min_rev
+    mov x10, #18
+    stp x9, x10, [sp, #464]
+    cbnz x24, 81f
+    add x26, sp, #96                // "gate_" and the gate's name
+    stp xzr, xzr, [x26]
+    str xzr, [x26, #16]
+    mov x0, x26
+    ADDR x1, p_lit_gate_pfx
+    bl p_buf_push_c
+    mov x0, x26
+    ldp x1, x2, [x20, #PGS_NAME]
+    bl p_buf_push
+    mov x0, x26
+    add x1, sp, #464
+    bl p_buf_str
+81: mov x0, x25
+    add x1, sp, #480
+    bl p_buf_str
+    mov x0, x21
+    add x1, sp, #464
+    add x2, sp, #480
+    add x3, sp, #192
+    bl p_push_viol
+.pgc_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #496
+    ret
+
+// p_passed_over(PVEC *viols, STR **out, uint64_t *n or 0): what a bypass passes over: the gates' names, and behind them as many messages
+.p2align 2
+p_passed_over:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x0, [x19, #PV_LEN]
+    lsl x0, x0, #5
+    bl SYM(arena_alloc)
+    str x0, [x20]
+    ldp x9, x10, [x19, #PV_PTR]
+    add x11, x0, x10, lsl #4        // the messages
+    cbz x21, 1f
+    str x10, [x21]
+1:  cbz x10, 9f
+    ldp x12, x13, [x9, #PV_GATE]
+    stp x12, x13, [x0], #16
+    ldp x12, x13, [x9, #PV_MSG]
+    stp x12, x13, [x11], #16
+    add x9, x9, #PVIOL_SIZE
+    sub x10, x10, #1
+    b 1b
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // int64_t policy_check_move(const POLICY *pol, const POLICY_MOVE_CTX *ctx, uint64_t flags,
 //                           STR **bypassed_out, uint64_t *nbypassed_out)
 #define PCM_FRAME 512
@@ -8312,7 +9016,7 @@ FN(policy_check_move)
     // [sp, #456..463] = bypassed_out
     // [sp, #464..471] = nbypassed_out
     // [sp, #472..479] = guarded_by_gate (0/1)
-    // [sp, #480..487] = had_gate_fail (0/1)
+    // [sp, #480..487] = GL*: the reported gate results, or 0
     // [sp, #488..495] = total_prereqs
     // [sp, #496..511] = default type STR ("task")
     mov x19, x0                     // pol
@@ -8806,250 +9510,39 @@ FN(policy_check_move)
     add x2, sp, #432
     bl SYM(policy_required_gates)
     mov x24, x0                     // nspecs
+    cbz x24, .pcm_finish
     ldr x23, [sp, #432]             // specs*
-    mov x25, #0
+    str xzr, [sp, #480]             // GL*: what was reported for this move. 0: nothing, ever
+    ldr x9, [sp, #448]
+    tbz x9, #1, 1f                  // PMF_HAS_DB_GATE_HISTORY
+    mov x0, x20
+    bl p_gates_load
+    cmn x0, #1
+    b.eq .pcm_nm
+    str x0, [sp, #480]
+1:  mov x25, #0
 .pcm_gloop:
     cmp x25, x24
-    b.hs .pcm_gdone
+    b.hs .pcm_finish
     lsl x9, x25, #5
-    add x26, x23, x9                // POLICY_GATE_SPEC*
-    ldr x9, [x26, #PGS_IS_MIN_REV]
-    cbnz x9, .pcm_g_minrev
-    // Named gate failure
-    mov x9, #1
-    str x9, [sp, #480]
-    add x28, sp, #192
-    stp xzr, xzr, [x28]
-    str xzr, [x28, #16]
-    mov x0, x28
-    ADDR x1, p_tr_err1
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_FROM]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_tr_err2
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_TO]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_nam1
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x26, #PGS_NAME]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_nam2
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_ID]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_nam3
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_ID]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_nam4
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x26, #PGS_NAME]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_nam5
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_TO]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_tail
-    bl p_buf_push_c
-    // Detail JSON (5 fields): issue_id, gate, from, to, failing_providers: []
-    ADDR x9, p_lit_issue_id
-    ADDR x10, p_lit_gate
-    ADDR x11, p_lit_from
-    ADDR x12, p_lit_to
-    ADDR x13, p_lit_fail_provs
-    stp x9, x10, [sp, #224]
-    stp x11, x12, [sp, #240]
-    str x13, [sp, #256]
-    ldp x0, x1, [x20, #PMC_ID]
-    add x2, sp, #288
-    bl SYM(err_jtext)
-    ldp x0, x1, [x26, #PGS_NAME]
-    add x2, sp, #304
-    bl SYM(err_jtext)
-    ldp x0, x1, [x20, #PMC_FROM]
-    add x2, sp, #320
-    bl SYM(err_jtext)
-    ldp x0, x1, [x20, #PMC_TO]
-    add x2, sp, #336
-    bl SYM(err_jtext)
-    ADDR x9, p_lit_empty_arr
-    mov x10, #2
-    stp x9, x10, [sp, #352]
-    add x0, sp, #224
-    add x1, sp, #288
-    mov x2, #5
-    add x3, sp, #400
-    bl SYM(err_ctx_object)
-    // gate name = "gate_" + spec.name (build into sp+160 PVEC)
-    add x27, sp, #160
-    stp xzr, xzr, [x27]
-    str xzr, [x27, #16]
-    mov x0, x27
-    ADDR x1, p_lit_gate_pfx
-    bl p_buf_push_c
-    mov x0, x27
-    ldp x1, x2, [x26, #PGS_NAME]
-    bl p_buf_push
-    mov x0, x27
-    add x1, sp, #416
-    bl p_buf_str
-    mov x0, x28
-    add x1, sp, #496
-    bl p_buf_str
-    mov x0, x22
-    add x1, sp, #416
-    add x2, sp, #496
-    add x3, sp, #400
-    bl p_push_viol
-    b .pcm_gnext
-
-.pcm_g_minrev:
-    ldr x9, [x26, #PGS_MIN_REV]
-    cbz x9, .pcm_gnext              // min_reviewers: 0 is trivially satisfied!
-    mov x9, #1
-    str x9, [sp, #480]
-    add x28, sp, #192
-    stp xzr, xzr, [x28]
-    str xzr, [x28, #16]
-    mov x0, x28
-    ADDR x1, p_tr_err1
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_FROM]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_tr_err2
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_TO]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_mr1
-    bl p_buf_push_c
-    mov x0, x28
-    ldr x1, [x26, #PGS_MIN_REV]
-    bl p_buf_push_u64
-    mov x0, x28
-    ADDR x1, p_gv_mr2
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_ID]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_mr3
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_ID]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_mr4
-    bl p_buf_push_c
-    mov x0, x28
-    ldp x1, x2, [x20, #PMC_TO]
-    bl p_buf_push
-    mov x0, x28
-    ADDR x1, p_gv_tail
-    bl p_buf_push_c
-    // Detail JSON (7 fields): issue_id, gate, from, to, required, actual, reviewers
-    ADDR x9, p_lit_issue_id
-    ADDR x10, p_lit_gate
-    ADDR x11, p_lit_from
-    ADDR x12, p_lit_to
-    ADDR x13, p_lit_required
-    ADDR x14, p_lit_actual
-    ADDR x15, p_lit_reviewers
-    stp x9, x10, [sp, #224]
-    stp x11, x12, [sp, #240]
-    stp x13, x14, [sp, #256]
-    str x15, [sp, #272]
-    ldp x0, x1, [x20, #PMC_ID]
-    add x2, sp, #288
-    bl SYM(err_jtext)
-    ADDR x0, p_lit_min_rev
-    mov x1, #13
-    add x2, sp, #304
-    bl SYM(err_jtext)
-    ldp x0, x1, [x20, #PMC_FROM]
-    add x2, sp, #320
-    bl SYM(err_jtext)
-    ldp x0, x1, [x20, #PMC_TO]
-    add x2, sp, #336
-    bl SYM(err_jtext)
-    ldr x0, [x26, #PGS_MIN_REV]
-    add x1, sp, #352
-    bl p_u64_str
-    ADDR x9, p_lit_zero
-    mov x10, #1
-    stp x9, x10, [sp, #368]
-    ADDR x9, p_lit_empty_arr
-    mov x10, #2
-    stp x9, x10, [sp, #384]
-    add x0, sp, #224
-    add x1, sp, #288
-    mov x2, #7
-    add x3, sp, #400
-    bl SYM(err_ctx_object)
-    ADDR x9, p_gate_min_rev
-    mov x10, #18
-    stp x9, x10, [sp, #416]
-    mov x0, x28
-    add x1, sp, #496
-    bl p_buf_str
-    mov x0, x22
-    add x1, sp, #416
-    add x2, sp, #496
-    add x3, sp, #400
-    bl p_push_viol
-
-.pcm_gnext:
+    add x1, x23, x9                 // POLICY_GATE_SPEC*
+    mov x0, x20
+    mov x2, x22
+    ldr x3, [sp, #480]
+    ldr x4, [sp, #456]
+    bl p_gate_check
     add x25, x25, #1
     b .pcm_gloop
-
-.pcm_gdone:
-    // If any gate failed and DB has gate_result_history rows for this issue -> NOT_MINE!
-    ldr x9, [sp, #480]
-    cbz x9, .pcm_finish
-    ldr x10, [sp, #448]
-    tbnz x10, #1, .pcm_nm           // PMF_HAS_DB_GATE_HISTORY
 
 .pcm_finish:
     ldp x23, x24, [x22, #PV_PTR]
     cbz x24, .pcm_ok
     ldr x25, [sp, #456]             // bypassed_out
     cbz x25, .pcm_emit
-    // Bypass mode: return array of gate names!
-    lsl x0, x24, #4
-    bl SYM(arena_alloc)
-    mov x26, x0
-    mov x27, #0
-81: cmp x27, x24
-    b.hs 82f
-    mov x9, #PVIOL_SIZE
-    madd x10, x27, x9, x23
-    ldp x11, x12, [x10, #PV_GATE]
-    add x13, x26, x27, lsl #4
-    stp x11, x12, [x13]
-    add x27, x27, #1
-    b 81b
-82: str x26, [x25]
-    ldr x9, [sp, #464]
-    cbz x9, .pcm_ok
-    str x24, [x9]
+    mov x0, x22
+    mov x1, x25
+    ldr x2, [sp, #464]
+    bl p_passed_over
     b .pcm_ok
 
 .pcm_emit:
@@ -10021,23 +10514,10 @@ FN(policy_check_close)
     cbz x24, .pcl_ok
     ldr x25, [sp, #384]             // bypassed_out
     cbz x25, .pcl_emit
-    lsl x0, x24, #4
-    bl SYM(arena_alloc)
-    mov x26, x0
-    mov x27, #0
-81: cmp x27, x24
-    b.hs 82f
-    mov x9, #PVIOL_SIZE
-    madd x10, x27, x9, x23
-    ldp x11, x12, [x10, #PV_GATE]
-    add x13, x26, x27, lsl #4
-    stp x11, x12, [x13]
-    add x27, x27, #1
-    b 81b
-82: str x26, [x25]
-    ldr x9, [sp, #392]
-    cbz x9, .pcl_ok
-    str x24, [x9]
+    mov x0, x22
+    mov x1, x25
+    ldr x2, [sp, #392]
+    bl p_passed_over
     b .pcl_ok
 
 .pcl_emit:
@@ -12775,9 +13255,40 @@ FN(policy_check_capacity)
     str x28, [sp, #768]
     b 510b
 
-60: // ---- Step 5: Sort warnings by (request_order, capacity_kind, capacity_name)
-    ldr x9, [x22, #CW_WARNS]
-    ldp x23, x24, [x9, #PV_PTR]     // warns*, nwarns
+60: ldr x9, [x22, #CW_WARNS]
+    ldp x23, x24, [x9, #PV_PTR]     // warns*, nwarns, in the order in which br finds them
+70: ldr x9, [sp, #752]
+    cbz x9, 71f
+    str x23, [x9]
+71: ldr x9, [sp, #760]
+    cbz x9, .pcc_ok
+    str x24, [x9]
+.pcc_ok:
+    mov x0, #0
+.pcc_ret:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #PCC_FRAME
+    ret
+END(policy_check_capacity)
+
+// void policy_sort_capacity(const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN *warns, uint64_t count): the order in which `update` says them: by the
+// issue's place in the line, by the kind of limit, by its name. The other commands say them as they're found
+FN(policy_sort_capacity)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    mov x20, x0
+    mov x23, x1
+    mov x24, x2
     cmp x24, #2
     b.lo 70f
     // Insertion sort
@@ -12795,31 +13306,31 @@ FN(policy_check_capacity)
     mov x9, #0
 63: cmp x9, x21
     b.hs 635f
-    str x9, [sp, #768]
+    str x9, [sp, #96]
     mov x10, #PCM_SIZE
     madd x11, x9, x10, x19
     ldp x0, x1, [x11, #PCM_ID]
     ldp x2, x3, [x27, #PCW_ID]
     bl p_memeq
-    ldr x9, [sp, #768]
+    ldr x9, [sp, #96]
     cbnz x0, 635f
     add x9, x9, #1
     b 63b
-635: str x9, [sp, #776]             // oa
+635: str x9, [sp, #104]             // oa
     mov x9, #0
 64: cmp x9, x21
     b.hs 645f
-    str x9, [sp, #768]
+    str x9, [sp, #96]
     mov x10, #PCM_SIZE
     madd x11, x9, x10, x19
     ldp x0, x1, [x11, #PCM_ID]
     ldp x2, x3, [x28, #PCW_ID]
     bl p_memeq
-    ldr x9, [sp, #768]
+    ldr x9, [sp, #96]
     cbnz x0, 645f
     add x9, x9, #1
     b 64b
-645: ldr x10, [sp, #776]            // oa; x9 = ob
+645: ldr x10, [sp, #104]            // oa; x9 = ob
     cmp x10, x9
     b.lo 69f
     b.hi 66f
@@ -12847,25 +13358,14 @@ FN(policy_check_capacity)
     b 62b
 69: add x25, x25, #1
     b 61b
-
-70: ldr x9, [sp, #752]
-    cbz x9, 71f
-    str x23, [x9]
-71: ldr x9, [sp, #760]
-    cbz x9, .pcc_ok
-    str x24, [x9]
-.pcc_ok:
-    mov x0, #0
-.pcc_ret:
-    ldp x27, x28, [sp, #80]
+70: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #PCC_FRAME
+    ldp x29, x30, [sp], #112
     ret
-END(policy_check_capacity)
+END(policy_sort_capacity)
 
 // ---- How full each limit is (capacity_snapshot in storage/sqlite.rs), for the commands that only tell of it
 
@@ -13563,7 +14063,13 @@ p_routes_load_impl:
     mov x1, #1
     stp x0, x1, [x20, #RT_LOCAL_ROOT]
 
-2:  // Load local <local_beads>/routes.jsonl
+2:  bl SYM(elsewhere_dir)           // br has found this tracker by a route, and asks no more of them
+    cbz x0, 21f
+    ldr x9, [sp, #232]
+    str x20, [x9]
+    mov x0, #0
+    b .prli_ret
+21: // Load local <local_beads>/routes.jsonl
     add x21, sp, #96
     stp xzr, xzr, [x21]
     str xzr, [x21, #16]
@@ -13656,7 +14162,7 @@ p_routes_load_impl:
     cmp x1, #1
     b.ne 41f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.eq 5f
 41: add x2, sp, #176
     add x3, sp, #192
@@ -13817,7 +14323,7 @@ p_push_path:
     mov x22, x3
     cbz x21, 1f
     ldrb w9, [x20]
-    cmp w9, #'/'
+    CMP_ABS x20, w9
     b.ne 1f
     mov x0, x20
     mov x1, x21
@@ -13836,9 +14342,9 @@ p_push_path:
     b.eq 2f
     sub x9, x0, #1
     ldrb w10, [x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 2f
-    mov w10, #'/'
+    mov w10, #SEP
     strb w10, [x0], #1
 2:  mov x1, x20
     mov x2, x21
@@ -13857,14 +14363,14 @@ p_names_beads:
     cbz x1, 8f                      // a '/' and a "." at the end don't count
     sub x9, x1, #1
     ldrb w10, [x0, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 1f
     cmp w10, #'.'
     b.ne 2f
     cbz x9, 2f
     sub x11, x9, #1
     ldrb w12, [x0, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 2f
 1:  mov x1, x9
     b p_names_beads
@@ -13872,7 +14378,7 @@ p_names_beads:
 3:  cbz x9, 4f
     sub x10, x9, #1
     ldrb w11, [x0, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 4f
     mov x9, x10
     b 3b
@@ -14466,6 +14972,85 @@ FN(routes_touched)
     ret
 END(routes_touched)
 
+// uint64_t routes_elsewhere(const SETUP *setup): 1 if an id of this line leads to another tracker, or if that can't be told, else 0. It says nothing
+FN(routes_elsewhere)
+    mov x1, #0
+    b p_routes_words
+END(routes_elsewhere)
+
+// uint64_t routes_first_elsewhere(const SETUP *setup): the same for the first id: br opens the trackers in the order of the ids
+FN(routes_first_elsewhere)
+    mov x1, #1
+    b p_routes_words
+END(routes_first_elsewhere)
+
+// p_routes_words(setup, first): both. first: only the first word counts
+//   x19 setup  x20 ROUTES *  x21 the command, then the words that are left  x22 the next word  x23 CTX_FLAGS
+//   [sp, #136] first
+.p2align 2
+p_routes_words:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #56] ROUTES *, [sp, #64] LINE, [sp, #96] STR word, [sp, #112] STR folder, [sp, #128] whether it is this tracker's
+    str x1, [sp, #136]
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    mov x21, x0
+    bl SYM(setup_cmd_is_routed)
+    cbz x0, 7f
+    str xzr, [sp, #56]
+    mov x0, x19
+    mov x1, #0
+    add x2, sp, #56
+    bl p_routes_load_impl
+    cbnz x0, 8f
+    ldr x20, [sp, #56]
+    cbz x20, 7f
+    ldr x9, [x20, #RT_NLOCAL]
+    ldr x10, [x20, #RT_NTOWN]
+    orr x9, x9, x10
+    cbz x9, 7f
+    ADDR x9, SYM(g_ctx)
+    ldr x23, [x9, #CTX_FLAGS]
+    mov x0, x21
+    add x1, sp, #64
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x23, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    ldr w21, [sp, #(64 + L_NWORDS)]
+    ldr x22, [sp, #(64 + L_WORDS)]
+    ldr x9, [sp, #136]
+    cbz x9, 1f
+    cmp x21, #1
+    csel x21, x21, x9, lo
+1:  cbz x21, 7f
+    sub x21, x21, #1
+    ldr x0, [x22], #8
+    str x0, [sp, #96]
+    bl p_c_len
+    str x0, [sp, #104]
+    mov x0, x20
+    add x1, sp, #96
+    mov x2, #0
+    add x3, sp, #112
+    add x4, sp, #128
+    bl p_routes_resolve_one_impl
+    cbnz x0, 8f
+    ldr x9, [sp, #128]
+    cbnz x9, 1b
+8:  mov x0, #1
+    b 9f
+7:  mov x0, #0
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
 // int64_t policy_setup_compat(const SETUP *setup):
 // Compatibility guard called by setup_open for legacy commands not yet calling policy_load / routes_load directly.
 // Validates policy.yaml and (if routed) routes.jsonl/town.json; emits exact br errors via fault_keep when safe,
@@ -14863,14 +15448,27 @@ p_gate_tcmt_miss: .asciz "transition_comment_missing"
 p_gate_tpre_inc: .asciz "transition_prerequisites_incomplete"
 p_gv_mr1: .asciz "' requires at least "
 p_gv_mr2: .asciz " reviewer(s) to pass for "
-p_gv_mr3: .asciz ", but only 0 distinct reviewer(s) have. Record a review with `br gate report "
+p_gv_mr3: .asciz " distinct reviewer(s) have. Record a review with `br gate report "
 p_gv_mr4: .asciz " --gate min_reviewers --provider reviewer:<who> --status pass --to "
 p_gv_nam1: .asciz "' requires gate '"
 p_gv_nam2: .asciz "' to pass for "
-p_gv_nam3: .asciz ", but no provider has reported a pass. Record a result with `br gate report "
+p_gv_nam3: .asciz ". Record a result with `br gate report "
 p_gv_nam4: .asciz " --gate "
 p_gv_nam5: .asciz " --provider <name> --status pass --to "
 p_gv_tail: .asciz "`."
+p_gv_comma: .asciz ", "
+p_gv_nobody: .asciz ", but no provider has reported a pass"
+p_gv_failing: .asciz ", but failing provider(s): "
+p_gv_only: .asciz ", but only "
+p_gv_stale1: .asciz " A pass exists only for stale status revision(s) "
+p_gv_stale2: .asciz "; report a fresh result for current revision "
+p_gv_reason: .asciz "reason"
+p_gv_cur_rev: .asciz "current_status_revision"
+p_gv_stale_revs: .asciz "stale_status_revisions"
+p_gv_stale_reason: .asciz "\"stale_status_revision\""
+p_lit_status_changed: .asciz "status_changed"
+p_lit_events_table: .asciz "events"
+p_lit_gate_history: .asciz "gate_result_history"
 p_in_err1: .asciz "initial status '"
 p_in_err2: .asciz "' is not permitted by the project workflow policy (.beads/policy.yaml workflow.transitions, key 'initial'). Allowed initial statuses: "
 p_io_utf8: .asciz "stream did not contain valid UTF-8"
@@ -15064,7 +15662,7 @@ p_rf_colon: .asciz ": "
 p_rf_name: .asciz "Redirect target must be a .beads or _beads directory: "
 TEXT_LIT p_rf_redirect, "redirect"
 p_rt_routes_jsonl: .asciz "routes.jsonl"
-p_rt_town_json: .asciz "mayor/town.json"
+p_rt_town_json: .ascii "mayor" SEP_S "town.json\0"
 p_rt_und_beads: .asciz "_beads"
 p_same_cmt1: .asciz "issue "
 p_same_cmt2: .asciz ": transition comments and workflow-policy bypasses cannot be attached to a same-status update"

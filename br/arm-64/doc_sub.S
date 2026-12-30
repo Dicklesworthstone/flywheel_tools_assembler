@@ -976,7 +976,7 @@ ds_trim_slashes:
 1:  cbz x2, 2f
     sub x3, x2, #1
     ldrb w4, [x0, x3]
-    cmp w4, #'/'
+    CMP_SEP w4
     b.ne 3f
     mov x2, x3
     b 1b
@@ -1018,7 +1018,7 @@ ds_beads_dir_of:
 1:  cmp x22, x20
     b.hs 5f
     ldrb w9, [x19, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     add x0, x19, x21
     sub x1, x22, x21
@@ -1058,7 +1058,7 @@ ds_split_parent_file:
 1:  cbz x9, 3f
     sub x10, x9, #1
     ldrb w11, [x19, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 2f
     mov x9, x10
     b 1b
@@ -1128,7 +1128,7 @@ ds_walk_beads_dir:
     b.ls 9f
 2:  sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 2b
     cmp x10, #0
     cinc x10, x10, eq
@@ -1150,7 +1150,7 @@ ds_check_basename_beads:
     b.lo 9f
     add x9, x9, x10
     ldurb w11, [x9, #-7]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 9f
     sub x0, x9, #6
     mov x1, #6
@@ -1282,7 +1282,7 @@ FN(doc_discover_beads_with_db)
 
     // cand = derived if abs else cwd/derived
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_ABS x19, w9
     b.ne 21f
     ldp x9, x10, [sp, #80]
     stp x9, x10, [sp, #96]
@@ -1424,7 +1424,7 @@ FN(doc_discover_beads_with_db)
     b 43f
 41: ldp x9, x10, [sp, #112]
     ldrb w11, [x9]
-    cmp w11, #'/'
+    CMP_ABS x9, w11
     b.ne 42f
     // Make NUL-terminated copy of parent
     add x0, sp, #176
@@ -1630,7 +1630,7 @@ FN(doc_check_prefix_flags)
     bl ds_c_len
     mov x26, x0                     // base_len
     ldrb w9, [x25]
-    cmp w9, #'/'
+    CMP_ABS x25, w9
     b.ne 22f
     stp x25, x26, [sp, #80]         // dir = base (already abs)
     b 23f
@@ -4211,7 +4211,7 @@ ds_is_ancestor_path:
     cmp x3, x9
     b.lo 9f
     ldrb w10, [x2, x1]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 9f
     mov x19, x1
     mov x1, x2

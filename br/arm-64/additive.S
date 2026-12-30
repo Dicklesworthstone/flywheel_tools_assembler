@@ -390,7 +390,7 @@ TEXT_LIT ad_algorithm,    "exact-id-additive-create-monotonic-closure-explicit-s
 TEXT_LIT ad_tool_ver,     "0.7.6"
 TEXT_LIT ad_authority,    "terminal_workspace_lock+canonical_database_family_lock+database_inode_lock"
 TEXT_LIT ad_db_auth_tag,  "beads-rust-database-write-authority-v1\0"
-TEXT_LIT ad_lock_pfx,     "/.br-db-write-"
+TEXT_LIT ad_lock_pfx,     SEP_S ".br-db-write-"
 TEXT_LIT ad_lock_sfx,     ".lock"
 TEXT_LIT ad_ext_pfx,      "<external-"
 TEXT_LIT ad_ext_col,      "external:"
@@ -511,7 +511,7 @@ TEXT_LIT ad_pf_t_src,     "SourceWitnessChanged"
 // Error message fragments
 TEXT_LIT ad_e_utf8,       "stream did not contain valid UTF-8"
 TEXT_LIT ad_e_sync_lk,    "Reviewed additive reconciliation cannot start while another sync owns .sync.lock"
-TEXT_LIT ad_s_sync_lk_path, "/.sync.lock\0"
+TEXT_LIT ad_s_sync_lk_path, SEP_S ".sync.lock\0"
 TEXT_LIT ad_e_src_busy1,  "Reviewed reconciliation source "
 TEXT_LIT ad_e_src_busy2,  " is being modified by another process"
 TEXT_LIT ad_e_stale_sha,  "Reviewed additive reconciliation plan SHA-256 is stale or mismatched; rerun the read-only plan and review its complete receipt before applying"
@@ -1798,14 +1798,14 @@ ad_place_of:
     cmp x25, #1
     b.ne 2f
     ldrb w11, [x24]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 2f
     add x9, x9, #1
     sub x10, x10, #1
     stp x9, x10, [x22, #AP_SHOWN]
     b 8f
 2:  ldrb w11, [x9, x25]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 3f
     add x9, x9, x25
     add x9, x9, #1
@@ -1869,6 +1869,12 @@ ad_lock_authority_sha:
     add x1, sp, #48
     bl SYM(out_taken)
     ldp x0, x1, [sp, #48]
+#ifdef OS_WIN
+    mov x2, #ad_db_auth_tag_len
+    add x3, sp, #48
+    bl SYM(lock_key)
+    ldp x0, x1, [sp, #48]
+#endif
     add x2, sp, #64
     bl SYM(add_mg_wt_sha256_hex)
 
@@ -1885,6 +1891,12 @@ ad_lock_authority_sha:
     add x1, sp, #80
     bl SYM(out_taken)
     ldp x0, x1, [sp, #80]
+#ifdef OS_WIN
+    mov x2, #0
+    add x3, sp, #80
+    bl SYM(lock_key)
+    ldp x0, x1, [sp, #80]
+#endif
     mov x2, x21
     bl SYM(add_mg_wt_sha256_hex)
     mov x0, #0
@@ -8052,7 +8064,7 @@ ad_parent_dir:
     b.ls 2f
     sub x11, x10, #1
     ldrb w12, [x9, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 2f
     mov x10, x11
     b 1b
@@ -8061,7 +8073,7 @@ ad_parent_dir:
 3:  cbz x11, 5f
     sub x11, x11, #1
     ldrb w12, [x9, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 3b
     cbnz x11, 4f
     mov x11, #1                     // root is "/"

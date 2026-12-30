@@ -439,7 +439,7 @@ lbl_set_updated_now:
 // lbl_is_valid_br_id(x0 = p, x1 = n) -> x0 = 1 if exact `br` parse_id accepts it, else 0. Leaf.
 // Prefix (before last '-'): len 1..=64, bytes in [a-z0-9_.:#-].
 // Remainder (after last '-'): split by '.'; part 0 len 1..=40 of [a-z0-9]; parts 1.. non-empty decimal <= u32::MAX.
-.p2align 2
+FN(label_id_like)
 lbl_is_valid_br_id:
     cbz x1, .id_no
     // Find last '-'
@@ -1382,6 +1382,34 @@ lbl_change_cb:
     ldp x29, x30, [sp]
     add sp, sp, #464
     ret
+
+// int64_t label_words(void): what `label add` and `label remove` say of their words alone, the labels among them: 0 nothing, the status of an error, or NOT_MINE
+//   x19 LC_CTX
+FN(label_words)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x0, #LC_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    add x1, x19, #LC_LINE
+    bl SYM(line_command)
+    cbnz x0, 8f
+    add x0, x19, #LC_LINE
+    mov w1, #OPT_LABEL
+    add x2, x19, #LC_FLAGS_PTR
+    bl SYM(line_values)
+    str x0, [x19, #LC_NFLAGS]
+    mov x0, #0                      // as with WRF_ARGS
+    mov x1, x19
+    bl lbl_change_cb
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(label_words)
 
 // lbl_cmd_change(x0 = is_add [1 or 0]) -> exit status or NOT_MINE.
 .p2align 2

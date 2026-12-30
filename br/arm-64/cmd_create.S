@@ -11,6 +11,7 @@
 #include "db.h"
 #include "hold.h"
 #include "panel.h"
+#include "capacity.h"
 
 #define C_MOST_TEXT 10485760
 
@@ -71,25 +72,6 @@
 // Policy struct offsets (matching policy.S & api.h)
 #define PCI_HAS_ACTING  56
 #define PCI_SIZE        88
-#define PCM_ID          0
-#define PCM_FROM        16
-#define PCM_TO          32
-#define PCM_TYPE        48
-#define PCM_CUR_ASGN    64
-#define PCM_PROSP_ASGN  80
-#define PCM_SIZE        96
-#define PCC_SET         0
-#define PCC_MOVES       8
-#define PCC_NMOVES      16
-#define PCC_OCC         24
-#define PCC_NOCC        32
-#define PCC_EXEMPTS     40
-#define PCC_NEXEMPTS    48
-#define PCC_ACTOR       56
-#define PCC_HARNESS     72
-#define PCC_SESSION     88
-#define PCC_NOW_SEC     104
-#define PCC_SIZE        112
 
 // File stat masks
 #define C_S_IFMT        0170000
@@ -208,7 +190,9 @@
 #define CC_POLICY       432     // POLICY * (loaded inside write_run callback)
 #define CC_PROB_P12     448     // u64 (max_collision_prob scaled by 10^12, default 250_000_000_000)
 #define CC_HASH_SEEN    456     // u64 (bit 0=min_hash_length, 1=max_hash_length, 2=max_collision_prob)
-#define CC_SIZE         464
+#define CC_WARNS        464     // the soft limits of workflow.capacity that were reached
+#define CC_NWARNS       472     // u64
+#define CC_SIZE         480
 
 // MD_ITEM: parsed markdown issue (224 bytes)
 #define MI_TITLE        0       // STR (16)
@@ -442,6 +426,7 @@ TEXT_LIT c_j_rbrack,        "]"
 TEXT_LIT c_j_lbrack,        "["
 TEXT_LIT c_j_rbrace,        "}"
 TEXT_LIT c_j_rbrace_nl,     "}\n"
+TEXT_LIT c_j_created,       "{\"created\":"
 TEXT_LIT c_j_comma,         ","
 TEXT_LIT c_j_quote,         "\""
 TEXT_LIT c_t_created,       "\xe2\x9c\x93 Created "
@@ -1726,7 +1711,7 @@ c_folder_of_beads:
     b.ls 2f
     sub x9, x22, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x22, x9
     b 1b
@@ -1737,7 +1722,7 @@ c_folder_of_beads:
 3:  cbz x23, 4f
     sub x23, x23, #1
     ldrb w10, [x21, x23]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     mov x24, x23                    // slash_pos
 
@@ -1794,14 +1779,14 @@ c_folder_of_beads:
     b.ls 7f
     sub x10, x9, #1
     ldrb w11, [x21, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 7f
     mov x9, x10
     b 6b
 7:  cmp x9, #1
     b.ne 72f
     ldrb w10, [x21]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 72f
     // Root "/" has no basename -> fallback "."
     ADDR x11, c_s_dot
@@ -1813,7 +1798,7 @@ c_folder_of_beads:
 73: cbz x10, 74f
     sub x10, x10, #1
     ldrb w11, [x21, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 73b
     add x10, x10, #1
 74: add x11, x21, x10
@@ -4122,7 +4107,7 @@ c_check_single_capacity:
     ldp x9, x10, [x22, #CV_TYPE_NORM]
     stp x9, x10, [sp, #(144 + PCM_TYPE)]
     ldp x9, x10, [x22, #CV_ASSIGNEE]
-    stp x9, x10, [sp, #(144 + PCM_PROSP_ASGN)]
+    stp x9, x10, [sp, #(144 + PCM_PRO_ASGN)]
 
     ldr x9, [x19, #WC_SET]
     str x9, [sp, #(240 + PCC_SET)]
@@ -4150,15 +4135,45 @@ c_check_single_capacity:
     add x3, sp, #360
     bl SYM(policy_check_capacity)
     cbnz x0, 99f
-    ldr x9, [sp, #360]              // nwarns
-    cbnz x9, 95f                    // soft warnings wrap output JSON -> NOT_MINE for now
-    mov x0, #0
+    ldr x9, [x20, #CC_FLAGS]
+    tbnz x9, #CB_IS_Q, 80f          // br never asks for them there
+    ldp x10, x11, [sp, #352]
+    stp x10, x11, [x20, #CC_WARNS]
+    cbz x11, 80f
+    tst x9, #((1 << CB_IS_JSON) | (1 << CB_IS_QUIET))
+    b.ne 80f
+    bl SYM(rich_mode)               // asked again for the answer, when it's too late to refuse
+    tbnz x0, #63, 95f
+    cbz x0, 80f
+    bl SYM(rich_width)
+    tbnz x0, #63, 95f
+80: mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
 99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #464
+    ret
+
+// c_say_limits(x0 = const C_CTX *cc): the soft limits that were reached, behind the lines of the answer
+.p2align 2
+c_say_limits:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #CC_NWARNS]
+    cbz x9, 1f
+    ldr x9, [x19, #CC_FLAGS]
+    tst x9, #((1 << CB_IS_JSON) | (1 << CB_IS_QUIET))
+    b.ne 1f
+    bl SYM(rich_mode)
+    mov x2, x0
+    ldp x0, x1, [x19, #CC_WARNS]
+    bl SYM(capacity_say)
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // c_single_cb(x0 = WRITE_CTX *wc, x1 = void *more [C_CTX *cc]):
@@ -5428,7 +5443,7 @@ c_is_md_ext:
 1:  cbz x21, 2f
     sub x21, x21, #1
     ldrb w9, [x19, x21]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     add x21, x21, #1
 2:  // Find last '.' strictly after x21 (Rust Path::extension: ".md" has no extension)
@@ -5472,7 +5487,7 @@ c_has_dotdot:
 1:  cmp x3, x1
     b.hs 4f
     ldrb w4, [x0, x3]
-    cmp w4, #'/'
+    CMP_SEP w4
     b.ne 3f
     sub x5, x3, x2
     cmp x5, #2
@@ -9567,13 +9582,32 @@ FN(cmd_create)
     ADDR x0, c_t_nl
     mov x1, #1
     bl SYM(out_bytes)
+    mov x0, x19
+    bl c_say_limits
     mov x0, #0
     b .cc_ret
 
 80: tbz x22, #CB_IS_JSON, 82f
+    ldr x9, [x19, #CC_NWARNS]
+    cbz x9, 801f
+    ADDR x0, c_j_created            // with something to add, the issue becomes a member
+    mov x1, #c_j_created_len
+    bl SYM(out_bytes)
+801:
     mov x0, x19
     ubfx x1, x22, #CB_IS_DRY, #1
     bl c_emit_single_json
+    ldp x0, x1, [x19, #CC_WARNS]
+    cbz x1, 802f
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_OUT_LEN]
+    sub x10, x10, #1                // its new line stands behind the object
+    str x10, [x9, #CTX_OUT_LEN]
+    bl SYM(capacity_json)
+    ADDR x0, c_j_rbrace_nl
+    mov x1, #c_j_rbrace_nl_len
+    bl SYM(out_bytes)
+802:
     mov x0, #0
     b .cc_ret
 
@@ -9607,6 +9641,8 @@ FN(cmd_create)
     ADDR x0, c_t_nl
     mov x1, #1
     bl SYM(out_bytes)
+    mov x0, x19
+    bl c_say_limits
 85: mov x0, #0
     b .cc_ret
 

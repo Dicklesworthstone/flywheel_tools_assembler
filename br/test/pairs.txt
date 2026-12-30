@@ -6960,3 +6960,140 @@
 --db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --dry-run
 --db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --quiet
 --db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --only x
+@NOCOMMENTS --put '.beads/issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n{"id":"zz-3","title":"C","status":"closed","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","closed_at":"2026-01-02T03:04:05Z","close_reason":"Done"}\n'
+@NOCOMMENTS -- reopen zz-3 --reason Again
+@NOCOMMENTS -- reopen zz-3 --transition-comment y
+@NOCOMMENTS -- reopen zz-3 --reason Again --transition-comment y
+@NOCOMMENTS -- close zz-1 --transition-comment y
+@NOCOMMENTS -- close zz-1 --reason x
+@NOCOMMENTS -- update zz-1 --status in_progress --transition-comment y
+@NOCOMMENTS -- update zz-3 --status open --transition-comment y --title Z
+@NOCOMMENTS -- update zz-1 --title Z --transition-comment y
+@NOCOMMENTS -- defer zz-1 --transition-comment y
+@NOCOMMENTS -- defer zz-1
+@NOCOMMENTS -- comments add zz-1 hi
+@NOCOMMENTS -- comments add zz-1 hi + update zz-1 --title X
+@NOCOMMENTS -- update zz-1 --title X + comments add zz-1 hi
+@NOCOMMENTS -- q Next
+@NOCOMMENTS -- create Next --parent zz-1
+@NOCOMMENTS -- close zz-1 --bypass-policy --bypass-reason why
+@NOCOMMENTS -- delete zz-1
+@NOCOMMENTS -- defer zz-1 + undefer zz-1 --transition-comment y
+@NOCOMMENTS -- epic close-eligible
+
+# A lock that somebody holds, beside a file that can't be used: what br says first
+@HELDJSONLDIR --db --after --gone .beads/issues.jsonl --put .beads/issues.jsonl/x.txt=x --held .beads/.write.lock
+@HELDDBDIR --db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x --held .beads/.write.lock
+@HELDDBSHUT --db --after --mode .beads/beads.db=000 --held .beads/.write.lock
+@HELDDBREADONLY --db --after --mode .beads/beads.db=444 --held .beads/.write.lock
+@HELDJSONLDIR -- sync --reconcile --lock-timeout 200
+@HELDJSONLDIR -- sync --reconcile --no-db --lock-timeout 200
+@HELDDBDIR -- sync --reconcile --dry-run --no-db --lock-timeout 200
+@HELDDBSHUT -- list --lock-timeout 200
+@HELDDBSHUT -- ready --json --lock-timeout 200
+@HELDDBSHUT -- show zz-1 --lock-timeout 200
+@HELDDBSHUT -- audit log zz-1 --lock-timeout 200
+@HELDDBSHUT -- audit summary --lock-timeout 200
+@HELDDBSHUT -- sync --status --lock-timeout 200
+@HELDDBSHUT -- query list --lock-timeout 200
+@HELDDBREADONLY -- config list --lock-timeout 200
+@HELDDBREADONLY -- config get issue_prefix --lock-timeout 200
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x -- sync --reconcile --dry-run --no-db
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x -- sync --reconcile --dry-run --no-db --json
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x --held .beads/.write.lock -- sync --reconcile --dry-run --no-db --json
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x --held .beads/.write.lock -- sync --status --no-db
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x -- sync --status --no-db
+--db --after --gone .beads/beads.db --link .beads/beads.db=other.db --held .beads/.write.lock -- sync --reconcile --dry-run --no-db
+--db --after --gone .beads/beads.db --link .beads/beads.db=other.db -- sync --reconcile --dry-run --no-db
+--db --after --mode .beads/beads.db=000 --held .beads/.write.lock -- sync --reconcile --dry-run --no-db
+--db --after --mode .beads/beads.db=000 -- sync --reconcile --dry-run --no-db
+--db --after --gone .beads/beads.db --link .beads/beads.db=gone.db -- sync --reconcile --dry-run --no-db
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x -- sync --reconcile --dry-run
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x --put .beads/config.yaml='no-db: true' -- sync --reconcile --dry-run
+--db --after --mode .beads/beads.db=444 -- config list
+--db --after --gone .beads/.write.lock --mode .beads/beads.db=444 -- config list
+--db --after --gone .beads/.write.lock --mode .beads/beads.db=444 -- config get issue_prefix --json
+--db --after --gone .beads/.write.lock --mode .beads/beads.db=444 -- info
+--db --after --gone .beads/.write.lock --mode .beads/beads.db=444 -- where
+--db --after --mode .beads/beads.db=444 --held .beads/.write.lock -- info --lock-timeout 200
+--db --after --mode .beads/beads.db=444 --held .beads/.write.lock -- where --json --lock-timeout 200
+--db --after --mode .beads/beads.db=444 --held .beads/.write.lock -- config list --json --lock-timeout 200
+--db --after --gone .beads/issues.jsonl --link .beads/issues.jsonl=other.jsonl --held .beads/.write.lock -- sync --reconcile --lock-timeout 200
+--db --after --gone .beads/issues.jsonl --put .beads/issues.jsonl/x.txt=x --held .beads/.write.lock -- list --lock-timeout 200
+--db --after --gone .beads/issues.jsonl --put .beads/issues.jsonl/x.txt=x --held .beads/.write.lock -- update zz-1 --title X --lock-timeout 200
+--db --after --gone .beads/issues.jsonl --put .beads/issues.jsonl/x.txt=x --held .beads/.write.lock -- sync --flush-only --json --lock-timeout 200
+--db --after --gone .beads/issues.jsonl --put .beads/issues.jsonl/x.txt=x --held .beads/.write.lock -- sync --merge --lock-timeout 200
+--db --after --gone .beads/issues.jsonl --put .beads/issues.jsonl/x.txt=x -- sync --reconcile
+
+# Folders in the place of the database, of issues.jsonl, or of both
+@JSONLDIRALONE --put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put sub/.beads/issues.jsonl/x.txt=x
+@BOTHDIRS --put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put sub/.beads/beads.db/x.txt=x --put sub/.beads/issues.jsonl/x.txt=x
+@DBDIRONLY --db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x
+@DBDIRLOCKED --db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x --held .beads/.write.lock
+@JSONLDIRALONE -- list --allow-stale
+@JSONLDIRALONE -- list
+@JSONLDIRALONE -- list --no-auto-import --allow-stale
+@JSONLDIRALONE -- stats --no-auto-import --json
+@JSONLDIRALONE -- count --no-auto-import
+@JSONLDIRALONE -- update su-1 --title X --no-auto-import
+@JSONLDIRALONE -- comments add su-1 hello --no-auto-import
+@JSONLDIRALONE -- sync --status
+@JSONLDIRALONE -- sync --status --no-db
+@JSONLDIRALONE -- sync --flush-only
+@JSONLDIRALONE -- sync --import-only
+@JSONLDIRALONE -- sync --reconcile
+@BOTHDIRS -- sync --status --no-db
+@BOTHDIRS -- sync --status
+@BOTHDIRS -- sync --status --json --no-db
+@BOTHDIRS -- sync --merge --no-db
+@BOTHDIRS -- sync --flush-only --no-db
+@BOTHDIRS -- sync --import-only --no-db
+@BOTHDIRS -- sync --witness --no-db
+@BOTHDIRS -- sync --reconcile --dry-run
+@BOTHDIRS -- sync --reconcile
+@BOTHDIRS -- sync --reconcile-additive --no-db
+@DBDIRONLY -- sync --reconcile --no-db
+@DBDIRONLY -- sync --reconcile
+@DBDIRONLY -- sync --status --no-db
+@DBDIRLOCKED -- sync --reconcile --no-db --lock-timeout 200
+@DBDIRLOCKED -- sync --reconcile --lock-timeout 200
+@DBDIRLOCKED -- sync --status --no-db --lock-timeout 200
+@DBDIRLOCKED -- sync --merge --no-db --lock-timeout 200
+
+# config set beside what is broken: the warning about an unknown key comes before what the command itself finds, and behind what br's start says
+@CONFIGSETREDIRECT --put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put 'sub/.beads/redirect=no/such/folder\n'
+@CONFIGSETREDIRECT -- config set x y
+@CONFIGSETREDIRECT -- config set x y --json
+@CONFIGSETREDIRECT -- config set x y -q
+@CONFIGSETREDIRECT -- config set issue_prefix y
+@CONFIGSETREDIRECT -- config delete x
+@CONFIGSETREDIRECT -- config get x
+@CONFIGSETREDIRECT -- config set 'a b' y
+@CONFIGSETREDIRECT -- config set x
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x -- config set x y
+--db --after --gone .beads/beads.db --put .beads/beads.db/x.txt=x -- config set x y --no-db
+--db --after --gone .beads/beads.db --link .beads/beads.db=nowhere -- config set x y
+--db --after --mode .beads/beads.db=444 -- config set x y
+--db --after --mode .beads/beads.db=000 -- config set x y --json
+--db --after --held .beads/.write.lock -- config set x y --lock-timeout 200
+--db --after --held .beads/.write.lock -- config set x y --json --lock-timeout 200
+--put '.beads/config.yaml=a: [\n' -- config set x y
+--put '.beads/config.yaml=issue_prefix: 7\n' -- config set x y
+--env BEADS_DIR=nowhere -- config set x y
+--db --after -- config set x y
+--db --after -- config set x y --json
+--db --after --mode .beads=555 -- config set x y
+--db --after --mode .beads/config.yaml=000 -- config set x y
+--db --after --env BEADS_JSONL=../out.jsonl -- config set x y
+--tty 100 --db --after -- config set x y
+--tty 100 --put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put 'sub/.beads/redirect=no/such/folder\n' -- config set x y
+@CONFIGSETREDIRECT -- config set
+@CONFIGSETREDIRECT -- config set a=b
+@CONFIGSETREDIRECT -- config set close_reaso x
+@CONFIGSETREDIRECT -- config set close_reaso x --json
+@CONFIGSETREDIRECT -- config set issue_prefix '!!'
+@CONFIGSETREDIRECT -- config set a b c
+--put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put 'sub/.beads/redirect=../..\n' -- config set x y --no-db
+--put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put 'sub/.beads/redirect=../..\n' -- config set color y
+--put '.beads/redirect=no/such/folder\n' -- config set x y
+--put '.beads/redirect=no/such/folder\n' -- config set issue_prefix y --json

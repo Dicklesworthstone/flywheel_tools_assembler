@@ -116,14 +116,14 @@ pj_leaf:
 1:  cbz x1, 8f
     add x9, x0, x1
     ldrb w10, [x9, #-1]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 2f
     cmp w10, #'.'
     b.ne 3f
     cmp x1, #2
     b.lo 8f
     ldrb w10, [x9, #-2]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3f
 2:  sub x1, x1, #1
     b 1b
@@ -131,7 +131,7 @@ pj_leaf:
     b.lo 8f
     b.eq 4f
     ldrb w10, [x9, #-7]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 8f
 4:  sub x0, x9, #6
     ldrb w10, [x0]
@@ -152,7 +152,7 @@ pj_parent:
     b.ls 3f
     sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 1b
 3:  stp x9, x10, [x1]
     ret

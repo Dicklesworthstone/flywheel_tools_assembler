@@ -56,6 +56,8 @@ int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an exp
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
 int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for a folder that is known, quietly: 1: error_words says why */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
+void setup_opened_says(const STR *path, STR *out); /* "Opened fd for <external-path sha256=..> is not a regular file ..": br's words for a folder that it reads as a file */
+uint64_t setup_says_why(void); /* behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it */
 uint64_t setup_db_folder_gone(void); /* 1 if the folder of the opened tracker's database isn't there */
 uint64_t setup_db_folder_named(void);
 int64_t setup_db_folder_error(const SETUP *setup, uint64_t locks);
@@ -97,6 +99,8 @@ int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br norm
 #define DB_PLACE_EXTERNAL 2
 int64_t setup_config_get(const char *key, STR *out);             /* canonical key lookup in merged 4-layer config; 1 if found, 0 else */
 int64_t setup_no_db(void);                                       /* 1 if config/env/CLI enables no-db */
+uint64_t routes_elsewhere(const SETUP *setup);                    /* 1 if an id of the line leads to another tracker, or if that can't be told */
+uint64_t routes_first_elsewhere(const SETUP *setup);              /* the same for the first one */
 int64_t routes_touched(const SETUP *setup);                    /* 0 if the issue touched last is this tracker's, or none is, else NOT_MINE */
 int64_t touched_id(SETUP *setup, const char **id);             /* 1 and the id in .beads/last-touched, or 0 */
 uint64_t setup_project(uint64_t i, STR *name, STR *path);        /* the i-th project that the configuration names. 1 or 2, or 0 if there is none */
@@ -256,7 +260,7 @@ typedef struct {
 } ROUTE_GROUP;                  /* 40 bytes */
 
 #define PMF_CHECK_GRAPH         1   /* also check S100 workflow.transitions + class_transitions */
-#define PMF_HAS_DB_GATE_HISTORY 2   /* DB holds gate_result_history rows for this issue (returns NOT_MINE if a gate fails) */
+#define PMF_HAS_DB_GATE_HISTORY 2   /* there are rows in gate_result_history: read them in the database that policy_results_in named */
 #define PMF_CHECK_SAME_COMMENT  4   /* reject --transition-comment on same-status update (S101.4) */
 
 /* Loading, warnings, paths & Unicode lowercasing */
@@ -288,7 +292,8 @@ uint64_t policy_has_required_fields(const POLICY *pol);          /* 1 if workflo
 uint64_t policy_gate_rules_for_status(const POLICY *pol, const POLICY_MOVE_CTX *ctx, POLICY_GATE_TRANS **out); /* gate list gated_transitions */
 uint64_t policy_required_gates(const POLICY *pol, const POLICY_MOVE_CTX *ctx, POLICY_GATE_SPEC **out); /* merged specs for from -> to */
 uint64_t policy_gate_spec_satisfied(const POLICY_GATE_SPEC *spec, const POLICY_GATE_VERDICT *verdicts, uint64_t nverdicts); /* 1 or 0 */
-int64_t  policy_check_move(const POLICY *pol, const POLICY_MOVE_CTX *ctx, uint64_t flags, STR **bypassed_out, uint64_t *nbypassed_out); /* 0 ok, 4 POLICY_VIOLATION/VALIDATION, or NOT_MINE */
+void     policy_results_in(DB *db);                               /* where policy_check_move finds what `gate report` stored */
+int64_t  policy_check_move(const POLICY *pol, const POLICY_MOVE_CTX *ctx, uint64_t flags, STR **bypassed_out, uint64_t *nbypassed_out); /* 0 ok, 4 POLICY_VIOLATION/VALIDATION, or NOT_MINE. bypassed: n gates, and behind them n messages */
 
 /* Close policy (S41.10, S101.7, S101.8: close) */
 uint64_t policy_allow_bypass(const POLICY *pol);                 /* 1 if allow_bypass (default 1), 0 if false */
@@ -301,6 +306,12 @@ uint64_t policy_has_capacity(const POLICY *pol);                 /* 1 if workflo
 void     policy_capacity_info(const POLICY *pol, POLICY_CAP_INFO *out); /* rules/providers/scopes for coordination & capacity */
 uint64_t policy_capacity_rows(const POLICY *pol, const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN **rows); /* how full each limit is: how many rows. ctx: capacity_context, and no moves */
 int64_t  policy_check_capacity(const POLICY *pol, const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN **warns_out, uint64_t *nwarns_out); /* 0 ok (+ warns), 4 WORKFLOW_CAPACITY_EXCEEDED, or NOT_MINE */
+void     policy_sort_capacity(const POLICY_CAP_CTX *ctx, POLICY_CAP_WARN *warns, uint64_t count);   /* the order in which `update` says them */
+struct CAPQ;                                                     /* capacity.h */
+int64_t  capacity_check(struct CAPQ *q);                         /* capacity.S: several issues that move to one status. 0, the status of an error, or NOT_MINE */
+void     capacity_say(const POLICY_CAP_WARN *warns, uint64_t count, uint64_t rich);   /* the soft limits that were reached, behind the answer's lines */
+void     capacity_json(const POLICY_CAP_WARN *warns, uint64_t count);   /* ,"warnings":[..] or nothing */
+void     warning_rich(const STR *text);                          /* br's ctx.warning on a terminal */
 
 /* Cross-project routing (routes.jsonl, mayor/town.json) */
 int64_t  routes_load(const SETUP *setup, ROUTES **out);          /* loads/validates local + town routes.jsonl; 0 ok, 7/8 emitted error, or NOT_MINE */
@@ -398,6 +409,7 @@ int64_t toon_answer(uint64_t is_list, uint64_t has_stats);       /* the JSON tha
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
 int64_t db_open(const char *path, DB *out);                      /* the pending database if there is one for this path and nobody has written since */
+int64_t db_witness_fits(const DB *db);                           /* 0 if its word for its schema fits the header's cookie, else NOT_MINE */
 int64_t db_open_image(const char *path, DB *out, const STR *image);   /* image 0: always the file */
 typedef struct PAGER PAGER;
 int64_t pending_set(SETUP *setup, PAGER *pager);                 /* import.S, under the locks: this is the database now, in memory. 0 or NOT_MINE */
@@ -407,6 +419,7 @@ int64_t trees_check(DB *db, uint64_t is_strict);                 /* before a wri
 void fault_keep(int64_t status, uint64_t out_len);               /* errors.S: the error just made (CTX_OUT_LEN before it) is given out if the command ends with NOT_MINE */
 void json_pretty(const uint8_t *p, uint64_t n);                       /* cmd_schema.S: puts sound, compact JSON out with line ends and spaces, as serde_json's to_string_pretty */
 void out_taken(uint64_t out_len, STR *text);                     /* errors.S: what was put out since then, as a text of its own */
+int64_t omitted_ids_read(const STR *raw, STR *out);             /* import.S: the ids of the metadata row import_omitted_ids, {STR *, how many}. 0, or NOT_MINE where br can't read them */
 int64_t jsonl_full_path(const SETUP *setup, STR *out);           /* import.S: issues.jsonl as br's errors say it: BEADS_JSONL as it's spelled, else with the whole name of its folder. 0 or NOT_MINE */
 int64_t autosync_skips(const SETUP *setup);                      /* autosync.S: 1 if .sync.lock is somebody else's, so that `br` leaves its import out */
 int64_t autosync_due(void);                                      /* autosync.S: 1 if `br` looks at issues.jsonl at the start of this command */
@@ -448,6 +461,10 @@ int64_t sys_pwrite(int64_t fd, const void *p, uint64_t n, uint64_t at);
 int64_t sys_realpath(const char *path, char out[1024]);          /* macOS only: 0 or -errno */
 int64_t sys_getcwd(char *p, uint64_t cap);                       /* Linux only: length with the NUL, or -errno */
 int64_t sys_flock(int64_t fd, uint64_t how);                     /* LOCK_*. With LOCK_NB: -EWOULDBLOCK if somebody has it */
+#ifdef OS_WIN
+void lock_key(const uint8_t *p, uint64_t n, uint64_t tag, STR *out);            /* `tag` bytes as they are, and the whole path behind them as br hashes it on Windows: UTF-16, \\?\C:\.. */
+void lock_sha256(const uint8_t *p, uint64_t n, uint8_t *digest, uint64_t tag);  /* its SHA-256. LOCK_SHA256 in asm.h */
+#endif
 int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   /* fcntl(F_SETLK) on bytes, as SQLite does: F_RDLCK, F_WRLCK, F_UNLCK. Doesn't wait. On macOS it and a flock of the same file see each other */
 int64_t sys_readlink(const char *path, char *p, uint64_t cap);
 int64_t sys_symlink(const char *target, const char *linkpath);
@@ -456,7 +473,9 @@ int64_t sys_getpid(void);
 int64_t line_id(const uint8_t *p, uint64_t n, STR *id);              /* export.S: the id of a line of issues.jsonl, as it stands there. 0 or NOT_MINE */
 void stamp_text(const DATE *when, uint8_t out[25]);               /* file.S: YYYYMMDD_HHMMSS_NNNNNNNNN, as in the names of copies */
 int64_t sys_sleep(uint64_t milliseconds);
+int64_t sys_rows(int64_t fd);                                    /* and how high: 0 or less if nobody knows */
 int64_t sys_columns(int64_t fd);                                 /* how wide the terminal is, 0 and up */
+uint64_t sys_error_text(int64_t error, STR *out);                 /* Windows: what the system says of its last error of this kind, and its own number; 0 if it has no words */
 int64_t sys_random(void *p, uint64_t n);                         /* n up to 256 */
 
 /* ---- Writing. The order of a write command (write.S):
@@ -473,6 +492,12 @@ void hold_drop(HOLD *hold);
 int64_t file_setup_fault(SETUP *setup, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra); /* preflight lock/folder/recovery fault via fault_keep; 1 if kept, 0 if untouched */
 int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readable regular orphan DB sidecars to .br_recovery/<name>.orphaned-sidecar when DB is absent; 0 ok, -1 if .br_recovery blocks */
 int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg); /* 1 + "Configuration error: ..." if .br-jsonl-write-*.lock is unsafe/unwritable, else 0 */
+int64_t file_db_unreadable(const SETUP *setup, STR *out_msg); /* 1 if beads.db is there and may not be read. out_msg: the engine's words, or 0 */
+int64_t file_db_passed(SETUP *setup); /* info, where: 1 if so, and br's warning is out. 0, NOT_MINE */
+int64_t file_db_shut(const SETUP *setup, STR *out_msg); /* 1 + br's words if beads.db is a plain file that can't be opened to be written */
+int64_t file_dead_link_out(const SETUP *setup, STR out[2]); /* bits: issues.jsonl is a link that leads nowhere, and out of .beads: 1 as it's written, 2 without . and .., 4 not sure of the first */
+int64_t path_lexical(const STR *in, STR *out); /* the path without . and ..; 1 if a .. stood above the root */
+int64_t file_odd_db_says(const SETUP *setup, STR *out); /* the same, but with the engine's words: "Sync conflict: Cannot inspect .." */
 int64_t file_check_db_leaf_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if the database isn't a plain file, else 0 */
 int64_t file_shut_reads(const SETUP *setup, uint64_t locks);     /* file.S: 1 if a command that writes nothing goes on in a folder that nobody may write in */
 int64_t file_leaf_refused(const STR *folder, const STR *db, STR *said); /* 1 + br's message if no file stands in the database's place, else 0 */
@@ -494,6 +519,7 @@ void cache_folder(const STR *beads_dir, STR *out);
 int64_t file_folders(char *path);
 void touched_path(const SETUP *setup, STR *out);
 void touched_read(const SETUP *setup, STR *id, STR *actor);
+void touched_read_there(const SETUP *setup, STR *id, STR *actor);
 
 /* btree.S: lane 4. PG_* are in include/page.h, which lane 4 writes. Pages are read where they are mapped; the first change copies one. */
 typedef struct PAGER PAGER;
@@ -676,7 +702,6 @@ typedef struct COL COL;
 typedef struct TABLE TABLE;
 int64_t rich_mode(void);                                         /* 0 plain text, 1 panels without colors, 2 panels with colors, or NOT_MINE */
 int64_t rich_width(void);                                        /* the terminal's columns, 0 and up, 80 if nobody knows, or NOT_MINE. Ask before anything is written */
-uint64_t style_link(const uint8_t *url, uint64_t n);             /* registers an OSC-8 hyperlink url and returns its style bits (bits 24..39) */
 void out_styled(uint64_t style, const uint8_t *p, uint64_t n);
 void out_spaces(uint64_t n);
 TXT *txt_new(uint64_t base);                                     /* an empty text, with a style under all of it */
@@ -833,6 +858,7 @@ void run_keep(void *place, uint64_t n);                          /* what stands 
 uint8_t *run_state(void);                                        /* a copy of all that the program knows now, but for the arena */
 void run_from(const uint8_t *state);                             /* and back to it */
 void run_over(void);
+uint64_t read_would_lock(void);                                  /* 1 if br holds the own .write.lock from the start on for this reading command */
 void run_fresh(uint64_t elsewhere);                              /* as before the command's first run. elsewhere: for another tracker, whose locks this program doesn't hold */
 int64_t command_again(void);                                     /* main.S, for a command that ends with NOT_MINE behind read_again: -2 if it has to run once more, NOT_MINE, or a status */
 void changes_done(void);                                         /* what the command has changed so far is whole in itself (an old database, rebuilt): it may begin anew after it */
@@ -917,6 +943,13 @@ int64_t change_close_metadata(CHANGE *change, const STR *issue_id, const STR *re
 const uint8_t *json_pass(const uint8_t *p, const uint8_t *end);                  /* behind a JSON value as serde passes over it, or 0 */
 const uint8_t *json_skip(const uint8_t *p, const uint8_t *end, uint64_t open);   /* behind one that serde_json::Value takes, or 0 */
 int64_t nodb_refused(SETUP *setup, const STR *file, uint64_t locked);             /* import.S: with --no-db, keeps what br says of a file that jsonl_read refused. NOT_MINE */
+void bars_read(const STR *file);
+void bars_opened(uint64_t finished, uint64_t records);           /* bars.S: with --no-db so many of the import's three bars are finished */
+void bars_imported(uint64_t finished, uint64_t records);         /* the same for the import that `sync` was asked for */
+void bars_repaired(uint64_t records);                            /* and that of `doctor --repair` */
+void bars_exported(uint64_t issues);                             /* `sync` has written issues.jsonl */
+void bars_again(void);                                           /* and br has opened that storage once more */
+void bars_out(void);                                             /* main.S: they are drawn, if there is a terminal */
 int64_t jsonl_no_value(void);                 /* not 0 if the last jsonl_read met a line with IB_NO_VALUE */
 int64_t jsonl_seq_full(void);                                    /* 1 if the last jsonl_read met a comment's id at the end of the numbers */
 
@@ -950,6 +983,23 @@ typedef struct PART PART;
 int64_t parts_ask(const SETUP *local, const char *const *words, uint64_t nwords, int64_t (*handler)(void), uint64_t before);
                                                                  /* 0: all ids are the line's own tracker's. PARTS_DONE | status: the command has run, once for each
                                                                   * tracker, and its answer is in CTX. Or NOT_MINE */
+/* elsewhere.S: a command whose ids all lead to one other tracker runs there, as if it had been given in that folder */
+int64_t elsewhere_try(void);                                     /* main.S, behind a NOT_MINE: READ_AGAIN if the command has to run once more, for that tracker; a status; or NOT_MINE */
+uint64_t elsewhere_first(void);                                  /* for a command whose own tracker br leaves alone where its id leads elsewhere: 1 if it does */
+uint64_t elsewhere_gated(void);                                  /* 1 if such a run neither imports nor exports */
+int64_t elsewhere_locks(const SETUP *setup);                     /* setup.S: br's locks there for a command that only looks, with --no-db. 0, a status, or NOT_MINE */
+void elsewhere_hush(void);                                       /* main.S: nothing of a pending merge is said of the other tracker */
+int64_t label_words(void);                                       /* what label add and remove say of their words alone: 0, a status, or NOT_MINE */
+const char *elsewhere_dir(void);                                 /* its folder in such a run, else 0 */
+int64_t elsewhere_touched(STR *id, STR *actor);                  /* 1 with what the line's own last-touched says, in such a run, else 0 */
+void elsewhere_settle(uint64_t status);                                     /* main.S: what the line's own tracker still has to write */
+int64_t part_busy(const char *dir);                              /* parts.S: br's error for a command that came to nothing in that tracker, or NOT_MINE */
+int64_t part_says_busy(const char *dir);                         /* parts.S: hold_take's error as br words it for that tracker */
+void text_more(STR *text, const uint8_t *p, uint64_t n);         /* parts.S: p goes behind the text, in a new place */
+int64_t elsewhere_place(STR *path, STR *actor);                  /* 1 with the line's own last-touched and who writes there, in such a run, else 0 */
+int64_t label_id_like(const uint8_t *p, uint64_t n);             /* cmd_label.S: 1 if br's parse_id takes it for an id */
+void touched_actor(SETUP *setup, STR *actor);                    /* file.S: whom last_touched writes down */
+uint64_t mend_due(void);                                         /* mend.S: 1 if mend_settle would write something */
 PART *part_now(void);                                            /* in such a run: the part that it is for. Else 0 */
 PART *part_running(void);                                        /* the same, but also if the whole command is one part (projects.S) */
 int64_t setup_can_lock(SETUP *setup);                             /* 0 if br gets its locks on this other tracker, 1 if not, or NOT_MINE; they're let go */
@@ -960,6 +1010,8 @@ int64_t parts_alone(PART *part, int64_t (*handler)(void));       /* the whole co
 void part_may_lead(void);                                       /* an id of the line may belong to another tracker */
 uint64_t part_leads(void);                                       /* 1 behind that */
 uint64_t part_gated(STR *said);                                  /* 1 if br's main has said that a sync merge is or may be pending */
+void part_hush(STR *text);                                       /* without the lines about a merge that is or may be pending */
+void part_gate_lines(STR *text);                                /* parts.S: only the lines of it that br's main says of the line's own tracker, before the command begins */
 uint64_t part_no_sync(void);                                     /* 1 if this run neither imports nor exports, since br has turned that off */
 
 /* projects.S: links to external:PROJECT:CAPABILITY, where the configuration names PROJECT's folder */

@@ -2457,6 +2457,10 @@ ex_omitted_json:
     bl SYM(tree_walk)
     tbnz x0, #63, .Leoj_bad
     cbz x0, .Leoj_ok                // absent -> empty set
+    add x0, sp, #(48 + EM_VAL)
+    add x1, sp, #96
+    bl SYM(omitted_ids_read)
+    cbnz x0, .Leoj_bad
     ldp x0, x1, [sp, #(48 + EM_VAL)]
     add x2, sp, #96
     add x3, sp, #128

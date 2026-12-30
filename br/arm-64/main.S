@@ -168,8 +168,16 @@ FN(br_main)
     cmn x0, #2                      // READ_AGAIN
     b.eq 41b
     cmn x0, #1
+    b.ne 42f
+    bl SYM(elsewhere_try)           // its ids may be another tracker's
+    cmn x0, #2
+    b.eq 41b
+    cmn x0, #1
     b.eq 8f
     mov x20, x0
+    mov x21, #0
+    b 45f
+42: mov x20, x0
 45: bl SYM(toon_finish)             // --format toon, for all commands
     cbnz x0, 8f
     cbz x21, 46f
@@ -202,12 +210,15 @@ FN(br_main)
     mov x20, x0
     mov x21, #0
     b 45b
-5:  ADDR x9, SYM(g_notice)
+5:  mov x0, x20
+    bl SYM(elsewhere_settle)
+    ADDR x9, SYM(g_notice)
     ldp x1, x2, [x9]
     cbz x2, 55f
     mov x0, #2
     bl SYM(write_all)
-55: ADDR x9, SYM(note_first)
+55: bl SYM(bars_out)
+    ADDR x9, SYM(note_first)
     ldr x9, [x9]
     cbz x9, 6f
     ldp x1, x2, [x19, #CTX_NOTE]
@@ -262,12 +273,14 @@ FN(command_ends)
     ADDR x19, SYM(g_ctx)
     ldr x20, [x19, #CTX_FAULT]
     cbz x20, 1f
+    ldp x0, x1, [x20, #FT_NOTE]
+    stp x0, x1, [x19, #CTX_NOTE]
+    bl SYM(elsewhere_hush)
     ADDR x9, SYM(g_notice)
     ldp x1, x2, [x9]
     mov x0, #2
     bl SYM(write_all)
-    ldp x0, x1, [x20, #FT_NOTE]
-    stp x0, x1, [x19, #CTX_NOTE]
+    bl SYM(bars_out)
     ldp x0, x1, [x20, #FT_OUT]
     ldr x2, [x20, #FT_STATUS]
     mov x3, #0

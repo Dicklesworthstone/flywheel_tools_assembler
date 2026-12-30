@@ -101,6 +101,22 @@ FN(sys_columns)
     leave
     ret
 END(sys_columns)
+// sys_rows(fd): and how many rows
+FN(sys_rows)
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    lea rdx, [rbp - 8]
+    mov esi, 0x40087468
+    xor eax, eax
+    call _ioctl
+    xor ecx, ecx
+    cmp eax, -1
+    movzx eax, word ptr [rbp - 8]
+    cmove eax, ecx
+    leave
+    ret
+END(sys_rows)
 // sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
 FN(sys_entries)
     push rbp
@@ -480,6 +496,19 @@ FN(sys_columns)
     add rsp, 24
     ret
 END(sys_columns)
+// sys_rows(fd): and how many rows
+FN(sys_rows)
+    sub rsp, 24
+    mov esi, 0x5413
+    mov rdx, rsp
+    mov eax, NR_ioctl
+    syscall
+    movzx ecx, word ptr [rsp]
+    test rax, rax
+    cmove rax, rcx
+    add rsp, 24
+    ret
+END(sys_rows)
 // sys_entries(fd, buf, cap): the next entries of a folder (DE_*), how many bytes, 0 at the end
 FN(sys_entries)
     CALL_KERNEL NR_getdents64

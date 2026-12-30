@@ -326,6 +326,7 @@
 #define MG_NORM_IDS      272    // M_VEC of STR (24)
 #define MG_CHANGED_IDS   296    // M_VEC of STR (24)
 #define MG_SRC_RAW_RECS  320    // M_VEC of M_REC * (24)
+#define MG_FRESH         344    // PAGER * of a database that wasn't there, until it is written
 #define MG_SIZE          352
 
 .macro MG_LOAD_MODE dst, base
@@ -348,8 +349,8 @@
 .endm
 
 RODATA
-mg_suf_base:          .asciz "/beads.base.jsonl"
-mg_suf_jlock_pfx:     .asciz "/.br-jsonl-write-"
+mg_suf_base:          .ascii SEP_S "beads.base.jsonl\0"
+mg_suf_jlock_pfx:     .ascii SEP_S ".br-jsonl-write-\0"
 mg_suf_lock_ext:      .asciz ".lock"
 mg_auth_jsonl_v1:     .ascii "beads-rust-jsonl-write-authority-v1\0"
 mg_s_br:              .ascii "br"
@@ -390,11 +391,11 @@ mg_env_beads_db:      .asciz "BEADS_DB="
 mg_env_beads_jsonl:   .asciz "BEADS_JSONL="
 mg_env_beads_cache:   .asciz "BEADS_CACHE_DIR="
 mg_s_beads_dir:       .asciz ".beads"
-mg_s_beads_db:        .asciz ".beads/beads.db"
-mg_s_beads_jsonl:     .asciz ".beads/issues.jsonl"
-mg_s_beads_redir:     .asciz ".beads/redirect"
-mg_s_beads_meta:      .asciz ".beads/metadata.json"
-mg_s_beads_cfg:       .asciz ".beads/config.yaml"
+mg_s_beads_db:        .ascii ".beads" SEP_S "beads.db\0"
+mg_s_beads_jsonl:     .ascii ".beads" SEP_S "issues.jsonl\0"
+mg_s_beads_redir:     .ascii ".beads" SEP_S "redirect\0"
+mg_s_beads_meta:      .ascii ".beads" SEP_S "metadata.json\0"
+mg_s_beads_cfg:       .ascii ".beads" SEP_S "config.yaml\0"
 mg_s_bd:              .asciz "bd"
 mg_s_ipfx_pat:        .ascii "issue_prefix:"
 mg_ck_issue_pfx:      .asciz "issue_prefix"
@@ -821,8 +822,12 @@ TEXT_LIT mg_ij_c_cat,       ",\"created_at\":"
 mg_hex_digits:              .ascii "0123456789abcdef"
 
 // Reconcile-additive strings
-mg_suf_issues_j:            .asciz "/issues.jsonl"
+mg_suf_issues_j:            .ascii SEP_S "issues.jsonl\0"
 TEXT_LIT mg_ra_role_db,     "database-authority"
+TEXT_LIT mg_ra_role_dbf,    "database"
+TEXT_LIT mg_ra_err_opendb,  "Could not open reviewed database "
+TEXT_LIT mg_ra_err_opensrc, "Could not open additive reconciliation source "
+TEXT_LIT mg_ra_err_eacces,  ": Permission denied (os error 13)"
 TEXT_LIT mg_ra_role_src,    "source"
 TEXT_LIT mg_ra_role_ws,     "reviewed-workspace"
 TEXT_LIT mg_ra_err_out1,    "Reviewed database path "
@@ -847,8 +852,8 @@ TEXT_LIT mg_rc_w_aged2,     " and explicitly read-only invocations never upgrade
 TEXT_LIT mg_rc_w_aged3,     ". This read-only command reads issues.jsonl directly instead (as with --no-db).\n"
 TEXT_LIT mg_rc_w_heal1,     "br: tracker database was on schema "
 TEXT_LIT mg_rc_w_heal2,     " (this br uses 19); rebuilt it from the JSONL \xe2\x80\x94 backup at "
-TEXT_LIT mg_rc_s_brrec,     "/.br_recovery"
-TEXT_LIT mg_rc_s_bak_pfx,   "/beads.db.schema-"
+TEXT_LIT mg_rc_s_brrec,     SEP_S ".br_recovery"
+TEXT_LIT mg_rc_s_bak_pfx,   SEP_S "beads.db.schema-"
 TEXT_LIT mg_rc_s_bak_suf,   ".bak"
 TEXT_LIT mg_pm_w_t1,        "warning: pending sync merge is "
 TEXT_LIT mg_pm_w_t2,        " (phase=unknown, receipt=unvalidated): "
@@ -2894,7 +2899,7 @@ mg_jsonl_lock_path:
     sub x1, x0, x22
     mov x0, x22
     add x2, sp, #64
-    bl SYM(sha256)
+    LOCK_SHA256 #36
     add x0, sp, #64
     add x1, sp, #96
     bl SYM(hex32)
@@ -10511,62 +10516,13 @@ mg_apply_and_commit:
     bl SYM(change_metadata)
     cbnz x0, .Lmac_nm
 
-    // 4o. Commit files: history_keep -> file_put(issues.jsonl) -> file_put(beads.base.jsonl) -> stat metadata -> pager_commit!
-    ldr x9, [x19, #MC_HAS_JSONL]
-    cbz x9, 71f
-    add x0, x19, #MC_SETUP
-    add x1, x19, #MC_JSONL_RAW
-    add x2, x19, #MC_NOW
-    bl SYM(history_keep)
-    tbnz x0, #63, .Lmac_io
-71: ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
-    ldr x1, [x19, #MC_FINAL_JSONL]
-    ldr x2, [x19, #(MC_FINAL_JSONL + 8)]
-    bl SYM(file_put)
-    tbnz x0, #63, .Lmac_io
-    ldr x0, [x19, #MC_BASE_PATH]
-    ldr x1, [x19, #MC_FINAL_JSONL]
-    ldr x2, [x19, #(MC_FINAL_JSONL + 8)]
-    bl SYM(file_put)
-    tbnz x0, #63, .Lmac_io
-
-    // Stat final issues.jsonl and upsert jsonl_mtime, jsonl_size, jsonl_fast_witness
-    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
-    add x1, sp, #736
-    add x2, sp, #752
-    add x3, sp, #768
-    add x4, sp, #784
-    bl mg_stat_jsonl_meta
-    cbnz x0, 72f
-    ADDR x9, mg_mk_mtime
-    mov x10, #mg_mk_mtime_len
-    str x9, [sp, #800]
-    str x10, [sp, #(800 + 8)]
-    add x0, sp, #208
-    add x1, sp, #800
-    add x2, sp, #752
-    bl SYM(change_metadata)
-    ADDR x9, mg_mk_size
-    mov x10, #mg_mk_size_len
-    str x9, [sp, #800]
-    str x10, [sp, #(800 + 8)]
-    add x0, sp, #208
-    add x1, sp, #800
-    add x2, sp, #768
-    bl SYM(change_metadata)
-    ADDR x9, mg_mk_fast
-    mov x10, #mg_mk_fast_len
-    str x9, [sp, #800]
-    str x10, [sp, #(800 + 8)]
-    add x0, sp, #208
-    add x1, sp, #800
-    add x2, sp, #784
-    bl SYM(change_metadata)
-
-72: ldr x0, [x19, #MC_PAGER]
-    add x1, x19, #MC_SETUP
-    add x2, x19, #MC_HOLD
-    bl SYM(pager_commit)
+    // 4o. Crash-safe commit: history_keep -> pager_commit (DB first!) -> file_put(issues.jsonl)
+    //     -> file_put(beads.base.jsonl) -> stat metadata -> pager_commit (2nd tiny metadata commit).
+    //     Writing DB before JSONL/base prevents 3-way merge from losing peer changes on mid-write kill!
+    mov x0, x19
+    add x1, sp, #208
+    add x2, sp, #736                // const STR *hex64 (jsonl_content_hash)
+    bl mg_commit_crash_safe
     tbnz x0, #63, .Lmac_io
     mov x0, #0
     b .Lmac_ret
@@ -10730,6 +10686,21 @@ mg_resolution_str:
     mov x1, #mg_res_fnewer_len
     ret
 
+// mg_bar(x0 = M_CTX *): issues.jsonl was written from MC_FINAL_ROWS, and br draws that. The wisps don't count
+.p2align 2
+mg_bar:
+    ldr x9, [x0, #(MC_FINAL_ROWS + MV_P)]
+    ldr x10, [x0, #(MC_FINAL_ROWS + MV_N)]
+    mov x0, #0
+    cbz x10, 2f
+1:  ldr x11, [x9], #8
+    ldr w11, [x11, #I_BITS]
+    tst w11, #IB_WISP
+    cinc x0, x0, eq
+    subs x10, x10, #1
+    b.ne 1b
+2:  b SYM(bars_exported)
+
 // mg_emit_merge_result(x0=M_CTX *mc): emits JSON, quiet, rich TTY panel, or plain text (+ stderr collision warnings)
 .p2align 2
 mg_emit_merge_result:
@@ -10744,6 +10715,8 @@ mg_emit_merge_result:
     cbnz x9, .Lmer_json
     ldr x9, [x19, #MC_IS_QUIET]
     cbnz x9, .Lmer_ret
+    mov x0, x19
+    bl mg_bar
 
     // Check rich TTY (skip if env_toon)
     ldr x9, [x19, #MC_ENV_TOON]
@@ -11569,6 +11542,8 @@ mg_run_merge:
     bl SYM(error_jsonl)
     tbnz x0, #63, .Lmm_nm
     cbnz x0, .Lmm_ret
+    add x0, x19, #MC_JSONL_RAW
+    bl SYM(bars_read)
     add x0, x19, #MC_JSONL_RAW
     add x1, x19, #MC_LEFT
     bl mg_parse_merge_side
@@ -14210,6 +14185,9 @@ mg_run_reconcile:
     cbz x0, 105f
     cmn x0, #1
     b.ne .Lmrr_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .Lmrr_nm               // br's words are there
     mov x0, x19
     mov x1, x20
     bl mg_rec_setup_fallback
@@ -14444,10 +14422,9 @@ mg_run_reconcile:
     b 35f
 
 25: // Alone (missing DB, dry-run or live): check/map JSONL first!
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
-    add x2, sp, #224
-    bl SYM(sys_statat)
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, sp, #224
+    bl mg_look_jsonl
     cmn x0, #AT_ENOENT
     b.eq .Lmrr_miss_jsonl
     tbnz x0, #63, .Lmrr_io
@@ -14529,10 +14506,9 @@ mg_run_reconcile:
     bl mg_rec_emit_unusable_prefix
     b .Lmrr_ret
 260: // Map JSONL first
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
-    add x2, sp, #224
-    bl SYM(sys_statat)
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, sp, #224
+    bl mg_look_jsonl
     tbnz x0, #63, .Lmrr_nm          // without the file `br` speaks of the schema, or upgrades it, before it misses the file
     add x9, sp, #224
     MG_LOAD_MODE w10, x9
@@ -14687,10 +14663,9 @@ mg_run_reconcile:
 351: // 4. Stat & map issues.jsonl (if not already mapped by alone/aged!)
     ldr x9, [x19, #MC_HAS_JSONL]
     cbnz x9, 36f
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
-    add x2, sp, #224
-    bl SYM(sys_statat)
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, sp, #224
+    bl mg_look_jsonl
     cmn x0, #AT_ENOENT
     b.eq .Lmrr_miss_jsonl
     tbnz x0, #63, .Lmrr_io
@@ -14707,6 +14682,17 @@ mg_run_reconcile:
     str x9, [x19, #MC_HAS_JSONL]
 
 36: // 5. Validate & parse issues.jsonl (BOM, UTF-8, conflict markers, JSON, dup id, dup external_ref)
+    ldr x9, [x19, #MC_NO_DB]
+    cbz x9, 365f
+    add x0, x19, #MC_JSONL_RAW      // `br` has imported the whole file by then, for a plan, too
+    add x1, x20, #RC_ABS_JSONL
+    mov x2, #JE_CHECK
+    bl SYM(error_jsonl)
+    tbnz x0, #63, .Lmrr_nm
+    cbnz x0, .Lmrr_ret
+    add x0, x19, #MC_JSONL_RAW
+    bl SYM(bars_read)
+365:
     ldp x21, x22, [x19, #MC_JSONL_RAW]
     str x22, [x20, #RC_SIZE_U64]
     // Check UTF-8
@@ -16241,6 +16227,35 @@ mg_wt_emit_text:
     ldp x29, x30, [sp], #64
     ret
 
+// mg_look_jsonl(x0 = path, x1 = stat) -> sys_statat without following a link, but -ENOENT for one that leads nowhere: for br there is no file
+.p2align 2
+mg_look_jsonl:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    mov x2, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    bl SYM(sys_statat)
+    cbnz x0, 9f
+    MG_LOAD_MODE w10, x20
+    and w10, w10, #MG_S_IFMT
+    cmp w10, #0120000
+    b.ne 8f
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
 // mg_run_witness(x0=M_CTX *mc) -> exit status or NOT_MINE
 .p2align 2
 mg_run_witness:
@@ -16288,6 +16303,9 @@ mg_run_witness:
     cbz x0, 25f
     cmn x0, #1
     b.ne .Lmw_ret
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .Lmw_nm                // br's words are there
     // Minimal standard .beads fallback (no locks, read-only!)
     mov x0, #RC_SIZE
     bl SYM(arena_alloc)
@@ -16317,10 +16335,9 @@ mg_run_witness:
     stp x22, x0, [sp, #80]
 
     // Stat issues.jsonl (lstat): absent -> JSONL file not found; non-regular -> Path '...' must be a regular file
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
-    add x2, sp, #448
-    bl SYM(sys_statat)
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    add x1, sp, #448
+    bl mg_look_jsonl
     cmn x0, #AT_ENOENT
     b.eq .Lmw_miss
     tbnz x0, #63, .Lmw_io
@@ -16518,7 +16535,7 @@ mg_mig_parent_of_dir:
 1:  cbz x11, 2f
     sub x11, x11, #1
     ldrb w12, [x9, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 1b
     cbnz x11, 3f
     mov x11, #1                     // parent of "/.beads" is "/"
@@ -16721,6 +16738,26 @@ mg_mig_emit_text:
     ldp x29, x30, [sp], #48
     ret
 
+// mg_mig_keep_fresh(x0 = MIG_CTX *) -> 0, or a negative errno: the empty database that the migration found missing goes to the disk
+.p2align 2
+mg_mig_keep_fresh:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x0, [x19, #MG_FRESH]
+    cbz x0, 9f
+    str xzr, [x19, #MG_FRESH]
+    ldr x9, [x19, #MG_MC]
+    add x1, x9, #MC_SETUP
+    add x2, x9, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, 9f
+    mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // mg_mig_apply_mutation(x0=MIG_CTX *mg) -> 0 ok, >0 err, or NOT_MINE
 // Applies non-noop migration: DB upsert + overwrite col 36 + clear dirty + history + JSONL + base + commit!
 .p2align 2
@@ -16789,7 +16826,22 @@ mg_mig_apply_mutation:
     bl SYM(history_ready)
     cbnz x0, .Lmam_nm
 
-3:  // --no-db? Just export MC_FINAL_ROWS to issues.jsonl + beads.base.jsonl!
+3:  // What is stored anew has to be what the tables take, as for --merge
+    ldr x21, [x19, #(MG_CHANGED + MV_P)]
+    ldr x22, [x19, #(MG_CHANGED + MV_N)]
+    cbz x22, 32f
+31: ldr x9, [x21], #8
+    ldr x10, [x9, #MR_FLAGS]
+    orr x10, x10, #MF_CHANGED
+    str x10, [x9, #MR_FLAGS]
+    subs x22, x22, #1
+    b.ne 31b
+32: mov x0, x20
+    bl mg_validate_unstored
+    cmn x0, #2
+    b.ne .Lmam_ret
+
+    // --no-db? Just export MC_FINAL_ROWS to issues.jsonl + beads.base.jsonl!
     ldr x9, [x20, #MC_NO_DB]
     cbz x9, 4f
     mov x0, x20
@@ -16823,6 +16875,19 @@ mg_mig_apply_mutation:
     b .Lmam_ret
 
 4:  // DB mode: open pager, build IMPORT_PLAN for MG_CHANGED, call change_import, then overwrite col 36!
+    ldr x9, [x19, #MG_FRESH]
+    cbz x9, 405f
+    mov x0, x19
+    bl mg_mig_keep_fresh
+    tbnz x0, #63, .Lmam_io
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x20, #MC_DB]
+    mov x1, x0
+    ldr x0, [x20, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbnz x0, .Lmam_nm
+405:
     ldr x0, [x20, #MC_DB]
     mov w1, #1
     ADDR x2, mg_extra_roots_cb
@@ -17201,59 +17266,12 @@ mg_mig_apply_mutation:
     bl SYM(change_metadata)
     cbnz x0, .Lmam_nm
 
-    // Write history, issues.jsonl, beads.base.jsonl, stat metadata, commit pager!
-    ldr x9, [x20, #MC_HAS_JSONL]
-    cbz x9, 5f
-    add x0, x20, #MC_SETUP
-    add x1, x20, #MC_JSONL_RAW
-    add x2, x20, #MC_NOW
-    bl SYM(history_keep)
-    tbnz x0, #63, .Lmam_io
-5:  ldr x0, [x20, #(MC_SETUP + SU_JSONL)]
-    ldr x1, [x20, #MC_FINAL_JSONL]
-    ldr x2, [x20, #(MC_FINAL_JSONL + 8)]
-    bl SYM(file_put)
-    tbnz x0, #63, .Lmam_io
-    ldr x0, [x20, #MC_BASE_PATH]
-    ldr x1, [x20, #MC_FINAL_JSONL]
-    ldr x2, [x20, #(MC_FINAL_JSONL + 8)]
-    bl SYM(file_put)
-    tbnz x0, #63, .Lmam_io
-    ldr x0, [x20, #(MC_SETUP + SU_JSONL)]
-    add x1, sp, #736
-    add x2, sp, #752
-    add x3, sp, #768
-    add x4, sp, #784
-    bl mg_stat_jsonl_meta
-    cbnz x0, 6f
-    ADDR x9, mg_mk_mtime
-    mov x10, #mg_mk_mtime_len
-    str x9, [sp, #800]
-    str x10, [sp, #808]
-    add x0, sp, #208
-    add x1, sp, #800
-    add x2, sp, #752
-    bl SYM(change_metadata)
-    ADDR x9, mg_mk_size
-    mov x10, #mg_mk_size_len
-    str x9, [sp, #800]
-    str x10, [sp, #808]
-    add x0, sp, #208
-    add x1, sp, #800
-    add x2, sp, #768
-    bl SYM(change_metadata)
-    ADDR x9, mg_mk_fast
-    mov x10, #mg_mk_fast_len
-    str x9, [sp, #800]
-    str x10, [sp, #808]
-    add x0, sp, #208
-    add x1, sp, #800
-    add x2, sp, #784
-    bl SYM(change_metadata)
-6:  ldr x0, [x20, #MC_PAGER]
-    add x1, x20, #MC_SETUP
-    add x2, x20, #MC_HOLD
-    bl SYM(pager_commit)
+    // Crash-safe commit: history_keep -> pager_commit (DB first!) -> file_put(issues.jsonl)
+    // -> file_put(beads.base.jsonl) -> stat metadata -> pager_commit (2nd tiny metadata commit).
+    mov x0, x20
+    add x1, sp, #208
+    add x2, sp, #736                // const STR *hex64 (jsonl_content_hash)
+    bl mg_commit_crash_safe
     tbnz x0, #63, .Lmam_io
     ldp x0, x1, [x19, #MG_PLAN_SHA]
     add x2, x19, #MG_RECEIPT_ID
@@ -17284,6 +17302,110 @@ mg_mig_apply_mutation:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #896
+    ret
+
+// mg_commit_crash_safe(x0 = M_CTX *mc, x1 = CHANGE *ch, x2 = const STR *hex64) -> 0 or -errno
+// Commits merged beads.db BEFORE writing issues.jsonl and beads.base.jsonl so a kill at any
+// point leaves a tracker that re-runs sync --merge without losing either local or peer changes,
+// then updates jsonl_mtime / jsonl_size / jsonl_fast_witness in a second small DB commit.
+.p2align 2
+mg_commit_crash_safe:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #80..95] mtime, [sp, #96..111] size,
+    // [sp, #112..127] fast_witness, [sp, #128..143] meta_key
+    mov x19, x0                     // mc
+    mov x20, x1                     // ch
+    mov x23, x2                     // hex64 STR *
+
+    // 1. Optional history backup of old issues.jsonl (leaves DB, issues.jsonl, base untouched)
+    ldr x9, [x19, #MC_HAS_JSONL]
+    cbz x9, 1f
+    add x0, x19, #MC_SETUP
+    add x1, x19, #MC_JSONL_RAW
+    add x2, x19, #MC_NOW
+    bl SYM(history_keep)
+    tbnz x0, #63, 99f
+
+1:  // 2. Commit merged beads.db FIRST (while holding MC_HOLD locks!)
+    ldr x0, [x19, #MC_PAGER]
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, 99f
+
+    // 3. Atomically replace issues.jsonl and beads.base.jsonl
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    ldr x1, [x19, #MC_FINAL_JSONL]
+    ldr x2, [x19, #(MC_FINAL_JSONL + 8)]
+    bl SYM(file_put)
+    tbnz x0, #63, 99f
+    ldr x0, [x19, #MC_BASE_PATH]
+    ldr x1, [x19, #MC_FINAL_JSONL]
+    ldr x2, [x19, #(MC_FINAL_JSONL + 8)]
+    bl SYM(file_put)
+    tbnz x0, #63, 99f
+
+    // 4. Stat written issues.jsonl and commit jsonl_mtime / jsonl_size / jsonl_fast_witness
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    mov x1, x23                     // const STR *hex64
+    add x2, sp, #80
+    add x3, sp, #96
+    add x4, sp, #112
+    bl mg_stat_jsonl_meta
+    cbnz x0, 90f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // db2
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    mov x1, x21
+    bl SYM(db_open)
+    cbnz x0, 90f
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0                     // pager2
+    mov x0, x21
+    mov x1, x22
+    bl SYM(pager_open)
+    cbnz x0, 90f
+    stp x22, x21, [x20, #CH_PAGER]
+    ADDR x9, mg_mk_mtime
+    mov x10, #mg_mk_mtime_len
+    stp x9, x10, [sp, #128]
+    mov x0, x20
+    add x1, sp, #128
+    add x2, sp, #80
+    bl SYM(change_metadata)
+    cbnz x0, 90f
+    ADDR x9, mg_mk_size
+    mov x10, #mg_mk_size_len
+    stp x9, x10, [sp, #128]
+    mov x0, x20
+    add x1, sp, #128
+    add x2, sp, #96
+    bl SYM(change_metadata)
+    cbnz x0, 90f
+    ADDR x9, mg_mk_fast
+    mov x10, #mg_mk_fast_len
+    stp x9, x10, [sp, #128]
+    mov x0, x20
+    add x1, sp, #128
+    add x2, sp, #112
+    bl SYM(change_metadata)
+    cbnz x0, 90f
+    mov x0, x22
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(pager_commit)
+    tbnz x0, #63, 99f
+90: mov x0, #0
+99: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
     ret
 
 // ============================================================================
@@ -19166,6 +19288,17 @@ mg_run_migrate:
 2:  // Validate issues.jsonl: conflict markers, UTF-8, strict JSON per line!
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 3f
+    ldr x9, [x19, #MC_NO_DB]
+    cbz x9, 205f
+    add x0, x19, #MC_JSONL_RAW      // `br` has imported the whole file by then
+    add x1, x20, #MG_ABS_JSONL
+    mov x2, #JE_CHECK
+    bl SYM(error_jsonl)
+    tbnz x0, #63, .Lmrg_nm
+    cbnz x0, .Lmrg_ret
+    add x0, x19, #MC_JSONL_RAW
+    bl SYM(bars_read)
+205:
     ldp x21, x22, [x19, #MC_JSONL_RAW]
     cbz x22, 3f
     mov x0, x21
@@ -19261,52 +19394,31 @@ mg_run_migrate:
     cbnz x9, 34f
     ldr w9, [x19, #(MC_SETUP + SU_HAS_DB)]
     cbnz w9, 32f
-    // Missing DB: bootstrap fresh DB from issues.jsonl (or empty)
-    ldr x9, [x19, #MC_HAS_JSONL]
-    cbz x9, 31f
-    ldp x9, x10, [x19, #MC_JSONL_RAW]
-    stp x9, x10, [sp, #96]
-    add x0, sp, #96
-    bl SYM(text_trim)
-    ldr x9, [sp, #104]
-    cbz x9, 31f                     // no line in it: br has nothing to import, as without a file
-    add x0, x19, #(MC_SETUP + SU_PREFIX)
-    ldr x1, [x19, #(MC_SETUP + SU_DIR)]
-    add x2, x19, #MC_JSONL_RAW
-    add x3, sp, #96
-    bl SYM(newdb_bootstrap_prefix)
-    cbnz x0, .Lmrg_nm
+    // `br` makes an empty one there, and leaves the import to the command: this one compares, and imports nothing before. It takes the new
+    // one away again if the command fails: mg_mig_keep_fresh writes it
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
-    mov x22, x0
-    add x0, x19, #MC_JSONL_RAW
-    add x1, x19, #MC_NOW
-    add x2, sp, #96
-    add x3, x19, #(MC_SETUP + SU_JSONL)
-    mov x4, x21
-    mov x5, x22
-    mov x6, #0
-    bl SYM(import_build_fresh)
-    cbnz x0, .Lmrg_nm
-    b 315f
-31: mov x0, #PG_SIZE
-    bl SYM(arena_alloc)
-    mov x21, x0
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    mov x22, x0
+    mov x1, x0
     mov x0, x21
-    mov x1, x22
     bl SYM(newdb_fresh)
     cbnz x0, .Lmrg_nm
-315: mov x0, x21
-    add x1, x19, #MC_SETUP
-    add x2, x19, #MC_HOLD
-    bl SYM(pager_commit)
-    tbnz x0, #63, .Lmrg_io
+    mov x0, x21
+    add x1, sp, #96
+    bl SYM(newdb_serialize)
+    cbnz x0, .Lmrg_nm
+    str x21, [x20, #MG_FRESH]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    add x2, sp, #96
+    bl SYM(db_open_image)
+    cbnz x0, .Lmrg_nm
+    b 33f
 32: mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     str x0, [x19, #MC_DB]
@@ -19325,7 +19437,7 @@ mg_run_migrate:
     ldr x0, [x19, #MC_DB]
     add x1, x19, #MC_SETUP
     bl SYM(mend_look)
-    mov x0, x19
+33: mov x0, x19
     ldr x1, [x19, #MC_DB]
     add x2, x19, #MC_LEFT
     add x3, x19, #MC_EPH_IDS
@@ -19647,7 +19759,12 @@ mg_run_migrate:
     add x1, x20, #MG_PLAN_SHA
     bl mg_str_eq_s
     cbnz x0, 65f
-    // Plan token mismatch -> SYNC_CONFLICT!
+    ldr x9, [x19, #MC_HAS_JSONL]
+    cbnz x9, 64f
+    mov x0, x20                     // without an issues.jsonl there was nothing to recover from, and br leaves the new database where it is
+    bl mg_mig_keep_fresh
+    tbnz x0, #63, .Lmrg_io
+64: // Plan token mismatch -> SYNC_CONFLICT!
     ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_mg_err_chg1
@@ -19669,7 +19786,10 @@ mg_run_migrate:
     bl mg_mig_apply_mutation
     cbnz x0, .Lmrg_ret
 
-7:  mov x0, x19
+7:  mov x0, x20
+    bl mg_mig_keep_fresh
+    tbnz x0, #63, .Lmrg_io
+    mov x0, x19
     bl mg_release_locks
     ldr x9, [x19, #MC_IS_JSON]
     cbz x9, 71f
@@ -19679,7 +19799,14 @@ mg_run_migrate:
     b .Lmrg_done
 71: ldr x9, [x19, #MC_IS_QUIET]
     cbnz x9, 72f
-    mov x0, x20
+    ldr x9, [x20, #MG_APPLY]
+    ldr x10, [x20, #MG_NO_OP]
+    cmp x9, #0
+    ccmp x10, #0, #0, ne
+    b.ne 711f                       // a plan, or nothing to do
+    mov x0, x19
+    bl mg_bar
+711: mov x0, x20
     bl mg_mig_emit_text
 72: mov x0, #0
     b .Lmrg_done
@@ -19749,7 +19876,7 @@ mg_is_below:
     cmp x1, x10
     b.ls 8f
     ldrb w11, [x0, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 8f
 1:  cbz x10, 7f
     sub x10, x10, #1
@@ -19868,7 +19995,7 @@ mg_run_rec_add:
     mov x20, x0
     mov x9, x0
 12: ldrb w10, [x9], #1
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 14f
     cbnz w10, 12b
     add x1, sp, #288
@@ -19907,7 +20034,14 @@ mg_run_rec_add:
     add x2, sp, #96
     bl mg_is_below
     cbz x0, .Lmra_db_out
-21: // Empty file (size == 0) -> requires existing current-schema database!
+21: add x0, x19, #MC_SETUP
+    mov x1, #0
+    bl SYM(file_db_unreadable)
+    cbnz x0, .Lmra_db_shut
+    add x0, x19, #MC_SETUP
+    bl SYM(file_beside_shut)
+    cbnz x0, .Lmra_db_shut
+    // Empty file (size == 0) -> requires existing current-schema database!
     ldr x9, [sp, #(288 + STAT_SIZE_OFF)]
     cbz x9, .Lmra_db_schema
     // Try db_open read-only to confirm valid current schema
@@ -19917,8 +20051,16 @@ mg_run_rec_add:
     ldr x0, [x19, #(MC_SETUP + SU_DB)]
     mov x1, x20
     bl SYM(db_open)
+    cbz x0, 22f
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    add x1, sp, #96
+    bl SYM(newdb_schema_version)
     cbnz x0, .Lmra_db_schema
-    ldr w9, [x20, #DB_ROOT_ISSUES]
+    ldr w9, [sp, #96]
+    cmp w9, #19                     // today's schema: something else is wrong with it, and br may read it
+    b.eq .Lmra_nm
+    b .Lmra_db_schema
+22: ldr w9, [x20, #DB_ROOT_ISSUES]
     cbz w9, .Lmra_db_schema
 
     // 3. Inspect issues.jsonl via sys_statat (lstat)
@@ -19938,6 +20080,14 @@ mg_run_rec_add:
     mov w11, #MG_S_IFREG
     cmp w10, w11
     b.ne .Lmra_src_syml
+    ldr x0, [x19, #(MC_SETUP + SU_JSONL)]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #E_ACCES
+    b.eq .Lmra_src_shut
+    tbnz x0, #63, .Lmra_nm
+    bl SYM(sys_close)
     b 4f
 35: ldr x0, [x19, #(MC_SETUP + SU_JSONL)]     // a link that leads nowhere, but not out of the folder, passes br's look at the path
     add x1, sp, #288
@@ -19959,7 +20109,7 @@ mg_run_rec_add:
 36: cbz x0, .Lmra_src_enoent
     sub x0, x0, #1
     ldrb w9, [x20, x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 36b
     b .Lmra_nm
 
@@ -20074,6 +20224,32 @@ mg_run_rec_add:
     mov x3, #mg_ra_role_src_len
     bl mg_ra_emit_desc
     MG_PUT mg_ra_err_pol2
+    b .Lmra_emit_cfg
+
+.Lmra_db_shut:
+    ldr x9, [sp, #224]
+    cbnz x9, .Lmra_nm
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_opendb
+    ldp x0, x1, [sp, #112]
+    ADDR x2, mg_ra_role_dbf
+    mov x3, #mg_ra_role_dbf_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_pol2
+    b .Lmra_emit_cfg
+
+.Lmra_src_shut:
+    ldr x9, [sp, #224]
+    cbnz x9, .Lmra_nm
+    ADDR x21, SYM(g_ctx)
+    ldr x22, [x21, #CTX_OUT_LEN]
+    MG_PUT mg_ra_err_opensrc
+    ldp x0, x1, [sp, #128]
+    ADDR x2, mg_ra_role_src
+    mov x3, #mg_ra_role_src_len
+    bl mg_ra_emit_desc
+    MG_PUT mg_ra_err_eacces
     b .Lmra_emit_cfg
 
 .Lmra_src_enoent:

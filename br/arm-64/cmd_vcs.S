@@ -93,6 +93,13 @@
     bl SYM(out_bytes)
 .endm
 // Puts a text into a STR of VC
+#ifdef OS_WIN
+#define V_ROOT 3           /* how long the shortest whole path is: X:\ */
+#define V_ROOT_SLASH 2     /* and where its separator is */
+#else
+#define V_ROOT 1
+#define V_ROOT_SLASH 0
+#endif
 .macro KEEP at, label
     ADDR x9, \label
     mov x10, #\label\()_len
@@ -145,6 +152,9 @@ TEXT_LIT vw_transform, "git_content_transform_required"
 TEXT_LIT vw_mode, "git_index_mode_unsupported"
 TEXT_LIT vw_metadata, "git_worktree_metadata_unavailable"
 TEXT_LIT vw_changed, "git_worktree_identity_changed"
+#ifdef OS_WIN
+TEXT_LIT vw_no_mode, "git_worktree_mode_unsupported"
+#endif
 
 vc_dot: .asciz "."
 TEXT_LIT vc_dot_git, ".git"
@@ -168,8 +178,14 @@ vc_excluded:
     .byte 15
     .ascii "sync_base.jsonl"
     .byte 0
+#ifdef OS_WIN
+vc_env_tmp: .asciz "TMP="
+vc_env_temp: .asciz "TEMP="
+vc_env_profile: .asciz "USERPROFILE="
+#else
 vc_env_tmpdir: .asciz "TMPDIR="
 vc_slash_tmp: .asciz "/tmp"
+#endif
 TEXT_LIT vc_temp_name, ".tmp"
 vc_letters: .ascii "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"
 
@@ -179,8 +195,13 @@ vg_no_locks: .asciz "--no-optional-locks"
 vg_c: .asciz "-c"
 vg_fsmonitor: .asciz "core.fsmonitor=false"
 vg_untracked: .asciz "core.untrackedCache=false"
+#ifdef OS_WIN
+vg_hooks: .asciz "core.hooksPath=NUL"
+vg_attributes: .asciz "core.attributesFile=NUL"
+#else
 vg_hooks: .asciz "core.hooksPath=/dev/null"
 vg_attributes: .asciz "core.attributesFile=/dev/null"
+#endif
 vg_rev_parse: .asciz "rev-parse"
 vg_inside: .asciz "--is-inside-work-tree"
 vg_show_format: .asciz "--show-object-format"
@@ -224,7 +245,11 @@ vv_pager: .asciz "PAGER="
 vv_gcm: .asciz "GCM_INTERACTIVE=Never"
 vv_language: .asciz "LC_ALL=C"
 vv_no_system: .asciz "GIT_CONFIG_NOSYSTEM=1"
+#ifdef OS_WIN
+vv_global: .asciz "GIT_CONFIG_GLOBAL=NUL"
+#else
 vv_global: .asciz "GIT_CONFIG_GLOBAL=/dev/null"
+#endif
 // Names that git doesn't get from us, whichever letters are large: length, name. And those that are set above
 vc_removed:
     .byte 11
@@ -659,6 +684,28 @@ vc_trim:
     b 3b                            // the first byte is none, so it stops there
 4:  ret
 
+#ifdef OS_WIN
+// vc_slashes(p, n, STR *out): a copy as git writes it, with "/", and a NUL behind it
+vc_slashes:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    bl vc_dup
+    ldp x9, x10, [x19]
+    mov w12, #'/'
+1:  cbz x10, 2f
+    sub x10, x10, #1
+    ldrb w11, [x9, x10]
+    cmp w11, #92
+    b.ne 1b
+    strb w12, [x9, x10]
+    b 1b
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+#endif
+
 // vc_dup(p, n, STR *out): a copy with a NUL behind it
 vc_dup:
     stp x29, x30, [sp, #-48]!
@@ -711,6 +758,18 @@ vc_hashed:
     mov x19, x2
     mov x20, x3
     mov x21, x4
+#ifdef OS_WIN
+    stp x0, x1, [sp, #48]
+    lsl x0, x1, #1
+    add x0, x0, #2
+    bl SYM(arena_alloc)
+    str x0, [sp, #40]
+    ldp x1, x2, [sp, #48]
+    bl SYM(file_win_utf16le)
+    ldr x9, [sp, #40]
+    sub x1, x0, x9
+    mov x0, x9
+#endif
     add x2, sp, #48
     bl vc_hex
     ADDR x9, SYM(g_ctx)
@@ -742,7 +801,7 @@ vc_part:
 1:  cmp x0, x1
     b.hs 8f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     add x0, x0, #1
     b 1b
@@ -751,7 +810,7 @@ vc_part:
     cmp x2, x1
     b.hs 4f
     ldrb w9, [x2]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 3b
 4:  sub x9, x2, x0
     cmp x9, #1
@@ -830,17 +889,17 @@ vc_below:
 
 // vc_cut(p, n) -> x1: n without what doesn't count at its end, slashes and "/."; p begins with a slash: leaf
 vc_cut:
-1:  cmp x1, #1
+1:  cmp x1, #V_ROOT
     b.ls 9f
     sub x9, x1, #1
     ldrb w10, [x0, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 2f
     cmp w10, #'.'
     b.ne 9f
     sub x10, x9, #1
     ldrb w11, [x0, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 9f
 2:  mov x1, x9
     b 1b
@@ -857,12 +916,12 @@ vc_split:
     mov x20, x2
     mov x21, x3
     bl vc_cut
-    cmp x1, #1
+    cmp x1, #V_ROOT
     b.ls 7f
     mov x22, x1
 1:  sub x9, x22, #1                 // it begins with a slash
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 2f
     mov x22, x9
     b 1b
@@ -899,9 +958,13 @@ vc_whole:
     mov x19, x0
     mov x20, x1
     mov x21, x2
+#ifdef OS_WIN
+    cmp x1, #V_ROOT
+    b.lo 1f
+#endif
     cbz x1, 1f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 1f
     bl vc_dup
     b 7f
@@ -1184,7 +1247,7 @@ vc_makes:
     cmp w9, #0
     csel x19, x10, x0, eq
     mov x20, #8
-#ifndef OS_MAC
+#if !defined(OS_MAC) && !defined(OS_WIN)
     mov x0, x19
     NUMBER w1, (O_RDWR | O_CLOEXEC | V_TMPFILE)
     mov x2, #0600
@@ -1257,10 +1320,23 @@ vc_temp:
     mov x19, x0
     ldr x9, [x19, #VC_TEMP]
     cbnz x9, 3f
+#ifdef OS_WIN
+    ADDR x0, vc_env_tmp
+    bl SYM(env_find)
+    cbnz x0, 1f
+    ADDR x0, vc_env_temp
+    bl SYM(env_find)
+    cbnz x0, 1f
+    ADDR x0, vc_env_profile
+    bl SYM(env_find)
+    cbz x0, 2f
+#else
     ADDR x0, vc_env_tmpdir
     bl SYM(env_find)
     cbnz x0, 1f
-#ifdef OS_MAC
+#endif
+#if defined(OS_WIN)
+#elif defined(OS_MAC)
     mov x0, #1                      // the system names one, and that is always there
     b 2f
 #else
@@ -1528,7 +1604,11 @@ vc_repository:
 4:  add x9, x21, x20                // "/.git" behind it, and only ".git" behind "/"
     mov w10, #'/'
     ldrb w11, [x9, #-1]
+#ifdef OS_WIN
+    CMP_SEP w11
+#else
     cmp w11, w10
+#endif
     b.eq 5f
     strb w10, [x9], #1
 5:  ADDR x10, vc_dot_git
@@ -1541,11 +1621,15 @@ vc_repository:
     bl SYM(sys_statat)
     cmn x0, #E_NOENT
     b.ne 8f
+#ifdef OS_WIN
+    cmp x20, #V_ROOT_SLASH
+#else
     cmp x20, #1
+#endif
     b.ls 7f
 6:  sub x20, x20, #1                // the folder above
     ldrb w9, [x21, x20]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 6b
     cmp x20, #0
     cinc x20, x20, eq
@@ -2163,6 +2247,15 @@ vc_worktree:
     cbz x0, 6f
     mov x10, #1                     // modes don't count here
     b 55f
+#ifdef OS_WIN
+51: ldr x9, [x20, #ID_MODE]
+    ldrb w9, [x9, #3]
+    mov x10, #1
+    cmp w9, #'6'
+    b.eq 55f
+    KEEP VC_WHY, vw_no_mode
+    b 7f
+#else
 51: mov x0, #AT_FDCWD
     ldr x1, [x19, #VC_PATH]
     add x2, x19, #VC_STAT_NOW
@@ -2200,6 +2293,7 @@ vc_worktree:
     ldrb w9, [x9, #3]
     cmp w9, w11
     cset x10, eq
+#endif
 55: cbz x10, 57f
     ldp x0, x1, [x19, #VC_BLOB]
     ldp x2, x3, [x20, #ID_NAME]
@@ -2595,8 +2689,10 @@ vc_target:
     mov x1, x2
     bl SYM(k_utf8)
     cbz x0, 6f
+#ifndef OS_WIN
     ldr x9, [x19, #VC_HERE]         // a path that isn't there can have "//" and "/." in it
     cbnz x9, 7f
+#endif
     mov x0, x19
     bl vc_plain_label
     b 7f
@@ -3259,17 +3355,22 @@ vc_scope:
     b.lo 8f
     sub x22, x1, x21
     ldrb w9, [x0, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 8f
     add x9, x22, #1
     add x0, x0, x9
     sub x1, x1, x9
+#ifdef OS_WIN
+    add x2, x19, #VC_TMP
+    bl vc_slashes
+    ldp x0, x1, [x19, #VC_TMP]
+#endif
     mov x2, x20
     sub x3, x21, #1
     bl vc_same
     cbz x0, 8f
     ldr x0, [x19, #VC_WHERE]
-    cmp x22, #0
+    cmp x22, #V_ROOT_SLASH
     cinc x1, x22, eq
     add x2, x19, #VC_TMP
     bl vc_dup
@@ -3396,6 +3497,11 @@ vc_database:
     add x4, x19, #VC_DB
     bl SYM(path_join)
     cbz x0, 8f
+#ifdef OS_WIN
+    ldp x0, x1, [x19, #VC_DB]
+    add x2, x19, #VC_DB
+    bl vc_slashes
+#endif
     ldp x0, x1, [x19, #VC_DB]
     bl SYM(k_utf8)
     cbnz x0, 6f

@@ -144,6 +144,7 @@
 #define WRF_NO_EXPORT 1  // flags of write_run
 #define WRF_EARLY     2
 #define WRF_ARGS      4
+#define WRF_TRIAL     8
 #define SU_SIZE 128
 
 /* g_keep: why the next commit takes the place of the database that is there, so that this is kept in .br_recovery. 0: it is changed */

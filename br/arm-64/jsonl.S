@@ -153,6 +153,7 @@ FN(jsonl_read)
     stp xzr, xzr, [x19, #48]
 
     ldp x20, x21, [x0]              // file.p, file.n
+    mov x26, #0
     cbz x21, .Ljr_ok_empty
     cbz x20, .Ljr_fail
 
@@ -316,6 +317,7 @@ FN(jsonl_read)
     b .Ljr_line_loop
 
 .Ljr_done:
+    ldr x26, [x25, #PS_COUNT]       // all records, with the wisps
     ldr x9, [sp, #176]
     cbz x9, 1f
     mov x0, x25
@@ -330,6 +332,9 @@ FN(jsonl_read)
 .Ljr_ok_empty:
     ldr x9, [sp, #(96 + PS_DUP_CMTS)]
     str x9, [x19, #S_DUP_CMTS]
+    mov x0, #3
+    mov x1, x26
+    bl SYM(bars_opened)
     mov x0, #0
     b .Ljr_ret
 .Ljr_fail:

@@ -61,6 +61,15 @@ FN(path_join)
     ldrb w9, [x21]
     cmp w9, #'/'
     csel x20, xzr, x20, eq
+#ifdef OS_WIN
+    cmp w9, #'\\'
+    csel x20, xzr, x20, eq
+    cmp x22, #2
+    b.lo 1f
+    ldrb w9, [x21, #1]
+    cmp w9, #':'
+    csel x20, xzr, x20, eq
+#endif
 1:  add x0, x20, x22
     add x0, x0, #2
     bl SYM(arena_alloc)
@@ -73,7 +82,13 @@ FN(path_join)
     b.ne 2b
     cmp w10, #'/'
     b.eq 3f
-    mov w10, #'/'
+#ifdef OS_WIN
+    cmp w10, #'\\'
+    b.eq 3f
+    mov w10, #'\\'
+#else
+    mov w10, #SEP
+#endif
     strb w10, [x9], #1
 3:  cbz x22, 5f
 4:  ldrb w10, [x21], #1
@@ -469,12 +484,32 @@ FN(git_root)
     b.eq 4f
 3:  cmp x23, #1                     // one folder up. The root has none above it
     b.ls 7f
-31: sub x23, x23, #1
+#ifdef OS_WIN
+    cmp x23, #3
+    b.hi 31f
+    ldrb w9, [x22, #1]
+    cmp w9, #':'
+    b.eq 7f
+#endif
+31: cbz x23, 7f
+    sub x23, x23, #1
     ldrb w9, [x22, x23]
     cmp w9, #'/'
-    b.ne 31b
-    cmp x23, #0
+    b.eq 32f
+#ifdef OS_WIN
+    cmp w9, #'\\'
+    b.eq 32f
+#endif
+    b 31b
+32: cmp x23, #0
     cinc x23, x23, eq
+#ifdef OS_WIN
+    cmp x23, #2
+    b.ne 1b
+    ldrb w9, [x22, #1]
+    cmp w9, #':'
+    cinc x23, x23, eq
+#endif
     b 1b
 
 4:  stp xzr, xzr, [sp, #80]         // a linked working tree: the file says where its .git is
@@ -532,6 +567,10 @@ END(git_root)
 //   x19 where the next folder begins  x20 the file's name
 #define GP_STAT 48
 FN(git_path)
+#ifdef OS_WIN
+    ADDR x0, gt_git
+    ret
+#else
     sub sp, sp, #(GP_STAT + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -589,6 +628,7 @@ FN(git_path)
     ldp x29, x30, [sp]
     add sp, sp, #(GP_STAT + STAT_STRUCT)
     ret
+#endif
 END(git_path)
 
 // void git_clock(const LINE *line): with --now, which only this port has, git is to have that clock as well: it reads one from its variables.

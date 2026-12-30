@@ -1390,8 +1390,9 @@ rq_open_storage:
     add x1, sp, #64
     mov x2, #0
     bl SYM(error_jsonl)
-    tbnz x0, #63, 15f
-    b .Lros_err
+    tbz x0, #63, .Lros_err
+    add x0, sp, #48
+    bl SYM(bars_read)
 15: ADDR x0, rq_f_no_db
     ADDR x1, rq_e_no_db
     mov x2, #rq_e_no_db_len

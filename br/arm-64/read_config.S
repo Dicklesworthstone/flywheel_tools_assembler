@@ -124,9 +124,9 @@ rc_s_cfg_yaml:      .ascii "config.yaml"
 rc_s_meta_json:     .ascii "metadata.json"
 rc_s_beads_db:      .ascii "beads.db"
 rc_s_issues_jl:     .ascii "issues.jsonl"
-rc_s_usr_beads:     .ascii ".config/beads/config.yaml"
-rc_s_usr_bd:        .ascii ".config/bd/config.yaml"
-rc_s_usr_leg:       .ascii ".beads/config.yaml"
+rc_s_usr_beads:     .ascii ".config" SEP_S "beads" SEP_S "config.yaml"
+rc_s_usr_bd:        .ascii ".config" SEP_S "bd" SEP_S "config.yaml"
+rc_s_usr_leg:       .ascii ".beads" SEP_S "config.yaml"
 
 rc_s_json:          .ascii "json"
 rc_s_toon:          .ascii "toon"
@@ -466,9 +466,9 @@ rc_path_join:
     // Add '/' if dir didn't end with '/'
     sub x10, x9, #1
     ldrb w11, [x24, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 2f
-    mov w11, #'/'
+    mov w11, #SEP
     strb w11, [x24, x9]
     add x9, x9, #1
 2:  cbz x22, 3f
@@ -846,7 +846,7 @@ rc_detect_no_tracker:
     sub x9, x20, #1
 81: cbz x9, 82f
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 83f
     sub x9, x9, #1
     b 81b
@@ -889,14 +889,14 @@ rc_canon_path_lossy:
 1:  cbz x22, 5f
     sub x22, x22, #1
     ldrb w9, [x19, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     // Copy parent [0..x22) (or "/" if x22==0)
     add x0, x22, #2
     bl SYM(arena_alloc)
     mov x9, x0
     cbnz x22, 2f
-    mov w10, #'/'
+    mov w10, #SEP
     strb w10, [x9]
     strb wzr, [x9, #1]
     b 3f
@@ -1031,7 +1031,7 @@ rc_discover_light:
     sub x9, x21, #1
 81: cbz x9, 82f
     ldrb w10, [x20, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 83f
     sub x9, x9, #1
     b 81b
@@ -1756,7 +1756,7 @@ rc_folder_exists:
 1:  cbz x20, 7f                     // only a name
     sub x20, x20, #1
     ldrb w9, [x19, x20]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     add x0, x20, #2
     bl SYM(arena_alloc)
@@ -1840,9 +1840,8 @@ rc_probe_db:
     bl SYM(heal_shm_short)
     cbz x0, 05f
     cbnz w20, 8f
-    ADDR x9, SYM(g_notice)
-    ldr x10, [x9, #8]
-    cbnz x10, 03f
+    bl SYM(wal_said_only)
+    cbz x0, 03f
     add x0, x19, #RC_SETUP
     mov x1, #(4 | 8)                // REFUSE_BUSY | REFUSE_WARN_ONLY
     mov x2, #0
@@ -1852,9 +1851,8 @@ rc_probe_db:
 021:
     cbnz w20, 8f                    // under --no-db, ignore unreadable DB cleanly
     // Empty / unreadable / header-corrupt DB -> emit sync_merge_pending_unknown (if heal_startup didn't already) + force RO!
-    ADDR x9, SYM(g_notice)
-    ldr x10, [x9, #8]
-    cbnz x10, 03f
+    bl SYM(wal_said_only)
+    cbz x0, 03f
     ldr x0, [x19, #RC_EFF_DB]
     bl SYM(heal_emit_pm_unknown_for_db)
     cbnz x0, 9f
@@ -3086,6 +3084,39 @@ rc_extract_common_opts:
     ldp x29, x30, [sp], #48
     ret
 
+// rc_load_jsonl(x0=const char *path, x1=STR *out): rc_load_opt_file, where a folder is no file
+.p2align 2
+rc_load_jsonl:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    cbz x0, 1f
+    add x1, sp, #32
+    bl SYM(sys_stat)
+    cbnz x0, 1f
+    add x9, sp, #32
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0040000
+    b.ne 1f
+    stp xzr, xzr, [x20]
+    mov x0, #0
+    b 9f
+1:  mov x0, x19
+    mov x1, x20
+    bl rc_load_opt_file
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
 // rc_load_opt_file(x0=const char *path, x1=STR *out) -> 0 ok (out={0,0} if ENOENT), NOT_MINE on other err
 .p2align 2
 rc_load_opt_file:
@@ -3302,7 +3333,14 @@ FN(cmd_config_path)
     add x2, x19, #RC_BEADS_DIR
     bl rc_canon_path_lossy
     b 2f
-1:  mov x0, x19
+1:  bl SYM(setup_db_folder_gone)
+    cbnz x0, 11f
+    bl SYM(setup_says_why)          // a redirect that leads nowhere
+    cbz x0, 11f
+    add x0, x19, #RC_SETUP
+    bl SYM(setup_open_fault)
+    b .Lccp_nm
+11: mov x0, x19
     bl rc_discover_light
     cbnz x0, .Lccp_nm
 
@@ -3635,7 +3673,7 @@ FN(cmd_config_list)
     cbnz x0, .Lccl_nm
     ldr x0, [x19, #RC_EFF_JSONL]
     add x1, x19, #RC_JSONL_BYTES
-    bl rc_load_opt_file
+    bl rc_load_jsonl
     cbnz x0, .Lccl_nm
 
     // Probe DB config + pending merge / v20 forced-RO check
@@ -3977,7 +4015,7 @@ FN(cmd_config_get)
     cbnz x0, .Lccg_nm
     ldr x0, [x19, #RC_EFF_JSONL]
     add x1, x19, #RC_JSONL_BYTES
-    bl rc_load_opt_file
+    bl rc_load_jsonl
     cbnz x0, .Lccg_nm
 
     mov x0, x19
@@ -4017,21 +4055,14 @@ FN(cmd_config_get)
 
 15: cmp w9, #OM_RICH
     b.ne 30f
-    // Rich TTY: missing key -> error_config (wait: check setting.rt:2018! In Rich mode is_json=true, so value is "" if null? No, check setting_cfg_get_tty!)
-    // Actually in setting.rt:2015: is_json = (mode == Json || mode == Rich), so Rich prints table even if null!
+    cbz x22, .Lccg_not_found
     stp xzr, xzr, [sp, #64]
     str xzr, [sp, #80]
     add x0, sp, #64
     add x1, x19, #RC_RAW_KEY
-    cbnz x22, 16f
-    // Missing key in rich mode -> empty val, default source
-    add x2, sp, #96
-    stp xzr, xzr, [x2]
-    mov x3, #SRC_DEFAULT
-    b 17f
-16: add x2, x22, #CKV_VAL
+    add x2, x22, #CKV_VAL
     ldr x3, [x22, #CKV_SRC]
-17: mov x4, #0
+    mov x4, #0
     bl rc_kvl_put
     ADDR x0, rc_rt_val
     mov x1, #rc_rt_val_len

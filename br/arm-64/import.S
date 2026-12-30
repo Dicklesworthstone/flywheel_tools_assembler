@@ -374,7 +374,7 @@ FN(jsonl_full_path)
     stp x21, x22, [x20]
     cbz x22, 9f
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.eq 8f
     bl SYM(setup_jsonl_named)
     cbz x0, 1f
@@ -387,7 +387,7 @@ FN(jsonl_full_path)
     cmp x22, x24                    // below the tracker's folder?
     b.ls 2f
     ldrb w9, [x21, x24]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     mov x0, x21
     mov x1, x23
@@ -402,7 +402,7 @@ FN(jsonl_full_path)
 3:  cbz x24, 9f
     sub x24, x24, #1
     ldrb w10, [x21, x24]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     cbz x24, 9f
     add x0, x24, #1
@@ -503,6 +503,10 @@ FN(nodb_refused)
     mov x24, x0
     cmn x0, #1
     b.eq 8f
+    ADDR x9, SYM(g_je_scanned)
+    ldr x0, [x9]
+    mov x1, #0
+    bl SYM(bars_opened)
     cbnz x21, 2f
     bl SYM(line_cmd_id)
     cmp x0, #CMD_UPDATE
@@ -575,7 +579,9 @@ imp_bad_file:
     b.eq 12f
     cbz w22, 8f                    // `br` leaves an empty database there
 12: eor w2, w22, #1                 // before it makes a new database, `br` goes over the whole file and says it in other words
-    ubfx x9, x21, #1, #1            // IMPF_REBUILD
+    and x9, x21, #(IMPF_REBUILD | IMPF_RENAME_PREFIX)
+    cmp x9, #IMPF_REBUILD           // with --rename-prefix it doesn't
+    cset x9, eq
     orr w2, w2, w9
     str x2, [sp, #80]
 15: mov x0, x20
@@ -629,7 +635,15 @@ imp_bad_file:
     cbnz x0, 8f
     mov x0, x23
     bl SYM(hold_drop)
-3:  ldr x0, [sp, #88]
+3:  tbnz x21, #2, 30f               // IMPF_RENAME_PREFIX: also with --rebuild
+    ldr x9, [sp, #80]
+    cbnz x9, 31f
+30: tbnz x21, #3, 31f               // IMPF_IS_AUTO
+    ADDR x9, SYM(g_je_scanned)
+    ldr x0, [x9]
+    mov x1, #0
+    bl SYM(bars_imported)
+31: ldr x0, [sp, #88]
     mov x1, x24
     bl SYM(fault_keep)
     b 85f
@@ -657,7 +671,7 @@ imp_notice_old:
 1:  cbz x22, 9f                     // the database's folder
     sub x22, x22, #1
     ldrb w9, [x21, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     cbz x22, 9f
     add x0, x22, #16
@@ -9792,19 +9806,95 @@ imp_is_tombstone:
     mov x2, #9
     b imp_str_eq
 
-// imp_tomb_omitted_keep(x0 = const ISSUE *iss, x1 = const HYD *hy) -> x0:
+#define MP_PREV       848   // STR *, how many: what import_omitted_ids has now
+#define MP_HY         0     // HYD *
+// int64_t omitted_ids_read(const STR *raw, STR *out): the ids that the metadata row import_omitted_ids has, as {STR *, how many}. 0, or NOT_MINE
+// where br can't read that row: it isn't a list of texts, or one of them is blank or there twice. raw has no address if there is no such row
+//   x19 STR *out  x20 JSONV *  x21 how many are left  x22 STR *, the next one
+.p2align 2
+FN(omitted_ids_read)
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = JSONV (24)  [sp, #80] = JSONV_ERR (32), then STR, then TALLY *
+    mov x19, x1
+    stp xzr, xzr, [x19]
+    ldp x0, x1, [x0]
+    cbz x0, 7f
+    cbz x1, 8f
+    add x2, sp, #48
+    add x3, sp, #80
+    bl SYM(jsonv_parse)
+    cbnz x0, 8f
+    ldr x9, [sp, #48]
+    cmp x9, #6                      // JV_ARRAY
+    b.ne 8f
+    ldp x20, x21, [sp, #56]
+    cbz x21, 7f
+    lsl x0, x21, #4
+    bl SYM(arena_alloc)
+    mov x22, x0
+    stp x22, x21, [x19]
+1:  ldr x9, [x20], #8
+    cmp x9, #5                      // JV_STR
+    b.ne 8f
+    ldp x9, x10, [x20], #16
+    stp x9, x10, [x22], #16
+    stp x9, x10, [sp, #80]
+    add x0, sp, #80
+    bl SYM(text_trim)
+    ldr x9, [sp, #88]
+    cbz x9, 8f
+    sub x21, x21, #1
+    cbnz x21, 1b
+    ldp x0, x1, [x19]
+    add x2, sp, #80
+    bl SYM(strs_tally)
+    ldr x9, [x19, #8]
+    cmp x0, x9
+    b.ne 8f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+END(omitted_ids_read)
+
+// imp_omitted_before(x0 = MP *): the ids of import_omitted_ids as it is now, into MP_PREV. 0 or NOT_MINE
+.p2align 2
+imp_omitted_before:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x0, [x19, #MP_HY]
+    add x0, x0, #HY_META
+    ADDR x1, imp_mk_omit
+    mov x2, #imp_mk_omit_len
+    bl imp_kv_find
+    cbz x0, 9f
+    add x0, x0, #KV_V
+    add x1, x19, #MP_PREV
+    bl SYM(omitted_ids_read)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_tomb_omitted_keep(x0 = const ISSUE *iss, x1 = const MP *) -> x0:
 // 1 if tombstone belongs in import_omitted_ids (not expired or already in prev import_omitted_ids),
-// 0 if expired and absent from prev import_omitted_ids, or NOT_MINE (-1) if prev import_omitted_ids is odd.
+// 0 if expired and absent from prev import_omitted_ids.
 // Matches beads_rattle/shell/src/syncrest.rt:3286-3288 + sqlwrite.rt:2467-2485.
 .p2align 2
 imp_tomb_omitted_keep:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
     // [sp, #48] = retention days (u64), [sp, #56..71] = DATE {i64 sec, i64 ns}
     mov x19, x0                     // iss
-    mov x20, x1                     // hy
+    mov x20, x1                     // MP *
     add x0, sp, #48
     bl SYM(setup_retention_days)
     cbz x0, 7f                      // no retention_days configured -> keep
@@ -9836,102 +9926,13 @@ imp_tomb_omitted_keep:
     add x12, x12, x10               // del_0001
     cmp x12, x11
     b.hs 7f                         // del_0001 >= cutoff_0001 -> not expired -> keep
-    // Expired tombstone! Keep ONLY if present in previous HY_META["import_omitted_ids"].
-    add x0, x20, #HY_META
-    ADDR x1, imp_mk_omit
-    mov x2, #imp_mk_omit_len
-    bl imp_kv_find
-    cbz x0, 8f                      // no prev import_omitted_ids -> skip (0)
-    ldp x21, x22, [x0, #KV_V]       // p, n
-    add x22, x21, x22               // end
-1:  cmp x21, x22
-    b.hs 9f
-    ldrb w11, [x21]
-    cmp w11, #' '
-    b.eq 11f
-    cmp w11, #'\t'
-    b.eq 11f
-    cmp w11, #'\n'
-    b.eq 11f
-    cmp w11, #'\r'
-    b.ne 12f
-11: add x21, x21, #1
-    b 1b
-12: cmp w11, #'['
-    b.ne 9f
-    add x21, x21, #1
-2:  cmp x21, x22
-    b.hs 9f
-    ldrb w11, [x21]
-    cmp w11, #' '
-    b.eq 21f
-    cmp w11, #'\t'
-    b.eq 21f
-    cmp w11, #'\n'
-    b.eq 21f
-    cmp w11, #'\r'
-    b.ne 22f
-21: add x21, x21, #1
-    b 2b
-22: cmp w11, #']'
-    b.eq 8f                         // empty array -> absent
-3:  cmp w11, #'"'
-    b.ne 9f
-    add x21, x21, #1
-    mov x12, x21                    // elem start
-31: cmp x21, x22
-    b.hs 9f
-    ldrb w11, [x21]
-    cmp w11, #'\\'
-    b.eq 9f                         // escaped JSON string -> conservative NOT_MINE
-    cmp w11, #'"'
-    b.eq 32f
-    add x21, x21, #1
-    b 31b
-32: sub x2, x21, x12                // elem len
-    add x21, x21, #1                // past '"'
-    add x0, x19, #I_ID
-    mov x1, x12
-    bl imp_str_eq
-    cbnz x0, 7f                     // present in prev_omitted -> keep
-4:  cmp x21, x22
-    b.hs 9f
-    ldrb w11, [x21]
-    cmp w11, #' '
-    b.eq 41f
-    cmp w11, #'\t'
-    b.eq 41f
-    cmp w11, #'\n'
-    b.eq 41f
-    cmp w11, #'\r'
-    b.ne 42f
-41: add x21, x21, #1
-    b 4b
-42: cmp w11, #']'
-    b.eq 8f
-    cmp w11, #','
-    b.ne 9f
-    add x21, x21, #1
-5:  cmp x21, x22
-    b.hs 9f
-    ldrb w11, [x21]
-    cmp w11, #' '
-    b.eq 51f
-    cmp w11, #'\t'
-    b.eq 51f
-    cmp w11, #'\n'
-    b.eq 51f
-    cmp w11, #'\r'
-    b.ne 3b
-51: add x21, x21, #1
-    b 5b
+    ldr x0, [x20, #MP_PREV]         // expired: only if it was left out before, too
+    ldr x1, [x20, #(MP_PREV + 8)]
+    ldp x2, x3, [x19, #I_ID]
+    bl SYM(strs_has)
+    b 10f
 7:  mov x0, #1
-    b 10f
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
+10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
 
@@ -10312,7 +10313,6 @@ imp_same_labels:
     ret
 
 // What the work on an existing database holds
-#define MP_HY         0     // HYD *
 #define MP_LOST       8     // uint64_t: the lines that don't say what the database has when all is done
 #define MP_NOW        16    // STR
 #define MP_TMP        32    // STR
@@ -10344,7 +10344,7 @@ imp_same_labels:
 #define MP_STUCK      816   // const ISSUE *: the first one here that has comments and whose id another one takes
 #define MP_LAST_UPD   824   // int32_t *: last line index with IA_KIND==1 for each DB issue (-1 if none)
 #define MP_EXTRA_CMT  832   // STR { CMR *p, u64 n }: scratch for merging alias lines' comments
-#define MP_SIZE       848
+#define MP_SIZE       864
 
 // imp_displaced(x0 = const SET *file, x1 = const ISSUE *here) -> 1 if the file has that issue unchanged under another id (the first one with its
 // date, author and title is asked), 0 if not, or NOT_MINE. IncomingIssueIdentity in br's sync/mod.rs.
@@ -11113,6 +11113,9 @@ imp_merge_in_place:
 
     // ---- What the file has no line for: import_omitted_ids
 .Lmp_left:
+    mov x0, x28
+    bl imp_omitted_before
+    cbnz x0, .Lmp_no
     ldp x24, x25, [x20, #(HY_ISSUES + V_P)]
     mov x23, #0
 1:  cmp x23, x25
@@ -11136,9 +11139,8 @@ imp_merge_in_place:
     bl imp_is_tombstone
     cbz x0, 3f
     mov x0, x24
-    mov x1, x20
+    mov x1, x28
     bl imp_tomb_omitted_keep
-    tbnz x0, #63, .Lmp_no
     cbz x0, 4f                      // expired tombstone absent from prev import_omitted_ids -> skip
 3:  add x0, x28, #MP_OMIT
     mov x1, #16
@@ -13836,7 +13838,15 @@ imp_emit_result:
     // Plain text output
     tbnz x23, #0, .Ler_cur_txt      // IRF_CURRENT
     tbnz x23, #1, .Ler_mis_txt      // IRF_MISSING
-    ldr x9, [sp, #80]
+    tbnz x23, #2, 7f               // IRF_RECOVERY: that database br makes without bars
+    ldp x1, x9, [x19, #IR_CREATED]
+    add x1, x1, x9
+    ldp x9, x10, [x19, #IR_SKIPPED]
+    add x1, x1, x9
+    add x1, x1, x10
+    mov x0, #3
+    bl SYM(bars_imported)
+7:  ldr x9, [sp, #80]
     cbnz x9, .Ler_rich
     tbnz x23, #2, .Ler_rec_txt      // IRF_RECOVERY
 
@@ -14266,14 +14276,14 @@ imp_leaves_copy:
 1:  cbz x0, 3f
     sub x0, x0, #1
     ldrb w9, [x19, x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 3f
     cmp w9, #'.'
     b.ne 1b
     cbz x0, 3f
     sub x10, x0, #1
     ldrb w9, [x19, x10]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 3f
     mov x21, x0
 3:  bl SYM(sys_getpid)
@@ -14784,9 +14794,8 @@ FN(cmd_sync_import)
     bl SYM(file_map)
     cbnz x0, .Lcsi_nm
     add x0, sp, #CSI_JSONL
-    add x1, sp, #CSI_SET
-    ldr x2, [x22, #16]
-    bl imp_jsonl_read_flags
+    add x1, sp, #CSI_SET            // br's opening has read the whole file by then, and it takes no external_ref twice, --rename-prefix or not
+    bl SYM(jsonl_read)
     cbnz x0, .Lcsi_nodb_bad
     add x0, sp, #CSI_JSONL
     bl imp_count_nonblank_lines
@@ -14830,8 +14839,7 @@ FN(cmd_sync_import)
     cbnz x0, .Lcsi_nodb_nm
     add x0, sp, #CSI_JSONL
     add x1, sp, #CSI_SET
-    ldr x2, [x22, #16]
-    bl imp_jsonl_read_flags
+    bl SYM(jsonl_read)
     cbnz x0, .Lcsi_nodb_nm
 
     add x0, sp, #CSI_JSONL
@@ -14882,7 +14890,13 @@ FN(cmd_sync_import)
     tbz x26, #1, 35f
     tbnz x26, #0, 35f
     // Check all non-tombstone issues start with "<SU_PREFIX>-"
-    ldp x27, x28, [x20, #SU_PREFIX]
+    add x0, x20, #SU_PREFIX         // the settings' prefix, or the one that the file's ids have
+    ldr x1, [x20, #SU_DIR]
+    add x2, sp, #CSI_JSONL
+    add x3, sp, #CSI_LINE
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lcsi_nodb_nm
+    ldp x27, x28, [sp, #CSI_LINE]
     cbz x28, .Lcsi_nodb_nm
     // Scan kept issues
     ldr x9, [sp, #(CSI_SET + S_ISSUES)]
@@ -15162,8 +15176,8 @@ TEXT_LIT imp_mk_rhash,   "jsonl_row_hashes"
 imp_suf_shm: .asciz "-shm"
 TEXT_LIT imp_s_old1, "br: tracker database was on schema "
 TEXT_LIT imp_s_old2, " (this br uses 19); rebuilt it from the JSONL \342\200\224 backup at "
-TEXT_LIT imp_s_old3, "/.br_recovery\n"
-TEXT_LIT imp_sync_name, "/.sync.lock\0"
+TEXT_LIT imp_s_old3, SEP_S ".br_recovery\n"
+TEXT_LIT imp_sync_name, SEP_S ".sync.lock\0"
 TEXT_LIT imp_s_twice_ref, "duplicate external_ref"
 TEXT_LIT imp_fb_coll,     "regenerated-on-collision"
 TEXT_LIT imp_fb_unp,      "regenerated-unparseable-id"
@@ -15357,7 +15371,11 @@ TEXT_LIT imp_js_salv4,       ",\"rejected_records\":["
 TEXT_LIT imp_js_salv5,       "{\"line\":"
 TEXT_LIT imp_js_salv6,       ",\"error\":"
 TEXT_LIT imp_js_salv7,       "],\"backup_path\":"
+#ifdef OS_WIN
+TEXT_LIT imp_js_salv8,       ",\"publication_atomicity\":\"replace-under-authority\",\"database_records_requiring_export\":"
+#else
 TEXT_LIT imp_js_salv8,       ",\"publication_atomicity\":\"exchange-and-verify\",\"database_records_requiring_export\":"
+#endif
 TEXT_LIT imp_js_salv9,       ",\"needs_flush_set\":"
 TEXT_LIT imp_rw_dup1,        "Deduplicated "
 TEXT_LIT imp_rw_dup2,        " byte-identical repeated comment object(s); conflicting duplicate IDs are still rejected"

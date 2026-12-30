@@ -9,6 +9,7 @@
 #include "db.h"
 #include "hold.h"
 #include "panel.h"
+#include "capacity.h"
 
 #define CL_MOST_TEXT     10485760
 
@@ -128,7 +129,12 @@
 #define CCX_BYPASS_RAW   312     // STR (raw --bypass-reason)
 #define CCX_BYPASS_TRIM  328     // STR (trimmed --bypass-reason)
 #define CCX_CAND_GATES   344     // { STR *ptr; u64 cnt; } * (16B per cand)
-#define CCX_SIZE         368
+#define CCX_BYP_TEXT     368     // STR: the warnings about a bypass on a terminal, which stand before the answer
+#define CCX_BYP_SAID     384     // u64: 1 if they were made
+#define CCX_WARNS        392     // the soft limits of workflow.capacity that were reached
+#define CCX_NWARNS       400     // u64
+#define CCX_ELSEWHERE       416     // u64: its ids lead to another tracker (elsewhere.S). What br says before it looks there comes first
+#define CCX_SIZE         432
 
 // POLICY_MOVE_CTX (192B), POLICY_CLOSE_CTX (72B), POLICY_CAP_* (matching api.h)
 #define PMC_ID           0
@@ -157,27 +163,6 @@
 
 #define PCI_HAS_ACTING   56
 #define PCI_SIZE         88
-
-#define PCM_ID           0
-#define PCM_FROM         16
-#define PCM_TO           32
-#define PCM_TYPE         48
-#define PCM_CUR_ASGN     64
-#define PCM_PRO_ASGN     80
-#define PCM_SIZE         96
-
-#define PCC_SET          0
-#define PCC_MOVES        8
-#define PCC_NMOVES       16
-#define PCC_OCC          24
-#define PCC_NOCC         32
-#define PCC_EXEMPTS      40
-#define PCC_NEXEMPTS     48
-#define PCC_ACTOR        56
-#define PCC_HARNESS      72
-#define PCC_SESSION      88
-#define PCC_NOW_SEC      104
-#define PCC_SIZE         112
 
 #define PMF_CHECK_GRAPH         1
 #define PMF_HAS_DB_GATE_HISTORY 2
@@ -278,6 +263,11 @@ TEXT_LIT cl_sk_semi,        "; "
 TEXT_LIT cl_sk_colsp,       ": "
 TEXT_LIT cl_sk_commasp,     ", "
 TEXT_LIT cl_warn_skip,      "Warning: Skipped "
+TEXT_LIT cl_b_warning,      "Warning: "
+TEXT_LIT cl_b_closing,      "Closing "
+TEXT_LIT cl_b_despite,      " despite policy violation(s) (--bypass-policy): "
+TEXT_LIT cl_b_fired,        " gates fired:"
+TEXT_LIT cl_b_item,         "\n- "
 
 TEXT_LIT cl_j_lbr,          "["
 TEXT_LIT cl_j_rbr,          "]"
@@ -295,6 +285,7 @@ TEXT_LIT cl_j_closed_obj,   "{\"closed\":["
 TEXT_LIT cl_j_unblk_mid,    "],\"unblocked\":["
 TEXT_LIT cl_j_skip_mid,     "],\"skipped\":["
 TEXT_LIT cl_j_obj_end,      "]}\n"
+TEXT_LIT cl_j_brace_nl,     "}\n"
 TEXT_LIT cl_j_unblk_empty,  "],\"unblocked\":[]}\n"
 TEXT_LIT cl_j_reopen_obj,   "{\"reopened\":["
 TEXT_LIT cl_t_closed,       "\xe2\x9c\x93 Closed "
@@ -2520,7 +2511,7 @@ cl_open_setup:
     ldr x0, [x19, #CCX_SETUP]
     bl SYM(routes_touched)
     cbz x0, 80f
-    b 95f
+    b 2f
 0:
     ldr x22, [x9, #L_WORDS]
     mov x23, #0
@@ -2537,9 +2528,11 @@ cl_open_setup:
     bl SYM(routes_resolve_one)
     cbnz x0, 95f
     ldr x9, [sp, #104]
-    cbz x9, 95f
+    cbz x9, 2f
     add x23, x23, #1
     b 1b
+2:  mov x9, #1
+    str x9, [x19, #CCX_ELSEWHERE]
 80: mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
@@ -3050,162 +3043,48 @@ cl_collect_deferred_deps:
     ldp x29, x30, [sp], #96
     ret
 
-// cl_check_capacity(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = const uint64_t *idxs, x3 = uint64_t nidxs, x4 = const STR *to_st)
-// Evaluates workflow.capacity for non-acting scopes when capacity_exemptions is empty.
-// Returns 0 (silent OK), >0 (emitted WORKFLOW_CAPACITY_EXCEEDED), or NOT_MINE.
+// cl_check_capacity(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = const ISSUE **issues, x3 = how many, x4 = const STR *to_st, x5 = the attribution's flags)
+// -> 0 (the soft limits that were reached are in ctx), the status of an error that is said, or NOT_MINE
 .p2align 2
 cl_check_capacity:
-    sub sp, sp, #416
+    sub sp, sp, #128
     stp x29, x30, [sp]
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    // [sp, #96..183]  = POLICY_CAP_INFO (88B)
-    // [sp, #192..303] = POLICY_CAP_CTX (112B)
-    // [sp, #304..311] = POLICY_CAP_WARN *warns
-    // [sp, #312..319] = uint64_t nwarns
-    // [sp, #320..383] = STR attr4[4] (64B)
-    // [sp, #384..415] = { occ, nocc, ex, nex } (32B)
-    mov x19, x0                     // wc
-    mov x20, x1                     // ctx
-    mov x21, x2                     // idxs
-    mov x22, x3                     // nidxs
-    mov x23, x4                     // to_st
-    ldr x24, [x20, #CCX_POLICY]
-    cbz x24, 80f
-
-    // Build POLICY_CAP_MOVE[nidxs] for issues whose current status != to_st (ASCII-ci)
-    cbz x22, 80f
-    mov x9, #PCM_SIZE
-    mul x0, x22, x9
-    bl SYM(arena_alloc)
-    mov x25, x0                     // moves
-    mov x26, #0                     // nmoves
-    mov x27, #0                     // i
-1:  cmp x27, x22
-    b.hs 2f
-    ldr x9, [x21, x27, lsl #3]      // set_idx
-    ldr x10, [x19, #WC_SET]
-    ldr x10, [x10, #S_ISSUES]
-    mov x11, #ISSUE_SIZE
-    madd x28, x9, x11, x10          // iss
-    ldp x0, x1, [x28, #I_STATUS]
-    ldp x2, x3, [x23]
-    bl cl_str_eq_ci
-    cbnz x0, 19f                    // already in target status -> skip
-    mov x9, #PCM_SIZE
-    madd x9, x26, x9, x25
-    // Zero 96B
-    stp xzr, xzr, [x9, #0]
-    stp xzr, xzr, [x9, #16]
-    stp xzr, xzr, [x9, #32]
-    stp xzr, xzr, [x9, #48]
-    stp xzr, xzr, [x9, #64]
-    stp xzr, xzr, [x9, #80]
-    ldp x10, x11, [x28, #I_ID]
-    stp x10, x11, [x9, #PCM_ID]
-    ldp x10, x11, [x28, #I_STATUS]
-    stp x10, x11, [x9, #PCM_FROM]
-    ldp x10, x11, [x23]
-    stp x10, x11, [x9, #PCM_TO]
-    // issue_type (default "task")
-    mov x0, x28
-    mov x1, #I_TYPE
-    add x2, x9, #PCM_TYPE
-    bl SYM(issue_text)
-    cbnz x0, 95f
-    mov x9, #PCM_SIZE
-    madd x9, x26, x9, x25
-    ldr x10, [x9, #(PCM_TYPE + 8)]
-    cbnz x10, 12f
-    ADDR x10, cl_s_task
-    mov x11, #4
-    stp x10, x11, [x9, #PCM_TYPE]
-12: // current & prospective assignee
-    mov x0, x28
-    mov x1, #I_ASSIGNEE
-    add x2, x9, #PCM_CUR_ASGN
-    bl SYM(issue_text)
-    cbnz x0, 95f
-    mov x9, #PCM_SIZE
-    madd x9, x26, x9, x25
-    ldp x10, x11, [x9, #PCM_CUR_ASGN]
-    stp x10, x11, [x9, #PCM_PRO_ASGN]
-    add x26, x26, #1
-19: add x27, x27, #1
-    b 1b
-
-2:  cbz x26, 80f
-    // Resolve acting attribution (harness + session) and read DB capacity_occupancy + capacity_exemptions
-    ldr x0, [x20, #CCX_LINE]
-    mov x1, #3
-    add x2, sp, #320
-    bl SYM(change_resolve_attr)
-    mov x0, #0
-    ldr x9, [x19, #WC_IS_NO_DB]
-    cbnz x9, 21f
-    ldr x0, [x19, #WC_CH_DB]
-21: add x1, sp, #384
-    add x2, sp, #392
-    add x3, sp, #400
-    add x4, sp, #408
-    bl SYM(change_read_cap_state)
-    cbnz x0, 95f
-    ldp x0, x1, [sp, #400]          // ex, nex
-    mov x2, x25                     // moves
-    mov x3, x26                     // nmoves
-    bl SYM(change_has_leaving_exemption)
-    cbnz x0, 95f
-
-    // Fill POLICY_CAP_CTX at [sp, #192..303]
-    add x9, sp, #192
-    stp xzr, xzr, [x9, #0]
-    stp xzr, xzr, [x9, #16]
-    stp xzr, xzr, [x9, #32]
-    stp xzr, xzr, [x9, #48]
-    stp xzr, xzr, [x9, #64]
-    stp xzr, xzr, [x9, #80]
-    stp xzr, xzr, [x9, #96]
-    ldr x10, [x19, #WC_SET]
-    str x10, [x9, #PCC_SET]
-    str x25, [x9, #PCC_MOVES]
-    str x26, [x9, #PCC_NMOVES]
-    ldp x10, x11, [sp, #384]        // occ, nocc
-    stp x10, x11, [x9, #PCC_OCC]
-    ldp x10, x11, [sp, #400]        // ex, nex
-    stp x10, x11, [x9, #PCC_EXEMPTS]
-    ldp x10, x11, [x20, #CCX_ACTOR]
-    stp x10, x11, [x9, #PCC_ACTOR]
-    ldp x10, x11, [sp, #336]        // attr4[1] = harness
-    stp x10, x11, [x9, #PCC_HARNESS]
-    ldp x10, x11, [sp, #368]        // attr4[3] = session
-    stp x10, x11, [x9, #PCC_SESSION]
-    ldr x10, [x20, #CCX_NOW]
-    str x10, [x9, #PCC_NOW_SEC]
-
-    str xzr, [sp, #304]
-    str xzr, [sp, #312]
-    mov x0, x24
-    add x1, sp, #192
-    add x2, sp, #304
-    add x3, sp, #312
-    bl SYM(policy_check_capacity)
-    cbnz x0, 99f                    // emitted hard-limit error (4) or NOT_MINE
-    ldr x9, [sp, #312]
-    cbnz x9, 95f                    // soft-limit warning -> NOT_MINE
-80: mov x0, #0
-    b 99f
-95: mov x0, #NOT_MINE
-99: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
+    str x19, [sp, #16]
+    // [sp, #32..127] = CAPQ
+    mov x19, x1
+    str x0, [sp, #(32 + CQ_WC)]
+    ldr x9, [x19, #CCX_POLICY]
+    str x9, [sp, #(32 + CQ_POLICY)]
+    ldr x9, [x19, #CCX_LINE]
+    stp x9, x5, [sp, #(32 + CQ_LINE)]
+    add x9, x19, #CCX_ACTOR
+    ldr x10, [x19, #CCX_NOW]
+    stp x9, x10, [sp, #(32 + CQ_ACTOR)]
+    stp x2, x3, [sp, #(32 + CQ_ISSUES)]
+    str x4, [sp, #(32 + CQ_TO)]
+    add x0, sp, #32
+    bl SYM(capacity_check)
+    ldp x9, x10, [sp, #(32 + CQ_WARNS)]
+    stp x9, x10, [x19, #CCX_WARNS]
+    ldr x19, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #416
+    add sp, sp, #128
+    ret
+
+// cl_end_object(x0 = const CL_CTX *ctx): the end of an object whose last member is a list, perhaps with the soft limits behind it
+.p2align 2
+cl_end_object:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    CPUT cl_j_rbr
+    ldp x0, x1, [x19, #CCX_WARNS]
+    bl SYM(capacity_json)
+    CPUT cl_j_brace_nl
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // cl_check_close_phase_a(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = CL_CAND *cands, x3 = uint64_t ncands)
@@ -3326,6 +3205,150 @@ cl_check_close_phase_a:
     add sp, sp, #400
     ret
 
+// cl_join_passed({STR*, u64} *first, const {STR*, u64} *second): the gates of both, and behind them the messages of both, become `first`
+.p2align 2
+cl_join_passed:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #8]
+    ldr x10, [x20, #8]
+    add x0, x9, x10
+    lsl x0, x0, #5
+    bl SYM(arena_alloc)
+    mov x13, x0
+    ldp x9, x10, [x19]
+    ldp x11, x12, [x20]
+    str x0, [x19]
+    add x0, x10, x12
+    str x0, [x19, #8]
+    mov x3, #2                      // the gates, then the messages
+1:  mov x2, x10
+2:  cbz x2, 3f
+    ldp x0, x1, [x9]
+    stp x0, x1, [x13]
+    add x9, x9, #16
+    add x13, x13, #16
+    sub x2, x2, #1
+    b 2b
+3:  mov x2, x12
+4:  cbz x2, 5f
+    ldp x0, x1, [x11]
+    stp x0, x1, [x13]
+    add x11, x11, #16
+    add x13, x13, #16
+    sub x2, x2, #1
+    b 4b
+5:  sub x3, x3, #1
+    cbnz x3, 1b
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// cl_say_bypass(CL_CTX *ctx, const CL_CAND *cands, uint64_t ncands) -> 0, or NOT_MINE
+// br warns of each issue that it closes against the policy, before it changes anything. On a terminal that stands in the answer (CCX_BYP_TEXT)
+//   x19 ctx  x20 cands  x21 how many  x22 number  x23 CC  x24 g_ctx  x25 the messages  x26 how many  x27 TXT  x28 CTX_OUT_LEN before it
+.p2align 2
+cl_say_bypass:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96] = STR, the whole warning  [sp, #112] = number of a message  [sp, #120] = CTX_OUT_LEN before one warning
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x9, [x19, #CCX_CAND_GATES]
+    cbz x9, 8f
+    ldr x9, [x19, #CCX_BYP_SAID]
+    cbnz x9, 8f
+    mov x9, #1
+    str x9, [x19, #CCX_BYP_SAID]
+    ldr x9, [x19, #CCX_FLAGS]
+    tst x9, #(CLF_IS_JSON | CLF_IS_TOON | CLF_IS_QUIET)
+    b.ne 8f
+    ADDR x24, SYM(g_ctx)
+    ldr x28, [x24, #CTX_OUT_LEN]
+    mov x22, #0
+1:  cmp x22, x21
+    b.hs 6f
+    add x23, x20, x22, lsl #6
+    ldr x9, [x19, #CCX_CAND_GATES]
+    add x9, x9, x22, lsl #4
+    ldp x25, x26, [x9]
+    add x22, x22, #1
+    ldr x9, [x23, #CC_CLOSABLE]
+    cbz x9, 1b
+    cbz x26, 1b
+    bl SYM(error_is_json)
+    cbnz x0, 9f
+    add x25, x25, x26, lsl #4
+    ldr x9, [x24, #CTX_OUT_LEN]
+    str x9, [sp, #120]
+    CPUT cl_b_closing
+    ldp x0, x1, [x23, #CC_ID]
+    bl SYM(out_bytes)
+    CPUT cl_b_despite
+    cmp x26, #1
+    b.ne 2f
+    ldp x0, x1, [x25]
+    bl SYM(out_bytes)
+    b 4f
+2:  mov x0, x26
+    bl SYM(out_u64)
+    CPUT cl_b_fired
+    str xzr, [sp, #112]
+3:  ldr x9, [sp, #112]
+    cmp x9, x26
+    b.hs 4f
+    CPUT cl_b_item
+    ldr x9, [sp, #112]
+    add x10, x25, x9, lsl #4
+    add x9, x9, #1
+    str x9, [sp, #112]
+    ldp x0, x1, [x10]
+    bl SYM(out_bytes)
+    b 3b
+4:  ldr x0, [sp, #120]
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldr x9, [x19, #CCX_FLAGS]
+    tbnz x9, #CLB_IS_RICH, 5f
+    CPUT cl_b_warning
+    ldp x0, x1, [sp, #96]
+    mov x2, #0
+    bl SYM(out_clean)
+    CPUT cl_t_nl
+    b 1b
+5:  add x0, sp, #96
+    bl SYM(warning_rich)
+    b 1b
+6:  ldr x9, [x24, #CTX_OUT_LEN]
+    cmp x9, x28
+    b.eq 8f
+    mov x0, x28
+    ldr x9, [x19, #CCX_FLAGS]
+    tbnz x9, #CLB_IS_RICH, 7f
+    bl SYM(out_as_note)
+    b 8f
+7:  add x1, x19, #CCX_BYP_TEXT
+    bl SYM(out_taken)
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
 // cl_check_close_phase_b(x0 = WRITE_CTX *wc, x1 = CL_CTX *ctx, x2 = CL_CAND *cands, x3 = uint64_t ncands)
 // Runs workflow transition/required_fields/gates checks on closable cands; merges bypassed gates into CCX_CAND_GATES.
 // Returns 0 ok, >0 emitted error, or NOT_MINE.
@@ -3342,7 +3365,6 @@ cl_check_close_phase_b:
     // [sp, #96..287]  = POLICY_MOVE_CTX (192B)
     // [sp, #288..303] = { STR *byp_mv; u64 nbyp_mv }
     // [sp, #304..311] = pm_flags
-    // [sp, #312..319] = any_gates (0/1)
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
     mov x21, x2                     // cands
@@ -3366,7 +3388,8 @@ cl_check_close_phase_b:
     bl cl_table_root
     tbnz x0, #63, 95f
     str w0, [sp, #304]
-2:  str xzr, [sp, #312]             // any_gates = 0
+2:  ldr x0, [x19, #WC_CH_DB]
+    bl SYM(policy_results_in)
 
     mov x25, #0                     // ci
 10: cmp x25, x22
@@ -3419,35 +3442,13 @@ cl_check_close_phase_b:
     add x28, x28, x25, lsl #4       // &cand_gates[ci]
     ldp x9, x10, [x28]              // old_ptr, old_cnt
     ldp x11, x12, [sp, #288]        // mv_ptr, mv_cnt
-    cbz x12, 25f
+    cbz x12, 39f
     cbnz x10, 22f
     stp x11, x12, [x28]
-    mov x10, x12
-    b 25f
-22: // Concatenate old_cnt + mv_cnt into fresh arena array
-    add x0, x10, x12
-    lsl x0, x0, #4
-    bl SYM(arena_alloc)
-    ldp x9, x10, [x28]
-    ldp x11, x12, [sp, #288]
-    str x0, [x28, #0]
-    add x13, x10, x12
-    str x13, [x28, #8]
-    mov x1, x9
-    lsl x2, x10, #4
-    bl cl_memcpy
-    ldr x0, [x28, #0]
-    ldp x11, x12, [sp, #288]
-    ldr x13, [x28, #8]
-    sub x10, x13, x12
-    add x0, x0, x10, lsl #4
-    mov x1, x11
-    lsl x2, x12, #4
-    bl cl_memcpy
-    ldr x10, [x28, #8]
-25: cbz x10, 39f
-    mov x9, #1
-    str x9, [sp, #312]
+    b 39f
+22: mov x0, x28
+    add x1, sp, #288
+    bl cl_join_passed
     b 39f
 
 30: mov x0, x23
@@ -3461,13 +3462,7 @@ cl_check_close_phase_b:
 39: add x25, x25, #1
     b 10b
 
-40: // If any gate was bypassed: refuse human mode (warning formatting); --no-db handled via I_BYPASS!
-    ldr x9, [sp, #312]
-    cbz x9, 80f
-    ldr x10, [x20, #CCX_FLAGS]
-    tst x10, #(CLF_IS_JSON | CLF_IS_TOON | CLF_IS_QUIET)
-    b.eq 95f
-
+40:
 80: mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
@@ -3503,21 +3498,7 @@ cl_check_reopen_policy:
     ldr x23, [x20, #CCX_POLICY]
     cbz x23, 80f
 
-    mov x0, x23
-    bl SYM(policy_has_capacity)
-    cbz x0, 1f
-    ADDR x9, cl_s_open
-    mov x10, #4
-    stp x9, x10, [sp, #288]
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    mov x3, x22
-    add x4, sp, #288
-    bl cl_check_capacity
-    cbnz x0, 99f
-
-1:  mov x24, #PMF_CHECK_GRAPH
+    mov x24, #PMF_CHECK_GRAPH
     str wzr, [sp, #304]             // ghist_root = 0
     mov x0, x23
     bl SYM(policy_has_gates)
@@ -3528,10 +3509,11 @@ cl_check_reopen_policy:
     bl cl_table_root
     tbnz x0, #63, 95f
     str w0, [sp, #304]
-2:
+2:  ldr x0, [x19, #WC_CH_DB]
+    bl SYM(policy_results_in)
     mov x25, #0
 10: cmp x25, x22
-    b.hs 80f
+    b.hs 60f
     ldr x9, [x21, x25, lsl #3]
     ldr x10, [x19, #WC_SET]
     ldr x10, [x10, #S_ISSUES]
@@ -3566,6 +3548,32 @@ cl_check_reopen_policy:
 
     add x25, x25, #1
     b 10b
+
+60: // then all of them together
+    lsl x0, x22, #3
+    bl SYM(arena_alloc)
+    mov x2, x0
+    ldr x10, [x19, #WC_SET]
+    ldr x10, [x10, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    mov x9, #0
+61: cmp x9, x22
+    b.hs 62f
+    ldr x12, [x21, x9, lsl #3]
+    madd x12, x12, x11, x10
+    str x12, [x2, x9, lsl #3]
+    add x9, x9, #1
+    b 61b
+62: ADDR x9, cl_s_open
+    mov x10, #4
+    stp x9, x10, [sp, #288]
+    mov x0, x19
+    mov x1, x20
+    mov x3, x22
+    add x4, sp, #288
+    mov x5, #3
+    bl cl_check_capacity
+    b 99f
 
 80: mov x0, #0
     b 99f
@@ -3689,34 +3697,19 @@ cl_close_cb:
     add x23, x23, #1
     b 10b
 
-15: // Policy allow_bypass / close regex / capacity checks right after ID resolution
+15: // Policy allow_bypass right after ID resolution
     ldr x9, [x20, #CCX_POLICY]
     cbz x9, 155f
     ldr x10, [x20, #CCX_FLAGS]
-    tbz x10, #CLB_BYPASS, 151f
+    tbz x10, #CLB_BYPASS, 155f
     mov x0, x9
     bl SYM(policy_allow_bypass)
-    cbnz x0, 151f
+    cbnz x0, 155f
     ADDR x0, cl_f_bypass_pol
     ADDR x1, cl_e_byp_dis
     mov x2, #cl_e_byp_dis_len
     bl SYM(error_validation)
     b .ccb_ret
-151:
-    ldr x0, [x20, #CCX_POLICY]
-    bl SYM(policy_has_capacity)
-    cbz x0, 155f
-    ADDR x9, cl_s_closed
-    mov x10, #6
-    stp x9, x10, [sp, #208]
-    mov x0, x19
-    mov x1, x20
-    ldr x2, [sp, #144]
-    mov x3, x22
-    add x4, sp, #208
-    bl cl_check_capacity
-    cbnz x0, .ccb_ret
-
 155:
     // ---- Step 2: load blocked_issues_cache if DB mode uses it ----
     mov x0, x20
@@ -4415,7 +4408,20 @@ cl_close_cb:
     mov x3, x24
     bl cl_check_close_phase_a
     cbnz x0, .ccb_ret
-
+    ldr x9, [x20, #CCX_FLAGS]
+    tbz x9, #CLB_BYPASS, 550f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x23
+    mov x3, x24
+    bl cl_check_close_phase_b
+    cbnz x0, .ccb_ret
+    mov x0, x20
+    mov x1, x23
+    mov x2, x24
+    bl cl_say_bypass
+    cbnz x0, .ccb_ret
+550:
     // 6a. Duplicate ID check among closable cands
     mov x25, #0                     // ci
 551:
@@ -4457,12 +4463,54 @@ cl_close_cb:
     b 551b
 
 56: // 6a2. Workflow transitions / required_fields / gates checks on closable cands
+    ldr x9, [x20, #CCX_FLAGS]
+    tbnz x9, #CLB_BYPASS, 560f
     mov x0, x19
     mov x1, x20
     mov x2, x23
     mov x3, x24
     bl cl_check_close_phase_b
     cbnz x0, .ccb_ret
+560:
+    // 6a3. workflow.capacity for all that will be closed
+    ldr x0, [x20, #CCX_POLICY]
+    cbz x0, 5605f
+    bl SYM(policy_is_capturing)
+    mov x5, #2
+    cbz x0, 5601f
+    mov x5, #3
+5601:
+    str x5, [sp, #240]
+    lsl x0, x24, #3
+    bl SYM(arena_alloc)
+    mov x2, x0
+    mov x3, #0
+    ldr x10, [x21, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    mov x9, #0
+5602:
+    cmp x9, x24
+    b.hs 5604f
+    add x12, x23, x9, lsl #6
+    add x9, x9, #1
+    ldr x13, [x12, #CC_CLOSABLE]
+    cbz x13, 5602b
+    ldr x13, [x12, #CC_SET_IDX]
+    madd x13, x13, x11, x10
+    str x13, [x2, x3, lsl #3]
+    add x3, x3, #1
+    b 5602b
+5604:
+    ADDR x9, cl_s_closed
+    mov x10, #6
+    stp x9, x10, [sp, #208]
+    mov x0, x19
+    mov x1, x20
+    add x4, sp, #208
+    ldr x5, [sp, #240]
+    bl cl_check_capacity
+    cbnz x0, .ccb_ret
+5605:
 
     // 6b. Per-planned comment validation, comment room (--no-db), and clock >= created_at
     ldr x9, [x19, #WC_IS_NO_DB]
@@ -4825,6 +4873,8 @@ cl_close_cb:
     str x10, [x20, #CCX_EXIT_STATUS]
     ldr x10, [x19, #WC_IS_NO_DB]
     cbnz x10, 75f
+    bl SYM(elsewhere_dir)           // another tracker has its export before br comes to the error
+    cbnz x0, 75f
     mov x10, #1
     str x10, [x19, #WC_NO_FLUSH]
 
@@ -5060,12 +5110,15 @@ FN(cmd_close)
 
 25: // Step-0 error in --no-db mode runs under HOLD_TWO (before HOLD_JSONL).
     ldr x9, [x19, #CCX_PRE_ERR_F]
-    cbz x9, 255f
+    cbz x9, 254f
     ldr x10, [x19, #CCX_FLAGS]
     tbz x10, #CLB_IS_NO_DB, 255f
     mov x0, x19
     bl cl_emit_nodb_pre_err
     b .cc_ret
+254:
+    ldr x9, [x19, #CCX_ELSEWHERE]
+    cbnz x9, .cc_not_mine
 255:
     // ---- Execute write transaction via write_run ----
     mov x0, x21
@@ -5073,7 +5126,7 @@ FN(cmd_close)
     ADDR x2, cl_close_cb
     mov x3, x19
     bl SYM(write_run)
-    cbnz x0, .cc_ret                // NOT_MINE or emitted br error status
+    cbnz x0, .cc_said               // NOT_MINE or emitted br error status
 
     // ---- Step 5: Emit answer (exit 0 or partial exit 3) ----
     ldr x22, [x19, #CCX_FLAGS]
@@ -5084,12 +5137,22 @@ FN(cmd_close)
     tst x22, #(CLF_IS_JSON | CLF_IS_TOON)
     b.eq .cc_emit_human
     tbnz x22, #CLB_NEXT, 31f
+    ldr x9, [x19, #CCX_NWARNS]
+    cbz x9, 305f
+    CPUT cl_j_closed_obj            // an object only if there is more to say
+    mov x0, x19
+    bl cl_emit_closed_json_rows
+    mov x0, x19
+    bl cl_end_object
+    mov x0, #0
+    b .cc_said
+305:
     CPUT cl_j_lbr
     mov x0, x19
     bl cl_emit_closed_json_rows
     CPUT cl_j_rbr_nl
     mov x0, #0
-    b .cc_ret
+    b .cc_said
 31: CPUT cl_j_closed_obj
     mov x0, x19
     bl cl_emit_closed_json_rows
@@ -5115,14 +5178,18 @@ FN(cmd_close)
     CPUT cl_j_rbrace
     add x21, x21, #1
     b 32b
-33: CPUT cl_j_obj_end
+33: mov x0, x19
+    bl cl_end_object
     mov x0, #0
-    b .cc_ret
+    b .cc_said
 
 .cc_emit_human:
     tbnz x22, #CLB_IS_QUIET, 39f
     mov x0, x19
     bl cl_emit_closed_human_rows
+    ldp x0, x1, [x19, #CCX_WARNS]
+    ubfx x2, x22, #CLB_IS_RICH, #1
+    bl SYM(capacity_say)
     tbz x22, #CLB_NEXT, 39f
     ldr x24, [x19, #CCX_NFREED]
     cbz x24, 39f
@@ -5154,7 +5221,7 @@ FN(cmd_close)
     add x21, x21, #1
     b 35b
 39: mov x0, #0
-    b .cc_ret
+    b .cc_said
 
 .cc_emit_partial:
     // Partial close (exit 3): build payload -> save -> emit warnings (if human & !quiet) -> error_close_incomplete -> prepend payload!
@@ -5176,7 +5243,8 @@ FN(cmd_close)
     ldr x0, [x19, #CCX_SKIPS]
     ldr x1, [x19, #CCX_NSKIPS]
     bl cl_emit_skip_json_rows
-    CPUT cl_j_obj_end
+    mov x0, x19
+    bl cl_end_object
     tbz x22, #CLB_IS_TOON, 41f
     mov x0, #0
     mov x1, #0
@@ -5203,6 +5271,9 @@ FN(cmd_close)
     ldr x0, [x19, #CCX_SKIPS]
     ldr x1, [x19, #CCX_NSKIPS]
     bl cl_emit_skip_warnings_rich
+    ldp x0, x1, [x19, #CCX_WARNS]
+    mov x2, #1
+    bl SYM(capacity_say)
 43: ldr x24, [x23, #CTX_OUT_LEN]
     mov x0, x24
     bl SYM(arena_alloc)
@@ -5215,6 +5286,9 @@ FN(cmd_close)
     ldr x0, [x19, #CCX_SKIPS]
     ldr x1, [x19, #CCX_NSKIPS]
     bl cl_emit_skip_warnings
+    ldp x0, x1, [x19, #CCX_WARNS]
+    mov x2, #0
+    bl SYM(capacity_say)
 
 45: ldr x0, [x19, #CCX_NDONE]
     ldr x1, [x19, #CCX_NSKIPS]
@@ -5226,8 +5300,19 @@ FN(cmd_close)
     ldp x0, x1, [sp, #80]
     bl cl_prepend_out
     mov x0, x24
-    b .cc_ret
+    b .cc_said
 
+.cc_said:                           // the warnings about a bypass on a terminal come first
+    ldp x9, x10, [x19, #CCX_BYP_TEXT]
+    cbz x10, .cc_ret
+    cmn x0, #1
+    b.eq .cc_ret
+    mov x24, x0
+    mov x0, x9
+    mov x1, x10
+    bl cl_prepend_out
+    mov x0, x24
+    b .cc_ret
 .cc_not_mine:
     mov x0, #NOT_MINE
 .cc_ret:
@@ -5782,12 +5867,15 @@ FN(cmd_reopen)
 
 15: // Step-0 error in --no-db mode runs under HOLD_TWO (before HOLD_JSONL).
     ldr x9, [x19, #CCX_PRE_ERR_F]
-    cbz x9, 155f
+    cbz x9, 154f
     ldr x10, [x19, #CCX_FLAGS]
     tbz x10, #CLB_IS_NO_DB, 155f
     mov x0, x19
     bl cl_emit_nodb_pre_err
     b .cr_ret
+154:
+    ldr x9, [x19, #CCX_ELSEWHERE]
+    cbnz x9, .cr_not_mine
 155:
     mov x0, x21
     mov x1, #0
@@ -5826,7 +5914,8 @@ FN(cmd_reopen)
     ldr x0, [x19, #CCX_SKIPS]
     mov x1, x24
     bl cl_emit_skip_json_rows
-23: CPUT cl_j_obj_end
+23: mov x0, x19
+    bl cl_end_object
     mov x0, #0
     b .cr_ret
 
@@ -5878,7 +5967,12 @@ FN(cmd_reopen)
     CPUT cl_t_nl
     add x21, x21, #1
     b 34b
-39: mov x0, #0
+39: tbnz x22, #CLB_IS_QUIET, 395f
+    ldp x0, x1, [x19, #CCX_WARNS]
+    ubfx x2, x22, #CLB_IS_RICH, #1
+    bl SYM(capacity_say)
+395:
+    mov x0, #0
     b .cr_ret
 
 .cr_not_mine:

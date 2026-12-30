@@ -362,6 +362,8 @@ FN(cmd_audit_log)
     ldr w9, [x19, #(LG_LINE + L_NWORDS)]
     cmp w9, #1
     b.ne 8f
+    bl SYM(elsewhere_first)
+    cbnz x0, 8f                     // elsewhere.S runs it there
     ldr x9, [x19, #(LG_LINE + L_WORDS)]
     ldr x0, [x9]
     add x1, x19, #LG_SETUP

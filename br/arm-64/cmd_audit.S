@@ -339,9 +339,9 @@ au_path_join:
     cbz x20, 1f
     sub x10, x20, #1
     ldrb w11, [x19, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 1f
-    mov w11, #'/'
+    mov w11, #SEP
     strb w11, [x0], #1
 1:  mov x1, x21
     mov x2, x22
@@ -525,7 +525,7 @@ au_detect_no_tracker:
     sub x9, x20, #1
 71: cbz x9, 72f
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 73f
     sub x9, x9, #1
     b 71b
@@ -627,7 +627,7 @@ FN(audit_interactions_path)
     cmp x12, x10
     b.eq .aip_nonreg
     ldrb w13, [x11, x10]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.eq .aip_nonreg
 
 .aip_escape:

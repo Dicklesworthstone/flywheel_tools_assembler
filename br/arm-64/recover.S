@@ -118,8 +118,8 @@ TEXT_LIT rc_again2, " ("
 TEXT_LIT rc_again3, "); its pre-recovery state is retained at "
 TEXT_LIT rc_again4, ". The database was not copied again. Run `br doctor migrate-schema recover` to retry explicitly, or `br doctor` for diagnosis."
 TEXT_LIT rc_noerror, "no recorded error"
-rc_runs: .asciz "/.br_recovery/schema-migrations"
-rc_failed: .asciz "/recovery-failed.json"
+rc_runs: .ascii SEP_S ".br_recovery" SEP_S "schema-migrations\0"
+rc_failed: .ascii SEP_S "recovery-failed.json\0"
 TEXT_LIT rc_k_backup, "backup_path"
 TEXT_LIT rc_k_stage, "stage"
 TEXT_LIT rc_k_before, "raw_before"
@@ -383,6 +383,63 @@ rc_look:
     ldp x29, x30, [sp], #32
     ret
 
+// rc_short_shut(RC *) -> 1 if there is a WAL without a whole header that can't be opened to write: the engine opens it so even to read, and br
+// ends with that error. Not ported
+rc_short_shut:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #1
+    bl rc_look
+    cbnz x0, 8f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_LEN)]
+    cmp x9, #32
+    b.hs 8f
+    ldr x0, [x19, #(RC_PARTS + FP_SIZE + FP_PATH)]
+    NUMBER w1, (O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 7f
+    bl SYM(sys_close)
+8:  mov x0, #0
+    b 9f
+7:  mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// rc_hidden(RC *) -> 3 as rc_os if there is no database, but a WAL that nobody may read. 0 otherwise
+rc_hidden:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, #0
+    bl rc_look
+    cmp x0, #1
+    b.ne 8f
+    mov x0, x19
+    mov x1, #1
+    bl rc_look
+    cbnz x0, 8f
+    ldr x0, [x19, #(RC_PARTS + FP_SIZE + FP_PATH)]
+    NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 7f
+    bl SYM(sys_close)
+8:  mov x0, #0
+    b 9f
+7:  cmn x0, #E_ACCES
+    b.ne 8b
+    mov x1, x0
+    mov x0, x19
+    bl rc_os
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // rc_odd(x0 = RC *, x1 = which file, behind an rc_look that gave -1) -> 3 with br's words for it in RC_FILE, and 1 in RC_IO if it is an IO_ERROR
 rc_odd:
     stp x29, x30, [sp, #-48]!
@@ -433,7 +490,7 @@ rc_whole:
 1:  cbz x21, 2f
     sub x9, x21, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 2f
     mov x21, x9
     b 1b
@@ -579,7 +636,7 @@ rc_sum:
     ret
 
 // rc_lost(RC *) -> 0 the index is fine, or it isn't for us to say; 1 it is lost and the WAL has more than its header; 2 lost, and only the header;
-// 3 a file of the family isn't one that br looks at: its words are in RC_FILE
+// 3 a file of the family isn't one that br looks at: its words are in RC_FILE; 4 a torn WAL, shorter than its header
 //   x19 RC  x20 the WAL's length  x21 its page size  x22 1 if its words begin with the high byte
 rc_lost:
     stp x29, x30, [sp, #-192]!
@@ -590,8 +647,13 @@ rc_lost:
     mov x19, x0
     mov x1, #0
     bl rc_look
-    cbnz x0, 7f
-    mov x0, x19
+    cbz x0, 10f
+    tbz x0, #63, 7f
+    ldr x9, [x19, #(RC_PARTS + FP_ERR)]
+    cbnz x9, 7f
+    mov x1, #0                      // the database itself is a link, a folder or the like
+    b 5f
+10: mov x0, x19
     mov x1, #1
     bl rc_look
     mov x1, #1
@@ -601,7 +663,7 @@ rc_lost:
     cbnz x0, 11f
     sub x9, x20, #1
     cmp x9, #31
-    b.lo 7f                         // a torn one: others look after it
+    b.lo 6f                         // a torn one
 11: mov x0, x19
     mov x1, #2
     bl rc_look
@@ -623,6 +685,9 @@ rc_lost:
     bl rc_opens
     cbnz x0, 9f
 13: cbz x20, 7f
+#ifdef OS_WIN
+    b 7f                            // the engine's index is in its memory there: it can't be lost
+#endif
     ldr x0, [x19, #(RC_PARTS + FP_SIZE + FP_PATH)]
     add x1, sp, #48
     mov x2, #32
@@ -731,6 +796,30 @@ rc_lost:
     ldr w10, [sp, #96]
     cmp x10, x9
     b.hi 8f
+    b 7f
+6:  ldr x0, [x19, #(RC_PARTS + FP_PATH)]
+    add x1, sp, #48
+    mov x2, #16
+    bl rc_head
+    cbnz x0, 61f
+    ldp x9, x10, [sp, #48]
+    ADDR x11, rc_sqlite
+    ldp x11, x12, [x11]
+    cmp x9, x11
+    b.ne 61f
+    cmp x10, x12
+    b.ne 61f
+    ldr x0, [x19, #(RC_PARTS + FP_PATH)]
+    add x1, sp, #48
+    mov x2, #64
+    bl rc_head
+    cbnz x0, 7f
+    ldr w9, [sp, #108]
+    rev w9, w9
+    cmp w9, #19                     // heal.S looks after one of an older schema
+    b.ne 7f
+61: mov x0, #4
+    b 9f
 7:  mov x0, #0
     b 9f
 5:  mov x0, x19
@@ -1059,7 +1148,7 @@ rc_prior:
 1:  cbz x10, 2f
     sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 1b
     cmp x10, #0
     csinc x2, x10, xzr, ne          // "/" for a file in the root
@@ -1952,10 +2041,30 @@ FN(recover_ours)
     b.ne 8f
     mov x0, x20
     add x1, sp, #48
+#ifdef OS_WIN
+    mov x2, #40
+#else
     mov x2, #32
+#endif
     bl rc_head
     cbnz x0, 8f
     strb wzr, [x21]                 // the database itself
+#ifdef OS_WIN
+    mov x0, x20
+    add x1, sp, #96
+    bl SYM(sys_win_file_id)
+    cbnz x0, 8f
+    add x0, sp, #48
+    ADDR x1, rc_use_head
+    mov x2, #9
+    bl SYM(k_equal)
+    cbz x0, 8f
+    add x0, sp, #57
+    add x1, sp, #96
+    mov x2, #25
+    bl SYM(k_equal)
+    b 9f
+#endif
     mov x0, x20
     add x1, sp, #128
     bl SYM(sys_stat)
@@ -2172,8 +2281,12 @@ rc_watch:
     ldr x22, [x19, #RC_LINKED]
     str xzr, [x19, #RC_LINKED]      // the database's counts only if the engine's files name another one
     ldr x9, [x19, #RC_NO_DB]
-    cbz x9, 10f
-    mov x0, x19                     // with --no-db, a file that is no database, or that nobody can read, is for others
+    cbnz x9, 101f
+    mov x0, x19
+    bl rc_short_shut
+    cbnz x0, 6f
+    b 10f
+101: mov x0, x19                    // with --no-db, a file that is no database, or that nobody can read, is for others
     bl rc_magic
     cbz x0, 7f
     ldr x0, [x19, #(RC_PARTS + FP_PATH)]
@@ -2383,6 +2496,8 @@ rc_watch:
     cbnz x0, 27f
     mov x0, x19
     bl rc_lost
+    cmp x0, #4
+    csel x0, xzr, x0, eq
     str xzr, [x19, #RC_FOLLOW]
     cbz x0, 22f
     RC_PUT rc_pre_odd
@@ -2418,6 +2533,8 @@ rc_watch:
     b.lo 26f
     mov x0, x19
     bl rc_lost
+    cmp x0, #4
+    csel x0, xzr, x0, eq
     cbz x0, 7f
 26:
     RC_PUT rc_pre_hard
@@ -2469,6 +2586,10 @@ rc_magic:
 // rc_beyond(RC *) -> 1 if the index is one that SQLite could have written but for this: more of its frames are written back than there are. The
 // engine makes that one anew only in a copy, and stumbles: wal.S has its words
 rc_beyond:
+#ifdef OS_WIN
+    mov x0, #0
+    ret
+#endif
     stp x29, x30, [sp, #-128]!
     mov x29, sp
     // [sp, #16]: the index's first 104 bytes
@@ -2563,6 +2684,11 @@ rc_named:
     mov x1, #3
     b SYM(out_bytes)
 
+// uint64_t recover_looks(uint64_t disabled): 1 for a command that only looks, so that br mends nothing before it
+FN(recover_looks)
+    b rc_looks
+END(recover_looks)
+
 // void recover_startup(const SETUP *setup, uint64_t disabled): only SU_DB of the setup has to be known, and whether there is a database at all is
 // setup_no_db's to say. disabled: 1 if BR_DISABLE_READ_ONLY_FAST_OPEN is set. It returns if the program may go on
 FN(recover_startup)
@@ -2608,7 +2734,19 @@ FN(recover_startup)
     cmp x0, #1                      // it changes something: br looks for a pending merge even then
     b.ne 9f
     b 71f
-7:  mov x0, x21
+7:  mov x0, x19
+    bl rc_hidden
+    cbz x0, 70f
+    mov x0, x21
+    bl rc_looks
+    cbnz x0, 8f                     // it doesn't look at that, and makes a database: not ported
+    mov x0, x21
+    bl rc_asks
+    cbz x0, 9f
+    ldp x0, x1, [x19, #RC_FILE]     // before any lock
+    mov x2, #1
+    bl rc_over
+70: mov x0, x21
     bl rc_looks
     cbz x0, 10f
 71:
@@ -2618,13 +2756,27 @@ FN(recover_startup)
     b 9f
 10: mov x0, x19
     bl rc_lost
-    cbz x0, 9f
     mov x20, x0
+    cbnz x0, 14f
+    mov x0, x19                     // nothing to mend. But beside a database an empty WAL that nobody may write stops br, with words that aren't ported
+    mov x1, #0
+    bl rc_look
+    cbnz x0, 9f
+    mov x0, x19
+    bl rc_short_shut
+    cbz x0, 9f
+    mov x0, x21
+    bl rc_asks
+    cbnz x0, 8f
+    b 9f
+14:
     bl SYM(file_is_shut)
     cbnz x0, 8f
     mov x0, x21
     bl rc_asks
     cbz x0, 9f
+    cmp x20, #4
+    b.eq 12f
     cmp x20, #3
     b.ne 11f
     ldp x0, x1, [x19, #RC_FILE]     // before any lock
@@ -2684,6 +2836,21 @@ FN(recover_startup)
     bl rc_unsound
     cbz x0, 9f
 8:  bl SYM(command_ends)
+12: mov x0, x19
+    bl rc_locks
+    str xzr, [x19, #(RC_HOLD + H_TIMEOUT_MS)]
+    ldr x0, [x19, #RC_SU]
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_USE_TIMEOUT)
+    add x2, x19, #RC_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 8b                     // somebody has it open: br leaves the file there
+    ldr x0, [x19, #RC_SU]
+    bl SYM(wal_quarantine_torn_locked)
+    mov x20, x0
+    add x0, x19, #RC_HOLD
+    bl SYM(hold_drop)
+    cbnz x20, 8b
+    bl SYM(changes_done)
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48

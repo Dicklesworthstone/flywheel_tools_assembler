@@ -701,7 +701,7 @@ hs_path_join:
     // Check if a ends with '/'
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     cset x24, ne                    // need_slash = (last != '/')
     add x0, x20, x24
     add x0, x0, x22
@@ -712,7 +712,7 @@ hs_path_join:
     mov x2, x20
     bl hs_copy_n
     cbz x24, 3f
-    mov w10, #'/'
+    mov w10, #SEP
     strb w10, [x0], #1
 3:  mov x1, x21
     mov x2, x22
@@ -767,7 +767,7 @@ hs_basename:
 1:  cbz x1, 2f
     sub x9, x1, #1
     ldrb w10, [x0, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x1, x9
     b 1b
@@ -775,7 +775,7 @@ hs_basename:
 3:  cbz x9, 4f
     sub x9, x9, #1
     ldrb w10, [x0, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     add x9, x9, #1
     add x10, x0, x9
@@ -800,7 +800,7 @@ hs_dirname:
     b.ls 2f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x20, x9
     b 1b
@@ -809,7 +809,7 @@ hs_dirname:
 3:  cbz x9, 7f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     // Found '/' at x9
     cbnz x9, 4f
@@ -927,19 +927,19 @@ hs_ensure_dirs:
     b .hed_ret
 1:  mov x21, #0                     // cursor
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     mov x21, #1
 2:  cmp x21, x20
     b.hs .hed_last
     ldrb w9, [x19, x21]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 3f
     strb wzr, [x19, x21]
     mov x0, x19
     mov x1, #0755
     bl SYM(sys_mkdir)
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x19, x21]
     cbz x0, 3f
     cmn x0, #E_EXIST
@@ -1556,7 +1556,7 @@ hs_discover:
     // Resolve SU_DB: if meta_db starts with '/', use directly; else <SU_DIR>/<meta_db>
     ldp x0, x1, [sp, #184]
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 13f
     stp x0, x1, [x19, #(HX_SETUP + SU_DB)]
     b 14f
@@ -1598,7 +1598,7 @@ hs_discover:
     bl hs_is_excluded_jsonl
     cbnz x0, 16f
     ldrb w9, [x20]
-    cmp w9, #'/'
+    CMP_ABS x20, w9
     b.ne 155f
     stp x20, x21, [x19, #(HX_SETUP + SU_JSONL)]
     b .hd_ok
@@ -1648,7 +1648,13 @@ hs_discover:
     str x20, [x24, #CTX_OUT_LEN]
     str x21, [x24, #CTX_FLAGS]
     stp x22, x23, [x24, #CTX_NOTE]
-    cbnz x0, .hd_not_mine
+    cbz x0, 1f
+    bl SYM(setup_says_why)
+    cbz x0, .hd_not_mine
+    ldr x0, [sp, #216]
+    bl SYM(setup_open_fault)        // the same again, with br's words
+    b .hd_not_mine
+1:
     ldr x20, [sp, #216]
     ldp x9, x10, [x20, #SU_DIR]
     stp x9, x10, [x19, #(HX_SETUP + SU_DIR)]
@@ -1668,7 +1674,7 @@ hs_discover:
     cmp x23, x21
     b.ls 12f
     ldrb w9, [x22, x21]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 12f
     mov x9, #0
 11: ldrb w10, [x22, x9]
@@ -1687,7 +1693,7 @@ hs_discover:
     bl hs_path_join
     b 13f
 12: ldrb w9, [x22]
-    cmp w9, #'/'
+    CMP_ABS x22, w9
     b.ne .hd_not_mine
 13:
     add x0, x19, #(HX_SETUP + SU_DIR)
@@ -1799,7 +1805,7 @@ hs_is_single_component:
     b.hs 7f
     ldrb w3, [x0, x2]
     cbz w3, 8f
-    cmp w3, #'/'
+    CMP_SEP w3
     b.eq 8f
     add x2, x2, #1
     b 3b
@@ -2217,7 +2223,7 @@ hs_parse_backup_name:
 hs_is_safe_rel_path:
     cbz x1, 7f                      // empty relative path is allowed by Path::components
     ldrb w2, [x0]
-    cmp w2, #'/'
+    CMP_SEP w2
     b.eq 8f
     mov x2, #0                      // start of current component
 1:  cmp x2, x1
@@ -2227,7 +2233,7 @@ hs_is_safe_rel_path:
 2:  cmp x3, x1
     b.hs 3f
     ldrb w4, [x0, x3]
-    cmp w4, #'/'
+    CMP_SEP w4
     b.eq 3f
     add x3, x3, #1
     b 2b
@@ -2807,7 +2813,7 @@ hs_path_within:
     b.ls 2f
     sub x9, x5, #1
     ldrb w10, [x4, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x5, x9
     b 1b
@@ -2831,10 +2837,10 @@ hs_path_within:
     cmp x21, #1
     b.ne 5f
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_ABS x19, w9
     b.eq 6f
 5:  ldrb w9, [x19, x21]
-    cmp w9, #'/'
+    CMP_SEP w9
     cset x0, eq
     b 7f
 6:  mov x0, #1
@@ -2855,7 +2861,7 @@ hs_has_git_comp:
 2:  cmp x3, x1
     b.hs 3f
     ldrb w4, [x0, x3]
-    cmp w4, #'/'
+    CMP_SEP w4
     b.eq 3f
     add x3, x3, #1
     b 2b
@@ -2916,20 +2922,22 @@ hs_buf_put_ext_desc:
     ldp x29, x30, [sp], #128
     ret
 
-// hs_norm_path_lex(const STR *in, STR *out): lexically normalizes '.' and '..' in absolute paths (NUL-terminated in arena)
-.p2align 2
-hs_norm_path_lex:
-    stp x29, x30, [sp, #-96]!
+// path_lexical(const STR *in, STR *out): lexically normalizes '.' and '..' in absolute paths (NUL-terminated in arena).
+// 0, or 1 if a '..' stood above the root (`br` then takes the path as it is)
+FN(path_lexical)
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     // [sp, #64..95]: HS_BUF (32B)
+    stp x25, x26, [sp, #96]
+    mov x25, #0
     ldp x19, x20, [x0]              // in_p, in_n
     mov x21, x1                     // out STR*
     cbz x20, 8f
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_ABS x19, w9
     b.ne 8f
 
     // Allocate segment stack: (in_n/2 + 2) * 16 bytes
@@ -2945,7 +2953,7 @@ hs_norm_path_lex:
     b.hs 4f
     // Skip leading '/'
     ldrb w9, [x19, x24]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     add x24, x24, #1
     b 1b
@@ -2953,7 +2961,7 @@ hs_norm_path_lex:
 3:  cmp x24, x20
     b.hs 31f
     ldrb w9, [x19, x24]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 31f
     add x24, x24, #1
     b 3b
@@ -2975,8 +2983,10 @@ hs_norm_path_lex:
     ldrb w9, [x19, x12]
     cmp w9, #'.'
     b.ne 33f
-    cbz x23, 1b
-    sub x23, x23, #1
+    cbnz x23, 325f
+    mov x25, #1
+    b 1b
+325: sub x23, x23, #1
     b 1b
 33: // Push (in_p + x10, x11)
     add x12, x19, x10
@@ -2991,14 +3001,14 @@ hs_norm_path_lex:
     bl hs_buf_init
     cbnz x23, 5f
     add x0, sp, #64
-    mov w1, #'/'
+    mov w1, #SEP
     bl hs_buf_put_byte
     b 7f
 5:  mov x24, #0
 6:  cmp x24, x23
     b.hs 7f
     add x0, sp, #64
-    mov w1, #'/'
+    mov w1, #SEP
     bl hs_buf_put_byte
     add x9, x22, x24, lsl #4
     add x0, sp, #64
@@ -3015,11 +3025,14 @@ hs_norm_path_lex:
     mov x1, x20
     bl hs_dup_z
     stp x0, x1, [x21]
-9:  ldp x23, x24, [sp, #48]
+9:  mov x0, x25
+    ldp x25, x26, [sp, #96]
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #112
     ret
+END(path_lexical)
 
 // hs_canon_file_or_self(const STR *path, STR *out): lexically normalizes and canonicalizes (dir or parent+base), alias-safe
 .p2align 2
@@ -3034,7 +3047,7 @@ hs_canon_file_or_self:
     // [sp, #96..111]: tmp STR
     mov x20, x1                     // out STR*
     add x1, sp, #32
-    bl hs_norm_path_lex
+    bl SYM(path_lexical)
     // If norm itself is a dir, file_canon_dir succeeds into tmp
     ldr x0, [sp, #32]
     add x1, sp, #96
@@ -3205,7 +3218,7 @@ hs_validate_target_path:
     cmp x24, x10
     b.hs .hvt_chk_self
     ldrb w11, [x9, x24]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 21f
     add x24, x24, #1
 21: // Advance to next '/' or end
@@ -3214,7 +3227,7 @@ hs_validate_target_path:
 22: cmp x24, x10
     b.hs 23f
     ldrb w11, [x9, x24]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 23f
     add x24, x24, #1
     b 22b
@@ -3254,7 +3267,7 @@ hs_validate_target_path:
     strb wzr, [x9, x0]
     str x0, [sp, #168]
     ldrb w10, [x9]
-    cmp w10, #'/'
+    CMP_ABS x9, w10
     b.eq 235f
     // Relative symlink: join parent(cur_anc) + link_target
     ldp x0, x1, [sp, #112]
@@ -3314,7 +3327,13 @@ hs_validate_target_path:
     and w10, w10, #S_IFMT
     cmp w10, #S_IFREG
     b.eq .hvt_chk_ext
-    // NonRegularFile (including symlink pointing inside .beads, or dir!)
+    cmp w10, #S_IFLNK               // a link that leads nowhere is no file at all for br: it isn't there
+    b.ne 41f
+    ldr x0, [x20]
+    add x1, sp, #176
+    bl SYM(sys_stat)
+    tbnz x0, #63, .hvt_chk_ext
+41: // NonRegularFile (including symlink pointing inside .beads, or dir!)
     add x0, sp, #64
     mov x1, #256
     bl hs_buf_init
@@ -3372,7 +3391,7 @@ hs_validate_target_path:
 33: cmp x10, x1
     b.hs 34f
     ldrb w11, [x0, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 34f
     add x10, x10, #1
     b 33b
@@ -5807,7 +5826,7 @@ hs_cmd_diff:
     mov x2, x21
     mov x3, x22
     bl hs_files_identical
-    tbnz x0, #63, .hdif_io_err
+    tbnz x0, #63, .hdif_unread
     str x0, [sp, #272]              // identical
 
     // Size limit check
@@ -5826,11 +5845,11 @@ hs_cmd_diff:
     ldr x0, [sp, #(304 + HM_TARGET)]
     add x1, sp, #144
     bl hs_read_file_all
-    tbnz x0, #63, .hdif_io_err
+    tbnz x0, #63, .hdif_unread
     ldr x0, [sp, #112]
     add x1, sp, #160
     bl hs_read_file_all
-    tbnz x0, #63, .hdif_io_err
+    tbnz x0, #63, .hdif_unread
     ldp x0, x1, [sp, #144]
     bl SYM(k_utf8)
     cbz x0, 35f
@@ -6012,6 +6031,26 @@ hs_cmd_diff:
 7:  HS_OUT hs_d_ident
     b .hdif_ok
 
+.hdif_unread:                       // br has said by then what it is about to compare
+    cmp x23, #HMODE_JSON
+    b.eq .hdif_io_err
+    cmp x23, #HMODE_PLAIN
+    b.ne .hdif_not_mine
+    bl hs_emit_io_errno             // an error empties what was put out, so its text comes first
+    mov x24, x0
+    cmn x24, #1
+    b.eq .hdif_ret
+    HS_OUT hs_d_hdr1
+    ldp x0, x1, [sp, #128]
+    mov x2, #0
+    bl SYM(out_clean)
+    HS_OUT hs_d_hdr2
+    ldp x0, x1, [sp, #96]
+    mov x2, #0
+    bl SYM(out_clean)
+    HS_OUT hs_d_hdr3
+    mov x0, x24
+    b .hdif_ret
 .hdif_io_err:
     bl hs_emit_io_errno
     b .hdif_ret
@@ -6055,7 +6094,7 @@ hs_with_extension:
 1:  cbz x9, 2f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 1b
     add x24, x9, #1
 
@@ -6342,6 +6381,15 @@ hs_take_write_locks:
 #endif
     cmp w10, #1
     b.ne .htwl_not_mine
+    add x0, x19, #HX_SETUP
+    add x1, sp, #48
+    bl SYM(file_db_shut)            // br opens it to write together with the locks: its words come behind them
+    cbz x0, 9f
+    mov x21, #1
+    b 11f
+9:  ldr x0, [x19, #(HX_SETUP + SU_DB)]
+    bl SYM(file_is_foreign)
+    cbnz x0, 10f                    // .. nor in a file that is no database
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
@@ -6364,7 +6412,8 @@ hs_take_write_locks:
     ldr x9, [sp, #48]
     cbnz x9, .htwl_not_mine
 
-10: // If rich mode, validate rich_width() BEFORE touching lock files
+10: mov x21, #0
+11: // If rich mode, validate rich_width() BEFORE touching lock files
     ldr x9, [x19, #HX_MODE]
     cmp x9, #HMODE_RICH_MONO
     b.eq 1f
@@ -6386,6 +6435,12 @@ hs_take_write_locks:
 3:  add x0, x19, #HX_SETUP
     mov x2, x20
     bl SYM(hold_take)
+    cbnz x0, .htwl_ret
+    cbz x21, .htwl_ret
+    mov x0, x20
+    bl SYM(hold_drop)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_config)
     b .htwl_ret
 
 .htwl_not_mine:
@@ -7637,17 +7692,45 @@ FN(cmd_history)
 6:  mov x0, x19
     bl hs_cmd_diff
     b .ch_ret
-7:  mov x0, x19
-    bl hs_cmd_restore
+7:                                  // both change something
+8:  sub sp, sp, #16
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.eq 9f
+    add x0, x19, #HX_SETUP           // with --no-db it asks first what stands in the database's place. Without, that was at the start
+    mov x1, sp
+    bl SYM(file_check_db_leaf_err)
+    cbz x0, 9f
+    ldp x0, x1, [sp]
+    add sp, sp, #16
+    bl SYM(error_config)
     b .ch_ret
-8:  add x0, x19, #HX_SETUP           // it opens the database before it deletes anything
-    sub sp, sp, #16
+9:  add x0, x19, #HX_SETUP
+    mov x1, sp
+    bl SYM(file_db_shut)
+    cbz x0, 95f
+    mov x0, #H_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0
+    mov x0, x19
+    bl hs_take_write_locks          // .. which says why not
+    add sp, sp, #16
+    cbnz x0, .ch_ret
+    b .ch_not_mine
+95: cmp x20, #CMD_HISTORY_RESTORE
+    b.eq 10f
+    add x0, x19, #HX_SETUP           // it opens the database before it deletes anything
     mov x1, sp
     bl SYM(file_lease_refused)
     add sp, sp, #16
     cbnz x0, .ch_not_mine
     mov x0, x19
     bl hs_cmd_prune
+    b .ch_ret
+10: add sp, sp, #16
+    mov x0, x19
+    bl hs_cmd_restore
     b .ch_ret
 
 .ch_not_mine:

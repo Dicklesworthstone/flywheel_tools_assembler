@@ -1203,13 +1203,13 @@ doc_join_path:
     // If child starts with '/' or dir_n == 0 -> copy child only
     cbz x22, 1f
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.eq 2f
 1:  cbz x20, 2f
     // Check if dir already ends with '/'
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     cset x24, ne                    // need_slash (0 or 1)
     add x0, x20, x22
     add x0, x0, x24
@@ -1220,7 +1220,7 @@ doc_join_path:
     mov x2, x20
     bl doc_copy_n
     cbz x24, 11f
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
 11: mov x1, x21
     mov x2, x22
@@ -1278,7 +1278,7 @@ doc_parent_dir:
     b.ls 2f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x20, x9
     b 1b
@@ -1287,14 +1287,14 @@ doc_parent_dir:
     cmp x20, #1
     b.ne 3f
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 9f
 3:  // Scan backwards for '/'
     mov x9, x20
 4:  cbz x9, 9f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 4b
     // Found '/' at x9. If x9 == 0, parent is "/" (len 1); else len is x9 (strip repeated trailing '/' down to 1).
     cbnz x9, 5f
@@ -1305,7 +1305,7 @@ doc_parent_dir:
     b.ls 6f
     sub x10, x20, #1
     ldrb w11, [x19, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 6f
     mov x20, x10
     b 51b
@@ -1338,7 +1338,7 @@ doc_file_name:
 1:  cbz x20, 9f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x20, x9
     b 1b
@@ -1346,7 +1346,7 @@ doc_file_name:
 3:  cbz x9, 4f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     add x9, x9, #1
 4:  sub x10, x20, x9
@@ -2949,14 +2949,14 @@ doc_leave_db_lock:
     ldp x1, x2, [sp, #64]
     bl SYM(doc_sb_put)
     add x0, sp, #80
-    mov w1, #'/'
+    mov w1, #SEP
     bl SYM(doc_sb_byte)
     add x0, sp, #80
     ldp x1, x2, [x20]
     bl SYM(doc_sb_put)
     ldp x0, x1, [sp, #80]
     add x2, sp, #104
-    bl SYM(sha256)
+    LOCK_SHA256 x23
     add x0, sp, #104
     add x1, sp, #136
     bl SYM(hex32)
@@ -4557,7 +4557,11 @@ doc_check_br_path_dupes:
 1:  mov x21, x20                    // dir start
 2:  ldrb w9, [x20]
     cbz w9, 3f
+#ifdef OS_WIN
+    cmp w9, #59                     // a semicolon
+#else
     cmp w9, #':'
+#endif
     b.eq 3f
     add x20, x20, #1
     b 2b
@@ -4573,10 +4577,10 @@ doc_check_br_path_dupes:
     bl SYM(doc_sb_put)
     sub x9, x22, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 31f
     add x0, sp, #112
-    mov w1, #'/'
+    mov w1, #SEP
     bl SYM(doc_sb_byte)
 31: add x0, sp, #112
     ADDR x1, doc_s_br
@@ -4594,9 +4598,11 @@ doc_check_br_path_dupes:
     and w11, w10, #S_IFMT
     cmp w11, #S_IFREG
     b.ne 6f
+#ifndef OS_WIN
     mov w11, #0111
     tst w10, w11
     b.eq 6f
+#endif
     // Dedup by (st_dev, st_ino)
 #ifdef OS_MAC
     ldrsw x21, [x9, #0]
@@ -6627,7 +6633,9 @@ doc_check_permissions_beads_dir:
     b 3b
 
 10: ldr x24, [sp, #96]              // ro_objs.len
+#ifndef OS_WIN
     cbnz x24, 20f
+#endif
     // OK
     add x0, sp, #128
     mov x1, #128
@@ -6638,6 +6646,11 @@ doc_check_permissions_beads_dir:
     add x0, sp, #128
     ldp x1, x2, [x19, #PR_BD_P]
     bl SYM(doc_sb_jstr)
+#ifdef OS_WIN
+    add x0, sp, #128
+    ADDR x1, doc_s_j_windows
+    bl SYM(doc_sb_put_c)
+#endif
     add x0, sp, #128
     add x1, sp, #200
     bl doc_sb_to_str
@@ -10285,10 +10298,10 @@ doc_path_within_dir:
     // If canon_dir ends with '/' (e.g. "/"), always ok; else canon_path[dir_n] must be '/'
     sub x9, x22, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 7f
     ldrb w10, [x19, x22]
-    cmp w10, #'/'
+    CMP_SEP w10
     cset x0, eq
     b 10f
 7:  mov x0, #1
@@ -10310,7 +10323,7 @@ doc_has_parent_comp:
 2:  cmp x3, x1
     b.hs 3f
     ldrb w9, [x0, x3]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 3f
     add x3, x3, #1
     b 2b
@@ -10337,12 +10350,13 @@ doc_check_sync_jsonl_path:
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    stp x21, x22, [sp, #32]
     // [sp, #48..63] canon_bd, [sp, #64..79] par, [sp, #80..95] canon_par
-    // [sp, #96..119] SBUF, [sp, #120..135] det STR, [sp, #136..151] msg STR, [sp, #192..] stat
+    // [sp, #96..119] SBUF, [sp, #120..135] det STR, [sp, #136..151] msg STR, [sp, #152..167] a link's target, [sp, #192..] stat
     mov x19, x0                     // jsonl
     mov x20, x1                     // beads_dir
     mov x21, x2                     // checks
+    mov x22, #0                     // 1: a folder, or a link that stays inside. 2: a link that leads out
 
     ldr x0, [x20]
     add x1, sp, #48
@@ -10362,12 +10376,25 @@ doc_check_sync_jsonl_path:
     add x1, sp, #192
     bl doc_lstat
     tbnz x0, #63, 10f
-    // Exists: must be regular file (not symlink)
     add x9, sp, #192
     DOC_LOAD_MODE w10, x9
     and w10, w10, #S_IFMT
     cmp w10, #S_IFREG
+    b.eq 20f
+    mov x22, #1
+    cmp w10, #S_IFDIR
+    b.eq 20f
+    cmp w10, #S_IFLNK
     b.ne 97f
+    ldr x0, [x19]
+    add x1, sp, #152
+    bl SYM(policy_canonical_path)
+    cbnz x0, 97f                    // it leads nowhere
+    ldp x0, x1, [sp, #152]
+    ldp x2, x3, [sp, #48]
+    bl doc_path_within_dir
+    cbnz x0, 20f
+    mov x22, #2
     b 20f
 
 10: cmn x0, #E_NOENT
@@ -10387,7 +10414,6 @@ doc_check_sync_jsonl_path:
     bl doc_path_within_dir
     cbz x0, 97f
 
-    // Emit ok check
     add x0, sp, #96
     mov x1, #256
     bl SYM(doc_sb_init)
@@ -10397,30 +10423,74 @@ doc_check_sync_jsonl_path:
     add x0, sp, #96
     ldp x1, x2, [x19]
     bl SYM(doc_sb_jstr)
+    cmp x22, #1
+    b.eq 30f
     add x0, sp, #96
     ADDR x1, doc_s_j_comma_bd
     bl SYM(doc_sb_put_c)
     add x0, sp, #96
     ldp x1, x2, [x20]
     bl SYM(doc_sb_jstr)
+    cbnz x22, 31f
     add x0, sp, #96
     add x1, sp, #120
     bl doc_sb_to_str
-
     ADDR x9, doc_s_sjp_ok_msg
-    mov x0, x9
+    b 33f
+
+30: add x0, sp, #96
+    ADDR x1, doc_s_sjp_nonreg_rem
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    add x1, sp, #120
+    bl doc_sb_to_str
+    ADDR x9, doc_s_sjp_nonreg
+    b 33f
+
+31: add x0, sp, #96
+    ADDR x1, doc_s_sjp_external
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    add x1, sp, #120
+    bl doc_sb_to_str
+    add x0, sp, #96
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_out1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_out2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #152]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    mov w1, #39
+    bl SYM(doc_sb_byte)
+    add x0, sp, #96
+    add x1, sp, #136
+    bl doc_sb_to_str
+    b 34f
+
+33: mov x0, x9
     bl doc_c_len
     stp x9, x0, [sp, #136]
-    mov x0, x21
+34: mov x0, x21
     ADDR x1, doc_chk_sync_jpath
-    mov x2, #0
+    mov x9, #2
+    cmp x22, #0
+    csel x2, x9, xzr, ne
     add x3, sp, #136
     add x4, sp, #120
     bl SYM(doc_push_check_fid)
     mov x0, #0
     b 99f
 97: mov x0, #NOT_MINE
-99: ldr x21, [sp, #32]
+99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(192 + STAT_STRUCT)
@@ -10447,7 +10517,7 @@ doc_check_sync_conflict_markers:
     ldr x0, [x19]
     add x1, sp, #96
     bl doc_read_file
-    tbnz x0, #63, 99f
+    tbnz x0, #63, 40f
     ldp x0, x1, [sp, #96]
     bl SYM(k_utf8)
     cbz x0, 99f
@@ -10610,6 +10680,65 @@ doc_check_sync_conflict_markers:
     add x3, sp, #176
     add x4, sp, #192
     bl SYM(doc_push_check_fid)
+    b 99f
+
+40: cmn x0, #E_ISDIR
+    b.eq 41f
+    ADDR x21, doc_s_cm_io
+    add x1, sp, #96
+    bl SYM(error_os)
+    cbnz x0, 99f                    // no words for it: doc_check_jsonl_parse comes to the same, and refuses
+    b 42f
+41: ADDR x21, doc_s_cm_config
+    mov x0, x19
+    add x1, sp, #96
+    bl SYM(setup_opened_says)
+42: add x0, sp, #152
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #152
+    ADDR x1, doc_s_cm_no_scan
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #152
+    mov x1, x21
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #152
+    ldp x1, x2, [sp, #96]
+    bl SYM(doc_sb_put)
+    add x0, sp, #152
+    add x1, sp, #176
+    bl doc_sb_to_str
+    add x0, sp, #152
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #152
+    ADDR x1, doc_s_j_path
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #152
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #152
+    ADDR x1, doc_s_cm_error
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #152
+    mov x1, x21
+    bl SYM(doc_sb_put_c)
+    // The words are a hash and plain text, nothing to escape
+    add x0, sp, #152
+    ldp x1, x2, [sp, #96]
+    bl SYM(doc_sb_put)
+    add x0, sp, #152
+    mov w1, #'"'
+    bl SYM(doc_sb_byte)
+    add x0, sp, #152
+    add x1, sp, #192
+    bl doc_sb_to_str
+    mov x0, x20
+    ADDR x1, doc_chk_sync_cm
+    mov x2, #1
+    add x3, sp, #176
+    add x4, sp, #192
+    bl SYM(doc_push_check_fid)
 
 99: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
@@ -10647,15 +10776,23 @@ doc_check_jsonl_parse:
     bl doc_read_file
     tbz x0, #63, 1f
     // Read error -> emit error check, state=3, count=0
+    ADDR x21, doc_s_jp_no_file
+    cmn x0, #E_ISDIR
+    b.ne 60f
+    mov x0, x19
+    add x1, sp, #416
+    bl SYM(setup_opened_says)
+    b 61f
+60: ADDR x21, doc_s_jp_read_err
     add x1, sp, #416
     bl SYM(error_os)
     cmn x0, #1
     b.eq 97f
-    add x0, sp, #336
+61: add x0, sp, #336
     mov x1, #256
     bl SYM(doc_sb_init)
     add x0, sp, #336
-    ADDR x1, doc_s_jp_read_err
+    mov x1, x21
     bl SYM(doc_sb_put_c)
     add x0, sp, #336
     ldp x1, x2, [sp, #416]
@@ -13758,7 +13895,7 @@ doc_render_report:
     cbz x11, 123f
     sub x12, x11, #1
     ldrb w13, [x9, x12]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.eq 123f
     mov x11, x12
     b 122b
@@ -14476,7 +14613,7 @@ doc_run_flat:
 32: cbz x11, 33f
     sub x12, x11, #1
     ldrb w13, [x9, x12]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.eq 33f
     mov x11, x12
     b 32b
@@ -16443,7 +16580,12 @@ doc_s_j_rl_fix:             .asciz ",\"recommended_fix\":\"export RUST_LOG=error
 
 // Late group check strings
 doc_s_pbd_unstat:           .asciz " not stat-able; deferring to beads_dir check"
+#ifdef OS_WIN
+doc_s_pbd_ok_msg:           .asciz "POSIX user-write bit check is not applicable on this platform"
+doc_s_j_windows:            .asciz ",\"platform\":\"windows\""
+#else
 doc_s_pbd_ok_msg:           .asciz "`.beads/` and critical children are user-writable"
+#endif
 doc_s_pbd_warn1:            .asciz " path(s) under .beads/ lack the user-write bit: "
 doc_s_pbd_warn2:            .asciz ". Operator must fix manually; doctor never auto-chmods."
 doc_s_j_beads_dir:          .asciz "\"beads_dir\":"
@@ -16579,7 +16721,17 @@ doc_s_j_jdup_2:             .asciz ",\"total_duplicate_records\":"
 doc_s_j_jdup_3:             .asciz ",\"sample_duplicate_ids\":"
 doc_s_j_jdup_4:             .asciz ",\"remediation\":\"If SQLite is authoritative, run `br sync --flush-only` to regenerate JSONL; if JSONL is authoritative, edit out stale duplicate records before import/rebuild\""
 doc_s_sjp_ok_msg:           .asciz "JSONL path is within sync allowlist"
+doc_s_sjp_nonreg:           .asciz "JSONL path is not a regular file"
+doc_s_sjp_nonreg_rem:       .asciz ",\"remediation\":\"Replace the path with a regular .jsonl file\""
+doc_s_sjp_external:         .asciz ",\"external\":true"
+doc_s_sjp_out1:             .asciz "Configured external JSONL path is invalid: Configuration error: Symlink '"
+doc_s_sjp_out2:             .asciz "' points outside beads directory to '"
 doc_s_cm_ok_msg:            .asciz "No merge conflict markers found"
+doc_s_cm_no_scan:           .asciz "Could not scan for conflict markers: "
+doc_s_cm_config:            .asciz "Configuration error: "
+doc_s_cm_io:                .asciz "I/O error: "
+doc_s_cm_error:             .asciz ",\"error\":\""
+doc_s_jp_no_file:           .asciz "Failed to read JSONL: Configuration error: "
 doc_s_cm_err1:              .asciz "Found "
 doc_s_cm_err2:              .asciz " merge conflict marker(s) in JSONL"
 doc_s_j_cm_type:            .asciz ",\"type\":"

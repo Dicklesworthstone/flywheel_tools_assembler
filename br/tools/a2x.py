@@ -1,4 +1,4 @@
-"""a2x.py IN.s OUT.s [--mac]: x86-64 assembly from arm64 assembly, one instruction at a time.
+"""a2x.py IN.s OUT.s [--mac|--win]: x86-64 assembly from arm64 assembly, one instruction at a time.
 
 IN.s is a module of arm-64/ for Linux with its macros expanded: clang -E, then llvm-mc -filetype=asm (build.sh does both). A module is
 written once, for arm64, and this makes the other machine's. A file in x86-64/ with the same name is by hand, and wins.
@@ -74,8 +74,8 @@ class Line:
 
 
 class Module:
-    def __init__(self, text, mac):
-        self.mac, self.out, self.fresh, self.pool, self.v_homes, self.homes = mac, [], 0, {}, set(), set()
+    def __init__(self, text, mac, win=False):
+        self.mac, self.win, self.out, self.fresh, self.pool, self.v_homes, self.homes = mac, win, [], 0, {}, set(), set()
         self.lines = []
         for at, raw in enumerate(text.splitlines(), 1):
             for part in re.sub(r'\s*//.*', '', raw).split(';') if '"' not in raw else [raw]:
@@ -314,13 +314,14 @@ class Module:
         head = ['# made by br/tools/a2x.py from the arm64 module: change that one', '.intel_syntax noprefix']
         tail = []
         if self.pool:
-            tail += ['.section __TEXT,__const' if self.mac else '.section .rodata,"a",@progbits', '.p2align 4']
+            tail += ['.section __TEXT,__const' if self.mac else '.section .rdata,"dr"' if self.win else '.section .rodata,"a",@progbits', '.p2align 4']
             for value, label in self.pool.items():
                 tail += [f'{label}: .byte ' + ', '.join(str(b) for b in value)]
         size, vectors = 256, 512
         home = '_a2x_home' if self.mac else 'a2x_home'
-        tail.append(f'.private_extern {home}\n.comm {home}, {size + vectors + 64}, 4' if self.mac else f'.hidden {home}\n.comm {home}, {size + vectors + 64}, 16')
-        if not self.mac:
+        if not self.win:
+            tail.append(f'.private_extern {home}\n.comm {home}, {size + vectors + 64}, 4' if self.mac else f'.hidden {home}\n.comm {home}, {size + vectors + 64}, 16')
+        if not self.mac and not self.win:
             tail.append('.section .note.GNU-stack,"",@progbits')
         joined = '\n'.join(head + text + tail) + '\n'
         for name, at in (('vhome', size), ('flags', size + vectors), ('kept', size + vectors + 8), ('home', 0)):
@@ -331,8 +332,10 @@ class Module:
 
     def directive(self, text):
         word = text.split()[0]
-        if word in ('.type', '.size', '.hidden', '.globl') and self.mac:
+        if word in ('.type', '.size', '.hidden', '.globl') and (self.mac or self.win):
             name = self.symbol(text.split()[1].split(',')[0])
+            if self.win:
+                return [f'.globl {name}'] if word == '.globl' else []
             return {'.globl': [f'.globl {name}'], '.hidden': [f'.private_extern {name}']}.get(word, [])
         if word == '.section':
             if '.note.GNU-stack' in text:
@@ -340,7 +343,15 @@ class Module:
             if self.mac:
                 kinds = {'.rodata': '__TEXT,__const', '.data.rel.ro': '__DATA,__const'}
                 return ['.section ' + kinds[text.split()[1].split(',')[0]]]
+            if self.win:
+                sec = text.split()[1].split(',')[0]
+                if sec == '.rodata' or sec.startswith('.rodata.') or sec == '.data.rel.ro' or sec.startswith('.data.rel.ro.'):
+                    return ['.section .rdata,"dr"']
+                if sec == '.bss' or sec.startswith('.bss'):
+                    return ['.section .bss$m,"bw"']
             return [text]
+        if word == '.bss' and self.win:
+            return ['.section .bss$m,"bw"']
         if word in ('.ascii', '.asciz', '.string', '.byte', '.zero', '.space', '.p2align', '.text', '.data', '.bss') and (
                 word in ('.ascii', '.asciz', '.string') or not re.search(r'[A-Za-z_]{2}', text[len(word):])):
             return [text]
@@ -1178,10 +1189,11 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     mac = '--mac' in sys.argv[3:]
+    win = '--win' in sys.argv[3:]
     with open(sys.argv[1], encoding='utf-8') as file:
         text = file.read()
     try:
-        out = Module(text, mac).run()
+        out = Module(text, mac, win).run()
     except Refused as why:
         sys.exit(f'error: {sys.argv[1]}: {why}')
     with open(sys.argv[2], 'w', encoding='utf-8') as file:

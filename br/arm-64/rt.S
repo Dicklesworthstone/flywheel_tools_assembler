@@ -119,6 +119,21 @@ FN(sys_columns)
 2:  ldp x29, x30, [sp], #32
     ret
 END(sys_columns)
+// sys_rows(fd): and how many rows
+FN(sys_rows)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    add x9, sp, #16
+    str x9, [sp, #-16]!
+    NUMBER w1, 0x40087468
+    bl _ioctl
+    add sp, sp, #16
+    cmn w0, #1
+    ldrh w0, [sp, #16]
+    csel w0, wzr, w0, eq
+    ldp x29, x30, [sp], #32
+    ret
+END(sys_rows)
 FN(sys_entries)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -467,6 +482,19 @@ FN(sys_columns)
     add sp, sp, #16
     ret
 END(sys_columns)
+// sys_rows(fd): and how many rows
+FN(sys_rows)
+    sub sp, sp, #16
+    mov x1, #0x5413
+    mov x2, sp
+    mov x8, #NR_ioctl
+    svc #0
+    ldrh w1, [sp]
+    cmp x0, #0
+    csel x0, x1, x0, eq
+    add sp, sp, #16
+    ret
+END(sys_rows)
 FN(sys_entries)
     CALL_KERNEL NR_getdents64
 END(sys_entries)

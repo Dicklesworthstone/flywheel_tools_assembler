@@ -4151,6 +4151,12 @@ L_witness_cb:
     ldp x29, x30, [sp], #96
     ret
 
+// int64_t db_witness_fits(const DB *db): 0 if the database's own word for its schema names the cookie of its header, else NOT_MINE. Behind a WAL that
+// got lost it may not. br writes it anew where it opens a tracker for everything (another one that a route names, init --force), and not for a read of its own
+FN(db_witness_fits)
+    b L_check_witness
+END(db_witness_fits)
+
 // L_check_witness(x0=DB *db) -> 0 if metadata['runtime_schema_witness_v1'] == WITNESS + cookie, else NOT_MINE.
 .p2align 2
 L_check_witness:

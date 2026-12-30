@@ -137,6 +137,7 @@
 #define SC_JSONL_OUTSIDE        418     // u8: 1 if BEADS_JSONL points outside SU_DIR (non-sync storage cmd)
 #define SC_JSONL_NAMED          419     // u8: 1 if SU_JSONL is what BEADS_JSONL says, as it's spelled there
 #define SC_JSONL_BY_DB          420     // u8: 1 if SU_JSONL is the file beside the database of --db
+#define SC_SAYS_WHY             422     // u8: 1 if setup_open_fault has br's words for what stopped it: the redirect, or something odd in issues.jsonl's place
 #define SC_FELL_BACK            421     // u8: 1 if br goes on without the database, as it can't bring it to the new schema
 #define SC_OVERRIDE_DIR         424     // const char *: explicit routed beads_dir for setup_open_dir
 #define SC_SIZE                 512
@@ -2272,6 +2273,10 @@ s_trim_slashes:
     add x2, x2, #1
     cmp w5, #'/'
     b.eq 1b
+#ifdef OS_WIN
+    cmp w5, #'\\'
+    b.eq 1b
+#endif
     mov x3, #1
     mov x4, x2
     b 1b
@@ -2279,8 +2284,63 @@ s_trim_slashes:
     cmp x1, #0
     cset x1, ne                     // all slashes -> 1, empty -> 0
     ret
-3:  mov x1, x4
+3:
+#ifdef OS_WIN
+    // Keep trailing separator on drive root "X:\\" or "X:/"
+    cmp x4, #2
+    b.ne 4f
+    cmp x1, #3
+    b.lo 4f
+    ldrb w5, [x0, #1]
+    cmp w5, #':'
+    b.ne 4f
+    mov x4, #3
+4:
+#endif
+    mov x1, x4
     ret
+
+#ifdef OS_WIN
+// s_win_name(x0 = p, x1 = n) -> 1 if Windows can have a file of that path, else 0. A colon behind the drive's would name a stream inside a file, and
+// the locks beside a name with one of the other letters would be there before the system refuses it
+s_win_name:
+    mov x2, #0
+    cmp x1, #2
+    b.lo 1f
+    ldrb w3, [x0, #1]
+    cmp w3, #':'
+    b.ne 1f
+    cmp x1, #2
+    b.eq 3f
+    ldrb w3, [x0, #2]
+    CMP_SEP w3
+    b.ne 3f
+    mov x2, #2
+1:  cmp x2, x1
+    b.hs 2f
+    ldrb w3, [x0, x2]
+    add x2, x2, #1
+    cmp w3, #32
+    b.lo 3f
+    cmp w3, #':'
+    b.eq 3f
+    cmp w3, #'<'
+    b.eq 3f
+    cmp w3, #'>'
+    b.eq 3f
+    cmp w3, #34
+    b.eq 3f
+    cmp w3, #'|'
+    b.eq 3f
+    cmp w3, #'?'
+    b.eq 3f
+    cmp w3, #'*'
+    b.ne 1b
+3:  mov x0, #0
+    ret
+2:  mov x0, #1
+    ret
+#endif
 
 // s_split_parent_file(x0 = p, x1 = n, x2 = STR *out_parent, x3 = STR *out_file):
 // Matches beads_rattle/src/dbpath.rt::split_parent_file. Returns 1 ok, 0 if empty/./..
@@ -2302,7 +2362,15 @@ s_split_parent_file:
     b.hs 2f
     ldrb w8, [x0, x2]
     cmp w8, #'/'
+    b.eq 105f
+#ifdef OS_WIN
+    cmp w8, #'\\'
     b.ne 11f
+105:
+#else
+    b.ne 11f
+105:
+#endif
     cbz x3, 10f
     mov x5, x4
 10: mov x6, #1
@@ -2335,6 +2403,13 @@ s_split_parent_file:
     mov x10, #1
     cbz x5, 23f
     mov x10, x5
+#ifdef OS_WIN
+    cmp x10, #2
+    b.ne 23f
+    ldrb w11, [x0, #1]
+    cmp w11, #':'
+    cinc x10, x10, eq
+#endif
 23: stp x0, x10, [x19]
     stp x8, x9, [x20]
     mov x0, #1
@@ -2363,7 +2438,15 @@ s_beads_dir_of:
     b.hs 2f
     ldrb w3, [x19, x22]
     cmp w3, #'/'
+    b.eq 105f
+#ifdef OS_WIN
+    cmp w3, #'\\'
     b.ne 11f
+105:
+#else
+    b.ne 11f
+105:
+#endif
     add x0, x19, x23
     sub x1, x22, x23
     bl s_is_beads_name
@@ -2407,21 +2490,30 @@ s_path_join:
     mov x23, x4                     // out
     cbz x22, 1f
     ldrb w5, [x21]
-    cmp w5, #'/'
+    CMP_ABS x21, w5
     b.eq 2f
+#ifdef OS_WIN
+    cmp w5, #'\\'
+    b.eq 2f
+    cmp x22, #2
+    b.lo 1f
+    ldrb w5, [x21, #1]
+    cmp w5, #':'
+    b.eq 2f
+#endif
 1:  cbz x20, 2f
     cmp x20, #1
     b.ne 3f
     ldrb w5, [x19]
     cmp w5, #'.'
     b.eq 2f
-    cmp w5, #'/'
+    CMP_SEP w5
     b.ne 3f
     // base == "/"
     add x0, x22, #2
     bl SYM(arena_alloc)
     mov x4, x0
-    mov w5, #'/'
+    mov w5, #SEP
     strb w5, [x0], #1
     mov x1, x21
     mov x2, x22
@@ -2435,7 +2527,7 @@ s_path_join:
     bl s_dup_z
     stp x0, x1, [x23]
     b 9f
-3:  // Trim trailing '/' from base
+3:  // Trim trailing separator from base
     mov x0, x19
     mov x1, x20
     bl s_trim_slashes
@@ -2447,14 +2539,26 @@ s_path_join:
     mov x1, x19
     mov x2, x20
     bl s_copy_n
-    mov w5, #'/'
+#ifdef OS_WIN
+    // Do not double separator if trimmed base ends with '\\' or '/' (e.g. "C:\\")
+    sub x5, x20, #1
+    ldrb w5, [x19, x5]
+    cmp w5, #'\\'
+    b.eq 35f
+    CMP_SEP w5
+    b.eq 35f
+    mov w5, #'\\'
     strb w5, [x0], #1
+35:
+#else
+    mov w5, #SEP
+    strb w5, [x0], #1
+#endif
     mov x1, x21
     mov x2, x22
     bl s_copy_n
     strb wzr, [x0]
-    add x1, x20, x22
-    add x1, x1, #1
+    sub x1, x0, x4
     stp x4, x1, [x23]
 9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -2492,14 +2596,20 @@ s_path_build_comps:
 21: add x0, x23, #1
     bl SYM(arena_alloc)
     mov x24, x0                     // dst start
+#ifndef OS_WIN
     cbz x19, 3f
     mov w3, #'/'
     strb w3, [x0], #1
+#endif
 3:  mov x3, #0
 4:  cmp x3, x21
     b.hs 5f
     cbz x3, 41f
+#ifdef OS_WIN
+    mov w4, #'\\'
+#else
     mov w4, #'/'
+#endif
     strb w4, [x0], #1
 41: add x4, x20, x3, lsl #4
     ldp x1, x2, [x4]
@@ -2508,7 +2618,16 @@ s_path_build_comps:
     ldr x3, [sp, #64]
     add x3, x3, #1
     b 4b
-5:  strb wzr, [x0]
+5:
+#ifdef OS_WIN
+    cbz x19, 51f                    // X: alone is the drive's root
+    cmp x21, #1
+    b.ne 51f
+    mov w4, #92
+    strb w4, [x0], #1
+51:
+#endif
+    strb wzr, [x0]
     sub x1, x0, x24
     stp x24, x1, [x22]
 9:  ldp x23, x24, [sp, #48]
@@ -2539,7 +2658,7 @@ s_path_norm_symlinks:
 
     // abs_flag = (p[0] == '/')
     ldrb w3, [x19]
-    cmp w3, #'/'
+    CMP_ABS x19, w3
     cset x23, eq                    // abs_flag
     add x24, sp, #96                // comps YVEC of STR (32B)
     stp xzr, xzr, [x24]
@@ -2551,7 +2670,15 @@ s_path_norm_symlinks:
     b.hs .pns_done_comps
     ldrb w3, [x19, x25]
     cmp w3, #'/'
+    b.eq 101f
+#ifdef OS_WIN
+    cmp w3, #'\\'
     b.ne 1f
+101:
+#else
+    b.ne 1f
+101:
+#endif
     add x25, x25, #1
     b .pns_comp
 1:  mov x26, x25                    // comp_start
@@ -2560,6 +2687,10 @@ s_path_norm_symlinks:
     ldrb w3, [x19, x25]
     cmp w3, #'/'
     b.eq 3f
+#ifdef OS_WIN
+    cmp w3, #'\\'
+    b.eq 3f
+#endif
     add x25, x25, #1
     b 2b
 3:  sub x27, x25, x26               // comp_n
@@ -2595,6 +2726,12 @@ s_path_norm_symlinks:
     cmp w9, #'.'
     b.eq 45f                        // top is ".." -> push ".."
 41: // Build current prefix path to check if top component is a symlink!
+#ifdef OS_WIN
+    cbz x23, 411f
+    cmp x3, #1
+    b.eq .pns_comp                  // nothing is above X:
+411:
+#endif
     mov x0, x23
     mov x1, x24
     add x2, sp, #128                // tmp STR
@@ -4235,6 +4372,399 @@ s_unread_folder:
     .byte CMD_AUDIT_SUMMARY, CMD_ORPHANS, 255
 TEXT
 
+RODATA
+// `br` never reads issues.jsonl while these start
+s_never_reads:
+    .byte CMD_INFO, CMD_WHERE, CMD_CONFIG_PATH, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_CONFIG_SET, CMD_HISTORY_LIST, CMD_HISTORY_DIFF, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, 255
+// .. and for these a folder of that name is no file
+s_no_file:
+    .byte CMD_AUDIT_SUMMARY, CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_DELETE, 255
+// .. and these have no eye for beads.db either
+s_no_db_asked:
+    .byte CMD_CONFIG_PATH, CMD_HISTORY_LIST, CMD_HISTORY_DIFF, 255
+// .. nor these with --no-db
+s_no_db_read:
+    .byte CMD_INFO, CMD_WHERE, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_AUDIT_SUMMARY, CMD_AUDIT_LOG, CMD_GATE_LIST, CMD_LABEL_LIST, CMD_ORPHANS, CMD_STATS, CMD_STATUS, 255
+// these open beads.db to write, with --no-db, too
+s_locks_to_change:
+    .byte CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_SET, CMD_CONFIG_DELETE, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, CMD_EPIC_CLOSE_ELIGIBLE, 255
+// .. and these only without it, though they change nothing
+s_locks_to_read:
+    .byte CMD_AUDIT_LOG, CMD_AUDIT_SUMMARY, CMD_GATE_LIST, CMD_LABEL_LIST, CMD_ORPHANS, CMD_STATS, CMD_STATUS, CMD_INFO, CMD_WHERE, 255
+// these change something without opening the tracker as the others do
+s_quiet_writes:
+    .byte CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_SET, CMD_CONFIG_DELETE, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, 255
+s_sync_modes:                       // in the order of the SK_ numbers
+    .asciz "--status"
+    .asciz "--witness"
+    .asciz "--flush-only"
+    .asciz "--import-only"
+    .asciz "--merge"
+    .asciz "--reconcile"
+    .asciz "--reconcile-additive"
+    .asciz "--migrate-source-repo-path"
+    .byte 0
+TEXT
+#define SK_STATUS    1
+#define SK_WITNESS   2
+#define SK_FLUSH     3
+#define SK_IMPORT    4
+#define SK_MERGE     5
+#define SK_RECONCILE 6
+#define SK_PLAN      9              // --reconcile --dry-run
+
+// s_argv_has(x0 = the text of an option) -> 1 if it stands in the command line, before a "--"; else 0
+s_argv_has:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x22, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_ARGC]
+    ldr x20, [x9, #CTX_ARGV]
+    mov x21, #1
+1:  cmp x21, x19
+    b.hs 8f
+    ldr x0, [x20, x21, lsl #3]
+    cbz x0, 8f
+    ldrb w9, [x0]
+    cmp w9, #'-'
+    b.ne 3f
+    ldrb w9, [x0, #1]
+    cmp w9, #'-'
+    b.ne 3f
+    ldrb w9, [x0, #2]
+    cbz w9, 8f
+    mov x1, x22
+    bl SYM(c_equal)
+    cbnz x0, 9f
+3:  add x21, x21, #1
+    b 1b
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// s_sync_kind() -> what `sync` is asked for (SK_*); 0 for another mode, for none and for several
+s_sync_kind:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ADDR x19, s_sync_modes
+    mov x20, #0                     // the number of the text
+    mov x21, #0                     // the one that is there
+    mov x22, #0                     // how many
+1:  ldrb w9, [x19]
+    cbz w9, 4f
+    add x20, x20, #1
+    mov x0, x19
+    bl s_argv_has
+    cbz x0, 2f
+    mov x21, x20
+    add x22, x22, #1
+2:  ldrb w9, [x19], #1
+    cbnz w9, 2b
+    b 1b
+4:  cmp x22, #1
+    b.ne 8f
+    cmp x21, #SK_RECONCILE
+    b.hi 8f
+    ADDR x0, opt_s_dry_run
+    bl s_argv_has
+    cbz x0, 9f
+    cmp x21, #SK_RECONCILE
+    b.ne 8f
+    mov x21, #SK_PLAN
+    b 9f
+8:  mov x21, #0
+9:  mov x0, x21
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// uint64_t sync_defers(void): 1 if this `sync` says itself how the file is taken over. Beside a database that can't be read br sets that one aside then,
+// and doesn't make it anew by itself
+FN(sync_defers)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.ne 8f
+    ADDR x0, opt_s_rename_pfx
+    bl s_argv_has
+    cbnz x0, 7f
+    ADDR x0, opt_s_skip
+    bl s_argv_has
+    cbnz x0, 7f
+    ADDR x0, opt_s_mig_src
+    bl s_argv_has
+    cbnz x0, 7f
+    ADDR x0, opt_s_additive
+    bl s_argv_has
+    cbnz x0, 7f
+8:  mov x0, #0
+    b 9f
+7:  mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+END(sync_defers)
+
+// s_sync_looks() -> 1 if this `sync` changes nothing: br locks nothing for it
+s_sync_looks:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl s_sync_kind
+    cmp x0, #SK_STATUS
+    b.eq 1f
+    cmp x0, #SK_WITNESS
+    b.eq 1f
+    cmp x0, #SK_PLAN
+    b.eq 1f
+    mov x0, #0
+    b 9f
+1:  mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// s_changes(x21 the command) -> 1 if it changes something, and so asks for a plain beads.db with --no-db, too
+s_changes:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, s_quiet_writes
+    bl s_in_list
+    cbnz x9, 7f
+    cmp x21, #CMD_SYNC
+    b.ne 1f
+    bl s_sync_kind
+    cmp x0, #SK_RECONCILE
+    b.eq 7f
+    cmp x0, #SK_FLUSH
+    b.lo 8f
+    cmp x0, #SK_MERGE
+    b.hi 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+    b 9f
+1:  mov x0, x21
+    bl SYM(setup_cmd_is_write)
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// s_show_lacks_ids(x19 SETUP *) -> 1 if `show` is asked without an id, and there is no last-touched one: br says so before it opens anything. Else 0; -1 not ported
+s_show_lacks_ids:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x20, x21, [sp, #16]
+    // [sp, #32]: LINE *  [sp, #48]: STR
+    ADDR x20, SYM(g_ctx)
+    ldr x21, [x20, #CTX_FLAGS]
+    mov x0, #L_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #32]
+    mov x1, x0
+    mov x0, #CMD_SHOW
+    bl SYM(line_command)
+    str x21, [x20, #CTX_FLAGS]
+    cbnz x0, 7f
+    ldr x9, [sp, #32]
+    ldr w9, [x9, #L_NWORDS]
+    cbnz w9, 8f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(touched_id)
+    tbnz x0, #63, 7f
+    cmp x0, #0
+    cset x0, eq
+    b 9f
+7:  mov x0, #-1
+    b 9f
+8:  mov x0, #0
+9:  ldp x20, x21, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// s_warn_odd_db(x19 SETUP *, x20 the settings, x22 the flags) -> 0. For a `sync` that only looks: br's warning that it can't look for a merge in something that isn't a
+// file, which stands before whatever else is wrong. Not 0: not ported
+s_warn_odd_db:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    tbnz x22, #1, 8f                // F_NO_DB: br doesn't look for a merge
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbz w9, 8f
+    bl s_sync_kind
+    cmp x0, #SK_WITNESS             // it doesn't look for one
+    b.eq 8f
+    mov x0, x19
+    add x1, sp, #16
+    bl SYM(file_odd_db_says)
+    cbnz x0, 1f
+    mov x0, x19
+    add x1, sp, #16
+    bl SYM(file_db_unreadable)
+    cbz x0, 8f
+1:  mov x0, x19
+    mov x1, #(1 | 8)                // REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY
+    add x2, sp, #16
+    bl SYM(open_refused)
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+
+// s_in_list(x9 = commands, 255 at the end; x21 the command) -> x9 = 1 if it is one of them (leaf; uses x10)
+s_in_list:
+    ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 1f
+    cmp w10, w21
+    b.ne s_in_list
+    mov x9, #1
+    ret
+1:  mov x9, #0
+    ret
+
+// s_follow_link(x0 = STR *path, with a NUL behind it): --db and the settings may name a link that leads to a file. `br` goes on with that file's place
+//   x19 path
+s_follow_link:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR of the place. [sp, #48]: what the path itself is
+    mov x19, x0
+    mov x0, #AT_FDCWD
+    ldr x1, [x19]
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    cbnz x0, 9f
+    add x9, sp, #48
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFLNK
+    b.ne 9f
+    ldr x0, [x19]
+    add x1, sp, #32
+    bl SYM(path_real)
+    cbnz x0, 9f                     // a link to nothing stays
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [x19]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+
+// s_db_shut(x0 = STR *out; x19 SETUP *, x20 the settings, x21 the command, x22 the flags) -> 1 with br's words if this command takes the locks, and beads.db
+// can't be opened to be written. The commands that aren't in the lists are asked in file_setup_fault
+s_db_shut:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    ldr x9, [x20, #SC_OVERRIDE_DIR] // `br` asks this when it starts, for the command's own tracker only
+    cbnz x9, 8f
+    ldrb w9, [x20, #SC_DB_EXISTS]
+    cbz w9, 8f
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, 8f
+    cmp x21, #CMD_SYNC
+    b.ne 2f
+    bl s_sync_kind
+    cmp x0, #SK_MERGE
+    b.eq 5f
+    cmp x0, #SK_RECONCILE
+    b.eq 5f
+    b 8f
+2:  ADDR x9, s_locks_to_change
+    bl s_in_list
+    cbnz x9, 5f
+    tbnz x22, #1, 8f                // F_NO_DB
+    ldrb w9, [x20, #SC_DB_BAD]      // one that can't even be read is gone around, with a warning
+    cbnz w9, 8f
+    ADDR x9, s_locks_to_read
+    bl s_in_list
+    cbz x9, 8f
+    mov x0, x21
+    bl s_cmd_is_pure_read
+    cbnz x0, 8f
+5:  mov x0, x19
+    ldr x1, [sp, #16]
+    bl SYM(file_db_shut)
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+
+// s_db_unasked(x19 SETUP *, x21 the command, x22 the flags) -> x9 = 1 if it doesn't matter to this command what stands in the place of beads.db
+s_db_unasked:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ADDR x9, s_no_db_asked
+    bl s_in_list
+    cbnz x9, 9f
+    cmp x21, #CMD_SYNC
+    b.ne 1f
+    bl s_sync_kind
+    cmp x0, #SK_WITNESS
+    b.eq 2f
+    b 8f
+1:  tbnz x22, #1, 15f               // F_NO_DB
+    cmp x21, #CMD_INFO              // these two warn, and go on without one that may not be read
+    b.eq 11f
+    cmp x21, #CMD_WHERE
+    b.ne 8f
+11: mov x0, x19
+    mov x1, #0
+    bl SYM(file_db_unreadable)
+    mov x9, x0
+    b 9f
+15: ADDR x9, s_no_db_read
+    bl s_in_list
+    cbz x9, 9f
+    ldr x0, [x19, #SU_DB]           // one that nobody may read is ignored, too
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    mov x9, #1
+    cmn x0, #E_ACCES
+    b.eq 9f
+    tbnz x0, #63, 2f
+    bl SYM(sys_close)
+2:  mov x0, x19                     // a plain file that is shut is another matter
+    add x1, sp, #16
+    bl SYM(file_check_db_leaf_err)
+    mov x9, x0
+    b 9f
+8:  mov x9, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+
+// s_jsonl_unasked(x0 = 1 for a folder; x20 the settings, x21 the command, x22 the flags) -> x9 = 1 if it doesn't matter what stands in its place
+s_jsonl_unasked:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, s_never_reads
+    bl s_in_list
+    cbnz x9, 9f
+    cbz x0, 1f
+    ADDR x9, s_no_file
+    bl s_in_list
+    tbz x22, #1, 9f
+    cmp x21, #CMD_AUDIT_SUMMARY     // with --no-db it is all there is
+    b.ne 9f
+    mov x9, #0
+    b 9f
+1:  cmp x21, #CMD_CONFIG_DELETE     // a link: only the database matters, if there is one, and with --no-db nothing
+    b.ne 9f
+    ldrb w9, [x20, #SC_DB_EXISTS]
+    tbz x22, #1, 9f
+    mov x9, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+
 // s_jsonl_unread(x0 = 1 if issues.jsonl is a folder; x19 SETUP *, x20 the settings, x21 the command, x22 the flags) -> 1 if this command answers from
 // the database and doesn't care, -1 beside a database of an older schema: br looks at that first, and says so in words that aren't ported.
 // A frame of its own, and only reads its caller's registers
@@ -4282,6 +4812,9 @@ s_jsonl_unread:
 12: mov x0, #-1
     b 9f
 13: ldr x23, [sp, #128]
+    mov x0, x23
+    bl s_jsonl_unasked
+    cbnz x9, 7f
     tbnz x22, #1, 8f                // F_NO_DB
     ldrb w9, [x20, #SC_NO_AUTO_IMPORT]
     cbz w9, 8f
@@ -4343,7 +4876,9 @@ s_jsonl_unread:
     b 9f
 7:  mov x0, #1
     b 9f
-8:  mov x0, #0
+8:  ldr x0, [sp, #128]
+    bl s_jsonl_unasked
+    mov x0, x9
 9:  ldr x23, [sp, #16]
     ldp x29, x30, [sp], #144
     ret
@@ -4800,6 +5335,32 @@ s_write_cmds:
     .byte CMD_EPIC_CLOSE_ELIGIBLE, CMD_GATE_REPORT, CMD_QUERY_SAVE, CMD_QUERY_DELETE, 0xff
 TEXT
 
+// void setup_opened_says(const STR *path, STR *out): what br says of a path that it opened to read and that is no file: "Opened fd for <external-path sha256=..> .."
+FN(setup_opened_says)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32], [sp, #48]: STR
+    mov x19, x1
+    ldp x0, x1, [x0]
+    ADDR x2, s_role_ext_path
+    add x3, sp, #32
+    bl s_desc_path
+    ADDR x0, err_opened_pre
+    mov x1, #err_opened_pre_len
+    ldp x2, x3, [sp, #32]
+    add x4, sp, #48
+    bl s_cat2
+    ldp x0, x1, [sp, #48]
+    ADDR x2, err_opened_end
+    mov x3, #err_opened_end_len
+    mov x4, x19
+    bl s_cat2
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(setup_opened_says)
+
 // s_desc_path(x0 = p, x1 = n, x2 = role_cstr, x3 = STR *out): formats "<role sha256=HEX64>" into arena.
 s_desc_path:
     stp x29, x30, [sp, #-144]!
@@ -5238,6 +5799,16 @@ s_db_gone_words:
     str x19, [sp, #16]
     // [sp, #32], [sp, #48], [sp, #64]: STRs
     mov x19, x2
+#ifdef OS_WIN
+    stp x0, x1, [sp, #64]
+    add x2, sp, #32
+    add x3, sp, #48
+    bl s_split_parent_file
+    ldp x0, x1, [sp, #32]
+    bl s_dup_z
+    str x0, [sp, #24]               // its folder
+    ldp x0, x1, [sp, #64]
+#endif
     ADDR x2, s_role_db_auth
     add x3, sp, #32
     bl s_desc_path
@@ -5251,6 +5822,11 @@ s_db_gone_words:
     mov x3, #err_colon_sp_len
     add x4, sp, #32
     bl s_cat2
+#ifdef OS_WIN
+    ldr x0, [sp, #24]               // the system has two numbers for it: the folder is gone (2), or the one above it, too (3)
+    add x1, sp, #64
+    bl SYM(path_real)
+#endif
     mov x0, #-AT_ENOENT
     add x1, sp, #64
     bl SYM(error_os)
@@ -5334,7 +5910,7 @@ FN(setup_db_joined)
     b.ne 1f
     ldp x2, x3, [x9, #SC_META_DB_P]
     ldrb w10, [x2]
-    cmp w10, #'/'
+    CMP_ABS x2, w10
     b.eq 1f
     mov x4, x1
     ldp x0, x1, [x0]
@@ -5356,7 +5932,16 @@ FN(setup_db_folder_gone)
     ret
 END(setup_db_folder_gone)
 
-// int64_t setup_open_said(SETUP *out): setup_open_base, and where the folder of the database isn't there, br's error is kept (fault_keep)
+// uint64_t setup_says_why(void), behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it
+FN(setup_says_why)
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w0, [x9, #SC_DB_PAR_MISSING]
+    ldrb w9, [x9, #SC_SAYS_WHY]
+    orr w0, w0, w9
+    ret
+END(setup_says_why)
+
+// int64_t setup_open_said(SETUP *out): setup_open_base, and where br has words for what stops it, they are kept (fault_keep)
 FN(setup_open_said)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
@@ -5364,7 +5949,7 @@ FN(setup_open_said)
     mov x19, x0
     bl SYM(setup_open_base)
     cbz x0, 9f
-    bl SYM(setup_db_folder_gone)
+    bl SYM(setup_says_why)
     cbz x0, 8f
     mov x0, x19
     bl SYM(setup_open_fault)
@@ -5470,7 +6055,7 @@ FN(setup_db_name)
 1:  cmp x12, x11
     b.hs 2f
     ldrb w13, [x10, x12]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.eq 7f
     add x12, x12, #1
     b 1b
@@ -5508,6 +6093,10 @@ s_setup_open_impl:
     mov x19, x0                     // x19 = SETUP *out
     mov x26, x1                     // x26 = 1: emit faults, 2: only the settings (setup_settings)
     mov x27, x2                     // x27 = override_dir_z (or 0)
+    cbnz x27, 05f
+    bl SYM(elsewhere_dir)           // the whole command is for another tracker
+    mov x27, x0
+05:
     ADDR x20, SYM(g_setup_cfg)      // x20 = g_setup_cfg *
 
     // 0. Zero SETUP (128 bytes) and g_setup_cfg (512 bytes)
@@ -5812,7 +6401,7 @@ s_setup_open_impl:
     mov w4, #'.'
     strb w4, [x5, #0]
     strb w4, [x5, #1]
-    mov w4, #'/'
+    mov w4, #SEP
     strb w4, [x5, #2]
     add x25, x25, #3
     add x3, x3, #1
@@ -5930,7 +6519,9 @@ s_setup_open_impl:
     and w3, w3, #S_IFMT
     cmp w3, #S_IFDIR
     b.eq .su_fault_cli_db_dir
-2:  ldp x0, x1, [sp, #112]
+2:  add x0, sp, #112
+    bl s_follow_link
+    ldp x0, x1, [sp, #112]
     add x2, sp, #128                // db_parent STR
     add x3, sp, #144                // db_file STR
     bl s_split_parent_file
@@ -6103,7 +6694,7 @@ s_setup_open_impl:
     mov w4, #'.'
     strb w4, [x5, #0]
     strb w4, [x5, #1]
-    mov w4, #'/'
+    mov w4, #SEP
     strb w4, [x5, #2]
     add x25, x25, #3
     add x3, x3, #1
@@ -6644,7 +7235,7 @@ s_setup_open_impl:
     cbz x21, .su_db_from_meta
     // db: / BD_DB: a whole path as it stands there, with the file beside it. In the tracker's own folder it's the same as its name alone
     ldrb w3, [x21]
-    cmp w3, #'/'
+    CMP_ABS x21, w3
     b.ne 105f
     mov x0, x21
     mov x1, x22
@@ -6682,6 +7273,8 @@ s_setup_open_impl:
     add x4, x19, #SU_DB
     bl s_path_join
 13: // Split parent/file and verify parent dir exists
+    add x0, x19, #SU_DB
+    bl s_follow_link
     ldp x0, x1, [x19, #SU_DB]
     add x2, sp, #112                // parent STR
     add x3, sp, #128                // file STR
@@ -6722,7 +7315,7 @@ s_setup_open_impl:
 2:  cmp x3, x22
     b.hs 25f
     ldrb w4, [x21, x3]
-    cmp w4, #'/'
+    CMP_SEP w4
     b.eq 21f
     add x3, x3, #1
     b 2b
@@ -6938,7 +7531,7 @@ s_setup_open_impl:
     cbnz x0, .su_fail
     cbz x22, 2f
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.ne 2f
     mov x0, x21
     mov x1, x22
@@ -7038,8 +7631,9 @@ s_setup_open_impl:
     mov x0, x21
     bl SYM(setup_cmd_is_write)
     cbnz x0, .su_fault_db_par_missing       // a write takes its locks first, and that needs the folder
+    mov x23, #0
     cmp x21, #CMD_SHOW
-    b.eq .su_fault_show_no_file
+    b.eq .su_fault_show_file
     b .su_fault_jsonl_traverse
 1:
 .su_g_color:
@@ -7171,9 +7765,26 @@ s_setup_open_impl:
 
     // 7e. Probe SU_JSONL (refuse live symlink / dir / FIFO; dead symlink rejected on ready/blocked/writes)
 .su_probe_jsonl:
+    ldr x9, [x20, #SC_OVERRIDE_DIR]
+    cbnz x9, 18f                    // only the command's own tracker is asked for that
     mov x0, x19
     ldrb w1, [x20, #SC_FAST_OPEN_DISABLED]
     bl SYM(recover_startup)         // before the rest of its refusals `br` asks for a WAL whose index is lost
+18:
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbz w9, 19f
+    tbz x22, #1, 19f                // F_NO_DB: what changes something looks at the place of the database first, and locks nothing
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, 19f
+    bl s_changes
+    cbz x0, 19f
+    mov x0, x19
+    add x1, sp, #112
+    bl SYM(file_check_db_leaf_err)
+    cbnz x0, .su_fault_odd_db
+19: add x0, sp, #112
+    bl s_db_shut
+    cbnz x0, .su_fault_db_shut
     ldrb w9, [x20, #SC_JSONL_OUTSIDE]
     cbnz w9, .su_fault_jsonl_outside
     mov x0, #AT_FDCWD
@@ -7195,22 +7806,64 @@ s_setup_open_impl:
     cmn x0, #AT_ENOENT
     b.eq 11f
     tbnz x0, #63, .su_fail
-    mov x0, #0
+    cmp x21, #CMD_WHERE             // these two take the prefix out of the file, wherever it is
+    b.eq 108f
+    cmp x21, #CMD_INFO
+    b.ne 109f
+108: add x9, sp, #448
+    LOAD_MODE w2, x9
+    and w2, w2, #S_IFMT
+    cmp w2, #S_IFREG
+    b.ne 109f
+    mov w9, #1
+    str w9, [x19, #SU_HAS_JSONL]
+109: mov x0, #0
     bl s_jsonl_unread
     tbnz x0, #63, .su_fail
     cbnz x0, .su_check_prefix
     b .su_fault_jsonl_symlink
 11: // Dangling symlink at issues.jsonl:
-    cmp x21, #CMD_SYNC
+    mov x0, #32
+    bl SYM(arena_alloc)
+    mov x1, x0
+    mov x0, x19
+    bl SYM(file_dead_link_out)
+    cbz x0, 112f
+    cmp x21, #CMD_SYNC              // one that leads out of the folder, too, is what a live one is there: `sync` refuses it in every mode
+    b.ne 111f
+    tbnz x0, #2, .su_fail
+    bl s_sync_kind
+    cbz x0, .su_fail
+    b .su_fault_jsonl_symlink
+111: tbz x0, #1, 112f
+    tbz x22, #1, .su_check_prefix   // the others, where they need the file
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_check_prefix
+    cmp x21, #CMD_SHOW
+    b.eq .su_fault_jsonl_leaf
+    b .su_fault_jsonl_symlink
+112: cmp x21, #CMD_SYNC
     b.ne 115f
-    bl s_sync_argv_mode
-    cmp x0, #2                      // sync --status treats dangling JSONL symlink as absent, but not with --no-db
+    bl s_sync_kind
+    cmp x0, #SK_STATUS              // sync --status treats dangling JSONL symlink as absent, but not with --no-db
     b.ne 114f
     tbnz x22, #1, .su_fault_jsonl_leaf
     b .su_check_prefix
 114:
-    cmp x0, #1                      // sync --flush-only routes to file_setup_fault(FSF_DEAD_JSONL=64)
-    b.ne .su_fail
+    cmp x0, #SK_FLUSH               // these three route to file_setup_fault(FSF_DEAD_JSONL=64)
+    b.eq 116f
+    cmp x0, #SK_MERGE
+    b.eq 116f
+    cmp x0, #SK_IMPORT
+    b.ne 117f
+    tbnz x22, #1, .su_fault_jsonl_leaf
+    b 116f
+117: cbz x0, .su_fail               // --witness and --reconcile say that there is no file
+    tbnz x22, #1, .su_fail
+    b .su_check_prefix
+116: mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     mov x3, #64
@@ -7225,8 +7878,8 @@ s_setup_open_impl:
     mov x0, x21
     bl SYM(setup_cmd_is_write)
     cbz x0, .su_fault_jsonl_leaf
-    ldrb w9, [x20, #SC_DB_EXISTS]
-    cbnz w9, .su_fail
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
@@ -7241,7 +7894,11 @@ s_setup_open_impl:
     bl s_jsonl_unread
     tbnz x0, #63, .su_fail
     cbnz x0, .su_check_prefix
-    b .su_fault_jsonl_nonreg        // dir / FIFO / etc. -> refuse or emit fault
+    cmp x21, #CMD_SHOW
+    b.ne .su_fault_jsonl_nonreg     // dir / FIFO / etc. -> refuse or emit fault
+    tbz x22, #1, .su_fault_jsonl_nonreg
+    mov x23, #1                     // it opens the folder, and finds that it isn't a file
+    b .su_fault_show_file
 12:
     // Verify readable
     ldr x0, [x19, #SU_JSONL]
@@ -7250,7 +7907,17 @@ s_setup_open_impl:
     bl SYM(sys_open)
     cmn x0, #E_ACCES
     b.ne 13f
-    mov x0, #0
+    cmp x21, #CMD_CONFIG_LIST       // these two take the prefix out of it
+    b.eq .su_fault_jsonl_eacces
+    cmp x21, #CMD_CONFIG_GET
+    b.eq .su_fault_jsonl_eacces
+    cmp x21, #CMD_SYNC
+    b.ne 125f
+    ADDR x0, opt_s_additive         // this mode asks for the database first, and has its own words
+    bl s_argv_has
+    cbnz x0, .su_check_prefix
+    tbnz x22, #1, .su_fault_jsonl_eacces
+125: mov x0, #0
     bl s_jsonl_unread
     tbnz x0, #63, .su_fail
     cbnz x0, .su_check_prefix
@@ -7275,7 +7942,15 @@ s_setup_open_impl:
     mov x0, x21
     mov x1, x22
     bl s_cmd_checks_prefix
-    cbnz x0, .su_fault_prefix
+    cbz x0, .su_check_dirs
+    cmp x21, #CMD_SYNC              // without a file an import ends before it asks for the prefix
+    b.ne .su_fault_prefix
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbnz w9, .su_fault_prefix
+    bl s_sync_argv_flags
+    and x0, x0, #31
+    cmp x0, #12                     // --import-only --rename-prefix
+    b.ne .su_fault_prefix
 
     // 7g. Without F_NO_DB: verify directory writability & s_beside_dir (matching write.rt::is_shut_to_a_read_at & S72.2)
 .su_check_dirs:
@@ -7292,8 +7967,75 @@ s_setup_open_impl:
     ldrb w9, [x20, #SC_FSQLITE_SHARED]
     cbnz w9, .su_fault_dirs
     ldrb w9, [x20, #SC_DB_BAD]
-    cbnz w9, .su_fault_dirs
-    tbnz x22, #1, .su_check_nodb_locks
+    cbz w9, 1f
+    bl s_db_unasked
+    cbnz x9, .su_ok
+    tbnz x22, #1, 02f               // F_NO_DB
+    cmp x21, #CMD_SYNC
+    b.eq 02f
+    ldrb w0, [x20, #SC_FAST_OPEN_DISABLED]
+    bl SYM(recover_looks)           // a command that only looks isn't asked when it starts: br says that it can't look for a merge, and then what is there
+    cbz x0, 02f
+    mov x0, x19
+    add x1, sp, #112
+    bl SYM(file_check_db_leaf_err)
+    cbz x0, 02f
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fault_odd_db
+    bl s_warn_odd_db
+    cbnz x0, .su_fail
+    b .su_fault_odd_db
+02: cmp x21, #CMD_SHOW
+    b.eq 05f
+    cmp x21, #CMD_SYNC
+    b.ne .su_fault_dirs
+    bl s_sync_kind
+    cmp x0, #SK_PLAN
+    b.ne .su_fault_dirs
+    mov x0, x19
+    add x1, sp, #112
+    bl SYM(file_check_db_leaf_err)
+    cbz x0, 04f
+    tbnz x22, #1, .su_ok            // F_NO_DB: br makes its plan from the file alone
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fault_odd_db
+    bl s_warn_odd_db
+    cbnz x0, .su_fail
+    b .su_fault_odd_db
+04: tbnz x22, #1, .su_fault_dirs    // F_NO_DB
+    mov x0, x19                     // one that may not be read
+    mov x1, #0
+    bl SYM(file_db_unreadable)
+    cbz x0, .su_fault_dirs
+    mov x0, x19
+    add x1, sp, #112
+    bl SYM(file_db_shut)
+    cbz x0, .su_fault_dirs
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fault_db_shut
+    bl s_warn_odd_db
+    cbnz x0, .su_fail
+    b .su_fault_db_shut
+05: tbnz x22, #1, .su_fault_dirs    // F_NO_DB
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fault_dirs
+    mov x0, x19
+    mov x1, #0
+    bl SYM(file_db_unreadable)
+    cbz x0, .su_fault_dirs
+    bl s_show_lacks_ids
+    tbnz x0, #63, .su_fail
+    cbz x0, .su_fault_dirs
+    bl s_warn_odd_db
+    cbnz x0, .su_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ADDR x0, su_ids
+    ADDR x1, su_no_ids
+    mov x2, #su_no_ids_len
+    bl SYM(error_validation)
+    b .su_keep_fault
+1:  tbnz x22, #1, .su_check_nodb_locks
     mov x0, x19
     mov x1, x21
     bl s_check_dirs_ok
@@ -7327,13 +8069,164 @@ s_setup_open_impl:
     cbnz x0, .su_fail
     b .su_ok
 
+.su_fault_db_shut:                  // its words are in [sp, #112]
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    mov x0, x19
+    mov x1, #HOLD_TWO_BITS
+    bl s_touch_hold
+    cmp x0, #0
+    b.gt .su_keep_fault             // one of its locks comes first
+    b.lt .su_restore_fail
+    ldp x0, x1, [sp, #112]
+    bl SYM(error_config)
+    b .su_keep_fault
+
 .su_fault_jsonl_eacces:
+    // issues.jsonl may not be read. `br` says so in three ways: 1 "I/O error" where it only asks whether the file is newer, or reads it by its name;
+    // 2 "Could not securely traverse" where a read has nothing else (--no-db); 3 "Could not open pinned JSONL leaf" where the file is taken over or written.
+    // x23 which one  x27 = 1 if it has its locks before
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
     cbnz w9, .su_fail
-    mov x3, #2                      // FSF_JSONL_EACCES
+    mov x23, #1
+    mov x27, #1
+    cmp x21, #CMD_SYNC
+    b.eq 5f
+    cmp x21, #CMD_AUDIT_RECORD
+    b.eq 7f
+    cmp x21, #CMD_AUDIT_LABEL
+    b.eq 7f
+    cmp x21, #CMD_AUDIT_COORDINATION
+    b.eq 7f
+    cmp x21, #CMD_AUDIT_LOG
+    b.eq 3f
+    cmp x21, #CMD_AUDIT_SUMMARY
+    b.eq 3f
+    cmp x21, #CMD_CONFIG_LIST
+    b.eq 3f
+    cmp x21, #CMD_CONFIG_GET
+    b.eq 3f
+    cmp x21, #CMD_CONFIG_DELETE
+    b.eq 2f
+    cmp x21, #CMD_EPIC_CLOSE_ELIGIBLE
+    b.eq 4f
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, .su_fail
+    tbz x22, #1, 1f                 // F_NO_DB
+    cmp x21, #CMD_SHOW
+    b.eq 3f
+    mov x0, x21
+    bl SYM(setup_cmd_is_write)
+    cbnz x0, 4f
+    mov x23, #2
+    mov x27, #0
+    b 7f
+1:  ldrb w9, [x20, #SC_DB_EXISTS]
+    cbnz w9, 7f
+15: mov x3, #2                      // FSF_JSONL_EACCES: it would make the database out of the file
     b .su_call_file_fault
+2:  mov x23, #3
+    b 7f
+3:  tbz x22, #1, 7f
+    mov x27, #0
+    b 7f
+4:  tbnz x22, #1, 2b
+    ldrb w9, [x20, #SC_DB_EXISTS]
+    cbz w9, 2b
+    b 7f
+5:  bl s_sync_kind
+    cbz x0, .su_fail
+    cmp x0, #SK_WITNESS
+    b.ne 6f
+    mov x27, #0
+    b 7f
+6:  cmp x0, #SK_FLUSH
+    b.eq 2b
+    cmp x0, #SK_MERGE
+    b.eq 2b
+    tbz x22, #1, 65f
+    mov x23, #2                     // --status, --reconcile, --import-only
+    cmp x0, #SK_STATUS
+    b.eq 64f
+    cmp x0, #SK_PLAN
+    b.ne 7f
+64: mov x27, #0
+    b 7f
+65: cmp x0, #SK_IMPORT
+    b.eq 2b
+    ldrb w9, [x20, #SC_DB_EXISTS]
+    cbz w9, 2b
+    cmp x0, #SK_STATUS
+    b.ne .su_fail
+    mov x27, #0
+7:  ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    cbz x27, 8f
+    ldrb w9, [x20, #SC_DB_EXISTS]
+    cbz w9, 75f
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbnz w9, .su_fail
+    ldr x0, [x19, #SU_DB]           // beside a database that isn't as this `br` makes them other words come first
+    bl s_db_header_ver
+    cmp x0, #19
+    b.ne .su_fail
+75: mov x0, x19
+    mov x1, x21
+    bl s_check_dirs_ok
+    cbnz x0, .su_fail
+    mov x0, x19
+    mov x1, #HOLD_TWO_BITS
+    bl s_touch_hold
+    cmp x0, #0
+    b.gt .su_keep_fault             // somebody else has one of them
+    b.lt .su_restore_fail
+8:  mov x0, #-E_ACCES
+    add x1, sp, #144
+    bl SYM(error_os)
+    cbnz x0, .su_restore_fail
+    cmp x23, #1
+    b.ne 85f
+    ldp x0, x1, [sp, #144]
+    bl SYM(error_io)
+    b .su_keep_fault
+85: mov x0, x19
+    add x1, sp, #112
+    bl s_canon_jsonl_path
+    cbnz x0, .su_restore_fail
+    ldp x0, x1, [sp, #112]
+    ADDR x2, s_role_ext_path
+    add x3, sp, #112
+    bl s_desc_path
+    ADDR x0, err_jsonl_trav_pre
+    mov x1, #err_jsonl_trav_pre_len
+    cmp x23, #2
+    b.eq 86f
+    ADDR x0, err_jsonl_pin_pre
+    mov x1, #err_jsonl_pin_pre_len
+86: ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    ADDR x2, err_colon_sp
+    mov x3, #err_colon_sp_len
+    add x4, sp, #112
+    bl s_cat2
+    ldp x0, x1, [sp, #112]
+    ldp x2, x3, [sp, #144]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    b .su_keep_fault
 
 .su_fault_dirs:
     ldrb w9, [x20, #SC_EMIT_FAULT]
@@ -7386,11 +8279,24 @@ s_setup_open_impl:
     cbz x0, .su_fail
 
 .su_ok:                             // `br` rebuilds a database of an older schema, then makes the database of the file, or takes a changed file over
+#ifdef OS_WIN
+    ldp x0, x1, [x19, #SU_DB]
+    bl s_win_name
+    cbz x0, .su_fail
+    ldp x0, x1, [x19, #SU_JSONL]
+    bl s_win_name
+    cbz x0, .su_fail
+#endif
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
+    ldr x9, [x20, #SC_OVERRIDE_DIR]
+    cbnz x9, 1f
     mov x0, x19
     ldrb w1, [x20, #SC_FAST_OPEN_DISABLED]
     bl SYM(recover_startup)         // before that, a WAL whose index is lost
+1:  mov x0, x19
+    bl SYM(elsewhere_locks)
+    cbnz x0, .su_keep_fault
     mov x0, x19
     ldrb w1, [x20, #SC_EMIT_FAULT]
     bl SYM(heal_startup)
@@ -7912,8 +8818,11 @@ s_setup_open_impl:
 
 .su_fault_redir_emit:               // x25 = prefix ptr, x27 = prefix len, [sp, #112] = detail STR
     ldrb w9, [x20, #SC_SOURCE_NAMED]
-    cbnz w9, .su_fault_redir_named
-    mov x0, x25
+    cbz w9, 1f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_WHERE              // it follows the redirect itself, and says only what is wrong with that
+    b.ne .su_fault_redir_named
+1:  mov x0, x25
     mov x1, x27
     ldp x2, x3, [sp, #112]
     add x4, sp, #128                // msg STR
@@ -7938,6 +8847,8 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_redir_name:
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldr x0, [x19, #SU_DIR]
@@ -7949,6 +8860,8 @@ s_setup_open_impl:
     b .su_fault_redir_emit
 
 .su_fault_redir_gone:               // Redirect target not found: PATH (wrapped when SC_SOURCE_NAMED != 0)
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldp x9, x10, [x19, #SU_DIR]
@@ -7958,6 +8871,8 @@ s_setup_open_impl:
     b .su_fault_redir_emit
 
 .su_fault_redir_long:               // Redirect file exceeds maximum size of 4096 bytes: PATH
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldp x9, x10, [x19, #SU_DIR]
@@ -7967,6 +8882,8 @@ s_setup_open_impl:
     b .su_fault_redir_emit
 
 .su_fault_redir_words:              // all others: redirects_follow has the whole message
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldp x0, x1, [x20, #SC_SOURCE_P]
@@ -7974,7 +8891,7 @@ s_setup_open_impl:
     ldrb w9, [x20, #SC_SOURCE_NAMED]
     cbnz w9, 2f                     // the folder as BEADS_DIR has it
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.eq 2f
     add x2, sp, #112                // else as br finds it, from the working folder up
     add x3, sp, #144
@@ -8002,6 +8919,8 @@ s_setup_open_impl:
     b .su_fault_redir_emit
 
 .su_fault_redir_loop:               // Redirect loop detected: CUR -> NEXT
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldp x9, x10, [x19, #SU_DIR]
@@ -8128,7 +9047,20 @@ s_setup_open_impl:
 2:  mov x0, x25
     b .su_keep_fault
 
+.su_fault_odd_db:                   // [sp, #112]: br's words for something else than a file in the place of beads.db. No lock
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #112]
+    bl SYM(error_config)
+    b .su_keep_fault
+
 .su_fault_jsonl_nonreg:
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
@@ -8142,6 +9074,13 @@ s_setup_open_impl:
     cmp x21, #CMD_SHOW
     b.ne 1f
     tbnz x22, #1, .su_fail
+    ldrb w9, [x20, #SC_NO_AUTO_IMPORT]
+    cbz w9, 1f
+    ldr x9, [x20, #SC_OVERRIDE_DIR] // without an import br doesn't look at the file, not here and not where an id leads
+    cbnz x9, .su_fail
+    mov x0, x19
+    bl SYM(routes_elsewhere)
+    cbnz x0, .su_fail
 1:  mov x0, x21
     bl SYM(setup_cmd_is_write)
     mov x27, x0                     // x27 = is_write
@@ -8150,6 +9089,8 @@ s_setup_open_impl:
     ldr w9, [x19, #SU_HAS_DB]
     cbnz w9, 15f
     mov x28, #1                     // !F_NO_DB && !SU_HAS_DB: br creates empty beads.db before failing!
+    ldrb w9, [x20, #SC_NO_AUTO_IMPORT]
+    cbnz w9, .su_fail               // or goes on with that one: not ported
 15: cbnz x27, 18f                   // write commands acquire HOLD_TWO even with --no-db
     cbnz x28, 18f                   // creating empty DB needs clean dirs/locks
     tbnz x22, #1, 2f
@@ -8159,12 +9100,13 @@ s_setup_open_impl:
     cbnz x0, .su_fail
     b 2f
 .su_fnr_sync:
-    bl s_sync_argv_mode
+    bl s_sync_looks
     mov x28, #0                     // CMD_SYNC never creates beads.db on non-reg JSONL
-    mov x27, #0
-    cmp x0, #2                      // sync --status -> zero locks!
-    b.eq 2f
-    mov x27, #1                     // sync --flush-only / --import-only -> HOLD_TWO!
+    mov x27, #1                     // what changes something -> HOLD_TWO!
+    cbz x0, 2f
+    mov x27, #0                     // what only looks -> zero locks!
+    bl s_warn_odd_db
+    cbnz x0, .su_fail
 2:  mov x0, x19
     add x1, sp, #112                // canon_jsonl STR
     bl s_canon_jsonl_path
@@ -8181,31 +9123,34 @@ s_setup_open_impl:
     bl s_cat2
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #144]
+    cbnz x28, 25f
+    cbnz x27, 24f
+    cmp x21, #CMD_SYNC
+    b.eq 25f                        // sync --status -> zero locks
+    tbnz x22, #1, 25f
+24: mov x0, x19
+    mov x1, #HOLD_TWO_BITS
+    bl s_touch_hold
+    cmp x0, #0
+    b.gt .su_keep_fault             // somebody else has one of them: br waits for it first
+    b.lt .su_restore_fail
+25: ldp x0, x1, [sp, #144]
     bl SYM(error_config)
     cmp x0, #0
     b.le .su_restore_fail
     mov x25, x0
-    cbz x28, 24f
+    cbz x28, 3f
     mov x0, x19
     bl SYM(write_make_empty_db)
-    cbnz x0, .su_restore_fail
-    b 3f
-24: cbnz x27, 25f
-    cmp x21, #CMD_SYNC
-    b.eq 3f                         // sync --status -> zero locks
-    tbnz x22, #1, 3f
-25: mov x0, x19
-    mov x1, #HOLD_TWO_BITS
-    bl s_touch_hold
     cbnz x0, .su_restore_fail
 3:  mov x0, x25
     b .su_keep_fault
 
 .su_fault_jsonl_leaf:
     // "JSONL source leaf for <external-path sha256=...> must not be a symlink", no lock
+    mov x23, #0
     cmp x21, #CMD_SHOW
-    b.eq .su_fault_show_no_file
+    b.eq .su_fault_show_file
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
@@ -8232,9 +9177,21 @@ s_setup_open_impl:
     bl s_cat2
     ldp x0, x1, [sp, #112]
     bl SYM(error_config)
+    cmp x21, #CMD_SYNC
+    b.ne .su_keep_fault
+    cmp x0, #0
+    b.le .su_restore_fail
+    mov x25, x0
+    bl s_sync_looks
+    cbnz x0, 1f
+    mov x0, x19                     // sync --import-only had its locks before
+    mov x1, #HOLD_TWO_BITS
+    bl s_touch_hold
+    cbnz x0, .su_restore_fail
+1:  mov x0, x25
     b .su_keep_fault
 
-.su_fault_show_no_file:
+.su_fault_show_file:                // x23 = 1: a folder. 0: nothing
     // show --no-db reads the file by its name, where every other command goes the safe way
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
@@ -8242,29 +9199,26 @@ s_setup_open_impl:
     cbnz w9, .su_fail
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
-    ldr x27, [x9, #CTX_FLAGS]
-    mov x0, #L_SIZE
-    bl SYM(arena_alloc)
-    mov x28, x0
-    mov x1, x0
-    mov x0, #CMD_SHOW
-    bl SYM(line_command)
-    ADDR x9, SYM(g_ctx)
-    str x27, [x9, #CTX_FLAGS]
-    cbnz x0, .su_fail
-    ldr w9, [x28, #L_NWORDS]
-    cbnz w9, 1f
-    mov x0, x19                     // without an id it asks for that before it reads the file
-    add x1, sp, #144
-    bl SYM(touched_id)
+    bl s_show_lacks_ids             // without an id it asks for that before it reads the file
     tbnz x0, #63, .su_fail
-    cbnz x0, 1f
+    cbz x0, 1f
     ADDR x0, su_ids
     ADDR x1, su_no_ids
     mov x2, #su_no_ids_len
     bl SYM(error_validation)
     b .su_keep_fault
-1:  mov x0, #-AT_ENOENT
+1:  cbz x23, 2f
+    mov x0, x19
+    add x1, sp, #112
+    bl s_canon_jsonl_path
+    cbnz x0, .su_fail
+    add x0, sp, #112
+    mov x1, x0
+    bl SYM(setup_opened_says)
+    ldp x0, x1, [sp, #112]
+    bl SYM(error_config)
+    b .su_keep_fault
+2:  mov x0, #-AT_ENOENT
     add x1, sp, #144
     bl SYM(error_os)
     cbnz x0, .su_fail
@@ -8273,18 +9227,28 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_jsonl_symlink:
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
     cbnz w9, .su_fail
     cmp x21, #CMD_SYNC
     b.eq .su_fsym_sync
+    cmp x21, #CMD_AUDIT_RECORD      // these change something, so br looks at the file before they begin
+    b.eq 0f
+    cmp x21, #CMD_AUDIT_COORDINATION
+    b.eq 0f
+    cmp x21, #CMD_AUDIT_LABEL
+    b.eq 0f
+    cmp x21, #CMD_CONFIG_DELETE
+    b.eq 0f
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
-    cmp x21, #CMD_SHOW
-    b.ne 1f
-    tbnz x22, #1, .su_fail
+    b 1f
+0:  mov x27, #1
+    b 15f
 1:  mov x0, x21
     bl SYM(setup_cmd_is_write)
     mov x27, x0                     // x27 = is_write
@@ -8296,11 +9260,12 @@ s_setup_open_impl:
     cbnz x0, .su_fail
     b 2f
 .su_fsym_sync:
-    bl s_sync_argv_mode
-    mov x27, #0
-    cmp x0, #2                      // sync --status -> zero locks
-    b.eq 2f
-    mov x27, #1                     // sync --flush-only / --import-only -> HOLD_TWO
+    bl s_sync_looks
+    mov x27, #1                     // what changes something -> HOLD_TWO
+    cbz x0, 2f
+    mov x27, #0                     // what only looks -> zero locks
+    bl s_warn_odd_db
+    cbnz x0, .su_fail
 2:  mov x0, x19
     add x1, sp, #112                // canon_jsonl STR
     bl s_canon_jsonl_path
@@ -8309,7 +9274,22 @@ s_setup_open_impl:
     add x1, sp, #128                // canon_dir STR
     bl SYM(policy_canonical_path)
     cbnz x0, .su_fail
-    ldr x0, [x19, #SU_JSONL]
+    mov x0, #32
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x1, x0
+    mov x0, x19
+    bl SYM(file_dead_link_out)
+    cbz x0, 24f
+    ldp x9, x10, [x23, #16]
+    stp x9, x10, [sp, #144]
+    cmp x21, #CMD_SYNC
+    b.ne .su_sym_out_words
+    tbz x0, #0, .su_sym_out_words
+    ldp x9, x10, [x23]
+    stp x9, x10, [sp, #144]
+    b .su_sym_out_sync
+24: ldr x0, [x19, #SU_JSONL]
     add x1, sp, #144                // canon_tgt STR
     bl SYM(policy_canonical_path)
     cbnz x0, .su_fail
@@ -8325,7 +9305,7 @@ s_setup_open_impl:
     bl s_memeq
     cbz x0, .su_sym_out
     ldrb w9, [x25, x24]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne .su_sym_out
     // Inside beads_dir -> Path '<canon_jsonl>' must be a regular file
     ADDR x0, err_path_pre
@@ -8342,6 +9322,7 @@ s_setup_open_impl:
 .su_sym_out:
     cmp x21, #CMD_SYNC
     b.eq .su_sym_out_sync
+.su_sym_out_words:
     // Outside beads_dir (non-sync) -> Symlink '<canon_jsonl>' points outside beads directory to '<canon_tgt>'
     ADDR x0, err_sym_pre
     mov x1, #err_sym_pre_len
@@ -8382,11 +9363,6 @@ s_setup_open_impl:
 .su_sym_emit:
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #144]
-    bl SYM(error_config)
-    cmp x0, #0
-    b.le .su_restore_fail
-    mov x25, x0
     cbnz x27, 25f
     cmp x21, #CMD_SYNC
     b.eq 3f                         // sync --status -> zero locks
@@ -8394,8 +9370,11 @@ s_setup_open_impl:
 25: mov x0, x19
     mov x1, #HOLD_TWO_BITS
     bl s_touch_hold
-    cbnz x0, .su_restore_fail
-3:  mov x0, x25
+    cmp x0, #0
+    b.gt .su_keep_fault             // somebody else has one of them: br waits for it first
+    b.lt .su_restore_fail
+3:  ldp x0, x1, [sp, #144]
+    bl SYM(error_config)
 
 .su_keep_fault:
     cmp x0, #0
@@ -8608,8 +9587,13 @@ FN(setup_retention_days)
 END(setup_retention_days)
 
 FN(setup_inherited_enabled)
+    ADDR x1, SYM(g_elsewhere)       // br asks the line's own tracker, which doesn't have the issues of another one
+    ldr x1, [x1]                    // EL_DIR
+    cbnz x1, 8f
     ADDR x1, SYM(g_setup_cfg)
     ldrb w0, [x1, #SC_INHERITED_ENABLED]
+    ret
+8:  mov x0, #0
     ret
 END(setup_inherited_enabled)
 
@@ -8675,7 +9659,7 @@ s_jsonl_by_link:
     b.ls 8f
     mov x22, x10                    // for a file that isn't spelled below the folder every component counts
     ldrb w11, [x20, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 1f
     mov x22, #0
 1:  mov x0, x20
@@ -8686,14 +9670,14 @@ s_jsonl_by_link:
     cmp x22, x21
     b.hs 8f
     ldrb w9, [x20, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2b
     strb wzr, [x20, x22]
     mov x0, #AT_FDCWD
     mov x1, x20
     add x2, sp, #64
     bl SYM(sys_statat)
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x20, x22]
     cbnz x0, 2b
     add x9, sp, #64
@@ -8720,7 +9704,7 @@ s_has_dots:                         // (leaf)
     b.hs 3f
     ldrb w9, [x0]
     add x0, x0, #1
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 3f
     add x3, x3, #1
     cmp w9, #'.'
@@ -8745,7 +9729,7 @@ s_has_git_comp:
 1:  cmp x0, x2
     b.hs 8f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     add x0, x0, #1
     b 1b
@@ -8753,7 +9737,7 @@ s_has_git_comp:
 3:  cmp x0, x2
     b.hs 4f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 4f
     add x0, x0, #1
     b 3b
@@ -8792,7 +9776,7 @@ str_gitdir_pfx:         .asciz "gitdir:"
 str_commondir:          .asciz "commondir"
 str_worktrees:          .asciz "worktrees"
 str_redirect:           .asciz "redirect"
-str_town:               .asciz "mayor/town.json"
+str_town:               .ascii "mayor" SEP_S "town.json\0"
 str_policy_yaml:        .asciz "policy.yaml"
 str_routes_jsonl:       .asciz "routes.jsonl"
 str_metadata_json:      .asciz "metadata.json"
@@ -8800,9 +9784,9 @@ s_not_utf8:             .asciz "stream did not contain valid UTF-8"
 str_config_yaml:        .asciz "config.yaml"
 str_default_pfx:        .asciz "br"
 str_term_dumb:          .asciz "dumb"
-str_home_legacy:        .asciz ".beads/config.yaml"
-str_home_beads:         .asciz ".config/beads/config.yaml"
-str_home_bd:            .asciz ".config/bd/config.yaml"
+str_home_legacy:        .ascii ".beads" SEP_S "config.yaml\0"
+str_home_beads:         .ascii ".config" SEP_S "beads" SEP_S "config.yaml\0"
+str_home_bd:            .ascii ".config" SEP_S "bd" SEP_S "config.yaml\0"
 
 yaml_signs:             .asciz "-?:,[]{}#&*!|>'\"%@`"
 y_lit_true:             .asciz "true"
@@ -8928,9 +9912,11 @@ opt_s_rename_pfx:       .asciz "--rename-prefix"
 opt_s_merge:            .asciz "--merge"
 opt_s_reconcile:        .asciz "--reconcile"
 opt_s_rec_add:          .asciz "--reconcile-additive"
+opt_s_additive: .asciz "--reconcile-additive"
 opt_s_dry_run:          .asciz "--dry-run"
 opt_s_witness:          .asciz "--witness"
 opt_s_mig_src:          .asciz "--migrate-source-repo-path"
+opt_s_skip:             .asciz "--skip-invalid-records"
 opt_s_allow_ext:        .asciz "--allow-external-jsonl"
 TEXT_LIT err_sync_ext_pre, "Refusing to use JSONL path outside .beads: "
 TEXT_LIT err_sync_ext_suf, ".\nHint: pass --allow-external-jsonl if this is intentional."
@@ -8957,11 +9943,14 @@ TEXT_LIT err_pfx_pre,         "issue_prefix "
 TEXT_LIT err_pfx_suf,         " contains no usable ASCII letters, digits, or separators"
 TEXT_LIT err_path_pre,        "Path '"
 TEXT_LIT err_path_reg,        "' must be a regular file"
+TEXT_LIT err_opened_pre,      "Opened fd for "
+TEXT_LIT err_opened_end,      " is not a regular file (possible TOCTOU swap after path validation)"
 TEXT_LIT err_sym_pre,         "Symlink '"
 TEXT_LIT err_sym_mid,         "' points outside beads directory to '"
 TEXT_LIT err_sym_sync_pre,    "Refusing to use JSONL path through symlink escaping .beads: "
 TEXT_LIT err_db_par_pre,      "Could not canonicalize database lock authority parent for "
 TEXT_LIT err_jsonl_trav_pre,  "Could not securely traverse JSONL source "
+TEXT_LIT err_jsonl_pin_pre,   "Could not open pinned JSONL leaf "
 TEXT_LIT err_jsonl_leaf_pre,  "JSONL source leaf for "
 TEXT_LIT err_leaf_sym,        " must not be a symlink"
 TEXT_LIT err_colon_sp,        ": "

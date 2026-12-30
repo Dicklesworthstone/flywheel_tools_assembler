@@ -2307,7 +2307,7 @@ upg_path_is_br:
     cmp w9, #'.'
     b.ne 2f
     ldrb w9, [x0, #1]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     add x0, x0, #2
     sub x1, x1, #2

@@ -7,7 +7,7 @@
 
 TEXT
 
-#ifdef OS_MAC
+#if defined(OS_MAC) || defined(OS_WIN)
 
 #define CA_CAP 1024        // PATH_MAX
 

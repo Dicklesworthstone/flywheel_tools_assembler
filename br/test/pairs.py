@@ -16,6 +16,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --lost TEXT          SQL of a program that dies right behind it (--db): its frames are in -wal, and -shm is gone. "" leaves a -wal of 32 bytes
   --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find), but in front of what --after puts
                        there if it stands in front of that
+  --tty COLUMNS        both on a terminal with so many columns: answer and complaint come as one text, with its colors
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT (HERE/ in it is the tracker's folder, too), --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
                        file all the time), --mode PATH=755 (a folder), --gone PATH (it isn't there any more): something else in the
@@ -32,20 +33,23 @@ jsonl_size and jsonl_fast_witness, what br's engine leaves beside the database a
 (blocked_issues_cache, dirty_issues, child_counters). An id that a program made up is random: it is shown as NEW, its number among the new
 ones by title, and its length, and then the order of the lines in issues.jsonl isn't compared. Needs br 0.7.6 in PATH. exit: 0 all the same, 1 something isn't, 2 wrong use
 """
-import hashlib
 import concurrent.futures
 import fcntl
 import hashlib
 import json
 import os
 import pathlib
+import pty
 import re
 import shlex
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import time
 
 COMMON = {"source_repo": ".", "compaction_level": 0, "original_size": 0}
@@ -64,7 +68,7 @@ ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|-(?:wal(?:-cert(?:-he
 NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
 STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
-HASH = re.compile(r'("(?:content_hash|plan_sha256|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 )[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
+HASH = re.compile(r'("(?:content_hash|plan_sha256|receipt_id|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 |plan changed: expected 0{64}, current )[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
 ENTRY = re.compile(r"\bint-[0-9a-f]{16}\b")                                        # an audit entry's id is random
 AGE = re.compile(r"\bage: \d{5,}m|\bage_minutes=\d{5,}|(?<=age_minutes\":)\d{5,}")                                            # so old that the minute may pass between the two programs
 WRITTEN = re.compile(r'("jsonl_content_hash":\s*")[0-9a-f]{64}')                # behind a command that has written its own time into the file; the file is compared
@@ -74,10 +78,13 @@ MINUTES = re.compile(r'(?<="updated_age_minutes":)\d+')                         
 STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
 BESIDE = re.compile(r"(OK db\.namespace_identity): No persistent namespace sidecars; identity comparison is not applicable|(OK db\.sidecars): SHM sidecar at [^\n]*"
                     r"|(Preserved recovery artifacts remain for this database family \()\d+")     # a database that br has made anew has the engine's files beside it
+# a progress bar on a terminal: how often it is drawn before it is finished is a matter of time. The finished one stays on the screen
+BAR_TIME = re.compile(r"(?<=\[)\d\d:\d\d:\d\d(?=\] \[)")
+FRAME = re.compile(r"(?:\x1b\[32m)?[\u2800-\u28ff](?:\x1b\[0m)? (?:(?!\x1b\[2K).)*?(?:\x1b\[1A)*\r\x1b\[2K(?:\x1b\[1B\r\x1b\[2K)*(?:\x1b\[\dA)?", re.S)
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--git")
+WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--git")
 
 
 def wrong(text):
@@ -95,6 +102,8 @@ def tables_of(file, mask):
     """every table's rows, and what SQLite says of the file"""
     if not file.is_file():                                                          # or a folder stands there
         return None
+    if file.is_dir():
+        return {"(a folder)": sorted(p.name for p in file.iterdir())}
     if file.is_file() and os.access(file, os.R_OK) and (head := file.read_bytes()[:16]) and head != b"SQLite format 3\0":
         return {"(no database)": [f"{file.stat().st_size} bytes, {hashlib.sha256(file.read_bytes()).hexdigest()}"]}
     con, alone = sqlite3.connect(file), {}
@@ -176,7 +185,7 @@ def compare(port, words, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
     place_it, place_after, later, sql, has_db, has_file, at, first_before = [], [], None, [], False, True, 0, []
-    lost, first, copied = None, [], False
+    lost, first, copied, columns = None, [], False, 0
     where = place_it
     while at < len(head):
         word = head[at]
@@ -184,6 +193,8 @@ def compare(port, words, base):
         at += 2 if word in WITH_VALUE else 1
         if word == "--db":
             has_db = True
+        elif word == "--tty":
+            columns = int(value)
         elif word == "--copied":
             copied = True
         elif word == "--after":
@@ -315,12 +326,14 @@ def compare(port, words, base):
         own.clear()
         for run in runs:
             identities()
-            done = bounded([program, *(plan if word == "PLAN" else word for word in run)], place, here)
+            done = bounded([program, *(plan if word == "PLAN" else word for word in run)], place, here, columns)
             identities()
             plan = found[1] if (found := PLAN.search(done.stdout)) else plan
             shown = WRITTEN.sub(r"\1HASH", mask(done.stdout)) if said[side] else mask(done.stdout)
             if {"--repair", "--fix"} & set(run):                                # and the port's has none, and doctor says so
                 shown = BESIDE.sub(lambda m: m[1] or m[2] or m[3], shown)
+            if columns:
+                shown = BAR_TIME.sub("TIME", FRAME.sub("", shown))
             said[side].append((done.returncode, shown, LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
         for lock in held:
             lock.close()
@@ -330,9 +343,9 @@ def compare(port, words, base):
         for top, folders, plain in os.walk(place):                              # what nobody may read or write: its mode is told, and then it is read
             for p in (pathlib.Path(top, name) for name in (*folders, *plain)):
                 if not p.is_symlink() and (rights := p.stat().st_mode & 0o7777) & 0o600 != 0o600:
-                    shut[str(p.relative_to(place))] = f"{rights:o}"
+                    shut[STAMP.sub("STAMP", str(p.relative_to(place)))] = f"{rights:o}"
                     p.chmod(rights | (0o700 if p.is_dir() else 0o600))
-        left[side] = {"rights": shut, "files": sorted(STAMP.sub("PID", p.name) for p in beads.iterdir() if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
+        left[side] = {"rights": shut, "files": sorted(STAMP.sub("PID", p.name) for p in (beads.iterdir() if beads.is_dir() else ()) if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
                       **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask), "more": {}}
         others = {}
         for p in sorted(place.rglob("*")):                                      # other databases, and the trackers in other folders
@@ -365,8 +378,11 @@ def compare(port, words, base):
         if name not in a or name not in b:
             out.append(f"only {'br' if name in a else 'the port'} has {name}")
         elif isinstance(a[name], dict) and isinstance(b[name], dict):
-            out += [f"{name}, table {t}: {len(a[name].get(t) or [])} and {len(b[name].get(t) or [])} rows" for t in sorted(set(a[name]) | set(b[name]))
-                    if (sorted if t in UNORDERED else list)(a[name].get(t) or []) != (sorted if t in UNORDERED else list)(b[name].get(t) or [])]
+            for t in sorted(set(a[name]) | set(b[name])):
+                one, two = ((sorted if t in UNORDERED else list)(side[name].get(t) or []) for side in (a, b))
+                if one != two:
+                    out.append(f"{name}, table {t}: {len(one)} and {len(two)} rows")
+                    out += [f"  br:   {str(r):.500}" for r in one if r not in two][:4] + [f"  port: {str(r):.500}" for r in two if r not in one][:4]
         elif a[name] != b[name]:
             out += [name, *apart(a[name], b[name])]
     a, b = left["br"]["db"], left["port"]["db"]
@@ -411,14 +427,36 @@ def number_in(path, field, unit):
         return 0
 
 
-def bounded(args, place, env):
+def bounded(args, place, env, columns=0):
     """like subprocess.run, but a program that goes round in a loop is stopped after 60 s, or when it holds more than 256 MB (100 MB when the machine has less
     than 10 GB left), and its answer says so"""
-    child = subprocess.Popen(args, cwd=place, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, errors="replace")
+    if columns:
+        near, far = pty.openpty()
+        fcntl.ioctl(far, termios.TIOCSWINSZ, struct.pack("HHHH", 50, columns, 0, 0))
+        child = subprocess.Popen(args, cwd=place, env={k: v for k, v in env.items() if k not in ("NO_COLOR", "COLUMNS")} | {"TERM": "xterm-256color"}, stdin=far, stdout=far, stderr=far)
+        os.close(far)
+        parts = []
+
+        def read_all():
+            try:
+                while part := os.read(near, 65536):
+                    parts.append(part)
+            except OSError:
+                pass            # the terminal has nobody left at its other end
+        reader = threading.Thread(target=read_all)
+        reader.start()
+
+        def answer(timeout=None):
+            child.wait(timeout)
+            reader.join()
+            return b"".join(parts).decode(errors="replace"), ""
+    else:
+        child = subprocess.Popen(args, cwd=place, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, errors="replace")
+        answer = child.communicate
     end, why = time.monotonic() + 60, None
     while True:
         try:
-            said, complained = child.communicate(timeout=0.5)
+            said, complained = answer(timeout=0.5)
             break
         except subprocess.TimeoutExpired:
             holds, left = number_in(f"/proc/{child.pid}/statm", 1, 4096), number_in("/proc/meminfo", -1, 0)
@@ -428,8 +466,10 @@ def bounded(args, place, env):
                 why = "STOPPED: 60 seconds"
             if why:
                 child.kill()
-                said, complained = child.communicate()
+                said, complained = answer()
                 break
+    if columns:
+        os.close(near)
     return subprocess.CompletedProcess(args, child.returncode, said, complained + why if why else complained)
 
 

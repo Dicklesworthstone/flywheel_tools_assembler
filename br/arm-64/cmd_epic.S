@@ -11,6 +11,7 @@
 #include "hold.h"
 #include "line.h"
 #include "panel.h"
+#include "capacity.h"
 
 // CHANGE & WISH offsets (matching api.h & tables.S)
 #define CH_PAGER        0
@@ -80,7 +81,9 @@
 #define EC_LINE         80      // LINE (32)
 #define EC_SETUP        112     // SETUP (128)
 #define EC_SET          240     // SET (64) used by --dry-run --no-db
-#define EC_SIZE         304
+#define EC_WARNS        304     // the soft limits of workflow.capacity that were reached
+#define EC_NWARNS       312     // u64
+#define EC_SIZE         320
 
 RODATA
 ec_env_rust_log: .asciz "RUST_LOG="
@@ -815,11 +818,8 @@ ec_emit_dry_page:
     add x22, x22, #1
     b 21b
 
-30: // Rich TTY panel for dry-run (border = ST_NONE)
-    cbnz x21, 31f
-    bl ec_emit_none_rich
-    b 29f
-31: mov x0, #ST_NONE
+30: // Rich TTY panel for dry-run (border = ST_NONE), also when there is no epic to close
+    mov x0, #ST_NONE
     bl SYM(txt_new)
     mov x23, x0                     // body TXT *
     mov x1, #ST_WARNING
@@ -980,9 +980,6 @@ ec_apply:
 
 2:  // 3. Policy checks for each eligible epic (when policy.yaml exists)
     cbz x21, 10f
-    mov x0, x21
-    bl SYM(policy_has_capacity)
-    cbnz x0, .eca_not_mine
 
     // Detect if DB has gate_result_history rows (so policy_check_move returns NOT_MINE if a gate fails)
     mov x23, #PMF_CHECK_GRAPH
@@ -1009,11 +1006,13 @@ ec_apply:
     cbz x9, 3f
     orr x23, x23, #PMF_HAS_DB_GATE_HISTORY
 3:  str x23, [sp, #104]             // pm_flags
+    ldr x0, [x19, #(WC_CHANGE + CH_DB)]
+    bl SYM(policy_results_in)
 
     ldr x24, [x20, #EC_ENTRIES]
     mov x25, #0
 4:  cmp x25, x22
-    b.hs 10f
+    b.hs 45f
     mov x9, #EE_SIZE
     madd x9, x25, x9, x24
     ldr x26, [x9, #EE_ISSUE]        // ISSUE *iss
@@ -1085,6 +1084,36 @@ ec_apply:
     cbnz x0, .eca_ret
     add x25, x25, #1
     b 4b
+
+45: // workflow.capacity for all of them together. br says nothing about who acts here
+    lsl x0, x22, #3
+    bl SYM(arena_alloc)
+    add x27, sp, #272               // CAPQ
+    stp x0, x22, [x27, #CQ_ISSUES]
+    mov x9, #0
+46: cmp x9, x22
+    b.hs 47f
+    ldr x10, [x24, #EE_ISSUE]
+    add x24, x24, #EE_SIZE
+    str x10, [x0, x9, lsl #3]
+    add x9, x9, #1
+    b 46b
+47: stp x19, x21, [x27, #CQ_WC]
+    add x9, x20, #EC_LINE
+    stp x9, xzr, [x27, #CQ_LINE]
+    add x9, x19, #(WC_CHANGE + CH_ACTOR)
+    ldr x10, [x19, #(WC_CHANGE + CH_NOW)]
+    stp x9, x10, [x27, #CQ_ACTOR]
+    ADDR x9, ec_s_closed
+    mov x10, #6
+    stp x9, x10, [sp, #112]
+    add x9, sp, #112
+    str x9, [x27, #CQ_TO]
+    mov x0, x27
+    bl SYM(capacity_check)
+    ldp x9, x10, [x27, #CQ_WARNS]
+    stp x9, x10, [x20, #EC_WARNS]
+    cbnz x0, .eca_ret
 
 10: // 4. Validate --transition-comment and clock for each eligible epic (diagnose_epic_close_error order)
     ldr w9, [x20, #EC_HAS_CMT]
@@ -1677,6 +1706,8 @@ FN(cmd_epic_close_eligible)
     bl SYM(out_bytes)
     mov x0, x21
     bl SYM(out_u64)
+    ldp x0, x1, [x19, #EC_WARNS]
+    bl SYM(capacity_json)
     ADDR x0, ec_j_end
     mov x1, #ec_j_end_len
     bl SYM(out_bytes)
@@ -1705,7 +1736,7 @@ FN(cmd_epic_close_eligible)
     ldr x20, [x19, #EC_ENTRIES]
     mov x22, #0
 42: cmp x22, x21
-    b.hs 49f
+    b.hs 485f
     ADDR x0, ec_t_bullet
     mov x1, #ec_t_bullet_len
     bl SYM(out_bytes)
@@ -1796,6 +1827,10 @@ FN(cmd_epic_close_eligible)
     mov x0, x20
     mov x2, #ST_NONE
     bl SYM(panel_out)
+485:
+    ldp x0, x1, [x19, #EC_WARNS]
+    ldr w2, [x19, #EC_IS_RICH]
+    bl SYM(capacity_say)
 49: mov x0, #0
     b .cec_ret
 

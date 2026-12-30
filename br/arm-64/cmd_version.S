@@ -13,12 +13,16 @@
 #ifdef BR_FOR_X64
 #ifdef OS_MAC
 #define VR_TARGET "x86_64-apple-darwin"
+#elif defined(OS_WIN)
+#define VR_TARGET "x86_64-pc-windows-msvc"
 #else
 #define VR_TARGET "x86_64-unknown-linux-gnu"
 #endif
 #else
 #ifdef OS_MAC
 #define VR_TARGET "aarch64-apple-darwin"
+#elif defined(OS_WIN)
+#define VR_TARGET "aarch64-pc-windows-msvc"
 #else
 #define VR_TARGET "aarch64-unknown-linux-gnu"
 #endif
@@ -33,9 +37,16 @@
 RODATA
 TEXT_LIT version, "br 0.7.6\n"
 TEXT_LIT vr_short, "0.7.6\n"
+#ifdef OS_WIN                   // that release was built where no git was
+TEXT_LIT vr_text, "br version 0.7.6 (release)\n"
+#else
 TEXT_LIT vr_text, "br version 0.7.6 (release) (HEAD@ad4212f)\n"
+#endif
 vr_json:
-    .ascii "{\"version\":\"" VR_VERSION "\",\"build\":\"release\",\"commit\":\"" VR_COMMIT "\",\"branch\":\"" VR_BRANCH "\","
+    .ascii "{\"version\":\"" VR_VERSION "\",\"build\":\"release\","
+#ifndef OS_WIN
+    .ascii "\"commit\":\"" VR_COMMIT "\",\"branch\":\"" VR_BRANCH "\","
+#endif
     .ascii "\"rust_version\":\"" VR_RUST "\",\"target\":\"" VR_TARGET "\",\"features\":[\"self_update\"]}\n"
 .equ vr_json_len, . - vr_json
 TEXT_LIT vr_title, "br version"
@@ -48,6 +59,7 @@ vr_panel:
     .ascii "\n\n"
     T_STYLE ST_SECTION
     .ascii "Build Info:\n"
+#ifndef OS_WIN
     T_STYLE ST_DIM
     .ascii "\342\224\234\342\224\200\342\224\200 "          // ├──
     T_STYLE ST_ACCENT
@@ -60,6 +72,7 @@ vr_panel:
     .ascii "Branch  "
     T_PLAIN
     .ascii VR_BRANCH "\n"
+#endif
     T_STYLE ST_DIM
     .ascii "\342\224\234\342\224\200\342\224\200 "
     T_STYLE ST_ACCENT

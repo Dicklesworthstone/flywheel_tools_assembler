@@ -1618,6 +1618,13 @@ FN(error_os)
     b.gt 1f
     neg x0, x0
 1:  mov x20, x0                     // errno
+#ifdef OS_WIN
+    add x1, sp, #32                 // parts[0]: what the system says, and its own number for it
+    bl SYM(sys_error_text)
+    cbz x0, 9f
+    mov x20, x0
+    b 4f
+#endif
     ADDR x9, err_os_table
 2:  ldr x10, [x9]
     cbz x10, 9f
@@ -1630,7 +1637,7 @@ FN(error_os)
     mov x0, x10
     bl e_c_len
     str x0, [sp, #40]               // parts[0].n
-    ADDR x9, e_os_mid
+4:  ADDR x9, e_os_mid
     mov x10, #e_os_mid_len
     stp x9, x10, [sp, #48]          // parts[1] = " (os error "
     mov x0, x20
@@ -5403,6 +5410,7 @@ jr_parse_strict_value:
     str x9, [x19, #JR_POS]
     mov x0, x19
     bl jr_skip_ws
+    tbnz x0, #63, 80f
     cmp w0, #'}'
     b.eq 83f
     b 21b
@@ -6928,6 +6936,7 @@ jr_parse_dep_struct:
     str x9, [x19, #JR_POS]
     mov x0, x19
     bl jr_skip_ws
+    tbnz x0, #63, 80f
     cmp w0, #'}'
     b.eq 84f
     b 3b
@@ -7166,6 +7175,7 @@ jr_parse_cmt_struct:
     str x9, [x19, #JR_POS]
     mov x0, x19
     bl jr_skip_ws
+    tbnz x0, #63, 80f
     cmp w0, #'}'
     b.eq 84f
     b 3b
@@ -7689,6 +7699,7 @@ jr_parse_issue_line:
     str x9, [x19, #JR_POS]
     mov x0, x19
     bl jr_skip_ws
+    tbnz x0, #63, 80f
     cmp w0, #'}'
     b.eq 84f
     b 3b
@@ -9294,7 +9305,9 @@ END(jsonl_check)
 // at all, and "line N: .." of the first of them
 // With JE_CHECK (page.h) added: 0 if an import finds nothing wrong before it writes, and then nothing is printed.
 BSS_SYM(g_je_checked, 16, 3)
+// g_je_scanned: 1 if every line was an issue, and what is wrong was found behind that
 BSS_SYM(g_je_unread, 24, 3)
+BSS_SYM(g_je_scanned, 8, 3)
 FN(error_jsonl)
     stp x29, x30, [sp, #-272]!
     mov x29, sp
@@ -9315,6 +9328,8 @@ FN(error_jsonl)
     // [sp, #216..231] = temp STR 1
     // [sp, #232..247] = temp STR 2
     // [sp, #256] = JE_CHECK or 0
+    ADDR x9, SYM(g_je_scanned)
+    str xzr, [x9]
     and x9, x2, #JE_CHECK
     str x9, [sp, #256]
     and x2, x2, #(JE_CHECK - 1)
@@ -9610,7 +9625,7 @@ FN(error_jsonl)
     ldp x10, x11, [x9]
     cbz x11, 95f
     ldrb w12, [x10]
-    cmp w12, #'/'
+    CMP_ABS x10, w12
     b.eq 301f
     bl SYM(setup_jsonl_named)       // only BEADS_JSONL is said as it's spelled
     cbz x0, 95f
@@ -9785,7 +9800,7 @@ FN(error_jsonl)
     ldp x10, x11, [x9]
     cbz x11, 95f
     ldrb w12, [x10]
-    cmp w12, #'/'
+    CMP_ABS x10, w12
     b.ne 95f
     ADDR x28, SYM(g_ctx)
     ldr x26, [x28, #CTX_OUT_LEN]
@@ -9823,6 +9838,9 @@ FN(error_jsonl)
 50: // =========================================================================
     // 5. Cross-issue checks: duplicate external_ref, comment.issue_id, duplicate comment.id
     // =========================================================================
+    ADDR x9, SYM(g_je_scanned)
+    mov x10, #1
+    str x10, [x9]
     add x0, x20, #1
     lsl x0, x0, #4
     bl SYM(arena_alloc)
@@ -10436,7 +10454,16 @@ FN(error_jsonl)
     b 77b
 
 95: mov x0, #NOT_MINE
-99: ldp x27, x28, [sp, #80]
+99: cmp x0, #0
+    b.le .Lje_out
+    mov x19, x0
+    ADDR x9, SYM(g_je_scanned)
+    ldr x0, [x9]
+    mov x1, #0
+    bl SYM(bars_opened)
+    mov x0, x19
+.Lje_out:
+    ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -11029,6 +11056,7 @@ jr_parse_typed:
     str x9, [x19, #JR_POS]
     mov x0, x19
     bl jr_skip_ws
+    tbnz x0, #63, 80f
     cmp w0, #'}'
     b.eq 84f
     b 11b

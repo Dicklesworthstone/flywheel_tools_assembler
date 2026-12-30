@@ -1080,6 +1080,15 @@ FN(tz_load)
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+#ifdef OS_WIN
+    mov x19, x0
+    mov x1, #TZ_SIZE
+    bl d_memzero
+    mov x9, #1
+    str x9, [x19, #TZ_HAS_POSIX]    // d_posix_offset_at fills in the rules of the year that it is asked about
+    mov x0, #0
+    b 99f
+#endif
     // [sp, #32..47]: STR local_file
     mov x19, x0                     // out
     ADDR x0, d_env_tz
@@ -1207,6 +1216,92 @@ d_rule_utc_at:
     ldp x29, x30, [sp], #64
     ret
 
+#ifdef OS_WIN
+// d_win_rule(x0 = SYSTEMTIME of a TIME_ZONE_INFORMATION, x1 = PosixRule *to): month, which of its weekdays, and the time of day (leaf)
+d_win_rule:
+    str wzr, [x1, #PR_KIND]
+    ldrh w3, [x0, #2]
+    str w3, [x1, #PR_M]
+    ldrh w3, [x0, #4]
+    str w3, [x1, #PR_D]
+    ldrh w3, [x0, #6]
+    str w3, [x1, #PR_W]
+    ldrh w3, [x0, #8]
+    mov x4, #60
+    ldrh w5, [x0, #10]
+    madd x3, x3, x4, x5
+    ldrh w5, [x0, #12]
+    madd x3, x3, x4, x5
+    str x3, [x1, #PR_TIME]
+    ret
+
+// d_win_zone(x0 = TZ *, x1 = a UTC second): the system's rules for that year go into it. What isn't a pair of rules is kept in d_win_odd: no answer then
+d_win_zone:
+    stp x29, x30, [sp, #-224]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #48]: TIME_ZONE_INFORMATION, 172 bytes: Bias 0, StandardDate 68, StandardBias 84, DaylightDate 152, DaylightBias 168
+    mov x19, x0
+    ADDR x9, d_c_chrono_min
+    ldr x9, [x9]
+    cmp x1, x9
+    b.lt 9f
+    ADDR x9, d_c_chrono_max
+    ldr x9, [x9]
+    cmp x1, x9
+    b.gt 9f
+    mov x0, x1
+    bl d_unix_to_days_rem
+    bl d_unix_days_to_civil
+    mov x9, #1601
+    cmp x0, x9
+    csel x0, x9, x0, lt
+    mov x9, #30827
+    cmp x0, x9
+    csel x0, x9, x0, gt
+    add x1, sp, #48
+    bl SYM(sys_zone_of_year)
+    cbnz x0, 8f
+    mov x11, #-60                   // minutes to the west
+    ldrsw x9, [sp, #48]
+    ldrsw x10, [sp, #(48 + 84)]
+    add x10, x10, x9
+    mul x10, x10, x11
+    str x10, [x19, #TZ_STD_OFF]
+    ldrsw x10, [sp, #(48 + 168)]
+    add x10, x10, x9
+    mul x10, x10, x11
+    str x10, [x19, #TZ_DST_OFF]
+    str xzr, [x19, #TZ_HAS_DST]
+    ldrh w9, [sp, #(48 + 68)]
+    ldrh w10, [sp, #(48 + 152)]
+    orr w9, w9, w10
+    cbnz w9, 8f                     // a date of one year
+    ldrh w9, [sp, #(48 + 68 + 2)]
+    ldrh w10, [sp, #(48 + 152 + 2)]
+    orr w11, w9, w10
+    cbz w11, 9f                     // the same time the whole year
+    cbz w9, 8f
+    cbz w10, 8f
+    add x0, sp, #(48 + 152)
+    add x1, x19, #TZ_START
+    bl d_win_rule
+    add x0, sp, #(48 + 68)
+    add x1, x19, #TZ_END
+    bl d_win_rule
+    mov x9, #1
+    str x9, [x19, #TZ_HAS_DST]
+    b 9f
+8:  ADDR x9, SYM(d_win_odd)
+    mov x10, #1
+    str x10, [x9]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #224
+    ret
+BSS_SYM(d_win_odd, 8, 3)
+TEXT
+#endif
+
 // d_posix_offset_at(x0=const TZ *tz, x1=int64_t utc_sec) -> x0=int64_t utoff
 d_posix_offset_at:
     stp x29, x30, [sp, #-64]!
@@ -1216,6 +1311,9 @@ d_posix_offset_at:
     stp x23, x24, [sp, #48]
     mov x19, x0                     // tz
     mov x20, x1                     // utc_sec
+#ifdef OS_WIN
+    bl d_win_zone
+#endif
     ldr x9, [x19, #TZ_HAS_DST]
     cbz x9, 9f
     // Check chrono-ish range so arithmetic never overflows
@@ -2083,6 +2181,11 @@ FN(date_parse_flexible)
     // x1 = local_sec
     add x2, sp, #96
     bl SYM(tz_local_to_utc)
+#ifdef OS_WIN
+    ADDR x9, SYM(d_win_odd)
+    ldr x9, [x9]
+    cbnz x9, .Ldpf_nozone
+#endif
     cbnz x0, .Ldpf_dst
     ldr x14, [sp, #96]
     // Store result

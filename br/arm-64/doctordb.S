@@ -1647,7 +1647,11 @@ FN(ddb_open_walk)
     tbnz x0, #63, 4f
     bl SYM(sys_close)
     mov x10, #0
-31: cmp x10, #SHM_MIN_SZ
+31:
+#ifdef OS_WIN
+    b 4f                            // short or not: the engine never reads it there
+#endif
+    cmp x10, #SHM_MIN_SZ
     b.hs 4f
     ldr x9, [x20, #(DB_WAL + 8)]
     cmp x9, #WAL_HDR_SZ
@@ -1718,6 +1722,11 @@ FN(ddb_open_walk)
     bfi x9, x3, #32, #32
     str x9, [sp, #288]              // running_sum
     str xzr, [sp, #360]             // from here: 1 if the frames are counted without an index
+#ifdef OS_WIN
+    cmp x24, #WAL_HDR_SZ            // the engine's index is in its memory there, made from the WAL
+    b.eq 60f
+    b 512f
+#endif
     cbz x25, 511f
     ldr x9, [x20, #DDB_SHORT]
     cbz x9, 52f
@@ -1731,7 +1740,7 @@ FN(ddb_open_walk)
     ADDR x9, SYM(g_ddb_lost_ok)
     ldr x9, [x9]
     cbz x9, 99f
-    // br reads a copy of which the engine makes the index anew: every frame has to be sound, and the last one has to end a transaction
+512: // br reads a copy of which the engine makes the index anew: every frame has to be sound, and the last one has to end a transaction
     sub x0, x24, #WAL_HDR_SZ
     add x1, x21, #24
     udiv x28, x0, x1
@@ -3010,7 +3019,7 @@ ddb_copy_refused:
     mov x21, x0
     cbz x0, 1f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 97f                        // br puts the folder that it works in before it
     b 2f
 1:  ADDR x21, ddb_tmp
@@ -3023,7 +3032,7 @@ ddb_copy_refused:
     ldp x9, x10, [sp, #48]
     sub x10, x10, #1
     ldrb w9, [x9, x10]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 3f
     add x0, sp, #48
     ADDR x1, ddb_slash
@@ -3054,7 +3063,7 @@ ddb_copy_refused:
 5:  cbz x11, 6f
     sub x11, x11, #1
     ldrb w12, [x9, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 5b
 6:  add x0, sp, #48
     add x1, x9, x11
@@ -3266,7 +3275,14 @@ FN(ddb_namespace_identity)
     cmp w9, #1
     b.ne 99f
     ldrb w9, [sp, #(120 + 9)]
+#ifdef OS_WIN
+    sub w9, w9, #1                  // 2, or 3 where the volume has only the older numbers
     cmp w9, #1
+    b.eq 26f
+    cmp w9, #2
+#else
+    cmp w9, #1
+#endif
     b.ne 99f
     b 26f
 
@@ -3345,6 +3361,17 @@ FN(ddb_namespace_identity)
     mov x0, #0
     b 98f
 26:
+#ifdef OS_WIN
+    ldr x0, [x19]
+    add x1, sp, #160
+    bl SYM(sys_win_file_id)
+    cbnz x0, 99f
+    add x0, sp, #(120 + 9)
+    add x1, sp, #160
+    mov x2, #25
+    bl ddb_mem_eq
+    cbnz x0, 27f
+#else
     // Extract rec_dev (BE u64 at +10) and rec_ino (BE u64 at +18)
     // Byte-by-byte load (unaligned +10/+18)
     add x9, sp, #120
@@ -3370,6 +3397,7 @@ FN(ddb_namespace_identity)
     cmp x23, x10
     ccmp x24, x11, #0, eq
     b.eq 27f
+#endif
     ADDR x9, SYM(g_ddb_opened)
     ldr x9, [x9]
     cbz x9, 30f
@@ -4723,7 +4751,7 @@ ddb_sum_obs_copied_bytes:
 1:  cbz x21, 99f
     sub x21, x21, #1
     ldrb w9, [x19, x21]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     // parent = db_path[0..x21] (or "/" if x21==0), fname = db_path[x21+1..x20]
     add x22, x19, x21
@@ -4738,7 +4766,7 @@ ddb_sum_obs_copied_bytes:
     bl SYM(arena_alloc)
     mov x24, x0
     cbnz x21, 2f
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x24]
     b 3f
 2:  mov x1, x19
@@ -8987,10 +9015,10 @@ ddb_has_sqlite3_on_path:
     bl SYM(doc_sb_put)
     sub x9, x21, #1
     ldrb w10, [x20, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 31f
     add x0, sp, #48
-    mov w1, #'/'
+    mov w1, #SEP
     bl SYM(doc_sb_byte)
 31: add x0, sp, #48
     ADDR x1, ddb_s_sqlite3
@@ -10148,7 +10176,7 @@ ddb_suf_wal:        .asciz "-wal"
 ddb_suf_jrn:        .asciz "-journal"
 ddb_suf_gate:       .asciz "-fsqlite-ns-gate"
 ddb_suf_use:        .asciz "-fsqlite-ns-use"
-ddb_suf_base_jsonl: .asciz "/beads.base.jsonl"
+ddb_suf_base_jsonl: .ascii SEP_S "beads.base.jsonl\0"
 
 ddb_env_path:       .asciz "PATH="
 

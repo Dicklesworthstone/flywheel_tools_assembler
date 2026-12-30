@@ -7555,6 +7555,18 @@ mov x5, #0
     bl tb_dup_vals
 
 15: // ==== UPDATE mutations ====
+    // The comment that comes with this change has its place in sqlite_sequence before the change's own events have theirs
+    ldr x9, [x19, #CH_WISH]
+    cbz x9, 159f
+    ldr x9, [x9, #WH_COMMENT]
+    cbz x9, 159f
+    mov x0, x23
+    ADDR x1, tb_s_comments
+    mov x2, #8
+    mov x3, #0
+    bl tb_seq_raise
+    cbnz x0, .ci_fail
+159:
     // When clearing deleted_at (old!=NULL -> new==NULL): after->I_DELETED_BY.p==0 (close) stores NULL; p!=0,n==0 (reopen) stores ''.
     ldr x9, [x25, #(24 * DV_SIZE + DV_TYPE)]
     cbz x9, 151f

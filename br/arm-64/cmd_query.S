@@ -1158,6 +1158,8 @@ FN(cmd_query)
     bl SYM(error_jsonl)
     cmn x0, #1
     b.ne .cq_drop_err_ret           // JSONL parse/dup error diagnosed -> emit it!
+    add x0, sp, #96
+    bl SYM(bars_read)
 8:  add x0, x19, #CQ_HOLD
     bl SYM(hold_drop)
     str xzr, [sp, #200]

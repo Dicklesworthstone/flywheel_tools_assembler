@@ -49,6 +49,11 @@ c_suf_cert:        .asciz "-wal-cert"
 c_suf_cert_head:   .asciz "-wal-cert-head"
 c_suf_gate:        .asciz "-fsqlite-ns-gate"
 c_suf_use:         .asciz "-fsqlite-ns-use"
+#ifdef OS_WIN
+c_suf_lock_res:    .asciz "-lock-reserved"
+c_suf_lock_pen:    .asciz "-lock-pending"
+c_suf_lock_sh:     .asciz "-lock-shared"
+#endif
 c_use_head:        .ascii "FSQLNS01\001\001"
 
 TEXT
@@ -201,13 +206,32 @@ c_split_path:
     sub x9, x9, #1
     ldrb w10, [x0, x9]
     cmp w10, #'/'
+    b.eq 12f
+#ifdef OS_WIN
+    cmp w10, #'\\'
     b.ne 1b
+12:
+#else
+    b.ne 1b
+12:
+#endif
     cbnz x9, 15f
     ADDR x10, c_slash
     mov x11, #1
     stp x10, x11, [x2]
     b 16f
-15: stp x0, x9, [x2]
+15:
+#ifdef OS_WIN
+    mov x11, x9
+    cmp x11, #2
+    b.ne 155f
+    ldrb w10, [x0, #1]
+    cmp w10, #':'
+    cinc x11, x11, eq
+155: stp x0, x11, [x2]
+#else
+    stp x0, x9, [x2]
+#endif
 16: add x10, x0, x9
     add x10, x10, #1
     sub x11, x1, x9
@@ -319,14 +343,25 @@ c_create_tmp:
     mov x0, x22
     ldp x1, x2, [x20]               // parent
     bl c_memcpy
-    // Don't double-slash if parent == "/"
+    // Don't double-slash if parent ends with separator
     ldp x9, x10, [x20]
+#ifdef OS_WIN
+    cbz x10, 1f
+    sub x11, x10, #1
+    ldrb w11, [x9, x11]
+    cmp w11, #'\\'
+    b.eq 2f
+    CMP_SEP w11
+    b.eq 2f
+1:  mov w11, #'\\'
+#else
     cmp x10, #1
     b.ne 1f
     ldrb w11, [x9]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 2f
-1:  mov w11, #'/'
+1:  mov w11, #SEP
+#endif
     strb w11, [x0], #1
 2:  mov w11, #'.'
     strb w11, [x0], #1
@@ -418,7 +453,7 @@ RODATA
 c_key_mtime:       .ascii "jsonl_mtime"
 c_key_size:        .ascii "jsonl_size"
 c_key_witness:     .ascii "jsonl_fast_witness"
-c_sync_name:       .asciz "/.sync.lock"
+c_sync_name:       .ascii SEP_S ".sync.lock\0"
 c_sync_cmds:       // the commands with an export behind them (is_mutating_command); `create` has its own, without this lock
     .byte CMD_Q, CMD_UPDATE, CMD_CLOSE, CMD_REOPEN, CMD_DEFER, CMD_UNDEFER, CMD_DELETE, CMD_COMMENTS_ADD, CMD_DEP_ADD, CMD_DEP_REMOVE
     .byte CMD_DEP_IMPORT, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_RENAME, CMD_ORPHANS, CMD_EPIC_CLOSE_ELIGIBLE, 0xff
@@ -745,7 +780,8 @@ c_write_pages:
 // while we have that one alone; another program with the same engine, which knows nothing of the lease, may.
 #define ENGINE_WAIT 3000            // times 10 ms, as long as for the other locks
 
-// c_engine(x0 = the database's path in a buffer, x1 = its end there, x2 = int64_t fds[2]): both alone, -1 for a file that isn't there.
+// c_engine(x0 = the database's path in a buffer, x1 = its end there, x2 = int64_t fds[2..5]): all alone, -1 for a file that isn't there.
+// On Windows, also respects FrankenSQLite's -lock-reserved/-lock-pending/-lock-shared sidecars using advisory-lock's byte u64::MAX (len 1).
 // 0, or -E_WOULDBLOCK if somebody keeps one. The caller closes them.
 c_engine:
     sub sp, sp, #(64 + STAT_STRUCT)
@@ -759,6 +795,10 @@ c_engine:
     mov x21, x2
     mov x9, #-1
     stp x9, x9, [x21]
+#ifdef OS_WIN
+    stp x9, x9, [x21, #16]
+    str x9, [x21, #32]
+#endif
     ADDR x1, c_suf_gate
     mov x23, #0
 1:  mov x0, x20
@@ -783,8 +823,15 @@ c_engine:
 18: str x22, [x21, x23, lsl #3]
     mov x22, #0
 2:  ldr x0, [x21, x23, lsl #3]
+#ifdef OS_WIN
+    mov x1, #F_WRLCK
+    mov x2, #-1                     // advisory-lock 0.3.0: Offset = u64::MAX, len = 1
+    mov x3, #1
+    bl SYM(sys_range_lock)
+#else
     mov x1, #(LOCK_EX | LOCK_NB)
     bl SYM(sys_flock)
+#endif
     cbz x0, 4f
     cmn x0, #E_WOULDBLOCK
     b.ne 4f
@@ -794,10 +841,21 @@ c_engine:
     mov x0, #10
     bl SYM(sys_sleep)
     b 2b
-4:  ADDR x1, c_suf_use
-    add x23, x23, #1
+4:  add x23, x23, #1
+    ADDR x1, c_suf_use
+    cmp x23, #1
+    b.eq 1b
+#ifdef OS_WIN
+    ADDR x1, c_suf_lock_res
     cmp x23, #2
-    b.ne 1b
+    b.eq 1b
+    ADDR x1, c_suf_lock_pen
+    cmp x23, #3
+    b.eq 1b
+    ADDR x1, c_suf_lock_sh
+    cmp x23, #4
+    b.eq 1b
+#endif
     mov x0, #0
     b 9f
 8:  mov x0, #-E_WOULDBLOCK
@@ -809,20 +867,17 @@ c_engine:
     ret
 
 // c_name_file(x0 = "-fsqlite-ns-use", open and locked, or -1, x1 = the database's path): the engine keeps there which file the database
-// is: FSQLNS01, 1, 1, the device and the inode, both u64 with the high byte first, and 14 zeros. Until br opens it for a write, `br doctor`
+// is: FSQLNS01, 1, 1 (Unix) or 2/3 (Windows), identity bytes, and zeros. Until br opens it for a write, `br doctor`
 // takes a database that was replaced for a foreign one. So the record gets the new file's numbers, as from the engine
 // (replace_quiescent_identity_record). A longer file has a history behind it, and is the engine's. A crash before this leaves what br mends.
 c_name_file:
     sub sp, sp, #(96 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     mov x19, x0
+    mov x20, x1
     tbnz x19, #63, 9f
-    mov x0, x1
-    add x1, sp, #96
-    bl SYM(sys_stat)
-    cbnz x0, 9f
     mov x0, x19
     add x1, sp, #48
     mov x2, #48
@@ -832,13 +887,32 @@ c_name_file:
     b.ne 9f
     ADDR x9, c_use_head
     ldr x10, [x9]
-    ldrh w11, [x9, #8]
     ldr x12, [sp, #48]
-    ldrh w13, [sp, #56]
     cmp x10, x12
     b.ne 9f
+    ldrb w11, [x9, #8]
+    ldrb w13, [sp, #56]
     cmp w11, w13
     b.ne 9f
+#ifdef OS_WIN
+    mov x0, x20
+    add x1, sp, #48                 // reuse [sp+48..72] for 25-byte encoded Windows FileIdentity
+    bl SYM(sys_win_file_id)
+    cbnz x0, 9f
+    mov x0, x19
+    add x1, sp, #48
+    mov x2, #25
+    mov x3, #9
+    bl SYM(sys_pwrite)
+#else
+    ldrb w11, [x9, #9]
+    ldrb w13, [sp, #57]
+    cmp w11, w13
+    b.ne 9f
+    mov x0, x20
+    add x1, sp, #96
+    bl SYM(sys_stat)
+    cbnz x0, 9f
 #ifdef OS_MAC
     ldrsw x9, [sp, #96]             // st_dev
 #else
@@ -853,7 +927,8 @@ c_name_file:
     mov x2, #16
     mov x3, #10
     bl SYM(sys_pwrite)
-9:  ldr x19, [sp, #16]
+#endif
+9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(96 + STAT_STRUCT)
     ret
@@ -924,7 +999,7 @@ c_keep_sufs:         // in br's order (db_sidecar_suffixes): each with its NUL
     .asciz "-fsqlite-ns-gate"
     .asciz "-fsqlite-ns-use"
     .asciz ".fsqlite-migration-state"
-c_keep_dir:          .asciz "/.br_recovery"
+c_keep_dir:          .ascii SEP_S ".br_recovery\0"
 c_keep_vacuum:       .asciz ".vacuum-"
 c_keep_dot:          .asciz "."
 c_keep_bak:          .asciz ".bak"
@@ -1053,7 +1128,11 @@ c_keep_family:
     str x0, [x19, #KF_TO]
     ldr x1, [x19, #KF_RECOVERY]
     bl c_copy_c
+#ifdef OS_WIN
+    mov w9, #'\\'
+#else
     mov w9, #'/'
+#endif
     strb w9, [x0], #1
     mov x26, x0
     ldp x1, x2, [x23]
@@ -1158,8 +1237,17 @@ FN(pager_commit)
 END(pager_commit)
 
 // c_commit(pager, setup, hold, const CF_* *file or 0): the same, and with a file it is put into its place in between
+#ifdef OS_WIN
+#define PC_EXTRA 64
+#define PC_ENGINE (240 + STAT_STRUCT + H_SIZE)
+#define PC_FILE   (PC_ENGINE + 40)
+#else
+#define PC_EXTRA 32
+#define PC_ENGINE (240 + STAT_STRUCT + H_SIZE)
+#define PC_FILE   (PC_ENGINE + 16)
+#endif
 c_commit:
-    sub sp, sp, #(240 + STAT_STRUCT + H_SIZE + 32)
+    sub sp, sp, #(240 + STAT_STRUCT + H_SIZE + PC_EXTRA)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1167,24 +1255,6 @@ c_commit:
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // Stack layout:
-    //   [sp, #96..111]:  parent STR
-    //   [sp, #112..127]: base STR
-    //   [sp, #128..175]: tmp_spec (48 bytes)
-    //   [sp, #176]:      new_tmp_path char*
-    //   [sp, #184]:      old_tmp_path char*
-    //   [sp, #192]:      parent_cstr char*
-    //   [sp, #200]:      side_buf char* (target + max 16 bytes suffix)
-    //   [sp, #208]:      mode u64
-    //   [sp, #216]:      owned_local_hold u64 (1 if hold==NULL and we took local HOLD)
-    //   [sp, #224]:      wbuf uint8_t* (64 KiB)
-    //   [sp, #232]:      old_db DB* (non-NULL iff WAL has committed frames to merge first)
-    //   [sp, #240..]:    stat buf (STAT_STRUCT)
-    //   [sp, #240+STAT_STRUCT..]: local HOLD (H_SIZE)
-    //   [sp, #PC_ENGINE]: the engine's two locks, or -1
-    //   [sp, #PC_FILE]: CF_* or 0
-#define PC_ENGINE (240 + STAT_STRUCT + H_SIZE)
-#define PC_FILE   (PC_ENGINE + 16)
     mov x19, x0                     // pager
     mov x20, x1                     // setup
     mov x21, x2                     // hold (may be NULL)
@@ -1195,6 +1265,10 @@ c_commit:
     mov x9, #-1
     add x10, sp, #PC_ENGINE
     stp x9, x9, [x10]
+#ifdef OS_WIN
+    stp x9, x9, [x10, #16]
+    str x9, [x10, #32]
+#endif
     str x3, [x10, #(PC_FILE - PC_ENGINE)]
 
     // 0. Validate inputs
@@ -1559,6 +1633,21 @@ c_commit:
 .Lpc_err:
 .Lpc_cleanup:
     mov x27, x0
+#ifdef OS_WIN
+    add x9, sp, #PC_ENGINE
+    ldr x0, [x9, #32]
+    tbnz x0, #63, 11f
+    bl SYM(sys_close)
+11: add x9, sp, #PC_ENGINE
+    ldr x0, [x9, #24]
+    tbnz x0, #63, 12f
+    bl SYM(sys_close)
+12: add x9, sp, #PC_ENGINE
+    ldr x0, [x9, #16]
+    tbnz x0, #63, 13f
+    bl SYM(sys_close)
+13:
+#endif
     add x9, sp, #PC_ENGINE
     ldr x0, [x9, #8]
     tbnz x0, #63, 1f
@@ -1580,7 +1669,7 @@ c_commit:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(240 + STAT_STRUCT + H_SIZE + 32)
+    add sp, sp, #(240 + STAT_STRUCT + H_SIZE + PC_EXTRA)
     ret
 
 // void commit_tighten_ns(const char *db_path):

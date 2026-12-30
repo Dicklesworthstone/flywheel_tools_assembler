@@ -6,6 +6,7 @@
 #include "layout.h"
 #include "line.h"
 #include "hold.h"
+#include "parts.h"
 
 // open_refused `how` bitflags (copy into api.h alongside the prototype):
 #define REFUSE_KIND_MASK     3      // bits 0..1: fallback error kind when `inner` lacks a Display prefix
@@ -323,6 +324,8 @@ rf_emit_warning:
     cbnz x10, 9f
     mov x10, #1
     str x10, [x9]
+    ADDR x9, SYM(g_read_unlocked)
+    str x10, [x9]
 
     mov x19, x0                     // full_p
     mov x20, x1                     // full_n
@@ -378,6 +381,50 @@ rf_emit_warning:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// rf_own_part() -> 1 if this run is the part of a line (parts.S) for its ids of the own tracker: that one is opened then, wherever the other ids lead
+.p2align 2
+rf_own_part:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(part_now)
+    cbz x0, 9f
+    ldr x9, [x0, #PT_DIR]
+    ldr x10, [x0, #PT_FLAGS]
+    mov x0, #0
+    cbnz x9, 9f
+    tst x10, #PTF_NOTHING           // br has only looked at it
+    cset x0, eq
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// uint64_t refused_elsewhere(const SETUP *setup): 1 where br has no error for a database that can't be read: a `sync` that says itself how the file is
+// taken over sets that database aside, and a command that only looks, with an id of another tracker, never opens it
+//   x19 setup
+FN(refused_elsewhere)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(sync_defers)
+    cbnz x0, 7f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2
+    b.ne 8f
+    bl SYM(part_leads)
+    cbnz x0, 8f
+    bl rf_own_part
+    cbnz x0, 8f
+    mov x0, x19
+    bl SYM(routes_elsewhere)
+    cbnz x0, 7f
+8:  mov x0, #0
+    b 9f
+7:  mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(refused_elsewhere)
 
 // int64_t open_refused(SETUP *setup, uint64_t how, const STR *inner);
 //
@@ -439,6 +486,17 @@ FN(open_refused)
     bl SYM(open_refused_disposition)
     cbz x0, .or_not_mine
     str x0, [sp, #120]
+    cmp x0, #2
+    b.ne 191f
+    tbnz x20, #3, 191f              // REFUSE_WARN_ONLY
+    bl SYM(part_leads)
+    cbnz x0, 191f
+    bl rf_own_part
+    cbnz x0, 191f
+    mov x0, x19
+    bl SYM(routes_first_elsewhere)
+    cbnz x0, .or_not_mine           // br reads that tracker first, and perhaps never opens this one
+191:
 
     // 3. Normalize inner -> full=(x22,x23), body=(x24,x25), kind([sp,#104]), is_busy([sp,#112])
     ubfx x26, x20, #2, #1           // is_busy = (how & REFUSE_BUSY) != 0

@@ -262,7 +262,7 @@ TEXT_LIT f_sc_3p,         "},\"protected\":true,\"raw_sha256\":\""
 TEXT_LIT f_sc_4,          "\"}"
 TEXT_LIT f_presalvage,    ".pre-salvage"
 
-TEXT_LIT f_tmp_mid,       ".tmp."
+TEXT_LIT f_tmp_pre,       ".br_put.tmp."
 
 TEXT
 
@@ -552,14 +552,33 @@ f_split_path:
     sub x9, x9, #1
     ldrb w10, [x0, x9]
     cmp w10, #'/'
+    b.eq 12f
+#ifdef OS_WIN
+    cmp w10, #'\\'
     b.ne 1b
-    // found '/' at x9
+12:
+#else
+    b.ne 1b
+12:
+#endif
+    // found separator at x9
     cbnz x9, 15f
     ADDR x10, f_slash
     mov x11, #1
     stp x10, x11, [x2]
     b 16f
-15: stp x0, x9, [x2]
+15:
+#ifdef OS_WIN
+    mov x11, x9
+    cmp x11, #2
+    b.ne 155f
+    ldrb w10, [x0, #1]
+    cmp w10, #':'
+    cinc x11, x11, eq
+155: stp x0, x11, [x2]
+#else
+    stp x0, x9, [x2]
+#endif
 16: add x10, x0, x9
     add x10, x10, #1
     sub x11, x1, x9
@@ -587,14 +606,25 @@ f_join_c:
     mov x0, x21
     bl f_c_len
     mov x23, x0                     // name_len
-    // If dir == "/", don't double slash
-    mov x24, #1                     // add '/'
+    // If dir ends with '/' (or '\\' on Windows), don't double separator
+    mov x24, #1
+#ifdef OS_WIN
+    cbz x20, 1f
+    sub x9, x20, #1
+    ldrb w9, [x19, x9]
+    cmp w9, #'\\'
+    b.eq 05f
+    CMP_SEP w9
+    b.ne 1f
+05: mov x24, #0
+#else
     cmp x20, #1
     b.ne 1f
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1f
     mov x24, #0
+#endif
 1:  add x0, x20, x24
     add x0, x0, x23
     add x0, x0, #1
@@ -604,7 +634,11 @@ f_join_c:
     mov x2, x20
     bl f_copy_n
     cbz x24, 2f
+#ifdef OS_WIN
+    mov w10, #'\\'
+#else
     mov w10, #'/'
+#endif
     strb w10, [x0], #1
 2:  mov x1, x21
     mov x2, x23
@@ -640,7 +674,7 @@ f_resolve_abs:
     mov x21, x2                     // out
     cbz x20, .Lra_fail
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne .Lra_fail
     cmp x20, #CANON_BUF
     b.hs .Lra_fail
@@ -666,7 +700,7 @@ f_resolve_abs:
 1:  cmp x26, x27
     b.hs .Lra_done
     ldrb w9, [x23, x26]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 2f
     add x26, x26, #1
     b 1b
@@ -675,7 +709,7 @@ f_resolve_abs:
 3:  cmp x26, x27
     b.hs 4f
     ldrb w9, [x23, x26]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 4f
     add x26, x26, #1
     b 3b
@@ -700,7 +734,7 @@ f_resolve_abs:
 51: cbz x25, .Lra_loop
     sub x25, x25, #1
     ldrb w9, [x22, x25]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 51b
     strb wzr, [x22, x25]
     b .Lra_loop
@@ -711,7 +745,7 @@ f_resolve_abs:
     cmp x9, #CANON_BUF
     b.hs .Lra_fail
     mov x10, x25                    // old_res_len
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x22, x25]
     add x25, x25, #1
     add x0, x22, x25
@@ -738,7 +772,7 @@ f_resolve_abs:
     mov x25, x19
     cbz x20, 61f
     ldrb w9, [x24]
-    cmp w9, #'/'
+    CMP_ABS x24, w9
     b.ne 61f
     mov x25, #0
 61: strb wzr, [x22, x25]
@@ -766,7 +800,7 @@ f_resolve_abs:
     mov x2, x20
     bl f_copy_n
     cbz x9, 64f
-    mov w14, #'/'
+    mov w14, #SEP
     strb w14, [x23, x20]
     add x27, x20, #1
     add x27, x27, x9
@@ -778,7 +812,7 @@ f_resolve_abs:
 
 .Lra_done:
     cbnz x25, 7f
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x22]
     mov x25, #1
     strb wzr, [x22, #1]
@@ -847,7 +881,7 @@ f_walk_up_canon:
     b.hs .Lwu_fail
     // Append "/.." to cur_path
     add x10, x22, x24
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x10, #0]
     mov w9, #'.'
     strb w9, [x10, #1]
@@ -963,7 +997,7 @@ f_walk_up_canon:
     cbnz x25, 1f
     mov x0, #2
     bl SYM(arena_alloc)
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0]
     strb wzr, [x0, #1]
     mov x1, #1
@@ -990,7 +1024,7 @@ f_walk_up_canon:
     mov x24, x25                    // i = depth
 4:  cbz x24, 5f
     sub x24, x24, #1
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x22], #1
     lsl x10, x24, #4
     add x11, x19, x10
@@ -1054,8 +1088,11 @@ FN(file_canon_dir)
     bl f_c_len
     mov x23, x0                     // path_len
     cbz x23, .Lcd_walk
+#ifdef OS_WIN
+    b .Lcd_rel
+#endif
     ldrb w9, [x19]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne .Lcd_rel
     // Path is already absolute: try f_resolve_abs directly
     mov x0, x19
@@ -1066,11 +1103,11 @@ FN(file_canon_dir)
     b .Lcd_verify
 
 .Lcd_rel:
-    // On macOS, use sys_realpath (Darwin realpath) directly — avoids O(N) readdir walk over huge /var/folders/.../T or /private/tmp
+    // On macOS/Windows, use sys_realpath directly — avoids O(N) readdir walk over huge dirs and keeps Windows drive letters
     mov x0, #CANON_BUF
     bl SYM(arena_alloc)
     mov x24, x0                     // cand_buf
-#ifdef OS_MAC
+#if defined(OS_MAC) || defined(OS_WIN)
     mov x0, x19
     mov x1, x24
     bl SYM(sys_realpath)
@@ -1090,7 +1127,7 @@ FN(file_canon_dir)
     bl SYM(env_find)
     cbz x0, .Lcd_walk
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne .Lcd_walk
     mov x9, x0
     bl f_c_len
@@ -1108,7 +1145,7 @@ FN(file_canon_dir)
     add x9, x9, #2
     cmp x9, #CANON_BUF
     b.hs .Lcd_walk
-    mov w10, #'/'
+    mov w10, #SEP
     strb w10, [x24, x0]
     add x10, x0, #1
     add x0, x24, x10
@@ -1606,6 +1643,166 @@ f_parse_argv_timeout:
     ldp x29, x30, [sp], #64
     ret
 
+#ifdef OS_WIN
+// file_win_utf16le(x0 = dst, x1 = utf8_src, x2 = utf8_len) -> x0 = new dst (leaf)
+// Encodes UTF-8 into UTF-16LE, translating '/' to '\\'.
+FN(file_win_utf16le)
+f_put_win_utf16le:
+    add x3, x1, x2                  // end
+1:  cmp x1, x3
+    b.hs 9f
+    ldrb w4, [x1]
+    add x1, x1, #1
+    cmp w4, #0x80
+    b.hs 2f
+    cmp w4, #'/'
+    b.ne 11f
+    mov w4, #'\\'
+11: strh w4, [x0]
+    add x0, x0, #2
+    b 1b
+2:  and w5, w4, #0xE0
+    cmp w5, #0xC0
+    b.ne 3f
+    cmp x1, x3
+    b.hs 9f
+    ldrb w6, [x1]
+    add x1, x1, #1
+    and w4, w4, #0x1F
+    and w6, w6, #0x3F
+    lsl w4, w4, #6
+    orr w4, w4, w6
+    strh w4, [x0]
+    add x0, x0, #2
+    b 1b
+3:  and w5, w4, #0xF0
+    cmp w5, #0xE0
+    b.ne 4f
+    add x7, x1, #1
+    cmp x7, x3
+    b.hs 9f
+    ldrb w6, [x1]
+    ldrb w7, [x1, #1]
+    add x1, x1, #2
+    and w4, w4, #0x0F
+    and w6, w6, #0x3F
+    and w7, w7, #0x3F
+    lsl w4, w4, #12
+    lsl w6, w6, #6
+    orr w4, w4, w6
+    orr w4, w4, w7
+    strh w4, [x0]
+    add x0, x0, #2
+    b 1b
+4:  add x7, x1, #2
+    cmp x7, x3
+    b.hs 9f
+    ldrb w6, [x1]
+    ldrb w7, [x1, #1]
+    ldrb w8, [x1, #2]
+    add x1, x1, #3
+    and w4, w4, #0x07
+    and w6, w6, #0x3F
+    and w7, w7, #0x3F
+    and w8, w8, #0x3F
+    lsl w4, w4, #18
+    lsl w6, w6, #12
+    lsl w7, w7, #6
+    orr w4, w4, w6
+    orr w4, w4, w7
+    orr w4, w4, w8
+    movz w5, #0x0000
+    movk w5, #0x0001, lsl #16       // 0x10000
+    sub w4, w4, w5
+    lsr w6, w4, #10
+    movz w5, #0xD800
+    orr w6, w6, w5                  // high surrogate
+    strh w6, [x0]
+    add x0, x0, #2
+    and w7, w4, #0x3FF
+    movz w5, #0xDC00
+    orr w7, w7, w5                  // low surrogate
+    strh w7, [x0]
+    add x0, x0, #2
+    b 1b
+9:  ret
+END(file_win_utf16le)
+
+RODATA
+TEXT_LIT f_long,     "\\\\?\\"
+TEXT_LIT f_long_unc, "\\\\?\\UNC\\"
+TEXT
+
+// lock_key(p, n, tag, STR *out): `tag` bytes as they are, and behind them the whole path as br has it there: UTF-16LE, \\?\C:\.. or \\?\UNC\server\..
+//   x19 p  x20 n  x21 the path, x22 its length  x23 the new text  x24 out
+FN(lock_key)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    add x21, x0, x2
+    sub x22, x1, x2
+    mov x24, x3
+    lsl x0, x1, #1
+    add x0, x0, #32
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x1, x19
+    sub x2, x21, x19
+    bl f_copy_n
+    cmp x22, #4
+    b.lo 3f
+    ldrb w9, [x21]
+    CMP_SEP w9
+    b.ne 3f
+    ldrb w9, [x21, #1]
+    CMP_SEP w9
+    b.ne 3f
+    ldrb w9, [x21, #2]
+    cmp w9, #'?'
+    b.eq 4f                         // it is the long form
+    ADDR x1, f_long_unc
+    mov x2, #f_long_unc_len
+    bl f_put_win_utf16le
+    add x21, x21, #2
+    sub x22, x22, #2
+    b 4f
+3:  ADDR x1, f_long
+    mov x2, #f_long_len
+    bl f_put_win_utf16le
+4:  mov x1, x21
+    mov x2, x22
+    bl f_put_win_utf16le
+    sub x9, x0, x23
+    stp x23, x9, [x24]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(lock_key)
+
+// lock_sha256(p, n, digest, tag)
+FN(lock_sha256)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    mov x2, x3
+    add x3, sp, #32
+    bl SYM(lock_key)
+    ldp x0, x1, [sp, #32]
+    mov x2, x19
+    bl SYM(sha256)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(lock_sha256)
+#endif
+
 // f_authority_path(const uint8_t *tag, uint64_t tag_len, const STR *canon_parent, const STR *fname, const char *form_cstr, STR *out):
 // Wait: 6 params -> put (tag, tag_len, form_cstr) in a small table or pass 5 params by bundling tag+form!
 // Let's pass: x0 = tag_id (0=db-write, 1=jsonl-write, 2=openers), x1 = canon_parent STR*, x2 = fname STR*, x3 = out STR*.
@@ -1635,7 +1832,7 @@ f_authority_path:
 2:  ADDR x22, f_tag_openers
     mov x23, #f_tag_openers_len
     ADDR x24, f_form_openers
-3:  // Build hash key = tag + canon_parent + '/' + fname
+3:  // Build hash key
     ldr x9, [x19, #8]               // parent_len
     ldr x10, [x20, #8]              // fname_len
     add x25, x23, x9
@@ -1649,31 +1846,55 @@ f_authority_path:
     bl f_copy_n
     ldp x1, x2, [x19]
     bl f_copy_n
-    mov w9, #'/'
+    mov w9, #SEP
+#ifdef OS_WIN
+    sub x10, x0, #1                 // X:\ has its own
+    ldrb w10, [x10]
+    cmp w10, #SEP
+    cset x10, ne
+    strb w9, [x0]
+    add x0, x0, x10
+#else
     strb w9, [x0], #1
+#endif
     ldp x1, x2, [x20]
     bl f_copy_n
+#ifdef OS_WIN
+    sub x25, x0, x26
+#endif
     mov x0, x26
     mov x1, x25
     add x2, sp, #80
-    bl SYM(sha256)
+    LOCK_SHA256 x23
     add x0, sp, #80
     add x1, sp, #112
     bl SYM(hex32)
-    // Build "<canon_parent>/<form><24hex>.lock\0"
+39: // Build "<canon_parent>/<form><24hex>.lock\0"
     mov x0, x24
     bl f_c_len
     mov x25, x0                     // form_len
     ldr x9, [x19, #8]
-    // Check if canon_parent == "/"
+    // Check if canon_parent ends with separator
     mov x26, #1
+#ifdef OS_WIN
+    cbz x9, 4f
+    ldr x10, [x19]
+    sub x11, x9, #1
+    ldrb w11, [x10, x11]
+    cmp w11, #'\\'
+    b.eq 395f
+    CMP_SEP w11
+    b.ne 4f
+395: mov x26, #0
+#else
     cmp x9, #1
     b.ne 4f
     ldr x10, [x19]
     ldrb w11, [x10]
-    cmp w11, #'/'
+    CMP_ABS x10, w11
     b.ne 4f
     mov x26, #0
+#endif
 4:  add x22, x9, x26
     add x22, x22, x25
     add x22, x22, #29               // 24 hex + 5 (".lock")
@@ -1683,7 +1904,11 @@ f_authority_path:
     ldp x1, x2, [x19]
     bl f_copy_n
     cbz x26, 5f
+#ifdef OS_WIN
+    mov w9, #'\\'
+#else
     mov w9, #'/'
+#endif
     strb w9, [x0], #1
 5:  mov x1, x24
     mov x2, x25
@@ -2530,6 +2755,7 @@ f_take_one_lock:
     stp x25, x26, [sp, #64]
     // [sp, #80..95]:   disp STR
     // [sp, #96]:       start_ms
+    // [sp, #104]:      rt_changed: the queue's own files, gone again at the end, are no change
     // [sp, #112..223]: WAITER (W_SIZE = 112)
     // [sp, #224..239]: queue STR
     // [sp, #240..255]: scan_count u64, scan_max_seq u64
@@ -2537,6 +2763,9 @@ f_take_one_lock:
     // [sp, #304..319]: tmp parent STR
     // [sp, #320..]:    STAT_STRUCT
     mov x19, x0                     // req
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    str x9, [sp, #104]
     ldr x20, [x19, #0]              // path STR*
     ldr x21, [x19, #8]              // role
     ldr x22, [x19, #16]             // desc_role
@@ -2660,6 +2889,18 @@ f_take_one_lock:
     b.ne .Ltl_close_open_err
 
 .Ltl_waiters_slow:
+    bl SYM(part_is_abroad)          // br asks for another tracker's lock once. Whoever asks again here has no time left to wait
+    cbz x0, 7f
+    ADDR x9, SYM(g_waited)
+    ldp x2, x3, [x9]
+    ldp x0, x1, [x20]
+    cmp x1, x3
+    b.ne 7f
+    mov x1, x2
+    mov x2, x3
+    bl SYM(k_equal)
+    cbnz x0, .Ltl_timeout
+7:
     // Check timeout BEFORE creating .write-waiters.lock/ (matches --lock-timeout 0!)
     bl f_clock_ms
     ldr x9, [sp, #96]
@@ -2774,6 +3015,11 @@ f_take_one_lock:
 .Ltl_timeout:
     mov x0, x25
     bl SYM(sys_close)
+    ldp x9, x10, [x20]
+    ADDR x0, SYM(g_waited)
+    stp x9, x10, [x0]
+    mov x1, #16
+    bl SYM(run_keep)
     tbnz x24, #3, 6f                // is_opener_sh
     mov x0, x21                     // role
     add x1, sp, #80                 // disp
@@ -2812,6 +3058,9 @@ f_take_one_lock:
     add x1, sp, #80
     bl f_emit_lock_cfg_err
 .Ltl_ret:
+    ldr x10, [sp, #104]
+    ADDR x9, SYM(rt_changed)
+    str x10, [x9]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -3547,8 +3796,19 @@ f_hold_take_impl:
 
 .Lht_fail:
     mov x23, x0
+    ldr x9, [x21, #H_HELD]
+    bic x9, x20, x9
+    and x22, x9, #HOLD_TWO          // it is one of the first two
     mov x0, x21
     bl SYM(hold_drop)
+    bl SYM(elsewhere_dir)           // br words it otherwise for a tracker that it found by a route
+    cbz x0, .Lht_fail_own
+    tbnz x23, #63, .Lht_fail_own
+    mov x23, #NOT_MINE
+    cbz x22, .Lht_fail_own
+    bl SYM(part_says_busy)
+    mov x23, x0
+.Lht_fail_own:
     mov x0, x23
 .Lht_ret:
     ldp x25, x26, [sp, #64]
@@ -3609,10 +3869,11 @@ FN(file_put_mode)
     bl f_copy_n
     strb wzr, [x0]
 
-    // Allocate temp path buffer: parent + "/." + base + ".tmp." + pid(<=20) + "." + hex(16) + NUL
-    ldr x9, [sp, #120]
-    add x0, x24, x9
-    add x0, x0, #64
+    // Allocate temp path buffer: parent + "/.br_put.tmp." + pid(<=20) + ".x" + hex(16) + NUL
+    // Note: intentionally omits target basename so temp files for beads.base.jsonl never contain
+    // ".base.jsonl" (which br doctor flags as WARN jsonl.merge_artifacts if killed before rename),
+    // and prefixes hex tail with 'x' so it is never all-digits (tmp_files_orphan).
+    add x0, x24, #64
     bl SYM(arena_alloc)
     mov x25, x0                     // tmp_path
     bl SYM(sys_getpid)
@@ -3626,7 +3887,7 @@ FN(file_put_mode)
     mov x1, #8
     bl SYM(sys_random)
     tbnz x0, #63, .Lfp_ret
-    // Format tmp_path = parent + "/." + base + ".tmp." + pid + "." + rnd16hex
+    // Format tmp_path = parent + "/.br_put.tmp." + pid + ".x" + rnd16hex
     mov x0, x25
     ldp x1, x2, [sp, #96]
     bl f_copy_n
@@ -3634,20 +3895,18 @@ FN(file_put_mode)
     cmp x24, #1
     b.ne 1f
     ldrb w9, [x23]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 2f
-1:  mov w9, #'/'
+1:  mov w9, #SEP
     strb w9, [x0], #1
-2:  mov w9, #'.'
-    strb w9, [x0], #1
-    ldp x1, x2, [sp, #112]
-    bl f_copy_n
-    ADDR x1, f_tmp_mid
-    mov x2, #f_tmp_mid_len
+2:  ADDR x1, f_tmp_pre
+    mov x2, #f_tmp_pre_len
     bl f_copy_n
     mov x1, x26
     bl f_put_dec
     mov w9, #'.'
+    strb w9, [x0], #1
+    mov w9, #'x'
     strb w9, [x0], #1
     ldr x1, [sp, #128]
     mov x2, #16
@@ -4436,7 +4695,7 @@ f_sidecar_of:
     mov x24, x0
     ldp x1, x2, [x19]
     bl f_copy_n
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
     ldp x1, x2, [x20, #SV_NAME]
     bl f_copy_n
@@ -4836,7 +5095,7 @@ f_unlink_pair:
     mov x21, x0
     ldp x1, x2, [x19]
     bl f_copy_n
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
     ldp x1, x2, [x20]
     bl f_copy_n
@@ -5087,7 +5346,7 @@ f_history_make:
     bl SYM(k_equal)
     cbz x0, 4f
     ldrb w9, [x22, x25]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 4f
     // Relative to .beads!
     add x9, x22, x25
@@ -5135,7 +5394,7 @@ f_history_make:
     bl SYM(k_equal)
     cbz x0, 5f
     ldrb w9, [x22, x25]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 5f
     add x9, x22, x25
     add x9, x9, #1
@@ -5290,7 +5549,7 @@ f_history_make:
     ldr x0, [sp, #328]
     ldp x1, x2, [sp, #96]
     bl f_copy_n
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
     ldp x1, x2, [sp, #128]
     bl f_copy_n
@@ -5662,6 +5921,7 @@ f_is_yaml_typed:
 
 // f_resolve_process_actor(SETUP *setup, STR *out): write.S's actor (S12.4), or {0, 0} if it has a line feed or a carriage return: then
 // last-touched has no line for it.
+FN(touched_actor)
 f_resolve_process_actor:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -5740,6 +6000,14 @@ END(touched_path)
 // void touched_read(const SETUP *setup, STR *id, STR *actor): the two lines of last-touched, trimmed; empty if it isn't there, holds more than 4096
 // bytes, or isn't UTF-8 (br's util::get_last_touched). The id ends with a NUL
 FN(touched_read)
+    mov x3, #1
+    b f_touched_read
+END(touched_read)
+
+// void touched_read_there(const SETUP *setup, STR *id, STR *actor): the same of this tracker, also in a run that elsewhere.S has sent to it
+FN(touched_read_there)
+    mov x3, #0
+f_touched_read:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -5747,6 +6015,14 @@ FN(touched_read)
     // [sp, #48]: STR path, then the file's text. [sp, #64]: STR line
     mov x19, x1
     mov x20, x2
+    cbz x3, 1f
+    str x0, [sp, #64]
+    mov x0, x19
+    mov x1, x20
+    bl SYM(elsewhere_touched)       // br reads the one in the line's own folder
+    cbnz x0, 9f
+    ldr x0, [sp, #64]
+1:
     stp xzr, xzr, [x19]
     stp xzr, xzr, [x20]
     add x1, sp, #48
@@ -5792,7 +6068,7 @@ FN(touched_read)
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
-END(touched_read)
+END(touched_read_there)
 
 // int64_t file_folders(char *path): makes the folders that the file at `path` needs, as fs::create_dir_all does: 0 or -errno. It writes into path, and
 // puts back what was there
@@ -5809,7 +6085,7 @@ FN(file_folders)
 1:  add x20, x20, #1
     ldrb w9, [x19, x20]
     cbz w9, 8f
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     cbnz x21, 7f                    // a file, and something below it
     strb wzr, [x19, x20]
@@ -5827,7 +6103,7 @@ FN(file_folders)
     and w9, w9, #0170000
     cmp w9, #0040000
     csel x21, xzr, x21, eq          // there is one
-2:  mov w9, #'/'
+2:  mov w9, #SEP
     strb w9, [x19, x20]
     cbz x21, 1b
     cmn x21, #E_EXIST
@@ -5857,12 +6133,17 @@ FN(last_touched)
     cbz x19, .Llt_done
     cbz x20, .Llt_done
     cbz x21, .Llt_done
+    add x0, sp, #64                 // br writes it in the line's own folder, wherever the issue is
+    add x1, sp, #80
+    bl SYM(elsewhere_place)
+    cbnz x0, 0f
     mov x0, x19
     add x1, sp, #80
     bl f_resolve_process_actor
     mov x0, x19
     add x1, sp, #64
     bl SYM(touched_path)
+0:
     // Build payload: id + '\n' + (actor ? actor + '\n' : "")
     ldr x22, [sp, #88]              // actor.n
     add x23, x21, #1
@@ -6602,6 +6883,8 @@ TEXT_LIT f_stop_out_1,"Database recovery stopped after another canonical databas
 TEXT_LIT f_stop_in_1, "Failed to open recovery artifact '"
 TEXT_LIT f_stop_in_2, "' for hashing: "
 TEXT_LIT f_jl_uns_1,  "Refusing unsafe JSONL authority leaf "
+TEXT_LIT f_jl_out_1,  "Symlink '"
+TEXT_LIT f_jl_out_2,  "' points outside beads directory to '"
 TEXT_LIT f_jl_uns_2,  ": expected a regular file, not a symlink or special file"
 TEXT_LIT f_io_enotdir,"I/O error: Not a directory (os error 20)"
 TEXT_LIT f_unab_gate_2,"_7.db-fsqlite-ns-gate'"
@@ -6719,7 +7002,7 @@ f_env_tmpdir:           .asciz "TMPDIR="
 f_tmp_def:              .asciz "/tmp"
 .set f_tmp_def_len,     4
 TEXT_LIT f_unab_1,      "unable to open database file: '"
-TEXT_LIT f_unab_mem_m,  "/beads_mem_"
+TEXT_LIT f_unab_mem_m,  SEP_S "beads_mem_"
 TEXT_LIT f_unab_mem_2,  "_7.db'"
 TEXT_LIT f_squote_lit,  "'"
 
@@ -6734,7 +7017,7 @@ TEXT_LIT f_jrn_trunc_1, "database disk image is malformed: rollback journal has 
 TEXT_LIT f_jrn_trunc_2, " bytes"
 
 TEXT_LIT f_rec_f_1,     "Automatic database recovery failed (I/O error: Permission denied (os error 13) at path \""
-TEXT_LIT f_rec_f_2,     "/.vacuum-source-000000\"); original database restore from '"
+TEXT_LIT f_rec_f_2,     SEP_S ".vacuum-source-000000\"); original database restore from '"
 TEXT_LIT f_rec_f_3,     "' also failed"
 
 TEXT_LIT f_orp_1,       "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the main database is missing, but orphaned sidecar '"
@@ -6980,6 +7263,28 @@ f_has_sqlite_magic:
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+
+// uint64_t file_is_foreign(const char *path): 1 if this file can be read and isn't one of SQLite, as an empty one or one cut off within its first 16
+// bytes. br says then that it can't hold a pending merge (sqlite.rs, inspect_pending_sync_merge_under_authority)
+FN(file_is_foreign)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, 8f
+    bl SYM(sys_close)
+    mov x0, x19
+    bl f_has_sqlite_magic
+    eor x0, x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(file_is_foreign)
 
 // f_check_lock_err_msg(const STR *path, const char *role, const char *desc_role_or_null, uint64_t has_path_word, STR *out_body):
 // Read-only exact replica of doctordb.rt::check_lock_file_err. Returns 1 (with out_body filled) if broken, else 0.
@@ -7649,6 +7954,9 @@ f_wal_is_settled:
     ldr x10, [x9, #STAT_SIZE_OFF]
     cmp x10, #32
     b.ls 7f                         // wal_size <= 32 -> settled
+#ifdef OS_WIN
+    b 8f
+#endif
     // wal_size > 32: check -shm mxFrame (off 16) == nBackfill (off 96)
     mov x0, x19
     ADDR x1, f_suf_shm
@@ -8341,7 +8649,7 @@ f_build_unable_open:
     b.ls 105f
     sub x9, x0, #1
     ldrb w10, [x22, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 105f
     mov x0, x9
     b 10b
@@ -8364,7 +8672,7 @@ f_build_unable_open:
     cmp x2, #1
     b.ne 13f
     ldrb w9, [x1]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 13f
     bl f_copy_n
     ADDR x1, f_unab_mem_m
@@ -8434,6 +8742,10 @@ f_is_unindexed:
 // 1 iff stat(-wal) is S_IFREG >= 32B AND lstat(-shm) is S_IFREG AND
 //   (0 < shm_size < 136 OR (shm_size >= 136 && hdr1[0..48] non-blank && (byte[12] > 1 || hdr1 != hdr2 || ver != 3007000))).
 f_is_shm_busy_recovery:
+#ifdef OS_WIN
+    mov x0, #0                      // the engine never reads that file there
+    ret
+#endif
     sub sp, sp, #(160 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -8738,7 +9050,7 @@ f_check_nodb_tmpdir:
     cmp x2, #1
     b.ne 51f
     ldrb w9, [x1]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 51f
     bl f_copy_n
     ADDR x1, f_unab_mem_m
@@ -9064,16 +9376,19 @@ FN(file_setup_fault)
     orr x10, x10, x25
     orr x10, x10, x26
     orr x10, x10, x27
+    tbnz x22, #6, 152f              // the caller has looked at the mode
     cbz x10, .Lfsf_none
+152:
 
     // ---- Branch D: FSF_DEAD_JSONL (bit 6 = 64: sync --flush-only or --no-db write with dangling issues.jsonl symlink)
     tbz x22, #6, .Lfsf_s
-    cbnz x25, 160f                  // sync --flush-only
+    cmp x20, #CMD_SYNC              // sync --flush-only, --import-only, --merge
+    b.eq 160f
     tbz x21, #1, .Lfsf_none         // non-sync: only F_NO_DB writes
     ldr x9, [sp, #392]              // is_mut
     cbz x9, .Lfsf_none
     b 161f
-160: tbnz x21, #1, .Lfsf_none       // sync --flush-only without --no-db
+160: tbnz x21, #1, 161f             // with --no-db no database is made
     ldr x9, [sp, #320]              // db_exists
     cbnz x9, 161f
     tbnz x22, #3, 161f              // FSF_DIR_UNWRITABLE -> let 161f emit exact lock open error
@@ -10945,7 +11260,7 @@ FN(file_quarantine_orphans)
     mov x26, x0                     // dst_p
     ldp x1, x2, [sp, #128]          // rec
     bl f_copy_n
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
     ldp x1, x2, [sp, #112]          // base
     bl f_copy_n
@@ -11000,6 +11315,139 @@ FN(file_quarantine_orphans)
     ret
 END(file_quarantine_orphans)
 
+// f_is_below(const STR *path, const STR *folder) -> 1 if the path is the folder, or lies in it
+.p2align 2
+f_is_below:
+    ldp x9, x10, [x0]
+    ldp x11, x12, [x1]
+    cmp x10, x12
+    b.lo 8f
+    mov x13, #0
+1:  cmp x13, x12
+    b.hs 2f
+    ldrb w14, [x9, x13]
+    ldrb w16, [x11, x13]
+    cmp w14, w16
+    b.ne 8f
+    add x13, x13, #1
+    b 1b
+2:  cmp x10, x12
+    b.eq 7f
+    ldrb w14, [x9, x12]
+    CMP_SEP w14
+    b.ne 8f
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// int64_t file_dead_link_out(const SETUP *setup, STR out[2]): is issues.jsonl a link that leads nowhere, and out of the folder `.beads`? 0 no. Else bits:
+// 1 the path in the link, taken as it is, lies outside (out[0]); 2 the same path without its `.` and `..` does (out[1]);
+// 4 the first isn't sure, since it's spelled with `//` or `/./`. `br` asks for the one in `sync`, and for the other everywhere
+//   x19 setup  x20 out  x21 bits  x22 the link's text
+FN(file_dead_link_out)
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] canonical folder  [sp, #64] the file's folder  [sp, #80] its name  [sp, #128] stat
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_JSONL]
+    cbz x1, 9f
+    add x2, sp, #128
+    bl SYM(sys_statat)
+    tbnz x0, #63, 9f
+    add x9, sp, #128
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFLNK
+    b.ne 9f
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    tbz x0, #63, 9f
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, 9f
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 9f
+    add x0, x19, #SU_JSONL
+    mov x1, x19
+    add x2, sp, #48
+    add x3, sp, #64
+    add x4, sp, #80
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 9f
+    add x0, sp, #64
+    add x1, sp, #48
+    bl f_is_below
+    cbz x0, 9f                      // a file elsewhere has other rules
+    mov x0, #4096
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x1, x0
+    ldr x0, [x19, #SU_JSONL]
+    mov x2, #4095
+    bl SYM(sys_readlink)
+    cmp x0, #0
+    b.le 9f
+    strb wzr, [x22, x0]
+    stp x22, x0, [x20]
+    ldrb w9, [x22]
+    CMP_ABS x22, w9
+    b.eq 2f
+    add x0, sp, #64
+    mov x1, x22
+    mov x2, x20
+    bl f_join_c
+2:  mov x0, x20
+    add x1, x20, #16
+    bl SYM(path_lexical)
+    cbz x0, 3f
+    ldp x9, x10, [x20]
+    stp x9, x10, [x20, #16]
+3:  mov x0, x20
+    add x1, sp, #48
+    bl f_is_below
+    cbnz x0, 5f
+    mov x21, #1
+    ldp x9, x10, [x20]
+    mov x11, #1
+4:  cmp x11, x10
+    b.hs 5f
+    sub x12, x11, #1
+    ldrb w12, [x9, x12]
+    ldrb w13, [x9, x11]
+    add x11, x11, #1
+    CMP_SEP w12
+    b.ne 4b
+    CMP_SEP w13
+    b.eq 45f
+    cmp w13, #'.'
+    b.ne 4b
+    cmp x11, x10
+    b.hs 45f
+    ldrb w13, [x9, x11]
+    CMP_SEP w13
+    b.ne 4b
+45: orr x21, x21, #4
+5:  add x0, x20, #16
+    add x1, sp, #48
+    bl f_is_below
+    cbnz x0, 9f
+    orr x21, x21, #2
+9:  mov x0, x21
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
+    ret
+END(file_dead_link_out)
+
 // int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg):
 // Checks JSONL authority leaf (non-reg/symlink) then .br-jsonl-write-<hash>.lock without modifying disk.
 // Matches beads_rust v0.7.6 blocking_jsonl_family_write_lock_with_timeout (src/sync/mod.rs:1655).
@@ -11047,7 +11495,30 @@ FN(file_check_jsonl_lock_err)
     ldr x1, [sp, #80]               // jl_base
     add x2, sp, #96                 // full_jsonl STR
     bl f_join_c
-    ldp x0, x1, [sp, #96]
+    mov x0, x19
+    add x1, sp, #112
+    bl SYM(file_dead_link_out)
+    tbz x0, #1, 1f
+    ldr x9, [sp, #104]
+    ldr x10, [sp, #136]
+    add x0, x9, x10
+    add x0, x0, #(f_jl_out_1_len + f_jl_out_2_len + 2)
+    bl SYM(arena_alloc)
+    mov x21, x0
+    ADDR x1, f_jl_out_1
+    mov x2, #f_jl_out_1_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #96]
+    bl f_copy_n
+    ADDR x1, f_jl_out_2
+    mov x2, #f_jl_out_2_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #128]
+    bl f_copy_n
+    mov w9, #39
+    strb w9, [x0], #1
+    b 15f
+1:  ldp x0, x1, [sp, #96]
     ADDR x2, f_desc_jsonl_auth
     add x3, sp, #112                // desc STR
     bl f_path_descriptor
@@ -11063,7 +11534,7 @@ FN(file_check_jsonl_lock_err)
     ADDR x1, f_jl_uns_2
     mov x2, #f_jl_uns_2_len
     bl f_copy_n
-    strb wzr, [x0]
+15: strb wzr, [x0]
     sub x1, x0, x21
     stp x21, x1, [sp, #128]
     ADDR x0, f_pfx_cfg_s
@@ -11098,6 +11569,83 @@ FN(file_check_jsonl_lock_err)
     add sp, sp, #(160 + STAT_STRUCT)
     ret
 END(file_check_jsonl_lock_err)
+
+// int64_t file_odd_db_says(const SETUP *setup, STR *out): 1 with the engine's words ("Sync conflict: Cannot inspect ..") if there is something else than a plain
+// file where the database should be; else 0. It changes nothing
+FN(file_odd_db_says)
+    sub sp, sp, #(112 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR of the tracker's folder. [sp, #48]: STR of the database's. [sp, #64]: STR of its name. [sp, #80]: STR of its whole path. [sp, #96]: stat
+    mov x19, x0
+    mov x20, x1
+    ldr x1, [x19, #SU_DB]
+    cbz x1, 8f
+    mov x0, #AT_FDCWD
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 8f
+    cbnz x0, 1f
+    add x9, sp, #96
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.eq 8f
+1:  ldr x0, [x19, #SU_DIR]
+    cbz x0, 8f
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 8f
+    add x0, sp, #48
+    ldr x1, [sp, #64]
+    add x2, sp, #80
+    bl f_join_c
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    cbnz x0, 8f
+    ldr x0, [sp, #88]
+    add x0, x0, #128
+    bl SYM(arena_alloc)
+    str x0, [x20]
+    ADDR x1, f_leaf_w_1
+    mov x2, #f_leaf_w_1_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #80]
+    bl f_copy_n
+    add x9, sp, #96
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFLNK
+    b.ne 2f
+    ADDR x1, f_leaf_w_sym
+    mov x2, #f_leaf_w_sym_len
+    b 3f
+2:  ADDR x1, f_leaf_w_nreg
+    mov x2, #f_leaf_w_nreg_len
+3:  bl f_copy_n
+    strb wzr, [x0]
+    ldr x9, [x20]
+    sub x9, x0, x9
+    str x9, [x20, #8]
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT)
+    ret
+END(file_odd_db_says)
 
 // int64_t file_check_db_leaf_err(const SETUP *setup, STR *out_msg): 1 with the words behind "Configuration error: " if there is something else than a plain
 // file where the database should be, which br looks at before it takes a lock; else 0. It changes nothing
@@ -11222,7 +11770,180 @@ FN(file_check_db_lock_err)
     ret
 END(file_check_db_lock_err)
 
+// int64_t file_db_shut(const SETUP *setup, STR *out_msg): 1 with the words behind "Configuration error: " if beads.db is a plain file that can't be opened to be
+// written, else 0. br opens it so together with its locks, also for a command that then changes nothing. Asks only SU_DIR and SU_DB
+//   x19 setup  x20 out_msg  [sp, #32] stat
+FN(file_db_shut)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x1, [x19, #SU_DB]
+    cbz x1, 8f
+    mov x0, #AT_FDCWD
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cbnz x0, 8f
+    add x9, sp, #32
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 8f
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x19, #SU_DIR]
+    stp x9, x10, [x0, #SU_DIR]
+    ldp x9, x10, [x19, #SU_DB]
+    stp x9, x10, [x0, #SU_DB]
+    mov w9, #1
+    str w9, [x0, #SU_HAS_DB]
+    mov x1, x20
+    bl SYM(file_check_db_lock_err)
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(file_db_shut)
+
+// int64_t file_db_unreadable(const SETUP *setup, STR *out_msg): 1 if beads.db is there and may not be read, with the engine's words for it
+// ("Sync conflict: database changed before ..") in *out_msg, if that isn't 0; else 0
+//   x19 the words  x20 out_msg  [sp, #32] STR
+FN(file_db_unreadable)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    ldr x0, [x0, #SU_DB]
+    cbz x0, 8f
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    cmn x0, #E_ACCES
+    b.ne 7f
+    cbz x20, 1f
+    add x1, sp, #32
+    bl SYM(error_os)
+    cbnz x0, 8f
+    ldr x9, [sp, #40]
+    add x0, x9, #(f_ro_chg_1_len + 1)
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x1, f_ro_chg_1
+    mov x2, #f_ro_chg_1_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #32]
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x9, x0, x19
+    stp x19, x9, [x20]
+1:  mov x0, #1
+    b 9f
+7:  tbnz x0, #63, 8f
+    bl SYM(sys_close)
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(file_db_unreadable)
+
+// uint64_t file_beside_shut(const SETUP *setup): 1 if the database has a -wal and a -shm that may not be written, or a -wal that may not and is shorter
+// than its header, or not even readable: the engine can't open it then, not even to read. An index alone doesn't matter
+//   x19 the path with room behind it  x20 where the name's end is written  [sp, #32] the header
+FN(file_beside_shut)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ldp x19, x20, [x0, #SU_DB]
+    cbz x19, 8f
+    add x0, x20, #8
+    bl SYM(arena_alloc)
+    mov x1, x19
+    mov x2, x20
+    mov x19, x0
+    bl f_copy_n
+    mov x20, x0
+    ADDR x1, f_suf_wal
+    mov x2, #5                      // with its NUL
+    bl f_copy_n
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    cmn x0, #E_ACCES
+    b.ne 2f
+    mov x0, x19                     // .. that one may only be read
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    tbnz x0, #63, 7f
+    str x0, [sp, #32]
+    add x1, sp, #40
+    mov x2, #16
+    bl SYM(sys_read)
+    cmp x0, #16
+    b.ne 6f
+    ldr x0, [sp, #32]
+    add x1, sp, #40
+    mov x2, #16
+    bl SYM(sys_read)
+    cmp x0, #16
+    b.ne 6f
+    ldr x0, [sp, #32]
+2:  tbnz x0, #63, 8f
+    bl SYM(sys_close)
+    mov x0, x20
+    ADDR x1, f_suf_shm
+    mov x2, #5
+    bl f_copy_n
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl f_open_retry
+    cmn x0, #E_ACCES
+    b.eq 7f
+    tbnz x0, #63, 8f
+    bl SYM(sys_close)
+8:  mov x0, #0
+    b 9f
+6:  ldr x0, [sp, #32]
+    bl SYM(sys_close)
+7:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(file_beside_shut)
+
+// int64_t file_db_passed(SETUP *setup): for info and where, without --no-db. 1 if beads.db is there and may not be read: br has said so in a warning, and goes on
+// without its rows. Then SU_HAS_DB is 1. Else 0, or NOT_MINE
+FN(file_db_passed)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    add x1, sp, #32
+    bl SYM(file_db_unreadable)
+    cbz x0, 9f
+    mov w9, #1
+    str w9, [x19, #SU_HAS_DB]
+    mov x0, x19
+    mov x1, #(1 | 8)                // REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY
+    add x2, sp, #32
+    bl SYM(open_refused)
+    cmp x0, #0
+    mov x9, #NOT_MINE
+    mov x0, #1
+    csel x0, x0, x9, eq
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(file_db_passed)
+
 BSS_SYM(g_dir_shut, 8, 3)           // 1: the command goes on in a folder that nobody may write in
+BSS_SYM(g_waited, 16, 3)            // STR: the lock that this command has waited for in vain
 
 // f_lock_err(x0 = const SETUP *setup, x1 = 0 .write.lock, 1 the database's, 2 the lease of those that have it open, x2 = STR *out_msg):
 // 1 with the words behind "Configuration error: " if br can't have this lock, else 0; -1 where that isn't known. It changes nothing
@@ -11648,10 +12369,11 @@ END(file_family_refused)
 // int64_t file_unread(SETUP *setup): for info, where and config, which look into a database only if nothing stands in the way. 1: something does, the warning is
 // out, and nothing in there may be read; 0 go on; NOT_MINE
 FN(file_unread)
-    stp x29, x30, [sp, #-48]!
+    sub sp, sp, #(48 + H_SIZE)
+    stp x29, x30, [sp]
     mov x29, sp
-    str x19, [sp, #16]
-    // [sp, #32]: STR
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR  [sp, #48]: HOLD
     mov x19, x0
     add x1, sp, #32
     bl SYM(file_check_db_lock_err)
@@ -11662,11 +12384,19 @@ FN(file_unread)
     cmp x0, #19
     b.ne 8f
     ADDR x9, SYM(g_ctx)
-    ldr x19, [x9, #CTX_OUT_LEN]
+    ldr x20, [x9, #CTX_OUT_LEN]
+    mov x0, x19
+    mov x1, #HOLD_WRITE             // br waits for this one first
+    add x2, sp, #48
+    bl SYM(hold_take)
+    tbnz x0, #63, 8f
+    cbnz x0, 04f
+    add x0, sp, #48
+    bl SYM(hold_drop)
     ldp x0, x1, [sp, #32]
     bl SYM(error_config)
     tbnz x0, #63, 8f
-    mov x1, x19
+04: mov x1, x20
     bl SYM(fault_keep)
     b 8f
 05: mov x0, x19
@@ -11698,8 +12428,9 @@ FN(file_unread)
     mov x0, #1
     b 9f
 8:  mov x0, #NOT_MINE
-9:  ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #48
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + H_SIZE)
     ret
 END(file_unread)
 
@@ -11821,7 +12552,7 @@ f_stage_rebuild_failed:
     mov x24, x0                     // dst ptr
     ldp x1, x2, [sp, #64]
     bl f_copy_n
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
     ldp x1, x2, [x21]
     bl f_copy_n

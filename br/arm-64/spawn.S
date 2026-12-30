@@ -7,13 +7,17 @@
 #define PIECE 65536        /* bytes to read at a time */
 
 RODATA
+#ifdef OS_WIN
+sp_null: .asciz "NUL"
+#else
 sp_null: .asciz "/dev/null"
+#endif
 sp_path: .asciz "PATH="
 sp_paths: .asciz "/bin:/usr/bin"   // where there is no PATH: glibc's
 
 TEXT
 
-#ifndef OS_MAC
+#if !defined(OS_MAC) && !defined(OS_WIN)
 // sp_places(const char *name) -> x0 what sys_spawn looks at: C strings, one behind the other, and an empty one (glibc's execvpe)
 //   x19 the name  x20 its bytes with the NUL  x21 PATH  x22 the next place
 sp_places:
@@ -244,6 +248,10 @@ FN(run_program)
     str xzr, [x19, #(RUN_COMPLAINED + 16)]
     // Its files
     mov w9, #-1
+    str w9, [sp, #RP_FDS]
+    str w9, [sp, #(RP_FDS + 4)]
+    str w9, [sp, #(RP_FDS + 8)]
+    str w9, [sp, #RP_POLL]
     str w9, [sp, #(RP_POLL + 8)]
     ldr w0, [x19, #RUN_IN]
     cmp w0, #RUN_GIVE
@@ -287,7 +295,7 @@ FN(run_program)
     str x20, [sp, #RP_END]
 2:  bl SYM(log_given)
     ldr x0, [x19, #RUN_NAME]
-#ifndef OS_MAC
+#if !defined(OS_MAC) && !defined(OS_WIN)
     bl sp_places
 #endif
     ldr x1, [x19, #RUN_ARGV]
@@ -376,6 +384,15 @@ FN(run_program)
     mov x0, #2
     b 99f
 90: mov x20, x0
+    CLOSE_ITS 0
+    CLOSE_ITS 4
+    CLOSE_ITS 8
+    ldr w0, [sp, #RP_POLL]
+    tbnz w0, #31, 901f
+    bl SYM(sys_close)
+901: ldr w0, [sp, #(RP_POLL + 8)]
+    tbnz w0, #31, 91f
+    bl SYM(sys_close)
 91: neg x20, x20
     str x20, [x19, #RUN_WHY]
     mov x0, #1

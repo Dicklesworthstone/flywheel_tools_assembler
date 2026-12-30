@@ -182,7 +182,8 @@
 #define UC_ONE_ISSUE        328     // ISSUE * (for write_one path)
 #define UC_HALF             344     // u64: the error comes behind what `br` has stored by then, and the plan is that part
 #define UC_EXT              336     // U_EXT * (Stage 3 extended option state)
-#define UC_SIZE             352
+#define UC_ELSEWHERE        352     // u64: its ids lead to another tracker. What `br` looks at before that comes first
+#define UC_SIZE             368
 
 // U_EXT struct (448 bytes, all offsets < 504)
 #define UE_APPEND_LIST      0       // STR *
@@ -348,7 +349,7 @@ u_env_agent_name:   .asciz "BR_AGENT_NAME="
 u_env_harness:      .asciz "BR_HARNESS="
 u_env_model:        .asciz "BR_MODEL="
 u_env_session:      .asciz "BR_SESSION="
-u_suf_policy:       .asciz "/policy.yaml"
+u_suf_policy:       .ascii SEP_S "policy.yaml\0"
 u_sqlite_magic:     .ascii "SQLite format 3\0"
 u_sync_pend1:       .ascii "sync_merge_pending_v1"
 u_sync_pend2:       .ascii "sync_merge_pending_v2"
@@ -549,7 +550,6 @@ TEXT_LIT u_j_nt_after,      ",\"chars_after\":"
 TEXT_LIT u_j_wrap_open,     "{\"updated\":"
 TEXT_LIT u_j_wrap_mid,      ",\"warnings\":["
 TEXT_LIT u_j_wrap_end,      "]}\n"
-TEXT_LIT u_t_warn_pfx,      "Warning: "
 u_s_table:                  .ascii "table"
 u_s_ghist:                  .ascii "gate_result_history"
 u_s_cap_ex:                 .ascii "capacity_exemptions"
@@ -4117,7 +4117,7 @@ u_open_setup:
     add x0, x20, #UV_SETUP
     bl SYM(routes_touched)
     cbz x0, 80f
-    b 95f
+    b 2f
 0:
     ldr x23, [x20, #(UV_LINE + L_WORDS)]
     mov x24, #0
@@ -4134,9 +4134,11 @@ u_open_setup:
     bl SYM(routes_resolve_one)
     cbnz x0, 95f
     ldr x9, [sp, #104]
-    cbz x9, 95f
+    cbz x9, 2f
     add x24, x24, #1
     b 1b
+2:  mov x9, #1
+    str x9, [x19, #UC_ELSEWHERE]
 80: mov x0, #0
     b 99f
 95: mov x0, #NOT_MINE
@@ -4352,6 +4354,8 @@ u_check_policy_late:
     cbz x0, 1f
     orr x23, x23, #PMF_HAS_DB_GATE_HISTORY
 1:  str x23, [sp, #488]
+    ldr x0, [x21, #UE_DB]
+    bl SYM(policy_results_in)
 
     // ---- Pass 1: policy_check_move on every atomic moving target ----
     ldr x24, [x19, #UC_NTARGETS]
@@ -4677,6 +4681,15 @@ u_check_policy_late:
     add x3, x21, #UE_NCAP_WARNS
     bl SYM(policy_check_capacity)
     cbnz x0, 99f
+    ldp x1, x2, [x21, #UE_CAP_WARNS]
+    cbz x2, 80f
+    add x0, sp, #376
+    bl SYM(policy_sort_capacity)
+    bl SYM(rich_mode)               // asked again for the answer, when it's too late to refuse
+    tbnz x0, #63, 95f
+    cbz x0, 80f
+    bl SYM(rich_width)
+    tbnz x0, #63, 95f
 
 80: mov x0, #0
     b 99f
@@ -10417,31 +10430,6 @@ u_emit_output:
     // ---- Plain text (S14.13) ----
 .ueo_human:
     tbnz x20, #UB_IS_QUIET, .ueo_ok
-    // Emit capacity soft-limit warnings to stderr (CTX_NOTE)
-    ldr x24, [x19, #UC_EXT]
-    ldr x25, [x24, #UE_NCAP_WARNS]
-    cbz x25, 19f
-    ADDR x9, SYM(g_ctx)
-    ldr x28, [x9, #CTX_OUT_LEN]
-    ldr x26, [x24, #UE_CAP_WARNS]
-    mov x27, #0
-18: cmp x27, x25
-    b.hs 185f
-    ADDR x0, u_t_warn_pfx
-    mov x1, #u_t_warn_pfx_len
-    bl SYM(out_bytes)
-    mov x9, #PCW_SIZE
-    madd x10, x27, x9, x26
-    ldp x0, x1, [x10, #PCW_WARN_TEXT]
-    bl SYM(out_bytes)
-    ADDR x0, u_t_nl
-    mov x1, #1
-    bl SYM(out_bytes)
-    add x27, x27, #1
-    b 18b
-185:
-    mov x0, x28
-    bl SYM(out_as_note)
 19: ldr x26, [x19, #UC_IS_ASKED]
     mov x23, #0
 20: cmp x23, x21
@@ -10638,6 +10626,16 @@ u_emit_output:
     b 20b
 
 .ueo_inh:
+    // the soft limits of workflow.capacity that were reached
+    ldr x24, [x19, #UC_EXT]
+    ldr x9, [x24, #UE_NCAP_WARNS]
+    cbz x9, 295f
+    bl SYM(rich_mode)
+    tbnz x0, #63, .ueo_not_mine
+    mov x2, x0
+    ldp x0, x1, [x24, #UE_CAP_WARNS]
+    bl SYM(capacity_say)
+295:
     // beads_rust#297: emit inherited context for any target transitioning into in_progress
     cbz x26, .ueo_ok                // only Summary items
     tbnz x20, #UB_IS_QUIET, .ueo_ok
@@ -11248,14 +11246,10 @@ FN(cmd_update)
     cbnz x0, .cu_not_mine
 
 33: // Storage mode preconditions (no disk touched before this)
-    tbnz x22, #UB_NO_DB, 34f
-    b 35f
-34: ldr w9, [x23, #SU_HAS_JSONL]
-    cbz w9, .cu_not_mine
     // If SU_HAS_DB != 0 under --no-db, let write_one check it or return NOT_MINE for multi/error
-    // (we'll check in pre-lock below)
+    // (we'll check in pre-lock below). Without a file there is no issue, and write_run says so
 
-35: // Resolve actor via write.S::write_actor
+    // Resolve actor via write.S::write_actor
     mov x0, x23
     mov x1, x21
     add x2, x19, #UC_ACTOR
@@ -11431,7 +11425,13 @@ FN(cmd_update)
     add x27, x27, #1
     b 440b
 
-45: // Pre-lock check: when inherited_context is active and a target may transition into in_progress,
+45: ldr x9, [x19, #UC_ELSEWHERE]
+    cbz x9, 450f
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbnz x9, .cu_via_txn
+    b .cu_not_mine                  // elsewhere.S
+450:
+    // Pre-lock check: when inherited_context is active and a target may transition into in_progress,
     // verify before touching locks/disk that inherited blocks can be collected for every target.
     mov x0, x19
     bl u_precheck_inherited

@@ -1009,7 +1009,7 @@ ag_up:
     b.ls 8f
 1:  sub x2, x2, #1
     ldrb w3, [x1, x2]
-    cmp w3, #'/'
+    CMP_SEP w3
     b.eq 2f
     cbnz x2, 1b
 8:  mov x0, #0

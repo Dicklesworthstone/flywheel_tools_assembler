@@ -159,7 +159,18 @@ TEXT_LIT dl_r_res_d1,       "Removed "
 TEXT_LIT dl_r_res_d2,       " dependency link(s)"
 TEXT_LIT dl_r_res_o1,       "Orphaned "
 TEXT_LIT dl_r_res_title,    "\xf0\x9f\x97\x91 Delete Complete"
-dl_lit_routes_suf:          .ascii "/routes.jsonl"
+dl_lit_routes_suf:          .ascii SEP_S "routes.jsonl"
+// Where the issues are another tracker's, br says it in other words
+TEXT_LIT dl_e_prev_hdr,     "The following issues depend on issues being deleted:"
+TEXT_LIT dl_e_use,          "Use --force to orphan these dependents, or --cascade to delete them recursively.\n"
+TEXT_LIT dl_e_would,        "--cascade would delete "
+TEXT_LIT dl_e_total,        " total dependent(s).\n"
+TEXT_LIT dl_e_none,         "No changes made (preview mode).\n"
+TEXT_LIT dl_e_dependents,   " dependent(s):"
+TEXT_LIT dl_e_issues,       " issue(s):"
+TEXT_LIT dl_e_issues_nl,    " issue(s)\n"
+TEXT_LIT dl_e_warning,      "Warning: "
+#define DL_LINES_FIT 82     // columns that the longest of these lines needs on a terminal
 
 .macro LPUT lit
     ADDR x0, \lit
@@ -632,16 +643,31 @@ dl_clear_last_touched:
     mov x21, x0
     add x1, sp, #48
     add x2, sp, #64
-    bl SYM(touched_read)
+    bl SYM(touched_read_there)
+    ldp x2, x3, [sp, #48]
+    cbz x3, 1f
+    mov x0, x19
+    mov x1, x20
+    bl dl_strs_has
+    cbz x0, 1f
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(touched_path)
+    ldr x0, [sp, #48]
+    bl SYM(sys_unlink)
+1:  add x0, sp, #48                 // and the line's own, if that is another tracker
+    add x1, sp, #64
+    bl SYM(elsewhere_touched)
+    cbz x0, 9f
     ldp x2, x3, [sp, #48]
     cbz x3, 9f
     mov x0, x19
     mov x1, x20
     bl dl_strs_has
     cbz x0, 9f
-    mov x0, x21
-    add x1, sp, #48
-    bl SYM(touched_path)
+    add x0, sp, #48
+    add x1, sp, #64
+    bl SYM(elsewhere_place)
     ldr x0, [sp, #48]
     bl SYM(sys_unlink)
 9:  ldr x21, [sp, #32]
@@ -2267,7 +2293,12 @@ FN(cmd_delete)
     cbz x0, 4f
     bl SYM(rich_width)
     tbnz x0, #63, .cdel_not_mine
-    mov x9, #1
+    mov x20, x0
+    bl SYM(elsewhere_dir)
+    cbz x0, 35f
+    cmp x20, #DL_LINES_FIT
+    b.lo .cdel_not_mine
+35: mov x9, #1
     str x9, [x19, #DL_IS_RICH]
 
 4:  mov x0, x19
@@ -2281,6 +2312,15 @@ FN(cmd_delete)
     bl SYM(write_run)
     cbnz x0, .cdel_ret
 
+    ldr x9, [x19, #DL_MODE]
+    cmp x9, #DL_MODE_SOFT
+    b.lo 45f
+    cmp x9, #DL_MODE_HARD
+    b.hi 45f
+    bl SYM(elsewhere_dir)           // there br opens it to prepare, and once more to delete
+    cbz x0, 45f
+    bl SYM(bars_again)
+45:
     // Clear last-touched if an actual deletion succeeded
     ldr x9, [x19, #DL_CLEAR_LT]
     cbz x9, 5f
@@ -2376,6 +2416,12 @@ FN(cmd_delete)
     b .cdel_ok
 
 40: // ==== Human (plain or rich) output ====
+    bl SYM(elsewhere_dir)
+    cbz x0, 401f
+    mov x0, x19
+    bl dl_emit_elsewhere
+    b .cdel_ok
+401:
     cmp x20, #DL_MODE_PREVIEW
     b.eq 50f
     cmp x20, #DL_MODE_DRY
@@ -2569,6 +2615,220 @@ FN(cmd_delete)
     ldp x29, x30, [sp], #64
     ret
 END(cmd_delete)
+
+// dl_info(DL_CTX *ctx): what stands before a line of br's ctx.info
+.p2align 2
+dl_info:
+    ldr x9, [x0, #DL_IS_RICH]
+    cbz x9, 9f
+    b SYM(out_info)
+9:  ret
+
+// dl_warn(DL_CTX *ctx, const STR *text): br's ctx.warning: on a terminal in the answer, else on standard error
+//   x19 text
+.p2align 2
+dl_warn:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    ldr x9, [x0, #DL_IS_RICH]
+    cbz x9, 1f
+    mov x0, x19
+    bl SYM(warning_rich)
+    b 9f
+1:  ADDR x0, SYM(g_ctx)
+    add x0, x0, #CTX_NOTE
+    ADDR x1, dl_e_warning
+    mov x2, #dl_e_warning_len
+    bl SYM(text_more)
+    ADDR x0, SYM(g_ctx)
+    add x0, x0, #CTX_NOTE
+    ldp x1, x2, [x19]
+    bl SYM(text_more)
+    ADDR x0, SYM(g_ctx)
+    add x0, x0, #CTX_NOTE
+    ADDR x1, dl_t_nl
+    mov x2, #1
+    bl SYM(text_more)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dl_warn_of(DL_CTX *ctx, before, before_n, count, behind, behind_n): dl_warn of a text with a number in it
+//   x19 ctx  x20 behind  x21 behind_n  x22 count
+.p2align 2
+dl_warn_of:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = STR  [sp, #64] = the number's digits, 20 at most
+    mov x19, x0
+    mov x20, x4
+    mov x21, x5
+    mov x22, x3
+    stp xzr, xzr, [sp, #48]
+    add x0, sp, #48
+    bl SYM(text_more)
+    add x9, sp, #88                 // the end of the digits
+    mov x10, #10
+1:  udiv x11, x22, x10
+    msub x12, x11, x10, x22
+    add w12, w12, #'0'
+    sub x9, x9, #1
+    strb w12, [x9]
+    mov x22, x11
+    cbnz x22, 1b
+    add x0, sp, #48
+    mov x1, x9
+    add x2, sp, #88
+    sub x2, x2, x9
+    bl SYM(text_more)
+    add x0, sp, #48
+    mov x1, x20
+    mov x2, x21
+    bl SYM(text_more)
+    mov x0, x19
+    add x1, sp, #48
+    bl dl_warn
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dl_emit_elsewhere(DL_CTX *ctx): a preview, a dry run or what was deleted, of another tracker's issues (render_routed_delete_preview, and the end of
+// execute_routed)
+//   x19 ctx  x20 blocked  x21 how many  x22 cascade  x23 how many  x24 i
+.p2align 2
+dl_emit_elsewhere:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64] = STR
+    mov x19, x0
+    ldr x9, [x19, #DL_MODE]
+    cmp x9, #DL_MODE_DRY
+    b.eq 5f
+    cmp x9, #DL_MODE_PREVIEW
+    b.ne 7f
+    ADDR x9, dl_e_prev_hdr
+    mov x10, #dl_e_prev_hdr_len
+    stp x9, x10, [sp, #64]
+    mov x0, x19
+    add x1, sp, #64
+    bl dl_warn
+    ldr x20, [x19, #DL_BLOCKED]
+    ldr x21, [x19, #DL_NBLOCKED]
+    ldr x22, [x19, #DL_CASC]
+    ldr x23, [x19, #DL_NCASC]
+    mov x0, x20
+    mov x1, x21
+    bl dl_out_bullets
+    cmp x23, x21
+    b.ls 3f
+    LPUT dl_t_nl
+    mov x0, x19
+    bl dl_info
+    sub x0, x23, x21
+    bl SYM(out_u64)
+    LPUT dl_t_prev_ext
+    mov x24, #0
+1:  cmp x24, x23
+    b.hs 3f
+    add x9, x22, x24, lsl #4
+    ldp x2, x3, [x9]
+    mov x0, x20
+    mov x1, x21
+    bl dl_strs_has
+    cbnz x0, 2f
+    add x0, x22, x24, lsl #4
+    mov x1, #1
+    bl dl_out_bullets
+2:  add x24, x24, #1
+    b 1b
+3:  LPUT dl_t_nl
+    mov x0, x19
+    bl dl_info
+    LPUT dl_e_use
+    cbz x23, 4f
+    mov x0, x19
+    bl dl_info
+    LPUT dl_e_would
+    mov x0, x23
+    bl SYM(out_u64)
+    LPUT dl_e_total
+4:  mov x0, x19
+    bl dl_info
+    LPUT dl_e_none
+    b 9f
+5:  mov x0, x19
+    bl dl_info
+    LPUT dl_t_dry_hdr1
+    ldr x0, [x19, #DL_NIDS]
+    bl SYM(out_u64)
+    LPUT dl_t_dry_hdr2
+    ldr x0, [x19, #DL_IDS]
+    ldr x1, [x19, #DL_NIDS]
+    bl dl_out_bullets
+    ldr x9, [x19, #DL_CASCADE]
+    cbz x9, 6f
+    ldr x23, [x19, #DL_NCASC]
+    cbz x23, 6f
+    mov x0, x19
+    bl dl_info
+    LPUT dl_t_dry_casc1
+    mov x0, x23
+    bl SYM(out_u64)
+    LPUT dl_t_dry_casc2
+    ldr x0, [x19, #DL_CASC]
+    mov x1, x23
+    bl dl_out_bullets
+6:  ldr x23, [x19, #DL_NORPHANS]
+    cbz x23, 9f
+    mov x0, x19
+    ADDR x1, dl_t_dry_orph1
+    mov x2, #dl_t_dry_orph1_len
+    mov x3, x23
+    ADDR x4, dl_e_dependents
+    mov x5, #dl_e_dependents_len
+    bl dl_warn_of
+    b 8f
+7:  bl SYM(out_success)
+    LPUT dl_t_res_hdr1
+    ldr x0, [x19, #DL_NFINAL]
+    bl SYM(out_u64)
+    LPUT dl_e_issues_nl
+    ldr x0, [x19, #DL_FINAL]
+    ldr x1, [x19, #DL_NFINAL]
+    bl dl_out_bullets
+    ldr x23, [x19, #DL_DEPS_REM]
+    cbz x23, 71f
+    mov x0, x19
+    bl dl_info
+    LPUT dl_t_res_deps1
+    mov x0, x23
+    bl SYM(out_u64)
+    LPUT dl_t_res_deps2
+71: ldr x23, [x19, #DL_NORPHANS]
+    cbz x23, 9f
+    mov x0, x19
+    ADDR x1, dl_t_res_orph1
+    mov x2, #dl_t_res_orph1_len
+    mov x3, x23
+    ADDR x4, dl_e_issues
+    mov x5, #dl_e_issues_len
+    bl dl_warn_of
+8:  ldr x0, [x19, #DL_ORPHANS]
+    mov x1, x23
+    bl dl_out_bullets
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
 
 // dl_add_id_title(x0 = TXT *t, x1 = SET *set, x2 = const STR *id, x3 = show_title):
 // Appends styled ID (ST_SECTION), optional ": " (ST_DIM) + cleaned title (PC_PLAIN), and "\n".

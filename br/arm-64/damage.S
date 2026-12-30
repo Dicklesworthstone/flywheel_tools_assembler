@@ -220,7 +220,7 @@ TEXT_LIT dmg_s_wit_pfx,      "schema-19.contract-"
 TEXT_LIT dmg_s_wit_cook,     ".cookie-"
 
 // Auto-recovery refused & header version mismatch strings
-TEXT_LIT dmg_s_rec_dir,      "/.br_recovery"
+TEXT_LIT dmg_s_rec_dir,      SEP_S ".br_recovery"
 TEXT_LIT dmg_s_rec_rel,      ".br_recovery"
 TEXT_LIT dmg_s_ar1,          "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the original database could not be opened ("
 TEXT_LIT dmg_s_ar2,          "); unflushed tombstones, dirty issues, and their relationships could not be read\nThe database was not replaced. Keep the current database family at '"
@@ -1094,6 +1094,9 @@ dmg_setup_ddb:
     b.lo .dsd_defer                 // 1..31B torn WAL -> lane 3
 
     // Read -shm BEFORE -wal (never mmap either): must exist, regular, >= 32768, O_RDWR openable
+#ifdef OS_WIN
+    b .dsd_wal                      // the engine never reads that file there
+#endif
     mov x0, x19
     mov x1, x20
     ADDR x2, dmg_suf_shm
@@ -1144,7 +1147,7 @@ dmg_setup_ddb:
     mov x9, #136
     stp x0, x9, [sp, #112]          // save shm_p, shm_n
 
-    // Open and read -wal AFTER -shm (never mmap)
+.dsd_wal: // Open and read -wal AFTER -shm (never mmap)
     mov x0, x24
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
@@ -1219,6 +1222,11 @@ dmg_setup_ddb:
     cmp w0, w9
     b.ne .dsd_defer
 
+#ifdef OS_WIN
+    cmp x25, #32
+    b.hi .dsd_defer
+    b .dsd_finish_hdr
+#endif
     // Validate -shm header (already read before -wal)
     ldp x27, x28, [sp, #112]        // shm_p, shm_n
     cmp x28, #136
@@ -4371,7 +4379,7 @@ dmg_canon_db_path:
 1:  cbz x23, 2f
     sub x23, x23, #1
     ldrb w9, [x21, x23]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.eq 3f
     b 1b
 2:  // No slash: parent = ".", base = db_p[0..db_n]
@@ -4413,7 +4421,7 @@ dmg_canon_db_path:
     cbz x22, 6f
     sub x9, x22, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     cset x23, ne
 6:  add x9, x22, x23
     add x9, x9, x26
@@ -4424,7 +4432,7 @@ dmg_canon_db_path:
     mov x2, x22
     bl dmg_copy
     cbz x23, 7f
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
 7:  mov x1, x25
     mov x2, x26
@@ -5604,6 +5612,9 @@ FN(damage_open_failed)
     bl SYM(open_refused_disposition)
     cbz x0, .dof_ret
     mov x21, x0                     // disposition (1=REFUSE, 2=READONLY)
+    mov x0, x19
+    bl SYM(refused_elsewhere)
+    cbnz x0, .dof_ret
 
     // Stat main DB: must exist as regular file with nlink == 1
     ldp x22, x23, [x19, #SU_DB]     // db_p, db_n

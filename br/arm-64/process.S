@@ -65,11 +65,11 @@ END(files_begin)
 // pr_there(x0 C string): 1 if it is a whole path with a tracker's folder in it
 pr_there:
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 9f
 1:  ldrb w9, [x0], #1
     cbz w9, 9f
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     ldrb w9, [x0]
     cmp w9, #'.'
@@ -86,7 +86,7 @@ pr_there:
     b.eq 3b
     b 1b
 4:  cbz w9, 5f
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
 5:  mov x0, #1
     ret
@@ -336,7 +336,7 @@ FN(usage_name)
     mov x20, x9                     // behind the last /
 1:  ldrb w10, [x9], #1
     cbz w10, 2f
-    cmp w10, #'/'
+    CMP_SEP w10
     csel x20, x9, x20, eq
     b 1b
 2:  sub x21, x9, x20

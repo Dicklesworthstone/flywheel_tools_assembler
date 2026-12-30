@@ -44,7 +44,7 @@ he_env: .asciz "BR_DISABLE_READ_ONLY_FAST_OPEN="
 he_yes: .asciz "yes"
 he_true: .asciz "true"
 he_on: .asciz "on"
-TEXT_LIT he_lock, "/.write.lock"
+TEXT_LIT he_lock, SEP_S ".write.lock"
 he_table:
     .byte CMD_LIST, HE_FAST, CMD_SEARCH, HE_FAST, CMD_SHOW, HE_FAST, CMD_READY, HE_FAST, CMD_BLOCKED, HE_FAST, CMD_COUNT, HE_FAST
     .byte CMD_STALE, HE_FAST, CMD_COMMENTS, HE_FAST, CMD_COMMENTS_LIST, HE_FAST, CMD_DEP_LIST, HE_FAST, CMD_DEP_TREE, HE_FAST
@@ -58,6 +58,7 @@ he_table:
     .byte CMD_ORPHANS, HE_ORPHANS, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
+BSS_SYM(g_read_unlocked, 8, 3)      // 1: br has warned that it can't look for a pending merge. It goes on without a lock then
 BSS_SYM(clock_given, 8, 3)          // not 0 with --now (line.S): then the time stands still
 
 TEXT
@@ -466,6 +467,39 @@ he_error:
     str xzr, [x9, #CTX_FAULT]
     ret
 
+// he_unread(x0 = the status of br's error for a lock that can't be had, or NOT_MINE; x1 = SETUP *) -> x0 as it was, or NOT_MINE. br has looked for a pending merge
+// before it waits: if the line's own beads.db can't be read, it has said so
+//   x19 the status  x20 SETUP
+.p2align 2
+he_unread:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x0
+    mov x20, x1
+    cmp x0, #0
+    b.le 9f
+    bl SYM(part_is_abroad)
+    cbnz x0, 9f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2
+    b.ne 9f                         // one that changes something looks behind the lock, and a few never look
+    mov x0, x20
+    add x1, sp, #32
+    bl SYM(file_db_unreadable)
+    cbz x0, 9f
+    mov x0, x20
+    mov x1, #(1 | 8)                // REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY
+    add x2, sp, #32
+    bl SYM(open_refused)
+    cbz x0, 9f
+    mov x19, #NOT_MINE
+9:  mov x0, x19
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // int64_t command_again(void): for a command that ends with NOT_MINE. READ_AGAIN if somebody else's commit may be the reason, and it has changed nothing
 // so far: then it has to run once more. Else NOT_MINE, or the status of br's error where a writer goes on for longer than --lock-timeout
 //   x19 HELD  x20 SETUP
@@ -502,6 +536,8 @@ FN(command_again)
     bl he_take
     cbz x0, 6f
     bl he_error
+    mov x1, x20
+    bl he_unread
     b 9f
 5:  ldr x9, [x19, #HE_DOUBTS]
     cbnz x9, 8f
@@ -552,6 +588,8 @@ FN(read_again)
     bl he_take
     cbz x0, 6f
     bl he_error
+    mov x1, x21
+    bl he_unread
     b 9f
 5:  ldr x9, [x20, #HE_DOUBTS]
     cbnz x9, 8f
@@ -579,14 +617,14 @@ END(read_again)
 //   x19 HELD  x20 how long the answer is  x21, x22 the note  x23 the kind
 .p2align 2
 he_take:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
+    stp x23, x1, [sp, #48]
+    // [sp, #64]: STR
     ADDR x19, SYM(g_held)
     mov x23, x0
-    mov x0, x1
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_OUT_LEN]
     ldp x21, x22, [x9, #CTX_NOTE]
@@ -594,6 +632,17 @@ he_take:
     str x10, [x9, #CTX_OUT_LEN]
     ldp x10, x11, [x19, #HE_NOTE]
     stp x10, x11, [x9, #CTX_NOTE]
+    cbnz x11, 2f
+    ldr x9, [x9, #CTX_FAULT]        // what this run says of a pending merge br has said before it waits
+    cbz x9, 2f
+    ldp x10, x11, [x9, #FT_NOTE]
+    stp x10, x11, [sp, #64]
+    add x0, sp, #64
+    bl SYM(part_gate_lines)
+    ldp x10, x11, [sp, #64]
+    ADDR x9, SYM(g_ctx)
+    stp x10, x11, [x9, #CTX_NOTE]
+2:  ldr x0, [sp, #56]
     ldr x9, [x19, #HE_HELD]
     str xzr, [x19, #HE_HELD]        // or hold_take lets go of them
     orr x23, x23, x9
@@ -610,7 +659,7 @@ he_take:
 9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // he_lack(kind, SETUP *): he_take, if these aren't held yet
@@ -623,6 +672,27 @@ he_lack:
     b.ne he_take
     mov x0, #0
     ret
+
+// uint64_t read_would_lock(void): 1 if br holds the line's own .write.lock from the start on for this reading command, else 0. For one that reads another
+// tracker, once the own one has been opened to look
+FN(read_would_lock)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl he_how
+    cbz x0, 8f
+    bl SYM(setup_no_db)
+    cbnz x0, 8f
+    bl he_is_fast
+    cbnz x0, 8f
+    ADDR x9, SYM(g_read_unlocked)
+    ldr x9, [x9]
+    cmp x9, #0
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+END(read_would_lock)
 
 // int64_t read_settle(int64_t status): main.S, once a read has its answer: br's locks. -> the status; or that of br's error, which is put out in the
 // place of the answer, if a lock can't be had; READ_AGAIN if the command has to run once more; or NOT_MINE
@@ -644,6 +714,9 @@ FN(read_settle)
     cbnz x0, 8f
     bl he_is_fast
     cbnz x0, 2f
+    ADDR x9, SYM(g_read_unlocked)
+    ldr x9, [x9]
+    cbnz x9, 8f
     mov x0, #HOLD_TWO
     mov x1, x21
     bl he_lack

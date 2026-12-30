@@ -8,15 +8,15 @@ RODATA
 st_tmpdir: .asciz "TMPDIR="
 st_tmp:    .asciz "/tmp"
 st_leftovers:                       // an empty name ends them
-    .asciz "/beads.db-wal"
-    .asciz "/beads.db-journal"
-    .asciz "/beads.db-shm"
-    .asciz "/beads.db-wal-cert"
-    .asciz "/beads.db-wal-cert-head"
-    .asciz "/beads.db-fsqlite-ns-gate"
-    .asciz "/beads.db-fsqlite-ns-use"
-    .asciz "/.br_recovery"
-    .asciz "/.fsqlite-migration-state"
+    .ascii SEP_S "beads.db-wal\0"
+    .ascii SEP_S "beads.db-journal\0"
+    .ascii SEP_S "beads.db-shm\0"
+    .ascii SEP_S "beads.db-wal-cert\0"
+    .ascii SEP_S "beads.db-wal-cert-head\0"
+    .ascii SEP_S "beads.db-fsqlite-ns-gate\0"
+    .ascii SEP_S "beads.db-fsqlite-ns-use\0"
+    .ascii SEP_S ".br_recovery\0"
+    .ascii SEP_S ".fsqlite-migration-state\0"
     .byte 0
 
 TEXT

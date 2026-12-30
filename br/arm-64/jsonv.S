@@ -2659,6 +2659,140 @@ jp_parse_number:
     ldp x29, x30, [sp], #96
     ret
 
+// The keys of an object: up to KEYS_PLAIN of them are looked through one by one. A larger array has an index behind its last place: twice as many u32,
+// the number of a key + 1, or 0. How many places there are is a power of two
+#define KEYS_PLAIN 32
+
+// jp_key_find(x0 = the keys, x1 = how many, x2 = the places, x3 = const STR *key) -> its JKV *, or 0
+//   x19 keys  x20 how many, or the mask of the index  x21 key  x22 a place, there or here  x23 the index
+.p2align 2
+jp_key_find:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    cmp x2, #KEYS_PLAIN
+    b.hi 4f
+    mov x22, #0
+1:  cmp x22, x20
+    b.hs 8f
+    mov x9, #JKV_SIZE
+    madd x10, x22, x9, x19
+    ldp x1, x2, [x21]
+    ldp x0, x11, [x10, #JKV_KEY_P]
+    cmp x11, x2
+    b.ne 2f
+    bl SYM(k_equal)
+    cbnz x0, 7f
+2:  add x22, x22, #1
+    b 1b
+4:  mov x9, #JKV_SIZE
+    madd x23, x2, x9, x19
+    lsl x20, x2, #1
+    sub x20, x20, #1
+    ldp x0, x1, [x21]
+    bl SYM(k_hash)
+    and x22, x0, x20
+5:  ldr w9, [x23, x22, lsl #2]
+    cbz w9, 8f
+    sub w9, w9, #1
+    mov x10, #JKV_SIZE
+    madd x10, x9, x10, x19
+    ldp x1, x2, [x21]
+    ldp x0, x11, [x10, #JKV_KEY_P]
+    cmp x11, x2
+    b.ne 6f
+    bl SYM(k_equal)
+    cbz x0, 6f
+    ldr w22, [x23, x22, lsl #2]
+    sub w22, w22, #1
+    b 7f
+6:  add x22, x22, #1
+    and x22, x22, x20
+    b 5b
+7:  mov x9, #JKV_SIZE
+    madd x0, x22, x9, x19
+    b 9f
+8:  mov x0, #0
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// jp_key_enter(x0 = the keys, x1 = the number of one, x2 = the places): into the index, if there is one
+//   x19 the number  x20 the index  x21 its mask
+.p2align 2
+jp_key_enter:
+    cmp x2, #KEYS_PLAIN
+    b.hi 1f
+    ret
+1:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x1
+    mov x9, #JKV_SIZE
+    madd x20, x2, x9, x0
+    lsl x21, x2, #1
+    sub x21, x21, #1
+    madd x10, x1, x9, x0
+    ldp x0, x1, [x10, #JKV_KEY_P]
+    bl SYM(k_hash)
+2:  and x0, x0, x21
+    ldr w9, [x20, x0, lsl #2]
+    cbz w9, 3f
+    add x0, x0, #1
+    b 2b
+3:  add w9, w19, #1
+    str w9, [x20, x0, lsl #2]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// jp_key_room(x0 = the keys, x1 = how many, x2 = how many places there have to be) -> the same keys there
+//   x19 the keys  x20 how many  x21 the places  x22 the new ones  x23 a number
+.p2align 2
+jp_key_room:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x9, #(JKV_SIZE + 8)
+    mul x0, x21, x9
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x1, x19
+    mov x9, #JKV_SIZE
+    mul x2, x20, x9
+    bl jv_memcpy
+    cmp x21, #KEYS_PLAIN
+    b.ls 2f
+    mov x23, #0
+1:  cmp x23, x20
+    b.hs 2f
+    mov x0, x22
+    mov x1, x23
+    mov x2, x21
+    bl jp_key_enter
+    add x23, x23, #1
+    b 1b
+2:  mov x0, x22
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // jp_parse_value(x0=JP*, x1=rem_depth, x2=JSONV *out) -> 0 ok, 1 err.
 jp_parse_value:
     stp x29, x30, [sp, #-144]!
@@ -2900,53 +3034,36 @@ jp_parse_value:
     bl jp_parse_value
     cbnz x0, .Ljv_ret
 
-    // Deduplicate key in insertion order (preserve_order / IndexMap): overwrite existing slot if key present
-    mov x26, #0
-    ldp x27, x28, [sp, #96]         // key.p, key.n
-22: cmp x26, x24
-    b.hs 24f
-    mov x9, #JKV_SIZE
-    madd x10, x26, x9, x23
-    ldr x11, [x10, #JKV_KEY_N]
-    cmp x11, x28
-    b.ne 23f
-    ldr x0, [x10, #JKV_KEY_P]
-    mov x1, x27
-    mov x2, x28
-    bl SYM(k_equal)
-    cbz x0, 23f
-    // Match at index x26: overwrite val in place!
-    mov x9, #JKV_SIZE
-    madd x10, x26, x9, x23
-    ldp x11, x12, [sp, #112]
-    ldr x13, [sp, #128]
-    stp x11, x12, [x10, #JKV_VAL]
-    str x13, [x10, #(JKV_VAL + 16)]
-    b 26f
-23: add x26, x26, #1
-    b 22b
-
-24: // Append new entry (grow if needed)
+    // a key that is there already keeps its place and gets the new value (IndexMap)
+    mov x0, x23
+    mov x1, x24
+    mov x2, x25
+    add x3, sp, #96
+    bl jp_key_find
+    cbnz x0, 25f
     cmp x24, x25
-    b.lo 25f
+    b.lo 24f
     lsl x25, x25, #1
-    mov x9, #JKV_SIZE
-    mul x0, x25, x9
-    bl SYM(arena_alloc)
-    mov x26, x0
-    mov x1, x23
-    mov x9, #JKV_SIZE
-    mul x2, x24, x9
-    bl jv_memcpy
-    mov x23, x26
-25: mov x9, #JKV_SIZE
+    mov x0, x23
+    mov x1, x24
+    mov x2, x25
+    bl jp_key_room
+    mov x23, x0
+24: mov x9, #JKV_SIZE
     madd x10, x24, x9, x23
-    stp x27, x28, [x10, #JKV_KEY_P]
-    ldp x11, x12, [sp, #112]
-    ldr x13, [sp, #128]
-    stp x11, x12, [x10, #JKV_VAL]
-    str x13, [x10, #(JKV_VAL + 16)]
+    ldp x11, x12, [sp, #96]
+    stp x11, x12, [x10, #JKV_KEY_P]
+    mov x26, x10
+    mov x0, x23
+    mov x1, x24
+    mov x2, x25
+    bl jp_key_enter
     add x24, x24, #1
+    mov x0, x26
+25: ldp x11, x12, [sp, #112]
+    ldr x13, [sp, #128]
+    stp x11, x12, [x0, #JKV_VAL]
+    str x13, [x0, #(JKV_VAL + 16)]
 
 26: mov x0, x19
     bl jp_skip_ws

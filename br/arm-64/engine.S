@@ -61,7 +61,7 @@ FN(lease_path)
 1:  cbz x22, 8f
     sub x10, x22, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 2f
     mov x22, x10
     b 1b
@@ -78,7 +78,7 @@ FN(lease_path)
     mov x0, x21
     sub x1, x1, x21
     add x2, sp, #48
-    bl SYM(sha256)
+    LOCK_SHA256 #en_tag_len
     add x0, sp, #48
     add x1, sp, #80
     bl SYM(hex32)
@@ -166,7 +166,7 @@ en_beside:
     cbz x1, en_put
     sub x9, x1, #1
     ldrb w9, [x0, x9]
-    cmp w9, #'/'
+    CMP_SEP w9
     csel x5, xzr, x5, eq
 en_put:
     stp x29, x30, [sp, #-64]!
@@ -188,7 +188,7 @@ en_put:
     mov x2, x20
     bl en_copy
     cbz x24, 1f
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x0], #1
 1:  mov x1, x21
     mov x2, x22
@@ -383,7 +383,7 @@ en_lease:
 1:  cbz x24, 9f                     // a path without a folder has none for Path::parent, either
     sub x24, x24, #1
     ldrb w10, [x9, x24]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 1b
     mov x0, x9
     cmp x24, #0
@@ -441,6 +441,10 @@ en_lease:
     add x0, sp, #128
     bl en_age
     str x0, [x19, #(ENG_LEASE + OL_AGE_S)]
+#ifdef OS_WIN
+    mov x9, #0                      // br doesn't ask there
+    b 6f
+#endif
     ldr x0, [x19, #(ENG_LEASE + OL_FILE_P)]
     mov x1, #O_RDONLY
     mov x2, #0
@@ -539,14 +543,14 @@ en_artifacts:
     b 1b
 5:  ldp x0, x1, [sp, #112]
     cbz x1, 9f
-    mov w2, #'/'                    // a Path is compared name by name: as if the slash came before all other bytes
+    mov w2, #SEP                    // a Path is compared name by name: as if the slash came before all other bytes
     mov w3, #0
     bl en_change
     ldp x0, x1, [sp, #112]
     bl SYM(strs_sort)
     ldp x0, x1, [sp, #112]
     mov w2, #0
-    mov w3, #'/'
+    mov w3, #SEP
     bl en_change
     ldp x20, x21, [sp, #112]
     cmp x21, #MAX_ARTIFACTS
@@ -693,6 +697,13 @@ en_own:
     ADDR x1, en_record
     mov x2, #en_record_len
     bl en_copy
+#ifdef OS_WIN
+    str xzr, [x20, #32]             // behind the 25 bytes of the file's identity
+    ldr x0, [x19]
+    add x1, x20, #9
+    bl SYM(sys_win_file_id)
+    cbnz x0, 8f
+#else
 #ifdef OS_MAC
     ldr w1, [sp, #112]
     lsl x1, x1, #32                 // i32, made longer with its sign
@@ -705,6 +716,7 @@ en_own:
     bl en_number
     str xzr, [x0]
     str xzr, [x0, #8]
+#endif
     ldr x0, [x21]
     NUMBER w1, (O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     mov x2, #0
@@ -787,8 +799,15 @@ FN(engine_own)
     bl SYM(sys_open)
     tbnz x0, #63, 8f
     mov x20, x0
+#ifdef OS_WIN
+    mov x1, #F_WRLCK
+    mov x2, #-1
+    mov x3, #1
+    bl SYM(sys_range_lock)
+#else
     mov x1, #(LOCK_EX | LOCK_NB)
     bl SYM(sys_flock)
+#endif
     cbnz x0, 8f
     ldr x0, [sp, #96]
     NUMBER w1, (O_RDWR | O_NOFOLLOW | O_NONBLOCK)
@@ -796,8 +815,15 @@ FN(engine_own)
     bl SYM(sys_open)
     tbnz x0, #63, 8f
     mov x21, x0
+#ifdef OS_WIN
+    mov x1, #F_WRLCK
+    mov x2, #-1
+    mov x3, #1
+    bl SYM(sys_range_lock)
+#else
     mov x1, #(LOCK_EX | LOCK_NB)
     bl SYM(sys_flock)
+#endif
     cbnz x0, 8f
     mov x0, x19                     // again, now that nobody else can
     add x1, sp, #48

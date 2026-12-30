@@ -119,6 +119,8 @@ md_kind:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    bl SYM(part_is_abroad)
+    cbnz x0, 2f                     // another tracker, which a route names, br always opens to write
     bl SYM(line_cmd_id)
     tbnz x0, #63, 8f
     mov x19, x0
@@ -595,6 +597,18 @@ END(mend_rows)
 #define MS_HOLD (MS_CHANGE + CHG_SIZE)
 #define MS_PAGER (MS_HOLD + H_SIZE)
 #define MS_FRAME (MS_PAGER + PG_SIZE)
+
+// uint64_t mend_due(void): 1 if mend_settle would write something, else 0
+FN(mend_due)
+    ADDR x9, SYM(g_mend)
+    ldr x10, [x9, #ML_NEED]
+    ldr x11, [x9, #ML_TOUCH]
+    orr x10, x10, x11
+    cmp x10, #0
+    cset x0, ne
+    ret
+END(mend_due)
+
 FN(mend_settle)
     ADDR x9, SYM(g_mend)
     ldr x10, [x9, #ML_NEED]

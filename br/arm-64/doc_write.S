@@ -656,7 +656,7 @@ dw_join_path:
     mov x23, x4
     cbz x22, 1f
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.ne 1f
     add x0, x22, #1
     bl SYM(arena_alloc)
@@ -858,7 +858,7 @@ dw_prepare_migrate_plan:
 3:  cbz x11, 35f
     sub x12, x11, #1
     ldrb w13, [x9, x12]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.eq 35f
     mov x11, x12
     b 3b
@@ -3950,7 +3950,7 @@ FN(doc_run_migrate_heal)
 91: cbz x10, 92f
     sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 91b
     cbz x10, 92f
     add x11, sp, #528
@@ -4197,7 +4197,7 @@ dw_format_recovery_before_dir:
 21: cbz x10, 22f
     sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 21b
     cbz x10, 22f
     add x0, sp, #96
@@ -4421,7 +4421,7 @@ dw_valid_mig_run_id:
     b.hs 8f
     ldrb w10, [x0, x9]
     cbz w10, 9f
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 9f
     cmp w10, #'\\'
     b.eq 9f
@@ -4795,7 +4795,7 @@ dw_parent_dir:
     b.ls 2f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x20, x9
     b 1b
@@ -4804,7 +4804,7 @@ dw_parent_dir:
 3:  cbz x9, 9f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3b
     // Parent len = x9 (or 1 if x9 == 0 meaning root "/")
     cmp x9, #0
@@ -4831,7 +4831,7 @@ dw_file_name:
 1:  cbz x10, 9f
     sub x11, x10, #1
     ldrb w12, [x9, x11]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 2f
     mov x10, x11
     b 1b
@@ -4839,7 +4839,7 @@ dw_file_name:
 3:  cbz x11, 4f
     sub x12, x11, #1
     ldrb w13, [x9, x12]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.eq 4f
     mov x11, x12
     b 3b
@@ -4927,7 +4927,7 @@ dw_list_dir:
 dw_has_path_traversal:
     cbz x1, 9f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 1f
     ADDR x0, dw_s_absolute
     ret
@@ -4936,7 +4936,7 @@ dw_has_path_traversal:
 2:  cmp x10, x1
     b.hs 3f
     ldrb w11, [x0, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.eq 3f
     add x10, x10, #1
     b 2b
@@ -4967,7 +4967,7 @@ dw_path_starts_with:
     b.ls 2f
     sub x9, x3, #1
     ldrb w10, [x2, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x3, x9
     b 1b
@@ -4989,10 +4989,10 @@ dw_path_starts_with:
     // If pfx ended with '/' (i.e. "/"), ok; else p[x3] must be '/'
     sub x9, x3, #1
     ldrb w10, [x2, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 8f
     ldrb w10, [x0, x3]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 8f
 9:  mov x0, #0
     ret
@@ -8303,7 +8303,7 @@ dw_find_latest_run:
     strb wzr, [x21, x0]
     stp x21, x0, [sp, #96]
     ldrb w9, [x21]
-    cmp w9, #'/'
+    CMP_ABS x21, w9
     b.ne 2f
     stp x21, x0, [sp, #112]
     b 3f
@@ -8876,7 +8876,7 @@ dw_undo_plan_one:
     ldp x24, x25, [x22, #SA_RTO_P]
     cbz x25, 11f
     ldrb w9, [x24]
-    cmp w9, #'/'
+    CMP_ABS x24, w9
     b.eq 10f
     mov x0, x24
     mov x1, x25
@@ -10063,7 +10063,7 @@ dw_mkdir_p:
     cmp x22, x20
     b.eq 2f
     ldrb w9, [x21, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 9f
 2:  ldrb w19, [x21, x22]            // saved byte (NUL or '/')
     strb wzr, [x21, x22]
@@ -10109,7 +10109,7 @@ dw_rel_path:
     cmp x12, x10
     b.ls 5f
     ldrb w13, [x11, x10]
-    cmp w13, #'/'
+    CMP_SEP w13
     b.ne 5f
     mov x0, x9
     mov x1, x11
@@ -10607,7 +10607,7 @@ dw_verbatim_backup_path:
     mov x1, x24
     bl SYM(doc_sb_u64)
     add x0, sp, #64
-    mov w1, #'/'
+    mov w1, #SEP
     bl SYM(doc_sb_byte)
     add x0, sp, #64
     ldp x1, x2, [x20]
@@ -11156,7 +11156,7 @@ dw_db_snapshot_write:
     ldp x1, x2, [sp, #80]
     bl SYM(doc_sb_put)
     add x0, sp, #112
-    mov w1, #'/'
+    mov w1, #SEP
     bl SYM(doc_sb_byte)
     add x0, sp, #112
     mov x1, x20
@@ -15301,7 +15301,7 @@ dw_failed_marker:
     ldp x1, x2, [sp, #88]
     bl SYM(doc_sb_put)
     add x0, sp, #104
-    mov w1, #'/'
+    mov w1, #SEP
     bl SYM(doc_sb_byte)
     add x0, sp, #104
     ldp x1, x2, [x20, #DWP_DBNAME]
@@ -16317,6 +16317,38 @@ dw_look_again:
     bl SYM(sys_exit)
 2:  b 2b
 
+// dw_jsonl_leaf_refused(x0 = DW_PREP *, x1 = STR *out) -> 1 with br's words if the rebuild can't take the JSONL's lock, because no plain file stands there; else 0
+//   x19 out  [sp, #32] STR, why  [sp, #48] SBUF
+.p2align 2
+dw_jsonl_leaf_refused:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    add x0, x0, #DWP_SU
+    add x1, sp, #32
+    bl SYM(file_check_jsonl_lock_err)
+    cbz x0, 9f
+    add x0, sp, #48
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    ADDR x1, dw_s_leaf_failed
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    ldp x1, x2, [sp, #32]
+    bl SYM(doc_sb_put)
+    add x0, sp, #48
+    ADDR x1, dw_s_leaf_keep
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    mov x1, x19
+    bl dw_sb_to_str
+    mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // dw_run_repair_live(x0=flags, x1=cli_db_or_0, x2=LINE* line, x3=DW_PREP* prep, x4=STR* repo_root) -> exit status or NOT_MINE
 dw_run_repair_live:
     sub sp, sp, #1136
@@ -17005,8 +17037,8 @@ dw_run_repair_live:
 262: mov x0, #0
     b 95f
 
-28: // Unverified warning repair -> print fallback text & fall through to JSONL rebuild!
-    tbnz x19, #0, 50f
+28: // Unverified warning repair -> print fallback text & fall through to Branch B (matching br doctor.rs)!
+    tbnz x19, #0, 40f
     add x11, sp, #1040
     ldp x0, x1, [x11]
     and x2, x19, #1
@@ -17016,7 +17048,7 @@ dw_run_repair_live:
     and x1, x19, #1
     ubfx x2, x19, #1, #1
     bl dw_info_c
-    b 50f
+    b 40f
 
 30: // ---- Early-only / No-op path! ----
     add x0, sp, #640
@@ -17407,14 +17439,18 @@ dw_run_repair_live:
     ubfx x2, x19, #1, #1
     bl dw_info_c
 
-54: add x0, sp, #384
+54: mov x0, x22
+    add x1, sp, #1056
+    bl dw_jsonl_leaf_refused
+    cbnz x0, 541f
+    add x0, sp, #384
     mov x1, x22
     add x2, sp, #(96 + RR_SELJL_P)
     add x3, sp, #864
     add x4, sp, #1056
     bl dw_repair_database_from_jsonl
     cbz x0, 60f
-    // Rebuild refused / dry-run skipped / failed -> close session, drop hold, error_config!
+541: // Rebuild refused / dry-run skipped / failed -> close session, drop hold, error_config!
     add x0, sp, #384
     bl dw_session_close
     add x0, sp, #512
@@ -18720,7 +18756,7 @@ dw_undo_restore_one:
     ldp x24, x25, [x22, #SA_RTO_P]
     cbz x25, 11f
     ldrb w9, [x24]
-    cmp w9, #'/'
+    CMP_ABS x24, w9
     b.eq 10f
     mov x0, x24
     mov x1, x25
@@ -23711,7 +23747,7 @@ dw_dbr_d3: .asciz "unreadable row"
 TEXT_LIT dw_s_apply_notok,  "schema migration apply requires a non-empty --plan-token"
 TEXT_LIT dw_s_apply_v19,    "schema migration apply refused because no migration is currently eligible"
 TEXT_LIT dw_s_rec_wal_frames, "engine recovery refused before opening: WAL contains frames that may hold committed, uncheckpointed changes; close other database readers/writers and have the owning SQLite engine complete a truncating checkpoint before retrying; do not delete or replace the WAL or rebuild this database from JSONL"
-dw_s_rec_sm_mid:            .asciz "/.br_recovery/schema-migrations/"
+dw_s_rec_sm_mid:            .ascii SEP_S ".br_recovery" SEP_S "schema-migrations" SEP_S "\0"
 dw_s_z_dash:                .asciz "Z-"
 dw_s_rec_before_tail:       .asciz "-0/recovery-before"
 dw_s_rec_wrap:              .asciz "engine recovery failed at private-recovery; complete pre-state retained at "
@@ -23800,8 +23836,8 @@ dw_s_write_lock:            .asciz ".write.lock"
 dw_s_dot_gitignore:         .asciz ".gitignore"
 dw_s_dot_doctor:            .asciz ".doctor"
 dw_s_dot_doctor_sl:         .asciz ".doctor/"
-dw_s_sl_dot_doctor:         .asciz "/.doctor"
-dw_s_sl_dot_doctor_sl:      .asciz "/.doctor/"
+dw_s_sl_dot_doctor:         .ascii SEP_S ".doctor\0"
+dw_s_sl_dot_doctor_sl:      .ascii SEP_S ".doctor" SEP_S "\0"
 dw_s_dot_doctor_runs:       .asciz ".doctor/runs"
 dw_s_runs:                  .asciz "runs"
 dw_s_latest:                .asciz "latest"
@@ -24118,7 +24154,7 @@ dw_s_op_chmod:              .asciz "chmod"
 dw_s_op_legacy:             .asciz "legacy_op"
 dw_s_report_json:           .asciz "report.json"
 dw_s_runs_sl:               .asciz "runs/"
-dw_s_latest_tmp:            .asciz "/.latest.doctor-tmp."
+dw_s_latest_tmp:            .ascii SEP_S ".latest.doctor-tmp.\0"
 dw_s_dunder:                .asciz "__"
 dw_s_dot_versions_sl:       .asciz ".versions/"
 dw_s_db_leaf:               .asciz "db"
@@ -24435,6 +24471,8 @@ dw_s_src_gone2:             .asciz " does not exist"
 dw_s_src_tail:              .asciz ". Preserve the recovery files and re-run `br doctor --json` to inspect the current state before retrying."
 TEXT_LIT dw_s_reb_unread, "Repair import failed: the JSONL file changed while it was looked at"
 TEXT_LIT dw_s_reb_lock_err, "Repair import failed: could not acquire JSONL write lock"
+dw_s_leaf_failed: .asciz "Repair import failed: "
+dw_s_leaf_keep: .asciz ". Preserve the recovery files and re-run `br doctor --json` to inspect the current state before retrying."
 TEXT_LIT dw_s_no_jsonl_err, "Cannot repair: no JSONL file found to rebuild from"
 
 // Early repair action labels & outcome messages
@@ -24670,12 +24708,12 @@ dw_sm_col_ac:               .asciz "agent_context"
 dw_sm_s_before:             .asciz "before"
 dw_sm_s_disp:               .asciz "maintenance-displaced"
 dw_sm_s_uq:                 .asciz "undo-quarantine"
-dw_sm_s_sl_undo:            .asciz "/undo-"
+dw_sm_s_sl_undo:            .ascii SEP_S "undo-\0"
 dw_sm_s_urc:                .asciz "undo-restored-candidate"
 dw_sm_f_prep:               .asciz "prepared.json"
 dw_sm_f_cr:                 .asciz "commit-ready.json"
 dw_sm_f_uprep:              .asciz "undo-prepared.json"
-dw_sm_cand1:                .asciz "/."
+dw_sm_cand1:                .ascii SEP_S ".\0"
 dw_sm_cand2:                .asciz ".schema-migration-"
 dw_sm_cand3:                .asciz ".vacuum"
 dw_sm_s_app_sc:             .asciz "br.doctor.schema_migration.applied.v1"

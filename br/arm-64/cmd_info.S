@@ -220,6 +220,7 @@ TEXT_LIT in_pp_ch_rows, " counter rows\n"
 TEXT_LIT in_status, "status"
 TEXT_LIT in_tombstone, "tombstone"
 TEXT_LIT in_id, "id"
+TEXT_LIT in_db_name, "beads.db"
 TEXT_LIT in_key_line, "issue_prefix"
 TEXT_LIT in_key_dash, "issue-prefix"
 TEXT_LIT in_key_short, "prefix"
@@ -228,6 +229,40 @@ in_short: .asciz "prefix"
 in_units: .ascii " KB MB GB"
 
 TEXT
+
+// in_may_not_look(IN*) -> NOT_MINE if beads.db's folder may not be entered, which br asks before everything else (not with --no-db), otherwise 0.
+// The fault of the opener has the same words
+in_may_not_look:
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 8f
+    ldp x9, x10, [x0, #(IN_SETUP + SU_DIR)]
+    cbz x9, 8f
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x0, x9
+    mov x1, x10
+    ADDR x2, in_db_name
+    mov x3, #in_db_name_len
+    add x4, sp, #16
+    bl SYM(path_join)
+    mov x9, #0
+    cbz x0, 1f
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #16]
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    mov x9, #0
+    cmn x0, #E_ACCES
+    b.ne 1f
+    mov x9, #NOT_MINE
+1:  mov x0, x9
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+8:  mov x0, #0
+    ret
 
 // int64_t cmd_info(void)
 //   x19 IN  x20 1 for a message, then CTX_FLAGS  x21 CTX_FLAGS as they were
@@ -263,18 +298,27 @@ FN(cmd_info)
     cbz x20, 9f                     // --whats-new and --thanks don't need a tracker, and nobody hears why there is none
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FAULT]
-    str xzr, [x9, #CTX_FAULT]
     cbz x10, 9f
-    ldr x10, [x19, #(IN_SETUP + SU_DIR)]
-    cbnz x10, 9f
+    ldr x11, [x19, #(IN_SETUP + SU_DB)]     // 0: no tracker, or a redirect that leads nowhere
+    cbnz x11, 9f
+    mov x0, x19
+    bl in_may_not_look
+    cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
     str x21, [x9, #CTX_FLAGS]       // an error is never TOON
     b 2f
-1:  ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
-    cbz w9, 11f
-    ADDR x9, SYM(g_ctx)
+1:  ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB
     b.ne 11f
+    add x0, x19, #IN_SETUP
+    bl SYM(file_db_passed)
+    str x0, [x19, #IN_UNREAD]
+    tbnz x0, #63, 9f
+    cbnz x0, 12f
+    ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
+    cbz w9, 11f
     add x0, x19, #IN_SETUP
     bl SYM(file_unread)
     str x0, [x19, #IN_UNREAD]
@@ -314,6 +358,9 @@ FN(cmd_info)
     ldp x0, x1, [x2]
     bl SYM(text_lossy)
     add x2, x19, #IN_JSONL
+    ldp x0, x1, [x2]
+    bl SYM(text_lossy)
+    add x2, x19, #(IN_ENGINE + ENG_DB_P)
     ldp x0, x1, [x2]
     bl SYM(text_lossy)
     ADDR x9, SYM(g_ctx)
@@ -427,7 +474,7 @@ in_ro_lock_fault:
     ret
 
 RODATA
-in_s_wlock: .asciz "/.write.lock"
+in_s_wlock: .ascii SEP_S ".write.lock\0"
 TEXT
 
 // in_message(IN) -> 0 or NOT_MINE: --whats-new, or --thanks
@@ -521,8 +568,13 @@ in_files:
     cmp w9, #0
     cset w9, ne
     cmp w9, w10
-    b.ne 8f
-    mov x0, #0
+    b.eq 7f
+    cbnz w9, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB                // br doesn't ask for its rows then
+    b.eq 8f
+7:  mov x0, #0
     b 9f
 8:  mov x0, #NOT_MINE
 9:  ldr x19, [sp, #16]
@@ -1015,11 +1067,14 @@ in_file_prefix:
 //   x19 IN  x20 1 for a message
 .p2align 2
 in_engine:
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    // [sp, #32]: STR, the database as the engine is told of it. [sp, #48]: STR, its folder
     mov x19, x0
     mov x20, x1
+    ldp x9, x10, [x19, #IN_DB]
+    stp x9, x10, [sp, #32]
     ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbz w9, 2f
     ldr x0, [x19, #(IN_SETUP + SU_DB)]          // `br` names the files by the path without the last link, if it is one
@@ -1045,8 +1100,44 @@ in_engine:
     add x1, x19, #IN_LEASE
     bl SYM(lease_path)
     cbnz x0, 8f
-2:  add x0, x19, #IN_DIR
-    add x1, x19, #IN_DB
+2:  ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
+    cbnz w9, 6f
+    ldr x0, [x19, #(IN_SETUP + SU_DB)]          // with --no-db a link may stand there. The engine's files are named after the link, not after what it leads to
+    cbz x0, 6f
+    bl in_is_link
+    cbz x0, 6f
+    ldp x9, x10, [x19, #(IN_SETUP + SU_DB)]
+    mov x11, x10
+3:  cbz x11, 8f
+    sub x11, x11, #1
+    ldrb w12, [x9, x11]
+    CMP_SEP w12
+    b.ne 3b
+    cbz x11, 8f
+    add x12, x11, #1
+    add x13, x9, x12
+    sub x10, x10, x12
+    stp x13, x10, [sp, #32]                     // its name
+    stp x9, x11, [sp, #48]
+    add x0, x11, #1
+    bl SYM(arena_alloc)
+    ldp x9, x11, [sp, #48]
+    mov x10, #0
+4:  ldrb w12, [x9, x10]
+    strb w12, [x0, x10]
+    add x10, x10, #1
+    cmp x10, x11
+    b.lo 4b
+    strb wzr, [x0, x10]
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #48]
+    ldp x2, x3, [sp, #32]
+    add x4, sp, #32
+    bl SYM(path_join)
+6:  add x0, x19, #IN_DIR
+    add x1, sp, #32
     add x2, x19, #IN_LEASE
     add x3, x19, #IN_ENGINE
     ldr x4, [x19, #IN_RENEW]
@@ -1082,7 +1173,7 @@ in_engine:
     b 9f
 8:  mov x0, #NOT_MINE
 9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #64
     ret
 
 // in_is_link(path) -> 1 if it is one
@@ -1289,7 +1380,7 @@ in_json:
     SAY in_j_dir
     QUOTE IN_DIR
     SAY in_j_engine
-    QUOTE IN_DB
+    QUOTE (IN_ENGINE + ENG_DB_P)
     SAY in_j_sidecars
     ldp x0, x1, [x19, #(IN_ENGINE + ENG_SIDECARS)]
     bl in_file_list
@@ -1574,7 +1665,7 @@ in_plain:
 31: cbz x9, 32f
     sub x9, x9, #1
     ldrb w10, [x0, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 31b
     add x9, x9, #1
 32: add x0, x0, x9

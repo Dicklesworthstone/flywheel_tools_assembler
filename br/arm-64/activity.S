@@ -1519,7 +1519,7 @@ FN(activity_read)
 1:  cbz x10, 97f
     sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 1b
     cmp x10, #0
     cinc x1, x10, eq
@@ -1562,7 +1562,7 @@ FN(activity_read)
     sub x1, x12, x10
     cbz x1, 4f
     ldrb w9, [x0]
-    cmp w9, #'/'
+    CMP_ABS x0, w9
     b.ne 98f
     add x0, x0, #1
     sub x1, x1, #1

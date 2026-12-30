@@ -100,8 +100,8 @@ w_suf_ns_use:   .asciz "-fsqlite-ns-use"
 w_suf_mig:      .asciz ".fsqlite-migration-state"
 w_rec_dir_name: .asciz ".br_recovery"
 TEXT_LIT w_hist_pre,  "History directory '"
-TEXT_LIT w_hist_link, "/.br_history' must not be a symlink"
-TEXT_LIT w_hist_dir,  "/.br_history' must be a directory"
+TEXT_LIT w_hist_link, SEP_S ".br_history' must not be a symlink"
+TEXT_LIT w_hist_dir,  SEP_S ".br_history' must be a directory"
 
 // AUTO_FLUSH_FAILED warning & error templates (exact v0.7.6 src/cli/commands/mod.rs & src/sync/mod.rs)
 TEXT_LIT w_af_j1,     "{\"warning\":{\"code\":\"AUTO_FLUSH_FAILED\",\"message\":\"Mutation succeeded, but automatic JSONL export failed. Fix the export problem, run `br sync --flush-only`, then commit the updated .beads/issues.jsonl.\",\"beads_dir\":"
@@ -134,7 +134,7 @@ TEXT_LIT w_afe_sl_held1, "Configuration error: Automatic JSONL export skipped be
 TEXT_LIT w_afe_sl_held2, " is held by another process"
 TEXT_LIT w_afe_sl_open1, "Configuration error: Failed to open sync lock at "
 TEXT_LIT w_afe_sl_sep,   ": "
-w_sync_name:  .asciz "/.sync.lock"
+w_sync_name:  .ascii SEP_S ".sync.lock\0"
 w_sync_cmds:
     .byte CMD_Q, CMD_UPDATE, CMD_CLOSE, CMD_REOPEN, CMD_DEFER, CMD_UNDEFER, CMD_DELETE, CMD_COMMENTS_ADD, CMD_DEP_ADD, CMD_DEP_REMOVE
     .byte CMD_DEP_IMPORT, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_RENAME, CMD_ORPHANS, CMD_EPIC_CLOSE_ELIGIBLE, 0xff
@@ -1189,7 +1189,7 @@ w_handle_settled_cert:
 1:  cbz x9, 2f
     sub x9, x9, #1
     ldrb w10, [x0, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 1b
     mov x22, x9
     cbnz x22, 15f
@@ -1208,11 +1208,11 @@ w_handle_settled_cert:
 17: cmp x22, #1
     b.ne 18f
     ldrb w12, [x10]
-    cmp w12, #'/'
+    CMP_SEP w12
     b.ne 18f
     mov x22, #0
 18: add x11, x10, x22
-    mov w12, #'/'
+    mov w12, #SEP
     strb w12, [x11], #1
     b 25f
 2:  mov x0, #16
@@ -1221,7 +1221,7 @@ w_handle_settled_cert:
     mov x11, x10
     mov w12, #'.'
     strb w12, [x11], #1
-    mov w12, #'/'
+    mov w12, #SEP
     strb w12, [x11], #1
 25: ADDR x12, w_rec_dir_name
 26: ldrb w9, [x12], #1
@@ -1417,14 +1417,14 @@ w_cert_dangling_ok:
     strb wzr, [x20, x21]
     // Resolve relative to path's parent if tgt[0] != '/'
     ldrb w9, [x20]
-    cmp w9, #'/'
+    CMP_ABS x20, w9
     b.eq 2f
     // Find last '/' in x19
     mov x10, #0
     mov x11, #-1
 1:  ldrb w12, [x19, x10]
     cbz w12, 11f
-    cmp w12, #'/'
+    CMP_SEP w12
     csel x11, x10, x11, eq
     add x10, x10, #1
     b 1b
@@ -1459,7 +1459,7 @@ w_cert_dangling_ok:
 21: cbz x10, 22f
     sub x10, x10, #1
     ldrb w9, [x20, x10]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 21b
     cbz x10, 23f                    // parent is "/"
     mov x22, x10                    // save parent_len across arena_alloc
@@ -1485,7 +1485,7 @@ w_cert_dangling_ok:
 23: mov x0, #2
     bl SYM(arena_alloc)
     mov x19, x0
-    mov w9, #'/'
+    mov w9, #SEP
     strb w9, [x19, #0]
     strb wzr, [x19, #1]
 3:  // stat(parent): must be S_IFDIR and writable by euid
@@ -3793,7 +3793,7 @@ w_probe_sync_lock:
     cbz x22, 3f
     sub x9, x22, #1
     ldrb w10, [x21, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3f
     add x12, x12, #1                // ".sync.lock"
 3:  ldrb w10, [x12], #1
@@ -3875,7 +3875,7 @@ w_fmt_sync_err:
     cbz x10, 4f
     sub x10, x10, #1
     ldrb w11, [x9, x10]
-    cmp w11, #'/'
+    CMP_SEP w11
     b.ne 4f
     add x0, x0, #1
     mov x1, #10                     // ".sync.lock"
@@ -5554,6 +5554,7 @@ w_nodb_wisp_fail:
 // flags: WRF_NO_EXPORT: a command that `br` exports nothing behind, not even what waited. WRF_EARLY: the command will fail before `br` gets to
 // issues.jsonl, so that with --no-db its lock isn't taken. WRF_ARGS: with --no-db, `br` looks at the arguments before it reads issues.jsonl:
 // cb(0, more) looks at them alone, and answers 0 (go on), a status with its error said, NOT_MINE, or -2: well done, and no need of the tracker.
+// WRF_TRIAL: everything but the storing. 0 if the same call without it has nothing in its way
 // General 5-step write driver supporting multi-issue updates, no-ops (nchanged==0), optional last-touched,
 // and exact lock staging (HOLD_TWO [+ HOLD_OPENERS_SH] initially; HOLD_ADD | HOLD_JSONL [+ HOLD_OPENERS_EX] only when nchanged > 0).
 FN(write_run)
@@ -5861,6 +5862,7 @@ FN(write_run)
 
     // ---- Step 4: upgrade DB locks for actual disk commit, then history -> DB -> JSONL -> last-touched ----
 .wr_step4:
+    tbnz x20, #3, 32f               // WRF_TRIAL
     ldr x24, [sp, #96]              // is_no_db
     cbnz x24, 295f
     ldr x11, [x23, #WR_EX_OUT]

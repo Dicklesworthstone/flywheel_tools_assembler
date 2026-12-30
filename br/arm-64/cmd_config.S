@@ -90,10 +90,10 @@ cf_s_ubeads:      .ascii "_beads"
 cf_s_git:         .ascii ".git"
 cf_s_cfg_yaml:    .ascii "config.yaml"
 cf_s_dot_cfg:     .ascii ".config"
-cf_s_cfg_beads:   .ascii ".config/beads"
-cf_s_usr_beads:   .ascii ".config/beads/config.yaml"
-cf_s_usr_bd:      .ascii ".config/bd/config.yaml"
-cf_s_usr_legacy:  .ascii ".beads/config.yaml"
+cf_s_cfg_beads:   .ascii ".config" SEP_S "beads"
+cf_s_usr_beads:   .ascii ".config" SEP_S "beads" SEP_S "config.yaml"
+cf_s_usr_bd:      .ascii ".config" SEP_S "bd" SEP_S "config.yaml"
+cf_s_usr_legacy:  .ascii ".beads" SEP_S "config.yaml"
 
 cf_s_ext_u:       .ascii "external_projects"
 cf_s_ext_h:       .ascii "external-projects"
@@ -546,7 +546,7 @@ cf_path_join:
     b.ls 2f
     sub x9, x20, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 2f
     mov x20, x9
     b 1b
@@ -555,7 +555,7 @@ cf_path_join:
     cmp x20, #1
     b.ne 3f
     ldrb w10, [x19]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 3f
     mov x24, #0
 3:  add x25, x20, x24
@@ -571,7 +571,7 @@ cf_path_join:
     add x11, x11, #1
     b 4b
 5:  cbz x24, 6f
-    mov w12, #'/'
+    mov w12, #SEP
     strb w12, [x0], #1
 6:  mov x11, #0
 7:  cmp x11, x22
@@ -3142,7 +3142,7 @@ FN(tracker_missing)
     sub x9, x20, #1
 71: cbz x9, 72f
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.eq 73f
     sub x9, x9, #1
     b 71b
@@ -3865,8 +3865,8 @@ FN(db_precheck)
     ret
 END(db_precheck)
 
-// int64_t db_lockable(SETUP *setup): 0 if a command that only locks beside the database may go on: there is none, or it is an empty file, or
-// db_precheck finds nothing. Else NOT_MINE
+// int64_t db_lockable(SETUP *setup): 0 if a command that only locks beside the database may go on: there is none, or the file isn't one of SQLite (it
+// can't hold a pending merge then, sqlite.rs inspect_pending_sync_merge_under_authority), or db_precheck finds nothing. Else NOT_MINE
 FN(db_lockable)
     sub sp, sp, #(32 + STAT_STRUCT)
     stp x29, x30, [sp]
@@ -3891,6 +3891,9 @@ FN(db_lockable)
     b.ne 1f
     ldr x10, [x9, #STAT_SIZE_OFF]
     cbz x10, 8f
+    ldr x0, [x19, #SU_DB]
+    bl SYM(file_is_foreign)
+    cbnz x0, 8f
 1:  mov x0, x19
     bl SYM(db_precheck)
     b 9f
@@ -4071,6 +4074,47 @@ cf_cfg_walk_cb:
     ldp x29, x30, [sp], #144
     ret
 
+// cf_shut(SETUP *setup, const STR *key): the fault of a tracker that can't be opened is kept, with the warning about an unknown key in front of it
+//   x19 SETUP  x20 the length of the answer  x21 the context  [sp, #32] STR the warning
+.p2align 2
+cf_shut:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #48]
+    mov x19, x0
+    ADDR x21, SYM(g_ctx)
+    stp xzr, xzr, [sp, #32]
+    ldp x0, x1, [x1]
+    add x2, sp, #32
+    bl cf_unknown_warning
+    mov x0, x19
+    bl SYM(setup_open_fault)        // the same again, with br's words
+    ldr x9, [x21, #CTX_FAULT]
+    cbz x9, 9f
+    ldr x10, [sp, #40]
+    cbz x10, 9f
+    ldr x20, [x21, #CTX_OUT_LEN]
+    ADDR x0, cf_w_pre
+    mov x1, #cf_w_pre_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #32]
+    bl SYM(out_bytes)
+    ADDR x0, cf_t_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+    ldr x9, [x21, #CTX_FAULT]
+    ldp x0, x1, [x9, #FT_NOTE]
+    bl SYM(out_bytes)
+    ldr x9, [x21, #CTX_FAULT]
+    add x1, x9, #FT_NOTE
+    mov x0, x20
+    bl SYM(out_taken)
+9:  ldr x21, [sp, #48]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ============================================================================
 // Command: `br config set`
 // ============================================================================
@@ -4121,7 +4165,8 @@ cf_cfg_walk_cb:
 #define CS_OLD_VAL  656     // STR (16B)
 #define CS_FMT_VAL  672     // STR (16B)
 #define CS_FMT_OLD  688     // STR (16B)
-#define CS_FRAME    704
+#define CS_SHUT     704     // u64 (1 = there is a tracker, but the way to it is broken: br says so once it has read the key)
+#define CS_FRAME    720
 
 FN(cmd_config_set)
     sub sp, sp, #CS_FRAME
@@ -4136,6 +4181,7 @@ FN(cmd_config_set)
     // Zero status fields
     str xzr, [sp, #CS_HAS_TRK]
     str xzr, [sp, #CS_ARG_ERR]
+    str xzr, [sp, #CS_SHUT]
     str xzr, [sp, #CS_TGT_ERR]
     str xzr, [sp, #CS_TGT_EX]
     str xzr, [sp, #CS_TGT_MODE]
@@ -4179,17 +4225,20 @@ FN(cmd_config_set)
     mov x9, #1
     str x9, [sp, #CS_HAS_TRK]
     // Pre-check DB if it exists (pending merge / unreadable -> NOT_MINE before taking locks)
-    ldr w9, [sp, #(CS_SETUP + SU_HAS_DB)]
-    cbz w9, 24f
     add x0, sp, #CS_SETUP
-    bl SYM(db_precheck)
+    bl SYM(db_lockable)
     cbnz x0, .ccs_not_mine
     b 24f
-21: bl SYM(setup_db_folder_gone)
+21: bl SYM(setup_says_why)
     cbz x0, 211f
+    ldr x9, [sp, #(CS_SETUP + SU_DB)]
+    cbz x9, 212f
     add x0, sp, #CS_SETUP
     bl SYM(setup_open_fault)        // the same again, with br's words
     b .ccs_not_mine
+212: mov x9, #1                     // it hasn't come as far as the database: this isn't what br's start is about
+    str x9, [sp, #CS_SHUT]
+    b 24f
 211: bl SYM(tracker_missing)
     cbz x0, .ccs_not_mine
 
@@ -4283,7 +4332,14 @@ FN(cmd_config_set)
     bl cf_parse_set_scalar
     cbnz x0, .ccs_not_mine
 
-    // Determine target_path
+    ldr x9, [sp, #CS_SHUT]
+    cbz x9, 371f
+    add x0, sp, #CS_SETUP
+    add x1, sp, #CS_KEY
+    bl cf_shut
+    b .ccs_not_mine
+
+371: // Determine target_path
     ldr x9, [sp, #CS_HAS_TRK]
     cbz x9, 38f
     ldr x0, [sp, #(CS_SETUP + SU_DIR)]
@@ -4842,7 +4898,7 @@ FN(cmd_config_delete)
     add x4, x19, #CD_P_PATH
     bl cf_path_join
     b 24f
-21: bl SYM(setup_db_folder_gone)
+21: bl SYM(setup_says_why)
     cbz x0, 211f
     add x0, x19, #CD_SETUP
     bl SYM(setup_open_fault)        // the same again, with br's words
@@ -4945,12 +5001,12 @@ FN(cmd_config_delete)
 32: // No DB yet: if !no_db, verify write_makes_db preconditions before touching anything
     ldr x9, [x19, #CD_NO_DB]
     cbnz x9, 40f
-    ldr w10, [x19, #(CD_SETUP + SU_HAS_JSONL)]
-    cbz w10, .ccd_not_mine          // empty-tracker DB creation not handled by write_makes_db
     ldr x9, [x19, #(CD_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .ccd_not_mine
     bl SYM(setup_prefix_unusable)
     cbnz x0, .ccd_not_mine
+    ldr w10, [x19, #(CD_SETUP + SU_HAS_JSONL)]
+    cbz w10, 40f                    // an empty one
     bl SYM(setup_no_auto_import)
     cbnz x0, .ccd_not_mine
     add x0, x19, #CD_SETUP
@@ -4979,8 +5035,15 @@ FN(cmd_config_delete)
     ldr x9, [x19, #CD_ERR_CODE]
     cbnz x9, .ccd_not_mine
     add x0, x19, #CD_SETUP
+    ldr w9, [x19, #(CD_SETUP + SU_HAS_JSONL)]
+    cbz w9, 401f
     bl SYM(write_makes_db)
     cbnz x0, .ccd_not_mine
+    b 41f
+401: bl SYM(write_make_empty_db)
+    cbnz x0, .ccd_not_mine
+    mov w9, #1
+    str w9, [x19, #(CD_SETUP + SU_HAS_DB)]
 
 41: add x0, x19, #CD_SETUP
     ldr x9, [x19, #CD_NO_DB]

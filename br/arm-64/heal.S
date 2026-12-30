@@ -270,11 +270,11 @@ hl_suf_cert:            .asciz "-wal-cert"
 hl_suf_cert_head:       .asciz "-wal-cert-head"
 hl_suf_mig:             .asciz ".fsqlite-migration-state"
 hl_empty_str:           .asciz ""
-hl_dir_rec:             .asciz "/.br_recovery"
-hl_dir_sm:              .asciz "/.br_recovery/schema-migrations"
-hl_suf_rec_before:      .asciz "/recovery-before"
-hl_suf_rec_prep:        .asciz "/recovery-prepared.json"
-hl_suf_rec_fail:        .asciz "/recovery-failed.json"
+hl_dir_rec:             .ascii SEP_S ".br_recovery\0"
+hl_dir_sm:              .ascii SEP_S ".br_recovery" SEP_S "schema-migrations\0"
+hl_suf_rec_before:      .ascii SEP_S "recovery-before\0"
+hl_suf_rec_prep:        .ascii SEP_S "recovery-prepared.json\0"
+hl_suf_rec_fail:        .ascii SEP_S "recovery-failed.json\0"
 hl_dot:                 .asciz "."
 hl_ec_schema_mismatch:  .asciz "SCHEMA_MISMATCH"
 hl_ec_database:         .asciz "DATABASE_ERROR"
@@ -622,7 +622,7 @@ TEXT_LIT hl_k_orig_size,   "original_size"
 TEXT_LIT hl_k_null,        "null"
 TEXT_LIT hl_reb_1,         "br: tracker database was on schema "
 TEXT_LIT hl_reb_2,         " (this br uses 19); rebuilt it from the JSONL \342\200\224 backup at "
-TEXT_LIT hl_reb_3,         "/.br_recovery\n"
+TEXT_LIT hl_reb_3,         SEP_S ".br_recovery\n"
 
 // Table & column names
 TEXT_LIT hl_t_table,       "table"
@@ -1586,6 +1586,9 @@ hl_open_any_db:
     bl SYM(sys_close)
 
 24: // 5. Map optional -shm (O_RDONLY so we work even on read-only dirs!). A lost one that br has made anew by now counts as none
+#ifdef OS_WIN
+    b 30f                           // there the engine's index is in its memory, made from the WAL
+#endif
     ADDR x9, SYM(g_rc_mended)
     ldr x9, [x9]
     cbnz x9, 30f
@@ -1844,8 +1847,10 @@ hl_open_any_db:
     b .Lho_unh
 
 50: // Unindexed WAL sequential scan (matches SQLite WAL recovery when SHM absent/uninitialized/mismatched)
+#ifndef OS_WIN
     mov x9, #1
     str x9, [x19, #HL_WAL_UNINDEXED]
+#endif
     // Max possible frames = (wal.n - 32) / (24 + page_size)
     sub x0, x25, #HL_WAL_HDR_SZ
     add x1, x23, #24
@@ -9304,7 +9309,7 @@ hl_rebuild_from_jsonl:
 1:  cbz x22, .Lhr_nm
     sub x22, x22, #1
     ldrb w9, [x21, x22]
-    cmp w9, #'/'
+    CMP_SEP w9
     b.ne 1b
     cbz x22, .Lhr_nm
     add x0, x22, #16
@@ -9802,7 +9807,7 @@ hl_emit_private_recovery_fail:
 11: cbz x9, 12f
     sub x9, x9, #1
     ldrb w10, [x24, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 11b
     // Found '/' at x9
     add x10, x9, #1
@@ -10303,6 +10308,10 @@ hl_beside:
     ret
 
 FN(heal_shm_short)
+#ifdef OS_WIN
+    mov x0, #0                      // the engine keeps its index in memory there, and never reads that file
+    ret
+#endif
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -10877,6 +10886,9 @@ FN(heal_startup)
 2:  // ---- Branch 2: !no_db && HP_NO_UPGRADE (schema > 19, hdr>=19 with WAL<19, or loose ns) ----
     cmp x2, #HP_NO_UPGRADE
     b.ne 3f
+    mov x0, x19
+    bl SYM(refused_elsewhere)       // br warns only, and answers from the tracker that the id leads to
+    cbnz x0, .Lhs_nm
     // If WAL is unindexed, br hits read-only open/recovery error before schema version refusal!
     ldr x9, [x21, #HL_WAL_UNINDEXED]
     cbnz x9, .Lhs_nm
@@ -11160,6 +11172,8 @@ FN(heal_startup)
     // Schema-19 DB with duplicate config keys on a write command -> silent JSONL rebuild (matching br open_storage)
     ldr x9, [x21, #HL_NO_DB]
     cbnz x9, .Lhs_ok
+    bl SYM(elsewhere_gated)
+    cbnz x0, .Lhs_ok                // the line leads to another tracker, and br never opens this one
     mov x0, x22
     bl hl_opens_to_write
     cbz x0, .Lhs_ok
@@ -12699,7 +12713,7 @@ FN(heal_emit_pm_unknown_for_db)
 11: cbz x9, 12f
     sub x9, x9, #1
     ldrb w10, [x19, x9]
-    cmp w10, #'/'
+    CMP_SEP w10
     b.ne 11b
     add x22, x9, #1                 // base offset
     cbnz x9, 115f
@@ -12796,7 +12810,14 @@ FN(heal_emit_pm_unknown_for_db)
     bl SYM(out_taken)
 
 .Lpmu_emit:
-    bl SYM(error_is_json)
+    ADDR x9, SYM(g_read_unlocked)
+    ldr x9, [x9]
+    cbnz x9, .Lpmu_said             // once
+    ADDR x9, SYM(g_notice)
+    ldp x0, x1, [x9]
+    cbz x1, 32f
+    bl SYM(out_bytes)               // behind what was said before
+32: bl SYM(error_is_json)
     cbz x0, 30f
     HL_PUT hl_pmu_j1
     ldp x0, x1, [sp, #48]
@@ -12810,6 +12831,10 @@ FN(heal_emit_pm_unknown_for_db)
 31: mov x0, x20
     ADDR x1, SYM(g_notice)
     bl SYM(out_taken)
+    ADDR x9, SYM(g_read_unlocked)
+    mov x10, #1
+    str x10, [x9]
+.Lpmu_said:
     mov x0, #0
     b .Lpmu_ret
 

@@ -18,6 +18,9 @@
 #if defined(__APPLE__) && !defined(OS_MAC)
 #define OS_MAC 1
 #endif
+#if defined(_WIN32) && !defined(OS_WIN)
+#define OS_WIN 1
+#endif
 
 #define TEXT .text
 #define DATA .data
@@ -35,6 +38,14 @@
 #define FN(name) .globl SYM(name); .private_extern SYM(name); .p2align 4; SYM(name):
 #define BSS_SYM(name, bytes, align) .globl SYM(name); .private_extern SYM(name); .zerofill __DATA,__common,SYM(name),bytes,align
 #endif
+#elif defined(_WIN32)
+#define SYM(name) name
+#define RELRO .section .rdata,"dr"
+#define RODATA .section .rdata,"dr"
+#define END(name)
+#define NOTE_STACK
+#define FN(name) .globl name; .p2align 4; name:
+#define BSS_SYM(name, bytes, align) .section .bss$m,"bw"; .globl name; .p2align align; name:; .zero bytes; .text
 #else
 #define SYM(name) name
 #define RELRO .section .data.rel.ro, "aw"
@@ -43,6 +54,45 @@
 #define NOTE_STACK .section .note.GNU-stack, "", %progbits
 #define FN(name) .globl name; .hidden name; .p2align 4; .type name, %function; name:
 #define BSS_SYM(name, bytes, align) .bss; .globl name; .hidden name; .p2align align; .type name, %object; name: .zero bytes; .size name, bytes; .text
+#endif
+
+/* Paths. SEP and SEP_S stand between two names. `CMP_SEP w9` sets Z if w9 is what separates them, `CMP_ABS x0, w9` if the path at x0, whose first byte is in w9, is a
+ * whole one. On Windows that is X:\, \ and / both separate, and w16 and w17 are used up; the text has to have 3 bytes that can be read, as one with a NUL behind it. */
+#ifdef OS_WIN
+#define SEP 92
+#define SEP_S "\\"
+.macro CMP_SEP byte
+    mov w17, #47
+    cmp \byte, #92
+    ccmp \byte, w17, #4, ne
+.endm
+.macro CMP_ABS path, byte
+    ldrb w17, [\path, #2]
+    mov w16, #92
+    cmp w17, #47
+    csel w17, w16, w17, eq
+    ldrb w16, [\path, #1]
+    cmp w17, #92
+    mov w17, #58
+    ccmp w16, w17, #0, eq
+.endm
+/* sha256(p, n, digest) of a lock's key: `tag` bytes, and a whole path behind them. br hashes the path there in UTF-16, and in its long form. */
+.macro LOCK_SHA256 tag
+    mov x3, \tag
+    bl SYM(lock_sha256)
+.endm
+#else
+#define SEP 47
+#define SEP_S "/"
+.macro CMP_SEP byte
+    cmp \byte, #47
+.endm
+.macro CMP_ABS path, byte
+    cmp \byte, #47
+.endm
+.macro LOCK_SHA256 tag
+    bl SYM(sha256)
+.endm
 #endif
 
 .macro TEXT_LIT label, text:vararg

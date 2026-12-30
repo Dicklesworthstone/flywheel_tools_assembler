@@ -7,6 +7,7 @@
 #include "line.h"
 #include "db.h"
 #include "panel.h"
+#include "capacity.h"
 
 // POLICY_MOVE_CTX offsets (matching policy.S & api.h)
 #define PMC_ID          0
@@ -105,7 +106,9 @@
 #define DF_SETUP        192     // SETUP (128 bytes)
 #define DF_POLICY       320     // POLICY *
 #define DF_IS_RICH      328     // u64 (1 = rich TTY panel)
-#define DF_SIZE         336
+#define DF_WARNS        336     // the soft limits of workflow.capacity that were reached
+#define DF_NWARNS       344     // u64
+#define DF_SIZE         352
 
 RODATA
 df_env_rust_log:    .asciz "RUST_LOG="
@@ -921,7 +924,7 @@ df_master_ghist_cb:
 // df_check_policy_batch(x0 = WRITE_CTX *wc, x1 = DF_CTX *ctx) -> 0 ok, >0 emitted err, or NOT_MINE.
 // Enforces br's exact enforce_workflow_transition_batch_in_tx order on planned[0..nplanned-1]:
 // per item: policy_validate_status (if explicit target status), same-status --transition-comment rejection,
-// then policy_check_move (transitions, class_transitions, required_fields, gates).
+// then policy_check_move (transitions, class_transitions, required_fields, gates). Behind that, workflow.capacity for all that move.
 .p2align 2
 df_check_policy_batch:
     sub sp, sp, #384
@@ -945,10 +948,6 @@ df_check_policy_batch:
 
     mov x24, #PMF_CHECK_GRAPH
     cbz x21, 5f
-    mov x0, x21
-    bl SYM(policy_has_capacity)
-    cbnz x0, 95f                    // capacity handled in next batch
-
     // Detect DB gate_result_history rows when workflow.gates is non-empty
     ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 5f
@@ -974,9 +973,11 @@ df_check_policy_batch:
     orr x24, x24, #PMF_HAS_DB_GATE_HISTORY
 
 5:  str x24, [sp, #352]
+    ldr x0, [x19, #WC_CH_DB]
+    bl SYM(policy_results_in)
     mov x25, #0                     // i
 10: cmp x25, x23
-    b.hs 80f
+    b.hs 60f
     mov x9, #DP_SIZE
     madd x26, x25, x9, x22          // DF_PLAN *pl
     ldr x9, [x20, #DF_IS_DEFER]
@@ -1103,6 +1104,49 @@ df_check_policy_batch:
 
 50: add x25, x25, #1
     b 10b
+
+60: stp xzr, xzr, [x20, #DF_WARNS]
+    cbz x21, 80f
+    lsl x0, x23, #3
+    bl SYM(arena_alloc)
+    stp x0, xzr, [sp, #(96 + CQ_ISSUES)]
+    ldr x9, [x20, #DF_IS_DEFER]
+    ldr x10, [x19, #WC_SET]
+    ldr x10, [x10, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    mov x12, #0
+61: cbz x23, 63f
+    sub x23, x23, #1
+    ldr x13, [x22, #DP_WAS_DEFERRED]
+    cmp x13, x9
+    b.eq 62f                        // it keeps its status
+    ldr x13, [x22, #DP_SET_IDX]
+    madd x13, x13, x11, x10
+    str x13, [x0, x12, lsl #3]
+    add x12, x12, #1
+62: add x22, x22, #DP_SIZE
+    b 61b
+63: str x12, [sp, #(96 + CQ_COUNT)]
+    stp x19, x21, [sp, #(96 + CQ_WC)]
+    add x10, x20, #DF_LINE
+    mov x11, #3
+    stp x10, x11, [sp, #(96 + CQ_LINE)]
+    add x10, x19, #WC_CH_ACTOR
+    ldr x11, [x19, #WC_CH_NOW]
+    stp x10, x11, [sp, #(96 + CQ_ACTOR)]
+    ADDR x10, df_lit_deferred
+    mov x11, #8
+    cbnz x9, 64f
+    ADDR x10, df_lit_open
+    mov x11, #4
+64: stp x10, x11, [sp, #288]
+    add x10, sp, #288
+    str x10, [sp, #(96 + CQ_TO)]
+    add x0, sp, #96
+    bl SYM(capacity_check)
+    ldp x9, x10, [sp, #(96 + CQ_WARNS)]
+    stp x9, x10, [x20, #DF_WARNS]
+    b 99f
 
 80: mov x0, #0
     b 99f
@@ -2014,7 +2058,9 @@ df_run:
     add x23, x23, #1
     b 21b
 24: DPUT df_j_rbr
-25: DPUT df_j_end
+25: ldp x0, x1, [x20, #DF_WARNS]
+    bl SYM(capacity_json)
+    DPUT df_j_end
     b .dfr_ok
 
 40: // Plain text or Rich TTY panel output
@@ -2065,7 +2111,7 @@ df_run:
     ldr x22, [x20, #DF_NSKIPPED]
     mov x23, #0
 51: cmp x23, x22
-    b.hs .dfr_ok
+    b.hs 70f
     mov x9, #DS_SIZE
     madd x24, x23, x9, x21
     DPUT df_t_skipped
@@ -2081,6 +2127,9 @@ df_run:
 60: // Rich TTY panel output (defer.rs render_defer_rich / render_undefer_rich, border = ST_NONE)
     mov x0, x20
     bl df_emit_rich
+70: ldp x0, x1, [x20, #DF_WARNS]
+    ldr x2, [x20, #DF_IS_RICH]
+    bl SYM(capacity_say)
     b .dfr_ok
 
 .dfr_ok:
