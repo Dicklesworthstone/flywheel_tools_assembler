@@ -16,8 +16,8 @@ thousands of times a month.
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
 > **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 25,985 of 26,128 captured cases of `br` as `br`
-> does (99.5 %), reads and writes. 124 end with status 97, because something in them isn't ported. Every command of `br` has a handler, but
-> trackers from real use hold states that no captured case has, and the port refuses some of them: see [Limitations](#limitations). Some
+> does (99.5 %). **That number flatters it**, because the port was written against these cases. Of 4,592 cases that were captured later, and
+> that nobody had looked at, it answers 3,083 (67.1 %), refuses 1,277 with status 97, and answers 228 wrongly. Some
 > answers are [known to be wrong](#known-wrong-answers), a few of them where data is at stake. There is no Windows build, and the Intel Mac
 > build has never been run.
 
@@ -67,9 +67,15 @@ Coverage is counted and never estimated. Each of the 26,128 cases is `native` (t
 | Cases answered as `br` does | **25,985** of 26,128 | **25,930** of 26,128 |
 | Ends with status 97 | 124 | 124 |
 | Can't be compared as recorded | 19 | 74 |
+| **Cases captured later, answered as `br` does** | **3,083** of 4,592 | Not counted |
+| .. of these, end with status 97 | 1,277 | |
+| .. of these, answered otherwise | **228** | |
 
-Counted at commit [`16971e2`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2). The last row are cases whose
-recording holds something of the place where it was made:
+Counted at commit [`16971e2`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2). The
+4,592 were captured from the same `br` 0.7.6 after the port's copy of the cases was taken, and played on 2026-12-30 for the first time. They
+are the better measure of what a new tracker or an unusual command line will meet.
+
+Cases that can't be compared hold something of the place where they were recorded:
 
 - 4 tables of `history list` have the path of the recording's own folder in them.
 - For 15 cases the harness asked `br` with `--no-db`, and the case doesn't say so. With that option the port gives the same answer.
@@ -486,11 +492,12 @@ both outputs, and a tracker that shows it, if you can make one without private d
 
 ### Known Wrong Answers
 
-These were found beside a live `br` after the count, and stand in the source at `16971e2`. Repairs are written and not in this tree yet.
-Those that can touch your data come first.
+These stand in the source at `16971e2`. Those that can touch your data come first. Repairs of all but the first and the last are written, and
+not in this tree yet.
 
 | Where | `br` | This port |
 |---|---|---|
+| `epic close-eligible` where the close rules of `policy.yaml` forbid it | Refuses with 4, and closes nothing | Closes the epics |
 | `sync --merge`, killed while it writes | Not measured in the same way | At 9 of 70 points of interruption the other side's changes were lost without a word |
 | `sync --reconcile` with `beads.db` gone and changes still in its `-wal` | Refuses with 6 | Goes on, and drops the `-wal` |
 | `sync --import-only`, `config delete`, `query save` with `beads.db` gone | Keep the leftover `-wal` and `-shm` in `.br_recovery/` | Delete them |
@@ -501,6 +508,7 @@ Those that can touch your data come first.
 | `--db PATH init` | Makes `./.beads/beads.db`, with the locks beside PATH | Leaves a lock file in another folder in 20 of 224 combinations |
 | Reads beside a database with a damaged page | Fails, or answers from what is left, by its own rules | Another answer or status in about 100 of 2,847 lines |
 | Dates that another program wrote in another form, such as `2025-03-01 23:00:00` | Sorted as text | Sorted by time |
+| `BEADS_JSONL` or `jsonl_export` outside `.beads/`, id lengths and types beyond their limits, a prefix without a usable letter | Has its own rules for when that is an error | Another status, in most of the other 228 wrong cases |
 
 ### Known Differences
 
