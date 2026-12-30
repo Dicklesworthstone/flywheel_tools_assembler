@@ -13,6 +13,8 @@
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
+
+#define S_IFIFO 0x1000
 #include "line.h"
 #include "db.h"
 #include "hold.h"
@@ -4351,8 +4353,12 @@ w_mend_loose_on_ok:
     mov x22, x3                     // call_mode
     mov x23, x4                     // packed_modes (lo32=gate, hi32=use)
 
-    // Never mend on --no-db
-    tbnz x22, #0, .Lwml_nm          // WM_NO_DB
+    // with --no-db only a command that changes something looks into the database, under its locks
+    tbz x22, #0, 05f                // WM_NO_DB
+    bl w_can_fault
+    cmp x0, #RF_DISP_REFUSE
+    b.ne .Lwml_nm
+05:
 
     // Require main_v == 19 AND effective page-1 user_version == 19
     ldr x9, [x19, #DB_MAIN]
@@ -4869,8 +4875,20 @@ FN(wal_load)
     mov x0, x20
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     ldr x9, [sp, #120]              // call_mode: observational_startup (sync --status or fixed read-only) follows -wal symlinks iff -shm exists
-    tbnz x9, #0, 405f               // WM_NO_DB -> keep O_NOFOLLOW
-    tbnz x9, #1, 404f               // WM_IS_STATUS -> observational_startup
+    tbz x9, #0, 403f                // WM_NO_DB: the engine follows a link where there is an index, and a pipe is no WAL for it
+    ldr w10, [sp, #172]
+    tbz w10, #1, 405f
+    mov x0, x20
+    add x1, sp, #192
+    bl SYM(sys_stat)
+    tbnz x0, #63, 4045f
+    add x9, sp, #192
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #S_IFIFO
+    b.eq .Lwl_resolve
+    b 4045f
+403: tbnz x9, #1, 404f              // WM_IS_STATUS -> observational_startup
     and x10, x9, #(WM_IS_FIXED | WM_READ_ONLY)
     cmp x10, #(WM_IS_FIXED | WM_READ_ONLY)
     b.ne 405f
@@ -5023,8 +5041,11 @@ FN(wal_load)
     mov x0, x20
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
     ldr x9, [sp, #120]
-    tbnz x9, #0, 435f
-    tbnz x9, #1, 434f
+    tbz x9, #0, 433f
+    ldr w10, [sp, #172]
+    tbnz w10, #1, 434f
+    b 435f
+433: tbnz x9, #1, 434f
     and x10, x9, #(WM_IS_FIXED | WM_READ_ONLY)
     cmp x10, #(WM_IS_FIXED | WM_READ_ONLY)
     b.ne 435f

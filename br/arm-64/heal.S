@@ -9173,38 +9173,22 @@ hl_build_audit_refusal_ctx:
     ldp x29, x30, [sp], #80
     ret
 
-// hl_repair_loose_ns(x0=HL_CTX *hl): chmod 0600 on -fsqlite-ns-gate / -fsqlite-ns-use under HOLD_TWO (matching br!)
+// hl_repair_loose_ns(x0=HL_CTX *hl): the modes of -fsqlite-ns-gate and -fsqlite-ns-use put right where they are too open
 .p2align 2
 hl_repair_loose_ns:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    ldr x9, [x0, #HL_LOOSE_NS]
+    cbz x9, 9f
     ldr x9, [x0, #HL_SU]
-    ldp x19, x20, [x9, #SU_DB]
-    add x0, x20, #32
-    bl SYM(arena_alloc)
-    mov x21, x0
-    mov x1, x19
-    mov x2, x20
-    bl hl_memcpy
-    add x0, x21, x20
-    ADDR x1, hl_suf_gate
-    mov x2, #17
-    bl hl_memcpy
-    mov x0, x21
-    mov x1, #0600
-    bl SYM(sys_chmod)
-    add x0, x21, x20
-    ADDR x1, hl_suf_use
-    mov x2, #16
-    bl hl_memcpy
-    mov x0, x21
-    mov x1, #0600
-    bl SYM(sys_chmod)
-    ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldr x0, [x9, #SU_DB]
+    b SYM(commit_tighten_ns)
+9:  ret
+
+// hl_said_nodb(x0=HL_CTX *hl): the same behind an error with --no-db, if one was kept: br does it before it looks
+.p2align 2
+hl_said_nodb:
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, hl_repair_loose_ns
     ret
 
 // hl_seed_nodb_cache(x0=HL_CTX *hl):
@@ -10860,6 +10844,8 @@ FN(heal_startup)
     cbz x9, 11f
     mov x0, x21
     bl hl_emit_nodb_unindexed_fault
+    mov x0, x21
+    bl hl_said_nodb
     b .Lhs_nm
 11: // Verify sqlite_master is engine-openable when schema < 19 (emit exact malformed-schema diagnostic if rc == 1!)
     ldr x9, [x21, #HL_EFF_VER]
@@ -10873,11 +10859,15 @@ FN(heal_startup)
     b.ne .Lhs_nm
     mov x0, x21
     bl hl_emit_schema_diag_fault
+    mov x0, x21
+    bl hl_said_nodb
     b .Lhs_nm
 12: mov x0, x19
     mov x1, #HOLD_TWO
     bl hl_touch_locks
     cbnz x0, .Lhs_nm
+    mov x0, x21
+    bl hl_repair_loose_ns
     ADDR x0, hl_no_upg_ctx
     mov x1, #hl_no_upg_ctx_len
     ldr x2, [x21, #HL_EFF_VER]

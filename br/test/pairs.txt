@@ -6747,3 +6747,216 @@
 --db --add '{"id":"zz-a","title":"T zz-a","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-a","depends_on_id":"zz-1","type":"waits-for","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""},{"issue_id":"zz-a","depends_on_id":"external:o:c","type":"waits-for","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-b","title":"T zz-b","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-b","depends_on_id":"zz-1","type":"conditional-blocks","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""},{"issue_id":"zz-b","depends_on_id":"external:x","type":"conditional-blocks","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- close zz-a --suggest-next --json
 --add '{"id":"zz-a","title":"T zz-a","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-a","depends_on_id":"zz-1","type":"waits-for","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""},{"issue_id":"zz-a","depends_on_id":"external:o:c","type":"waits-for","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-b","title":"T zz-b","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-b","depends_on_id":"zz-1","type":"conditional-blocks","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""},{"issue_id":"zz-b","depends_on_id":"external:x","type":"conditional-blocks","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- close zz-1 --suggest-next
 --add '{"id":"zz-a","title":"T zz-a","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-a","depends_on_id":"zz-1","type":"waits-for","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""},{"issue_id":"zz-a","depends_on_id":"external:o:c","type":"waits-for","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""}]}' --add '{"id":"zz-b","title":"T zz-b","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"zz-b","depends_on_id":"zz-1","type":"conditional-blocks","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""},{"issue_id":"zz-b","depends_on_id":"external:x","type":"conditional-blocks","created_at":"2026-01-02T03:04:05Z","created_by":"ann","metadata":"{}","thread_id":""}]}' -- close zz-p.1 --suggest-next --json --force
+# doctor's forms where the database can't be had: read-only, a dead link, a folder, or a lock that nobody may open
+@shut444 --db --after --mode .beads/beads.db=444
+@shut444 -- doctor
+@shut444 -- doctor --repair
+@shut444 -- doctor --repair --json
+@shut444 -- doctor --repair --dry-run
+@shut444 -- doctor --repair-indexes
+@shut444 -- doctor --repair --no-db
+@shut444 -- doctor undo latest
+@shut444 -- doctor undo latest --json
+@shut444 -- doctor migrate-schema plan
+@shut444 -- doctor migrate-schema plan --json
+@shut444 -- doctor migrate-schema heal
+@shut444 -- doctor --robot-triage
+@shutlink --db --after --gone .beads/beads.db --link .beads/beads.db=nowhere.db
+@shutlink -- doctor
+@shutlink -- doctor --repair
+@shutlink -- doctor --repair --json
+@shutlink -- doctor --repair --dry-run
+@shutlink -- doctor --repair-indexes
+@shutlink -- doctor --repair --no-db
+@shutlink -- doctor undo latest
+@shutlink -- doctor undo latest --json
+@shutlink -- doctor migrate-schema plan
+@shutlink -- doctor migrate-schema plan --json
+@shutlink -- doctor migrate-schema heal
+@shutlink -- doctor --robot-triage
+@shutdir --db --after --gone .beads/beads.db --mode .beads/beads.db=755
+@shutdir -- doctor
+@shutdir -- doctor --repair
+@shutdir -- doctor --repair --json
+@shutdir -- doctor --repair --dry-run
+@shutdir -- doctor --repair-indexes
+@shutdir -- doctor --repair --no-db
+@shutdir -- doctor undo latest
+@shutdir -- doctor undo latest --json
+@shutdir -- doctor migrate-schema plan
+@shutdir -- doctor migrate-schema plan --json
+@shutdir -- doctor migrate-schema heal
+@shutdir -- doctor --robot-triage
+@shutlock --db --after --mode .beads/.write.lock=000
+@shutlock -- doctor
+@shutlock -- doctor --repair
+@shutlock -- doctor --repair --json
+@shutlock -- doctor --repair --dry-run
+@shutlock -- doctor --repair-indexes
+@shutlock -- doctor --repair --no-db
+@shutlock -- doctor undo latest
+@shutlock -- doctor undo latest --json
+@shutlock -- doctor migrate-schema plan
+@shutlock -- doctor migrate-schema plan --json
+@shutlock -- doctor migrate-schema heal
+@shutlock -- doctor --robot-triage
+# And where one of the files of br's engine is shut: some forms don't need it, some only read, some say what the engine says
+@shm444 --db --after --mode .beads/beads.db-shm=444
+@shm444 -- doctor --repair
+@shm444 -- doctor --repair --json --no-db
+@shm444 -- doctor --repair-indexes
+@shm444 -- doctor undo latest
+@shm444 -- doctor undo latest --json
+@shm444 -- doctor migrate-schema plan
+@shm444 -- doctor migrate-schema heal
+@wal444 --db --after --mode .beads/beads.db-wal=444
+@wal444 -- doctor --repair
+@wal444 -- doctor --repair --json --no-db
+@wal444 -- doctor --repair-indexes
+@wal444 -- doctor undo latest
+@wal444 -- doctor undo latest --json
+@wal444 -- doctor migrate-schema plan
+@wal444 -- doctor migrate-schema heal
+@wal000 --db --after --mode .beads/beads.db-wal=000
+@wal000 -- doctor --repair
+@wal000 -- doctor --repair --json --no-db
+@wal000 -- doctor --repair-indexes
+@wal000 -- doctor undo latest
+@wal000 -- doctor undo latest --json
+@wal000 -- doctor migrate-schema plan
+@wal000 -- doctor migrate-schema heal
+@gate444 --db --after --mode .beads/beads.db-fsqlite-ns-gate=444
+@gate444 -- doctor --repair
+@gate444 -- doctor --repair --json --no-db
+@gate444 -- doctor --repair-indexes
+@gate444 -- doctor undo latest
+@gate444 -- doctor undo latest --json
+@gate444 -- doctor migrate-schema plan
+@gate444 -- doctor migrate-schema heal
+@gate000 --db --after --mode .beads/beads.db-fsqlite-ns-gate=000
+@gate000 -- doctor --repair
+@gate000 -- doctor --repair --json --no-db
+@gate000 -- doctor --repair-indexes
+@gate000 -- doctor undo latest
+@gate000 -- doctor undo latest --json
+@gate000 -- doctor migrate-schema plan
+@gate000 -- doctor migrate-schema heal
+@use000 --db --after --mode .beads/beads.db-fsqlite-ns-use=000
+@use000 -- doctor --repair
+@use000 -- doctor --repair --json --no-db
+@use000 -- doctor --repair-indexes
+@use000 -- doctor undo latest
+@use000 -- doctor undo latest --json
+@use000 -- doctor migrate-schema plan
+@use000 -- doctor migrate-schema heal
+# The engine's gate or use file more open than the database: whoever opens it sets that right, but for migrate-schema's plan and apply
+@gate644 --db --after --mode .beads/beads.db-fsqlite-ns-gate=644
+@gate644 -- doctor
+@gate644 -- doctor undo latest
+@gate644 -- doctor migrate-schema plan
+@gate644 -- doctor migrate-schema apply --plan-token x --json
+@gate644 -- list
+@use604 --db --after --mode .beads/beads.db=640 --mode .beads/beads.db-fsqlite-ns-use=604
+@use604 -- doctor
+@use604 -- doctor undo latest
+@use604 -- doctor migrate-schema plan
+@use604 -- doctor migrate-schema apply --plan-token x --json
+@use604 -- list
+@gate640 --db --after --mode .beads/beads.db=640 --mode .beads/beads.db-fsqlite-ns-gate=640
+@gate640 -- doctor
+@gate640 -- doctor undo latest
+@gate640 -- doctor migrate-schema plan
+@gate640 -- doctor migrate-schema apply --plan-token x --json
+@gate640 -- list
+# Settings that can't be read: undo and migrate-schema say so like any other command
+@meta1 --db --after --put '.beads/metadata.json={'
+@meta1 -- doctor undo latest
+@meta1 -- doctor undo latest --json
+@meta1 -- doctor migrate-schema plan --json
+@meta1 -- doctor migrate-schema heal
+@meta1 -- doctor migrate-schema recover --run-id x
+@meta2 --db --after --put '.beads/metadata.json={"database":5}'
+@meta2 -- doctor undo latest
+@meta2 -- doctor undo latest --json
+@meta2 -- doctor migrate-schema plan --json
+@meta2 -- doctor migrate-schema heal
+@meta2 -- doctor migrate-schema recover --run-id x
+@meta3 --db --after --put '.beads/metadata.json={\n "database": "beads.db",\n}\n'
+@meta3 -- doctor undo latest
+@meta3 -- doctor undo latest --json
+@meta3 -- doctor migrate-schema plan --json
+@meta3 -- doctor migrate-schema heal
+@meta3 -- doctor migrate-schema recover --run-id x
+@yaml1 --db --after --put '.beads/config.yaml=a: [\n'
+@yaml1 -- doctor undo latest
+@yaml1 -- doctor undo latest --json
+@yaml1 -- doctor migrate-schema plan --json
+@yaml1 -- doctor migrate-schema heal
+@yaml1 -- doctor migrate-schema recover --run-id x
+# An index with a row that its WHERE leaves out, and a WAL without its index: br's engine finds it, and with today's schema it doesn't open its copy then
+@unfit19 --db --after --sql "DROP INDEX idx_issues_assignee; CREATE INDEX idx_issues_assignee ON issues(assignee); PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql='CREATE INDEX idx_issues_assignee ON issues(assignee) WHERE assignee IS NOT NULL' WHERE name='idx_issues_assignee'" --lost "UPDATE issues SET title='Theirs' WHERE id='zz-1'"
+@unfit19 -- doctor --quick
+@unfit19 -- doctor --quick --json
+@unfit19h --db --after --sql "DROP INDEX idx_issues_assignee; CREATE INDEX idx_issues_assignee ON issues(assignee); PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql='CREATE INDEX idx_issues_assignee ON issues(assignee) WHERE assignee IS NOT NULL' WHERE name='idx_issues_assignee'" --lost ""
+@unfit19h -- doctor --quick
+@unfit19h -- doctor --quick --json
+@unfit18 --db --after --sql "DROP INDEX idx_issues_assignee; CREATE INDEX idx_issues_assignee ON issues(assignee); PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql='CREATE INDEX idx_issues_assignee ON issues(assignee) WHERE assignee IS NOT NULL' WHERE name='idx_issues_assignee'; PRAGMA user_version=18" --lost "UPDATE issues SET title='Theirs' WHERE id='zz-1'"
+@unfit18 -- doctor --quick
+@unfit18 -- doctor --quick --json
+@fit19 --db --after --sql "PRAGMA user_version=19" --lost ""
+@fit19 -- doctor --quick
+@fit19 -- doctor --quick --json
+# No issues.jsonl: br takes beads.jsonl in its place, or goes without
+--db --after --gone .beads/issues.jsonl -- doctor
+--db --after --gone .beads/issues.jsonl -- doctor --json
+--db --after --gone .beads/issues.jsonl -- doctor --repair
+--db --after --gone .beads/issues.jsonl --put .beads/beads.jsonl= -- doctor
+--db --after --gone .beads/issues.jsonl --put .beads/beads.jsonl= -- doctor --json
+--db --after --gone .beads/issues.jsonl --put .beads/beads.jsonl= -- doctor --repair
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"issues.jsonl"}' -- doctor
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"issues.jsonl"}' -- doctor --json
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"issues.jsonl"}' -- doctor --repair
+
+# doctor --repair names what is wrong with each line of issues.jsonl as br does, and leaves everything as it was
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"No time"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"No time"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"No time"}' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"Half' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"Half' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"Half' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"A","priority":"x","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","priority":"x","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","priority":"x","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-1","title":"Twice","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-1","title":"Twice","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-1","title":"Twice","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"A","priority":9,"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","priority":9,"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","priority":9,"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"A","created_at":"yesterday","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","created_at":"yesterday","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","created_at":"yesterday","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '[1,2]' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '[1,2]' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '[1,2]' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add 'nothing' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add 'nothing' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add 'nothing' -- doctor --repair --dry-run --json
+--db --sql "DELETE FROM metadata WHERE key='issue_prefix'" --later-add '{"id":"zz-7","title":"A","labels":["a b"],"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","labels":["a b"],"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-7","title":"A","labels":["a b"],"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- doctor --repair --dry-run --json
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-20"}' --later-add '{"id":"zz-21"}' --later-add '{"id":"zz-22"}' --later-add '{"id":"zz-23"}' --later-add '{"id":"zz-24"}' --later-add '{"id":"zz-25"}' --later-add '{"id":"zz-26"}' --later-add '{"id":"zz-27"}' --later-add '{"id":"zz-28"}' --later-add '{"id":"zz-29"}' --later-add '{"id":"zz-30"}' --later-add '{"id":"zz-31"}' -- doctor --repair
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-20"}' --later-add '{"id":"zz-21"}' --later-add '{"id":"zz-22"}' --later-add '{"id":"zz-23"}' --later-add '{"id":"zz-24"}' --later-add '{"id":"zz-25"}' --later-add '{"id":"zz-26"}' --later-add '{"id":"zz-27"}' --later-add '{"id":"zz-28"}' --later-add '{"id":"zz-29"}' --later-add '{"id":"zz-30"}' --later-add '{"id":"zz-31"}' -- doctor --repair --json
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-20"}' --later-add '{"id":"zz-21"}' --later-add '{"id":"zz-22"}' --later-add '{"id":"zz-23"}' --later-add '{"id":"zz-24"}' --later-add '{"id":"zz-25"}' --later-add '{"id":"zz-26"}' --later-add '{"id":"zz-27"}' --later-add '{"id":"zz-28"}' --later-add '{"id":"zz-29"}' --later-add '{"id":"zz-30"}' --later-add '{"id":"zz-31"}' -- doctor --repair --dry-run
+--db --sql "DROP TABLE metadata" --later-add '{"id":"zz-20"}' --later-add '{"id":"zz-21"}' --later-add '{"id":"zz-22"}' --later-add '{"id":"zz-23"}' --later-add '{"id":"zz-24"}' --later-add '{"id":"zz-25"}' --later-add '{"id":"zz-26"}' --later-add '{"id":"zz-27"}' --later-add '{"id":"zz-28"}' --later-add '{"id":"zz-29"}' --later-add '{"id":"zz-30"}' --later-add '{"id":"zz-31"}' -- doctor --json
+
+# the issues file that metadata.json names isn't there: doctor --repair says what it can't open, and what to do
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --json
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --dry-run
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --quiet
+--db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --only x

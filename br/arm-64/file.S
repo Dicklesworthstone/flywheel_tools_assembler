@@ -1181,6 +1181,13 @@ f_use_color_stderr:
 9:  mov x0, #0
     LEAVE 16
 
+// void path_descriptor(const uint8_t *path, uint64_t n, STR *out): "<external-path sha256=..>", as br names a path that it doesn't want to show
+FN(path_descriptor)
+    mov x3, x2
+    ADDR x2, f_desc_ext_path
+    b f_path_descriptor
+END(path_descriptor)
+
 // f_path_descriptor(const uint8_t *path, uint64_t path_len, const char *role, STR *out):
 // Builds "<{role} sha256={hex64}>\0" in arena (doctordb.rt::path_descriptor).
 f_path_descriptor:
@@ -6720,6 +6727,9 @@ TEXT_LIT f_io_pfx,      "I/O error: "
 TEXT_LIT f_io_isdir,    "I/O error: Is a directory (os error 21)"
 TEXT_LIT f_io_inval,    "I/O error: Invalid argument (os error 22)"
 TEXT_LIT f_io_eacces_f, "I/O error: Permission denied (os error 13)"
+    .byte 0
+f_eng_cant_open: .asciz "unable to open database file: '"
+f_eng_quote:     .asciz "'"
 TEXT_LIT f_jrn_trunc_1, "database disk image is malformed: rollback journal has a nonzero truncated magic: "
 TEXT_LIT f_jrn_trunc_2, " bytes"
 
@@ -11290,39 +11300,177 @@ f_beside:
 
 // f_owner_shut(x0 = const STR *db, x1 = suffix): 1 if there is such a file, it is ours, and its mode doesn't let us read and write it, else 0
 f_owner_shut:
-    sub sp, sp, #(32 + STAT_STRUCT)
+    mov x2, #0600
+// f_owner_lacks(x0 = const STR *db, x1 = suffix, x2 = 0400, 0200 or both): 1 if there is such a file, it is ours, and its mode doesn't give us all of these, else 0
+f_owner_lacks:
+    sub sp, sp, #(48 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
+    str x2, [sp, #32]
     add x2, sp, #16
     bl f_join_suf
     mov x0, #AT_FDCWD
     ldr x1, [sp, #16]
-    add x2, sp, #32
+    add x2, sp, #48
     bl SYM(sys_statat)
     cbnz x0, 8f
     bl SYM(sys_geteuid)
     cbz x0, 8f                      // root may
-    add x9, sp, #32
+    add x9, sp, #48
     ldr w10, [x9, #STAT_UID_OFF]
     cmp w10, w0
     b.ne 8f
     LOAD_MODE w10, x9
     mvn w10, w10
-    tst w10, #0600
+    ldr x9, [sp, #32]
+    tst w10, w9
     b.eq 8f
     mov x0, #1
     b 9f
 8:  mov x0, #0
 9:  ldp x29, x30, [sp]
-    add sp, sp, #(32 + STAT_STRUCT)
+    add sp, sp, #(48 + STAT_STRUCT)
     ret
 
-// int64_t file_wal_shut(const SETUP *setup): 1 if the WAL's owner may not write it: the engine that `doctor` opens then fails. Else 0
-FN(file_wal_shut)
+// f_engine_one(x0 = const STR *db, x1 = suffix): 0 if nothing is wrong with that file, 1 if we may only read it, 2 if we may not read it
+f_engine_one:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    mov x2, #0400
+    bl f_owner_lacks
+    cbnz x0, 2f
+    mov x0, x19
+    mov x1, x20
+    mov x2, #0200
+    bl f_owner_lacks
+    b 9f
+2:  mov x0, #2
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// f_engine_words(x0 = const SETUP *, x1 = suffix, x2 = STR *said): what the engine says of its file that it can't have. 0, or not if the whole path isn't known
+f_engine_words:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR of the database's whole path. [sp, #48]: STR of the one beside it
+    mov x19, x1
+    mov x20, x2
+    add x1, sp, #32
+    bl f_db_place
+    cbnz x0, 9f
+    add x0, sp, #32
+    mov x1, x19
+    add x2, sp, #48
+    bl f_join_suf
+    ADDR x0, f_eng_cant_open
+    add x1, sp, #48
+    add x2, sp, #32
+    bl f_cat_pfx
+    add x0, sp, #32
+    ADDR x1, f_eng_quote
+    mov x2, x20
+    bl f_join_suf
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t file_engine_loose(const SETUP *setup, STR *said): 1 with the words behind "Database error: " if the engine's gate or the file of those who use it is more
+// open than the database: whoever doesn't set that right first can't open it. 0 if not, NOT_MINE if the whole path isn't known
+FN(file_engine_loose)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
     add x0, x0, #SU_DB
+    bl SYM(ddb_ns_loose)
+    cbz x0, 9f
+    ADDR x1, f_suf_ns_gate
+    ADDR x9, f_suf_ns_use
+    cmp x0, #1
+    csel x1, x1, x9, eq
+    mov x0, x19
+    mov x2, x20
+    bl f_engine_words
+    cbnz x0, 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(file_engine_loose)
+
+// int64_t file_engine_shut(const SETUP *setup, STR *said): may br's engine have its files beside the database? 0: yes. 1: it may only read one of them, but the index
+// of the WAL: that is enough for whoever only looks. 2 with the words behind "Database error: ": it can't open the database. 3: it can't, or not as usual, and what
+// br says then isn't known (more than one of them, another schema, no lease)
+FN(file_engine_shut)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #80]: suffix of the engine's file that is shut, or 0
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+    str xzr, [sp, #80]
+    bl SYM(file_lease_refused)
+    cbz x0, 1f
+    cmp x0, #3
+    b.ne 7f
+    mov x21, #2                     // the index of the WAL
+1:  add x0, x19, #SU_DB
     ADDR x1, f_suf_wal
-    b f_owner_shut
-END(file_wal_shut)
+    bl f_engine_one
+    cbz x0, 2f
+    cbnz x21, 7f
+    mov x21, x0
+2:  add x0, x19, #SU_DB
+    ADDR x1, f_suf_ns_gate
+    bl f_engine_one
+    cbz x0, 3f
+    cbnz x21, 7f
+    mov x21, x0
+    ADDR x9, f_suf_ns_gate
+    str x9, [sp, #80]
+3:  add x0, x19, #SU_DB
+    ADDR x1, f_suf_ns_use
+    bl f_engine_one
+    cbz x0, 4f
+    cbnz x21, 7f
+    mov x21, x0
+    ADDR x9, f_suf_ns_use
+    str x9, [sp, #80]
+4:  cbz x21, 8f
+    ldr x0, [x19, #SU_DB]
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne 7f
+    cmp x21, #2
+    b.ne 8f
+    ADDR x9, f_io_eacces_f
+    mov x10, #f_io_eacces_f_len
+    stp x9, x10, [x20]
+    ldr x1, [sp, #80]
+    cbz x1, 8f
+    mov x0, x19
+    mov x2, x20
+    bl f_engine_words
+    cbnz x0, 7f
+8:  mov x0, x21
+    b 9f
+7:  mov x0, #3
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(file_engine_shut)
 
 // int64_t file_shut_reads(const SETUP *setup, uint64_t locks): 1 if a command that writes nothing goes on in this folder though nobody may write in it: all files
 // are there that br would make. locks: the command takes the locks of one that writes, and then the engine makes its own files, too. Else 0
@@ -11386,8 +11534,40 @@ FN(file_is_shut)
     ret
 END(file_is_shut)
 
-// int64_t file_family_refused(const STR *folder, const STR *db, STR *said): 1 with br's whole message if it can't have the lock of this database, else 0
-FN(file_family_refused)
+// f_db_place(x0 = const SETUP *setup, x1 = STR *out): 0 with the whole path of the database, its folder's links followed, else -1
+f_db_place:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR of the tracker's folder. [sp, #48]: STR of the database's. [sp, #64]: STR of its name
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, 8f
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 8f
+    add x0, sp, #48
+    ldr x1, [sp, #64]
+    mov x2, x20
+    bl f_join_c
+    mov x0, #0
+    b 9f
+8:  mov x0, #-1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// int64_t file_leaf_refused(const STR *folder, const STR *db, STR *said): 1 with br's whole message if a link, a folder or the like stands in the database's
+// place, else 0. br looks at this before it touches a lock
+FN(file_leaf_refused)
     sub sp, sp, #(48 + SU_SIZE)
     stp x29, x30, [sp]
     mov x29, sp
@@ -11399,21 +11579,69 @@ FN(file_family_refused)
     ldp x9, x10, [x1]
     stp x9, x10, [sp, #(48 + SU_DB)]
     add x0, sp, #48
-    mov x1, #1
-    add x2, sp, #32
-    bl f_lock_err
-    cmp x0, #1
-    b.ne 8f
+    add x1, sp, #32
+    bl SYM(file_check_db_leaf_err)
+    cbz x0, 9f
     ADDR x0, f_pfx_cfg_s
     add x1, sp, #32
     mov x2, x19
     bl f_cat_pfx
     mov x0, #1
-    b 9f
-8:  mov x0, #0
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(48 + SU_SIZE)
+    ret
+END(file_leaf_refused)
+
+// int64_t file_family_refused(const STR *folder, const STR *db, STR *said): 1 with br's whole message if it can't have the lock of this database, 2 if it has
+// that one and can't open the database itself to write, else 0
+FN(file_family_refused)
+    sub sp, sp, #(48 + SU_SIZE + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x2
+    mov x20, #1
+    // [sp, #32]: STR, the words. [sp, #48]: SETUP, of which two are asked
+    ldp x9, x10, [x0]
+    stp x9, x10, [sp, #(48 + SU_DIR)]
+    ldp x9, x10, [x1]
+    stp x9, x10, [sp, #(48 + SU_DB)]
+    add x0, sp, #48
+    mov x1, #1
+    add x2, sp, #32
+    bl f_lock_err
+    cmp x0, #1
+    b.eq 1f
+    add x0, sp, #48                 // then the database itself, if there is one
+    add x1, sp, #32
+    bl f_db_place
+    cbnz x0, 8f
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #32]
+    add x2, sp, #(48 + SU_SIZE)
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    mov x20, #2
+    add x0, sp, #32
+    ADDR x1, f_role_db_auth
+    ADDR x2, f_desc_db_auth
+    mov x3, #0
+    add x4, sp, #48
+    bl f_check_lock_err_msg
+    cbz x0, 8f
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [sp, #32]
+1:  ADDR x0, f_pfx_cfg_s
+    add x1, sp, #32
+    mov x2, x19
+    bl f_cat_pfx
+    mov x0, x20
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + SU_SIZE + STAT_STRUCT)
     ret
 END(file_family_refused)
 

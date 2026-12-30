@@ -1515,6 +1515,7 @@ ddb_is_known_schema_row:
     ret
 
 BSS_SYM(g_ddb_alone, 8, 3)           // 1: beads.db without its WAL
+BSS_SYM(g_ddb_shut, 8, 3)            // 1: ddb_namespace_identity said last that the engine's record names another file
 BSS_SYM(g_ddb_opened, 8, 3)          // 1: br has had the database open as for a write by now, and the engine's record names this file
 BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
 BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
@@ -2915,8 +2916,9 @@ ddb_sidecar_mode_admitted:
     add sp, sp, #(48 + STAT_STRUCT)
     ret
 
-// ddb_ns_sidecars_need_repair(x0=const STR *db_path) -> 1/0
-ddb_ns_sidecars_need_repair:
+// int64_t ddb_ns_loose(const STR *db_path): which of the engine's two files is more open than the database, so that the engine doesn't take it: 1 the gate, 2 the
+// file of those who use it, 0 neither
+FN(ddb_ns_loose)
     sub sp, sp, #(64 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -2948,13 +2950,17 @@ ddb_ns_sidecars_need_repair:
     b.ne 9f
     ADDR x20, ddb_suf_use
     b 1b
-7:  mov x0, #1
+7:  ADDR x9, ddb_suf_gate
+    cmp x20, x9
+    cset x0, ne
+    add x0, x0, #1
     b 8f
 9:  mov x0, #0
 8:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(64 + STAT_STRUCT)
     ret
+END(ddb_ns_loose)
 
 // ddb_sb_str(x0 = STR *, x1 = const SBUF *): what has been put together so far
 ddb_sb_str:
@@ -3099,13 +3105,19 @@ FN(ddb_opened)
     ret
 END(ddb_opened)
 
-// void ddb_opened_write(const char *path): and writes that down, once the answer is sure
+// void ddb_opened_write(const char *path): and writes that down, once the answer is sure. The engine's files get the mode that br gives them then
 FN(ddb_opened_write)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
     ADDR x9, SYM(g_ddb_opened)
     ldr x9, [x9]
     cbz x9, 1f
-    b SYM(commit_name_db)
-1:  ret
+    bl SYM(commit_tighten_ns)
+    ldr x0, [sp, #16]
+    bl SYM(commit_name_db)
+1:  ldp x29, x30, [sp], #32
+    ret
 END(ddb_opened_write)
 
 // ============================================================================
@@ -3420,13 +3432,25 @@ FN(ddb_namespace_identity)
     b 98f
 
 99: mov x0, #NOT_MINE
-98: ldp x23, x24, [sp, #48]
+98: cmp x0, #0
+    cset x10, eq
+    ADDR x9, SYM(g_ddb_shut)
+    str x10, [x9]
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #NI_FRAME
     ret
 END(ddb_namespace_identity)
+
+// int64_t ddb_live(void): 0 if the last report found that the engine's record names another file, else 1
+FN(ddb_live)
+    ADDR x9, SYM(g_ddb_shut)
+    ldr x0, [x9]
+    eor x0, x0, #1
+    ret
+END(ddb_live)
 
 // ============================================================================
 // FN(ddb_sidecar_modes)(x0=const STR *db_path, x1=DVEC *checks)
@@ -3775,7 +3799,7 @@ FN(ddb_sync_merge_pending)
 
 10: // Check ns sidecars need mode repair
     mov x0, x19
-    bl ddb_ns_sidecars_need_repair
+    bl SYM(ddb_ns_loose)
     cbz x0, 20f
     add x0, sp, #112
     mov x1, #256
@@ -3854,6 +3878,27 @@ FN(ddb_sync_merge_pending)
     bl SYM(doc_sb_put_c)
     b 25f
 201:
+    mov x0, x21
+    bl ddb_copy_unsound
+    cbz x0, 202f
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    add x0, sp, #64
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_copy
+    bl SYM(doc_sb_put_c)
+    b 25f
+202:
     ldr w9, [x21, #DDB_FLAGS]
     tbnz w9, #0, 30f                // is_canonical_v19
     ldr w10, [x21, #DDB_EFF_UVER]
@@ -4780,6 +4825,26 @@ ddb_sum_obs_copied_bytes:
     add sp, sp, #SOB_FRAME
     ret
 
+// ddb_copy_unsound(x0 = const DDB *): 1 if br reads a copy because the WAL has lost its index, the schema is today's, and the engine finds a fault: it looks for one
+// before it opens such a copy. Else 0
+ddb_copy_unsound:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ldr w10, [x0, #DDB_EFF_UVER]
+    cmp w10, #19
+    b.ne 8f
+    ldr x9, [x0, #DDB_LOST]
+    cbz x9, 8f
+    add x1, sp, #16
+    bl SYM(index_check)
+    cmp x0, #1
+    b.ne 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+
 // ddb_check_ro_open_obs(x0=db_path STR *, x1=live_inspectable, x2=ddb, x3=checks) -> 0 or NOT_MINE
 #define ROO_FRAME (144 + STAT_STRUCT)
 ddb_check_ro_open_obs:
@@ -4862,11 +4927,15 @@ ddb_check_ro_open_obs:
     cbnz x0, 99f
     cbz x21, 99f
     ldr x9, [x21, #DDB_SHORT]
-    cbz x9, 20f
-    mov x0, x22
+    ADDR x3, ddb_ro_busy_msg_str
+    cbnz x9, 19f
+    mov x0, x21
+    bl ddb_copy_unsound
+    cbz x0, 20f
+    ADDR x3, ddb_ro_copy_msg_str
+19: mov x0, x22
     ADDR x1, ddb_chk_ro_obs
     mov x2, #2
-    ADDR x3, ddb_ro_busy_msg_str
     mov x4, #0
     bl SYM(doc_push_check_fid)
     mov x0, #0
@@ -9007,6 +9076,8 @@ FN(ddb_inspect_existing)
     b.ne 22f
     tbz x22, #2, 99f
     ldr x9, [x20, #DDB_LOST]
+    cbz x9, 22f
+    ldr x9, [x20, #DDB_UNUSED]      // of a copy with such pages br tells something else
     cbnz x9, 99f
 22:
     // 3. schema.tables + schema.columns
@@ -10254,6 +10325,7 @@ TEXT_LIT ddb_smp_leg_msg,     "Pending sync merge state is legacy; generic repai
 ddb_smp_sc_m1:      .asciz "Could not prove that no sync merge is pending: Sync conflict: Pending sync-merge state is unknown because an fsqlite namespace sidecar beside database '"
 ddb_smp_sc_m2:      .asciz "' is group/other accessible; the repair to owner-only (0600) runs once the database-family authority is held"
 ddb_smp_no_meta:    .asciz "Could not prove that no sync merge is pending: Database error: no such table: metadata"
+ddb_smp_copy:       .asciz "Could not prove that no sync merge is pending: Sync conflict: Private WAL snapshot failed integrity validation"
 ddb_smp_busy_1:     .asciz "Could not prove that no sync merge is pending: Database error: database is busy (recovery in progress)"
 ddb_smp_ns_m1:      .asciz "Could not prove that no sync merge is pending: Sync conflict: Pending sync-merge state is unknown because database '"
 ddb_smp_ns_m2:      .asciz "' does not have the current supported schema"
@@ -10318,6 +10390,7 @@ ddb_sc_det_q:       .asciz ",\"quarantine_candidates\":"
 // db.read_only_open_observational strings
 TEXT_LIT ddb_ro_blk_msg, "Live open probe skipped to preserve the namespace identity evidence"
 TEXT_LIT ddb_ro_blk_det, "\"opened\":false,\"blocked_by\":\"db.namespace_identity\""
+TEXT_LIT ddb_ro_copy_msg, "Failed to probe the read-only open contract: Sync conflict: Private WAL snapshot failed integrity validation"
 TEXT_LIT ddb_ro_busy_msg, "Failed to probe the read-only open contract: Database error: database is busy (recovery in progress)"
 TEXT_LIT ddb_ro_na_msg,  "Read-only current-schema open is not applicable (schema is not current or a sidecar repair is pending)"
 ddb_ro_big_1:       .asciz "main database file is "
@@ -10690,6 +10763,7 @@ DDB_STR_REF ddb_ro_blk_msg
 DDB_STR_REF ddb_ro_blk_det
 DDB_STR_REF ddb_ro_na_msg
 DDB_STR_REF ddb_ro_busy_msg
+DDB_STR_REF ddb_ro_copy_msg
 DDB_STR_REF ddb_sc_col_msg
 DDB_STR_REF ddb_ehc_msg
 DDB_STR_REF ddb_bmpf_sync_msg

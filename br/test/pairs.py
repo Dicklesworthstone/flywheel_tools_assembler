@@ -93,7 +93,7 @@ def a_minute_later(a, b):
 
 def tables_of(file, mask):
     """every table's rows, and what SQLite says of the file"""
-    if not file.exists():
+    if not file.is_file():                                                          # or a folder stands there
         return None
     if file.is_file() and os.access(file, os.R_OK) and (head := file.read_bytes()[:16]) and head != b"SQLite format 3\0":
         return {"(no database)": [f"{file.stat().st_size} bytes, {hashlib.sha256(file.read_bytes()).hexdigest()}"]}

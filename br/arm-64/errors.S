@@ -803,6 +803,9 @@ FN(error_is_json)
     mov w0, #OPT_ROBOT_TRIAGE
     bl SYM(line_global)
     cbnz x0, 81f
+    mov w0, #OPT_ROBOT_TRIAGE       // only `doctor` has it
+    bl SYM(line_global)
+    cbnz x0, 81f
     ADDR x9, e_fmt_cmds
 1:  ldrb w10, [x9], #1
     cbz w10, 20f

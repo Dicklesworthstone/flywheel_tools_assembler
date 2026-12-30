@@ -22,6 +22,7 @@
 
 #define S_IFMT     0xF000
 #define S_IFDIR    0x4000
+#define S_IFIFO    0x1000
 #define S_IFREG    0x8000
 #define S_IFLNK    0xA000
 
@@ -2358,7 +2359,17 @@ rc_watch:
     cmp x0, #1
     b.eq 7f
     cbz x0, 21f
-    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_MODE)]
+    ldr x9, [x19, #RC_NO_DB]        // .. and is there a mode to put right, br looks at the WAL by itself before that
+    cbz x9, 28f
+    ldr x9, [x19, #RC_SU]
+    add x0, x9, #SU_DB
+    add x1, sp, #48
+    bl SYM(wal_loose)
+    tbnz x0, #63, 6b
+    mov x20, #1
+    cbnz x0, 12b
+    mov x20, #2
+28: ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_MODE)]
     and w9, w9, #S_IFMT
     cmp w9, #S_IFDIR
     b.ne 25f
@@ -2369,7 +2380,7 @@ rc_watch:
     mov x0, x19
     mov x1, #1
     bl rc_look
-    cbnz x0, 6b                     // it leads to nothing that can be read: not ported
+    cbnz x0, 27f
     mov x0, x19
     bl rc_lost
     str xzr, [x19, #RC_FOLLOW]
@@ -2411,6 +2422,22 @@ rc_watch:
 26:
     RC_PUT rc_pre_hard
     b 5b
+27: // no file, or it leads to none. With --no-db that is no WAL at all, unless it's a folder; else it isn't ported
+    str xzr, [x19, #RC_FOLLOW]
+    ldr x9, [x19, #RC_NO_DB]
+    cbz x9, 6b
+    cmp x0, #1
+    b.eq 7f
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_ERR)]
+    cbnz x9, 6b
+    ldr x9, [x19, #(RC_PARTS + FP_SIZE + FP_MODE)]
+    and w9, w9, #S_IFMT
+    cmp w9, #S_IFIFO
+    b.eq 7f
+    cmp w9, #S_IFDIR
+    b.ne 6b
+    mov x0, #-E_ISDIR
+    b 24b
 7:  ADDR x9, SYM(g_rc_watched)
     mov x10, #1
     str x10, [x9]

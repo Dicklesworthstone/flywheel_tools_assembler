@@ -7,6 +7,7 @@
 #include "line.h"
 #include "sysdef.h"
 #include "engine.h"
+#include "hold.h"
 #include "page.h"
 #undef DV_LEN
 #undef DV_PTR                       // those of db.h; here they are a DVEC's
@@ -202,6 +203,7 @@
 #define SL_WAITER_ERR  3
 #define SL_CONTENDED   4
 #define SL_OTHER       5
+#define SL_DATABASE    6            // what stands in the database's place, its lock, or itself
 
 // POSIX stat mode constants
 #define S_IFMT   0170000
@@ -2513,6 +2515,153 @@ doc_check_workspace_waiters:
     ldp x29, x30, [sp]
     add sp, sp, #(192 + STAT_STRUCT)
     ret
+
+BSS_SYM(doc_g_engine_, 24, 3)            // doc_engine_state: the answer, STR of the words
+
+// int64_t doc_startup_look(const STR *folder, const STR *db, uint64_t *had_lock, STR *said): may br have the tracker and its database? SL_OK, or an SL_* with br's
+// whole message, or NOT_MINE. In br's order: what stands in the database's place, .write.lock, the database's lock, the database. br makes a lock before it asks for
+// what comes next, so they are made here once it is known that it stops
+FN(doc_startup_look)
+    sub sp, sp, #(48 + SU_SIZE + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: SETUP. Behind it a HOLD
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    str xzr, [x21]
+    mov x2, x22
+    bl SYM(file_leaf_refused)
+    cbnz x0, 7f
+    mov x0, x19
+    mov x1, x21
+    mov x2, x22
+    bl SYM(doc_precheck_startup_locks)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl SYM(file_family_refused)
+    mov x21, x0
+    cbnz x0, 2f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl doc_engine_shut
+    cmp x0, #3
+    csetm x0, eq                    // NOT_MINE. For 1 and 2 whoever asked looks at doc_engine_state
+    b 9f
+2:  mov x9, #0
+    add x10, sp, #48
+1:  str xzr, [x10, x9]
+    add x9, x9, #8
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #(48 + SU_DIR)]
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #(48 + SU_DB)]
+    add x0, sp, #48
+    mov x1, #HOLD_WRITE
+    mov x9, #HOLD_TWO
+    cmp x21, #2
+    csel x1, x9, x1, eq
+    add x2, sp, #(48 + SU_SIZE)
+    bl SYM(hold_take)
+    cbnz x0, 7f
+    add x0, sp, #(48 + SU_SIZE)
+    bl SYM(hold_drop)
+7:  mov x0, #SL_DATABASE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + SU_SIZE + H_SIZE)
+    ret
+END(doc_startup_look)
+
+// doc_engine_shut(x0 = const STR *folder, x1 = const STR *db, x2 = STR *said): what file_engine_shut says of this tracker, 3 also with a link or a folder in the
+// database's place. It is kept for doc_engine_state
+doc_engine_shut:
+    sub sp, sp, #(48 + SU_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: SETUP
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    bl SYM(file_leaf_refused)
+    cbnz x0, 8f
+    mov x9, #0
+    add x10, sp, #48
+1:  str xzr, [x10, x9]
+    add x9, x9, #8
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #(48 + SU_DIR)]
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #(48 + SU_DB)]
+    add x0, sp, #48
+    mov x1, x21
+    bl SYM(file_engine_shut)
+    b 9f
+8:  mov x0, #3
+9:  ADDR x9, SYM(doc_g_engine_)
+    str x0, [x9]
+    ldp x10, x11, [x21]
+    stp x10, x11, [x9, #8]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + SU_SIZE)
+    ret
+
+// int64_t doc_engine_state(STR *said): the last answer of file_engine_shut for this command, and for 2 the words behind "Database error: " (said may be 0)
+FN(doc_engine_state)
+    ADDR x9, SYM(doc_g_engine_)
+    cbz x0, 1f
+    ldp x10, x11, [x9, #8]
+    stp x10, x11, [x0]
+1:  ldr x0, [x9]
+    ret
+END(doc_engine_state)
+
+// int64_t doc_startup_said(const STR *folder, const STR *db, uint64_t json): for undo and migrate-schema, which br doesn't begin without the tracker and its
+// database. 0 go on, else the status with br's error out, or NOT_MINE
+FN(doc_startup_said)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR, the message. [sp, #48]: was .write.lock there?
+    mov x19, x2
+    add x2, sp, #48
+    add x3, sp, #32
+    bl SYM(doc_startup_look)
+    cbz x0, 9f
+    cmp x0, #SL_CONTENDED           // whoever takes the lock waits for it
+    b.eq 1f
+    cmp x0, #SL_DATABASE
+    b.eq 2f
+    cmp x0, #SL_UNWRITABLE
+    b.eq 2f
+    cmp x0, #SL_UNSAFE_PATH
+    b.eq 2f
+    mov x0, #NOT_MINE
+    b 9f
+1:  mov x0, #0
+    b 9f
+2:  add x0, sp, #32
+    mov x1, x19
+    bl doc_emit_startup_refusal
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(doc_startup_said)
 
 // doc_precheck_startup_locks(x0=const STR* beads_dir, x1=uint64_t* existed_out, x2=STR* detail_out)
 // Read-only pre-validation of .write.lock and .write-waiters.lock (NEVER creates files!).
@@ -14423,33 +14572,26 @@ doc_run_flat:
     tst x9, x11
     b.ne 10f
     ldr x9, [x23, #PR_NO_DB]
-    cbnz x9, 10f
-    add x0, x23, #PR_BD_P
-    add x1, x23, #PR_WLOCK_EXIST
+    cbz x9, 63f
+    add x0, x23, #PR_BD_P           // it takes no lock then, but looks for a pending merge
+    add x1, x23, #PR_DBPATH_P
     add x2, sp, #576
-    bl SYM(doc_precheck_startup_locks)
+    bl doc_engine_shut
+    cmp x0, #1                      // reading is enough for it
+    b.hi 97f
+    b 10f
+63: add x0, x23, #PR_BD_P
+    add x1, x23, #PR_DBPATH_P
+    add x2, x23, #PR_WLOCK_EXIST
+    add x3, sp, #576
+    bl SYM(doc_startup_look)
     cmn x0, #1
     b.eq 97f
     cbnz x0, 7f
-    add x0, x23, #PR_BD_P           // then the database's
-    add x1, x23, #PR_DBPATH_P
-    add x2, sp, #576
-    bl SYM(file_family_refused)
-    cbnz x0, 8f
-    mov x0, #SU_SIZE                // without the lease it says so in sync.merge_pending: not ported
-    bl SYM(arena_alloc)
-    ldp x9, x10, [x23, #PR_BD_P]
-    stp x9, x10, [x0, #SU_DIR]
-    ldp x9, x10, [x23, #PR_DBPATH_P]
-    stp x9, x10, [x0, #SU_DB]
-    str x0, [sp, #592]
-    add x1, sp, #576
-    bl SYM(file_lease_refused)
-    cbnz x0, 97f
-    ldr x0, [sp, #592]
-    bl SYM(file_wal_shut)
-    cbz x0, 10f
-    b 97f
+    mov x0, #0
+    bl SYM(doc_engine_state)
+    cbnz x0, 97f                    // its report tells of what the engine can't do
+    b 10f
 7:
     cmp x0, #SL_UNWRITABLE
     b.ne 8f
@@ -14461,7 +14603,9 @@ doc_run_flat:
     bl doc_emit_ro_write_lock_startup
     b 99f
 8:  add x0, sp, #576
-    mov x1, x19
+    ldr x9, [sp, #880]
+    ubfx x1, x9, #5, #1             // robot_triage
+    orr x1, x1, x19
     bl doc_emit_startup_refusal
     b 99f
 
@@ -14730,8 +14874,13 @@ doc_run_flat:
     ldr x0, [x23, #PR_CFGJL_P]
     bl doc_stat_exists
     cbnz x0, 23f
-    ldr x9, [sp, #(304 + MI_JL_P)]
-    cbnz x9, 23f                    // metadata declared jsonl_export -> use configured_jsonl even if missing
+    add x9, sp, #(304 + MI_JL_P)
+    ldp x0, x1, [x9]
+    cbz x0, 221f
+    ADDR x2, doc_s_issues_jsonl     // another name than the usual one stays, with no file there too
+    bl doc_str_eq_c
+    cbz x0, 23f
+221:
     add x0, sp, #560
     bl doc_named_jsonl
     cbnz x0, 23f                    // and so for BEADS_JSONL
@@ -15218,6 +15367,8 @@ doc_run_flat:
 
 51: // br registers as one that has the database open, with --no-db too, and the file for that stays: the next doctor says "lease free"
     ldr x9, [x23, #PR_DB_EXISTS]
+    cbz x9, 511f
+    ldr x9, [x23, #PR_LIVE]         // the engine's record isn't of this file: it isn't opened
     cbz x9, 511f
     add x0, x23, #PR_BD_P
     add x1, x23, #PR_DBNAME_P

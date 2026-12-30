@@ -10,6 +10,7 @@
 #include "db.h"
 #include "page.h"
 #include "hold.h"
+#include "engine.h"
 #include "ddb.h"
 
 #define S_IFMT          0170000
@@ -756,6 +757,21 @@ dw_touch_locks:
     add sp, sp, #(32 + H_SIZE)
     ret
 
+// dw_settings_said(x0 = const STR *folder): the tracker's settings can't be read: keeps br's error for the end of the command (fault_keep). NOT_MINE
+dw_settings_said:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ldr x19, [x0]
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x19
+    bl SYM(setup_open_abroad)
+    mov x0, #NOT_MINE
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // dw_prepare_migrate_plan(x0=cli_db_or_0, x1=DW_PREP *out) -> 0 ok, >0 emitted error status, NOT_MINE
 // Read-only preparation matching examining.rt::prepare_for_migrate_plan. Acquires NO locks.
 dw_prepare_migrate_plan:
@@ -820,6 +836,8 @@ dw_prepare_migrate_plan:
     cset x2, ne
     add x3, sp, #192
     bl SYM(doc_config_says_no_db)
+    cmp x0, #1
+    b.eq 94f
     cbnz x0, 97f
 
     // read_metadata_json
@@ -875,7 +893,40 @@ dw_prepare_migrate_plan:
     bl dw_stat_is_reg
     str w0, [x20, #(DWP_SU + SU_HAS_JSONL)]
 
-    mov x0, #0
+    add x0, x20, #(DWP_SU + SU_DIR)
+    add x1, x20, #(DWP_SU + SU_DB)
+    ADDR x9, SYM(g_ctx)
+    ldr x2, [x9, #CTX_FLAGS]
+    and x2, x2, #F_JSON
+    bl SYM(doc_startup_said)
+    cbnz x0, 99f
+    add x0, sp, #176
+    bl SYM(doc_engine_state)
+    mov x21, x0
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
+    b.eq 98f
+    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_APPLY
+    b.eq 98f
+    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_RECOVER
+    b.ne 95f
+    cbnz x21, 97f
+    b 95f
+94: add x0, x20, #(DWP_SU + SU_DIR)
+    bl dw_settings_said
+    b 99f
+95: mov x0, #0                      // heal and undo don't open this database
+    b 99f
+98: cmp x21, #2
+    b.eq 96f
+    add x0, x20, #DWP_SU            // these two set no modes right
+    add x1, sp, #176
+    bl SYM(file_engine_loose)
+    cmp x0, #0
+    b.lt 97f
+    b.eq 95b
+96: ldp x0, x1, [sp, #176]
+    bl SYM(error_database)
     b 99f
 
 97: mov x0, #NOT_MINE
@@ -4249,7 +4300,7 @@ FN(doc_run_migrate_recover)
     ldr x9, [sp, #(32 + DWP_DB_EXISTS)]
     cbnz x9, 1f
     add x0, sp, #(32 + DWP_SU)
-    mov x1, #HOLD_TWO
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
     bl dw_touch_locks
     ldp x0, x1, [sp, #(32 + DWP_SU + SU_DB)]
     bl SYM(error_database_not_found)
@@ -4269,7 +4320,7 @@ FN(doc_run_migrate_recover)
     bl dw_wal_has_frames
     cbz x0, 97f
     add x0, sp, #(32 + DWP_SU)
-    mov x1, #HOLD_TWO
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
     bl dw_touch_locks
     ADDR x0, dw_s_rec_wal_frames
     mov x1, #dw_s_rec_wal_frames_len
@@ -4282,7 +4333,7 @@ FN(doc_run_migrate_recover)
     cbz x0, 97f
 
     add x0, sp, #(32 + DWP_SU)
-    mov x1, #HOLD_TWO
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
     bl dw_touch_locks
 
     add x0, sp, #(32 + DWP_SU + SU_DB)
@@ -4534,7 +4585,7 @@ FN(doc_run_migrate_undo)
     ldr x0, [sp, #224]
     add x1, sp, #256
     bl SYM(file_map)
-    cbz x0, 3f
+    cbz x0, 26f
     mov x21, x0                     // -errno
     add x0, sp, #(48 + DWP_SU)
     mov x1, #HOLD_TWO
@@ -4564,7 +4615,10 @@ FN(doc_run_migrate_undo)
     bl SYM(error_io)
     b 99f
 
-3:  // Parse applied.json strictly
+26: mov x0, #0
+    bl SYM(doc_engine_state)
+    cbnz x0, 97f
+    // Parse applied.json strictly
     ldp x0, x1, [sp, #256]
     add x2, sp, #272
     add x3, sp, #296
@@ -5201,9 +5255,10 @@ dw_prepare_doctor_mutation:
 
     // Precheck startup locks (read-only!)
     add x0, x23, #(DWP_SU + SU_DIR)
-    add x1, sp, #224
-    add x2, sp, #208
-    bl SYM(doc_precheck_startup_locks)
+    add x1, x23, #(DWP_SU + SU_DB)
+    add x2, sp, #224
+    add x3, sp, #208
+    bl SYM(doc_startup_look)
     cmn x0, #1
     b.eq 97f
     cbz x0, 80f
@@ -5223,6 +5278,47 @@ dw_prepare_doctor_mutation:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #352
+    ret
+
+// dw_engine_gate(x0=no_db, x1=dry_run, x2=1 if it only looks where nothing is wrong) -> 0 go on, a status with br's error out, or NOT_MINE: for --repair and
+// --repair-indexes where a file of the engine is shut. Without --no-db the gate for a pending merge says it
+dw_engine_gate:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: STR, the engine's words. [sp, #64]: SBUF
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    add x0, sp, #48
+    bl SYM(doc_engine_state)
+    cbz x0, 9f
+    cbnz x20, 7f
+    cmp x0, #2
+    b.eq 1f
+    and x9, x19, x21
+    cbz x9, 7f
+    b 8f
+1:  cbz x19, 8f
+    add x0, sp, #64
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, dw_s_nodb_shut
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [sp, #48]
+    bl SYM(doc_sb_put)
+    ldp x0, x1, [sp, #(64 + WV_PTR)]
+    bl SYM(error_sync_conflict)
+    b 9f
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
     ret
 
 // dw_emit_refuse_envelope(x0=STR* message, x1=gate_cstr, x2=STR* evidence_inner) -> 4
@@ -5569,7 +5665,7 @@ dw_scan_fingerprints_dir:
     add sp, sp, #(336 + STAT_STRUCT)
     ret
 
-// dw_mutation_merge_pending(x0=STR* db_path, x1=STR* reason_out, x2=STR* ev_out) -> 1 if refused, 0 if ok
+// dw_mutation_merge_pending(x0=STR* db_path, x1=STR* reason_out, x2=STR* ev_out) -> 1 if refused, 0 if ok, NOT_MINE if the database can't be read here
 // Exact port of doctor_writes.rt::mutation_merge_pending_refusal.
 dw_mutation_merge_pending:
     sub sp, sp, #352
@@ -5600,25 +5696,32 @@ dw_mutation_merge_pending:
     bl dw_stat_exists
     cbz x0, 80f
 
+    add x0, sp, #208
+    bl SYM(doc_engine_state)
+    cmp x0, #2
+    b.ne 1f
+    add x0, sp, #112                // the engine can't open it, and this is why
+    mov x1, #96
+    bl SYM(doc_sb_init)
+    add x0, sp, #112
+    ADDR x1, dw_s_dbe
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #208]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    add x1, sp, #160
+    bl dw_sb_to_str
+    b 20f
+1:
     // Open DB via ddb_open_walk
     ldr x0, [x19]
     add x1, sp, #96
     bl SYM(ddb_open_walk)
     ldr x22, [sp, #96]              // DDB*
     cbnz x22, 10f
-
-    // Unreadable DB
-    ADDR x9, dw_s_mp_unopen
-    mov x10, #dw_s_mp_unopen_len
-    stp x9, x10, [sp, #160]
-    ADDR x9, dw_s_mp_rem_ro
-    mov x10, #dw_s_mp_rem_ro_len
-    stp x9, x10, [sp, #176]
-    ADDR x9, dw_s_mp_hint_indet
-    mov x10, #dw_s_mp_hint_indet_len
-    stp x9, x10, [sp, #192]
-    mov x23, #0                     // is_specific = 0
-    b 25f
+    mov x0, #NOT_MINE               // what br's engine says of it isn't known here
+    b 99f
 
 10: // Check eff_ver == 19
     bl SYM(ddb_opened)
@@ -6246,11 +6349,12 @@ dw_check_refuse_gates:
     add x1, sp, #160
     add x2, sp, #176
     bl dw_mutation_merge_pending
+    tbnz x0, #63, 97f
     cbz x0, 80f
 
-    // Refused by Gate 3 -> touch HOLD_TWO then emit!
+    // Refused by Gate 3: it has looked into the database
     add x0, x19, #DWP_SU
-    mov x1, #HOLD_TWO
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_SH)
     bl dw_touch_locks
     cbz x22, 25f
     add x0, sp, #160
@@ -6565,6 +6669,13 @@ FN(doc_run_repair)
     mov x3, x20
     add x4, sp, #96
     bl dw_prepare_doctor_mutation
+    cmn x0, #1
+    b.eq 97f
+    cbnz x0, 99f
+    mov x0, x24
+    mov x1, x23
+    mov x2, #1
+    bl dw_engine_gate
     cmn x0, #1
     b.eq 97f
     cbnz x0, 99f
@@ -7675,6 +7786,13 @@ FN(doc_run_repair_indexes)
     cmn x0, #1
     b.eq 97f
     cbnz x0, 99f
+    bl SYM(setup_no_db)
+    mov x1, x23
+    mov x2, #0
+    bl dw_engine_gate
+    cmn x0, #1
+    b.eq 97f
+    cbnz x0, 99f
 
     add x0, sp, #96
     ADDR x1, dw_s_op_repidx
@@ -7730,8 +7848,23 @@ FN(doc_run_repair_indexes)
     add x1, sp, #1456
     bl dw_lstat
     cmn x0, #E_NOENT
-    b.eq 105f
-    tbnz x0, #63, 97f
+    b.ne 101f
+    add x0, sp, #(96 + DWP_SU + SU_DB)   // with what is left of another one beside it the engine doesn't begin: not ported
+    ADDR x1, dw_suf_wal
+    add x2, sp, #1416
+    bl dw_join_cat_c
+    ldr x0, [sp, #1416]
+    bl dw_stat_exists
+    cbnz x0, 97f
+    add x0, sp, #(96 + DWP_SU + SU_DB)
+    ADDR x1, dw_suf_ns_gate
+    add x2, sp, #1416
+    bl dw_join_cat_c
+    ldr x0, [sp, #1416]
+    bl dw_stat_exists
+    cbnz x0, 97f
+    b 105f
+101: tbnz x0, #63, 97f
     add x9, sp, #1456
     DW_LOAD_MODE w10, x9
     and w10, w10, #S_IFMT
@@ -9140,7 +9273,7 @@ dw_undo_step_kind:
     ldp x29, x30, [sp], #32
     ret
 
-// dw_try_ws_for_undo(x0=cli_db_or_0, x1=DW_PREP* out) -> 1 found, 0 no_ws, -1 NOT_MINE
+// dw_try_ws_for_undo(x0=cli_db_or_0, x1=DW_PREP* out) -> 1 found, 0 no_ws, -1 NOT_MINE, -3 if the settings of the one in SU_DIR can't be read
 dw_try_ws_for_undo:
     sub sp, sp, #224
     stp x29, x30, [sp]
@@ -9191,6 +9324,8 @@ dw_try_ws_for_undo:
     cset x2, ne
     add x3, sp, #184
     bl SYM(doc_config_says_no_db)
+    cmp x0, #1
+    b.eq 96f
     cbnz x0, 97f
 
     add x0, x20, #(DWP_SU + SU_DIR)
@@ -9225,10 +9360,32 @@ dw_try_ws_for_undo:
     b 99f
 90: mov x0, #0
     b 99f
+96: mov x0, #-3
+    b 99f
 97: mov x0, #NOT_MINE
 99: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #224
+    ret
+
+// dw_undo_locks(x0 = const SETUP *setup, x1 = a dry run?): leaves br's lock files. One that isn't dry has looked for a pending merge in the database before, as one
+// of those who have it open
+dw_undo_locks:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, #HOLD_TWO
+    cbnz x1, 1f
+    ldr x0, [x19, #SU_DB]
+    bl dw_stat_exists
+    cbz x0, 1f
+    mov x20, #(HOLD_TWO | HOLD_OPENERS_SH)
+1:  mov x0, x19
+    mov x1, x20
+    bl dw_touch_locks
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // FN(doc_run_undo)(x0=LINE* line, x1=cli_db_or_0) -> exit status or NOT_MINE
@@ -9309,9 +9466,26 @@ FN(doc_run_undo)
     bl dw_try_ws_for_undo
     cmn x0, #1
     b.eq 97f
-    str x0, [sp, #456]              // has_ws (0 or 1)
+    cmn x0, #3
+    b.ne 30f
+    ldr x9, [sp, #472]              // a dry run goes on without the settings
+    cbnz x9, 97f
+    add x0, sp, #(96 + DWP_SU + SU_DIR)
+    bl dw_settings_said
+    b 97f
+30: str x0, [sp, #456]              // has_ws (0 or 1)
     cbz x0, 5f
-
+    add x0, sp, #(96 + DWP_SU + SU_DIR)
+    add x1, sp, #(96 + DWP_SU + SU_DB)
+    ldr x2, [sp, #464]
+    bl SYM(doc_startup_said)
+    cbnz x0, 99f
+    mov x0, #0
+    bl SYM(doc_engine_state)
+    cbz x0, 31f
+    bl SYM(setup_no_db)
+    cbnz x0, 97f
+31:
     // Workspace found: live undo checks Gate 3 sync.merge_pending FIRST!
     ldr x9, [sp, #472]              // dry_run
     cbnz x9, 3f
@@ -9319,10 +9493,11 @@ FN(doc_run_undo)
     add x1, sp, #352
     add x2, sp, #368
     bl dw_mutation_merge_pending
+    tbnz x0, #63, 97f
     cbz x0, 3f
     add x0, sp, #(96 + DWP_SU)
-    mov x1, #HOLD_TWO
-    bl dw_touch_locks
+    ldr x1, [sp, #472]
+    bl dw_undo_locks
     ldr x9, [sp, #464]
     cbz x9, 2f
     add x0, sp, #352
@@ -9383,8 +9558,8 @@ FN(doc_run_undo)
     ldr x9, [sp, #456]
     cbz x9, 9f
     add x0, sp, #(96 + DWP_SU)
-    mov x1, #HOLD_TWO
-    bl dw_touch_locks
+    ldr x1, [sp, #472]
+    bl dw_undo_locks
 9:  ADDR x0, dw_s_undo_noruns
     mov x1, #dw_s_undo_noruns_len
     bl SYM(error_internal)
@@ -9396,8 +9571,8 @@ FN(doc_run_undo)
     ldr x9, [sp, #456]
     cbz x9, 105f
     add x0, sp, #(96 + DWP_SU)
-    mov x1, #HOLD_TWO
-    bl dw_touch_locks
+    ldr x1, [sp, #472]
+    bl dw_undo_locks
 105: ADDR x0, dw_s_fld_run_id
     ADDR x1, dw_s_undo_badid
     mov x2, #dw_s_undo_badid_len
@@ -9413,13 +9588,17 @@ FN(doc_run_undo)
     bl dw_join_path
     ldr x0, [sp, #320]
     bl dw_stat_is_dir
-    cbnz x0, 15f
-    // run-id not found!
+    cbz x0, 125f
+    mov x0, #0
+    bl SYM(doc_engine_state)
+    cbnz x0, 97f
+    b 15f
+125: // run-id not found!
     ldr x9, [sp, #456]
     cbz x9, 13f
     add x0, sp, #(96 + DWP_SU)
-    mov x1, #HOLD_TWO
-    bl dw_touch_locks
+    ldr x1, [sp, #472]
+    bl dw_undo_locks
 13: add x0, sp, #432
     mov x1, #256
     bl SYM(doc_sb_init)
@@ -9633,8 +9812,8 @@ FN(doc_run_undo)
     ldr x9, [sp, #456]
     cbz x9, 31f
     add x0, sp, #(96 + DWP_SU)
-    mov x1, #HOLD_TWO
-    bl dw_touch_locks
+    ldr x1, [sp, #472]
+    bl dw_undo_locks
 
 31: stp xzr, xzr, [sp, #480]        // restored=0, skipped=0
     str xzr, [sp, #496]             // failed=0
@@ -14567,151 +14746,51 @@ dw_preflight_jsonl_authority:
     mov x0, #1
     b 99f
 
-20: // Pass 2: validate each non-blank JSONL issue line
-    add x0, sp, #120
+20: // Pass 2: every line, as br's validate_jsonl_snapshot_issue_records looks at it
+    mov x0, #SG_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0
+    stp x19, x20, [sp, #144]
+    add x0, sp, #144
+    mov x1, x25
+    mov x2, #JC_RECORDS
+    bl SYM(jsonl_check)
+    cbz x0, 80f
+    cmp x0, #1
+    b.eq 21f
+    mov x0, #NOT_MINE
+    b 99f
+21: add x0, sp, #120
     mov x1, #384
     bl SYM(doc_sb_init)
-    stp xzr, xzr, [sp, #264]
-    stp xzr, xzr, [sp, #216]
-    str xzr, [sp, #232]
-    mov x21, #0                     // i
-    mov x22, #1                     // line_no
-21: cmp x21, x20
+    ldp x24, x23, [x25, #SG_REJECTED]
+    str x23, [sp, #264]             // all of them
+    mov x9, #10
+    cmp x23, x9
+    csel x23, x23, x9, ls
+    str x23, [sp, #272]             // those that are named
+    mov x22, #0
+22: cmp x22, x23
     b.hs 40f
-    mov x23, x21
-22: cmp x21, x20
-    b.hs 23f
-    ldrb w9, [x19, x21]
-    cmp w9, #10
-    b.eq 23f
-    add x21, x21, #1
-    b 22b
-23: sub x24, x21, x23
-    add x25, x19, x23
-    stp x25, x24, [sp, #144]
-    add x0, sp, #144
-    bl SYM(text_trim)
-    ldr x9, [sp, #152]
-    cbz x9, 39f
-
-    // Strict JSON parse via jsonv_parse (exact serde_json line/col errors)
-    ldp x0, x1, [sp, #144]
-    add x2, sp, #160
-    add x3, sp, #184
-    bl SYM(jsonv_parse)
-    cbz x0, 26f
-    // JSON syntax error -> record "line <L>: <msg>"
-    ldr x9, [sp, #264]
-    add x9, x9, #1
-    str x9, [sp, #264]
-    ldr x10, [sp, #272]
-    cmp x10, #3
-    b.hs 39f
-    add x11, x10, #1
-    str x11, [sp, #272]
-    cbz x10, 24f
+    cbz x22, 23f
     add x0, sp, #120
     ADDR x1, dw_s_semi_sp
     bl SYM(doc_sb_put_c)
-24: add x0, sp, #120
+23: add x0, sp, #120
     ADDR x1, dw_s_line_sp
     bl SYM(doc_sb_put_c)
     add x0, sp, #120
-    mov x1, x22
+    ldr x1, [x24, #SGR_LINE]
     bl SYM(doc_sb_u64)
     add x0, sp, #120
     ADDR x1, dw_s_colon_sp
     bl SYM(doc_sb_put_c)
     add x0, sp, #120
-    ldp x1, x2, [sp, #(184 + JVE_MSG)]
+    ldp x1, x2, [x24, #SGR_ERROR]
     bl SYM(doc_sb_put)
-    b 39f
-
-26: // Valid JSON -> verify issue_parses & non-duplicate id
-    ldp x0, x1, [sp, #144]
-    bl SYM(issue_parses)
-    cmp x0, #1
-    b.eq 28f
-    // Not a valid Issue JSON object
-    ldr x9, [sp, #264]
-    add x9, x9, #1
-    str x9, [sp, #264]
-    ldr x10, [sp, #272]
-    cmp x10, #3
-    b.hs 39f
-    add x11, x10, #1
-    str x11, [sp, #272]
-    cbz x10, 27f
-    add x0, sp, #120
-    ADDR x1, dw_s_semi_sp
-    bl SYM(doc_sb_put_c)
-27: add x0, sp, #120
-    ADDR x1, dw_s_line_sp
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #120
-    mov x1, x22
-    bl SYM(doc_sb_u64)
-    add x0, sp, #120
-    ADDR x1, dw_s_inv_issue_rec
-    bl SYM(doc_sb_put_c)
-    b 39f
-
-28: // Extract "id" and check duplicates
-    add x0, sp, #160
-    ADDR x1, dw_s_k_id
-    mov x2, #2
-    bl SYM(jsonv_get)
-    cbz x0, 39f
-    ldr x9, [x0, #JV_KIND]
-    cmp x9, #JV_STR
-    b.ne 39f
-    ldp x26, x27, [x0, #JV_A]
-    ldp x0, x1, [sp, #(216 + WV_PTR)]
-    mov x2, x26
-    mov x3, x27
-    bl SYM(strs_has)
-    cbz x0, 30f
-    // Duplicate id!
-    ldr x9, [sp, #264]
-    add x9, x9, #1
-    str x9, [sp, #264]
-    ldr x10, [sp, #272]
-    cmp x10, #3
-    b.hs 39f
-    add x11, x10, #1
-    str x11, [sp, #272]
-    cbz x10, 29f
-    add x0, sp, #120
-    ADDR x1, dw_s_semi_sp
-    bl SYM(doc_sb_put_c)
-29: add x0, sp, #120
-    ADDR x1, dw_s_line_sp
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #120
-    mov x1, x22
-    bl SYM(doc_sb_u64)
-    add x0, sp, #120
-    ADDR x1, dw_s_dup_id1
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #120
-    mov x1, x26
-    mov x2, x27
-    bl SYM(doc_sb_put)
-    add x0, sp, #120
-    mov w1, #'\''
-    bl SYM(doc_sb_byte)
-    b 39f
-
-30: add x0, sp, #216
-    mov x1, #16
-    bl dw_vec_push
-    stp x26, x27, [x0]
-
-39: add x22, x22, #1
-    cmp x21, x20
-    b.hs 40f
-    add x21, x21, #1
-    b 21b
+    add x24, x24, #SGR_SIZE
+    add x22, x22, #1
+    b 22b
 
 40: ldr x9, [sp, #264]
     cbz x9, 80f
@@ -15893,6 +15972,95 @@ dw_only_kept_differ:
     ldp x29, x30, [sp], #96
     ret
 
+// dw_lock_words(x0 = what hold_take has returned, x1 = STR *out): why the rebuild didn't get the lock of issues.jsonl, out of error_words
+//   x19 the status  x20 out  [sp, #32] SBUF  [sp, #56] STR
+.p2align 2
+dw_lock_words:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, dw_s_reb_lock_err
+    mov x10, #dw_s_reb_lock_err_len
+    stp x9, x10, [x20]
+    tbnz x19, #63, 9f               // it has no words
+    add x0, sp, #56
+    bl SYM(error_words)
+    add x0, sp, #32
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #32
+    ADDR x1, dw_s_imp_failed
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldp x1, x2, [sp, #56]
+    bl SYM(doc_sb_put)
+    ADDR x1, dw_s_src_tail
+    ADDR x9, dw_s_lock_tail
+    cmp x19, #2                     // it took too long
+    csel x1, x9, x1, eq
+    add x0, sp, #32
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    mov x1, x20
+    bl dw_sb_to_str
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_source_words(x0 = -errno, x1 = const STR *path of the JSONL file, x2 = STR *out): what br says when the rebuild can't open it
+//   x19 -errno  x20 out  [sp, #32] SBUF  [sp, #56] STR, the path's description  [sp, #72] STR, the system's words
+.p2align 2
+dw_source_words:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x2
+    ldp x0, x1, [x1]
+    add x2, sp, #56
+    bl SYM(path_descriptor)
+    add x0, sp, #32
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    cmn x19, #E_NOENT
+    b.eq 2f
+    add x0, sp, #32
+    ADDR x1, dw_s_src_open
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldp x1, x2, [sp, #56]
+    bl SYM(doc_sb_put)
+    add x0, sp, #32
+    ADDR x1, dw_s_colon_sp
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    add x1, sp, #72
+    bl SYM(error_os)
+    add x0, sp, #32
+    ldp x1, x2, [sp, #72]
+    bl SYM(doc_sb_put)
+    b 3f
+2:  add x0, sp, #32
+    ADDR x1, dw_s_src_gone1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldp x1, x2, [sp, #56]
+    bl SYM(doc_sb_put)
+    add x0, sp, #32
+    ADDR x1, dw_s_src_gone2
+    bl SYM(doc_sb_put_c)
+3:  add x0, sp, #32
+    ADDR x1, dw_s_src_tail
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    mov x1, x20
+    bl dw_sb_to_str
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // dw_repair_database_from_jsonl(x0=REPAIR_SESS* sess, x1=DW_PREP* prep, x2=STR* sel_jl, x3=REB_RES* res_out, x4=STR* err_out)
 // Returns: 0 ok, 1 preflight/dry-run config error (*err_out), 2 generic rebuild error (*err_out)
 dw_repair_database_from_jsonl:
@@ -15926,13 +16094,32 @@ dw_repair_database_from_jsonl:
     mov x1, #RBR_SIZE
     bl dw_memzero
 
+    add x0, x20, #DWP_SU            // nobody else writes the file from here on, and what this leaves stays with --dry-run, too
+    mov x26, x0                     // --lock-timeout, else 30 s: br waits here, though not for the lock before it
+    mov x0, #1
+    bl SYM(error_quiet)             // the report before it stays
+    mov x0, x26
+    mov x1, #HOLD_JSONL
+    add x2, sp, #672
+    bl SYM(hold_take)
+    mov x26, x0
+    mov x0, #0
+    bl SYM(error_quiet)
+    cbz x26, 0f
+    mov x0, x26
+    mov x1, x23
+    bl dw_lock_words
+    mov x0, #2
+    b 98f
+0:
     // Read JSONL & run preflight authority check
     ldr x0, [x21]
     add x1, sp, #96
     bl SYM(file_map)
     cbz x0, 1f
-    mov x1, x23
-    bl SYM(error_os)
+    mov x1, x21
+    mov x2, x23
+    bl dw_source_words
     mov x0, #2
     b 99f
 
@@ -15940,7 +16127,13 @@ dw_repair_database_from_jsonl:
     mov x1, x23
     bl dw_preflight_jsonl_authority
     cbz x0, 2f
-    mov x0, #1
+    tbz x0, #63, 15f
+    ADDR x9, dw_s_reb_unread        // dw_run_repair_live has asked the same before anything began
+    mov x10, #dw_s_reb_unread_len
+    stp x9, x10, [x23]
+    mov x0, #2
+    b 99f
+15: mov x0, #1
     b 99f
 
 2:  // Collect family paths & begin legacy_op ("doctor.jsonl_rebuild")
@@ -15973,26 +16166,7 @@ dw_repair_database_from_jsonl:
     b 99f
 3:  tbnz x0, #63, 92f
 
-    // Acquire HOLD_JSONL around the actual rebuild
-    add x0, x20, #DWP_SU
-    mov x1, #(HOLD_JSONL | HOLD_USE_TIMEOUT)
-    add x2, sp, #672
-    str xzr, [sp, #(672 + H_TIMEOUT_MS)]
-    bl SYM(hold_take)
-    cbz x0, 4f
-    mov x0, x19
-    ldr x1, [sp, #192]
-    mov x2, x25
-    ldr x3, [sp, #184]
-    mov x4, #0
-    bl dw_record_legacy_finish
-    ADDR x9, dw_s_reb_lock_err
-    mov x10, #dw_s_reb_lock_err_len
-    stp x9, x10, [x23]
-    mov x0, #2
-    b 99f
-
-4:  ldr x0, [x20, #(DWP_SU + SU_DB)]
+    ldr x0, [x20, #(DWP_SU + SU_DB)]
     bl dw_stat_is_reg
     str x0, [sp, #200]              // existed_before
 
@@ -16061,7 +16235,11 @@ dw_repair_database_from_jsonl:
 92: mov x1, x23
     bl SYM(error_os)
     mov x0, #2
-99: ldp x27, x28, [sp, #80]
+99: mov x26, x0
+    add x0, sp, #672
+    bl SYM(hold_drop)               // does nothing where it was dropped
+    mov x0, x26
+98: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -16218,6 +16396,12 @@ dw_run_repair_live:
     cbnz x0, 97f
     ldr x9, [sp, #(96 + RR_ENG_PTR)]
     str x9, [sp, #1080]             // cached eng_ptr
+    tbz x19, #3, 22f                // with --no-db br has opened the database before it looks who else did
+    ldr x10, [x22, #DWP_DB_EXISTS]
+    cbz x10, 22f
+    ldr x10, [x9, #ENG_HAS_LEASE]
+    cbz x10, 97f
+22:
 
     // Guard unported exotic fixers BEFORE locking or creating .doctor/runs/
     add x0, sp, #96
@@ -16226,8 +16410,13 @@ dw_run_repair_live:
     bl dw_report_has_unported_fixer_warn
     cbnz x0, 97f
 
+    mov x0, #0                      // something to repair, and the engine may only read: not measured
+    bl SYM(doc_engine_state)
+    cbz x0, 23f
+    ldr x9, [sp, #(96 + RR_OK)]
+    cbz x9, 97f
+23:
     // Can the new database be made with all that the old one has alone? If not, nothing is begun
-    tbnz x19, #2, 24f               // --dry-run
     ldr x9, [sp, #(96 + RR_OK)]
     cbnz x9, 24f
     ldr x0, [sp, #(96 + RR_SELJL_P)]
@@ -16242,7 +16431,9 @@ dw_run_repair_live:
     add x0, sp, #1040
     add x1, sp, #1056
     bl dw_preflight_jsonl_authority
+    tbnz x0, #63, 97f
     cbnz x0, 24f                    // br refuses that file itself
+    tbnz x19, #2, 24f               // --dry-run
     mov x0, #384                    // PAGER and DB
     bl SYM(arena_alloc)
     mov x3, x0
@@ -16264,6 +16455,15 @@ dw_run_repair_live:
     add x2, sp, #512
     bl SYM(hold_take)
     cbnz x0, 99f
+    ldr x9, [x22, #DWP_DB_EXISTS]
+    cbz x9, 205f
+    tbz x19, #2, 204f               // with --dry-run it doesn't open one whose record names another file
+    bl SYM(ddb_live)
+    cbz x0, 205f
+204: add x0, x22, #DWP_SU           // br has looked into the database, and the file for that stays
+    mov x1, #HOLD_OPENERS_SH
+    bl dw_touch_locks
+205:
 
     // 3. Create .doctor/runs/<run-id>/ session
     ldr x0, [x22, #(DWP_SU + SU_DB)]
@@ -23671,7 +23871,6 @@ dw_s_fp_it3:                .asciz ",\"reason\":"
 
 // Gate 3: sync.merge_pending
 TEXT_LIT dw_s_mp_no_meta,   "Database error: no such table: metadata"
-TEXT_LIT dw_s_mp_unopen,    "Database error: could not open database"
 TEXT_LIT dw_s_mp_rem_ro,    "Restore read-only access to the database family and rerun `br doctor` before attempting repair."
 TEXT_LIT dw_s_mp_hint_indet,"\"schema_user_version\":null,\"schema_expected\":19,\"schema_state\":\"indeterminate\""
 dw_s_mp_sch_mm:             .asciz "Schema version mismatch: expected 19, found "
@@ -23685,6 +23884,8 @@ dw_s_mp_hu_pfx:             .asciz "\"schema_user_version\":"
 dw_s_mp_hu_unfin:           .asciz ",\"schema_expected\":19,\"schema_state\":\"migration_unfinished\""
 dw_s_mp_hu_old:             .asciz ",\"schema_expected\":19,\"schema_state\":\"older_than_reviewed_range\""
 dw_s_mp_hu_new:             .asciz ",\"schema_expected\":19,\"schema_state\":\"newer_than_binary\""
+dw_s_dbe:                   .asciz "Database error: "
+dw_s_nodb_shut:             .asciz "Refusing no-DB mutation because pending sync-merge state could not be inspected under database-family authority: Database error: "
 dw_s_mp_unk_r1:             .asciz "could not prove that no sync merge is pending ("
 dw_s_mp_unk_r2:             .asciz "); doctor mutation fails closed"
 dw_s_mp_unk_r2_sp:          .asciz "); doctor mutation fails closed, and this database's schema version says repair is not the command that clears it"
@@ -24225,9 +24426,14 @@ dw_s_auth_cm3:              .asciz ". Resolve JSONL conflicts before rebuilding 
 dw_s_auth_inv1:             .asciz "Cannot repair: JSONL authority is unsafe: found "
 dw_s_auth_inv2:             .asciz " invalid issue record(s): "
 dw_s_auth_inv3:             .asciz ". Fix JSONL before rebuilding SQLite from it."
-dw_s_inv_issue_rec:         .asciz ": invalid issue record"
-dw_s_dup_id1:               .asciz ": Duplicate issue id '"
 TEXT_LIT dw_s_reb_dry_skip, "doctor --repair --dry-run skipped JSONL rebuild; no database writes were applied"
+dw_s_imp_failed:            .asciz "Repair import failed: "
+dw_s_lock_tail:             .asciz ". Inspect the operation state before retrying: this authority may be acquired after writes. Do not delete the lock file or blindly repeat the primary mutation."
+dw_s_src_open:              .asciz "Repair import failed: Configuration error: Could not open pinned JSONL leaf "
+dw_s_src_gone1:             .asciz "Repair import failed: Configuration error: JSONL source "
+dw_s_src_gone2:             .asciz " does not exist"
+dw_s_src_tail:              .asciz ". Preserve the recovery files and re-run `br doctor --json` to inspect the current state before retrying."
+TEXT_LIT dw_s_reb_unread, "Repair import failed: the JSONL file changed while it was looked at"
 TEXT_LIT dw_s_reb_lock_err, "Repair import failed: could not acquire JSONL write lock"
 TEXT_LIT dw_s_no_jsonl_err, "Cannot repair: no JSONL file found to rebuild from"
 

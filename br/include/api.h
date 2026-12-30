@@ -475,11 +475,14 @@ int64_t file_quarantine_orphans(const SETUP *setup);             /* moves readab
 int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg); /* 1 + "Configuration error: ..." if .br-jsonl-write-*.lock is unsafe/unwritable, else 0 */
 int64_t file_check_db_leaf_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if the database isn't a plain file, else 0 */
 int64_t file_shut_reads(const SETUP *setup, uint64_t locks);     /* file.S: 1 if a command that writes nothing goes on in a folder that nobody may write in */
-int64_t file_family_refused(const STR *folder, const STR *db, STR *said); /* 1 + br's message if it can't have this database's lock, else 0 */
+int64_t file_leaf_refused(const STR *folder, const STR *db, STR *said); /* 1 + br's message if no file stands in the database's place, else 0 */
+int64_t file_family_refused(const STR *folder, const STR *db, STR *said); /* + br's message: 1 it can't have this database's lock, 2 can't open it; else 0 */
 int64_t file_is_shut(void);                                      /* 1 if this one does */
 int64_t file_unread(SETUP *setup);                               /* file.S: 1 if info, where and config may not look into the database: the warning is out. 0, NOT_MINE */
 int64_t file_lease_refused(const SETUP *setup, STR *out_msg);    /* 1 + the words behind "Configuration error: " if br can't have the lease of a database of version 19; 2 if it stops; 3 + the words behind "Database error: " if the index of its WAL is shut; else 0 */
-int64_t file_wal_shut(const SETUP *setup);                      /* 1 if its owner may not write the WAL */
+int64_t file_engine_shut(const SETUP *setup, STR *said);        /* 0 br's engine may have its files, 1 only read one, 2 + the words behind "Database error: ", 3 not known */
+int64_t file_engine_loose(const SETUP *setup, STR *said);       /* 1 + the words behind "Database error: ": the engine's gate or use file is more open than the database */
+int64_t ddb_ns_loose(const STR *db_path);                      /* which of the two that is: 1 the gate, 2 the use file, 0 neither */
 int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if br can't lock the database file itself, else 0 */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
 int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
@@ -749,6 +752,7 @@ void out_tenths(uint64_t x);                                     /* as {:.1} */
 /* git.S, activity.S: ACTIVITY and GIT_* are in git.h */
 typedef struct ACTIVITY ACTIVITY;
 uint64_t path_join(const uint8_t *p, uint64_t n, const uint8_t *q, uint64_t m, STR *out);   /* p/q, with a NUL behind it. 0 if there is one inside */
+void    path_descriptor(const uint8_t *path, uint64_t n, STR *out); /* file.S: <external-path sha256=..> */
 int64_t file_canon_dir(const char *path, STR *out);              /* file.S: a folder without links, with a NUL behind it. 0 or -errno */
 int64_t git_root(const char *folder, STR *root, STR *head);      /* the repository around a folder, and what HEAD is. 1, 0 if there is none, or NOT_MINE */
 void git_clock(const LINE *line);                                /* before the first git_run: with --now git has that clock too */
