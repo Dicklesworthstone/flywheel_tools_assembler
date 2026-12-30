@@ -13,7 +13,7 @@ This changelog is organized by capability rather than diff order. Each version s
 - **Native** = a captured case of `br` that the port answers with the same status and standard output. From 4a9bb05 on, standard error is compared too, on x86-64. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
 - Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
 
-**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8), 2026-12-26. Later commits aren't described yet. Counts are those that each commit recorded.
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [16971e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2), 2026-12-29. [912975d](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/912975d), a day later, holds unfinished changes that an automation recorded. They aren't described here. Counts are those that each commit recorded.
 
 ## Version Timeline
 
@@ -21,7 +21,7 @@ There are no releases or tags yet. The first release waits until the port can st
 
 | Version | Date | Kind | Headline |
 |---|---|---|---|
-| [Unreleased](#unreleased) | 2026-12-26 | None | 3,803 of 26,128 captured cases native on arm64 and on x86-64, 0 wrong: 2,414 answers and 1,389 messages on wrong command lines. `init` is the only write. No Windows |
+| [Unreleased](#unreleased) | 2026-12-29 | None | 25,985 of 26,128 captured cases native on x86-64 Linux, 124 missing. All commands have a handler, reads and writes. Trackers from real use still meet refusals. No Windows |
 
 How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
 
@@ -36,14 +36,41 @@ How the count grew. The first rows cover only the commands that were being porte
 | [4a9bb05](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4a9bb05) | The same, with standard error compared too | 1,470 | 0 |
 | [1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7) | The same | 1,677 | 0 |
 | [cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8) | The same without the two empty cases: 26,128 cases, 1,389 of them wrong command lines | 3,803 | 0 |
+| [6fde1a2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/6fde1a2) | The same: the first writes, and imports | 9,812 | 0 |
+| [e63f0a1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/e63f0a1) | The same: text at a terminal, `count`, `stale`, `stats` | 10,892 | 0 |
+| [1a61fe4](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1a61fe4) | The same: most writing commands | 17,391 | 0 |
+| [e18bb7d](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/e18bb7d) | The same: damaged and older databases, `policy.yaml` | 23,088 | 0 |
+| [7af0684](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/7af0684) | The same: `graph`, `orphans`, more of `sync` | 23,336 | 0 |
+| [c6d226a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c6d226a) | The same: `upgrade`, dead links | 25,556 | 0 |
+| [ff4ffcc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ff4ffcc) | The same: Markdown by an exact reader | 25,880 | 0 |
+| [542afa3](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/542afa3) | The same | 25,925 | 0 |
+| [548992e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/548992e) | The same: YAML by an exact reader | 25,938 | 0 |
+| [3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd) | The same: `doctor` on databases from use, files that may not be written | 25,943 | 4 |
+| [6194f0b](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/6194f0b) | The same: issues of other trackers in `show` | 25,954 | 0 |
+| [4182b86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4182b86) | The same: `doctor --repair` keeps what stands only in the database | 25,975 | 5 |
+| [039086a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/039086a) | The same: links to other projects | 25,983 | 0 |
+| [16971e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2) | The same: the order of `doctor`'s checks | 25,985 | 4 |
 
-**The counts of all 26,130 cases are 2 too high as recorded.** Two cases have a word that the test harness doesn't know, so it stops before it starts any program, and `native.py` finds them native whatever the port does. Without them the four rows before the last are 1,471, 1,471, 1,468 and 1,675. `native.py` leaves them out since cd2bae8.
+From c6d226a on, 15 to 18 cases of `ready` and `blocked` are counted apart: the harness asked `br` with `--no-db`, and the case doesn't say so. The 4 or 5 in some of the last rows are tables of `history list` with the path of the folder in them where the cases were recorded.
+
+**The count hides a lot.** The captured cases come from small trackers that a test made. Beside a live `br` 0.7.6, on copies of real trackers and on files in odd states, the port gave wrong answers at every one of these commits, also where the last column says 0. The sections below name the worst.
+
+**The counts of all 26,130 cases are 2 too high as recorded.** Two cases have a word that the test harness doesn't know, so it stops before it starts any program, and `native.py` finds them native whatever the port does. Without them the four rows before cd2bae8 are 1,471, 1,471, 1,468 and 1,675. `native.py` leaves them out since cd2bae8.
 Up to 803773e the counts say nothing about standard error. Three of those 1,473 answers were wrong there: `br` moves a torn WAL away and warns, and the port said nothing. It ends with 97 there now. Five of the native cases at 1ddbcd7 have `-v`, where `br` prints its log to standard error and the port prints nothing.
 
 ## Representative commits
 
 The commits to read first:
 
+- ([6275888](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/6275888)) and ([4182b86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4182b86)) -- `doctor --repair` threw away what stood only in the database, and what it does now.
+- [039086a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/039086a) -- links to issues of other projects, and rows that other programs leave behind.
+- [3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd) -- `doctor` on databases from use, history and settings that name another database, and how the program ends when its output breaks off.
+- [c6faaf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c6faaf6) -- rows of comments and events that the port hadn't seen, and that an export would have dropped.
+- [b5358e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b5358e2) -- rules that were measured on copied trackers only and were wrong for one in its own place.
+- [548992e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/548992e) -- YAML and policies read the way that `br`'s own reader does it.
+- [ff4ffcc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ff4ffcc) -- Markdown at a terminal, written from the source of `br`'s parser.
+- [e18bb7d](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/e18bb7d) -- older and damaged databases, `policy.yaml` in the writes, and most of the commands that were missing.
+- [6fde1a2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/6fde1a2) -- a write leaves the rows that `br` leaves.
 - [cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8) -- `init`, the first command that writes, and `br`'s messages for wrong command lines.
 - [1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7) -- TOON, one parser for the options of every command, and the parts of a write.
 - [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e) -- x86-64 from the same source as arm64, by a translator, and the test of each instruction line.
@@ -57,7 +84,7 @@ The commits to read first:
 
 ## Unreleased
 
-Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattle](https://github.com/Dicklesworthstone/beads_rattle), the port of `br` to Rattle, as the question whether that project's spec, proofs and 26,130 captured cases could carry a much smaller and faster port in machine code.
+Everything so far, from four days of work from 2026-12-26 to 2026-12-29. It began in [beads\_rattle](https://github.com/Dicklesworthstone/beads_rattle), the port of `br` to Rattle, as the question whether that project's spec, proofs and 26,130 captured cases could carry a much smaller and faster port in machine code.
 
 ### One binary, and an honest gap
 
@@ -65,14 +92,29 @@ Everything so far, from one day of work on 2026-12-26. It began in [beads\_rattl
 - What isn't ported now prints `br: this port doesn't do that yet` and ends with status 97, before anything is written to standard output.
 - The smoke test runs the program alone, in an empty folder with an empty `PATH`.
 
+### Data that could have been lost
+
+Wrong answers of earlier commits that touched data, or could have:
+
+- **`doctor --repair` threw away what stood only in the database** ([6275888](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/6275888), [4182b86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4182b86)). Where the database could be read but had an error, it was made anew from `issues.jsonl`: unsaved issues and changes were gone, deleted issues came back, `events` and the other tables of history were empty, and the command ended with 0. If you ran it with a build before 6275888, the whole old database is in `.beads/.br_recovery/` and in `.doctor/runs/*/backups/.beads/`.
+- **A doubled key in `config` made every changing command rebuild the database** from `issues.jsonl`, and deleted issues came back. Only 0a23b81 has this. It is repaired in 4182b86.
+- **An export dropped comments** ([c6faaf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c6faaf6)). Rows of `comments` and `events` that an early version of `br`'s engine had stored without the slot of their number were read as nothing. `sync --flush-only --force` wrote `issues.jsonl` without these comments and ended with 0. 9 of 94 real trackers that were looked at have such rows.
+- **`history prune` deleted backups in a folder that may not be written**, where `br` refuses ([3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd)).
+- **`.sync.lock` wasn't asked** before the import at a command's start, so an import could run beside somebody else's `sync` ([b5358e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b5358e2)).
+
 ### Commands
 
-Text output means text into a pipe or a file. At a terminal, where `br` draws panels and colors, it ends with 97.
+- **Every command of `br` has a handler** ([e18bb7d](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/e18bb7d), [c30e109](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c30e109), [c6d226a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/c6d226a)). The writing ones came with [029c5ed](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/029c5ed), [cf37611](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cf37611) and [be0e5aa](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/be0e5aa): `create`, `update`, `close`, `reopen`, `defer`, `delete`, `comments add`, `dep add`, `label`, `gate`, `epic`, `config`, `sync` and the rest.
+- **Text at a terminal** has `br`'s panels, tables, trees and colors ([2e44992](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/2e44992)), and descriptions are drawn by an exact Markdown reader ([ff4ffcc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ff4ffcc)).
+- `history` with a tracker or a database that an option, a variable or a setting names, whole paths in `db:` and `BD_DB`, and `doctor` on databases of older schemas ([3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd)).
+- An answer that can't be written ends as `br` ends it: status 8 for JSON and TOON, an abort for text, the signal for a closed pipe. Usage lines have the name that the program was called by ([3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd)).
+
+What the first commits brought:
 
 - **`ready` and `blocked`** ([ed41ad7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ed41ad7), [59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73)): first from `issues.jsonl`, then from `br`'s database, with labels read by their index and `blocked_issues_cache` used where `br` uses it.
 - **`show`** as JSON ([992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc)) and as text ([7c8cbc9](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/7c8cbc9)). The database answers by its indexes, without a scan of the table. Text is wrapped by Unicode width.
 - **`list`** as JSON and text, with its common filters ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
-- **`comments ID`** as JSON and text ([ef5adae](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ef5adae)). `comments add` is a write, and missing.
+- **`comments ID`** as JSON and text ([ef5adae](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ef5adae)).
 - **`search`** with `--all` and `--limit`, for ASCII texts ([3620bf6](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3620bf6)).
 - **`dep cycles`**, first only where there is no cycle ([2e611ad](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/2e611ad)), and with cycles too since [cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8).
 - **TOON**, made from the JSON answer ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)): `--format toon` for `list`, `ready`, `blocked` and `search`, for `show` since cd2bae8, and `BR_OUTPUT_FORMAT` and `TOON_DEFAULT_FORMAT` for these and `show`, `comments` and `dep cycles`.
@@ -85,12 +127,15 @@ Text output means text into a pipe or a file. At a terminal, where `br` draws pa
 - `beads.db` and its WAL are mapped and read in place. Before the rows may answer, the port checks for what `br` would import or flush first ([59f4e73](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59f4e73)).
 - Locks and leftover files beside a missing database are recognized ([992d6bc](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/992d6bc)), and every read looks at the database's other files ([b7ccd81](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b7ccd81)).
 - `issues.jsonl` is read in one pass. Dates with offsets, other forms of the file, and wisps are read too ([502bf70](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/502bf70)).
+- YAML and policies are read by a reader written after the crate that `br` uses, with its error texts ([548992e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/548992e)). The one before was wrong or refused on most random files.
+- A lost index of the WAL, databases of older schemas, namespace sidecars and files that may not be written behave as beside `br`, or end with 97 ([4c8a135](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4c8a135), [b5358e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/b5358e2), [3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd)).
+- Two programs can work on one tracker: the port takes the locks that `br` takes, in its order ([41e2f77](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/41e2f77), [4e0075f](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4e0075f)).
 
-### Toward writes
+### Writes
 
 - **`init`** makes a tracker ([cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8)): 136 of its 153 cases are answered. `br` reads the new databases as it reads its own. The side files of `br`'s database engine aren't made: `br` makes them when it opens the database.
 
-No other command writes yet. These parts are there with tests of their own, and only `init` calls some of them:
+The parts behind every write:
 
 - The system calls that a write needs ([55e2008](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/55e2008)).
 - Locks, history and whole files (`file.S`), SQLite's pages and trees (`btree.S`), the commit of a change (`commit.S`), the lines of `issues.jsonl` (`export.S`), and the rows that each change makes (`tables.S`) ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)).
@@ -108,7 +153,7 @@ No other command writes yet. These parts are there with tests of their own, and 
 - `br/test/a2x_test.py` runs each instruction line of the modules, and each shape of a line again with other registers, on random states on both machines: 18,441 tests with 40 states each, no difference, and 43,964 at [cd2bae8](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8).
 - `br/tools/calls.py` stops the build where a register is still needed behind a call that destroys it ([1ddbcd7](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1ddbcd7)). It found two such places, and one went wrong on x86-64 only.
 - The x86-64 targets need `llvm-mc` and Python to build, since [803773e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/803773e).
-- The Intel Mac build links, and has never been run. Windows isn't started.
+- The Intel Mac build links, and has never been run.
 
 ### Proofs, tests and measurement
 
@@ -120,7 +165,10 @@ No other command writes yet. These parts are there with tests of their own, and 
 
 ### Known gaps
 
-- All writes, most commands, text at a terminal, and Windows. Many calls that `br` answers with an error end with 97 here.
+- 124 of the captured cases end with 97, about 110 of them on damaged databases.
+- A database of schema 13 to 18 ends with 97 on every ordinary command, where `br` migrates it.
+- Some answers are known to be wrong, a few of them where data is at stake: the README lists them under Known Wrong Answers.
 - `br`'s log to standard error (`-v`, `RUST_LOG=info` or `debug`) isn't printed.
-- At a terminal, messages on wrong command lines have no color, and the panel of `init` is always made for 80 columns. The counts don't show it, because the terminal of the captured cases always has 80 columns, and standard error is never one.
-- The work left is in `.beads/issues.jsonl`: 74 beads that cover all of `br` 0.7.6 ([ca858e1](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/ca858e1)).
+- Nothing for Windows is in this tree yet, and the Intel Mac build has never been run. On Apple silicon only samples of the cases were run.
+- Nobody but the agents that wrote it has checked the port.
+- The work left is in `.beads/issues.jsonl`.

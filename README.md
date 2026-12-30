@@ -4,8 +4,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT%2BOpenAI%2FAnthropic%20Rider-blue.svg)](./LICENSE)
 [![Assembly](https://img.shields.io/badge/assembly-arm64%20%7C%20x86--64-orange.svg)](br/)
-[![Native cases](https://img.shields.io/badge/native%20cases-1%2C675%20of%2026%2C130-yellow.svg)](#commands)
-[![Wrong answers](https://img.shields.io/badge/wrong%20answers-0-green.svg)](#how-it-is-checked)
+[![Native cases](https://img.shields.io/badge/native%20cases-25%2C985%20of%2026%2C128-yellowgreen.svg)](#commands)
+[![Missing](https://img.shields.io/badge/missing-124-orange.svg)](#limitations)
 
 </div>
 
@@ -15,10 +15,11 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is an early work in progress, and not a replacement for `br` yet.** It answers 3,803 of 26,128 captured cases of `br` (14.6 %), on
-> arm64 and on x86-64, and none with another status or standard output. 1,389 of them are wrong command lines, where the answer is `br`'s
-> error message. The other 2,414 are reads and `init`, the only command that writes so far. There is no Windows build. What isn't ported
-> says so and ends with status 97.
+> **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 25,985 of 26,128 captured cases of `br` as `br`
+> does (99.5 %), reads and writes. 124 end with status 97, because something in them isn't ported. Every command of `br` has a handler, but
+> trackers from real use hold states that no captured case has, and the port refuses some of them: see [Limitations](#limitations). Some
+> answers are [known to be wrong](#known-wrong-answers), a few of them where data is at stake. There is no Windows build, and the Intel Mac
+> build has never been run.
 
 ---
 
@@ -53,30 +54,29 @@ easy part can look finished long before it is.
 
 ```bash
 br/out/mac-arm64/br ready --json     # ported: the same bytes as br 0.7.6
-br/out/mac-arm64/br stats            # not ported: says so, status 97
+FSQLITE_X=1 br/out/mac-arm64/br list  # not ported: says so, status 97
 ```
 
 Coverage is counted and never estimated. Each of the 26,128 cases is `native` (the same status and standard output as `br`), `missing`
-(status 97) or `WRONG` (anything else). `WRONG` has to be 0.
+(status 97) or `WRONG` (anything else). A `WRONG` that is the port's fault stops a landing.
 
 ### Where It Stands
 
-| | arm64 | x86-64 |
+| | x86-64 Linux | arm64 Linux, under qemu |
 |---|---|---|
-| Cases answered as `br` does | **3,803** of 26,128 | **3,803** of 26,128 |
-| .. of these, wrong command lines (status 2) | 1,389 of 1,389 | 1,389 of 1,389 |
-| .. all others | 2,414 of 24,739 | 2,414 of 24,739 |
-| Cases answered otherwise | **0** | **0** |
-| Commands with ported forms | `ready`, `blocked`, `show`, `list`, `search`, `comments ID`, `dep cycles`, `dep tree`, `dep list`, `init`, `--version` | The same |
-| Text output at a terminal | Not yet, but for `init`: only piped text, JSON and TOON | The same |
-| Commands that write | `init` | `init` |
-| Platforms | macOS, Linux | Linux. The Intel Mac build links, and hasn't been run yet |
+| Cases answered as `br` does | **25,985** of 26,128 | **25,930** of 26,128 |
+| Ends with status 97 | 124 | 124 |
+| Can't be compared as recorded | 19 | 74 |
 
-Counted at commit [`cd2bae8`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cd2bae8) on Linux, x86-64 on a real
-processor and arm64 under qemu. A gate of beads_rattle compared standard error too, on x86-64. It is the same, except in two kinds of
-case. In six with `-v`, `br` prints its log, and the port prints nothing. In one, `show --format text` with `BR_OUTPUT_FORMAT=json` on a
-damaged file, the error comes as JSON where `br` prints text. The cases can't show two more differences, because their terminal always has 80
-columns, and standard error is never one: see [Known Differences](#known-differences).
+Counted at commit [`16971e2`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2). The last row are cases whose
+recording holds something of the place where it was made:
+
+- 4 tables of `history list` have the path of the recording's own folder in them.
+- For 15 cases the harness asked `br` with `--no-db`, and the case doesn't say so. With that option the port gives the same answer.
+- On arm64, 40 answers name the processor, x86_64, and some have a duration that qemu makes longer.
+
+A second gate compares standard error. Of 7,743 captured error texts 7,720 were the same, and of 18,201 warnings all. On the Mac
+only samples of all this were run: see [How It Is Checked](#how-it-is-checked).
 
 ---
 
@@ -93,24 +93,15 @@ ASM=$PWD/br/out/mac-arm64/br
 
 # In any repository that br tracks
 cd ~/my-project
-# Text works only into a pipe. At a terminal it ends with 97
-$ASM ready | cat
-# 📋 Ready work (1 issue with no blockers):
-#
-# 1. [● P1] [task] my-project-lqo: Set up database schema
-
+$ASM ready
 $ASM show my-project-lqo --json
 $ASM list --json --status open --limit 20
 $ASM search auth --format toon
-$ASM dep cycles --json
+$ASM create "Set up the schema" -p 1 -t task
+$ASM comments add my-project-lqo "Done on the test server"
 
 # The same bytes as br
 diff <($ASM ready --json) <(br ready --json) && echo same
-
-# Not ported yet
-$ASM stats; echo $?
-# br: this port doesn't do that yet
-# 97
 ```
 
 ---
@@ -125,8 +116,8 @@ they couldn't do to a second, larger program. That design is gone, because it hi
 
 ### 2. A Gap Is Better Than a Wrong Answer
 
-An unknown option, an odd date, a config key that could change the answer: whenever a handler isn't sure, it returns `NOT_MINE`. The
-program then prints one line to standard error and ends with 97, with nothing on standard output.
+A setting of the database engine, a damaged page, a file in a state that nobody has measured: whenever a handler isn't sure, it returns
+`NOT_MINE`. The program then prints one line to standard error and ends with 97, with nothing on standard output.
 
 ### 3. The Original Is Run, Not Remembered
 
@@ -151,42 +142,50 @@ comment above each global function that says what it takes and returns.
 | | `br` (beads_rust) | beads_rattle | This port |
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
-| Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **No** |
-| Coverage of the 26,128 cases | The reference | Almost all | 3,803 |
-| Writes | Yes | Yes | `init` only |
+| Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **Not yet** |
+| Coverage of the 26,128 cases | The reference | Almost all | 25,985 on x86-64 |
+| Writes | Yes | Yes | Yes, and it refuses where it isn't sure |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
-| Platforms | Linux, macOS, Windows | x86-64 Linux | macOS and Linux |
+| Platforms | Linux, macOS, Windows | x86-64 Linux | Linux, and macOS on Apple silicon |
 
 **When to use this port:** to read it, to measure it, or to work on it.
 
-**When not to:** for your actual issues. Use [`br`](https://github.com/Dicklesworthstone/beads_rust).
+**When not to:** for issues that you can't afford to lose. Use [`br`](https://github.com/Dicklesworthstone/beads_rust). Nobody but the
+agents that wrote this port has checked it, and checks on copies of real trackers still found wrong answers in the days before this count.
 
 ### Speed
 
-Processor time of the whole process at `1ddbcd7`, median of 9 runs each, taking turns with `br` 0.7.6 on a synthetic tracker of 1,000
-issues with its database (Apple silicon). Both programs gave equal output in the same run, which `br/test/bench.py` requires before it
-times anything.
+Processor time of the whole process at `16971e2`, on a synthetic tracker of 2,000 issues with its database, on x86-64 Linux (AMD
+Threadripper PRO 5975WX). The port and `br` 0.7.6 took turns, 15 runs each for the reads and 11 for the writes. The numbers are medians.
+For the reads `br/test/bench.py` first requires that both programs give the same output.
 
 | Command | This port | `br` 0.7.6 | Ratio | Peak memory |
 |---|---|---|---|---|
-| `show ID --json` | 6.3 ms | 64.0 ms | 10.2x | 4.4 MB vs 35.6 MB |
-| `search TEXT --json` | 8.2 ms | 79.7 ms | 9.8x | 8.0 MB vs 48.3 MB |
-| `ready --json` | 8.4 ms | 68.9 ms | 8.2x | 8.3 MB vs 48.4 MB |
-| `list --json` | 7.8 ms | 54.2 ms | 6.9x | 8.6 MB vs 31.1 MB |
-| `dep cycles --json` | 8.2 ms | 51.1 ms | 6.2x | 7.9 MB vs 29.0 MB |
+| `show ID --json` | 2.0 ms | 56.4 ms | 27.8x | 16.1 MB vs 68.1 MB |
+| `ready --json` | 7.0 ms | 49.3 ms | 7.1x | 19.3 MB vs 82.4 MB |
+| `search TEXT --json` | 6.9 ms | 42.6 ms | 6.2x | 19.3 MB vs 61.9 MB |
+| `comments add` | 20.3 ms | 104.4 ms | 5.2x | Not measured |
+| `list --json` | 7.5 ms | 35.9 ms | 4.8x | 19.3 MB vs 64.4 MB |
+| `graph --all --json` | 7.3 ms | 34.3 ms | 4.7x | 19.3 MB vs 61.9 MB |
+| `stats --json` | 8.8 ms | 34.2 ms | 3.9x | 19.3 MB vs 63.2 MB |
+| `dep cycles --json` | 6.5 ms | 24.0 ms | 3.7x | 19.3 MB vs 58.8 MB |
+| `update --priority` | 32.2 ms | 116.7 ms | 3.6x | Not measured |
+| `create` | 26.3 ms | 91.9 ms | 3.5x | Not measured |
 
 Read it with these limits in mind:
 
-- These are five reads out of a port that covers a small part of `br`. They say nothing about writes, of which only `init` exists.
-- The machine was heavily loaded with other work, so the table has processor time and not wall time. Expect other numbers on yours.
-- Binary sizes aren't compared, because a program that lacks most commands is small for that reason alone.
+- One tracker, one machine, one run of the benchmark. The machine was busy with other work (load 65 on 64 threads), so the table has
+  processor time and not wall time.
+- A write waits for the disk. In wall time the three writes took 210 to 221 ms here and 355 to 360 ms with `br`, so 1.6 to 1.7 times faster.
+- The port writes the whole database anew with each change, where `br` appends to a log. On a much larger tracker the writes may lose
+  their lead. Nobody has measured that.
 
 ---
 
 ## Installation
 
 There is no installer, package or prebuilt binary, and there won't be one until the port can stand in for `br`. Don't put it on your
-`PATH` as `br`: agents and scripts would hit status 97 on most commands.
+`PATH` as `br` yet: agents and scripts would meet status 97 on some trackers.
 
 ### From Source
 
@@ -247,26 +246,60 @@ python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 
 ## Commands
 
-Cases of each command that the program answers as `br` 0.7.6 does, at `cd2bae8`. The rest end with 97.
+Cases of each command that the program answers as `br` 0.7.6 does, at `16971e2` on x86-64. The rest end with 97, but for the 19 that can't
+be compared.
 
-| Command | Answers | Wrong use | Cases | What works |
-|---|---|---|---|---|
-| `list` | 722 | 100 | 2,914 | With the common filters, `--sort`, `--limit`, `--offset`, `--all` |
-| `show` | 469 | 19 | 1,074 | With `--format`. Text is wrapped by Unicode width |
-| `ready` | 431 | 47 | 1,165 | With the common filters, `--sort`, `--limit`, `--include-deferred` |
-| `dep` | 293 | 118 | 1,589 | `dep cycles`, also with cycles, `dep tree`, `dep list` |
-| `blocked` | 163 | 19 | 377 | With `--type`, `--priority`, `--label`, `--limit`, `--detailed` |
-| `init` | 136 | 11 | 153 | With `--prefix`, `--force`, `--json`. It writes the folder, the database and the files |
-| `search` | 90 | 37 | 431 | ASCII search texts, with `--all` and `--limit` |
-| `comments` | 82 | 53 | 3,388 | `comments ID` and `comments list ID`. Most of the others are `comments add` |
-| Everything else | 28 | 985 | 15,037 | Of the answers 25 are `--version` and `-V` |
-| **Total** | **2,414** | **1,389** | **26,128** | |
+| Command | Answers | Wrong use | Ends with 97 | Not comparable | Cases |
+|---|---|---|---|---|---|
+| `comments` | 3,240 | 51 | 81 | 0 | 3,372 |
+| `sync` | 2,810 | 107 | 13 | 0 | 2,930 |
+| `list` | 2,746 | 99 | 6 | 0 | 2,851 |
+| `update` | 2,480 | 82 | 3 | 0 | 2,565 |
+| `dep` | 1,464 | 118 | 0 | 0 | 1,582 |
+| `create` | 1,165 | 62 | 2 | 0 | 1,229 |
+| `ready` | 1,098 | 47 | 1 | 14 | 1,160 |
+| `show` | 1,046 | 19 | 1 | 0 | 1,066 |
+| `doctor` | 803 | 135 | 0 | 0 | 938 |
+| `close` | 856 | 21 | 3 | 0 | 880 |
+| `query` | 593 | 30 | 0 | 0 | 623 |
+| `reopen` | 475 | 22 | 0 | 0 | 497 |
+| `search` | 392 | 37 | 0 | 0 | 429 |
+| `label` | 388 | 26 | 5 | 0 | 419 |
+| `blocked` | 354 | 19 | 0 | 1 | 374 |
+| `config` | 320 | 37 | 0 | 0 | 357 |
+| `audit` | 263 | 68 | 2 | 0 | 333 |
+| `capacity` | 246 | 40 | 0 | 0 | 286 |
+| `gate` | 191 | 25 | 0 | 0 | 216 |
+| `count` | 205 | 10 | 0 | 0 | 215 |
+| `delete` | 205 | 9 | 0 | 0 | 214 |
+| `capabilities` | 201 | 7 | 0 | 0 | 208 |
+| `stats` | 194 | 12 | 0 | 0 | 206 |
+| `defer` | 181 | 8 | 5 | 0 | 194 |
+| `history` | 167 | 21 | 0 | 4 | 192 |
+| `help` | 152 | 35 | 0 | 0 | 187 |
+| `vcs-status` | 171 | 13 | 0 | 0 | 184 |
+| `agents` | 171 | 8 | 0 | 0 | 179 |
+| `epic` | 151 | 16 | 0 | 0 | 167 |
+| `init` | 140 | 11 | 2 | 0 | 153 |
+| `coordination` | 128 | 17 | 0 | 0 | 145 |
+| `changelog` | 130 | 10 | 0 | 0 | 140 |
+| `q` | 124 | 6 | 0 | 0 | 130 |
+| `scheduler` | 106 | 15 | 0 | 0 | 121 |
+| `lint` | 108 | 4 | 0 | 0 | 112 |
+| `graph` | 104 | 6 | 0 | 0 | 110 |
+| `stale` | 92 | 11 | 0 | 0 | 103 |
+| `status` | 92 | 11 | 0 | 0 | 103 |
+| `where` | 94 | 5 | 0 | 0 | 99 |
+| `version` | 86 | 7 | 0 | 0 | 93 |
+| `undefer` | 82 | 7 | 0 | 0 | 89 |
+| `info` | 81 | 7 | 0 | 0 | 88 |
+| `orphans` | 81 | 4 | 0 | 0 | 85 |
+| `schema` | 74 | 8 | 0 | 0 | 82 |
+| Everything else | 346 | 76 | 0 | 0 | 422 |
+| **Total** | 24,596 | 1,389 | 124 | 19 | 26,128 |
 
-Each of these prints JSON with `--json`, and text into a pipe or a file. `list`, `ready`, `blocked`, `search` and `show` have
-`--format json` and `--format toon` too, and `BR_OUTPUT_FORMAT=toon` works with all of them. Text at a terminal, where `br` draws panels
-and colors, isn't ported and ends with 97, also with `--no-color`. JSON, TOON, `--version` and `init` work there.
-
-arm64 and x86-64 answer the same cases: both programs come from one source (see [Files](#files)).
+JSON, TOON, CSV and text work where `br` has them, into a pipe and at a terminal, with its panels, tables, colors and Markdown. arm64 and
+x86-64 come from one source (see [Files](#files)).
 
 ### Global Flags
 
@@ -275,7 +308,7 @@ arm64 and x86-64 answer the same cases: both programs come from one source (see 
 | `--json` | JSON output |
 | `--no-db` | Answer from `issues.jsonl` alone |
 | `--quiet`, `-q`, `--no-color`, `--no-daemon` | As in `br` |
-| `--no-auto-import`, `--no-auto-flush`, `--allow-stale`, `--actor`, `--lock-timeout` | As in `br`, for the reads that are ported |
+| `--no-auto-import`, `--no-auto-flush`, `--allow-stale`, `--actor`, `--lock-timeout` | As in `br` |
 | `--verbose`, `-v` | The answer is the same, but `br` prints its log to standard error, and the port doesn't |
 | `--db PATH` | Another database, as in `br` |
 | `--now N` | The clock, in seconds since 1970. This one isn't in `br`: tests need it to get the same answer every time |
@@ -291,17 +324,18 @@ arm64 and x86-64 answer the same cases: both programs come from one source (see 
 
 ## Configuration
 
-The port reads the tracker that `br` made and has no settings of its own. It finds `.beads/` upwards from the working directory.
+The port works on the tracker that `br` made and has no settings of its own. It finds `.beads/` upwards from the working directory, also from
+a linked git worktree.
 
 | Source | Today |
 |---|---|
-| `config.yaml`, and the user's `~/.config/beads/config.yaml` | Read, in `br`'s order. YAML with a mistake ends with 97, and so do `no-db: true` with `show`, and `display: color: true` with text |
-| `BEADS_DIR`, `BEADS_DB`, `BEADS_JSONL`, `BD_ACTOR`, `BR_AGENT_NAME` | Read |
+| `config.yaml`, `metadata.json`, and the user's `~/.config/beads/config.yaml` | Read, in `br`'s order. A mistake in the YAML gives `br`'s error |
+| `BEADS_DIR`, `BEADS_DB`, `BD_DB`, `BEADS_JSONL`, `BD_ACTOR`, `BR_AGENT_NAME` and the others of `br` | Read |
 | A `redirect` in `.beads/` | Followed |
-| `policy.yaml` | Status 97 |
-| `routes.jsonl` | Status 97 with `show`, `comments` and `dep` |
-| Any `FSQLITE_*` variable | Status 97 |
+| `policy.yaml` | Read: states, transitions, limits, reasons, bypasses |
+| `routes.jsonl` | Read. Some forms of the commands that work on an issue of another project end with 97 |
 | `BR_OUTPUT_FORMAT`, `TOON_DEFAULT_FORMAT`, `TOON_STATS` | Read |
+| Any `FSQLITE_*` variable | Status 97. They are for `br`'s database engine |
 | `RUST_LOG` | Not read. `br` prints its log to standard error with `info` or `debug`, and the port doesn't |
 
 ---
@@ -335,7 +369,7 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 └──────────────────────────────────────────────────────────────┘
         kernels: kern.S  text.S  find.S  sha256.S  shablock.S  order.S
         system:  rt.S, the only file that makes system calls
-        writes:  btree.S  commit.S  export.S  file.S  tables.S  newdb.S (so far only for init)
+        writes:  write.S  tables.S  btree.S  commit.S  export.S  import.S  file.S  newdb.S
 ```
 
 ### Files
@@ -347,7 +381,7 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 | `br/tools/calls.py` | Finds registers that a call destroys while they are still needed, and stops the build |
 | `br/x86-64/` | What is written by hand for x86-64: `rt`, `kern`, `text` and `shablock`. The other three files there are older, and aren't built |
 | `br/include/layout.h`, `br/include/api.h` | Struct offsets, and every function that one module offers another |
-| `br/include/handlers.h` | The list of commands with ported forms |
+| `br/include/handlers.h` | The list of commands and their handlers |
 | `br/include/line.h` | The commands of `br` and their options, for `line.S` |
 | `br/build.sh` | Assembles and links all targets |
 | `br/test/` | Smoke test, case counter, kernel tests, benchmark |
@@ -357,9 +391,12 @@ The port reads the tracker that `br` made and has no settings of its own. It fin
 
 | Guard | How |
 |---|---|
-| Your tracker isn't changed | `init` is the only command that writes, and it makes a new tracker, or with `--force` does what `br init --force` does. No other command that writes is ported. Reads print to standard output and standard error, and map files read-only. A few of the database's side files are opened for writing, as `br` does, and nothing is written to them |
-| A stale database doesn't answer | `store_ready` checks for unimported and unflushed changes as `br` does, and returns `NOT_MINE` if `br` would import first |
-| A commit during a read is noticed | `store_unchanged` checks again before the answer goes out |
+| A write is whole or not at all | `commit.S` writes the complete new database beside the old one, syncs it, and puts it in place by a rename, so that a crash leaves the old state or the new one. `sync --merge` writes several files, and a crash between them [can lose changes](#known-wrong-answers) |
+| `br` and the port can work side by side | The port takes the locks that `br` takes, in its order |
+| Nothing is touched before it is sure | A handler that has to refuse does so before it writes, creates, renames or locks anything |
+| `issues.jsonl` isn't overwritten blindly | The same checks as `br`'s before an export: conflict markers, issues that only the file has, a file that is newer |
+| A stale database doesn't answer | Changes in `issues.jsonl` are imported first, as `br` does |
+| A commit during a read is noticed | The command looks again before the answer goes out, and starts anew if it has to |
 | Nothing half-done is printed | The answer is collected in memory and written at the end |
 | Memory | One arena, nothing freed, gone when the process ends |
 
@@ -382,18 +419,23 @@ The tests:
 | Test | What it does |
 |---|---|
 | `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error |
+| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has 6,640 such lines: odd files, settings, locks, permissions, older databases |
+| `md_fuzz.py`, `yaml_fuzz.py`, `regex_fuzz.py`, `fuzz_reader.py`, `accept_fuzz.py` in `br/test/` | Random Markdown, YAML, patterns and lines of `issues.jsonl`, against `br` |
 | `br/test/a2x_test.py` | Runs each instruction line of the modules on random states, as arm64 and as translated for x86-64, and compares them |
 | `br/test/kernels.c` | Kernels on random texts, against beads_rattle's own functions. Each text ends right before an unreadable page, so a read past the end is a crash |
 | `br/test/kern.c` | Kernels against a plain C version of each, with unreadable pages on both sides |
 | `br/test/plain.c` | Widths, wrapping and SHA-256 against beads_rattle and the system |
 | `br/test/toon.c` | TOON of JSON texts, to compare with another encoder |
-| `btree.c`, `commit.c`, `export.c`, `file.c`, `tables.c`, `newdb.c`, `sys.c` in `br/test/` | The parts for writing. Of the commands only `init` uses some of them yet |
+| `btree.c`, `commit.c`, `export.c`, `file.c`, `tables.c`, `newdb.c`, `sys.c` in `br/test/` | The parts for writing |
 | `dates.c`, `jsonv.c` in `br/test/` | Dates as people type them, and JSON values, against libc and `br` |
 | `br/test/smoke.sh` | The program works alone, in an empty folder |
 | `br/test/bench.py` | Times both programs, only where their status, output and standard error are equal |
 
 **Two of the 26,130 cases test nothing.** They have a word that the test harness doesn't know, so it stops before it starts any program.
 `native.py` leaves them out, so it counts 26,128.
+
+**What was run where.** The full count ran on Linux, x86-64 on a real processor and arm64 under qemu. The Mac program for Apple silicon comes
+from the same source but for its system calls, and only samples were run there. The Intel Mac program was only built.
 
 **You can't run the whole count from this repository alone.** `native.py` needs a checkout of
 [beads_rattle](https://github.com/Dicklesworthstone/beads_rattle) for the cases, and the `cases.py` of the `porting-to-rattle` skill, which
@@ -406,17 +448,12 @@ isn't public. `kernels.c` and `plain.c` need a library made from beads_rattle's 
 
 ### `br: this port doesn't do that yet`
 
-The command, an option, or something in the tracker isn't ported. Run the same line with the real `br`. To see which part it is, start from
-the plain command and add options one at a time.
-
-### It works in a pipe and not at a terminal
-
-Text output at a terminal isn't ported. Add `--json`, or pipe it: `$ASM ready | cat`.
+Something in the tracker or its surroundings isn't ported: a damaged or very old database, a setting of the database engine, a file with
+unusual permissions. Nothing was changed. Run the same line with the real `br`.
 
 ### It works with `--no-db` and not without
 
-`br` would probably import or repair something before it answers, for instance after `issues.jsonl` changed. The port can't do that yet. Run
-any `br` command once, and try again.
+Then it is the database that the port can't take as it is. `br doctor`, of the real `br`, says what is wrong with it.
 
 ### `ld.lld` or `llvm-mc` is missing
 
@@ -438,15 +475,32 @@ both outputs, and a tracker that shows it, if you can make one without private d
 
 | Missing today | Notes |
 |---|---|
-| **Every write but `init`** | `create`, `update`, `close`, `comments add`, `sync` and the rest |
-| **Most commands** | `br` has 101. See [Commands](#commands) |
-| **Intel Macs** | The program is built, and has never been run |
-| **Windows** | Planned, not started |
-| **Text at a terminal** | Panels, tables and colors. Pipe the output, or use `--json` |
-| **CSV output** | `--format csv` |
-| **Error messages of `br`** | Wrong command lines get `br`'s message. Many other failing calls still end with 97 |
+| **Damaged databases** | About 110 of the 124 missing cases: a damaged page, or a damaged side file of the database engine |
+| **States of real trackers** | A database of schema 13 to 18, which older releases of `br` made, ends with 97 on every ordinary command, where `br` migrates it. Of 94 trackers in use 11 had one |
+| **`doctor` in full** | Of 376 answers of `doctor` on copies of the same 94 trackers 82 ended with 97, and 28 lacked a line that `br`'s database engine prints to standard error |
+| **Other projects' trackers** | Some commands with ids that `routes.jsonl` sends elsewhere, and `create` with links to other projects |
 | **The log of `br`** | `-v`, `RUST_LOG=info` and `RUST_LOG=debug` print nothing here |
+| **Windows** | Being written. Nothing of it is in this tree yet |
+| **Intel Macs** | The program is built, and has never been run |
 | **Older processors** | No fallback without the extensions in [Processors](#processors) |
+
+### Known Wrong Answers
+
+These were found beside a live `br` after the count, and stand in the source at `16971e2`. Repairs are written and not in this tree yet.
+Those that can touch your data come first.
+
+| Where | `br` | This port |
+|---|---|---|
+| `sync --merge`, killed while it writes | Not measured in the same way | At 9 of 70 points of interruption the other side's changes were lost without a word |
+| `sync --reconcile` with `beads.db` gone and changes still in its `-wal` | Refuses with 6 | Goes on, and drops the `-wal` |
+| `sync --import-only`, `config delete`, `query save` with `beads.db` gone | Keep the leftover `-wal` and `-shm` in `.br_recovery/` | Delete them |
+| `--no-db sync --merge` and `--no-db sync --reconcile` beside a database of an older schema | Refuse with 2 | Write |
+| `doctor migrate-schema heal` where the index of the `-wal` is lost | Says that the database is busy, and changes nothing | Rebuilds from `issues.jsonl`. The old database stays in `.br_recovery/` |
+| A new database in a folder with a long name, no prefix set anywhere | Shortens the name: `myt` | Takes all of it: `mytracker` |
+| `create` in a tracker that names no prefix | Takes that of the first issue in `issues.jsonl` | Takes that of the first issue in the database, or refuses |
+| `--db PATH init` | Makes `./.beads/beads.db`, with the locks beside PATH | Leaves a lock file in another folder in 20 of 224 combinations |
+| Reads beside a database with a damaged page | Fails, or answers from what is left, by its own rules | Another answer or status in about 100 of 2,847 lines |
+| Dates that another program wrote in another form, such as `2025-03-01 23:00:00` | Sorted as text | Sorted by time |
 
 ### Known Differences
 
@@ -455,9 +509,11 @@ Everywhere else, what isn't ported ends with 97. In these places the port answer
 | Where | `br` | This port |
 |---|---|---|
 | `-v`, `RUST_LOG=info`, `RUST_LOG=debug` | Prints its log to standard error | Prints nothing there |
-| A wrong command line, with standard error at a terminal | The message in color | The same message without color |
-| `init` at a terminal | A panel as wide as the window | The panel is always made for 80 columns |
-| `init`, beside the new database | Leaves the side files of its database engine | Leaves none. `br` makes them when it opens the database |
+| A write, beside the database | Leaves the side files and receipts of its database engine | Leaves none of them. `br` makes what it needs when it opens the database |
+| A write whose text can't be printed, such as into a closed pipe | Has changed the database, and exports the change with the next command | Has exported it already |
+| `issue_prefix` and `prefix` both in one settings file | Takes one of them by chance | Takes `issue_prefix` |
+| An id that `routes.jsonl` sends to a folder that is gone | Names the folder in the error with its `..` | Names it without |
+| `upgrade` | Asks for releases of beads_rust | Asks for releases of this repository. There are none yet |
 
 ---
 
@@ -465,7 +521,9 @@ Everywhere else, what isn't ported ends with 97. In these places the port answer
 
 ### Q: Can I use this instead of `br` today?
 
-No. It can't create or change an issue, and most commands end with 97.
+Not for issues that matter to you. It reads and writes the same files as `br`, and refuses what it isn't sure of. But it is young, it has
+been tested only by the agents that wrote it, it still meets trackers that it can't take, and some of its answers are
+[known to be wrong](#known-wrong-answers).
 
 ### Q: Why assembly, and not better Rust?
 
@@ -480,7 +538,8 @@ cases and nothing beyond them.
 
 ### Q: Why status 97 instead of calling the real `br`?
 
-A program that quietly calls another one looks complete while it isn't. With 97 the gaps are countable, and so is the progress.
+A program that quietly calls another one looks complete while it isn't. With 97 the gaps are countable, and so is the progress. The programs
+that it starts are those that `br` starts too: `git`, `curl` and your editor.
 
 ### Q: Who writes the assembly?
 
@@ -502,7 +561,7 @@ The open work is tracked in this repository's own `.beads/`, with the released `
 
 ```bash
 br ready --json          # what can be worked on
-br show fta-k3a          # one gap, with the cases that have to become native
+br show fta-fyk.7.2      # one of them: the cases run on macOS
 ```
 
 ---
