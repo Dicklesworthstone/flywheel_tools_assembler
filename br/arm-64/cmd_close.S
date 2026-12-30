@@ -10,6 +10,7 @@
 #include "hold.h"
 #include "panel.h"
 #include "capacity.h"
+#include "closeq.h"
 
 #define CL_MOST_TEXT     10485760
 
@@ -3204,6 +3205,57 @@ cl_check_close_phase_a:
     ldp x29, x30, [sp]
     add sp, sp, #400
     ret
+
+// int64_t close_weighed(const CLOSEQ *question): `close_policy` alone, for one issue (closeq.h)
+FN(close_weighed)
+    sub sp, sp, #320
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..223]  = POLICY_MOVE_CTX (192B)
+    // [sp, #224..295] = POLICY_CLOSE_CTX (72B)
+    mov x19, x0
+    ldr x0, [x19, #KQ_ISSUE]
+    ADDR x1, cl_s_closed
+    mov x2, #6
+    add x3, sp, #32
+    mov x4, #0
+    bl cl_fill_move_ctx
+    cbnz x0, 8f
+    add x20, sp, #224
+    add x9, sp, #32
+    str x9, [x20, #PLC_MOVE]
+    ldp x9, x10, [x19, #KQ_REASON]
+    stp x9, x10, [x20, #PLC_REASON]
+    ldp x9, x10, [x19, #KQ_ACTOR]
+    stp x9, x10, [x20, #PLC_ACTOR]
+    ldr x0, [x19, #KQ_DB]
+    ldr x1, [x19, #KQ_ISSUE]
+    add x1, x1, #I_ID
+    add x2, x20, #PLC_IP_ACTOR
+    bl cl_find_in_progress_actor
+    cbnz x0, 8f
+    ldr x0, [x19, #KQ_SET]
+    ldr x1, [x19, #KQ_ISSUE]
+    add x1, x1, #I_ID
+    add x2, x20, #PLC_DEF_DEPS
+    add x3, x20, #PLC_NDEF_DEPS
+    bl cl_collect_deferred_deps
+    ldr x0, [x19, #KQ_POLICY]
+    mov x1, x20
+    ldr x2, [x19, #KQ_WORDS]
+    cbz x2, 1f
+    bl SYM(policy_close_words)
+    b 9f
+1:  mov x3, #0
+    bl SYM(policy_check_close)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #320
+    ret
+END(close_weighed)
 
 // cl_join_passed({STR*, u64} *first, const {STR*, u64} *second): the gates of both, and behind them the messages of both, become `first`
 .p2align 2

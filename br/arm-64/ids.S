@@ -725,10 +725,38 @@ FN(id_hash_number)
     ret
 END(id_hash_number)
 
+// id_try(x0 = number, x1 = address of { u64, STR *out, buffer, length of its front }; id_make_hash's registers)
+//   -> 0 if that id is free (*out has it), 1 if it's taken
+.p2align 2
+id_try:
+    stp x29, x30, [sp, #-16]!
+    mov x23, x1
+    mov x1, x27                     // cur_len
+    ldp x21, x22, [x23, #16]
+    add x2, x21, x22
+    bl SYM(id_base36_digits)
+    add x9, x22, x27
+    strb wzr, [x21, x9]
+    mov x0, x19
+    mov x1, x21
+    add x2, x22, x27
+    bl id_set_has
+    tbz x0, #63, 1f
+    ldr x9, [x23, #8]
+    add x10, x22, x27
+    stp x21, x10, [x9]
+    mov x0, #0
+    b 2f
+1:  mov x0, #1
+2:  ldp x29, x30, [sp], #16
+    ret
+
 // int64_t id_make_hash(const SET *set, const ID_SPEC *spec, STR *out):
 // Generates a collision-free hash ID per S17.2-S17.6 (create.rt::hashed_id_sized).
+// IDS_MIN_LEN is the length to begin with, IDS_MAX_LEN the longest one: both count as they are, 0 too.
+// Where all of them are taken, br leaves the slug out, and at last it takes twelve digits.
 // Lazily computes SHA-256 for nonces 0..9 as needed so uncollided creates run only 1 hash.
-// Returns 0 on success (*out set, NUL-terminated), 1 if all lengths/nonces collide, NOT_MINE if prefix empty/invalid.
+// Returns 0 on success (*out set, NUL-terminated), 1 if everything collides, NOT_MINE if prefix empty/invalid.
 FN(id_make_hash)
     sub sp, sp, #240
     stp x29, x30, [sp]
@@ -775,21 +803,10 @@ FN(id_make_hash)
     bl SYM(id_slug_format)
     ldp x23, x24, [sp, #112]        // slug.p, slug.n
 
-    // 3. Determine [start_len, end_len]
+    // 3. [start_len, end_len]
+.imh_front:
     ldr w25, [x20, #IDS_MIN_LEN]
-    cbnz w25, 4f
-    mov x0, #0
-    cbz x19, 35f
-    ldr x0, [x19, #S_COUNT]
-35: bl SYM(id_size_for)
-    mov x25, x0                     // start_len
-4:  ldr w26, [x20, #IDS_MAX_LEN]
-    cbnz w26, 5f
-    mov x26, #8                     // default max_len = 8
-5:  cmp x26, #254
-    b.hi .imh_fail
-    cmp x26, x25
-    b.lo .imh_exhausted
+    ldr w26, [x20, #IDS_MAX_LEN]
 
     // 4. Build front = prefix + "-" + (slug ? slug + "-" : "") inside reusable candidate buffer
     add x9, x22, #1                 // pfx + '-'
@@ -798,7 +815,7 @@ FN(id_make_hash)
     add x9, x9, #1                  // slug + '-'
 6:  str x9, [sp, #232]              // front_len
     add x0, x9, x26
-    add x0, x0, #2                  // front + max_len + NUL
+    add x0, x0, #14                 // front + max_len (12 at least) + NUL
     bl SYM(arena_alloc)
     str x0, [sp, #224]              // cand_buf
     mov x10, #0
@@ -827,8 +844,6 @@ FN(id_make_hash)
     // 5. Probe size in [x25..x26], nonce in [0..9]
     mov x27, x25                    // cur_len
 .imh_len_loop:
-    cmp x27, x26
-    b.hi .imh_exhausted
     mov x28, #0                     // nonce = 0..9
 .imh_nonce_loop:
     cmp x28, #10
@@ -854,32 +869,40 @@ FN(id_make_hash)
     str x9, [sp, #208]
 7:  add x9, sp, #128
     ldr x0, [x9, x28, lsl #3]       // hash number
-    mov x1, x27                     // cur_len
-    ldr x21, [sp, #224]             // cand_buf
-    ldr x22, [sp, #232]             // front_len
-    add x2, x21, x22
-    bl SYM(id_base36_digits)
-    add x23, x22, x27               // cand_len
-    strb wzr, [x21, x23]
-
-    mov x0, x19
-    mov x1, x21
-    mov x2, x23
-    bl id_set_has
-    tbz x0, #63, 8f                 // collision -> try next nonce
-    // Free candidate found!
-    ldr x9, [sp, #216]
-    stp x21, x23, [x9]
-    mov x0, #0
-    b .imh_ret
-8:  add x28, x28, #1
+    add x1, sp, #208
+    bl id_try
+    cbz x0, .imh_ret
+    add x28, x28, #1
     b .imh_nonce_loop
 
 .imh_next_len:
+    cmp x27, x26
+    b.hs .imh_exhausted
     add x27, x27, #1
     b .imh_len_loop
 
 .imh_exhausted:
+    ldr x9, [sp, #120]
+    cbz x9, 81f
+    stp xzr, xzr, [sp, #112]        // the same again without the slug
+    mov x23, #0
+    mov x24, #0
+    ldp x21, x22, [sp, #96]
+    b .imh_front
+81: mov x27, #12                    // a longer one than all others
+    mov x28, #0
+82: add x0, x20, #IDS_TITLE
+    add x1, x20, #IDS_DESC
+    add x2, x20, #IDS_ACTOR
+    add x3, x20, #IDS_NOW
+    mov x4, x28
+    bl SYM(id_hash_number)
+    add x1, sp, #208
+    bl id_try
+    cbz x0, .imh_ret
+    add x28, x28, #1
+    cmp x28, #2000
+    b.ls 82b
     mov x0, #1
     b .imh_ret
 .imh_fail:

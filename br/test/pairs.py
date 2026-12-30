@@ -70,6 +70,7 @@ LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")   
 STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
 HASH = re.compile(r'("(?:content_hash|plan_sha256|receipt_id|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 |plan changed: expected 0{64}, current )[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
 ENTRY = re.compile(r"\bint-[0-9a-f]{16}\b")                                        # an audit entry's id is random
+UNSTORED = re.compile(r"(?<![0-9A-Za-z_-])zz-[0-9a-z]+(?![0-9A-Za-z_-])")
 AGE = re.compile(r"\bage: \d{5,}m|\bage_minutes=\d{5,}|(?<=age_minutes\":)\d{5,}")                                            # so old that the minute may pass between the two programs
 WRITTEN = re.compile(r'("jsonl_content_hash":\s*")[0-9a-f]{64}')                # behind a command that has written its own time into the file; the file is compared
 DB_HASH = re.compile(r'("path":"[^"]*\.db(?:-wal-cert(?:-head)?|-fsqlite-ns-use|\.fsqlite-migration-state)?","op":"[^"]*","before_hash":")[^"]*(","after_hash":")[^"]*')     # over the times in a database; its rows are compared
@@ -153,7 +154,7 @@ def new_ids(left, given):
             pass
     for db in (left["db"] or {}, *(v for v in left["more"].values() if isinstance(v, dict))):
         titles |= {row[1]: row[3] for row in db.get("issues", [])}
-    made = sorted((title, id) for id, title in titles.items() if re.search(r"-[0-9a-z]{3,}$", str(id)) and id not in given)
+    made = sorted((title, id) for id, title in titles.items() if re.search(r"-[0-9a-z]{%d,}$" % (1 if re.search("hash.length", given, re.I) else 3), str(id)) and id not in given)
     return {id: f"NEW{n}of{len(id)}" for n, (_, id) in enumerate(made, 1)}
 
 
@@ -359,7 +360,12 @@ def compare(port, words, base):
         for name, all_so in others.items():                                     # two runs of doctor have one name then, and br's order of them is chance
             left[side]["more"] |= {name + "'" * i: content for i, content in enumerate(sorted(all_so, key=repr))}
         (base / "at").rename(base / side)
-        if names := new_ids(left[side], repr((text, later, words))):
+        given = repr((text, later, words))
+        names = new_ids(left[side], given)
+        if "--dry-run" in rest:                                                 # it says ids that no tracker has
+            loose = set(UNSTORED.findall(repr((said[side], left[side]["last-touched"])))) - set(names)
+            names |= {id: f"DRYof{len(id)}" for id in sorted(loose, key=len, reverse=True) if id not in given}
+        if names:
             said[side], left[side] = renamed(said[side], names), renamed(left[side], names)
             left[side]["issues.jsonl"] = "\n".join(sorted((left[side]["issues.jsonl"] or "").splitlines()))
             for db in (left[side]["db"] or {}, *(v for v in left[side]["more"].values() if isinstance(v, dict))):

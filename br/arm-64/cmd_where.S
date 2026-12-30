@@ -1339,7 +1339,12 @@ END(config_is_refused)
 FN(config_refused)
     stp x29, x30, [sp, #-96]!
     mov x29, sp
-    // [sp, #16] = STR, [sp, #32] = STR[3]
+    // [sp, #16] = STR, [sp, #32] = STR[3], [sp, #88] = SETUP *
+    str x0, [sp, #88]
+    mov x0, #0
+    bl SYM(setup_config_fault)      // what the settings have against it comes first
+    cbnz x0, 9f
+    ldr x0, [sp, #88]
     add x1, sp, #16
     bl SYM(config_is_refused)
     cmp x0, #1

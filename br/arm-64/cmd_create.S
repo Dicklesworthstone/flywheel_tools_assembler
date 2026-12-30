@@ -43,6 +43,7 @@
 #define IDS_FLAGS       104
 #define IDS_SIZE        112
 #define IDS_FLAG_RAW_PREFIX 1
+#define LEN_TOO_MUCH    65536   // `br` can't write so many digits
 
 // ID_RES struct offsets (matching ids.S, 48 bytes)
 #define IDR_ID          0
@@ -189,7 +190,8 @@
 #define CC_IMPORT_EMPTY 424     // u64 (1 if markdown file had 0 issues)
 #define CC_POLICY       432     // POLICY * (loaded inside write_run callback)
 #define CC_PROB_P12     448     // u64 (max_collision_prob scaled by 10^12, default 250_000_000_000)
-#define CC_HASH_SEEN    456     // u64 (bit 0=min_hash_length, 1=max_hash_length, 2=max_collision_prob)
+#define CC_HASH_SEEN    456     // u64 (bit 0=min_hash_length, 1=max_hash_length, 2=max_collision_prob, 3=CC_PROB_P12 is less than what was said;
+                                //      4..8: a row of the table `config` has min, max, prob, default_priority, default_type)
 #define CC_WARNS        464     // the soft limits of workflow.capacity that were reached
 #define CC_NWARNS       472     // u64
 #define CC_SIZE         480
@@ -232,6 +234,7 @@
 #define VE_FIELD        0
 #define VE_MSG          8
 #define VE_SIZE         24
+#define VE_MOST         32
 
 RODATA
 c_env_rust_log:     .asciz "RUST_LOG="
@@ -245,17 +248,16 @@ c_dot_cstr:         .asciz "."
 c_ck_def_prio:      .asciz "default_priority"
 c_ck_def_type:      .asciz "default_type"
 c_ck_min_hash:      .asciz "min_hash_length"
-c_ck_min_hash_d:    .asciz "min-hash-length"
 c_ck_max_hash:      .asciz "max_hash_length"
-c_ck_max_hash_d:    .asciz "max-hash-length"
 c_ck_max_prob:      .asciz "max_collision_prob"
-c_ck_max_prob_d:    .asciz "max-collision-prob"
 c_ck_issue_pfx:     .asciz "issue_prefix"
-c_ck_issue_pfx_d:   .asciz "issue-prefix"
 c_ck_prefix:        .asciz "prefix"
 
 .p2align 3
 c_c_p12:            .quad 1000000000000
+c_s_nan:            .ascii "nan"
+c_s_infinity:       .ascii "infinity"
+    .p2align 3
 c_c_def_prob:       .quad 250000000000
 c_c_scale:          .quad 1000000000000000000
 c_c_r_lim:          .quad 62500000000000000
@@ -318,6 +320,7 @@ c_s_table:          .ascii "table"
 c_s_cap_exempts:    .ascii "capacity_exemptions"
 
 // Field names (C strings for errors.S)
+c_f_id:             .asciz "id"
 c_f_title:          .asciz "title"
 c_f_description:    .asciz "description"
 c_f_desc_file:      .asciz "description_file"
@@ -344,6 +347,8 @@ c_k_errors:         .asciz "errors"
 
 // Exact br 0.7.6 error & warning messages
 TEXT_LIT c_e_empty,         "cannot be empty"
+TEXT_LIT c_e_id_105,        "exceeds 105 characters"
+TEXT_LIT c_e_id_form,       "invalid format (expected prefix-hash)"
 TEXT_LIT c_e_500,           "exceeds 500 characters"
 TEXT_LIT c_e_nul,           "cannot contain NUL bytes"
 TEXT_LIT c_e_st50,          "custom status exceeds 50 characters"
@@ -376,6 +381,7 @@ TEXT_LIT c_e_actx_fj1,      "agent-context: JSON parse failed for "
 TEXT_LIT c_e_actx_fy1,      "agent-context: YAML parse failed for "
 TEXT_LIT c_e_actx_fy2,      "agent-context: YAML to JSON conversion failed for "
 TEXT_LIT c_e_actx_utf8,     "stream did not contain valid UTF-8"
+TEXT_LIT c_e_ve_one,        "Validation failed: "
 TEXT_LIT c_e_ve_open,       "Validation errors: ["
 TEXT_LIT c_e_ve_sep,        ", "
 TEXT_LIT c_e_ve_item1,      "ValidationError { field: "
@@ -476,8 +482,6 @@ TEXT_LIT c_e_md_none,       "failed to create any issues from "
 TEXT_LIT c_e_md_fail_empty, "\xe2\x9c\x97 Failed to create issue: title cannot be empty\n"
 TEXT_LIT c_e_md_fail_cr,    "\xe2\x9c\x97 Failed to create "
 TEXT_LIT c_e_md_fail_par,   "\xe2\x9c\x97 Failed to resolve parent for "
-TEXT_LIT c_e_md_fail_tp50,  "Validation failed: issue_type: custom issue type exceeds 50 characters\n"
-TEXT_LIT c_e_md_fail_t500,  "Validation failed: title: exceeds 500 characters\n"
 TEXT_LIT c_e_md_nf,         "Issue not found: "
 TEXT_LIT c_e_md_utf8,       "markdown must be valid UTF-8: "
 TEXT_LIT c_e_md_amb1,       "Ambiguous ID '"
@@ -1284,7 +1288,7 @@ c_norm_status:
     ldp x29, x30, [sp], #16
     ret
 
-// c_parse_hash_len(x0 = p, x1 = n, x2 = default_val) -> x0 = parsed u64 in 1..254 or default_val.
+// c_parse_hash_len(x0 = p, x1 = n, x2 = default_val) -> x0 = a whole number as Rust's usize takes it, LEN_TOO_MUCH if it is more, or default_val
 .p2align 2
 c_parse_hash_len:
     stp x29, x30, [sp, #-48]!
@@ -1296,35 +1300,40 @@ c_parse_hash_len:
     bl c_trim_utf8
     ldp x9, x10, [sp, #32]
     cbz x10, 9f
-    mov x11, #0                     // acc
-    mov x12, #0                     // i
+    ldrb w14, [x9]
+    cmp w14, #'+'
+    b.ne 1f
+    add x9, x9, #1
+    sub x10, x10, #1
+    cbz x10, 9f
+1:  mov x11, #0                     // acc
     mov x13, #10
-1:  cmp x12, x10
-    b.hs 2f
-    ldrb w14, [x9, x12]
+2:  cbz x10, 3f
+    sub x10, x10, #1
+    ldrb w14, [x9], #1
     sub w14, w14, #'0'
     cmp w14, #9
     b.hi 9f
-    cmp x11, #255
-    b.hs 15f
+    umulh x12, x11, x13
+    cbnz x12, 9f                    // beyond 64 bits it is no number
+    mul x11, x11, x13
     uxtw x14, w14
-    madd x11, x11, x13, x14
-    cmp x11, #255
-    b.ls 15f
-    mov x11, #255
-15: add x12, x12, #1
-    b 1b
-2:  cbz x11, 9f
-    cmp x11, #254
-    b.hi 9f
-    mov x0, x11
+    add x12, x11, x14
+    cmp x12, x11
+    b.lo 9f
+    mov x11, x12
+    b 2b
+3:  mov x0, x11
+    mov x9, #LEN_TOO_MUCH
+    cmp x0, x9
+    csel x0, x0, x9, ls
     b 10f
 9:  mov x0, x19
 10: ldr x19, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
 
-// c_parse_prob_p12(x0 = p, x1 = n, x2 = uint64_t *out) -> x0 = 1 if valid, 0 if invalid.
+// c_parse_prob_p12(x0 = p, x1 = n, x2 = uint64_t *out) -> x0 = 1 if valid, 3 if it is a little more than *out, 0 if invalid.
 // Matches setup_more.rt::parse_prob_p12 (decimal + optional scientific exponent).
 .p2align 2
 c_parse_prob_p12:
@@ -1380,7 +1389,7 @@ c_parse_prob_p12:
     add x9, x9, #1
     b 5b
 6:  add x13, x11, x12
-    cbz x13, .cp12_bad              // no digits in mantissa
+    cbz x13, 30f                    // no digits in mantissa
     mov x14, x9                     // mant_end
     mov x15, #0                     // signed_exp = 0
     cmp x9, x21
@@ -1437,6 +1446,7 @@ c_parse_prob_p12:
     sub x0, x0, #1                  // pos (signed)
     mov x1, #0                      // whole_one
     mov x2, #0                      // frac_acc
+    mov x7, #0                      // more behind the twelfth place
     ADDR x3, c_pow10_12
     ADDR x4, c_c_p12
     ldr x4, [x4]                    // P12
@@ -1471,8 +1481,9 @@ c_parse_prob_p12:
     mov x1, #1
     b 18f
 17: // pos < -12: if whole_one && d != 0 -> > 1.0
-    cbz x1, 18f
-    cbnz x10, .cp12_over
+    cbz x10, 18f
+    cbnz x1, .cp12_over
+    mov x7, #2
 18: sub x0, x0, #1
     b 14b
 20: cbz x1, 21f
@@ -1481,11 +1492,39 @@ c_parse_prob_p12:
     mov x0, #1
     b .cp12_ret
 21: str x2, [x19]
-    mov x0, #1
+    add x0, x7, #1
     b .cp12_ret
 .cp12_over:
     add x4, x4, #1
     str x4, [x19]                   // P12 + 1 (> 1.0)
+    mov x0, #1
+    b .cp12_ret
+30: // `inf`, `infinity` and `nan`, in any case, are numbers, too
+    sub x1, x21, x23
+    add x0, x20, x23
+    ADDR x2, c_s_nan
+    mov x3, #3
+    cmp x1, #3
+    b.eq 31f
+    cmp x1, #8
+    b.ne .cp12_bad
+    ADDR x2, c_s_infinity
+    mov x3, #8
+    bl c_str_eq_ci_lit
+    cbz x0, .cp12_bad
+    b 32f
+31: bl c_str_eq_ci_lit
+    cbnz x0, 33f                    // no chance is below it
+    mov x1, #3
+    add x0, x20, x23
+    ADDR x2, c_s_infinity
+    mov x3, #3
+    bl c_str_eq_ci_lit
+    cbz x0, .cp12_bad
+32: ADDR x4, c_c_p12
+    ldr x4, [x4]
+    cbz x22, .cp12_over
+33: str xzr, [x19]
     mov x0, #1
     b .cp12_ret
 .cp12_bad:
@@ -1630,10 +1669,10 @@ c_prob_at_len:
     ldp x29, x30, [sp], #80
     ret
 
-// c_optimal_hash_len(x0 = count, x1 = min_len, x2 = max_len, x3 = prob_p12) -> x0 = optimal len.
+// c_len_for(x0 = count, x1 = min_len, x2 = max_len, x3 = prob_p12) -> x0 = optimal len.
 // Exact integer port of setup_more.rt::optimal_hash_len.
 .p2align 2
-c_optimal_hash_len:
+c_len_for:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1668,6 +1707,41 @@ c_optimal_hash_len:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// c_optimal_hash_len(x0 = count, x1 = const C_CTX *cc) -> x0 = how many digits a new id gets, or -1 if that isn't sure
+//   x19 cc  x20 count  x21 the answer
+.p2align 2
+c_optimal_hash_len:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x1
+    mov x20, x0
+    ldr w1, [x19, #CC_MIN_LEN]
+    ldr w2, [x19, #CC_MAX_LEN]
+    ldr x3, [x19, #CC_PROB_P12]
+    bl c_len_for
+    mov x21, x0
+    ldr x9, [x19, #CC_HASH_SEEN]
+    tbz x9, #3, 1f
+    mov x0, x20
+    ldr w1, [x19, #CC_MIN_LEN]
+    ldr w2, [x19, #CC_MAX_LEN]
+    ldr x3, [x19, #CC_PROB_P12]
+    add x3, x3, #1
+    bl c_len_for
+    cmp x0, x21
+    b.ne 2f
+1:  mov x9, #LEN_TOO_MUCH
+    cmp x21, x9
+    b.lo 3f
+2:  mov x21, #-1
+3:  mov x0, x21
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
 
 // c_non_wisp_count(x0 = const SET *set_or_0) -> x0 = count of non-wisp issues. Leaf.
@@ -1863,14 +1937,25 @@ c_append_warn:
     ldp x29, x30, [sp], #64
     ret
 
-// c_flush_warnings(x0 = C_CTX *cc): copies accumulated CC_WARN to g_ctx[CTX_NOTE].
+// c_flush_warnings(x0 = C_CTX *cc): what CC_WARN has goes to standard error, behind what stands there already
 .p2align 2
 c_flush_warnings:
-    ldp x1, x2, [x0, #CC_WARN_P]
-    cbz x2, 1f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ldr x9, [x0, #CC_WARN_N]
+    cbz x9, 1f
+    str xzr, [x0, #CC_WARN_N]
+    ldr x0, [x0, #CC_WARN_P]
+    mov x1, x9
     ADDR x9, SYM(g_ctx)
-    stp x1, x2, [x9, #CTX_NOTE]
-1:  ret
+    ldr x19, [x9, #CTX_OUT_LEN]
+    bl SYM(out_bytes)
+    mov x0, x19
+    bl SYM(out_as_note)
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
 
 // c_emit_val_errors(x0 = const VE *errs, x1 = uint64_t count) -> br exit status (4).
 // Mirrors cmd_update.S: single -> error_validation; multiple -> ValidationErrors with JSON errors array.
@@ -1894,23 +1979,12 @@ c_emit_val_errors:
     bl SYM(error_validation)
     b 99f
 
-10: // count >= 2: build message parts (6*count + 2) and JSON array parts (2*count + 2)
-    mov x9, #6
-    madd x0, x20, x9, xzr
-    add x0, x0, #4
-    lsl x0, x0, #4
-    bl SYM(arena_alloc)
-    mov x21, x0                     // msg_parts
+10: // JSON array parts (2*count + 2)
     lsl x0, x20, #1
     add x0, x0, #4
     lsl x0, x0, #4
     bl SYM(arena_alloc)
     mov x22, x0                     // json_parts
-
-    ADDR x9, c_e_ve_open
-    mov x10, #c_e_ve_open_len
-    stp x9, x10, [x21]
-    mov x23, #1                     // msg_n
     ADDR x9, c_j_lbrack
     mov x10, #1
     stp x9, x10, [x22]
@@ -1920,11 +1994,6 @@ c_emit_val_errors:
 11: cmp x25, x20
     b.hs 15f
     cbz x25, 12f
-    ADDR x9, c_e_ve_sep
-    mov x10, #c_e_ve_sep_len
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
     ADDR x9, c_j_comma
     mov x10, #1
     add x11, x22, x24, lsl #4
@@ -1932,43 +2001,6 @@ c_emit_val_errors:
     add x24, x24, #1
 12: mov x9, #VE_SIZE
     madd x26, x25, x9, x19          // &errs[i]
-
-    ADDR x9, c_e_ve_item1
-    mov x10, #c_e_ve_item1_len
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
-
-    ldr x0, [x26, #VE_FIELD]
-    bl c_c_len
-    mov x1, x0
-    ldr x0, [x26, #VE_FIELD]
-    add x2, sp, #80
-    bl SYM(err_debug_quote)
-    ldp x9, x10, [sp, #80]
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
-
-    ADDR x9, c_e_ve_item2
-    mov x10, #c_e_ve_item2_len
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
-
-    ldp x0, x1, [x26, #VE_MSG]
-    add x2, sp, #80
-    bl SYM(err_debug_quote)
-    ldp x9, x10, [sp, #80]
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
-
-    ADDR x9, c_e_ve_item3
-    mov x10, #c_e_ve_item3_len
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
 
     // JSON object {"field":...,"message":...}
     ldr x0, [x26, #VE_FIELD]
@@ -1997,11 +2029,7 @@ c_emit_val_errors:
     add x25, x25, #1
     b 11b
 
-15: ADDR x9, c_e_ve_close
-    mov x10, #c_e_ve_close_len
-    add x11, x21, x23, lsl #4
-    stp x9, x10, [x11]
-    add x23, x23, #1
+15:
     ADDR x9, c_j_rbrack
     mov x10, #1
     add x11, x22, x24, lsl #4
@@ -2021,9 +2049,13 @@ c_emit_val_errors:
     add x3, sp, #112                // ctx_obj
     bl SYM(err_ctx_object)
 
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #80
+    bl c_faults_text
     ADDR x0, c_ec_val_failed
-    mov x1, x21
-    mov x2, x23
+    add x1, sp, #80
+    mov x2, #1
     mov x3, #0
     add x4, sp, #112
     bl SYM(error_put)
@@ -2033,6 +2065,380 @@ c_emit_val_errors:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #144
+    ret
+
+// ---- a new issue is looked through as a whole, as `br` does before it stores one (S116.4)
+
+// c_bad(x2 = field (C text), x3, x4 = what is wrong; x20 the faults, x21 how many): one more
+c_bad:
+    mov x9, #VE_SIZE
+    madd x10, x21, x9, x20
+    str x2, [x10, #VE_FIELD]
+    stp x3, x4, [x10, #VE_MSG]
+    add x21, x21, #1
+    ret
+
+// c_nul_bad(x0 = const STR *text, x2 = field; x20, x21)
+.p2align 2
+c_nul_bad:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x2, [sp, #16]
+    ldp x0, x1, [x0]
+    cbz x1, 1f
+    bl c_has_nul
+    cbz x0, 1f
+    ldr x2, [sp, #16]
+    ADDR x3, c_e_nul
+    mov x4, #c_e_nul_len
+    bl c_bad
+1:  ldp x29, x30, [sp], #32
+    ret
+
+// c_name_bad(x0 = const STR *name, x2 = field; x20, x21): a name has 200 characters at most
+.p2align 2
+c_name_bad:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x2, [sp, #16]
+    bl c_nul_bad
+    ldr x9, [sp, #16]
+    ldp x0, x1, [x9]
+    cbz x1, 1f
+    bl c_char_count
+    cmp x0, #200
+    b.ls 1f
+    ldr x2, [sp, #24]
+    ADDR x3, c_e_200
+    mov x4, #c_e_200_len
+    bl c_bad
+1:  ldp x29, x30, [sp], #32
+    ret
+
+// c_whole(x0 = const ISSUE *iss, x1 = VE errs[VE_MOST], x2 = how many labels to look at) -> how many faults, in br's order
+//   x19 iss  x20 errs  x21 how many  x22 labels
+.p2align 2
+c_whole:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #0
+    mov x22, x2
+    ldr x9, [x19, #(I_ID + 8)]
+    cmp x9, #105
+    b.ls 1f
+    ADDR x2, c_f_id
+    ADDR x3, c_e_id_105
+    mov x4, #c_e_id_105_len
+    bl c_bad
+1:  ldp x0, x1, [x19, #I_ID]
+    bl SYM(id_is_right)
+    cbnz x0, 2f
+    ADDR x2, c_f_id
+    ADDR x3, c_e_id_form
+    mov x4, #c_e_id_form_len
+    bl c_bad
+2:  ldp x0, x1, [x19, #I_TITLE]
+    bl SYM(write_is_blank)
+    cbz x0, 3f
+    ADDR x2, c_f_title
+    ADDR x3, c_e_empty
+    mov x4, #c_e_empty_len
+    bl c_bad
+3:  ldp x0, x1, [x19, #I_TITLE]
+    bl c_char_count
+    cmp x0, #500
+    b.ls 4f
+    ADDR x2, c_f_title
+    ADDR x3, c_e_500
+    mov x4, #c_e_500_len
+    bl c_bad
+4:  add x0, x19, #I_TITLE
+    ADDR x2, c_f_title
+    bl c_nul_bad
+    add x0, x19, #I_DESCRIPTION
+    ADDR x2, c_f_description
+    bl c_nul_bad
+    add x0, x19, #I_DESIGN
+    ADDR x2, c_f_design
+    bl c_nul_bad
+    add x0, x19, #I_ACCEPTANCE
+    ADDR x2, c_f_ac
+    bl c_nul_bad
+    add x0, x19, #I_PREREQUISITES
+    ADDR x2, c_f_prereq
+    bl c_nul_bad
+    add x0, x19, #I_STATUS
+    ADDR x2, c_f_status
+    bl c_nul_bad
+    ldp x0, x1, [x19, #I_STATUS]
+    bl c_is_std_status
+    cbnz x0, 5f
+    ldp x0, x1, [x19, #I_STATUS]
+    bl c_char_count
+    cmp x0, #50
+    b.ls 5f
+    ADDR x2, c_f_status
+    ADDR x3, c_e_st50
+    mov x4, #c_e_st50_len
+    bl c_bad
+5:  add x0, x19, #I_TYPE
+    ADDR x2, c_f_issue_type
+    bl c_nul_bad
+    ldp x0, x1, [x19, #I_TYPE]
+    bl c_is_std_type
+    cbnz x0, 6f
+    ldp x0, x1, [x19, #I_TYPE]
+    bl c_char_count
+    cmp x0, #50
+    b.ls 6f
+    ADDR x2, c_f_issue_type
+    ADDR x3, c_e_tp50
+    mov x4, #c_e_tp50_len
+    bl c_bad
+6:  add x0, x19, #I_ASSIGNEE
+    ADDR x2, c_f_assignee
+    bl c_name_bad
+    add x0, x19, #I_OWNER
+    ADDR x2, c_f_owner
+    bl c_name_bad
+    add x0, x19, #I_CREATED_BY
+    ADDR x2, c_f_created_by
+    bl c_name_bad
+    add x0, x19, #I_EXTERNAL_REF
+    ADDR x2, c_f_ext_ref
+    bl c_nul_bad
+    ldr x9, [x19, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 8f
+    cmp x9, #200
+    b.ls 7f
+    ADDR x2, c_f_ext_ref
+    ADDR x3, c_e_200
+    mov x4, #c_e_200_len
+    bl c_bad
+7:  ldp x0, x1, [x19, #I_EXTERNAL_REF]
+    bl c_has_white
+    cbz x0, 8f
+    ADDR x2, c_f_ext_ref
+    ADDR x3, c_e_ext_ws
+    mov x4, #c_e_ext_ws_len
+    bl c_bad
+8:  cmp x22, #64
+    b.ls 9f
+    ADDR x2, c_f_labels
+    ADDR x3, c_e_lbl_64
+    mov x4, #c_e_lbl_64_len
+    bl c_bad
+9:  ldr w9, [x19, #I_BITS]
+    tst w9, #IB_MINUTES
+    b.eq 12f
+    ldr x9, [x19, #I_MINUTES]
+    tbz x9, #63, 11f
+    ADDR x2, c_f_est_mins
+    ADDR x3, c_e_est_neg
+    mov x4, #c_e_est_neg_len
+    bl c_bad
+    b 12f
+11: movz x10, #0x0688
+    movk x10, #0x0008, lsl #16      // 525960
+    cmp x9, x10
+    b.ls 12f
+    ADDR x2, c_f_est_mins
+    ADDR x3, c_e_est_max
+    mov x4, #c_e_est_max_len
+    bl c_bad
+12: mov x0, x21
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// c_faults_text(x0 = const VE *errs, x1 = how many [> 0], x2 = STR *out): `Validation failed: FIELD: WHY`, or all of them
+//   x19 errs  x20 how many  x21 parts  x22 how many parts  x23 i  x24 out
+.p2align 2
+c_faults_text:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR
+    mov x19, x0
+    mov x20, x1
+    mov x24, x2
+    mov x9, #6
+    mul x0, x20, x9
+    add x0, x0, #4
+    lsl x0, x0, #4
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x23, #0
+    cmp x20, #1
+    b.ne 1f
+    ADDR x9, c_e_ve_one
+    mov x10, #c_e_ve_one_len
+    stp x9, x10, [x21]
+    ldr x0, [x19, #VE_FIELD]
+    bl c_c_len
+    ldr x9, [x19, #VE_FIELD]
+    stp x9, x0, [x21, #16]
+    ADDR x9, c_t_colsp
+    mov x10, #2
+    stp x9, x10, [x21, #32]
+    ldp x9, x10, [x19, #VE_MSG]
+    stp x9, x10, [x21, #48]
+    mov x22, #4
+    b 9f
+1:  ADDR x9, c_e_ve_open
+    mov x10, #c_e_ve_open_len
+    stp x9, x10, [x21]
+    mov x22, #1
+2:  cmp x23, x20
+    b.hs 5f
+    cbz x23, 3f
+    ADDR x9, c_e_ve_sep
+    mov x10, #c_e_ve_sep_len
+    add x11, x21, x22, lsl #4
+    stp x9, x10, [x11]
+    add x22, x22, #1
+3:  ADDR x9, c_e_ve_item1
+    mov x10, #c_e_ve_item1_len
+    add x11, x21, x22, lsl #4
+    stp x9, x10, [x11]
+    mov x9, #VE_SIZE
+    madd x10, x23, x9, x19
+    ldr x0, [x10, #VE_FIELD]
+    bl c_c_len
+    mov x1, x0
+    mov x9, #VE_SIZE
+    madd x10, x23, x9, x19
+    ldr x0, [x10, #VE_FIELD]
+    add x2, sp, #64
+    bl SYM(err_debug_quote)
+    ldp x9, x10, [sp, #64]
+    add x11, x21, x22, lsl #4
+    stp x9, x10, [x11, #16]
+    ADDR x9, c_e_ve_item2
+    mov x10, #c_e_ve_item2_len
+    stp x9, x10, [x11, #32]
+    mov x9, #VE_SIZE
+    madd x10, x23, x9, x19
+    ldp x0, x1, [x10, #VE_MSG]
+    add x2, sp, #64
+    bl SYM(err_debug_quote)
+    ldp x9, x10, [sp, #64]
+    add x11, x21, x22, lsl #4
+    stp x9, x10, [x11, #48]
+    ADDR x9, c_e_ve_item3
+    mov x10, #c_e_ve_item3_len
+    stp x9, x10, [x11, #64]
+    add x22, x22, #5
+    add x23, x23, #1
+    b 2b
+5:  ADDR x9, c_e_ve_close
+    mov x10, #c_e_ve_close_len
+    add x11, x21, x22, lsl #4
+    stp x9, x10, [x11]
+    add x22, x22, #1
+9:  mov x0, x21
+    mov x1, x22
+    mov x2, x24
+    bl c_cat
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// c_page_bad(x0 = C_CTX *cc, x1 = const STR *title, x2 = const VE *errs, x3 = how many): `✗ Failed to create TITLE: WHY`
+.p2align 2
+c_page_bad:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR
+    mov x19, x0
+    mov x20, x1
+    mov x0, x2
+    mov x1, x3
+    add x2, sp, #32
+    bl c_faults_text
+    mov x0, x19
+    ADDR x1, c_e_md_fail_cr
+    mov x2, #c_e_md_fail_cr_len
+    bl c_append_warn
+    mov x0, x19
+    ldp x1, x2, [x20]
+    bl c_append_warn_clean
+    mov x0, x19
+    ADDR x1, c_t_colsp
+    mov x2, #2
+    bl c_append_warn
+    mov x0, x19
+    ldp x1, x2, [sp, #32]
+    bl c_append_warn
+    mov x0, x19
+    ADDR x1, c_t_nl
+    mov x2, #1
+    bl c_append_warn
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// c_q_warns(x0 = C_CTX *cc): `br q` leaves labels out that it can't take, and says so
+//   x19 cc  x20 how many are left  x21 the next
+.p2align 2
+c_q_warns:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR
+    mov x19, x0
+    ldr x21, [x19, #CC_RAW_LABELS]
+    ldr x20, [x19, #CC_NRAW_LABELS]
+1:  cbz x20, 9f
+    sub x20, x20, #1
+    ldp x0, x1, [x21], #16
+    add x2, sp, #48
+    bl c_trim_utf8
+    ldp x0, x1, [sp, #48]
+    cbz x1, 1b
+    bl c_check_label
+    cbz x0, 1b
+    mov x22, x0
+    mov x0, x19
+    ADDR x1, c_w_lbl1
+    mov x2, #c_w_lbl1_len
+    bl c_append_warn
+    mov x0, x19
+    ldp x1, x2, [sp, #48]
+    bl c_append_warn_clean
+    mov x0, x19
+    ADDR x1, c_w_lbl2
+    mov x2, #c_w_lbl2_len
+    bl c_append_warn
+    ADDR x1, c_e_lbl_50
+    mov x2, #c_e_lbl_50_len
+    cmp x22, #2
+    b.eq 2f
+    ADDR x1, c_e_lbl_chars
+    mov x2, #c_e_lbl_chars_len
+2:  mov x0, x19
+    bl c_append_warn
+    mov x0, x19
+    ADDR x1, c_t_nl
+    mov x2, #1
+    bl c_append_warn
+    b 1b
+9:  mov x0, x19
+    bl c_flush_warnings
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // ============================================================================
@@ -2568,6 +2974,72 @@ c_parse_agent_ctx:
     add sp, sp, #(224 + STAT_STRUCT)
     ret
 
+// c_key_is(x0 = p, x1 = n, x2 = key, x3 = its length) -> 1 if br takes them for the same key: case and `-` or `_` don't matter
+.p2align 2
+c_key_is:
+    cmp x1, x3
+    b.ne 9f
+    mov x4, #0
+1:  cmp x4, x1
+    b.hs 8f
+    ldrb w5, [x0, x4]
+    ldrb w6, [x2, x4]
+    add x4, x4, #1
+    cmp w5, w6
+    b.eq 1b
+    cmp w6, #'_'
+    b.ne 2f
+    cmp w5, #'-'
+    b.eq 1b
+    b 9f
+2:  sub w7, w5, #'A'
+    cmp w7, #25
+    b.hi 9f
+    add w5, w5, #32
+    cmp w5, w6
+    b.eq 1b
+9:  mov x0, #0
+    ret
+8:  mov x0, #1
+    ret
+
+// c_take_prob(x0 = p, x1 = n, x2 = C_CTX *cc): max_collision_prob; what isn't a number leaves 0.25
+.p2align 2
+c_take_prob:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    add x2, x19, #CC_PROB_P12
+    bl c_parse_prob_p12
+    cbz x0, 1f
+    cmp x0, #3
+    b.ne 2f
+    ldr x9, [x19, #CC_HASH_SEEN]
+    orr x9, x9, #8
+    str x9, [x19, #CC_HASH_SEEN]
+    b 2f
+1:  ADDR x9, c_c_def_prob
+    ldr x9, [x9]
+    str x9, [x19, #CC_PROB_P12]
+2:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// c_row_is_new(x9 = the bit, x19 = cc) -> 1 if no other row of `config` had that key; two of them: br takes one by chance
+c_row_is_new:
+    ldr x10, [x19, #CC_HASH_SEEN]
+    and x0, x10, x9
+    cbnz x0, 1f
+    orr x10, x10, x9
+    str x10, [x19, #CC_HASH_SEEN]
+    mov x0, #1
+    ret
+1:  mov x9, #1
+    str x9, [x19, #CC_CFG_ERR]
+    mov x0, #0
+    ret
+
 // DB config walk callback for creation_config.
 // c_db_cfg_cb(x0 = const DB_ROW *row, x1 = C_CTX *cc) -> 0.
 .p2align 2
@@ -2603,24 +3075,25 @@ c_db_cfg_cb:
     bl c_memcpy
     strb wzr, [x22, x23]
 
+    // the key without white space around it
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #64
+    bl c_trim_utf8
+    ldp x20, x21, [sp, #64]
+
     // issue_prefix / issue-prefix / prefix
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_issue_pfx
     mov x3, #12
-    bl c_str_eq_ci_lit
-    cbnz x0, 1f
-    mov x0, x20
-    mov x1, x21
-    ADDR x2, c_ck_issue_pfx_d
-    mov x3, #12
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbnz x0, 1f
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_prefix
     mov x3, #6
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbz x0, 2f
     // prefix only wins if issue_prefix wasn't already recorded from DB
     ldr x9, [x19, #CC_FLAGS]
@@ -2636,8 +3109,11 @@ c_db_cfg_cb:
     mov x1, x21
     ADDR x2, c_ck_def_prio
     mov x3, #16
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbz x0, 3f
+    mov x9, #0x80
+    bl c_row_is_new
+    cbz x0, 8f
     ldr x9, [x19, #CC_FLAGS]
     tbnz x9, #CB_HAS_CFG_PRIO, 8f
     stp x22, x23, [x24, #CV_CFG_PRIO]
@@ -2650,8 +3126,11 @@ c_db_cfg_cb:
     mov x1, x21
     ADDR x2, c_ck_def_type
     mov x3, #12
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbz x0, 4f
+    mov x9, #0x100
+    bl c_row_is_new
+    cbz x0, 8f
     ldr x9, [x19, #CC_FLAGS]
     tbnz x9, #CB_HAS_CFG_TYPE, 8f
     stp x22, x23, [x24, #CV_CFG_TYPE]
@@ -2659,23 +3138,18 @@ c_db_cfg_cb:
     str x9, [x19, #CC_FLAGS]
     b 8f
 
-4:  // min_hash_length / min-hash-length
+4:  // min_hash_length
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_min_hash
     mov x3, #15
-    bl c_str_eq_ci_lit
-    cbnz x0, 41f
-    mov x0, x20
-    mov x1, x21
-    ADDR x2, c_ck_min_hash_d
-    mov x3, #15
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbz x0, 5f
-41: ldr x9, [x19, #CC_HASH_SEEN]
+    mov x9, #0x10
+    bl c_row_is_new
+    cbz x0, 8f
+    ldr x9, [x19, #CC_HASH_SEEN]
     tbnz x9, #0, 8f
-    orr x9, x9, #1
-    str x9, [x19, #CC_HASH_SEEN]
     mov x0, x22
     mov x1, x23
     mov x2, #3
@@ -2683,23 +3157,18 @@ c_db_cfg_cb:
     str w0, [x19, #CC_MIN_LEN]
     b 8f
 
-5:  // max_hash_length / max-hash-length
+5:  // max_hash_length
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_max_hash
     mov x3, #15
-    bl c_str_eq_ci_lit
-    cbnz x0, 51f
-    mov x0, x20
-    mov x1, x21
-    ADDR x2, c_ck_max_hash_d
-    mov x3, #15
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbz x0, 6f
-51: ldr x9, [x19, #CC_HASH_SEEN]
+    mov x9, #0x20
+    bl c_row_is_new
+    cbz x0, 8f
+    ldr x9, [x19, #CC_HASH_SEEN]
     tbnz x9, #1, 8f
-    orr x9, x9, #2
-    str x9, [x19, #CC_HASH_SEEN]
     mov x0, x22
     mov x1, x23
     mov x2, #8
@@ -2707,31 +3176,22 @@ c_db_cfg_cb:
     str w0, [x19, #CC_MAX_LEN]
     b 8f
 
-6:  // max_collision_prob / max-collision-prob
+6:  // max_collision_prob
     mov x0, x20
     mov x1, x21
     ADDR x2, c_ck_max_prob
     mov x3, #18
-    bl c_str_eq_ci_lit
-    cbnz x0, 61f
-    mov x0, x20
-    mov x1, x21
-    ADDR x2, c_ck_max_prob_d
-    mov x3, #18
-    bl c_str_eq_ci_lit
+    bl c_key_is
     cbz x0, 8f
-61: ldr x9, [x19, #CC_HASH_SEEN]
+    mov x9, #0x40
+    bl c_row_is_new
+    cbz x0, 8f
+    ldr x9, [x19, #CC_HASH_SEEN]
     tbnz x9, #2, 8f
-    orr x9, x9, #4
-    str x9, [x19, #CC_HASH_SEEN]
     mov x0, x22
     mov x1, x23
-    add x2, x19, #CC_PROB_P12
-    bl c_parse_prob_p12
-    cbnz x0, 8f
-    ADDR x9, c_c_def_prob
-    ldr x9, [x9]
-    str x9, [x19, #CC_PROB_P12]
+    mov x2, x19
+    bl c_take_prob
 
 8:  mov x0, #0
     ldp x23, x24, [sp, #48]
@@ -2821,12 +3281,8 @@ c_load_creation_config:
     orr x9, x9, #4
     str x9, [x19, #CC_HASH_SEEN]
     ldp x0, x1, [sp, #48]
-    add x2, x19, #CC_PROB_P12
-    bl c_parse_prob_p12
-    cbnz x0, 23f
-    ADDR x9, c_c_def_prob
-    ldr x9, [x9]
-    str x9, [x19, #CC_PROB_P12]
+    mov x2, x19
+    bl c_take_prob
 23:
 
     // Walk DB config table if DB is open
@@ -2864,43 +3320,20 @@ c_load_creation_config:
     orr x9, x9, #(1 << CB_HAS_PRIO)
     str x9, [x19, #CC_FLAGS]
 
-4:  // Validate default_type if configured
+4:  // default_type is taken as it stands, white space and nothing at all included
     ldr x9, [x19, #CC_FLAGS]
     tbz x9, #CB_HAS_CFG_TYPE, 8f
     ldp x0, x1, [x21, #CV_CFG_TYPE]
-    add x2, sp, #48
-    bl c_trim_utf8
-    ldp x0, x1, [sp, #48]
-    cbz x1, .clcc_nm
-    bl c_has_nul
-    cbnz x0, .clcc_nm
-    ldp x0, x1, [sp, #48]
     bl SYM(k_utf8)
     cbz x0, .clcc_nm
-    ldp x0, x1, [sp, #48]
+    ldp x0, x1, [x21, #CV_CFG_TYPE]
     add x2, sp, #64
     bl SYM(policy_uni_lower)
-    ldp x0, x1, [sp, #64]
-    bl c_is_std_type
-    cbnz x0, 45f
-    ldp x0, x1, [sp, #48]
-    bl c_char_count
-    cmp x0, #50
-    b.ls 45f
-    // >50 chars custom default_type: if CLI didn't give --type, br emits validation error
-    ldr x9, [x19, #CC_FLAGS]
-    tbnz x9, #CB_HAS_TYPE, .clcc_nm
-    ADDR x0, c_f_issue_type
-    ADDR x1, c_e_tp50
-    mov x2, #c_e_tp50_len
-    bl SYM(error_validation)
-    b .clcc_ret
-45: // Record normalized default_type for -f and (if CLI omitted -t) for single create/q
     ldp x10, x11, [sp, #64]
     stp x10, x11, [x21, #CV_DEF_TYPE]
     ldr x9, [x19, #CC_FLAGS]
     tbnz x9, #CB_HAS_TYPE, 8f
-    ldp x10, x11, [sp, #48]
+    ldp x10, x11, [x21, #CV_CFG_TYPE]
     stp x10, x11, [x21, #CV_TYPE_RAW]
     orr x9, x9, #(1 << CB_HAS_TYPE)
     str x9, [x19, #CC_FLAGS]
@@ -4259,15 +4692,7 @@ c_single_cb:
     cbnz x0, .csc_ret
     ldr x22, [x20, #CC_FLAGS]       // refresh flags (defaults may have been set)
 
-    // 2. Check negative estimate (create & q both emit VALIDATION_FAILED right after config/policy)
-    tbz x22, #CB_EST_NEG, 1f
-    ADDR x0, c_f_est_mins
-    ADDR x1, c_e_est_neg
-    mov x2, #c_e_est_neg_len
-    bl SYM(error_validation)
-    b .csc_ret
-
-1:  // 3. Read --description-file if provided (single create)
+    // 3. Read --description-file if provided (single create)
     tbz x22, #CB_HAS_DESC_FILE, 2f
     ldr x0, [x21, #CV_DESC_FILE]
     add x1, x21, #CV_DESC
@@ -4442,295 +4867,121 @@ c_single_cb:
     str x9, [sp, #384]
     str x9, [x20, #CC_PARENT_IDX]
 
-7:  // 11. IssueValidator::validate (exact field order matching diagnose_create_fields / quick_check_fields)
-    mov x0, #(20 * VE_SIZE)
+7:  // 11. Generate new issue ID (child ID if --parent, else hash ID)
+    tbz x22, #CB_HAS_PARENT, 72f
+    ldr x0, [sp, #320]              // set
+    ldr x1, [x19, #WC_CH_DB]        // db (consults child_counters!)
+    ldp x2, x3, [x21, #CV_PARENT_ID]
+    add x4, x21, #CV_OUT_ID
+    bl SYM(id_make_child)
+    cbnz x0, .csc_nm
+    b 73f
+
+72: // Populate ID_SPEC at [sp, #192]
+    add x26, sp, #192
+    mov x9, #0
+721:
+    str xzr, [x26, x9]
+    add x9, x9, #8
+    cmp x9, #IDS_SIZE
+    b.lo 721b
+
+    ldp x9, x10, [sp, #128]         // resolved prefix
+    cbz x10, .csc_nm                // no prefix anywhere
+    stp x9, x10, [x26, #IDS_PREFIX]
+    mov x9, #IDS_FLAG_RAW_PREFIX
+    str x9, [x26, #IDS_FLAGS]
+    ldp x9, x10, [x21, #CV_SLUG]
+    stp x9, x10, [x26, #IDS_SLUG]
+    ldp x9, x10, [x21, #CV_TITLE]
+    stp x9, x10, [x26, #IDS_TITLE]
+    // Seed desc & actor: for `q`, BOTH are empty! (Quickly.antt S29.6)
+    ldr x9, [sp, #344]
+    cbnz x9, 722f
+    ldp x9, x10, [x21, #CV_DESC]
+    stp x9, x10, [x26, #IDS_DESC]
+    ldp x9, x10, [x20, #CC_ACTOR]
+    stp x9, x10, [x26, #IDS_ACTOR]
+722:
+    ldp x9, x10, [x20, #CC_NOW]
+    stp x9, x10, [x26, #IDS_NOW]
+    // Compute optimal hash length from non-wisp issue count and configured min/max/prob
+    ldr x0, [sp, #320]
+    bl c_non_wisp_count
+    mov x1, x20
+    bl c_optimal_hash_len
+    cmn x0, #1
+    b.eq .csc_nm
+    str w0, [x26, #IDS_MIN_LEN]
+    ldr w9, [x20, #CC_MAX_LEN]
+    str w9, [x26, #IDS_MAX_LEN]
+
+    ldr x0, [sp, #320]
+    mov x1, x26
+    add x2, x21, #CV_OUT_ID
+    bl SYM(id_make_hash)
+    cbnz x0, .csc_nm
+
+73: ldr x9, [sp, #344]
+    str xzr, [sp, #392]             // whole: 1 once the issue was looked through
+    str xzr, [x20, #CC_NVALID_LBL]
+    cbnz x9, 8f                     // `q` says first which labels it leaves out
+70: // 12. br's IssueValidator, on what the issue is going to be
+    mov x9, #1
+    str x9, [sp, #392]
+    mov x0, #(VE_MOST * VE_SIZE)
     bl SYM(arena_alloc)
-    str x0, [sp, #328]              // ve_arr
-    str xzr, [sp, #336]             // ve_cnt
-    mov x23, x0                     // ve_arr
-    mov x24, #0                     // ve_cnt
-
-    // 11a. title: blank, >500 chars, NUL
-    ldp x0, x1, [x21, #CV_TITLE]
-    bl SYM(write_is_blank)
-    cbz x0, 701f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_title
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_empty
-    mov x12, #c_e_empty_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-701:
-    ldp x0, x1, [x21, #CV_TITLE]
-    bl c_char_count
-    cmp x0, #500
-    b.ls 702f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_title
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_500
-    mov x12, #c_e_500_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-702:
-    ldp x0, x1, [x21, #CV_TITLE]
-    bl c_has_nul
-    cbz x0, 703f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_title
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-703: // 11b. description, acceptance_criteria, prerequisites NUL checks
-    ldp x0, x1, [x21, #CV_DESC]
-    cbz x1, 704f
-    bl c_has_nul
-    cbz x0, 704f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_description
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-704:
-    ldp x0, x1, [x21, #CV_AC]
-    cbz x1, 705f
-    bl c_has_nul
-    cbz x0, 705f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_ac
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-705:
-    ldp x0, x1, [x21, #CV_PREREQ]
-    cbz x1, 706f
-    bl c_has_nul
-    cbz x0, 706f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_prereq
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-706: // 11c. status: NUL, custom >50 chars
-    tbz x22, #CB_HAS_STATUS, 708f
-    ldp x0, x1, [x21, #CV_STATUS_RAW]
-    bl c_has_nul
-    cbz x0, 707f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_status
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-707:
-    ldp x0, x1, [x21, #CV_STATUS_NORM]
-    bl c_is_std_status
-    cbnz x0, 708f
-    ldp x0, x1, [x21, #CV_STATUS_RAW]
-    bl c_char_count
-    cmp x0, #50
-    b.ls 708f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_status
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_st50
-    mov x12, #c_e_st50_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-708: // 11d. issue_type: NUL, custom >50 chars
-    tbz x22, #CB_HAS_TYPE, 710f
-    ldp x0, x1, [x21, #CV_TYPE_RAW]
-    bl c_has_nul
-    cbz x0, 709f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_issue_type
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-709:
-    ldp x0, x1, [x21, #CV_TYPE_NORM]
-    bl c_is_std_type
-    cbnz x0, 710f
-    ldp x0, x1, [x21, #CV_TYPE_RAW]
-    bl c_char_count
-    cmp x0, #50
-    b.ls 710f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_issue_type
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_tp50
-    mov x12, #c_e_tp50_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-710: // 11e. assignee, owner, created_by: NUL and >200 chars
-    tbz x22, #CB_HAS_ASSIGNEE, 712f
-    ldp x0, x1, [x21, #CV_ASSIGNEE]
-    bl c_has_nul
-    cbz x0, 711f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_assignee
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-711:
-    ldp x0, x1, [x21, #CV_ASSIGNEE]
-    bl c_char_count
-    cmp x0, #200
-    b.ls 712f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_assignee
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_200
-    mov x12, #c_e_200_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-712: tbz x22, #CB_HAS_OWNER, 714f
-    ldp x0, x1, [x21, #CV_OWNER]
-    bl c_has_nul
-    cbz x0, 713f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_owner
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-713:
-    ldp x0, x1, [x21, #CV_OWNER]
-    bl c_char_count
-    cmp x0, #200
-    b.ls 714f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_owner
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_200
-    mov x12, #c_e_200_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-714: // created_by (actor)
-    ldp x0, x1, [x20, #CC_ACTOR]
-    bl c_has_nul
-    cbz x0, 715f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_created_by
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-715:
-    ldp x0, x1, [x20, #CC_ACTOR]
-    bl c_char_count
-    cmp x0, #200
-    b.ls 716f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_created_by
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_200
-    mov x12, #c_e_200_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-716: // 11f. external_ref: NUL, >200 bytes, whitespace
-    tbz x22, #CB_HAS_EXT_REF, 719f
-    ldp x0, x1, [x21, #CV_EXT_REF]
-    bl c_has_nul
-    cbz x0, 717f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_ext_ref
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_nul
-    mov x12, #c_e_nul_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-717:
-    ldr x9, [x21, #(CV_EXT_REF + 8)]
-    cmp x9, #200
-    b.ls 718f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_ext_ref
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_200
-    mov x12, #c_e_200_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-718:
-    ldp x0, x1, [x21, #CV_EXT_REF]
-    bl c_has_white
-    cbz x0, 719f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_ext_ref
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_ext_ws
-    mov x12, #c_e_ext_ws_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-719: // 11g. estimated_minutes: >525960
-    tbz x22, #CB_HAS_EST, 720f
+    mov x23, x0
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x24, x0
+    ldp x9, x10, [x21, #CV_OUT_ID]
+    stp x9, x10, [x24, #I_ID]
+    ldp x9, x10, [x21, #CV_TITLE]
+    stp x9, x10, [x24, #I_TITLE]
+    ldp x9, x10, [x21, #CV_DESC]
+    stp x9, x10, [x24, #I_DESCRIPTION]
+    ldp x9, x10, [x21, #CV_AC]
+    stp x9, x10, [x24, #I_ACCEPTANCE]
+    ldp x9, x10, [x21, #CV_PREREQ]
+    stp x9, x10, [x24, #I_PREREQUISITES]
+    ldp x9, x10, [x21, #CV_STATUS_NORM]
+    stp x9, x10, [x24, #I_STATUS]
+    ldp x9, x10, [x21, #CV_TYPE_NORM]
+    stp x9, x10, [x24, #I_TYPE]
+    ldp x9, x10, [x21, #CV_ASSIGNEE]
+    stp x9, x10, [x24, #I_ASSIGNEE]
+    ldp x9, x10, [x21, #CV_OWNER]
+    stp x9, x10, [x24, #I_OWNER]
+    ldp x9, x10, [x20, #CC_ACTOR]
+    stp x9, x10, [x24, #I_CREATED_BY]
+    ldp x9, x10, [x21, #CV_EXT_REF]
+    stp x9, x10, [x24, #I_EXTERNAL_REF]
+    tbz x22, #CB_HAS_EST, 71f
     ldr x9, [x20, #CC_EST]
-    movz x10, #0x0688
-    movk x10, #0x0008, lsl #16      // 525960 = 0x80688
-    cmp x9, x10
-    b.ls 720f
-    mov x9, #VE_SIZE
-    madd x10, x24, x9, x23
-    ADDR x11, c_f_est_mins
-    str x11, [x10, #VE_FIELD]
-    ADDR x11, c_e_est_max
-    mov x12, #c_e_est_max_len
-    stp x11, x12, [x10, #VE_MSG]
-    add x24, x24, #1
-
-720: // Emit accumulated field validation errors if any
-    cbz x24, 8f
+    str x9, [x24, #I_MINUTES]
+    mov w9, #IB_MINUTES
+    str w9, [x24, #I_BITS]
+71: mov x0, x24
+    mov x1, x23
+    ldr x2, [x20, #CC_NVALID_LBL]
+    bl c_whole
+    cbz x0, 79f
+    mov x1, x0
     mov x0, x23
-    mov x1, x24
     bl c_emit_val_errors
     b .csc_ret
+79: ldr x9, [sp, #344]
+    cbnz x9, 850f
 
-8:  // 12. Validate & deduplicate labels (preserving CLI order!)
+8:  // 13. Validate & deduplicate labels (preserving CLI order!)
     // For `br create`: invalid label -> VALIDATION_FAILED("label", ...)
-    // For `br q`: invalid label -> skipped (warning recorded AFTER success, per quickly.rt!), >64 unique valid -> VALIDATION_FAILED("labels", "exceeds 64 labels")
+    // For `br q`: invalid label -> skipped with a warning, before anything else is said
+    ldr x9, [sp, #344]
+    cbz x9, 801f
+    mov x0, x20
+    bl c_q_warns
+801:
     ldr x23, [x20, #CC_NRAW_LABELS]
     cbz x23, 85f
     lsl x0, x23, #4
@@ -4766,7 +5017,7 @@ c_single_cb:
     ADDR x0, c_f_label
     bl SYM(error_validation)
     b .csc_ret
-815: // q: defer warning until we know q succeeds (just skip here; warnings emitted below)
+815: // q has warned of it
     b 835f
 
 82: // Deduplicate against valid_labels[0..nvalid)
@@ -4792,15 +5043,9 @@ c_single_cb:
     add x26, x26, #1
     b 81b
 84: str x25, [x20, #CC_NVALID_LBL]
-    cmp x25, #64
-    b.ls 85f
-    ADDR x0, c_f_labels
-    ADDR x1, c_e_lbl_64
-    mov x2, #c_e_lbl_64_len
-    bl SYM(error_validation)
-    b .csc_ret
-
-85: // 13. Build resolved dependencies list: parent-child first (if --parent), then --deps in CLI order (deduped)
+85: ldr x9, [sp, #392]
+    cbz x9, 70b
+850: // 14. Build resolved dependencies list: parent-child first (if --parent), then --deps in CLI order (deduped)
     ldr x23, [x20, #CC_NRAW_DEPS]
     add x0, x23, #1
     mov x9, #CD_SIZE
@@ -4936,60 +5181,17 @@ c_single_cb:
     add x28, x28, #1
     b 891b
 
-90: // 15. Generate new issue ID (child ID if --parent, else hash ID)
-    tbz x22, #CB_HAS_PARENT, 91f
-    ldr x0, [sp, #320]              // set
-    ldr x1, [x19, #WC_CH_DB]        // db (consults child_counters!)
-    ldp x2, x3, [x21, #CV_PARENT_ID]
-    add x4, x21, #CV_OUT_ID
-    bl SYM(id_make_child)
-    cbnz x0, .csc_nm
-    b 92f
-
-91: // Populate ID_SPEC at [sp, #192]
-    add x26, sp, #192
-    mov x9, #0
-911:
-    str xzr, [x26, x9]
-    add x9, x9, #8
-    cmp x9, #IDS_SIZE
-    b.lo 911b
-
-    ldp x9, x10, [sp, #128]         // resolved prefix
-    cbz x10, .csc_nm                // no prefix anywhere
-    stp x9, x10, [x26, #IDS_PREFIX]
-    mov x9, #IDS_FLAG_RAW_PREFIX
-    str x9, [x26, #IDS_FLAGS]
-    ldp x9, x10, [x21, #CV_SLUG]
-    stp x9, x10, [x26, #IDS_SLUG]
-    ldp x9, x10, [x21, #CV_TITLE]
-    stp x9, x10, [x26, #IDS_TITLE]
-    // Seed desc & actor: for `q`, BOTH are empty! (Quickly.antt S29.6)
-    ldr x9, [sp, #344]
-    cbnz x9, 912f
-    ldp x9, x10, [x21, #CV_DESC]
-    stp x9, x10, [x26, #IDS_DESC]
-    ldp x9, x10, [x20, #CC_ACTOR]
-    stp x9, x10, [x26, #IDS_ACTOR]
-912:
-    ldp x9, x10, [x20, #CC_NOW]
-    stp x9, x10, [x26, #IDS_NOW]
-    // Compute optimal hash length from non-wisp issue count and configured min/max/prob
-    ldr x0, [sp, #320]
-    bl c_non_wisp_count
-    ldr w1, [x20, #CC_MIN_LEN]
-    ldr w2, [x20, #CC_MAX_LEN]
-    ldr x3, [x20, #CC_PROB_P12]
-    bl c_optimal_hash_len
-    str w0, [x26, #IDS_MIN_LEN]
-    ldr w9, [x20, #CC_MAX_LEN]
-    str w9, [x26, #IDS_MAX_LEN]
-
-    ldr x0, [sp, #320]
-    mov x1, x26
-    add x2, x21, #CV_OUT_ID
-    bl SYM(id_make_hash)
-    cbnz x0, .csc_nm
+90: // 15. br looks at the issue once more when it stores it, with its labels now
+    ldr x9, [sp, #352]              // is_dry
+    cbnz x9, 92f
+    ldr x9, [x20, #CC_NVALID_LBL]
+    cmp x9, #64
+    b.ls 92f
+    ADDR x0, c_f_labels
+    ADDR x1, c_e_lbl_64
+    mov x2, #c_e_lbl_64_len
+    bl SYM(error_validation)
+    b .csc_ret
 
 92: // 16. Tombstone & incremental 500-hop cycle check across res_deps (skipped on --dry-run, matching br 0.7.6!)
     ldr x9, [sp, #352]              // is_dry
@@ -5323,56 +5525,7 @@ c_single_cb:
     bl SYM(change_set_attribution)
     cbnz x23, .csc_nm
 
-980: // 21. For `br q`: append skipped-label warnings now that creation succeeded
-    ldr x9, [sp, #344]
-    cbz x9, 99f
-    ldr x23, [x20, #CC_NRAW_LABELS]
-    mov x26, #0
-981:
-    cmp x26, x23
-    b.hs 99f
-    ldr x9, [x20, #CC_RAW_LABELS]
-    add x10, x9, x26, lsl #4
-    ldp x0, x1, [x10]
-    add x2, sp, #96
-    bl c_trim_utf8
-    ldp x27, x28, [sp, #96]
-    cbz x28, 983f
-    mov x0, x27
-    mov x1, x28
-    bl c_check_label
-    cbz x0, 983f
-    // Build "Warning: invalid label '<lbl>': <reason>\n"
-    mov x24, x0
-    mov x0, x20
-    ADDR x1, c_w_lbl1
-    mov x2, #c_w_lbl1_len
-    bl c_append_warn
-    mov x0, x20
-    mov x1, x27
-    mov x2, x28
-    bl c_append_warn
-    mov x0, x20
-    ADDR x1, c_w_lbl2
-    mov x2, #c_w_lbl2_len
-    bl c_append_warn
-    ADDR x1, c_e_lbl_50
-    mov x2, #c_e_lbl_50_len
-    cmp x24, #2
-    b.eq 982f
-    ADDR x1, c_e_lbl_chars
-    mov x2, #c_e_lbl_chars_len
-982:
-    mov x0, x20
-    bl c_append_warn
-    mov x0, x20
-    ADDR x1, c_t_nl
-    mov x2, #1
-    bl c_append_warn
-983:
-    add x26, x26, #1
-    b 981b
-
+980:
 99: // 22. Register single changed issue & last-touched ID with write_run
     ldr x26, [x20, #CC_ISSUE]
     str x26, [x20, #CC_ISSUE_PTR]
@@ -7811,7 +7964,7 @@ c_import_cb:
     // [sp, #512]      = cur_item_idx
     // [sp, #520]      = how many links phase 2 found, and then how many are written
     // [sp, #528]      = any_p2_failed
-    // [sp, #536]      = scratch
+    // [sp, #536]      = ISSUE *iss
     // [sp, #688]      = these links (ED_*)
     mov x19, x0                     // wc
     mov x20, x1                     // cc
@@ -7899,15 +8052,7 @@ c_import_cb:
     cbnz x0, .cic_ret
     ldr x22, [x20, #CC_FLAGS]
 
-    // 4. Negative estimate check
-    tbz x22, #CB_EST_NEG, 23f
-    ADDR x0, c_f_est_mins
-    ADDR x1, c_e_est_neg
-    mov x2, #c_e_est_neg_len
-    bl SYM(error_validation)
-    b .cic_ret
-
-23: // Empty / whitespace-only markdown file -> 0 issues, no writes, exit 0!
+23: // 4. Empty / whitespace-only markdown file -> 0 issues, no writes, exit 0!
     ldr x9, [sp, #392]
     cbnz x9, 24f
     mov x9, #1
@@ -7970,38 +8115,7 @@ c_import_cb:
     mov x10, #4
     stp x9, x10, [x21, #CV_STATUS_NORM]
 
-262: // Check CLI-wide NUL/length constraints (owner, prereq, assignee, est > 525960, custom status > 50)
-    tbz x22, #CB_HAS_EST, 263f
-    ldr x9, [x20, #CC_EST]
-    movz x10, #0x0688
-    movk x10, #0x0008, lsl #16
-    cmp x9, x10
-    b.hi .cic_nm
-263:
-    tbz x22, #CB_HAS_STATUS, 264f
-    ldp x0, x1, [x21, #CV_STATUS_NORM]
-    bl c_is_std_status
-    cbnz x0, 264f
-    ldp x0, x1, [x21, #CV_STATUS_RAW]
-    bl c_char_count
-    cmp x0, #50
-    b.hi .cic_nm
-264:
-    tbz x22, #CB_HAS_OWNER, 265f
-    ldp x0, x1, [x21, #CV_OWNER]
-    bl c_has_nul
-    cbnz x0, .cic_nm
-    ldp x0, x1, [x21, #CV_OWNER]
-    bl c_char_count
-    cmp x0, #200
-    b.hi .cic_nm
-265:
-    tbz x22, #CB_HAS_PREREQ, 266f
-    ldp x0, x1, [x21, #CV_PREREQ]
-    bl c_has_nul
-    cbnz x0, .cic_nm
-
-266: // 7. Resolve effective prefix (4-layer normalized via id_prefix_make > DB config > first non-tombstone)
+262: // 7. Resolve effective prefix (4-layer normalized via id_prefix_make > DB config > first non-tombstone)
     bl SYM(setup_has_configured_prefix)
     cbz x0, 267f
     ldp x0, x1, [x20, #(CC_SETUP + SU_PREFIX)]
@@ -8241,81 +8355,9 @@ c_import_cb:
     ldp x9, x10, [x21, #CV_DEF_TYPE]
     stp x9, x10, [sp, #464]
     ldp x0, x1, [x24, #MI_TYPE]
-    cbz x1, 33f
-    add x2, sp, #464
-    bl c_lower
-    ldp x0, x1, [sp, #464]
-    bl c_is_std_type
-    cbnz x0, 33f
-    ldp x0, x1, [sp, #464]
-    bl c_char_count
-    cmp x0, #50
-    b.ls 33f
-    mov x0, x20
-    ADDR x1, c_e_md_fail_cr
-    mov x2, #c_e_md_fail_cr_len
-    bl c_append_warn
-    mov x0, x20
-    ldp x1, x2, [x24, #MI_TITLE]
-    bl c_append_warn_clean
-    mov x0, x20
-    ADDR x1, c_t_colsp
-    mov x2, #2
-    bl c_append_warn
-    mov x0, x20
-    ADDR x1, c_e_md_fail_tp50
-    mov x2, #c_e_md_fail_tp50_len
-    bl c_append_warn
-    b .cic_p1_next
-
-33: // 1e. Title <= 500 chars, plus NUL/assignee length guards
-    ldp x0, x1, [x24, #MI_TITLE]
-    bl c_char_count
-    cmp x0, #500
-    b.ls 331f
-    mov x0, x20
-    ADDR x1, c_e_md_fail_cr
-    mov x2, #c_e_md_fail_cr_len
-    bl c_append_warn
-    mov x0, x20
-    ldp x1, x2, [x24, #MI_TITLE]
-    bl c_append_warn_clean
-    mov x0, x20
-    ADDR x1, c_t_colsp
-    mov x2, #2
-    bl c_append_warn
-    mov x0, x20
-    ADDR x1, c_e_md_fail_t500
-    mov x2, #c_e_md_fail_t500_len
-    bl c_append_warn
-    b .cic_p1_next
-331:
-    ldp x0, x1, [x24, #MI_TITLE]
-    bl c_has_nul
-    cbnz x0, .cic_nm
-    ldp x0, x1, [x24, #MI_DESC]
-    cbz x1, 332f
-    bl c_has_nul
-    cbnz x0, .cic_nm
-332:
-    ldp x0, x1, [x24, #MI_DESIGN]
-    cbz x1, 333f
-    bl c_has_nul
-    cbnz x0, .cic_nm
-333:
-    ldp x0, x1, [x24, #MI_AC]
-    cbz x1, 334f
-    bl c_has_nul
-    cbnz x0, .cic_nm
-334:
-    ldp x0, x1, [x24, #MI_ASSIGNEE]
     cbz x1, 34f
-    bl c_has_nul
-    cbnz x0, .cic_nm
-    ldp x0, x1, [x24, #MI_ASSIGNEE]
-    bl c_char_count
-    cmp x0, #200
-    b.hi .cic_nm
+    add x2, sp, #464
+    bl SYM(policy_uni_lower)
 
 34: // 1f. Generate ID (child ID if cur_inl_parent, else hash ID with empty actor!)
     ldp x2, x3, [sp, #432]
@@ -8349,10 +8391,10 @@ c_import_cb:
     stp x9, x10, [x26, #IDS_NOW]
     add x0, sp, #320                // work_set
     bl c_non_wisp_count
-    ldr w1, [x20, #CC_MIN_LEN]
-    ldr w2, [x20, #CC_MAX_LEN]
-    ldr x3, [x20, #CC_PROB_P12]
+    mov x1, x20
     bl c_optimal_hash_len
+    cmn x0, #1
+    b.eq .cic_nm
     str w0, [x26, #IDS_MIN_LEN]
     ldr w9, [x20, #CC_MAX_LEN]
     str w9, [x26, #IDS_MAX_LEN]
@@ -8362,7 +8404,114 @@ c_import_cb:
     bl SYM(id_make_hash)
     cbnz x0, .cic_nm
 
-35: // 1g. Labels: p.labels ++ cli_labels -> warn & skip invalid, dedup preserving order
+35: // 1g. Build ISSUE struct in arena (I_CREATED_BY stays {0,0} for -f!)
+    mov x0, #ISSUE_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0                     // ISSUE *iss
+    ldp x9, x10, [sp, #496]
+    stp x9, x10, [x25, #I_ID]
+    ldp x9, x10, [x24, #MI_TITLE]
+    stp x9, x10, [x25, #I_TITLE]
+    ldp x9, x10, [x24, #MI_DESC]
+    stp x9, x10, [x25, #I_DESCRIPTION]
+    ldp x9, x10, [x24, #MI_DESIGN]
+    stp x9, x10, [x25, #I_DESIGN]
+    ldp x9, x10, [x24, #MI_AC]
+    stp x9, x10, [x25, #I_ACCEPTANCE]
+    ldp x9, x10, [x21, #CV_PREREQ]
+    stp x9, x10, [x25, #I_PREREQUISITES]
+    ldp x9, x10, [x21, #CV_STATUS_NORM]
+    stp x9, x10, [x25, #I_STATUS]
+    ldp x9, x10, [sp, #464]
+    stp x9, x10, [x25, #I_TYPE]
+    ldp x9, x10, [x24, #MI_ASSIGNEE]
+    cbnz x10, 361f
+    ldp x9, x10, [x21, #CV_ASSIGNEE]
+361:
+    stp x9, x10, [x25, #I_ASSIGNEE]
+    ldp x9, x10, [x21, #CV_OWNER]
+    stp x9, x10, [x25, #I_OWNER]
+    ldp x9, x10, [x21, #CV_NOW_STR]
+    stp x9, x10, [x25, #I_CREATED_AT]
+    stp x9, x10, [x25, #I_UPDATED_AT]
+    ldp x9, x10, [x21, #CV_DUE_STR]
+    stp x9, x10, [x25, #I_DUE_AT]
+    ldp x9, x10, [x21, #CV_DEFER_STR]
+    stp x9, x10, [x25, #I_DEFER_UNTIL]
+    ldp x9, x10, [x21, #CV_REPO_NAME]
+    stp x9, x10, [x25, #I_SOURCE_REPO]
+    ldp x9, x10, [x21, #CV_REPO_PATH]
+    stp x9, x10, [x25, #I_SOURCE_REPO_PATH]
+    ldp x9, x10, [x24, #MI_ACTX]
+    stp x9, x10, [x25, #I_AGENT_CONTEXT]
+
+    // closed_at / deleted_at+deleted_by / bits / priority / minutes / numeric dates
+    mov w26, #0
+    ldp x0, x1, [x21, #CV_STATUS_NORM]
+    ADDR x2, c_s_closed
+    mov x3, #6
+    bl c_str_eq
+    cbz x0, 362f
+    ldp x9, x10, [x21, #CV_NOW_STR]
+    stp x9, x10, [x25, #I_CLOSED_AT]
+    orr w26, w26, #IB_TERMINAL
+    b 363f
+362:
+    ldp x0, x1, [x21, #CV_STATUS_NORM]
+    ADDR x2, c_s_tombstone
+    mov x3, #9
+    bl c_str_eq
+    cbz x0, 363f
+    ldp x9, x10, [x21, #CV_NOW_STR]
+    stp x9, x10, [x25, #I_DELETED_AT]
+    ldp x9, x10, [x20, #CC_ACTOR]
+    stp x9, x10, [x25, #I_DELETED_BY]
+    orr w26, w26, #IB_TERMINAL
+363:
+    ldr w9, [sp, #480]
+    str w9, [x25, #I_PRIORITY]
+    tbz x22, #CB_IS_EPHEMERAL, 3635f
+    orr w26, w26, #IB_WISP
+3635:
+    tbz x22, #CB_HAS_EST, 364f
+    orr w26, w26, #IB_MINUTES
+    ldr x9, [x20, #CC_EST]
+    str x9, [x25, #I_MINUTES]
+364:
+    str w26, [x25, #I_BITS]
+    ldr x9, [x20, #CC_NOW]
+    ldr w10, [x20, #(CC_NOW + 8)]
+    str x9, [x25, #I_CREATED_SEC]
+    str x9, [x25, #I_UPDATED_SEC]
+    str w10, [x25, #I_CREATED_NS]
+    str w10, [x25, #I_UPDATED_NS]
+    mov x9, #1
+    lsl x9, x9, #63
+    ldr x10, [x21, #(CV_DEFER_STR + 8)]
+    cbz x10, 365f
+    ldr x9, [x20, #CC_DEFER_DATE]
+365:
+    str x9, [x25, #I_DEFER_SEC]
+    str x25, [sp, #536]
+
+    // The issue as a whole, still without its labels and links
+    mov x0, #(VE_MOST * VE_SIZE)
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x0, x25
+    mov x1, x26
+    mov x2, #0
+    bl c_whole
+    cbz x0, 37f
+    mov x3, x0
+    mov x2, x26
+.cic_p1_bad:
+    mov x0, x20
+    add x1, x24, #MI_TITLE
+    bl c_page_bad
+    b .cic_p1_next
+
+37: // 1h. Labels: p.labels ++ cli_labels -> warn & skip invalid, dedup preserving order
     ldr x25, [x24, #MI_NLABELS]
     ldr x26, [x20, #CC_NRAW_LABELS]
     add x9, x25, x26                // max_lbls
@@ -8458,96 +8607,21 @@ c_import_cb:
     b 351b
 359:
     cmp x28, #64
-    b.hi .cic_nm
-
-36: // 1h. Build ISSUE struct in arena (I_CREATED_BY stays {0,0} for -f!)
-    mov x0, #ISSUE_SIZE
+    b.ls 36f
+    ldr x9, [sp, #416]
+    cbnz x9, 36f                    // --dry-run doesn't look at them again
+    mov x0, #VE_SIZE
     bl SYM(arena_alloc)
-    mov x25, x0                     // ISSUE *iss
-    ldp x9, x10, [sp, #496]
-    stp x9, x10, [x25, #I_ID]
-    ldp x9, x10, [x24, #MI_TITLE]
-    stp x9, x10, [x25, #I_TITLE]
-    ldp x9, x10, [x24, #MI_DESC]
-    stp x9, x10, [x25, #I_DESCRIPTION]
-    ldp x9, x10, [x24, #MI_DESIGN]
-    stp x9, x10, [x25, #I_DESIGN]
-    ldp x9, x10, [x24, #MI_AC]
-    stp x9, x10, [x25, #I_ACCEPTANCE]
-    ldp x9, x10, [x21, #CV_PREREQ]
-    stp x9, x10, [x25, #I_PREREQUISITES]
-    ldp x9, x10, [x21, #CV_STATUS_NORM]
-    stp x9, x10, [x25, #I_STATUS]
-    ldp x9, x10, [sp, #464]
-    stp x9, x10, [x25, #I_TYPE]
-    ldp x9, x10, [x24, #MI_ASSIGNEE]
-    cbnz x10, 361f
-    ldp x9, x10, [x21, #CV_ASSIGNEE]
-361:
-    stp x9, x10, [x25, #I_ASSIGNEE]
-    ldp x9, x10, [x21, #CV_OWNER]
-    stp x9, x10, [x25, #I_OWNER]
-    ldp x9, x10, [x21, #CV_NOW_STR]
-    stp x9, x10, [x25, #I_CREATED_AT]
-    stp x9, x10, [x25, #I_UPDATED_AT]
-    ldp x9, x10, [x21, #CV_DUE_STR]
-    stp x9, x10, [x25, #I_DUE_AT]
-    ldp x9, x10, [x21, #CV_DEFER_STR]
-    stp x9, x10, [x25, #I_DEFER_UNTIL]
-    ldp x9, x10, [x21, #CV_REPO_NAME]
-    stp x9, x10, [x25, #I_SOURCE_REPO]
-    ldp x9, x10, [x21, #CV_REPO_PATH]
-    stp x9, x10, [x25, #I_SOURCE_REPO_PATH]
-    ldp x9, x10, [x24, #MI_ACTX]
-    stp x9, x10, [x25, #I_AGENT_CONTEXT]
+    mov x2, x0
+    ADDR x9, c_f_labels
+    ADDR x10, c_e_lbl_64
+    mov x11, #c_e_lbl_64_len
+    str x9, [x2, #VE_FIELD]
+    stp x10, x11, [x2, #VE_MSG]
+    mov x3, #1
+    b .cic_p1_bad
 
-    // closed_at / deleted_at+deleted_by / bits / priority / minutes / numeric dates
-    mov w26, #0
-    ldp x0, x1, [x21, #CV_STATUS_NORM]
-    ADDR x2, c_s_closed
-    mov x3, #6
-    bl c_str_eq
-    cbz x0, 362f
-    ldp x9, x10, [x21, #CV_NOW_STR]
-    stp x9, x10, [x25, #I_CLOSED_AT]
-    orr w26, w26, #IB_TERMINAL
-    b 363f
-362:
-    ldp x0, x1, [x21, #CV_STATUS_NORM]
-    ADDR x2, c_s_tombstone
-    mov x3, #9
-    bl c_str_eq
-    cbz x0, 363f
-    ldp x9, x10, [x21, #CV_NOW_STR]
-    stp x9, x10, [x25, #I_DELETED_AT]
-    ldp x9, x10, [x20, #CC_ACTOR]
-    stp x9, x10, [x25, #I_DELETED_BY]
-    orr w26, w26, #IB_TERMINAL
-363:
-    ldr w9, [sp, #480]
-    str w9, [x25, #I_PRIORITY]
-    tbz x22, #CB_IS_EPHEMERAL, 3635f
-    orr w26, w26, #IB_WISP
-3635:
-    tbz x22, #CB_HAS_EST, 364f
-    orr w26, w26, #IB_MINUTES
-    ldr x9, [x20, #CC_EST]
-    str x9, [x25, #I_MINUTES]
-364:
-    str w26, [x25, #I_BITS]
-    ldr x9, [x20, #CC_NOW]
-    ldr w10, [x20, #(CC_NOW + 8)]
-    str x9, [x25, #I_CREATED_SEC]
-    str x9, [x25, #I_UPDATED_SEC]
-    str w10, [x25, #I_CREATED_NS]
-    str w10, [x25, #I_UPDATED_NS]
-    mov x9, #1
-    lsl x9, x9, #63
-    ldr x10, [x21, #(CV_DEFER_STR + 8)]
-    cbz x10, 365f
-    ldr x9, [x20, #CC_DEFER_DATE]
-365:
-    str x9, [x25, #I_DEFER_SEC]
+36: ldr x25, [sp, #536]
     str x27, [x25, #I_LABELS]
     str w28, [x25, #I_NLABELS]
 
@@ -8627,6 +8701,8 @@ c_import_cb:
     // If 0 issues created from >=1 parsed -> NOTHING_TO_DO, preserving CC_WARN ahead of stderr error in text mode!
     ldr x23, [sp, #408]             // nmade
     cbnz x23, 40f
+    mov x0, x20
+    bl c_flush_warnings
     mov x0, #(2 * 16)
     bl SYM(arena_alloc)
     ADDR x9, c_e_md_none
@@ -8639,16 +8715,6 @@ c_import_cb:
     bl c_cat
     ldp x0, x1, [sp, #96]
     bl SYM(error_nothing_to_do)
-    mov x24, x0                     // save br exit status
-    // If error_nothing_to_do put text in CTX_NOTE (non-JSON mode), append it behind CC_WARN
-    ADDR x9, SYM(g_ctx)
-    ldp x1, x2, [x9, #CTX_NOTE]
-    cbz x2, 39f
-    mov x0, x20
-    bl c_append_warn
-39: mov x0, x20
-    bl c_flush_warnings
-    mov x0, x24
     b .cic_ret
 
 40: // Save made array in C_CTX

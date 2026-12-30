@@ -138,11 +138,19 @@
 #define SC_JSONL_NAMED          419     // u8: 1 if SU_JSONL is what BEADS_JSONL says, as it's spelled there
 #define SC_JSONL_BY_DB          420     // u8: 1 if SU_JSONL is the file beside the database of --db
 #define SC_SAYS_WHY             422     // u8: 1 if setup_open_fault has br's words for what stopped it: the redirect, or something odd in issues.jsonl's place
+#define SC_JSONL_NAME           423     // u8: what is wrong with the name of SU_JSONL (s_jsonl_name_kind), and JN_THERE, JN_SAYS
+#define JN_BAD                  1       // `br` lets no command use a file of that name
+#define JN_SYNC                 2       // `sync` wants .jsonl
+#define JN_ODD                  4       // not known what `sync` does with it
+#define JN_THERE                8       // JN_BAD, and the file is there
+#define JN_ODD_ALL              16      // not known what the others do with it
+#define JN_SAYS                 32      // it's the name that .su_fault_jsonl_nonreg tells
 #define SC_FELL_BACK            421     // u8: 1 if br goes on without the database, as it can't bring it to the new schema
 #define SC_OVERRIDE_DIR         424     // const char *: explicit routed beads_dir for setup_open_dir
 #define SC_SIZE                 512
 
 BSS_SYM(g_setup_cfg, SC_SIZE, 4)
+BSS_SYM(g_su_config, 8, 3)          // setup_config_fault: 1 for an import, 2
 
 TEXT
 
@@ -4284,15 +4292,23 @@ FN(setup_cmd_is_write)
     ret
 END(setup_cmd_is_write)
 
-// s_cmd_checks_prefix(x0 = cmd_id or -1, x1 = ctx_flags):
-// S13.1.1: 1 if command fails on unusable configured issue_prefix even beside an existing DB.
-s_cmd_checks_prefix:
-    stp x29, x30, [sp, #-16]!
+// s_loads_config(x0 = cmd_id or -1, x1 = ctx_flags) -> 1 if `br` loads its merged configuration for this line in any case, beside a database that has
+// taken the file in. That is where it asks for the file's place and for the prefix. For the others it does so if it has to import (rows.S), or if other
+// projects are asked (config_refused)
+//   x19 the command  x20 flags  [sp, #32] LINE
+s_loads_config:
+    stp x29, x30, [sp, #-(32 + L_SIZE)]!
     mov x29, sp
-    tbnz x0, #63, 8f
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_su_config)
+    ldr x9, [x9]
+    cbnz x9, 7f                     // it does so now
+    tbnz x19, #63, 8f
     // CMD_SYNC ignores empty issue_prefix beside an existing DB unless --rename-prefix (or reconcile/other)
-    cmp x0, #CMD_SYNC
-    b.ne 0f
+    cmp x19, #CMD_SYNC
+    b.ne 1f
     bl s_sync_argv_flags
     cmp x0, #1                      // --flush-only alone
     b.eq 8f
@@ -4301,46 +4317,362 @@ s_cmd_checks_prefix:
     cmp x0, #4                      // --import-only alone (no --rename-prefix)
     b.eq 8f
     b 7f
-0:  // Commands that NEVER check prefix beside a DB:
-    cmp x0, #CMD_COUNT
+1:  ADDR x9, s_loads_never
+2:  ldrb w10, [x9], #1
+    cmp w10, w19
     b.eq 8f
-    cmp x0, #CMD_STALE
-    b.eq 8f
-    cmp x0, #CMD_LINT
-    b.eq 8f
-    cmp x0, #CMD_CHANGELOG
-    b.eq 8f
-    cmp x0, #CMD_QUERY_LIST
-    b.eq 8f
-    cmp x0, #CMD_LABEL_LIST_ALL
-    b.eq 8f
-    cmp x0, #CMD_WHERE
-    b.eq 8f
-    cmp x0, #CMD_INFO
-    b.eq 8f
-    cmp x0, #CMD_CONFIG
-    b.eq 8f
-    cmp x0, #CMD_CONFIG_LIST
-    b.lo 1f
-    cmp x0, #CMD_CONFIG_PATH
-    b.ls 8f
-1:  // Commands that check prefix ONLY when NOT --json/--format toon/--format csv (text mode, lib.rt:1002):
-    cmp x0, #CMD_LIST
-    b.eq 2f
-    cmp x0, #CMD_SEARCH
-    b.eq 2f
-    cmp x0, #CMD_STATS
-    b.eq 2f
-    cmp x0, #CMD_STATUS
-    b.ne 7f
-2:  mov w9, #(F_JSON | F_TOON | F_CSV)
-    tst x1, x9
-    cset x0, eq
+    cmp w10, #255
+    b.ne 2b
+    ADDR x9, s_loads_for_text
+3:  ldrb w10, [x9], #1
+    cmp w10, w19
+    b.eq 5f
+    cmp w10, #255
+    b.ne 3b
+    cmp x19, #CMD_BLOCKED
+    b.ne 4f
+    mov w9, #(F_JSON | F_TOON)
+    tst x20, x9
+    b.eq 7f
+    b 8f
+4:  cmp x19, #CMD_READY
+    b.eq 5f
+    cmp x19, #CMD_LINT              // these for the ids that they are given
+    b.eq 55f
+    cmp x19, #CMD_CAPACITY_EXEMPTIONS
+    b.eq 55f
+    cmp x19, #CMD_LABEL_LIST
+    b.eq 55f
+    b 7f
+5:  mov w9, #(F_JSON | F_TOON | F_CSV | F_QUIET)
+    tst x20, x9
+    b.eq 7f
+    cmp x19, #CMD_READY
+    b.ne 8f
+55: ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]       // line_command sets them back to those of the line alone
+    cbnz x0, 7f
+    cmp x19, #CMD_READY
+    b.eq 6f
+    ldr w9, [sp, #(32 + L_NWORDS)]
+    cbnz w9, 7f
+    cmp x19, #CMD_LABEL_LIST
+    b.ne 8f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 7f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 7f
+    b 8f
+6:  add x0, sp, #32
+    mov w1, #OPT_PARENT
+    bl SYM(line_value)
+    cbnz x0, 7f
+    add x0, sp, #32
+    mov w1, #OPT_EPIC
+    bl SYM(line_value)
+    cbnz x0, 7f
+    add x0, sp, #32
+    mov w1, #OPT_ASSIGNEE
+    bl SYM(line_value)
+    cbz x0, 8f
+    ldrb w9, [x0]
+    cbz w9, 7f                      // an empty one: who is it
+8:  mov x0, #0
     b 9f
 7:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(32 + L_SIZE)
+    ret
+
+RODATA
+s_loads_never:
+    .byte CMD_COUNT, CMD_STALE, CMD_CHANGELOG, CMD_COORDINATION, CMD_COORDINATION_STATUS, CMD_LABEL_LIST_ALL, CMD_QUERY_LIST, CMD_QUERY_RUN, CMD_QUERY_SAVE
+    .byte CMD_QUERY_DELETE, CMD_DEP_CYCLES, CMD_SCHEDULER, CMD_WHERE, CMD_INFO, CMD_CONFIG, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_CONFIG_SET, CMD_CONFIG_DELETE
+    .byte CMD_CONFIG_EDIT, CMD_CONFIG_PATH, 255
+s_loads_for_text:
+    .byte CMD_LIST, CMD_SEARCH, CMD_STATS, CMD_STATUS, 255
+TEXT
+
+// s_outside_faults(x19 = SETUP, x21 = cmd_id, x22 = ctx_flags) -> the same for a file outside of .beads. `br` looks at its place also to know whether there is
+// something to import, so only without that a command can pass
+s_outside_faults:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 1f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 1f
+    mov x0, #1
     b 9f
-8:  mov x0, #0
+1:  bl s_faults_here
 9:  ldp x29, x30, [sp], #16
+    ret
+
+// s_faults_here(x19 = SETUP, x21 = cmd_id, x22 = ctx_flags) -> 1 if what stops the loading of the merged configuration stops this command now
+s_faults_here:
+    mov x0, #1
+    tbnz x22, #1, 9f                // F_NO_DB: the storage opens with it
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 9f
+    mov x0, x21
+    mov x1, x22
+    b s_loads_config
+9:  ret
+
+// int64_t setup_config_fault(uint64_t at_import): `br` loads its merged configuration now. 0 if nothing in the settings stops that, else NOT_MINE with its
+// error kept. at_import: for an import, and so with the locks for one
+//   [sp, #16] SETUP
+FN(setup_config_fault)
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w10, [x9, #SC_PREFIX_UNUSABLE]
+    ldrb w11, [x9, #SC_JSONL_OUTSIDE]
+    orr w10, w10, w11
+    ldrb w11, [x9, #SC_JSONL_NAME]
+    and w11, w11, #JN_THERE
+    orr w10, w10, w11
+    cbnz w10, 1f
+    mov x0, #0
+    ret
+1:  stp x29, x30, [sp, #-(16 + SU_SIZE)]!
+    mov x29, sp
+    ldr x2, [x9, #SC_OVERRIDE_DIR]
+    cmp x0, #0
+    mov x10, #1
+    mov x11, #2
+    csel x10, x10, x11, ne
+    ADDR x9, SYM(g_su_config)
+    str x10, [x9]
+    add x0, sp, #16
+    mov x1, #1
+    bl s_setup_open_impl
+    ADDR x9, SYM(g_su_config)
+    str xzr, [x9]
+    mov x0, #NOT_MINE
+    ldp x29, x30, [sp], #(16 + SU_SIZE)
+    ret
+END(setup_config_fault)
+
+// int64_t setup_jsonl_outside(void): not 0 if the file is outside of .beads, and nobody has allowed that, or if `br` doesn't take a file of its name
+FN(setup_jsonl_outside)
+    ADDR x1, SYM(g_setup_cfg)
+    ldrb w0, [x1, #SC_JSONL_OUTSIDE]
+    ldrb w1, [x1, #SC_JSONL_NAME]
+    and w1, w1, #JN_THERE
+    orr w0, w0, w1
+    ret
+END(setup_jsonl_outside)
+
+RODATA
+// what a name may end with: 1 if it has to be the whole name, the length, the text
+s_name_ends:
+    .byte 0, 6
+    .ascii ".jsonl"
+    .byte 0, 10
+    .ascii ".jsonl.tmp"
+    .byte 0, 3
+    .ascii ".db"
+    .byte 0, 7
+    .ascii ".db-wal"
+    .byte 0, 12
+    .ascii ".db-wal-cert"
+    .byte 0, 17
+    .ascii ".db-wal-cert-head"
+    .byte 0, 7
+    .ascii ".db-shm"
+    .byte 0, 11
+    .ascii ".db-journal"
+    .byte 0, 19
+    .ascii ".db-fsqlite-ns-gate"
+    .byte 0, 18
+    .ascii ".db-fsqlite-ns-use"
+    .byte 1, 13
+    .ascii "metadata.json"
+    .byte 1, 14
+    .ascii ".manifest.json"
+    .byte 0, 0
+TEXT_LIT su_name_path, "Path '"
+TEXT_LIT su_name_bad, "' has disallowed extension '"
+TEXT_LIT su_name_none, "none"
+TEXT_LIT su_name_all, "' (allowed: [\"db\", \"db-wal\", \"db-wal-cert\", \"db-wal-cert-head\", \"db-shm\", \"db-journal\", \"db-fsqlite-ns-gate\", \"db-fsqlite-ns-use\", \"jsonl\", \"jsonl.tmp\"], plus pid-scoped '*.jsonl.<pid>.tmp')"
+TEXT_LIT su_name_sync, "JSONL path must end with .jsonl: "
+TEXT
+
+// s_jsonl_name_kind(x0 = path, x1 = length) -> JN_* bits: 0 for NAME.jsonl. (leaf)
+s_jsonl_name_kind:
+    add x2, x0, x1                  // its end
+    mov x3, x2                      // where the last component begins
+1:  cmp x3, x0
+    b.eq 2f
+    sub x4, x3, #1
+    ldrb w9, [x4]
+    CMP_SEP w9
+    b.eq 2f
+    mov x3, x4
+    b 1b
+2:  sub x1, x2, x3
+    cbz x1, 8f
+    ADDR x5, s_name_ends
+3:  ldrb w6, [x5, #1]
+    cbz w6, 5f
+    ldrb w7, [x5]
+    add x5, x5, #2
+    cmp x1, x6
+    b.lo 45f
+    b.eq 35f
+    cbnz w7, 45f
+35: sub x8, x2, x6
+    mov x10, #0
+4:  ldrb w9, [x8, x10]
+    ldrb w11, [x5, x10]
+    cmp w9, w11
+    b.ne 45f
+    add x10, x10, #1
+    cmp x10, x6
+    b.lo 4b
+    cmp x6, #6
+    b.ne 7f
+    cmp x1, #6                      // ".jsonl" alone is a name without an extension
+    b.eq 7f
+    mov x0, #0
+    ret
+45: add x5, x5, x6
+    b 3b
+5:  cmp x1, #4
+    b.lo 65f
+    sub x8, x2, #4
+    ldr w9, [x8]
+    NUMBER w10, 0x706d742e          // .tmp: `br` lets some of these through
+    cmp w9, w10
+    b.eq 8f
+    cmp x1, #7
+    b.lo 65f
+    sub x8, x2, #6
+    ADDR x5, s_name_ends
+    add x5, x5, #2
+    mov x10, #0
+6:  ldrb w9, [x8, x10]              // .JSONL
+    ldrb w11, [x5, x10]
+    orr w9, w9, #0x20
+    cmp w9, w11
+    b.ne 65f
+    add x10, x10, #1
+    cmp x10, #6
+    b.lo 6b
+    mov x0, #(JN_BAD | JN_ODD)
+    ret
+65: mov x0, #(JN_BAD | JN_SYNC)
+    ret
+7:  mov x0, #JN_SYNC
+    ret
+8:  mov x0, #(JN_ODD | JN_ODD_ALL)
+    ret
+
+// s_name_words(x0 = path, x1 = length, x2 = 1 for `sync`, x3 = STR *out): br's words for a name that isn't one of the tracker's files.
+// 0, or 1 if it isn't sure how `br` spells the path there
+//   [sp, #48] text, [sp, #64] the extension
+s_name_words:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    cbz x1, 8f
+    bl SYM(k_utf8)
+    cbz x0, 8f
+    mov x0, x19
+    add x2, x19, x20
+    ldrb w9, [x0]
+    CMP_SEP w9
+    b.ne 1f
+    add x0, x0, #1                  // the root
+1:  mov x3, #0                      // the component's length, and how many points are in it
+    mov x4, #0
+2:  mov x10, #0
+    cmp x0, x2
+    b.hs 3f
+    ldrb w9, [x0]
+    add x0, x0, #1
+    CMP_SEP w9
+    cset x10, eq
+    cbnz x10, 3f
+    add x3, x3, #1
+    cmp w9, #'.'
+    b.ne 2b
+    add x4, x4, #1
+    b 2b
+3:  cbz x3, 8f                      // `br` takes an empty one and "." out
+    cmp x3, x4
+    b.eq 8f
+    cbnz x10, 1b
+    cbz x21, 4f
+    ldrb w9, [x19]
+    CMP_ABS x19, w9
+    b.ne 8f
+    ADDR x0, su_name_sync
+    mov x1, #su_name_sync_len
+    mov x2, x19
+    mov x3, x20
+    mov x4, x22
+    bl s_cat2
+    b 7f
+4:  add x2, x19, x20                // the extension: behind the last point, if there is something before that
+    mov x0, x2
+5:  cmp x0, x19
+    b.eq 55f
+    sub x0, x0, #1
+    ldrb w9, [x0]
+    CMP_SEP w9
+    b.eq 55f
+    cmp w9, #'.'
+    b.ne 5b
+    cmp x0, x19
+    b.eq 55f
+    sub x3, x0, #1
+    ldrb w9, [x3]
+    CMP_SEP w9
+    b.eq 55f
+    add x0, x0, #1
+    sub x1, x2, x0
+    b 6f
+55: ADDR x0, su_name_none
+    mov x1, #su_name_none_len
+6:  stp x0, x1, [sp, #64]
+    ADDR x0, su_name_path
+    mov x1, #su_name_path_len
+    mov x2, x19
+    mov x3, x20
+    add x4, sp, #48
+    bl s_cat2
+    ldp x0, x1, [sp, #48]
+    ADDR x2, su_name_bad
+    mov x3, #su_name_bad_len
+    add x4, sp, #48
+    bl s_cat2
+    ldp x0, x1, [sp, #48]
+    ldp x2, x3, [sp, #64]
+    add x4, sp, #48
+    bl s_cat2
+    ldp x0, x1, [sp, #48]
+    ADDR x2, su_name_all
+    mov x3, #su_name_all_len
+    mov x4, x22
+    bl s_cat2
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x29, x30, [sp], #80
     ret
 
 // s_is_fixed_ro(): 1 iff CLI flags --no-auto-import AND --no-auto-flush are both given (not --allow-stale)
@@ -7424,6 +7756,7 @@ s_setup_open_impl:
     ldrb w2, [x0, x1]
     cbnz w2, .su_fail
     bl s_dup_z
+.su_jsonl_full:
     stp x0, x1, [sp, #112]          // full BEADS_JSONL path
     // Non-storage inspection commands (where, info, config list/get/path) accept BEADS_JSONL anywhere (even with '..' or outside .beads).
     ldr x9, [sp, #192]              // cmd_id
@@ -7542,13 +7875,20 @@ s_setup_open_impl:
     ldp x0, x1, [sp, #128]
     ldp x2, x3, [x20, #SC_DIR_DEV]
     bl s_is_inside_dir
-    cbz x0, .su_fail                // outside the tracker's folder: only for BEADS_JSONL so far
+    cbnz x0, 2f
+    mov x0, x21                     // outside the tracker's folder: as BEADS_JSONL
+    mov x1, x22
+    bl s_dup_z
+    b .su_jsonl_full
 2:  ldp x0, x1, [x19, #SU_DIR]
     mov x2, x21
     mov x3, x22
     add x4, x19, #SU_JSONL
     bl s_path_join
 .su_jsonl_way:                      // `br` neither reads nor writes the file through a linked folder
+    ldp x0, x1, [x19, #SU_JSONL]
+    bl s_jsonl_name_kind
+    strb w0, [x20, #SC_JSONL_NAME]
     ldr x0, [sp, #192]
     cmp x0, #CMD_SYNC
     b.eq 5f
@@ -7785,14 +8125,41 @@ s_setup_open_impl:
 19: add x0, sp, #112
     bl s_db_shut
     cbnz x0, .su_fault_db_shut
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    tst w9, #(JN_SYNC | JN_ODD)
+    b.eq 192f
+    cmp x21, #CMD_SYNC              // it looks at the name before anything else, whether the file is there or not
+    b.ne 192f
+    tbnz w9, #2, .su_fail           // JN_ODD
+    bl s_sync_kind
+    cmp x0, #SK_STATUS
+    b.eq .su_fault_jsonl_name
+    cmp x0, #SK_FLUSH
+    b.eq .su_fault_jsonl_name
+    cmp x0, #SK_IMPORT
+    b.eq .su_fault_jsonl_name
+    b .su_fail
+192:
     ldrb w9, [x20, #SC_JSONL_OUTSIDE]
-    cbnz w9, .su_fault_jsonl_outside
+    cbz w9, 191f
+    cmp x21, #CMD_SYNC
+    b.eq .su_fault_jsonl_outside
+    bl s_outside_faults
+    cbnz x0, .su_fault_jsonl_outside
+191:
     mov x0, #AT_FDCWD
     ldr x1, [x19, #SU_JSONL]
     add x2, sp, #448
     bl SYM(sys_statat)
     cmn x0, #AT_ENOENT
-    b.eq .su_check_prefix           // SU_HAS_JSONL stays 0
+    b.ne 193f
+    ldrb w9, [x20, #SC_JSONL_NAME]  // SU_HAS_JSONL stays 0
+    tbz w9, #0, .su_check_prefix    // JN_BAD: one that isn't there stops nothing that reads beside a database
+    tbnz x22, #1, .su_fail
+    bl s_changes
+    cbnz x0, .su_fail
+    b .su_check_prefix
+193:
     tbnz x0, #63, .su_fail
     add x9, sp, #448
     LOAD_MODE w2, x9
@@ -7899,7 +8266,20 @@ s_setup_open_impl:
     tbz x22, #1, .su_fault_jsonl_nonreg
     mov x23, #1                     // it opens the folder, and finds that it isn't a file
     b .su_fault_show_file
-12:
+12: ldrb w9, [x20, #SC_JSONL_NAME]
+    mov w10, #(JN_BAD | JN_ODD_ALL)
+    tst w9, w10
+    b.eq 121f
+    mov x0, x21
+    bl SYM(setup_cmd_opens_storage)
+    cbz x0, 121f
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    tbnz w9, #4, .su_fail           // JN_ODD_ALL
+    orr w9, w9, #JN_THERE
+    strb w9, [x20, #SC_JSONL_NAME]
+    bl s_outside_faults
+    cbnz x0, .su_fault_jsonl_name
+121:
     // Verify readable
     ldr x0, [x19, #SU_JSONL]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
@@ -7935,13 +8315,7 @@ s_setup_open_impl:
     b.eq .su_check_dirs
     cmp x21, #CMD_INFO
     b.eq .su_check_dirs
-    // makes_db = (F_NO_DB) || (SU_HAS_DB == 0)
-    tbnz x22, #1, .su_fault_prefix
-    ldr w0, [x19, #SU_HAS_DB]
-    cbz w0, .su_fault_prefix
-    mov x0, x21
-    mov x1, x22
-    bl s_cmd_checks_prefix
+    bl s_faults_here
     cbz x0, .su_check_dirs
     cmp x21, #CMD_SYNC              // without a file an import ends before it asks for the prefix
     b.ne .su_fault_prefix
@@ -8633,7 +9007,10 @@ s_setup_open_impl:
     cbnz x27, 2f
     tbnz x22, #1, 3f                // pure read + F_NO_DB -> zero locks
     ldr w9, [x19, #SU_HAS_DB]
-    cbnz w9, 3f                     // pure read + SU_HAS_DB -> zero locks
+    cbz w9, 19f
+    cmp x21, #CMD_CHANGELOG         // the one read that `br` opens to write
+    b.ne 3f                         // pure read + SU_HAS_DB -> zero locks
+19:
     mov x27, #1                     // pure read + !F_NO_DB + !SU_HAS_DB -> HOLD_TWO
 2:  mov x0, x19
     mov x1, x21
@@ -9029,18 +9406,28 @@ s_setup_open_impl:
     // Read commands: HOLD_TWO only when !F_NO_DB && !SU_HAS_DB.
     cbz x27, 15f
     mov x1, #HOLD_THREE_BITS
-    tbnz x22, #1, 14f               // F_NO_DB -> HOLD_THREE
+    tbnz x22, #1, 13f               // F_NO_DB -> HOLD_THREE
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 14f                     // !SU_HAS_DB -> HOLD_THREE
     mov x1, #HOLD_TWO_BITS          // SU_HAS_DB && !F_NO_DB -> HOLD_TWO
+    b 14f
+13: cmp x21, #CMD_QUERY_SAVE        // these write nothing without a database
+    b.eq 135f
+    cmp x21, #CMD_QUERY_DELETE
+    b.ne 14f
+135: mov x1, #HOLD_TWO_BITS
 14: mov x0, x19
     bl s_touch_hold
     cbnz x0, .su_restore_fail
     b 2f
 15: tbnz x22, #1, 2f
+    ADDR x9, SYM(g_su_config)
+    ldr x9, [x9]
+    cmp x9, #1                      // for an import
+    b.eq 16f
     ldr w9, [x19, #SU_HAS_DB]
     cbnz w9, 2f
-    mov x0, x19
+16: mov x0, x19
     mov x1, #HOLD_TWO_BITS
     bl s_touch_hold
     cbnz x0, .su_restore_fail
@@ -9058,6 +9445,10 @@ s_setup_open_impl:
     bl SYM(error_config)
     b .su_keep_fault
 
+.su_fault_jsonl_name:               // the name says that it isn't one of the tracker's files. The rest is as for a folder there
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    orr w9, w9, #JN_SAYS
+    strb w9, [x20, #SC_JSONL_NAME]
 .su_fault_jsonl_nonreg:
     mov w9, #1
     strb w9, [x20, #SC_SAYS_WHY]
@@ -9070,8 +9461,11 @@ s_setup_open_impl:
     mov x0, x21
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
-    // show --no-db opens JSONL directly without validate_sync_path
+    // show --no-db opens a folder there without a look at it, but not a file whose name can't be
     cmp x21, #CMD_SHOW
+    b.ne 1f
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    tst w9, #JN_SAYS
     b.ne 1f
     tbnz x22, #1, .su_fail
     ldrb w9, [x20, #SC_NO_AUTO_IMPORT]
@@ -9088,7 +9482,12 @@ s_setup_open_impl:
     tbnz x22, #1, 15f
     ldr w9, [x19, #SU_HAS_DB]
     cbnz w9, 15f
-    mov x28, #1                     // !F_NO_DB && !SU_HAS_DB: br creates empty beads.db before failing!
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    tst w9, #JN_SAYS
+    b.eq 14f
+    mov x27, #1                     // a name that can't be is seen under the two locks, before there is a database
+    b 18f
+14: mov x28, #1                     // !F_NO_DB && !SU_HAS_DB: br creates empty beads.db before failing!
     ldrb w9, [x20, #SC_NO_AUTO_IMPORT]
     cbnz w9, .su_fail               // or goes on with that one: not ported
 15: cbnz x27, 18f                   // write commands acquire HOLD_TWO even with --no-db
@@ -9107,7 +9506,24 @@ s_setup_open_impl:
     mov x27, #0                     // what only looks -> zero locks!
     bl s_warn_odd_db
     cbnz x0, .su_fail
-2:  mov x0, x19
+2:  ldrb w9, [x20, #SC_JSONL_NAME]
+    tbz w9, #5, 21f                 // JN_SAYS
+    ldp x0, x1, [x19, #SU_JSONL]
+    ldrb w9, [x0]
+    CMP_ABS x0, w9
+    b.eq 22f                        // as it is spelled
+    mov x0, x19                     // else `br` says the whole path
+    add x1, sp, #112
+    bl s_canon_jsonl_path
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #112]
+22: cmp x21, #CMD_SYNC
+    cset x2, eq
+    add x3, sp, #144
+    bl s_name_words
+    cbnz x0, .su_fail
+    b 23f
+21: mov x0, x19
     add x1, sp, #112                // canon_jsonl STR
     bl s_canon_jsonl_path
     cbnz x0, .su_fail
@@ -9121,7 +9537,7 @@ s_setup_open_impl:
     mov x3, #err_path_reg_len
     add x4, sp, #144
     bl s_cat2
-    ADDR x9, SYM(g_ctx)
+23: ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     cbnz x28, 25f
     cbnz x27, 24f

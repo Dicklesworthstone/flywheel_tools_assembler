@@ -365,8 +365,12 @@ cmd_common:
     tbnz x0, #63, .Lcc_not_mine
     cbnz x0, .Lcc_done
     b 1f
-11: bl rs_others_refused
-    cbnz x0, .Lcc_not_mine
+11: ldr x9, [x19, #RS_EXT]
+    cbz x9, 1f
+    add x0, x19, #RS_SETUP
+    bl SYM(config_refused)
+    tbnz x0, #63, .Lcc_not_mine
+    cbnz x0, .Lcc_done
     b 1f
 12: mov x0, x19
     bl ready_asks

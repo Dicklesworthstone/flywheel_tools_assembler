@@ -300,6 +300,9 @@ uint64_t policy_allow_bypass(const POLICY *pol);                 /* 1 if allow_b
 uint64_t policy_is_capturing(const POLICY *pol);                 /* 1 if close_policy.attribution.tier == "capture" */
 uint64_t policy_is_close_recorded(const POLICY *pol);            /* 1 if br writes close_metadata row */
 int64_t  policy_check_close(const POLICY *pol, const POLICY_CLOSE_CTX *ctx, STR **bypassed_out, uint64_t *nbypassed_out); /* 0 ok, 4 POLICY_VIOLATION, or NOT_MINE */
+int64_t  policy_close_words(const POLICY *pol, const POLICY_CLOSE_CTX *ctx, STR out[2]); /* the same without an error: the summary, and the violations as a JSON list. Both empty: nothing against it */
+struct CLOSEQ;                                                   /* closeq.h */
+int64_t  close_weighed(const struct CLOSEQ *question);           /* cmd_close.S: `close_policy` alone, for one issue: 0, the error's status or NOT_MINE */
 
 /* Workflow capacity (S95.5, S99.2: update, close, create, coordination, capacity) */
 uint64_t policy_has_capacity(const POLICY *pol);                 /* 1 if workflow.capacity active */
@@ -409,6 +412,7 @@ int64_t toon_answer(uint64_t is_list, uint64_t has_stats);       /* the JSON tha
 
 /* db.S, store.S: lane 4. The commands use only issue_*, which read the database, or the file with --no-db. */
 int64_t db_open(const char *path, DB *out);                      /* the pending database if there is one for this path and nobody has written since */
+uint64_t pages_all_taken(const DB *db);                          /* 1 if each page is in one tree of the schema or on the list of free pages, once */
 int64_t db_witness_fits(const DB *db);                           /* 0 if its word for its schema fits the header's cookie, else NOT_MINE */
 int64_t db_open_image(const char *path, DB *out, const STR *image);   /* image 0: always the file */
 typedef struct PAGER PAGER;
@@ -810,7 +814,10 @@ int64_t where_places(const SETUP *setup, STR out[5]);            /* the folder, 
 uint64_t where_setting(const char *key, STR *out);               /* 1 if the settings have more than blanks there, and that, trimmed */
 int64_t id_parent(const uint8_t *id, uint64_t n, STR *parent, uint64_t *number);   /* of a child as br reads it: 1, or 0 when it is none */
 uint64_t id_prefix(const uint8_t *id, uint64_t n);               /* how long its prefix is, or 0 if it is no id */
+uint64_t id_is_right(const uint8_t *id, uint64_t n);             /* errors.S: 1 if it has the form that br wants of an id, else 0 */
 int64_t config_is_refused(const SETUP *setup, STR *what);          /* 1 if br stops at the prefix in the open database once it loads the whole configuration, 0, or NOT_MINE */
+int64_t setup_config_fault(uint64_t at_import);                   /* setup.S: `br` loads its merged configuration: 0, or NOT_MINE with its error kept */
+int64_t setup_jsonl_outside(void);                               /* setup.S: 1 if the file is outside of .beads, and nobody has allowed that */
 int64_t config_refused(const SETUP *setup);                      /* the same, with br's error: the status, 0, or NOT_MINE. Before anything is put out */
 int64_t id_prefix_here(const STR *set, const SET *issues, STR *out);   /* what an id without a prefix gets: SU_PREFIX, or what the tracker says. 0 or NOT_MINE */
 int64_t db_unmerged(const DB *db);                               /* 0, or NOT_MINE if a merge is half done */

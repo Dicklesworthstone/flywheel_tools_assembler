@@ -2092,7 +2092,7 @@ FN(history_failed)
 END(history_failed)
 
 // uint64_t import_locks(const SETUP *): HOLD_* of an import before a command: that of issues.jsonl itself only where there is an issues.jsonl
-// and no database that this version of `br` can use as it is (except read-only open of a 0-byte empty DB, which initializes an empty DB without HOLD_JSONL)
+// and no database that this version of `br` can use as it is; an empty beads.db is one
 FN(import_locks)
     sub sp, sp, #(32 + DB_SIZE + STAT_STRUCT)
     stp x29, x30, [sp]
@@ -2118,10 +2118,7 @@ FN(import_locks)
     cmp w10, #0100000
     b.ne 15f
     ldr x10, [x9, #STAT_SIZE_OFF]
-    cbnz x10, 15f
-    bl SYM(open_refused_disposition)
-    cmp x0, #2                      // RF_DISP_READONLY: empty schema-19 DB initialized without HOLD_JSONL
-    b.eq 1f
+    cbz x10, 1f                     // an empty one gets its tables in its place, and only an export locks issues.jsonl
 15: ldr x0, [x19, #SU_DB]
     add x1, sp, #32
     mov x2, #0

@@ -10841,8 +10841,15 @@ FN(heal_startup)
 105:
     // We have a non-19 schema! (HP_STALE or HP_NO_UPGRADE)
     // Must only emit errors if emit_fault != 0 (otherwise return NOT_MINE cleanly)
-    mov x2, x0                      // save probe_rc in x2 across branch
     cbz x20, .Lhs_nm
+    str x0, [sp, #72]
+    bl SYM(setup_jsonl_outside)     // it isn't made anew from a file elsewhere
+    mov x9, x0
+    ldr x2, [sp, #72]               // probe_rc
+    ldr x10, [x21, #HL_NO_DB]
+    cbnz x10, 106f
+    cbnz x9, .Lhs_nm
+106:
 
     // ---- Branch 1: --no-db with HCF_NODB_WRITE ----
     ldr x9, [x21, #HL_NO_DB]
@@ -11192,6 +11199,8 @@ FN(heal_startup)
     mov x0, x21
     bl hl_v19_dup_cfg_rebuild_ok
     cbz x0, .Lhs_ok
+    bl SYM(setup_jsonl_outside)
+    cbnz x0, .Lhs_nm
     mov x0, x21
     bl hl_rebuild_from_jsonl
     cbz x0, .Lhs_ok

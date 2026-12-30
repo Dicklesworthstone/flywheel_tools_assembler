@@ -8169,8 +8169,8 @@ je_normalize_issue:
     ldp x29, x30, [sp], #144
     ret
 
-// je_is_valid_id(x0 = p, x1 = n) -> 1 valid, 0 invalid (jsonlerr.rt:3624)
-je_is_valid_id:
+// id_is_right(x0 = p, x1 = n) -> 1 if it has the form of an id, else 0 (jsonlerr.rt:3624)
+FN(id_is_right)
     // Find last '-'
     mov x2, x1
 1:  cbz x2, 9f
@@ -8255,6 +8255,7 @@ je_is_valid_id:
     ret
 9:  mov x0, #0
     ret
+END(id_is_right)
 
 // je_utf8_chars(x0 = p, x1 = n) -> x0 = number of UTF-8 code points
 je_utf8_chars:
@@ -8377,7 +8378,7 @@ je_validate_issue:
     bl je_append_verr
 2:  ldp x0, x1, [x19, #PI_ID]
     cbz x1, 3f
-    bl je_is_valid_id
+    bl SYM(id_is_right)
     cbnz x0, 3f
     add x0, sp, #64
     ADDR x1, jf_id

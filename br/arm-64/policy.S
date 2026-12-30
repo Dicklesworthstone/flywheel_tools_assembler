@@ -344,6 +344,7 @@
 // BSS: warning-once guard + cached policy
 BSS_SYM(g_gate_db, 8, 3)            // DB*: where policy_check_move finds what `gate report` stored
 BSS_SYM(g_pol_state, 32, 4)
+BSS_SYM(g_pol_words, 8, 3)          // STR[2]*: p_emit_policy_violation writes the summary and the violations there instead of an error
 #define PS_WARNED 0
 
 TEXT
@@ -8267,6 +8268,16 @@ p_emit_policy_violation:
     add x3, sp, #208
     bl SYM(err_ctx_object)
 
+    ADDR x9, SYM(g_pol_words)
+    ldr x9, [x9]
+    cbz x9, 33f
+    ldp x10, x11, [x23, #PV_PTR]
+    stp x10, x11, [x9]
+    ldp x10, x11, [x24, #PV_PTR]
+    stp x10, x11, [x9, #16]
+    mov x0, #0
+    b 39f
+33:
     // Message parts: ["Policy violation for ", id, ": ", summary] -> combine ": " + summary into 3 parts
     // Wait: combine "Policy violation for " + id + ": " + summary in x24? Even cleaner: 4 parts if we have room,
     // or append ": " + summary to a fresh PVEC! Let's reuse x24 for ": " + summary!
@@ -8298,7 +8309,7 @@ p_emit_policy_violation:
     add x4, sp, #208
     bl SYM(error_put)
 
-    ldp x23, x24, [sp, #48]
+39: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #288
@@ -10542,6 +10553,24 @@ FN(policy_check_close)
     add sp, sp, #PCL_FRAME
     ret
 END(policy_check_close)
+
+// int64_t policy_close_words(const POLICY *pol, const POLICY_CLOSE_CTX *ctx, STR out[2]): the same without an error: the summary, and the violations as a
+// JSON list. Both are empty where the policy has nothing against it
+FN(policy_close_words)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp xzr, xzr, [x2]
+    stp xzr, xzr, [x2, #16]
+    ADDR x9, SYM(g_pol_words)
+    str x2, [x9]
+    mov x2, #0
+    mov x3, #0
+    bl SYM(policy_check_close)
+    ADDR x9, SYM(g_pol_words)
+    str xzr, [x9]
+    ldp x29, x30, [sp], #16
+    ret
+END(policy_close_words)
 
 
 // ============================================================================
@@ -15275,8 +15304,12 @@ FN(policy_setup_compat)
     mov x27, #3                     // HOLD_TWO
     b 89f
 88: mov x27, #7                     // HOLD_THREE for F_NO_DB policy fault
-    cbz x28, 89f
-    mov x27, #3                     // HOLD_TWO for F_NO_DB routes fault
+    cbnz x28, 885f
+    cmp x21, #CMD_QUERY_SAVE        // these write nothing without a database
+    b.eq 885f
+    cmp x21, #CMD_QUERY_DELETE
+    b.ne 89f
+885: mov x27, #3                    // HOLD_TWO for F_NO_DB routes fault
 89: mov x0, #128                    // H_SIZE
     bl SYM(arena_alloc)
     mov x26, x0

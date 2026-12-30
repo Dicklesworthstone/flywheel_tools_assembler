@@ -3139,6 +3139,12 @@ FN(db_open_image)
     ldr x2, [x20, #DB_USABLE]
     cmp x1, x2
     b.ne 9f
+    ldr w9, [x20, #DB_FLAGS]
+    tbz w9, #2, 600f                // DBF_PRIVATE_WAL: `br` reads a copy then, and looks at all of it (S40.9)
+    mov x0, x20
+    bl SYM(pages_all_taken)
+    cbz x0, 9f
+600:
     // user_version at offset 60 MUST be 19 (except `br info --no-db` which displays non-zero schema versions)
     ldr w0, [x21, #60]
     rev w0, w0
@@ -3744,6 +3750,306 @@ FN(db_old_schema)
     ldp x29, x30, [sp], #144
     ret
 END(db_old_schema)
+
+// ---- is each page in use? `br`'s engine looks at the copy that it reads a write-ahead log without its index from, as sqlite3's integrity check does
+
+// L_pt_root(const DB_ROW *row, uint64_t more[4]): a row of the schema. more: the DB, a list of page numbers (u32), how many are in it, and how many fit
+.p2align 2
+L_pt_root:
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] = number of columns, [sp, #40..159] = DB_VAL[5]
+    mov x19, x1
+    add x1, sp, #40
+    mov x2, #5
+    add x3, sp, #32
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #(40 + 3 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f                         // a view or a trigger may have NULL there
+    ldr x9, [sp, #(40 + 3 * DV_SIZE + DV_INT)]
+    cbz x9, 8f
+    lsr x10, x9, #32
+    cbnz x10, 9f
+    ldp x10, x11, [x19, #8]
+    ldr x12, [x19, #24]
+    cmp x11, x12
+    b.hs 9f
+    str w9, [x10, x11, lsl #2]
+    add x11, x11, #1
+    str x11, [x19, #16]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+
+// L_pt_take(x0 = page; x20 pages, x21 bitmap, x24 taken so far) -> 1, or 0 if there is no such page or it is taken already
+L_pt_take:
+    cbz x0, 9f
+    cmp x0, x20
+    b.hi 9f
+    lsr x9, x0, #3
+    and w10, w0, #7
+    mov w11, #1
+    lsl w11, w11, w10
+    ldrb w12, [x21, x9]
+    tst w12, w11
+    b.ne 9f
+    orr w12, w12, w11
+    strb w12, [x21, x9]
+    add x24, x24, #1
+    mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+
+// uint64_t pages_all_taken(const DB *db): 1 if each page is in one tree of the schema, with its overflow pages, or on the list of free pages, none of them
+// twice, and the head counts as many free pages as that list has
+//   x19 db  x20 pages  x21 bitmap  x22 the pages of trees still to be read (u32)  x23 how many  x24 taken  x25 page  x26 its cells left
+//   x27 the next cell's pointer  x28 kind
+FN(pages_all_taken)
+    sub sp, sp, #160
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..127] = more[4] of L_pt_root, [sp, #128] = free pages, [sp, #136] = the end of the page, [sp, #144] = overflow pages a cell needs
+    mov x19, x0
+    ldr x20, [x19, #DB_PAGE_COUNT]
+    lsr x0, x20, #3
+    add x0, x0, #8
+    bl SYM(arena_alloc)
+    mov x21, x0
+    add x0, x20, #8
+    lsl x0, x0, #2
+    bl SYM(arena_alloc)
+    mov x22, x0
+    add x0, x20, #8
+    lsl x0, x0, #2
+    bl SYM(arena_alloc)
+    add x9, x20, #8
+    stp x19, x0, [sp, #96]
+    stp xzr, x9, [sp, #112]
+    mov x24, #0
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, L_pt_root
+    add x3, sp, #96
+    bl SYM(tree_walk)
+    cbnz x0, 90f
+    mov x0, #1
+    bl L_pt_take
+    cbz x0, 90f
+    mov w9, #1
+    str w9, [x22]
+    mov x23, #1
+1:  ldp x9, x10, [sp, #104]         // the first pages of all trees
+    cbz x10, 10f
+    sub x10, x10, #1
+    str x10, [sp, #112]
+    ldr w0, [x9, x10, lsl #2]
+    str w0, [x22, x23, lsl #2]
+    add x23, x23, #1
+    bl L_pt_take
+    cbz x0, 90f
+    b 1b
+
+10: cbz x23, 50f                    // the next page
+    sub x23, x23, #1
+    ldr w1, [x22, x23, lsl #2]
+    mov x26, x1
+    mov x0, x19
+    bl SYM(db_page)
+    cbz x0, 90f
+    mov x25, x0
+    ldr x9, [x19, #DB_USABLE]
+    add x9, x25, x9
+    str x9, [sp, #136]
+    mov x27, x25
+    cmp x26, #1
+    b.ne 11f
+    add x27, x27, #100
+11: ldrb w28, [x27]
+    ldrb w26, [x27, #3]
+    ldrb w9, [x27, #4]
+    orr w26, w9, w26, lsl #8
+    cmp w28, #0x0d
+    b.eq 12f
+    cmp w28, #0x0a
+    b.eq 12f
+    cmp w28, #0x05
+    b.eq 13f
+    cmp w28, #0x02
+    b.eq 13f
+    b 90f
+12: add x27, x27, #8
+    b 14f
+13: ldr w0, [x27, #8]
+    rev w0, w0
+    str w0, [x22, x23, lsl #2]
+    add x23, x23, #1
+    bl L_pt_take
+    cbz x0, 90f
+    add x27, x27, #12
+14: ldr x9, [sp, #136]
+    add x10, x27, x26, lsl #1
+    cmp x10, x9
+    b.hi 90f
+
+20: cbz x26, 10b                    // its next cell
+    sub x26, x26, #1
+    ldrb w0, [x27], #1
+    ldrb w9, [x27], #1
+    orr w0, w9, w0, lsl #8
+    add x0, x25, x0
+    ldr x1, [sp, #136]
+    add x9, x0, #4
+    cmp x9, x1
+    b.hi 90f
+    tbnz w28, #3, 22f               // a leaf
+    ldr w9, [x0]
+    rev w9, w9
+    str x0, [sp, #144]
+    mov x0, x9
+    str w0, [x22, x23, lsl #2]
+    add x23, x23, #1
+    bl L_pt_take
+    cbz x0, 90f
+    cmp w28, #0x05
+    b.eq 20b                        // behind the page there is only a rowid
+    ldr x0, [sp, #144]
+    add x0, x0, #4
+    ldr x1, [sp, #136]
+22: bl L_varint                     // how many bytes the row has
+    cbz x1, 90f
+    cmp w28, #0x0d
+    b.ne 23f
+    str x0, [sp, #144]
+    mov x0, x1
+    ldr x1, [sp, #136]
+    bl L_varint
+    cbz x1, 90f
+    ldr x0, [sp, #144]
+23: ldr x9, [x19, #DB_USABLE]
+    sub x10, x9, #12
+    lsl x11, x10, #6
+    lsl x12, x10, #5
+    mov x13, #255
+    udiv x11, x11, x13
+    sub x11, x11, #23               // the most that stays in the page, for an index
+    udiv x12, x12, x13
+    sub x12, x12, #23               // the least
+    cmp w28, #0x0d
+    b.ne 24f
+    sub x11, x9, #35
+24: cmp x0, x11
+    b.ls 20b
+    sub x13, x9, #4                 // in an overflow page
+    sub x14, x0, x12
+    udiv x15, x14, x13
+    msub x15, x15, x13, x14
+    add x15, x15, x12
+    cmp x15, x11
+    csel x15, x15, x12, ls          // what stays here
+    sub x14, x0, x15
+    add x14, x14, x13
+    sub x14, x14, #1
+    udiv x14, x14, x13
+    str x14, [sp, #144]
+    add x9, x1, x15
+    cmp x9, x1
+    b.lo 90f
+    add x10, x9, #4
+    ldr x11, [sp, #136]
+    cmp x10, x11
+    b.hi 90f
+    ldr w0, [x9]
+25: rev w0, w0                      // its next overflow page
+    ldr x9, [sp, #144]
+    cbz x0, 26f
+    cbz x9, 90f
+    sub x9, x9, #1
+    str x9, [sp, #144]
+    str x0, [sp, #128]
+    bl L_pt_take
+    cbz x0, 90f
+    mov x0, x19
+    ldr x1, [sp, #128]
+    bl SYM(db_page)
+    cbz x0, 90f
+    ldr w0, [x0]
+    b 25b
+26: cbnz x9, 90f
+    b 20b
+
+50: mov x0, x19                     // the free ones
+    mov x1, #1
+    bl SYM(db_page)
+    cbz x0, 90f
+    ldr w28, [x0, #32]
+    rev w28, w28
+    ldr w9, [x0, #36]
+    rev w9, w9
+    str x9, [sp, #128]
+    mov x23, x24
+51: cbz w28, 55f
+    mov w0, w28
+    bl L_pt_take
+    cbz x0, 90f
+    mov x0, x19
+    mov w1, w28
+    bl SYM(db_page)
+    cbz x0, 90f
+    ldr w28, [x0]
+    rev w28, w28
+    ldr w26, [x0, #4]
+    rev w26, w26
+    ldr x9, [x19, #DB_USABLE]
+    lsr x9, x9, #2
+    sub x9, x9, #2
+    cmp x26, x9
+    b.hi 90f
+    add x25, x0, #8
+52: cbz x26, 51b
+    sub x26, x26, #1
+    ldr w0, [x25], #4
+    rev w0, w0
+    bl L_pt_take
+    cbz x0, 90f
+    b 52b
+55: sub x23, x24, x23
+    ldr x9, [sp, #128]
+    cmp x23, x9
+    b.ne 90f
+    ldr x9, [x19, #DB_PAGE_SIZE]    // the page with the bytes that are only locked is in nothing
+    mov x0, #0x40000000
+    udiv x0, x0, x9
+    add x0, x0, #1
+    cmp x0, x20
+    b.hi 56f
+    bl L_pt_take
+    cbz x0, 90f
+56: cmp x24, x20
+    b.ne 90f
+    mov x0, #1
+    b 98f
+90: mov x0, #0
+98: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #160
+    ret
+END(pages_all_taken)
 
 // ============================================================================
 // User-added index validation (store.rt::is_added_index, WITNESS) and alias helpers

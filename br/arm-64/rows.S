@@ -987,7 +987,10 @@ rw_db:
     orr x0, x0, x10
     str x0, [sp, #48]
 05: // Diagnose damaged database / malformed pending sync-merge before auto-import
-    mov x0, x19
+    cbz x22, 051f
+    bl SYM(setup_jsonl_outside)     // nothing is put right from a file elsewhere
+    cbnz x0, 8f
+051: mov x0, x19
     mov x1, #0
     cbnz x22, 055f
     ADDR x9, SYM(rw_need_import)
@@ -1011,7 +1014,13 @@ rw_db:
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
     cbnz x0, 8f
-    mov x0, x19
+    ADDR x9, SYM(rw_need_import)
+    ldr x9, [x9]
+    cbz x9, 06f
+    mov x0, #1                      // for that `br` loads the merged configuration, before it reads a line of the file
+    bl SYM(setup_config_fault)
+    cbnz x0, 8f
+06: mov x0, x19
     mov x1, #0
     mov x2, #IMPF_IS_AUTO
     mov x3, #IMPO_DEFAULT

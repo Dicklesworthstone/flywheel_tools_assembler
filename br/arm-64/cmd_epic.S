@@ -12,6 +12,7 @@
 #include "line.h"
 #include "panel.h"
 #include "capacity.h"
+#include "closeq.h"
 
 // CHANGE & WISH offsets (matching api.h & tables.S)
 #define CH_PAGER        0
@@ -61,11 +62,12 @@
 #define PMF_CHECK_GRAPH         1
 #define PMF_HAS_DB_GATE_HISTORY 2
 
-// Eligible epic entry for output (24 bytes)
+// Eligible epic entry for output
 #define EE_ISSUE        0       // const ISSUE *
 #define EE_TOTAL        8       // u64
 #define EE_CLOSED       16      // u64
-#define EE_SIZE         24
+#define EE_WORDS        24      // STR[2]: what `close_policy` has against closing it, and that as a JSON list (--dry-run)
+#define EE_SIZE         56
 
 // EC_CTX: command state allocated in arena (zeroed)
 #define EC_RAW_CMT      0       // STR (16)
@@ -83,7 +85,9 @@
 #define EC_SET          240     // SET (64) used by --dry-run --no-db
 #define EC_WARNS        304     // the soft limits of workflow.capacity that were reached
 #define EC_NWARNS       312     // u64
-#define EC_SIZE         320
+#define EC_POLICY       320     // POLICY * of --dry-run --no-db
+#define EC_SIZE         336
+#define EC_REASON_LEN   22      // of ec_s_reason
 
 RODATA
 ec_env_rust_log: .asciz "RUST_LOG="
@@ -122,7 +126,10 @@ TEXT_LIT ec_j_comma,     ","
 TEXT_LIT ec_j_epic,      "{\"epic\":"
 TEXT_LIT ec_j_tot,       "},\"total_children\":"
 TEXT_LIT ec_j_cls,       ",\"closed_children\":"
-TEXT_LIT ec_j_elig,      ",\"eligible_for_close\":true}"
+TEXT_LIT ec_j_elig,      ",\"eligible_for_close\":true"
+TEXT_LIT ec_j_summary,   ",\"policy_summary\":"
+TEXT_LIT ec_j_against,   ",\"policy_violations\":"
+TEXT_LIT ec_j_rbrace,    "}"
 
 TEXT_LIT ec_j_closed,    "{\"closed\":["
 TEXT_LIT ec_j_count,     "],\"count\":"
@@ -137,6 +144,9 @@ TEXT_LIT ec_t_nl,        "\n"
 TEXT_LIT ec_t_done_1,    "\xe2\x9c\x93 Closed "
 TEXT_LIT ec_t_done_2,    " epic(s)\n"
 TEXT_LIT ec_t_none,      "No epics eligible for closure\n"
+TEXT_LIT ec_t_refuse,    "Close policy would refuse "
+TEXT_LIT ec_p_refuse,    "close policy would refuse "
+TEXT_LIT ec_t_batch,     "The real run would refuse the whole batch; nothing would be closed.\n"
 
 // Rich TTY panel literals (epic.rs) & empty-DB bootstrap metadata
 TEXT_LIT ec_p_title,     "Epic Close"
@@ -763,6 +773,21 @@ ec_emit_dry_page:
     ADDR x0, ec_j_elig
     mov x1, #ec_j_elig_len
     bl SYM(out_bytes)
+    ldr x9, [x23, #(EE_WORDS + 8)]
+    cbz x9, 3f
+    ADDR x0, ec_j_summary
+    mov x1, #ec_j_summary_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x23, #EE_WORDS]
+    bl SYM(out_quoted)
+    ADDR x0, ec_j_against
+    mov x1, #ec_j_against_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x23, #(EE_WORDS + 16)]
+    bl SYM(out_bytes)
+3:  ADDR x0, ec_j_rbrace
+    mov x1, #1
+    bl SYM(out_bytes)
     add x22, x22, #1
     b 1b
 9:  ADDR x0, ec_j_rbr_nl
@@ -786,7 +811,7 @@ ec_emit_dry_page:
     bl SYM(out_bytes)
     mov x22, #0
 21: cmp x22, x21
-    b.hs 29f
+    b.hs 40f
     mov x9, #EE_SIZE
     madd x23, x22, x9, x20
     ldr x24, [x23, #EE_ISSUE]
@@ -904,6 +929,64 @@ ec_emit_dry_page:
     mov x0, x23
     mov x2, #ST_NONE
     bl SYM(panel_out)
+
+40: // What `close_policy` has against them, each in one line
+    mov x22, #0
+    mov x23, #0                     // how many it would refuse
+41: cmp x22, x21
+    b.hs 45f
+    mov x9, #EE_SIZE
+    madd x24, x22, x9, x20
+    add x22, x22, #1
+    ldr x9, [x24, #(EE_WORDS + 8)]
+    cbz x9, 41b
+    add x23, x23, #1
+    ldr x0, [x24, #EE_ISSUE]
+    mov x1, #I_ID
+    add x2, sp, #64
+    bl SYM(issue_text)
+    cbnz x0, .edp_fail
+    ldr w9, [x19, #EC_IS_RICH]
+    cbnz w9, 43f
+    ADDR x0, ec_t_refuse
+    mov x1, #ec_t_refuse_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    mov x2, #0
+    bl SYM(out_clean)
+    ADDR x0, ec_t_colon
+    mov x1, #ec_t_colon_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #EE_WORDS]
+    mov x2, #0
+    bl SYM(out_clean)
+    ADDR x0, ec_t_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+    b 41b
+43: ldp x9, x10, [sp, #64]
+    sub sp, sp, #80                 // STR[4], and the text of them all
+    stp x9, x10, [sp, #16]
+    ADDR x9, ec_p_refuse
+    mov x10, #ec_p_refuse_len
+    stp x9, x10, [sp]
+    ADDR x9, ec_t_colon
+    mov x10, #ec_t_colon_len
+    stp x9, x10, [sp, #32]
+    ldp x9, x10, [x24, #EE_WORDS]
+    stp x9, x10, [sp, #48]
+    mov x0, sp
+    mov x1, #4
+    add x2, sp, #64
+    bl ec_cat
+    add x0, sp, #64
+    bl SYM(warning_rich)
+    add sp, sp, #80
+    b 41b
+45: cbz x23, 29f
+    ADDR x0, ec_t_batch
+    mov x1, #ec_t_batch_len
+    bl SYM(out_bytes)
 29: mov x0, #0
     b .edp_ret
 .edp_fail:
@@ -913,6 +996,51 @@ ec_emit_dry_page:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// ec_weigh(EC_CTX *ctx, const POLICY *pol or 0, const SET *set, DB *db or 0, const STR *actor or 0) -> 0, an error's status or NOT_MINE: what `close_policy`
+// has against closing each of them. With --dry-run it goes into EE_WORDS, else the first ends the command
+.p2align 2
+ec_weigh:
+    sub sp, sp, #128
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..119] = CLOSEQ
+    mov x19, x0
+    mov x0, #0
+    cbz x1, 9f
+    add x22, sp, #48
+    str x2, [x22, #KQ_SET]
+    stp x3, x1, [x22, #KQ_DB]
+    stp xzr, xzr, [x22, #KQ_ACTOR]
+    cbz x4, 1f
+    ldp x9, x10, [x4]
+    stp x9, x10, [x22, #KQ_ACTOR]
+1:  ADDR x9, ec_s_reason
+    mov x10, #EC_REASON_LEN
+    stp x9, x10, [x22, #KQ_REASON]
+    ldp x20, x21, [x19, #EC_ENTRIES]
+2:  mov x0, #0
+    cbz x21, 9f
+    ldr x9, [x20, #EE_ISSUE]
+    str x9, [x22, #KQ_ISSUE]
+    ldr w9, [x19, #EC_DRY_RUN]
+    add x10, x20, #EE_WORDS
+    cmp w9, #0
+    csel x10, x10, xzr, ne
+    str x10, [x22, #KQ_WORDS]
+    mov x0, x22
+    bl SYM(close_weighed)
+    cbnz x0, 9f
+    add x20, x20, #EE_SIZE
+    sub x21, x21, #1
+    b 2b
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #128
     ret
 
 // ============================================================================
@@ -961,6 +1089,16 @@ ec_apply:
     add x2, x20, #EC_NENTRIES
     bl ec_find_eligible
     cbnz x0, .eca_not_mine
+    mov x0, x20
+    mov x1, x21
+    ldr x2, [x19, #WC_SET]
+    ldr x3, [x19, #(WC_CHANGE + CH_DB)]
+    ldr x9, [x19, #WC_IS_NO_DB]
+    cmp x9, #0
+    csel x3, x3, xzr, eq
+    add x4, x19, #(WC_CHANGE + CH_ACTOR)
+    bl ec_weigh
+    cbnz x0, .eca_ret
 
     // If --dry-run (DB mode): no mutations, no last-touched
     ldr w9, [x20, #EC_DRY_RUN]
@@ -1645,6 +1783,17 @@ FN(cmd_epic_close_eligible)
     add x2, x19, #EC_NENTRIES
     bl ec_find_eligible
     cbnz x0, .cec_not_mine
+    add x0, x19, #EC_SETUP
+    add x1, x19, #EC_POLICY
+    bl SYM(policy_load)
+    cbnz x0, .cec_ret
+    mov x0, x19
+    ldr x1, [x19, #EC_POLICY]
+    add x2, x19, #EC_SET
+    mov x3, #0
+    mov x4, #0
+    bl ec_weigh
+    cbnz x0, .cec_ret
     mov x0, x19
     bl ec_emit_dry_page
     b .cec_ret
