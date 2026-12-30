@@ -232,7 +232,14 @@ TEXT_LIT dmg_s_smiss3,       " on successor page "
 TEXT_LIT dmg_s_car1,         "automatic database recovery failed after comment add write for issue '"
 TEXT_LIT dmg_s_car2,         "'; original write error: "
 TEXT_LIT dmg_s_art1,         "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the tombstone issue IDs could not be read before the rebuild ("
+TEXT_LIT dmg_s_ard1,         "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the dirty-issue markers could not be read before the rebuild ("
 TEXT_LIT dmg_s_art2,         "); preservation of unflushed local state could not be established\nThe database was not replaced. Keep the current database family at '"
+TEXT_LIT dmg_s_hdr_small1,   "Database error: database disk image is malformed: database file too small for header: "
+TEXT_LIT dmg_s_hdr_small2,   " bytes (< 100)"
+TEXT_LIT dmg_s_hdr_magic,    "Database error: database disk image is malformed: invalid database header: invalid database header magic"
+TEXT_LIT dmg_s_pay1,         "Database error: database disk image is malformed: table `labels` rowid "
+TEXT_LIT dmg_s_pay2,         " stores "
+TEXT_LIT dmg_s_pay3,         " payload columns but schema allows at most 2"
 TEXT_LIT dmg_s_ver_w,        "Database error: database disk image is malformed: database header has incompatible file-format versions: write="
 TEXT_LIT dmg_s_ver_r,        ", read="
 TEXT_LIT dmg_s_fl1,          "Database error: database disk image is malformed: freelist trunk "
@@ -5663,14 +5670,56 @@ FN(damage_open_failed)
     cbnz x0, .dof_ret
     ldp x24, x25, [sp, #112]        // main_p, main_n
 
-    // Must start with "SQLite format 3\0" (non-SQLite handled elsewhere)
+    // Must start with "SQLite format 3\0" (non-SQLite handled below for mutating auto-recovery refusal when -wal absent)
     cmp x25, #16
-    b.lo .dof_ret
+    b.lo 355f
     mov x0, x24
     ADDR x1, dmg_sqlite_magic
     mov x2, #16
     bl SYM(k_equal)
-    cbz x0, .dof_ret
+    cbnz x0, 359f
+355: // Non-SQLite non-empty main DB on mutating command with JSONL & absent -wal -> auto_recovery_refused!
+    cbz x25, .dof_ret
+    tbnz x20, #1, .dof_ret          // skip under --no-db
+    cmp x21, #RF_DISP_REFUSE
+    b.ne .dof_ret
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, .dof_ret
+    mov x0, x22
+    mov x1, x23
+    ADDR x2, dmg_suf_wal
+    bl dmg_join_suffix
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #224
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne .dof_ret                   // -wal present -> defer to wal.S
+    cmp x25, #100
+    b.hs 356f
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_hdr_small1
+    mov x1, #dmg_s_hdr_small1_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_hdr_small2
+    mov x1, #dmg_s_hdr_small2_len
+    bl SYM(out_bytes)
+    mov x0, x26
+    add x1, sp, #96
+    bl SYM(out_taken)
+    b 357f
+356: ADDR x9, dmg_s_hdr_magic
+    mov x10, #dmg_s_hdr_magic_len
+    stp x9, x10, [sp, #96]
+357: mov x0, x19
+    ldp x1, x2, [sp, #96]
+    mov x3, x20
+    bl dmg_emit_auto_recovery_open_err
+    b .dof_ret
+359:
 
     // Under --no-db: unsafe namespace sidecar refusal runs BEFORE db_len < 100 (conflict.rt:1291)
     tbz x20, #1, 36f
@@ -6545,12 +6594,18 @@ dmg_find_schema_root:
 RODATA
 TEXT_LIT dmg_k_occ,         "capacity_occupancy"
 TEXT_LIT dmg_k_idx_ev_type, "idx_events_type"
+TEXT_LIT dmg_k_idx_ev_iss,  "idx_events_issue"
+TEXT_LIT dmg_k_idx_ev_cr,   "idx_events_created_at"
+TEXT_LIT dmg_k_idx_ev_act,  "idx_events_actor"
 TEXT_LIT dmg_k_idx_iss_upd, "idx_issues_updated_at"
 #define DMG_ROOT_EXPHASH_SCHEMA    0xfffe
 #define DMG_ROOT_OCC_SCHEMA        0xfffd
 #define DMG_ROOT_EV_TYPE_SCHEMA    0xfffc
 #define DMG_ROOT_ISS_UPD_SCHEMA    0xfffb
 #define DMG_ROOT_DIRTY_AUTO_COND   0xfffa
+#define DMG_ROOT_EV_ISS_SCHEMA     0xfff9
+#define DMG_ROOT_EV_CR_SCHEMA      0xfff8
+#define DMG_ROOT_EV_ACT_SCHEMA     0xfff7
 .p2align 1
 dmg_imp_roots:
     .hword DB_ROOT_ISSUES, 0
@@ -6587,6 +6642,38 @@ dmg_q_roots:
     .hword DB_ROOT_ISSUES, 0
     .hword DMG_ROOT_ISS_UPD_SCHEMA, 1
     .hword DB_ROOT_EVENTS, 0
+    .hword DMG_ROOT_EV_TYPE_SCHEMA, 1
+    .hword 0, 0
+.p2align 1
+dmg_so_roots:
+    .hword DB_ROOT_ISSUES, 0
+    .hword DMG_ROOT_ISS_UPD_SCHEMA, 1
+    .hword DB_ROOT_EVENTS, 0
+    .hword DMG_ROOT_EV_TYPE_SCHEMA, 1
+    .hword DB_ROOT_DIRTY, 0
+    .hword 0, 0
+.p2align 1
+dmg_rec_add_roots:
+    .hword DB_ROOT_IDX_COMMENTS_DATE, 1
+    .hword DB_ROOT_IDX_COMMENTS_ISSUE, 1
+    .hword DMG_ROOT_DIRTY_AUTO_COND, 1
+    .hword DMG_ROOT_EV_ACT_SCHEMA, 1
+    .hword DMG_ROOT_EV_CR_SCHEMA, 1
+    .hword DMG_ROOT_EV_ISS_SCHEMA, 1
+    .hword DMG_ROOT_EV_TYPE_SCHEMA, 1
+    .hword DB_ROOT_IDX_ISSUES_ACTIVE, 1
+    .hword DB_ROOT_IDX_ISSUES_READY, 1
+    .hword DMG_ROOT_ISS_UPD_SCHEMA, 1
+    .hword 0, 0
+.p2align 1
+dmg_rec_def_roots:
+    .hword DMG_ROOT_ISS_UPD_SCHEMA, 1
+    .hword DMG_ROOT_EV_TYPE_SCHEMA, 1
+    .hword 0, 0
+.p2align 1
+dmg_rec_lab_roots:
+    .hword DB_ROOT_LABELS, 0
+    .hword DMG_ROOT_ISS_UPD_SCHEMA, 1
     .hword DMG_ROOT_EV_TYPE_SCHEMA, 1
     .hword 0, 0
 TEXT
@@ -6702,9 +6789,570 @@ FN(damage_write_page_err)
     b dmg_scan_root_table
 END(damage_write_page_err)
 
+// int64_t damage_is_single_opener_root_bad(const DB *db):
+// Returns 1 if any root in dmg_so_roots (issues, idx_issues_updated, events, idx_events_type, dirty_issues)
+// fails root_check (matching beads_rattle doctordb.rt::tables_of_write("create") for single-opener recovery), else 0.
+FN(damage_is_single_opener_root_bad)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0                     // db
+    ADDR x20, dmg_so_roots
+1:  ldrh w9, [x20], #2
+    ldrh w21, [x20], #2             // is_index
+    cbz w9, 8f
+    mov w10, #DMG_ROOT_EV_TYPE_SCHEMA
+    cmp w9, w10
+    b.eq 21f
+    mov w10, #DMG_ROOT_ISS_UPD_SCHEMA
+    cmp w9, w10
+    b.eq 22f
+    ldr w1, [x19, x9]
+    b 3f
+21: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_ev_type
+    mov x4, #dmg_k_idx_ev_type_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    b 3f
+22: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_iss_upd
+    mov x4, #dmg_k_idx_iss_upd_len
+    bl dmg_find_schema_root
+    mov w1, w0
+3:  cbz w1, 1b
+    mov x0, x19
+    mov w2, w21
+    bl SYM(root_check)
+    cbz x0, 1b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(damage_is_single_opener_root_bad)
+
+// int64_t damage_find_root_err(const DB *db, uint32_t root, uint64_t is_index, STR *cause_body_out):
+// Checks B-tree rooted at `root` (without emitting CTX_FAULT); if corrupt, writes the error text WITHOUT
+// "Database error: " prefix into *cause_body_out and returns 1, else 0.
+FN(damage_find_root_err)
+    sub sp, sp, #96
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..79] = STR full_err
+    mov x19, x0                     // db
+    mov w20, w1                     // root
+    mov x21, x2                     // is_index
+    mov x22, x3                     // cause_body_out
+    stp xzr, xzr, [x22]
+    cbz w20, 8f
+    mov x0, x19
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, 8f
+    mov x1, x20
+    ldr x2, [x19, #DB_USABLE]
+    mov x3, x21
+    add x4, sp, #64
+    bl dmg_validate_btree_header
+    tbz x0, #63, 8f
+    ldp x9, x10, [sp, #64]
+    mov x11, #dmg_s_db_pfx_len
+    cmp x10, x11
+    b.lo 7f
+    add x9, x9, x11
+    sub x10, x10, x11
+7:  stp x9, x10, [x22]
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #96
+    ret
+END(damage_find_root_err)
+
+// int64_t damage_autoflush_idx_err(const DB *db, STR *err_out):
+// Checks idx_dependencies_depends_on and sqlite_autoindex_labels_1 for CMD_COMMENTS_ADD auto-flush.
+// If corrupt (0x00 zero page -> OpenRead failed, else B-tree header malformed), writes full
+// "Database error: ..." string into *err_out and returns 1, else 0.
+FN(damage_autoflush_idx_err)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // db
+    mov x20, x1                     // err_out
+    stp xzr, xzr, [x20]
+    ldr w21, [x19, #DB_ROOT_IDX_DEPS_TARGET]
+    mov w22, #0                     // phase 0=deps_target, 1=labels_auto
+1:  cbz w21, 5f
+    mov x0, x19
+    mov w1, w21
+    bl SYM(damage_is_zero_page)
+    cbz x0, 2f
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_openread
+    mov x1, #dmg_s_openread_len
+    bl SYM(out_bytes)
+    uxtw x0, w21
+    bl SYM(out_u64)
+    mov x0, x22
+    mov x1, x20
+    bl SYM(out_taken)
+    mov x0, #1
+    b 9f
+2:  mov x0, x19
+    mov w1, w21
+    bl SYM(db_page)
+    cbz x0, 5f
+    mov x1, x21
+    ldr x2, [x19, #DB_USABLE]
+    mov x3, #1                      // is_index
+    mov x4, x20
+    bl dmg_validate_btree_header
+    tbz x0, #63, 5f
+    mov x0, #1
+    b 9f
+5:  cbnz w22, 8f
+    mov w22, #1
+    ldr w21, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    b 1b
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(damage_autoflush_idx_err)
+
+// int64_t damage_find_write_recovery_err(const DB *db, uint64_t cmd_id, STR *cause_body_out):
+// Scans multi-opener write-recovery roots for CMD_COMMENTS_ADD, CMD_DEFER, or CMD_LABEL_ADD.
+// Returns 1 with *cause_body_out (no "Database error: " prefix) if a recovery root is corrupt, else 0.
+FN(damage_find_write_recovery_err)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // db
+    mov x21, x2                     // cause_body_out
+    stp xzr, xzr, [x21]
+    cmp x1, #CMD_COMMENTS_ADD
+    b.eq 10f
+    cmp x1, #CMD_DEFER
+    b.eq 11f
+    cmp x1, #CMD_LABEL_ADD
+    b.eq 12f
+    b 8f
+10: ADDR x20, dmg_rec_add_roots
+    b 1f
+11: ADDR x20, dmg_rec_def_roots
+    b 1f
+12: ADDR x20, dmg_rec_lab_roots
+1:  ldrh w9, [x20], #2
+    ldrh w22, [x20], #2             // is_index
+    cbz w9, 8f
+    mov w10, #DMG_ROOT_EV_TYPE_SCHEMA
+    cmp w9, w10
+    b.eq 21f
+    mov w10, #DMG_ROOT_ISS_UPD_SCHEMA
+    cmp w9, w10
+    b.eq 22f
+    mov w10, #DMG_ROOT_EV_ISS_SCHEMA
+    cmp w9, w10
+    b.eq 23f
+    mov w10, #DMG_ROOT_EV_CR_SCHEMA
+    cmp w9, w10
+    b.eq 24f
+    mov w10, #DMG_ROOT_EV_ACT_SCHEMA
+    cmp w9, w10
+    b.eq 25f
+    mov w10, #DMG_ROOT_DIRTY_AUTO_COND
+    cmp w9, w10
+    b.eq 26f
+    ldr w1, [x19, x9]
+    b 3f
+21: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_ev_type
+    mov x4, #dmg_k_idx_ev_type_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    b 3f
+22: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_iss_upd
+    mov x4, #dmg_k_idx_iss_upd_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    b 3f
+23: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_ev_iss
+    mov x4, #dmg_k_idx_ev_iss_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    b 3f
+24: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_ev_cr
+    mov x4, #dmg_k_idx_ev_cr_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    b 3f
+25: mov x0, x19
+    ADDR x1, dmg_k_index
+    mov x2, #dmg_k_index_len
+    ADDR x3, dmg_k_idx_ev_act
+    mov x4, #dmg_k_idx_ev_act_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    b 3f
+26: bl SYM(setup_no_auto_import)
+    cbnz x0, 265f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 1b
+265: ldr w1, [x19, #DB_ROOT_IDX_DIRTY_AUTO]
+3:  cbz w1, 1b
+    mov x0, x19
+    mov x2, x22
+    mov x3, x21
+    bl SYM(damage_find_root_err)
+    cbz x0, 1b
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(damage_find_write_recovery_err)
+
+// int64_t damage_flush_page_err(SETUP *setup, const DB *db):
+// Called from cmd_sync.S when sync --flush-only fails sy_check_db_trees with CTX_FAULT==0.
+// Diagnoses corrupt DB_ROOT_IDX_ISSUES_ID / DB_ROOT_ISSUES and takes+drops HOLD_TWO|HOLD_JSONL iff CTX_FAULT is set.
+#define DFPE_HOLD 48
+#define DFPE_FRAME (((DFPE_HOLD + H_SIZE) + 15) & ~15)
+FN(damage_flush_page_err)
+    sub sp, sp, #DFPE_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // setup
+    mov x20, x1                     // db
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_ISSUES_ID]
+    mov x2, #1
+    bl dmg_page_tree_err_any
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 1f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_ISSUES]
+    mov x2, #0
+    bl dmg_page_tree_err_any
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, 9f
+1:  mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_JSONL)
+    add x2, sp, #DFPE_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    add x0, sp, #DFPE_HOLD
+    bl SYM(hold_drop)
+9:  mov x0, #NOT_MINE
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #DFPE_FRAME
+    ret
+END(damage_flush_page_err)
+
+// Helper callback for damage_schema_alias_err(mode=2): records first row's (rowid, ncols) if ncols > 2.
+.p2align 2
+dmg_labels_width_cb:
+    sub sp, sp, #(48 + 16 * DV_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // DB_ROW *
+    mov x20, x1                     // u64 out[3]: [found, rowid, ncols]
+    add x1, sp, #48
+    mov x2, #16
+    add x3, sp, #32                 // ncols
+    bl SYM(record_decode)
+    cbnz x0, 8f
+    ldr x9, [sp, #32]
+    cmp x9, #2
+    b.ls 8f
+    mov x10, #1
+    ldr x11, [x19, #DR_ROWID]
+    stp x10, x11, [x20]
+    str x9, [x20, #16]
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + 16 * DV_SIZE)
+    ret
+
+// int64_t damage_schema_alias_err(SETUP *setup, const DB *db, uint64_t mode):
+// Emits exact DATABASE_ERROR / auto_recovery_refused when DBF_LABELS_ALIAS is set:
+//   mode 0: CMD_SHOW auto-import -> bare DATABASE_ERROR "index `<name>` refers to missing ordinary table `<tbl>`"
+//   mode 1: CMD_COMMENTS_ADD auto-import (DMG_LOCKED) -> auto_recovery_refused wrapping same index-missing-table error
+//   mode 2: CMD_COMMENTS_ADD same -> bare DATABASE_ERROR "table `labels` rowid R stores K payload columns but schema allows at most 2"
+FN(damage_schema_alias_err)
+    sub sp, sp, #272
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80..103]  = u64 width_out[3] / STR err_out [80..95]
+    // [sp, #112..143] = DSW (32B)
+    // [sp, #144..175] = ctx_and_err (32B)
+    // [sp, #176..255] = ... (DMG_DB arena-allocated)
+    mov x19, x0                     // setup
+    mov x20, x1                     // db
+    mov x21, x2                     // mode
+
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 9f
+1:  cmp x21, #2
+    b.ne 20f
+
+    // Mode 2: walk DB_ROOT_LABELS and find first row with > 2 payload columns
+    stp xzr, xzr, [sp, #80]
+    str xzr, [sp, #96]
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_LABELS]
+    ADDR x2, dmg_labels_width_cb
+    add x3, sp, #80
+    bl SYM(tree_walk)
+    ldr x9, [sp, #80]
+    cbz x9, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_pay1
+    mov x1, #dmg_s_pay1_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #88]               // rowid
+    bl SYM(out_i64)
+    ADDR x0, dmg_s_pay2
+    mov x1, #dmg_s_pay2_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #96]               // ncols
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_pay3
+    mov x1, #dmg_s_pay3_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    add x1, sp, #80
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #80]
+    mov x9, #dmg_s_db_pfx_len
+    add x0, x0, x9
+    sub x1, x1, x9
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, #0
+    bl SYM(fault_keep)
+    b 9f
+
+20: // Mode 0 / Mode 1: build DMG_DB from DB *db, walk sqlite_master, run check_schema_page_alias!
+    mov x0, #DD_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0                     // ddb
+    ldp x9, x10, [x20, #DB_MAIN]
+    stp x9, x10, [x22, #DD_MAIN]
+    ldp x9, x10, [x20, #DB_WAL]
+    stp x9, x10, [x22, #DD_WAL]
+    ldr x9, [x20, #DB_WAL_TABLE]
+    str x9, [x22, #DD_WAL_TAB]
+    ldr x9, [x20, #DB_PAGE_COUNT]
+    add x10, x9, #1
+    str x10, [x22, #DD_WAL_CAP]
+    str x9, [x22, #DD_VIS_PAGES]
+    ldr x9, [x20, #DB_PAGE_SIZE]
+    str x9, [x22, #DD_PAGE_SIZE]
+    ldr x9, [x20, #DB_USABLE]
+    str x9, [x22, #DD_USABLE]
+    mov w9, #1
+    str w9, [x22, #DD_ENCODING]
+
+    str x22, [sp, #(112 + DSW_DDB)]
+    stp xzr, xzr, [sp, #(112 + DSW_VEC + DVEC_PTR)]
+    str xzr, [sp, #(112 + DSW_VEC + DVEC_CAP)]
+    add x9, sp, #112
+    str x9, [sp, #144]
+    stp xzr, xzr, [sp, #152]
+    mov x0, x22
+    mov x1, #1
+    mov x2, #1
+    ADDR x3, dmg_schema_row_cb
+    add x4, sp, #144
+    bl dmg_walk_table
+    cbnz x0, 9f
+
+    ldp x23, x24, [sp, #(112 + DSW_VEC + DVEC_PTR)]   // items, nitems
+    // Find aliased page ap: first table with DI_ROOT > 1 equal to some item's DI_PAGE
+    mov x25, #0                     // ap = 0
+    mov x9, #0                      // i
+21: cmp x9, x24
+    b.hs 9f
+    mov x10, #DI_SIZE
+    mul x10, x9, x10
+    add x11, x23, x10
+    ldr x12, [x11, #DI_ROOT]
+    cmp x12, #1
+    b.ls 219f
+    ldp x0, x1, [x11, #DI_TYPE]
+    ADDR x2, dmg_k_table
+    mov x3, #dmg_k_table_len
+    stp x9, x12, [sp, #-16]!
+    bl dmg_eq_ci
+    ldp x9, x12, [sp], #16
+    cbz x0, 219f
+    // Check if any item has DI_PAGE == x12
+    mov x13, #0
+212: cmp x13, x24
+    b.hs 219f
+    mov x14, #DI_SIZE
+    mul x14, x13, x14
+    ldr x15, [x23, x14]             // dummy
+    add x14, x23, x14
+    ldr x15, [x14, #DI_PAGE]
+    cmp x15, x12
+    b.eq 22f
+    add x13, x13, #1
+    b 212b
+219: add x9, x9, #1
+    b 21b
+
+22: mov x25, x12                    // x25 = ap
+    // Find first index with DI_PAGE != ap whose DI_TBL matches (ci) any table with DI_PAGE == ap
+    mov x26, #0                     // k
+23: cmp x26, x24
+    b.hs 9f
+    mov x10, #DI_SIZE
+    mul x10, x26, x10
+    add x22, x23, x10               // it = &items[k]
+    ldr x9, [x22, #DI_PAGE]
+    cmp x9, x25
+    b.eq 239f
+    ldp x0, x1, [x22, #DI_TYPE]
+    ADDR x2, dmg_k_index
+    mov x3, #dmg_k_index_len
+    bl dmg_eq_ci
+    cbz x0, 239f
+    // Search for table with DI_PAGE == ap and DI_NAME ==ci it.DI_TBL
+    mov x9, #0                      // j
+24: cmp x9, x24
+    b.hs 239f
+    mov x10, #DI_SIZE
+    mul x10, x9, x10
+    add x11, x23, x10
+    ldr x12, [x11, #DI_PAGE]
+    cmp x12, x25
+    b.ne 249f
+    stp x9, x11, [sp, #-16]!
+    ldp x0, x1, [x11, #DI_TYPE]
+    ADDR x2, dmg_k_table
+    mov x3, #dmg_k_table_len
+    bl dmg_eq_ci
+    ldp x9, x11, [sp], #16
+    cbz x0, 249f
+    stp x9, x11, [sp, #-16]!
+    ldp x0, x1, [x11, #DI_NAME]
+    ldp x2, x3, [x22, #DI_TBL]
+    bl dmg_eq_ci
+    ldp x9, x11, [sp], #16
+    cbnz x0, 25f
+249: add x9, x9, #1
+    b 24b
+239: add x26, x26, #1
+    b 23b
+
+25: // Found it = x22! Format dmg_s_idx_miss1 + it.name + dmg_s_idx_miss2 + it.tbl + "`"
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_idx_miss1
+    mov x1, #dmg_s_idx_miss1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x22, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_idx_miss2
+    mov x1, #dmg_s_idx_miss2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x22, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    add x1, sp, #80
+    bl SYM(out_taken)
+
+    cbnz x21, 26f
+    // Mode 0 (CMD_SHOW): bare DATABASE_ERROR
+    ldp x0, x1, [sp, #80]
+    mov x9, #dmg_s_db_pfx_len
+    add x0, x0, x9
+    sub x1, x1, x9
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, #0
+    bl SYM(fault_keep)
+    b 9f
+26: // Mode 1 (auto-import on write): auto_recovery_refused under DMG_LOCKED
+    mov x0, x19
+    ldp x1, x2, [sp, #80]
+    mov x3, #DMG_LOCKED
+    bl dmg_emit_auto_recovery_open_err
+
+9:  mov x0, #NOT_MINE
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #272
+    ret
+END(damage_schema_alias_err)
+
 // int64_t damage_add_precheck_err(SETUP *setup):
-// Called from cmd_comments.S when ca_resolve_id failed on an up-to-date DB before write_one.
-// If DB_ROOT_COMMENTS or DB_ROOT_DEPS has a corrupt root page, acquires+drops HOLD_TWO and emits br's exact DATABASE_ERROR.
+// Called from cmd_comments.S when ca_resolve_id failed before write_one.
+// Runs damage_open_failed first (freelist/schema/header), then checks DBF_LABELS_ALIAS or corrupt write roots;
+// acquires+drops HOLD_TWO ONLY when CTX_FAULT was emitted (zero files touched on NOT_MINE).
 #define DAPE_HOLD  48
 #define DAPE_DB    (DAPE_HOLD + H_SIZE)
 #define DAPE_FRAME (((DAPE_DB + DB_SIZE) + 15) & ~15)
@@ -6721,34 +7369,36 @@ FN(damage_add_precheck_err)
     tbnz x10, #1, 9f                // F_NO_DB
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 9f
+    mov x0, x19
+    mov x1, #0
+    bl SYM(damage_open_failed)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 9f
     ldr x0, [x19, #SU_DB]
     add x1, sp, #DAPE_DB
     bl SYM(db_open)
     cbnz x0, 9f
-    add x0, sp, #DAPE_DB
-    mov x1, x19
-    bl SYM(store_ready)
-    cbnz x0, 9f
-    add x0, sp, #DAPE_DB
-    ldr w1, [x0, #DB_ROOT_COMMENTS]
-    mov w2, #0
-    bl SYM(root_check)
-    cbnz x0, 1f
-    add x0, sp, #DAPE_DB
-    ldr w1, [x0, #DB_ROOT_DEPS]
-    mov w2, #0
-    bl SYM(root_check)
-    cbz x0, 9f
-1:  mov x0, x19
+    ldr w9, [sp, #(DAPE_DB + DB_FLAGS)]
+    tbz w9, #5, 2f                  // DBF_LABELS_ALIAS?
+    mov x0, x19
+    add x1, sp, #DAPE_DB
+    mov x2, #2
+    bl SYM(damage_schema_alias_err)
+    b 3f
+2:  add x0, sp, #DAPE_DB
+    mov x1, #CMD_COMMENTS_ADD
+    bl SYM(damage_write_page_err)
+3:  ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbz x10, 9f
+    mov x0, x19
     mov x1, #HOLD_TWO
     add x2, sp, #DAPE_HOLD
     bl SYM(hold_take)
     cbnz x0, 9f
     add x0, sp, #DAPE_HOLD
     bl SYM(hold_drop)
-    add x0, sp, #DAPE_DB
-    mov x1, #CMD_COMMENTS_ADD
-    bl SYM(damage_write_page_err)
 9:  mov x0, #NOT_MINE
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
@@ -7002,5 +7652,110 @@ FN(damage_comment_add_seek_miss_err)
     add sp, sp, #176
     ret
 END(damage_comment_add_seek_miss_err)
+
+// int64_t damage_comment_add_dirty_marked_err(SETUP *setup, const STR *issue_id, const STR *cause_body):
+// Emits br's wrapped SYNC_CONFLICT when comments add tries JSONL recovery and idx_dirty_issues_marked_at is unreadable.
+// Stores error via fault_keep(6, 0) and returns NOT_MINE.
+FN(damage_comment_add_dirty_marked_err)
+    sub sp, sp, #176
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #80..95]   = STR canon_dir
+    // [sp, #96..111]  = STR canon_db
+    // [sp, #112..127] = STR inner ("Database error: <cause_body>")
+    // [sp, #128..143] = STR wrap
+    // [sp, #144..159] = STR msg
+    mov x19, x0                     // setup
+    mov x20, x1                     // const STR *issue_id
+    mov x21, x2                     // const STR *cause_body
+
+    ADDR x0, dmg_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 9f
+1:  mov x0, x19
+    add x1, sp, #80
+    add x2, sp, #96
+    bl dmg_canon_db_path
+
+    ADDR x23, SYM(g_ctx)
+    // 1. inner = "Database error: " + cause_body
+    ldr x24, [x23, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_db_pfx
+    mov x1, #dmg_s_db_pfx_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x21]
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #112
+    bl SYM(out_taken)
+
+    // 2. wrap = dmg_s_car1 + issue_id + dmg_s_car2 + inner
+    ldr x24, [x23, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_car1
+    mov x1, #dmg_s_car1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x20]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_car2
+    mov x1, #dmg_s_car2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #128
+    bl SYM(out_taken)
+
+    // 3. msg = dmg_s_ard1 + inner + dmg_s_art2 + canon_db + dmg_s_ar3 + canon_rec + dmg_s_ar4
+    ldr x24, [x23, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_ard1
+    mov x1, #dmg_s_ard1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_art2
+    mov x1, #dmg_s_art2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #96]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ar3
+    mov x1, #dmg_s_ar3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #80]
+    cbz x1, 2f
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_rec_dir
+    mov x1, #dmg_s_rec_dir_len
+    bl SYM(out_bytes)
+    b 3f
+2:  ADDR x0, dmg_s_rec_rel
+    mov x1, #dmg_s_rec_rel_len
+    bl SYM(out_bytes)
+3:  ADDR x0, dmg_s_ar4
+    mov x1, #dmg_s_ar4_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #144
+    bl SYM(out_taken)
+
+    ldp x0, x1, [sp, #128]
+    ldp x2, x3, [sp, #144]
+    bl SYM(error_sync_conflict_wrapped)
+    cmp x0, #0
+    b.le 9f
+    mov x1, #0
+    bl SYM(fault_keep)
+9:  mov x0, #NOT_MINE
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #176
+    ret
+END(damage_comment_add_dirty_marked_err)
 
 NOTE_STACK

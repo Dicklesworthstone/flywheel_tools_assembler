@@ -1209,6 +1209,9 @@ w_touch_hold_two:
     mov x21, x2                     // call_mode
     mov x22, x3                     // out_len_before
     tbnz x21, #5, 8f                // WM_ALREADY_LOCKED -> already held!
+    ADDR x9, SYM(g_mend_alone)
+    ldr x9, [x9]
+    cbnz x9, 8f                     // mend_settle already holds HOLD_TWO!
     mov x0, x19
     mov x1, x20
     mov x2, #0
@@ -5559,5 +5562,157 @@ FN(wal_load)
     ldp x29, x30, [sp], #(192 + STAT_STRUCT)
     ret
 END(wal_load)
+
+// int64_t wal_diagnose_cert_commit(const char *db_path, uint64_t db_len, STR *out_body):
+// Returns 1 if -wal-cert or -wal-cert-head has a commit-time error (written to *out_body without "Database error: "), else 0.
+FN(wal_diagnose_cert_commit)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // db_path
+    mov x20, x1                     // db_len
+    mov x21, x2                     // out_body
+    mov x0, #0
+    cbz x19, 9f
+    cbz x20, 9f
+    add x0, x20, #32
+    bl SYM(arena_alloc)
+    mov x22, x0                     // pbuf
+    mov x1, x19
+    mov x2, x20
+    bl w_memcpy
+    strb wzr, [x22, x20]
+    mov x0, x22
+    mov x1, x20
+    mov x2, x21
+    bl w_diagnose_cert_commit
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(wal_diagnose_cert_commit)
+
+// int64_t wal_build_of_pages(const uint8_t *db_bytes, uint64_t db_len, uint32_t salt1, uint32_t salt2, STR *out_wal):
+// Exact port of beads_rattle conflict.rt::wal_of_pages (little-endian magic 0x377f0682, ckpt_seq=1, all pages committed).
+// Returns 0 on success (writes {ptr, len} into *out_wal), or -1 on invalid DB bytes.
+FN(wal_build_of_pages)
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80] = out_wal, [sp, #88] = wal_len, [sp, #96] = wbuf, [sp, #104] = s1 (u32), [sp, #108] = s2 (u32)
+    mov x19, x0                     // src = db_bytes
+    mov x20, x1                     // db_len
+    mov w21, w2                     // salt1
+    mov w22, w3                     // salt2
+    str x4, [sp, #80]               // out_wal
+    cmp x20, #100
+    b.lo 9f
+    ldrh w9, [x19, #16]
+    rev16 w9, w9
+    uxth w24, w9
+    cmp w24, #1
+    b.ne 1f
+    movz x24, #1, lsl #16           // 65536
+1:  cmp x24, #512
+    b.lo 9f
+    udiv x25, x20, x24              // pages
+    msub x9, x25, x24, x20
+    cbnz x9, 9f
+    cbz x25, 9f
+    add x9, x24, #24
+    mul x9, x25, x9
+    add x9, x9, #32                 // wal_len
+    str x9, [sp, #88]
+    mov x0, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #96]               // wbuf
+    mov x23, x0                     // hdr / dst
+    NUMBER w9, 0x377f0682
+    rev w9, w9
+    str w9, [x23, #0]
+    NUMBER w9, 3007000
+    rev w9, w9
+    str w9, [x23, #4]
+    rev w9, w24
+    str w9, [x23, #8]
+    mov w9, #1
+    rev w9, w9
+    str w9, [x23, #12]
+    rev w9, w21
+    str w9, [x23, #16]
+    rev w9, w22
+    str w9, [x23, #20]
+    mov x0, x23
+    mov x1, #24
+    mov w2, #0                      // little-endian checksum
+    mov w3, #0
+    mov w4, #0
+    bl w_wal_checksum
+    str w0, [sp, #104]              // s1
+    str w1, [sp, #108]              // s2
+    rev w9, w0
+    rev w10, w1
+    str w9, [x23, #24]
+    str w10, [x23, #28]
+    add x20, x23, #32               // dst = wbuf + 32
+    mov x26, #1                     // num = 1..pages
+2:  cmp x26, x25
+    b.hi 8f
+    mov w9, #0
+    cmp x26, x25
+    csel w9, w25, w9, eq            // commit = (num == pages ? pages : 0)
+    rev w10, w26
+    rev w9, w9
+    str w10, [x20, #0]
+    str w9, [x20, #4]
+    rev w9, w21
+    rev w10, w22
+    str w9, [x20, #8]
+    str w10, [x20, #12]
+    mov x0, x20
+    mov x1, #8
+    mov w2, #0
+    ldr w3, [sp, #104]
+    ldr w4, [sp, #108]
+    bl w_wal_checksum
+    mov w3, w0
+    mov w4, w1
+    mov x0, x19
+    mov x1, x24
+    mov w2, #0
+    bl w_wal_checksum
+    str w0, [sp, #104]
+    str w1, [sp, #108]
+    rev w9, w0
+    rev w10, w1
+    str w9, [x20, #16]
+    str w10, [x20, #20]
+    add x0, x20, #24
+    mov x1, x19
+    mov x2, x24
+    bl w_memcpy
+    add x19, x19, x24
+    add x20, x20, #24
+    add x20, x20, x24
+    add x26, x26, #1
+    b 2b
+8:  ldr x9, [sp, #80]
+    ldr x10, [sp, #96]
+    ldr x11, [sp, #88]
+    stp x10, x11, [x9]
+    mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+END(wal_build_of_pages)
 
 NOTE_STACK

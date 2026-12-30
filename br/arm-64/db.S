@@ -399,11 +399,17 @@ L_tree_skip:
     cbnz x0, 8f
     b 9f
 
-40: // Use::Add (comments add): skip config*, idx_issues_status, dep indexes, sqlite_autoindex_labels_1
+40: // Use::Add (comments add): skip config*, sqlite_autoindex_issues_1, idx_issues_status, dep indexes, sqlite_autoindex_labels_1
     mov x0, x22
     mov x1, x23
     ADDR x2, L_tc_s_config
     mov x3, #6
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_nm_idx_issues_id
+    mov x3, #25
     bl L_str_eq_lit
     cbnz x0, 8f
     mov x0, x20
@@ -422,6 +428,12 @@ L_tree_skip:
     mov x1, x21
     ADDR x2, L_tc_s_dep_iss
     mov x3, #22
+    bl L_str_eq_lit
+    cbnz x0, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, L_nm_idx_deps_tg
+    mov x3, #27
     bl L_str_eq_lit
     cbnz x0, 8f
     mov x0, x20
@@ -3262,8 +3274,12 @@ FN(db_open_image)
     cmp x9, #2
     b.eq 64f                        // --no-db allows labels alias directly
     bl SYM(open_refused_disposition)
-    cmp x0, #2                      // RF_DISP_READONLY only (writes fail with 5-col payload error in damage.S)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.eq 635f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD       // comments add emits exact 5-col / alias-import error in write.S & import.S
     b.ne 9f
+635:
     mov x0, x20
     ldr w1, [x20, #DB_ROOT_IDX_LABELS_AUTO]
     ADDR x2, L_has_any_cb
@@ -3703,6 +3719,38 @@ FN(rows_check)
     ldp x29, x30, [sp], #48
     ret
 END(rows_check)
+
+// int64_t db_meta_index_bad(const DB *db): 1 if metadata & idx_metadata_key have valid root pages
+// yet metadata's keys disagree with idx_metadata_key (e.g. add_db_odd_key), else 0.
+FN(db_meta_index_bad)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    cbz w1, 8f
+    mov w2, #0
+    bl SYM(root_check)
+    cbnz x0, 8f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    cbz w1, 8f
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 8f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, L_meta_row_cb
+    mov x3, x19
+    bl SYM(tree_walk)
+    cmp x0, #0
+    cset x0, ne
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(db_meta_index_bad)
 
 // int64_t db_old_schema(DB *db): 0 if each row of this older database's schema is one that some `br` or `bd` has written, with a name and a
 // first page of its own, and they fit each other, else NOT_MINE. `br`'s engine reads all of the schema before anything else, and fails at a

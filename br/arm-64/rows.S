@@ -726,8 +726,12 @@ FN(store_ready)
     cbz x0, 13f
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY
-    b.ne 9f
-    bl rw_reads_config
+    b.eq 121f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 13f                        // comments add does not read `config` table!
+    b 9f
+121: bl rw_reads_config
     cbz x0, 13f                     // read-only command doesn't read config -> skip corrupt config page!
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_CONFIG]
@@ -981,7 +985,20 @@ rw_db:
     mov x1, x19
     add x2, sp, #56                 // has_dup
     bl rw_settings
-    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbz x0, 045f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2
+    b.ne 042f
+    bl rw_reads_config
+    cbz x0, 044f
+    b 043f
+042: bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 044f
+043: mov x0, #-1
+    b 045f
+044: mov x0, #0
+045: ldr x9, [x19, #SU_BAD_PREFIX]
     ldr x10, [sp, #56]
     orr x0, x0, x9
     orr x0, x0, x10
@@ -1014,7 +1031,18 @@ rw_db:
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
     cbnz x0, 8f
-    ADDR x9, SYM(rw_need_import)
+    cbnz x22, 11f
+    ldr w9, [x21, #DB_FLAGS]
+    tbz w9, #5, 11f                 // DBF_LABELS_ALIAS?
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW
+    b.ne 11f
+    mov x0, x19
+    mov x1, x21
+    mov x2, #0                      // mode 0: bare DATABASE_ERROR, zero locks!
+    bl SYM(damage_schema_alias_err)
+    b 8f
+11: ADDR x9, SYM(rw_need_import)
     ldr x9, [x9]
     cbz x9, 06f
     mov x0, #1                      // for that `br` loads the merged configuration, before it reads a line of the file
@@ -1044,8 +1072,17 @@ rw_db:
     mov x1, x19
     add x2, sp, #56                 // has_dup
     bl rw_settings
-    cbnz x0, 65f
-    ldr x9, [x19, #SU_BAD_PREFIX]
+    cbz x0, 62f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2
+    b.ne 61f
+    bl rw_reads_config
+    cbz x0, 62f
+    b 65f
+61: bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 65f
+62: ldr x9, [x19, #SU_BAD_PREFIX]
     ldr x10, [sp, #56]
     orr x9, x9, x10
     cbz x9, 7f
@@ -2261,6 +2298,43 @@ rw_one_link:
     ldp x29, x30, [sp], #80
     ret
 
+// rw_scan_label(x0 = DB_ROW, x1 = RO_*): table scan of `labels` filtering by col0 == RO_ID (fallback when sqlite_autoindex_labels_1 is damaged on comments add).
+rw_scan_label:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    ldr x10, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_TEXT
+    ccmp x10, #DB_VAL_TEXT, #0, eq
+    b.ne 9f
+    add x0, sp, #(32 + DV_PTR)
+    ldp x1, x2, [x20, #RO_ID]
+    bl rw_is
+    cbz x0, 8f
+    add x0, x20, #RO_LIST
+    mov x1, #16
+    bl rw_room
+    mov x1, x0
+    add x0, sp, #(32 + DV_SIZE)
+    bl rw_text
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // rw_scan_link(x0 = DB_ROW, x1 = RO_*): table scan of `dependencies` filtering by RO_WHICH == RO_ID.
 rw_scan_link:
     stp x29, x30, [sp, #-(48 + DEP_SIZE)]!
@@ -2474,7 +2548,29 @@ FN(row_one)
     add x5, sp, #48
     bl SYM(index_seek)
     cbz x0, 11f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 105f
+    // Fallback for comments add on damaged sqlite_autoindex_issues_1: scan DB_ROOT_ISSUES
+    sub sp, sp, #48
+    ldp x9, x10, [x22, #RO_ID]
+    stp x9, x10, [sp, #0]
+    str xzr, [sp, #16]
     mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    ADDR x2, rw_find_id_cb
+    mov x3, sp
+    bl SYM(tree_walk)
+    ldr x9, [sp, #16]               // found
+    ldp x10, x11, [sp, #24]         // DB_ROW.rowid, DB_ROW.ptr
+    ldr x12, [sp, #40]              // DB_ROW.len
+    add sp, sp, #48
+    tbnz x0, #63, 105f
+    cbz x9, 7f
+    stp x10, x11, [sp, #64]
+    str x12, [sp, #80]
+    b 12f
+105: mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_ISSUES_ID]
     mov x2, #1
     bl SYM(damage_page_tree_err)
@@ -2572,7 +2668,25 @@ rw_load_rels:
     bl SYM(damage_page_tree_err)
     b 9f
 14: // Labels via sqlite_autoindex_labels_1 (phantom-empty -> 0 labels; 0x00 -> OpenRead failed)
+    // For CMD_COMMENTS_ADD: if sqlite_autoindex_labels_1 is damaged (0xff or 0x00), scan DB_ROOT_LABELS so write_one's auto-flush emits AUTO_FLUSH_FAILED!
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 140f
     mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    mov w2, #1
+    bl SYM(root_check)
+    cbz x0, 141f
+    stp xzr, xzr, [x22, #RO_LIST]
+    str xzr, [x22, #(RO_LIST + V_CAP)]
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_LABELS]
+    ADDR x2, rw_scan_label
+    mov x3, x22
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+    b 142f
+140: mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_LABELS_AUTO]
     bl rw_looks_empty
     tbnz x0, #63, 9f
@@ -2664,8 +2778,12 @@ rw_load_rels:
 15: mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
     bl rw_looks_empty
-    tbnz x0, #63, 9f
-    cbnz x0, 8f
+    tbz x0, #63, 150f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 8f                         // comments add handles corrupt idx_comments_issue under locks in write_one!
+    b 9f
+150: cbnz x0, 8f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
     bl SYM(damage_is_zero_page)

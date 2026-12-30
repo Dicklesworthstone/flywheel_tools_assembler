@@ -1550,6 +1550,7 @@ L_bt_check_page:
     add x8, x3, x2, lsl #1          // ptr_end
     cmp x8, x7
     b.hi 9f
+    cbz w2, 8f                      // empty page: ignore odd content_start (odd_begin_empty)
     ldrh w9, [x6, #5]
     rev16 w9, w9
     uxth w9, w9                     // content_start (0 => 65536)
@@ -1559,15 +1560,14 @@ L_bt_check_page:
     b.lo 9f
     cmp x9, x7
     b.hi 9f
-    cbz w2, 8f
-    // Check all cell pointers in [content_start, usable - 4]
+    // Check all cell pointers in [ptr_end, usable - 4] (tolerates late content_start; write paths defrag)
     sub x13, x7, #4
     add x10, x22, x3
     mov w11, w2
 7:  ldrh w12, [x10], #2
     rev16 w12, w12
     uxth w12, w12
-    cmp x12, x9
+    cmp x12, x8
     b.lo 9f
     cmp x12, x13
     b.hi 9f
@@ -2155,11 +2155,27 @@ L_bt_page_insert_cell:
     uxth w28, w28                   // ncells
     // 1. FAST PATH: check unallocated gap [ptr_end .. content_start)
     add x9, x27, x28, lsl #1        // ptr_end
-    ldrh w10, [x6, #5]
+    cbnz w28, 25f
+    // Empty page: reset odd content_start/freeblocks/frag cleanly to PG_USABLE
+    strh wzr, [x6, #1]
+    strb wzr, [x6, #7]
+    ldr x10, [x19, #PG_USABLE]
+    b 3f
+25: ldrh w10, [x6, #5]
     rev16 w10, w10
     uxth w10, w10
-    cbnz w10, 3f
+    cbnz w10, 26f
     mov w10, #65536
+26: // If any existing cell starts before content_start (odd_begin_late / part_odd), defrag first so we never overwrite live cells!
+    add x13, x20, x27
+    mov w14, w28
+27: ldrh w15, [x13], #2
+    rev16 w15, w15
+    uxth w15, w15
+    cmp w15, w10
+    b.lo 305f
+    subs w14, w14, #1
+    b.ne 27b
 3:  sub x11, x10, x9                // unalloc
     add x12, x24, #2                // need = slot_len + 2
     cmp x11, x12
@@ -2232,6 +2248,7 @@ L_bt_page_insert_cell:
     ldrb w13, [x6, #7]
     orr w12, w12, w13
     cbz w12, 90f                    // already defragmented -> truly full!
+305:
     mov x0, x19
     mov x1, x20
     mov w2, w21
@@ -2370,7 +2387,15 @@ L_bt_page_drop_cell:
     mov x0, #0
     b 95f
 
-10: // Insert [cell_off (x28), cell_off + slot_len (x25)) into sorted freeblock list & coalesce
+10: // If dropped cell started before content_start (odd_begin_late / part_odd), defrag remaining live cells cleanly!
+    ldrh w10, [x6, #5]
+    rev16 w10, w10
+    uxth w10, w10
+    cbnz w10, 101f
+    mov w10, #65536
+101: cmp w28, w10
+    b.lo 165f
+    // Insert [cell_off (x28), cell_off + slot_len (x25)) into sorted freeblock list & coalesce
     ldrh w9, [x6, #1]
     rev16 w9, w9
     uxth w9, w9                     // cur = first_fb
@@ -2470,7 +2495,7 @@ L_bt_page_drop_cell:
     mov w10, #65536
 161:
     cmp w9, w10
-    b.lo 99f
+    b.lo 165f
     sub x3, x9, x10                 // gap = first_fb - content_start
     cmp x3, #3
     b.hi 17f
@@ -2493,6 +2518,14 @@ L_bt_page_drop_cell:
     strh w10, [x6, #5]
     b 160b
 17: mov x0, #0
+    b 95f
+
+165: // Heal odd content_start by defragmenting the remaining live cells on this page
+    mov x0, x19
+    mov x1, x20
+    mov w2, w21
+    ldrb w3, [x20, x24]             // kind
+    bl L_bt_page_defrag
     b 95f
 
 99: mov x0, #NOT_MINE

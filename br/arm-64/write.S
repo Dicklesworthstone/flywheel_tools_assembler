@@ -99,6 +99,32 @@ w_suf_ns_gate:  .asciz "-fsqlite-ns-gate"
 w_suf_ns_use:   .asciz "-fsqlite-ns-use"
 w_suf_mig:      .asciz ".fsqlite-migration-state"
 w_rec_dir_name: .asciz ".br_recovery"
+w_fwr_code_cfg: .asciz "CONFIG_ERROR"
+w_fwr_k_wctx:   .asciz "wrapper_context"
+w_fwr_ns_head:  .ascii "FSQLNS01\001\001"
+TEXT_LIT w_fwr_o1,      "automatic database recovery failed after "
+TEXT_LIT w_fwr_lbl_add, "comment add"
+TEXT_LIT w_fwr_lbl_lab, "label add"
+TEXT_LIT w_fwr_lbl_def, "defer"
+TEXT_LIT w_fwr_o2,      " write"
+TEXT_LIT w_fwr_o_id1,   " for issue '"
+TEXT_LIT w_fwr_o_id2,   "'"
+TEXT_LIT w_fwr_o3,      "; original write error: Database error: "
+TEXT_LIT w_fwr_sep,     ": "
+TEXT_LIT w_fwr_i1,      "Automatic database recovery failed (Configuration error: WAL checkpoint skipped: another br process has the database open (FrankenSQLite checkpoints are only safe for a sole opener)); original database restore from '"
+TEXT_LIT w_fwr_i2,      "' also failed: Refusing database-family restore because claimed recovery backup '"
+TEXT_LIT w_fwr_i3,      "/."
+TEXT_LIT w_fwr_i4,      "-shm."
+TEXT_LIT w_fwr_i5,      ".bak.restore-staging."
+TEXT_LIT w_fwr_i6,      "-"
+TEXT_LIT w_fwr_i7,      ".2.bak' no longer matches its recorded fingerprint; the live database was left untouched: Configuration error: Recovery backup verification failed for '"
+TEXT_LIT w_fwr_i8,      "': expected RecoveryArtifactFingerprint { kind: \"file\", size_bytes: Some("
+TEXT_LIT w_fwr_i9,      "), sha256: Some(\""
+TEXT_LIT w_fwr_i10,     "\"), symlink_target: None }, found RecoveryArtifactFingerprint { kind: \"file\", size_bytes: Some("
+TEXT_LIT w_fwr_i11,     "\"), symlink_target: None }"
+TEXT_LIT w_fwr_i7_end,  ".2.bak"
+TEXT_LIT w_fwr_mig1,    "{\n  \"last_upgrade_version\": 1,\n  \"last_run_at\": "
+TEXT_LIT w_fwr_mig2,    ",\n  \"repairs_applied\": []\n}"
 TEXT_LIT w_hist_pre,  "History directory '"
 TEXT_LIT w_hist_link, SEP_S ".br_history' must not be a symlink"
 TEXT_LIT w_hist_dir,  SEP_S ".br_history' must be a directory"
@@ -768,14 +794,31 @@ FN(write_ready_settled)
     mov x21, x1                     // db
     mov x20, x2                     // hold
     mov x2, #1
-    mov x3, #1
+    mov x3, #5
     bl w_db_ready
     cbz x0, 9f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
-    b.ne 7f
+    b.ne 65f
     mov x0, x19
     mov x1, x20
     mov x2, x21                     // DB *db_out
+    mov x3, #0
+    bl w_handle_settled_cert
+    b 9f
+65: cmn x0, #5                      // W_TREE_DAMAGED?
+    b.ne 7f
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 8f
+    mov x0, x21
+    bl SYM(damage_is_single_opener_root_bad)
+    cbz x0, 8f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, #0
     bl w_handle_settled_cert
     b 9f
 7:  cmn x0, #3                      // W_CERT_HEAD_EACCES?
@@ -929,7 +972,7 @@ w_db_ready:
     cbz x9, 12f                     // rows of `metadata` alone
     mov x0, x20
     bl SYM(rows_check)
-    cbnz x0, 95f
+    cbnz x0, 96f
 12: // 2. Check -wal, -shm, -journal, -fsqlite-ns-gate, -fsqlite-ns-use, .fsqlite-migration-state
     mov x0, x21
     mov x1, x22
@@ -1128,27 +1171,41 @@ w_db_ready:
     mov x0, x19
     bl SYM(history_ready)
     cbnz x0, 95f
-81: // If schema has user-added indexes, allow writes ONLY when no added index touches modified tables
+81: // If schema has user-added indexes, allow writes ONLY when safe:
+    // - tree_mode == 0 (metadata alone): check !DBF_ADDED_ADD_UNSAFE
+    // - tree_mode == 2 || 3 (Use::Import): check !DBF_ADDED_FLUSH_UNSAFE && !DBF_ADDED_ADD_UNSAFE (tb_schema_cb guards mutated tables)
+    // - CMD_COMMENTS_ADD: check !DBF_ADDED_ADD_UNSAFE
     ldr w9, [x20, #DB_FLAGS]
     tbz w9, #4, 815f                // DBF_ADDED_IDX
     ldr x9, [sp, #96]
     cbz x9, 812f                    // rows of `metadata` alone
+    cmp x9, #2
+    b.eq 811f
+    cmp x9, #3
+    b.eq 811f
     bl SYM(line_cmd_id)
     cmp x0, #CMD_COMMENTS_ADD
     b.ne 95f
+    b 812f
+811: ldr w9, [x20, #DB_FLAGS]
+    tbnz w9, #8, 95f                // DBF_ADDED_FLUSH_UNSAFE
 812: ldr w9, [x20, #DB_FLAGS]
     tbnz w9, #7, 95f                // DBF_ADDED_ADD_UNSAFE
 815: mov x0, x20
     ldr x1, [sp, #96]               // tree_mode
     bl SYM(trees_check)
-    cbnz x0, 95f
+    cbnz x0, 92f
     ldr x9, [sp, #104]
     cbz x9, 99f
     mov x0, #-2                     // W_CERT_SETTLED_BAD
     b 99f
+92: mov x0, #-5                     // W_TREE_DAMAGED
+    b 99f
 93: mov x0, #-3                     // W_CERT_HEAD_EACCES
     b 99f
 94: mov x0, #-4                     // W_BAD_FORMAT_VER
+    b 99f
+96: mov x0, #-6                     // W_ROWS_BAD
     b 99f
 95: mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
@@ -1157,14 +1214,12 @@ w_db_ready:
     ldp x29, x30, [sp], #(112 + STAT_STRUCT)
     ret
 
-// w_handle_settled_cert(x0 = SETUP *su, x1 = HOLD *hold, x2 = DB *db_out) -> 0 (rebuilt from JSONL via KEEP_REBUILT & re-opened into db_out) or NOT_MINE.
-// Matches br v0.7.6 retry_mutation_with_jsonl_recovery for single-opener commands (create/update/close):
-// rebuilds a fresh schema-19 DB from issues.jsonl (wiping stale events/seq), quarantines old family + corrupt cert via KEEP_REBUILT,
-// and re-opens the rebuilt DB into *db_out so the subsequent mutation commits cleanly onto it.
-// Multi-opener commands (comments add/defer/label add) return NOT_MINE before taking any locks (via w_precheck_ready).
+// w_rebuild_from_jsonl(x0 = SETUP *su, x1 = HOLD *hold, x2 = DB *db_out) -> 0 or NOT_MINE.
+// Single-opener recovery: verifies .br_recovery is absent or writable dir, builds fresh schema-19 DB from issues.jsonl,
+// commits with KEEP_REBUILT (moving old DB family to .br_recovery), and re-opens clean DB into *db_out.
 .p2align 2
-w_handle_settled_cert:
-    sub sp, sp, #(128 + STAT_STRUCT)
+w_rebuild_from_jsonl:
+    sub sp, sp, #(144 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -1173,13 +1228,11 @@ w_handle_settled_cert:
     // [sp, #64..79]   = STR jsonl_raw
     // [sp, #80..95]   = DATE now
     // [sp, #96..111]  = STR pfx
-    // [sp, #128..]    = STAT_STRUCT
+    // [sp, #144..]    = STAT_STRUCT
     mov x19, x0                     // su
     mov x20, x1                     // hold
     mov x21, x2                     // db_out
-
     cbz x21, 9f
-    // Must have issues.jsonl to attempt JSONL recovery
     ldr w9, [x19, #SU_HAS_JSONL]
     cbz w9, 9f
 
@@ -1193,7 +1246,7 @@ w_handle_settled_cert:
     b.ne 1b
     mov x22, x9
     cbnz x22, 15f
-    mov x22, #1                     // "/"
+    mov x22, #1
 15: add x0, x22, #14
     bl SYM(arena_alloc)
     mov x10, x0
@@ -1227,15 +1280,15 @@ w_handle_settled_cert:
 26: ldrb w9, [x12], #1
     strb w9, [x11], #1
     cbnz w9, 26b
-    mov x22, x10                    // rec_dir_cstr
+    mov x22, x10
     mov x0, #AT_FDCWD
     mov x1, x22
-    add x2, sp, #128
+    add x2, sp, #144
     bl SYM(sys_statat)
     cmn x0, #E_NOENT
-    b.eq 3f
+    b.eq 4f
     tbnz x0, #63, 9f
-    add x9, sp, #128
+    add x9, sp, #144
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
@@ -1245,8 +1298,8 @@ w_handle_settled_cert:
     cmp w11, #0040000
     b.ne 9f
     bl SYM(sys_geteuid)
-    cbz x0, 3f
-    add x9, sp, #128
+    cbz x0, 4f
+    add x9, sp, #144
 #ifdef OS_MAC
     ldrh w10, [x9, #STAT_MODE_OFF]
 #else
@@ -1255,16 +1308,7 @@ w_handle_settled_cert:
     tst w10, #0200
     b.eq 9f
 
-3:  bl SYM(line_cmd_id)
-    cmp x0, #CMD_CREATE
-    b.eq 4f
-    cmp x0, #CMD_UPDATE
-    b.eq 4f
-    cmp x0, #CMD_CLOSE
-    b.ne 9f
-
-4:  // Single-opener recovery: build fresh schema-19 DB from issues.jsonl BEFORE touching disk
-    ldr x0, [x19, #SU_JSONL]
+4:  ldr x0, [x19, #SU_JSONL]
     add x1, sp, #64                 // &jsonl_raw
     bl SYM(file_map)
     cbnz x0, 9f
@@ -1302,7 +1346,6 @@ w_handle_settled_cert:
     bl SYM(import_build_fresh)
     cbnz x0, 9f
 
-    // Acquire HOLD_JSONL and atomically commit rebuilt DB with KEEP_REBUILT
     mov x0, x19
     mov x1, #(HOLD_ADD | HOLD_JSONL)
     mov x2, x20
@@ -1321,7 +1364,6 @@ w_handle_settled_cert:
     stp xzr, xzr, [x9]
     cbnz x24, 9f
 
-    // Re-open the clean rebuilt DB into *db_out and clear stale caches
     str xzr, [x19, #SU_CACHE]
     str xzr, [x19, #SU_OPENED]
     ldr x0, [x19, #SU_DB]
@@ -1336,7 +1378,645 @@ w_handle_settled_cert:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(128 + STAT_STRUCT)
+    add sp, sp, #(144 + STAT_STRUCT)
+    ret
+
+// w_handle_settled_cert(x0 = SETUP *su, x1 = HOLD *hold, x2 = DB *db_out, x3 = const STR *target_id_or_0)
+// -> 0 (rebuilt from JSONL via KEEP_REBUILT & re-opened into db_out) or NOT_MINE (with CTX_FAULT kept for multi-opener failed_write_recovery).
+// Matches br v0.7.6 retry_mutation_with_jsonl_recovery:
+// - Single-opener commands (create/update/close): rebuilds schema-19 DB via KEEP_REBUILT and continues cleanly.
+// - Multi-opener commands (comments add/defer/label add): moves family to .br_recovery, writes fresh DB+WAL+ns+migration-state,
+//   and emits exact CONFIG_ERROR (doctordb.rt::failed_write_recovery).
+.p2align 2
+w_handle_settled_cert:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0                     // su
+    mov x20, x1                     // hold
+    mov x21, x2                     // db_out
+    mov x22, x3                     // target_id_or_0
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_CREATE
+    b.eq 4f
+    cmp x0, #CMD_UPDATE
+    b.eq 4f
+    cmp x0, #CMD_CLOSE
+    b.eq 4f
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 35f
+    cmp x0, #CMD_DEFER
+    b.eq 35f
+    cmp x0, #CMD_LABEL_ADD
+    b.ne 9f
+35: mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl w_failed_write_recovery_cert
+    b 9f
+4:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl w_rebuild_from_jsonl
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// w_write_new_file(x0 = const char *path, x1 = const uint8_t *p, x2 = uint64_t n, x3 = uint64_t mode_or_0) -> 0 or -errno
+.p2align 2
+w_write_new_file:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0                     // path
+    mov x20, x1                     // p
+    mov x21, x2                     // n
+    mov x22, x3                     // mode_or_0
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0666
+    cbz x22, 1f
+    mov x2, x22
+1:  bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    mov x23, x0                     // fd
+    cbz x22, 2f
+    mov x0, x19
+    mov x1, x22
+    bl SYM(sys_chmod)
+2:  cbz x21, 3f
+    mov x0, x23
+    mov x1, x20
+    mov x2, x21
+    bl SYM(write_all)
+    tbnz x0, #63, 8f
+3:  mov x0, x23
+    bl SYM(sys_fsync)
+    mov x0, x23
+    bl SYM(sys_close)
+    mov x0, #0
+    b 9f
+8:  mov x19, x0
+    mov x0, x23
+    bl SYM(sys_close)
+    mov x0, x19
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// w_first_label_id(x0 = STR *out): extracts first non-flag positional arg after "label add" from g_ctx.CTX_ARGV.
+.p2align 2
+w_first_label_id:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    stp xzr, xzr, [x19]
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_ARGC]
+    ldr x11, [x9, #CTX_ARGV]
+    ldr x12, [x9, #CTX_CMD]
+    add x12, x12, #2                // skip "label" and "add"
+1:  cmp x12, x10
+    b.hs 9f
+    ldr x13, [x11, x12, lsl #3]
+    ldrb w14, [x13]
+    cmp w14, #'-'
+    b.ne 5f
+    add x12, x12, #1
+    b 1b
+5:  mov x14, #0
+6:  ldrb w15, [x13, x14]
+    cbz w15, 7f
+    add x14, x14, #1
+    b 6b
+7:  stp x13, x14, [x19]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// w_failed_write_recovery_cert(x0 = SETUP *su, x1 = HOLD *hold, x2 = const STR *target_id_or_0) -> NOT_MINE
+// Diagnoses settled -wal-cert / -wal-cert-head error body and delegates recoverable errors to w_failed_write_recovery_body.
+.p2align 2
+w_failed_write_recovery_cert:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..63] = cause_body STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #48
+    bl SYM(wal_diagnose_cert_commit)
+    cbz x0, 9f
+    // Only recoverable damage triggers failed_write_recovery ("WAL file is corrupt..." or "I/O error: Is a directory..."), not EACCES.
+    ldp x9, x10, [sp, #48]
+    cbz x10, 9f
+    ldrb w11, [x9]
+    cmp w11, #'W'
+    b.eq 1f
+    cmp w11, #'I'
+    b.ne 9f
+    cmp x10, #12
+    b.lo 9f
+    ldrb w11, [x9, #11]
+    cmp w11, #'I'
+    b.ne 9f
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    add x3, sp, #48
+    bl w_failed_write_recovery_body
+9:  mov x0, #NOT_MINE
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// w_failed_write_recovery_body(x0 = SETUP *su, x1 = HOLD *hold, x2 = const STR *target_id_or_0, x3 = const STR *cause_body) -> NOT_MINE
+// Exact port of beads_rattle doctordb.rt::failed_write_recovery + exact br v0.7.6 RecoveryArtifactFingerprint tail
+// on multi-opener write commands (comments add, defer, label add).
+.p2align 2
+w_failed_write_recovery_body:
+    sub sp, sp, #(624 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // Stack slots:
+    //   [sp, #96..111]  cause_body STR
+    //   [sp, #112..127] canon_db STR
+    //   [sp, #128..143] jsonl_raw STR
+    //   [sp, #144..159] now DATE
+    //   [sp, #160..175] pfx STR
+    //   [sp, #176..191] db_bytes STR
+    //   [sp, #192..207] wal_bytes STR
+    //   [sp, #208..223] rec_dir STR
+    //   [sp, #224..239] base STR
+    //   [sp, #240..255] stamp STR
+    //   [sp, #256..271] target_id STR (copy or extracted for label add)
+    //   [sp, #272..287] outer STR
+    //   [sp, #288..303] inner STR
+    //   [sp, #304..319] quoted_outer STR
+    //   [sp, #320..335] ctx_json STR
+    //   [sp, #336..343] keys[1]
+    //   [sp, #344..383] ns_use[40]
+    //   [sp, #384..391] saved_out_len
+    //   [sp, #392..399] cmd_id
+    //   [sp, #400..407] shm_sz
+    //   [sp, #408..423] staging STR
+    //   [sp, #424..455] sha_raw[32]
+    //   [sp, #456..519] exp_hex[64]
+    //   [sp, #520..583] found_hex[64]
+    //   [sp, #624..]    STAT_STRUCT
+    mov x19, x0                     // su
+    mov x20, x1                     // hold
+    mov x21, x2                     // target_id_or_0
+    stp xzr, xzr, [sp, #96]         // cause_body STR (0,0 = unwrapped add_db_odd_key mode)
+    cbz x3, 10f
+    ldp x9, x10, [x3]
+    stp x9, x10, [sp, #96]          // cause_body STR
+    cbz x10, .Lfwr_nm
+10:
+
+    // 0. Must have regular SU_DB and regular SU_JSONL
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, .Lfwr_nm
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #624
+    bl SYM(sys_statat)
+    tbnz x0, #63, .Lfwr_nm
+    add x9, sp, #624
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne .Lfwr_nm
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #624
+    bl SYM(sys_stat)
+    tbnz x0, #63, .Lfwr_nm
+    add x9, sp, #624
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne .Lfwr_nm
+
+    // 2. Canonicalize DB path & resolve target_id for command
+    bl SYM(line_cmd_id)
+    str x0, [sp, #392]
+    stp xzr, xzr, [sp, #256]
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 21f
+    cbz x21, 22f
+    ldp x9, x10, [x21]
+    stp x9, x10, [sp, #256]
+    b 22f
+21: cmp x0, #CMD_LABEL_ADD
+    b.ne 22f
+    add x0, sp, #256
+    bl w_first_label_id
+22: ldr x0, [x19, #SU_DB]
+    add x1, sp, #112                // &canon_db
+    bl SYM(path_real)
+    cbnz x0, .Lfwr_nm
+
+    // 3. Read issues.jsonl and build fresh schema-19 DB + uncheckpointed WAL in memory BEFORE moving anything!
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #128                // &jsonl_raw
+    bl SYM(file_map)
+    cbnz x0, .Lfwr_nm
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    cbnz x10, 31f
+    add x0, sp, #144
+    bl SYM(sys_clock)
+    b 32f
+31: str x10, [sp, #144]
+    str w11, [sp, #152]
+    str wzr, [sp, #156]
+32: add x0, x19, #SU_PREFIX
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #128
+    add x3, sp, #160                // &pfx
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lfwr_nm
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0                     // fresh_pager
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0                     // fresh_db
+    add x0, sp, #128
+    add x1, sp, #144
+    add x2, sp, #160
+    add x3, x19, #SU_JSONL
+    mov x4, x22
+    mov x5, x23
+    mov x6, #0
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lfwr_nm
+    mov x0, x22
+    add x1, sp, #176                // &db_bytes
+    bl SYM(commit_pager_bytes)
+    cbnz x0, .Lfwr_nm
+    ldp x0, x1, [sp, #176]
+    ldr w2, [sp, #144]              // salt1 = now.sec & 0xffffffff
+    ldr w3, [sp, #152]              // salt2 = now.nsec
+    add x4, sp, #192                // &wal_bytes
+    bl SYM(wal_build_of_pages)
+    cbnz x0, .Lfwr_nm
+
+    // 3b. Snapshot original <canon_db>-shm sha256 + size BEFORE moving family (exact br expected fingerprint!)
+    mov x9, #32768
+    str x9, [sp, #400]              // default shm_sz = 32768
+    ldp x0, x1, [sp, #112]
+    ADDR x2, w_suf_shm
+    bl w_join_suffix
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 35f
+    mov x24, x0                     // shm fd
+    add x1, sp, #624
+    bl SYM(sys_fstat)
+    tbnz x0, #63, 34f
+    add x9, sp, #624
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 34f
+    ldr x25, [x9, #STAT_SIZE_OFF]
+    cbz x25, 34f
+    mov x0, x24
+    mov x1, x25
+    bl SYM(wal_take)                // reads & closes fd
+    tbnz x0, #63, 35f
+    str x25, [sp, #400]             // exact shm_sz
+    mov x1, x25
+    add x2, sp, #424
+    bl SYM(sha256)
+    add x0, sp, #424
+    add x1, sp, #456                // exp_hex[64]
+    bl SYM(hex32)
+    b 36f
+34: mov x0, x24
+    bl SYM(sys_close)
+35: // No existing regular -shm -> fallback exp_hex = sha256(db_bytes)
+    ldp x0, x1, [sp, #176]
+    add x2, sp, #424
+    bl SYM(sha256)
+    add x0, sp, #424
+    add x1, sp, #456
+    bl SYM(hex32)
+36: // found_hex = sha256(wal_bytes)
+    ldp x0, x1, [sp, #192]
+    add x2, sp, #424
+    bl SYM(sha256)
+    add x0, sp, #424
+    add x1, sp, #520                // found_hex[64]
+    bl SYM(hex32)
+
+    // 4. Acquire HOLD_JSONL (matching br's recover_database_from_jsonl) and move old DB family to .br_recovery/<base><suf>.<stamp>.bak
+    mov x0, x19
+    mov x1, #(HOLD_ADD | HOLD_JSONL)
+    mov x2, x20
+    bl SYM(hold_take)
+    cbnz x0, .Lfwr_nm
+    ldp x0, x1, [sp, #112]          // canon_db
+    add x2, sp, #208                // &rec_dir
+    add x3, sp, #224                // &base
+    add x4, sp, #240                // &stamp
+    bl SYM(commit_move_family)
+    cbnz x0, .Lfwr_nm
+    bl SYM(mend_clear)              // old DB is gone; prevent mend_settle from re-opening the recovered uncheckpointed DB
+
+    // 5. Write fresh <canon_db> (0600), -wal, -fsqlite-ns-gate (0600), -fsqlite-ns-use (0600), .fsqlite-migration-state
+    ldr x0, [sp, #112]
+    ldp x1, x2, [sp, #176]
+    mov x3, #0600
+    bl w_write_new_file
+    cbnz x0, 6f
+    ldp x0, x1, [sp, #112]
+    ADDR x2, w_suf_wal
+    bl w_join_suffix
+    ldp x1, x2, [sp, #192]
+    mov x3, #0
+    bl w_write_new_file
+    cbnz x0, 6f
+    ldp x0, x1, [sp, #112]
+    ADDR x2, w_suf_ns_gate
+    bl w_join_suffix
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0600
+    bl w_write_new_file
+    cbnz x0, 6f
+    // Build 40-byte ns_use from stat(canon_db)
+    ldr x0, [sp, #112]
+    add x1, sp, #624
+    bl SYM(sys_stat)
+    cbnz x0, 6f
+    add x24, sp, #344
+    stp xzr, xzr, [x24, #0]
+    stp xzr, xzr, [x24, #16]
+    str xzr, [x24, #32]
+    ADDR x9, w_fwr_ns_head
+    ldr x10, [x9]
+    ldrh w11, [x9, #8]
+    str x10, [x24, #0]
+    strh w11, [x24, #8]
+    add x9, sp, #624
+#ifdef OS_MAC
+    ldrsw x12, [x9, #0]             // st_dev
+#else
+    ldr x12, [x9, #0]
+#endif
+    ldr x10, [x9, #STAT_INO_OFF]
+    rev x12, x12
+    rev x10, x10
+    add x11, x24, #10
+    str x12, [x11, #0]
+    str x10, [x11, #8]
+    ldp x0, x1, [sp, #112]
+    ADDR x2, w_suf_ns_use
+    bl w_join_suffix
+    add x1, sp, #344
+    mov x2, #40
+    mov x3, #0600
+    bl w_write_new_file
+    // Write .fsqlite-migration-state
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_fwr_mig1
+    mov x1, #w_fwr_mig1_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #144]
+    bl SYM(out_u64)
+    ADDR x0, w_fwr_mig2
+    mov x1, #w_fwr_mig2_len
+    bl SYM(out_bytes)
+    mov x0, x25
+    add x1, sp, #272                // temp STR for mig json
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #112]
+    ADDR x2, w_suf_mig
+    bl w_join_suffix
+    ldp x1, x2, [sp, #272]
+    mov x3, #0
+    bl w_write_new_file
+
+6:  // 6. Emit exact CONFIG_ERROR with wrapper_context + RecoveryArtifactFingerprint + fault_keep!
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    str x25, [sp, #384]             // saved_out_len
+
+    // Build outer STR:
+    //   wrapped (cause_body.n > 0): "automatic database recovery failed after <cmd> write [for issue '<id>']; original write error: Database error: <cause_body>"
+    //   unwrapped (cause_body.n == 0, add_db_odd_key): "Automatic database recovery failed (...); original database restore from '<rec_dir>' also failed"
+    ldr x9, [sp, #104]
+    cbnz x9, 60f
+    ADDR x0, w_fwr_i1
+    mov x1, #w_fwr_i1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #208]          // rec_dir
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i2
+    mov x1, #13                     // "' also failed"
+    bl SYM(out_bytes)
+    ldr x0, [sp, #384]
+    add x1, sp, #272                // &outer
+    bl SYM(out_taken)
+    b 65f
+60: ADDR x0, w_fwr_o1
+    mov x1, #w_fwr_o1_len
+    bl SYM(out_bytes)
+    ldr x9, [sp, #392]
+    cmp x9, #CMD_COMMENTS_ADD
+    b.eq 61f
+    cmp x9, #CMD_LABEL_ADD
+    b.eq 62f
+    ADDR x0, w_fwr_lbl_def
+    mov x1, #w_fwr_lbl_def_len
+    b 63f
+61: ADDR x0, w_fwr_lbl_add
+    mov x1, #w_fwr_lbl_add_len
+    b 63f
+62: ADDR x0, w_fwr_lbl_lab
+    mov x1, #w_fwr_lbl_lab_len
+63: bl SYM(out_bytes)
+    ADDR x0, w_fwr_o2
+    mov x1, #w_fwr_o2_len
+    bl SYM(out_bytes)
+    ldr x9, [sp, #264]              // target_id.n
+    cbz x9, 64f
+    ADDR x0, w_fwr_o_id1
+    mov x1, #w_fwr_o_id1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #256]
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_o_id2
+    mov x1, #w_fwr_o_id2_len
+    bl SYM(out_bytes)
+64: ADDR x0, w_fwr_o3
+    mov x1, #w_fwr_o3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #96]           // cause_body
+    bl SYM(out_bytes)
+    ldr x0, [sp, #384]
+    add x1, sp, #272                // &outer
+    bl SYM(out_taken)
+
+65: // Build staging path STR = <rec_dir>/.<base>-shm.<stamp>.bak.restore-staging.<pid>-<stamp>.2.bak
+    ldp x0, x1, [sp, #208]
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i3
+    mov x1, #w_fwr_i3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #224]
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i4
+    mov x1, #w_fwr_i4_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #240]
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i5
+    mov x1, #w_fwr_i5_len
+    bl SYM(out_bytes)
+    bl SYM(sys_getpid)
+    bl SYM(out_u64)
+    ADDR x0, w_fwr_i6
+    mov x1, #w_fwr_i6_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #240]
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i7_end
+    mov x1, #w_fwr_i7_end_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #384]
+    add x1, sp, #408                // &staging
+    bl SYM(out_taken)
+
+    // Build inner STR with exact RecoveryArtifactFingerprint tail
+    ldr x9, [sp, #104]
+    cbnz x9, 66f
+    ADDR x0, w_fwr_i2
+    add x0, x0, #15                 // "Refusing database-family restore because claimed recovery backup '"
+    mov x9, #w_fwr_i2_len
+    sub x1, x9, #15
+    bl SYM(out_bytes)
+    b 67f
+66: ADDR x0, w_fwr_i1
+    mov x1, #w_fwr_i1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #208]          // rec_dir
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i2
+    mov x1, #w_fwr_i2_len
+    bl SYM(out_bytes)
+67: ldp x0, x1, [sp, #408]          // staging
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i7
+    mov x1, #w_fwr_i7_len
+    add x0, x0, #6                  // skip ".2.bak" (already in staging)
+    sub x1, x1, #6
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #408]          // staging
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i8
+    mov x1, #w_fwr_i8_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #400]              // shm_sz
+    bl SYM(out_u64)
+    ADDR x0, w_fwr_i9
+    mov x1, #w_fwr_i9_len
+    bl SYM(out_bytes)
+    add x0, sp, #456                // exp_hex[64]
+    mov x1, #64
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i10
+    mov x1, #w_fwr_i10_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #400]              // shm_sz
+    bl SYM(out_u64)
+    ADDR x0, w_fwr_i9
+    mov x1, #w_fwr_i9_len
+    bl SYM(out_bytes)
+    add x0, sp, #520                // found_hex[64]
+    mov x1, #64
+    bl SYM(out_bytes)
+    ADDR x0, w_fwr_i11
+    mov x1, #w_fwr_i11_len
+    bl SYM(out_bytes)
+    ldr x0, [sp, #384]
+    add x1, sp, #288                // &inner
+    bl SYM(out_taken)
+
+    // Build wrapper_context JSON & emit via error_put + fault_keep
+    ldp x0, x1, [sp, #272]          // outer
+    add x2, sp, #304                // &quoted_outer
+    bl SYM(err_jtext)
+    ADDR x9, w_fwr_k_wctx
+    str x9, [sp, #336]
+    add x0, sp, #336
+    add x1, sp, #304
+    mov x2, #1
+    add x3, sp, #320                // &ctx_json
+    bl SYM(err_ctx_object)
+    mov x0, #48
+    bl SYM(arena_alloc)
+    mov x26, x0
+    ldp x9, x10, [sp, #272]
+    stp x9, x10, [x26, #0]
+    ADDR x9, w_fwr_sep
+    mov x10, #w_fwr_sep_len
+    stp x9, x10, [x26, #16]
+    ldp x9, x10, [sp, #288]
+    stp x9, x10, [x26, #32]
+    ADDR x0, w_fwr_code_cfg
+    mov x1, x26
+    mov x2, #3
+    mov x3, #0
+    add x4, sp, #320
+    bl SYM(error_put)
+    cmp x0, #0
+    b.le .Lfwr_nm
+    ldr x1, [sp, #384]
+    bl SYM(fault_keep)
+
+.Lfwr_nm:
+    mov x0, #NOT_MINE
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(624 + STAT_STRUCT)
     ret
 
 // w_precheck_ready(x0 = SETUP *su) -> NOT_MINE, before any lock, if a certificate beside the settled database is damaged and this command isn't one
@@ -1368,6 +2048,12 @@ w_precheck_ready:
     cmp x0, #CMD_UPDATE
     b.eq 8f
     cmp x0, #CMD_CLOSE
+    b.eq 8f
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 8f
+    cmp x0, #CMD_DEFER
+    b.eq 8f
+    cmp x0, #CMD_LABEL_ADD
     b.eq 8f
 9:  mov x0, #NOT_MINE
     b 10f
@@ -4092,7 +4778,20 @@ w_db_export:
     mov x2, #0                      // commit DB, take .sync.lock, no HOLD_JSONL, no history_keep, emit AUTO_FLUSH_FAILED!
     bl w_af_fail
     b .wde_ret
-200: // ---- 4. Branch: INCREMENTAL (!needs_flush && has_jsonl) vs FULL (needs_flush || !has_jsonl) ----
+200: // ---- 3c. Check auto-flush export indexes (idx_dependencies_depends_on, sqlite_autoindex_labels_1) on comments add ----
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 2005f
+    mov x0, x23                     // view
+    add x1, sp, #352                // err_out
+    bl SYM(damage_autoflush_idx_err)
+    cbz x0, 2005f
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock (commit DB, take .br-jsonl-write lock, emit AUTO_FLUSH_FAILED)
+    bl w_af_fail
+    b .wde_ret
+2005: // ---- 4. Branch: INCREMENTAL (!needs_flush && has_jsonl) vs FULL (needs_flush || !has_jsonl) ----
     cbnz x25, .wde_full
     tbz x22, #1, .wde_full
 
@@ -4649,7 +5348,46 @@ FN(write_one)
     mov x0, x25
     mov x1, x19
     bl SYM(store_ready)
+    cbz x0, 159f
+    bl SYM(line_cmd_id)
+    mov x1, x0
+    mov x0, x25
+    bl SYM(damage_write_page_err)
+    b .wo_drop_not_mine
+159:
+    // Check DBF_LABELS_ALIAS on comments add (same/no-import -> table `labels` payload width error)
+    ldr w9, [x25, #DB_FLAGS]
+    tbz w9, #5, 1595f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 1595f
+    mov x0, x19
+    mov x1, x25
+    mov x2, #2
+    bl SYM(damage_schema_alias_err)
+    b .wo_drop_not_mine
+1595:
+    // If comments add hits a damaged config table (single-opener config read during open_storage_with_cli),
+    // rebuild clean schema-19 DB from issues.jsonl via KEEP_REBUILT (moving old DB to .br_recovery) matching br v0.7.6!
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 1598f
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 1598f
+    mov x0, x25
+    ldr w1, [x25, #DB_ROOT_CONFIG]
+    mov w2, #0
+    bl SYM(root_check)
+    cbz x0, 1598f
+    str x25, [x19, #SU_OPENED]
+    mov x0, x19
+    add x1, x23, #WW_HOLD
+    mov x2, x25
+    bl w_rebuild_from_jsonl
     cbnz x0, .wo_drop_not_mine
+    b 16f
+1598:
     // Validate DB & sidecars for write (-wal-cert, -wal-cert-head, -journal, -fsqlite-ns-*, O_RDWR, format)
     bl w_tree_mode_for_cmd
     mov x3, x0
@@ -4659,11 +5397,80 @@ FN(write_one)
     bl w_db_ready
     cbz x0, 16f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
-    b.ne 162f
+    b.ne 161f
     str x25, [x19, #SU_OPENED]
     mov x0, x19
     add x1, x23, #WW_HOLD
     mov x2, x25                     // DB *db_out
+    add x3, x23, #WW_TARGET
+    bl w_handle_settled_cert
+    cbnz x0, .wo_drop_not_mine
+    b 16f
+161: cmn x0, #5                     // W_TREE_DAMAGED?
+    b.ne 162f
+    // First check freelist / schema open errors (already holding HOLD_TWO -> DMG_LOCKED)
+    mov x0, x19
+    mov x1, #1                      // DMG_LOCKED
+    bl SYM(damage_open_failed)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .wo_drop_not_mine
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 165f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 165f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_CREATE
+    b.eq 1615f
+    cmp x0, #CMD_UPDATE
+    b.eq 1615f
+    cmp x0, #CMD_CLOSE
+    b.eq 1615f
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 165f
+    // Multi-opener comments add: check idx_dirty_issues_marked_at first (wrapped SYNC_CONFLICT), else failed_write_recovery!
+    sub sp, sp, #16
+    mov x0, x25
+    ldr w1, [x25, #DB_ROOT_IDX_DIRTY_MARKED]
+    mov x2, #1
+    mov x3, sp
+    bl SYM(damage_find_root_err)
+    cbz x0, 1612f
+    mov x0, x19
+    mov x1, #(HOLD_ADD | HOLD_JSONL)
+    add x2, x23, #WW_HOLD
+    bl SYM(hold_take)
+    cbnz x0, 1611f
+    bl SYM(mend_clear)
+    mov x0, x19
+    add x1, x23, #WW_TARGET
+    mov x2, sp
+    bl SYM(damage_comment_add_dirty_marked_err)
+1611: add sp, sp, #16
+    b .wo_drop_not_mine
+1612: mov x0, x25
+    mov x1, #CMD_COMMENTS_ADD
+    mov x2, sp
+    bl SYM(damage_find_write_recovery_err)
+    cbz x0, 1613f
+    mov x0, x19
+    add x1, x23, #WW_HOLD
+    add x2, x23, #WW_TARGET
+    mov x3, sp
+    bl w_failed_write_recovery_body
+    add sp, sp, #16
+    b .wo_drop_not_mine
+1613: add sp, sp, #16
+    b 165f
+1615: mov x0, x25
+    bl SYM(damage_is_single_opener_root_bad)
+    cbz x0, 165f
+    str x25, [x19, #SU_OPENED]
+    mov x0, x19
+    add x1, x23, #WW_HOLD
+    mov x2, x25
+    mov x3, #0
     bl w_handle_settled_cert
     cbnz x0, .wo_drop_not_mine
     b 16f
@@ -4672,10 +5479,29 @@ FN(write_one)
     bl w_emit_cert_head_eacces
     b .wo_drop_not_mine
 164: cmn x0, #4                     // W_BAD_FORMAT_VER?
-    b.ne 165f
+    b.ne 1645f
     mov x0, x19
     mov x1, #1                      // DMG_LOCKED
     bl SYM(damage_open_failed)
+    b .wo_drop_not_mine
+1645: cmn x0, #6                    // W_ROWS_BAD?
+    b.ne 165f
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 165f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 165f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 165f
+    mov x0, x25
+    bl SYM(db_meta_index_bad)
+    cbz x0, 165f
+    mov x0, x19
+    add x1, x23, #WW_HOLD
+    add x2, x23, #WW_TARGET
+    mov x3, #0                      // unwrapped mode (add_db_odd_key)
+    bl w_failed_write_recovery_body
     b .wo_drop_not_mine
 165: bl SYM(line_cmd_id)
     mov x1, x0
@@ -5748,11 +6574,62 @@ FN(write_run)
     bl w_db_ready
     cbz x0, 18f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
-    b.ne 182f
+    b.ne 181f
     str x25, [x19, #SU_OPENED]
     mov x0, x19
     add x1, x23, #WR_HOLD
     mov x2, x25                     // DB *db_out
+    mov x3, #0
+    bl w_handle_settled_cert
+    cbnz x0, .wr_drop_not_mine
+    b 18f
+181: cmn x0, #5                     // W_TREE_DAMAGED?
+    b.ne 182f
+    mov x0, x19
+    mov x1, #1                      // DMG_LOCKED
+    bl SYM(damage_open_failed)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, .wr_drop_not_mine
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 185f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 185f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_CREATE
+    b.eq 1815f
+    cmp x0, #CMD_UPDATE
+    b.eq 1815f
+    cmp x0, #CMD_CLOSE
+    b.eq 1815f
+    cmp x0, #CMD_DEFER
+    b.eq 1812f
+    cmp x0, #CMD_LABEL_ADD
+    b.ne 185f
+1812: sub sp, sp, #16
+    mov x1, x0
+    mov x0, x25
+    mov x2, sp
+    bl SYM(damage_find_write_recovery_err)
+    cbz x0, 1813f
+    mov x0, x19
+    add x1, x23, #WR_HOLD
+    mov x2, #0
+    mov x3, sp
+    bl w_failed_write_recovery_body
+    add sp, sp, #16
+    b .wr_drop_not_mine
+1813: add sp, sp, #16
+    b 185f
+1815: mov x0, x25
+    bl SYM(damage_is_single_opener_root_bad)
+    cbz x0, 185f
+    str x25, [x19, #SU_OPENED]
+    mov x0, x19
+    add x1, x23, #WR_HOLD
+    mov x2, x25
+    mov x3, #0
     bl w_handle_settled_cert
     cbnz x0, .wr_drop_not_mine
     b 18f

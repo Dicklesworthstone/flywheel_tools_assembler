@@ -723,4 +723,11 @@ FN(mend_settle)
     add sp, sp, #MS_FRAME
     ret
 END(mend_settle)
+
+// void mend_clear(void): clears pending deferred metadata mends after a command has moved/replaced the database family.
+FN(mend_clear)
+    ADDR x9, SYM(g_mend)
+    stp xzr, xzr, [x9, #ML_NEED]
+    ret
+END(mend_clear)
 NOTE_STACK

@@ -1048,6 +1048,34 @@ p_canon_dir:
     P_LOAD_DEV_INO x2, x3, x9
     stp x2, x3, [sp, #168]          // cur_dev, cur_ino
 
+    // Fast O(1) canonicalization via path_real (macOS realpath(3) / Linux getcwd+readlink, zero getdents64!),
+    // verified against initial (cur_dev, cur_ino); falls back to '..' walk on any error or mismatch.
+    ldr x0, [sp, #128]
+    add x1, sp, #144                // STR cand
+    bl SYM(path_real)
+    cbnz x0, .pcd_slow
+    ldr x0, [sp, #144]
+    add x1, sp, #(192 + STAT_STRUCT)
+    bl SYM(sys_stat)
+    tbnz x0, #63, .pcd_slow
+    add x9, sp, #(192 + STAT_STRUCT)
+    P_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFDIR
+    b.ne .pcd_slow
+    P_LOAD_DEV_INO x10, x11, x9
+    ldp x12, x13, [sp, #168]
+    cmp x10, x12
+    b.ne .pcd_slow
+    cmp x11, x13
+    b.ne .pcd_slow
+    ldp x9, x10, [sp, #144]
+    ldr x11, [sp, #160]
+    stp x9, x10, [x11]
+    mov x0, #0
+    b .pcd_ret
+
+.pcd_slow:
     // Init parts PVEC & allocate reusable dirent buffer
     add x9, sp, #96
     stp xzr, xzr, [x9]

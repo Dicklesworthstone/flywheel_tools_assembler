@@ -13091,10 +13091,40 @@ FN(import_jsonl_to_db)
 44: mov x0, x19                     // Use::Import: tolerates config/capacity_occupancy (& dep indexes when !has_links)
     add x1, sp, #IJD_OLD_DB
     bl SYM(write_ready_import)
-    cbz x0, .Lijd_do_merge
+    cbz x0, 445f
     add x0, sp, #IJD_OLD_DB
     bl SYM(damage_import_page_err_any)
     b .Lijd_drop_nm
+445:
+    // If comments add auto-imports over a damaged config table, rebuild fresh schema-19 DB via KEEP_REBUILT
+    // (preserving original corrupt DB in .br_recovery and resetting events/config cleanly, matching br v0.7.6).
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne .Lijd_do_merge
+    add x0, sp, #IJD_OLD_DB
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    mov w2, #0
+    bl SYM(root_check)
+    cbz x0, .Lijd_do_merge
+    add x0, x19, #SU_PREFIX
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
+    add x0, sp, #IJD_JSONL
+    add x1, sp, #IJD_NOW
+    add x2, x25, #48
+    add x3, x19, #SU_JSONL
+    add x4, sp, #IJD_PAGER
+    add x5, sp, #IJD_NEW_DB
+    ldr x6, [x25, #24]
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lijd_drop_nm
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    b .Lijd_commit
 
 .Lijd_sync_v19:
     add x0, sp, #IJD_OLD_DB
@@ -13147,8 +13177,21 @@ FN(import_jsonl_to_db)
     mov x28, x9
     bl SYM(line_cmd_id)
     cmp x0, #CMD_SHOW
-    b.eq .Lijd_drop_nm              // CMD_SHOW fails with DATABASE_ERROR on auto-import (dbpath.rt:578)
-    orr x9, x28, #IMPF_REBUILD      // never mutate aliased labels page in-place; rebuild clean DB
+    b.eq 441f
+    cmp x0, #CMD_COMMENTS_ADD
+    b.ne 442f
+    tbz x28, #3, 442f               // IMPF_IS_AUTO?
+    mov x0, x19
+    add x1, sp, #IJD_OLD_DB
+    mov x2, #1                      // mode 1: auto_recovery_refused under HOLD_TWO
+    bl SYM(damage_schema_alias_err)
+    b .Lijd_drop_nm
+441: mov x0, x19
+    add x1, sp, #IJD_OLD_DB
+    mov x2, #0                      // mode 0: bare DATABASE_ERROR
+    bl SYM(damage_schema_alias_err)
+    b .Lijd_drop_nm
+442: orr x9, x28, #IMPF_REBUILD     // never mutate aliased labels page in-place; rebuild clean DB
 45:
     str x9, [x27, #IMA_FLAGS]
     add x9, sp, #IJD_PAGER

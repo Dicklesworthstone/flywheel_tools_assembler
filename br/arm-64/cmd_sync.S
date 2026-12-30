@@ -1998,16 +1998,36 @@ sy_line_extract_id:
     ldp x29, x30, [sp], #96
     ret
 
+// sy_fnv1a(x0=p, x1=n) -> x0 = 64-bit FNV-1a hash. Leaf; clobbers x0-x4.
+sy_fnv1a:
+    movz x2, #0x2325
+    movk x2, #0x8422, lsl #16
+    movk x2, #0x9ce4, lsl #32
+    movk x2, #0xcbf2, lsl #48       // 0xcbf29ce484222325
+    movz x3, #0x01b3
+    movk x3, #0x0100, lsl #32       // 0x00000100000001b3
+1:  cbz x1, 2f
+    ldrb w4, [x0], #1
+    eor x2, x2, x4
+    mul x2, x2, x3
+    sub x1, x1, #1
+    b 1b
+2:  mov x0, x2
+    ret
+
 // sy_lenient_jsonl_ids(x0=p, x1=n, x2=SV *ids_out, x3=uint64_t *nonblank_out [or 0]) -> 0 ok, -1 err.
 // With nonblank_out as an export reads the lines, without it as `coverage` does (sy_line_extract_id).
+// Uses an O(1) open-addressed FNV-1a hash table for dedup while preserving exact insertion order in ids_out.
 sy_lenient_jsonl_ids:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-144]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
-    str x25, [sp, #64]
-    // [sp, #80..95]: STR line_id
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]:  STR line_id
+    // [sp, #112..135]: scratch (mask, slot, arr) across sy_str_eq
     mov x19, x0                     // p
     mov x20, x1                     // n
     mov x21, x2                     // ids_out
@@ -2024,6 +2044,10 @@ sy_lenient_jsonl_ids:
     mov x1, x20
     bl sy_has_mark
     cbnz x0, 9f
+    mov x27, #128                   // ht_cap (power of 2)
+    lsl x0, x27, #2                 // 128 * 4 bytes (zeroed by arena_alloc)
+    bl SYM(arena_alloc)
+    mov x26, x0                     // uint32_t *ht (0 = empty, else idx + 1)
     mov x23, #0                     // pos
     mov x24, #0                     // nonblank count
 1:  cmp x23, x20
@@ -2034,21 +2058,71 @@ sy_lenient_jsonl_ids:
     mov x25, x0                     // line len
     add x0, x19, x23
     mov x1, x25
-    add x2, sp, #80
+    add x2, sp, #96
     cmp x22, #0
     cset x3, ne
     bl sy_line_extract_id
     tbnz x0, #63, 9f
-    ldr x9, [sp, #80]
+    ldr x9, [sp, #96]
     cbz x9, 2f                      // blank line
     add x24, x24, #1
+    // O(1) hash lookup in ht
+    ldp x0, x1, [sp, #96]
+    bl sy_fnv1a
+    sub x10, x27, #1                // mask
+    and x11, x0, x10                // slot
+    ldr x12, [x21, #SV_P]           // arr
+11: ldr w13, [x26, x11, lsl #2]
+    cbz w13, 15f                    // empty slot -> unique!
+    sub x13, x13, #1                // idx
+    add x14, x12, x13, lsl #4       // &arr[idx]
+    ldp x0, x1, [x14]
+    ldp x2, x3, [sp, #96]
+    cmp x1, x3
+    b.ne 12f
+    stp x10, x11, [sp, #112]
+    str x12, [sp, #128]
+    bl sy_str_eq
+    ldp x10, x11, [sp, #112]
+    ldr x12, [sp, #128]
+    cbnz x0, 2f                     // duplicate -> skip!
+12: add x11, x11, #1
+    and x11, x11, x10
+    b 11b
+15: // Insert into ids_out and ht[slot]
+    ldr x28, [x21, #SV_N]           // new_idx
+    add w13, w28, #1
+    str w13, [x26, x11, lsl #2]
     mov x0, x21
-    ldp x1, x2, [sp, #80]
-    bl sy_sv_contains
-    cbnz x0, 2f
-    mov x0, x21
-    ldp x1, x2, [sp, #80]
+    ldp x1, x2, [sp, #96]
     bl sy_sv_push
+    // Rehash if (SV_N * 2) >= ht_cap
+    ldr x9, [x21, #SV_N]
+    lsl x10, x9, #1
+    cmp x10, x27
+    b.lo 2f
+    lsl x27, x27, #1
+    lsl x0, x27, #2
+    bl SYM(arena_alloc)
+    mov x26, x0
+    sub x10, x27, #1                // new mask
+    ldp x12, x28, [x21, #SV_P]      // arr, n
+    mov x13, #0                     // i = 0..n-1
+16: cmp x13, x28
+    b.hs 2f
+    add x14, x12, x13, lsl #4
+    ldp x0, x1, [x14]
+    bl sy_fnv1a
+    and x11, x0, x10
+17: ldr w15, [x26, x11, lsl #2]
+    cbz w15, 18f
+    add x11, x11, #1
+    and x11, x11, x10
+    b 17b
+18: add w15, w13, #1
+    str w15, [x26, x11, lsl #2]
+    add x13, x13, #1
+    b 16b
 2:  add x23, x23, x25
     cmp x23, x20
     b.hs 8f
@@ -2059,11 +2133,12 @@ sy_lenient_jsonl_ids:
 81: mov x0, #0
     b 10f
 9:  mov x0, #-1
-10: ldr x25, [sp, #64]
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #144
     ret
 
 // ============================================================================
@@ -6424,6 +6499,7 @@ sy_check_db_write_health:
     // [sp, #200..207]: wal_size (for --no-db torn WAL)
     // [sp, #240..]:    struct stat
     mov x19, x0                     // sc
+    mov x24, #0                     // opened DB* (0 until db_open succeeds)
     ldr x20, [x19, #SY_OPTS]
     ldr w9, [x19, #(SY_SETUP + SU_HAS_DB)]
     cbz w9, 8f                      // no DB file -> nothing to inspect here
@@ -6469,7 +6545,7 @@ sy_check_db_write_health:
     // !no_db and not SQLite: check 0-byte empty DB (store.rt::is_empty_db_file)!
     add x0, x19, #SY_SETUP
     bl sy_is_empty_db_file
-    cbz x0, 9f
+    cbz x0, 95f
     add x0, x19, #SY_SETUP
     bl sy_check_openers_lock
     cbnz x0, 9f
@@ -6489,9 +6565,9 @@ sy_check_db_write_health:
     ldp x0, x1, [x19, #(SY_SETUP + SU_DB)]
     ADDR x2, sy_suf_journal
     bl sy_join_cstr
-    mov x24, x0
+    mov x21, x0
     mov x0, #AT_FDCWD
-    mov x1, x24
+    mov x1, x21
     add x2, sp, #240
     bl SYM(sys_statat)
     cmn x0, #AT_ENOENT
@@ -6505,7 +6581,7 @@ sy_check_db_write_health:
     ldr x10, [sp, #(240 + STAT_SIZE_OFF)]
     cbnz x10, 95f                   // non-empty -journal -> check damage_open_failed!
     tbnz x20, #SO_B_NO_DB, 3f
-    mov x0, x24
+    mov x0, x21
     NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW)
     mov x2, #0
     bl SYM(sys_open)
@@ -6610,7 +6686,7 @@ sy_check_db_write_health:
     mov x0, x24
     ldr x1, [x19, #SY_META]
     bl sy_read_db_meta
-    cbnz x0, 9f
+    cbnz x0, 95f
     ldr x9, [x19, #SY_META]
     ldr x9, [x9, #SM_FLAGS]
     tbnz x9, #SF_B_MERGE_PEND, 95f
@@ -6618,6 +6694,7 @@ sy_check_db_write_health:
 
 44: // db_open failed: under --no-db with torn -wal (1..31B), open main DB image alone to check merge_pending!
     // (!no_db aged/corrupt/bad-WAL DB -> check damage_open_failed!)
+    mov x24, #0
     tbz x20, #SO_B_NO_DB, 95f
 45: // --no-db and db_open failed: if -wal is torn (<32 bytes), open main DB image alone to check merge_pending!
     ldp x0, x1, [x19, #(SY_SETUP + SU_DB)]
@@ -6663,6 +6740,11 @@ sy_check_db_write_health:
     tst x20, #(1 << SO_B_NO_DB)
     csel x1, x9, x1, ne
     bl SYM(damage_open_failed)
+    tbnz x20, #SO_B_NO_DB, 9f
+    cbz x24, 9f
+    add x0, x19, #SY_SETUP
+    mov x1, x24
+    bl SYM(damage_flush_page_err)
 9:  mov x0, #NOT_MINE
 99: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]

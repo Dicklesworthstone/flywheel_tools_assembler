@@ -5429,7 +5429,7 @@ FN(line_options)
     cmp x22, x23
     b.hi .lo_fail
 
-    // Pre-pass: verify UTF-8 on remaining args and sum lengths for worst-case option count
+    // Pre-pass: verify UTF-8 on remaining args (except raw OS path value of --db) and sum lengths
     mov x25, x22
     mov x26, #1
 .lo_pre:
@@ -5437,7 +5437,36 @@ FN(line_options)
     b.ge .lo_alloc
     ldr x0, [x24, x25, lsl #3]
     bl l_utf8_len
-    tbnz x0, #63, .lo_fail
+    tbz x0, #63, .lo_pre_ok
+    // Allow non-UTF-8 raw OS bytes if this arg is the value of --db (either "--db=<bytes>" or preceded by "--db")
+    ldr x9, [x24, x25, lsl #3]
+    ldrb w10, [x9]
+    cmp w10, #'-'
+    b.ne .lo_pre_prev
+    ldrb w10, [x9, #1]
+    cmp w10, #'-'
+    b.ne .lo_pre_prev
+    ldrb w10, [x9, #2]
+    cmp w10, #'d'
+    b.ne .lo_pre_prev
+    ldrb w10, [x9, #3]
+    cmp w10, #'b'
+    b.ne .lo_pre_prev
+    ldrb w10, [x9, #4]
+    cmp w10, #'='
+    b.eq .lo_pre_raw
+.lo_pre_prev:
+    cmp x25, x22
+    b.ls .lo_fail
+    sub x10, x25, #1
+    ldr x0, [x24, x10, lsl #3]
+    ADDR x1, opt_db
+    bl l_streq
+    cbz x0, .lo_fail
+.lo_pre_raw:
+    ldr x0, [x24, x25, lsl #3]
+    bl l_strlen
+.lo_pre_ok:
     add x26, x26, x0
     add x26, x26, #1
     add x25, x25, #1

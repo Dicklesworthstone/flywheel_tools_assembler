@@ -146,6 +146,8 @@
 #define TR_CAP_EX_HIST    244
 #define TR_CEH_ISSUE      248
 #define TR_COUNT          63
+// Optional single-column user-added index on issues(title) (slot 63, zero if absent)
+#define TR_ADDED_TITLE    252
 #define TR_SIZE           256
 
 // ---- TB_CTX (allocated in arena, 576 bytes)
@@ -378,6 +380,8 @@ tb_hash_tail:
 
 tb_s_table:             .ascii "table"
 tb_s_index:             .ascii "index"
+tb_s_issues:            .ascii "issues"
+tb_s_paren_title:       .ascii "(title)"
 tb_s_utc_plus:          .ascii "+00:00"
 tb_s_dot:               .ascii "."
 tb_s_empty_obj:         .ascii "{}"
@@ -1383,12 +1387,37 @@ tb_schema_cb:
     b 3b
 
 5:  // Unmatched row: if it's an index on one of our 12 mutated tables -> NOT_MINE!
+    // Exception: plain user-added index on issues(title) (validated by db.S::L_is_added_index) -> track in TR_ADDED_TITLE!
     cbz w20, 8f                     // unmatched table is fine
     ADDR x9, SYM(g_mend_alone)      // write_ready_rows has looked whether it's one on `metadata`
     ldr x9, [x9]
     cbnz x9, 8f
     ldp x21, x22, [sp, #(64 + 2 * DV_SIZE + DV_PTR)] // tbl_name
-    ADDR x24, tb_mutated_tbls
+    cmp x22, #6
+    b.ne 55f
+    mov x0, x21
+    ADDR x1, tb_s_issues
+    mov x2, #6
+    bl SYM(k_equal)
+    cbz x0, 55f
+    ldr x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 55f
+    ldp x9, x10, [sp, #(64 + 4 * DV_SIZE + DV_PTR)]  // sql.p, sql.n
+    cmp x10, #7
+    b.lo 55f
+    add x0, x9, x10
+    sub x0, x0, #7
+    ADDR x1, tb_s_paren_title
+    mov x2, #7
+    bl SYM(k_equal)
+    cbz x0, 55f
+    cbz x23, 9f
+    ldr w10, [x19, #TR_ADDED_TITLE]
+    cbnz w10, 9f                    // at most one added issues(title) index
+    str w23, [x19, #TR_ADDED_TITLE]
+    b 8f
+55: ADDR x24, tb_mutated_tbls
 6:  ldrb w11, [x24]
     cbz w11, 8f
     add x12, x24, #1
@@ -1554,6 +1583,72 @@ tb_idx_op:
 10: ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// tb_idx_op_lax(x0 = PAGER *, w1 = root, x2 = const DB_VAL *vals, x3 = ncols, x4 = is_put) -> 0 or NOT_MINE.
+// Like tb_idx_op for partial indexes (TR_I_READY, TR_I_ACTIVE): treats index_drop returning 1 (key already absent) as 0.
+tb_idx_op_lax:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..63] = STR key
+    mov x19, x0
+    mov w20, w1
+    mov x21, x4
+    mov x0, x2
+    mov x1, x3
+    add x2, sp, #48
+    bl SYM(record_make)
+    mov x0, x19
+    mov w1, w20
+    add x2, sp, #48
+    cbz x21, 1f
+    bl SYM(index_put)
+    cbnz x0, 9f
+    b 8f
+1:  bl SYM(index_drop)
+    tbnz x0, #63, 9f                // corruption (< 0) -> NOT_MINE; 0 (dropped) or 1 (absent) -> OK
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// Callback for change_comment fallback when sqlite_autoindex_issues_1 is damaged:
+// ctx = { STR id (16), int64_t rowid (8), uint64_t cnt (8) }
+tb_scan_issue_id_cb:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..55] = DB_VAL col 0
+    mov x19, x0                     // row
+    mov x20, x1                     // ctx
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x2, [sp, #(32 + DV_PTR)]
+    ldp x1, x9, [x20, #0]
+    cmp x2, x9
+    b.ne 8f
+    bl SYM(k_equal)
+    cbz x0, 8f
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x20, #16]
+    ldr x9, [x20, #24]
+    add x9, x9, #1
+    str x9, [x20, #24]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
     ret
 
 // Callback for tb_find_one_text: ctx = { int64_t rowid, uint64_t count, uint64_t ncols_expected }
@@ -2042,7 +2137,7 @@ tb_issue_indexes:
     add x2, sp, #64                 // k[0..3] still holds (col 7, col 8, col 13, rowid)
     mov x3, #4
     mov x4, x23
-    bl tb_idx_op
+    bl tb_idx_op_lax
     cbnz x0, 9f
 8:  // 17. idx_issues_list_active_order: (col 8, col 13, rowid)
     //     WHERE status NOT IN ('closed', 'tombstone') AND (is_template = 0 OR is_template IS NULL)
@@ -2072,9 +2167,18 @@ bl tb_copy_val
     add x2, sp, #64
     mov x3, #3
     mov x4, x23
-    bl tb_idx_op
+    bl tb_idx_op_lax
     cbnz x0, 9f
-85: mov x0, #0
+85: // Optional user-added index on issues(title) (col 2, rowid)
+    ldr w1, [x20, #TR_ADDED_TITLE]
+    cbz w1, 86f
+    mov x0, x19
+    add x2, x21, #(2 * DV_SIZE)
+    mov x3, x22
+    mov x4, x23
+    bl tb_idx1
+    cbnz x0, 9f
+86: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldr x23, [sp, #48]
@@ -6041,7 +6145,7 @@ tb_hydrate_issue:
     add x3, sp, #64
     add x4, sp, #72
     bl tb_find_one_text
-    cbnz x0, 99f
+    cbnz x0, 5f                     // damaged sqlite_autoindex_issues_1 -> fall back to scanning TR_ISSUES
     ldr x9, [sp, #72]
     cbz x9, 98f
     cmp x9, #1
@@ -6056,7 +6160,7 @@ tb_hydrate_issue:
     cbz x0, 10f
     cmp x0, #1
     b.ne 99f
-    // TableSeek::NotFound on out-of-order issues leaf: scan TR_ISSUES (matches export query)
+5:  // TableSeek::NotFound or damaged TR_I_ID: scan TR_ISSUES (matches export query)
     str x20, [sp, #120]
     str xzr, [sp, #128]
     add x9, sp, #80
@@ -6580,15 +6684,26 @@ FN(change_comment)
     ldr x9, [sp, #120]              // iss_id.n
     cbz x9, 99f
 
-    // Locate issue rowid via TR_I_ID (must exist uniquely)
+    // Locate issue rowid via TR_I_ID (must exist uniquely); fall back to scanning TR_ISSUES if TR_I_ID is damaged
     mov x0, x23
     ldr w1, [x23, #(TC_ROOTS + TR_I_ID)]
     add x2, sp, #112
     add x3, sp, #88
     add x4, sp, #96
     bl tb_find_one_text
+    cbz x0, 24f
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [sp, #128]
+    stp xzr, xzr, [sp, #144]
+    add x0, x23, #TC_VIEW
+    ldr w1, [x23, #(TC_ROOTS + TR_ISSUES)]
+    ADDR x2, tb_scan_issue_id_cb
+    add x3, sp, #128
+    bl SYM(tree_walk)
     cbnz x0, 99f
-    ldr x9, [sp, #96]
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [sp, #88]
+24: ldr x9, [sp, #96]
     cmp x9, #1
     b.ne 99f
     ldr x24, [sp, #88]              // issue_rowid
