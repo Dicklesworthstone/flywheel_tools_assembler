@@ -2368,7 +2368,10 @@ w_check_orphans_ok:
     cmn x0, #E_NOENT
     b.eq 7f
     b 9f
-25: ldr x0, [sp, #48]
+25: bl SYM(open_refused_disposition)
+    cmp x0, #1                      // RF_DISP_REFUSE: br writes through -shm symlink on first DB creation -> NOT_MINE
+    b.eq 9f
+    ldr x0, [sp, #48]
     add x1, sp, #64
     bl SYM(sys_stat)
     cmn x0, #E_NOENT

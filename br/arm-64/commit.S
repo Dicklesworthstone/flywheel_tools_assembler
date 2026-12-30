@@ -1475,13 +1475,25 @@ c_commit:
     ldr x0, [sp, #200]
     bl SYM(sys_unlink)
 
-    // 5e. -wal-cert-head
+    // 5e. -wal-cert-head (preserve unreadable e.g. mode 000 when g_keep == 0, matching br active-WAL commits)
     ldr x0, [sp, #200]
     add x0, x0, x23
     ADDR x1, c_suf_cert_head
     bl c_copy_c
+    ADDR x9, SYM(g_keep)
+    ldr x9, [x9]
+    cbnz x9, 55f
     ldr x0, [sp, #200]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #E_ACCES
+    b.eq 56f
+    tbnz x0, #63, 55f
+    bl SYM(sys_close)
+55: ldr x0, [sp, #200]
     bl SYM(sys_unlink)
+56:
 
     // Durably settle all sidecar removals before moving new DB into place
     ldr x0, [sp, #192]

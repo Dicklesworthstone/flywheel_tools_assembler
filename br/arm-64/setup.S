@@ -3459,7 +3459,13 @@ s_sync_argv_flags:
     ldr x0, [x20, x21, lsl #3]
     ADDR x1, opt_s_mig_src
     bl SYM(c_equal)
+    cbnz x0, 4f
+    ldr x0, [x20, x21, lsl #3]
+    ADDR x1, opt_s_allow_ext
+    bl SYM(c_equal)
     cbz x0, 5f
+    orr x22, x22, #32
+    b 5f
 4:  orr x22, x22, #16
 5:  add x21, x21, #1
     b 1b
@@ -6826,6 +6832,18 @@ s_setup_open_impl:
     cbnz w2, .su_fail
     bl s_dup_z
     stp x0, x1, [sp, #112]          // full BEADS_JSONL path
+    // Non-storage inspection commands (where, info, config list/get/path) accept BEADS_JSONL anywhere (even with '..' or outside .beads).
+    ldr x9, [sp, #192]              // cmd_id
+    cmp x9, #CMD_WHERE
+    b.eq 1f
+    cmp x9, #CMD_INFO
+    b.eq 1f
+    cmp x9, #CMD_CONFIG_LIST
+    b.eq 1f
+    cmp x9, #CMD_CONFIG_GET
+    b.eq 1f
+    cmp x9, #CMD_CONFIG_PATH
+    b.eq 1f
     bl s_has_dots
     cbnz x0, .su_fail               // `br` refuses to read or write it, each command in its own words
     ldp x0, x1, [sp, #112]
@@ -6841,8 +6859,20 @@ s_setup_open_impl:
     // BEADS_JSONL outside SU_DIR. `br` asks where it lies only if it's there, if it writes it, or with --no-db
     ldr x0, [sp, #192]              // cmd_id
     cmp x0, #CMD_SYNC
-    b.eq .su_fail
-    ldr x0, [sp, #112]
+    b.ne 15f
+    bl s_sync_argv_flags
+    cmp x0, #1                      // --flush-only alone (no --allow-external-jsonl)
+    b.eq 14f
+    cmp x0, #2                      // --status alone
+    b.eq 14f
+    cmp x0, #4                      // --import-only alone
+    b.ne .su_fail
+14: ldrb w9, [x20, #SC_NO_DB]
+    cbnz w9, .su_fail
+    ldr x9, [sp, #200]
+    tbnz x9, #1, .su_fail           // F_NO_DB -> stay conservative
+    b 2f                            // walk parent dir so .beads/none/y.jsonl stays NOT_MINE
+15: ldr x0, [sp, #112]
     add x1, sp, #448
     bl SYM(sys_stat)
     tbz x0, #63, 3f
@@ -6855,16 +6885,31 @@ s_setup_open_impl:
     cbnz w9, 2f
     ldr x9, [sp, #200]
     tbz x9, #1, 1f                  // F_NO_DB
-2:  ldp x0, x1, [sp, #128]          // without its folder `br` says that it can't tell its whole name
+2:  ldp x0, x1, [sp, #128]          // check parent dir; if missing, walk up to nearest existing ancestor
     cbz x1, 3f
-    bl s_dup_z
+21: bl s_dup_z
     add x1, sp, #448
     bl SYM(sys_stat)
-    tbnz x0, #63, .su_fail
+    tbz x0, #63, 22f                // ancestor exists
+    cmn x0, #AT_ENOENT
+    b.ne .su_fail
+    ldp x0, x1, [sp, #128]
+    add x2, sp, #128                // parent
+    add x3, sp, #144                // leaf
+    bl s_split_parent_file
+    cbz x0, .su_fail
+    ldp x0, x1, [sp, #128]
+    cbnz x1, 21b
+22: ldp x0, x1, [sp, #128]
+    ldp x2, x3, [x20, #SC_DIR_DEV]
+    bl s_is_inside_dir
+    cbnz x0, .su_fail               // lexically inside .beads with missing folder -> canonicalize error
 3:  ldr x0, [sp, #192]
+    cmp x0, #CMD_SYNC
+    b.eq 31f
     bl SYM(setup_cmd_opens_storage)
     cbz x0, .su_fail
-    ldp x0, x1, [sp, #112]
+31: ldp x0, x1, [sp, #112]
     bl s_has_git_comp
     cbnz x0, .su_fail
     mov w9, #1
@@ -7657,7 +7702,10 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_jsonl_outside:
-    // BEADS_JSONL outside SU_DIR on non-sync storage-opening command:
+    // BEADS_JSONL outside SU_DIR on storage-opening or sync command.
+    cmp x21, #CMD_SYNC
+    b.eq .su_fault_sync_jsonl_outside
+    // Non-sync storage-opening command:
     // CONFIG_ERROR "<external-path sha256=...> is outside .beads; pass --allow-external-jsonl to authorize it"
     // Takes HOLD_TWO on write commands (DB or --no-db) and on reads with !F_NO_DB && !SU_HAS_DB.
     ldrb w9, [x20, #SC_EMIT_FAULT]
@@ -7692,6 +7740,70 @@ s_setup_open_impl:
     ldp x0, x1, [sp, #112]
     ADDR x2, err_outside_beads
     mov x3, #err_outside_beads_len
+    add x4, sp, #128
+    bl s_cat2
+    ADDR x9, SYM(g_ctx)
+    ldr x26, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #128]
+    bl SYM(error_config)
+    cmp x0, #0
+    b.le .su_restore_fail
+    mov x25, x0
+    cbz x27, 4f
+    mov x0, x19
+    mov x1, #HOLD_TWO_BITS
+    bl s_touch_hold
+    cbnz x0, .su_restore_fail
+4:  mov x0, x25
+    b .su_keep_fault
+
+.su_fault_sync_jsonl_outside:
+    // CMD_SYNC (--status / --flush-only / --import-only, no --allow-external-jsonl, no --no-db):
+    // CONFIG_ERROR "Refusing to use JSONL path outside .beads: <abs_path>.\nHint: pass --allow-external-jsonl if this is intentional."
+    // --status takes zero locks; --flush-only / --import-only take HOLD_TWO.
+    ldrb w9, [x20, #SC_EMIT_FAULT]
+    cbz w9, .su_fail
+    ldrb w9, [x20, #SC_PREFIX_UNUSABLE]
+    cbnz w9, .su_fail
+    ldrb w9, [x20, #SC_DB_BAD]
+    cbnz w9, .su_fail
+    tbnz x22, #1, .su_fail
+    bl s_sync_argv_flags
+    mov x27, #0                     // need_hold_two
+    cmp x0, #2                      // --status
+    b.eq 1f
+    cmp x0, #1                      // --flush-only
+    b.eq 05f
+    cmp x0, #4                      // --import-only
+    b.ne .su_fail
+05: mov x27, #1
+    mov x0, x19
+    mov x1, x21
+    bl s_check_dirs_ok
+    cbnz x0, .su_fail
+1:  ldp x0, x1, [x19, #SU_JSONL]
+    cbz x1, .su_fail
+    ldrb w9, [x0]
+    cmp w9, #'/'
+    b.ne 2f
+    stp x0, x1, [sp, #112]
+    b 3f
+2:  ADDR x0, str_dot
+    add x1, sp, #128
+    bl SYM(path_real)
+    cbnz x0, .su_fail
+    ldp x0, x1, [sp, #128]
+    ldp x2, x3, [x19, #SU_JSONL]
+    add x4, sp, #112
+    bl s_path_join
+3:  ADDR x0, err_sync_ext_pre
+    mov x1, #err_sync_ext_pre_len
+    ldp x2, x3, [sp, #112]
+    add x4, sp, #128
+    bl s_cat2
+    ldp x0, x1, [sp, #128]
+    ADDR x2, err_sync_ext_suf
+    mov x3, #err_sync_ext_suf_len
     add x4, sp, #128
     bl s_cat2
     ADDR x9, SYM(g_ctx)
@@ -8819,6 +8931,9 @@ opt_s_rec_add:          .asciz "--reconcile-additive"
 opt_s_dry_run:          .asciz "--dry-run"
 opt_s_witness:          .asciz "--witness"
 opt_s_mig_src:          .asciz "--migrate-source-repo-path"
+opt_s_allow_ext:        .asciz "--allow-external-jsonl"
+TEXT_LIT err_sync_ext_pre, "Refusing to use JSONL path outside .beads: "
+TEXT_LIT err_sync_ext_suf, ".\nHint: pass --allow-external-jsonl if this is intentional."
 TEXT_LIT err_redir_not_beads, "Redirect target must be a .beads or _beads directory: "
 TEXT_LIT err_redir_gone, "Redirect target not found: "
 TEXT_LIT err_redir_long, "Redirect file exceeds maximum size of 4096 bytes: "

@@ -2608,7 +2608,7 @@ FN(cmd_init)
     ldr x0, [x19, #IC_DB_PATH]
     add x1, sp, #144
     bl SYM(newdb_schema_version)
-    tbnz x0, #63, .Lci_notmine      // corrupt header -> NOT_MINE before locks
+    tbnz x0, #63, 345f              // corrupt header -> let damage_open_failed diagnose & emit SYNC_CONFLICT!
     ldr w20, [sp, #144]             // ver
     cmp w20, #ND_SCHEMA_VER
     b.eq 34f
@@ -2619,7 +2619,7 @@ FN(cmd_init)
     ldr x0, [x19, #IC_DB_PATH]
     add x1, x19, #IC_DB
     bl SYM(db_open)
-    cbnz x0, .Lci_notmine
+    cbnz x0, 345f
     add x0, x19, #IC_DB
     add x1, x19, #IC_PAGER
     bl SYM(pager_open)
@@ -2629,13 +2629,27 @@ FN(cmd_init)
     ADDR x2, nd_mk_merge_v2
     mov x3, #nd_mk_merge_v2_len
     bl L_nd_find_kv_rowid
-    cbnz x0, .Lci_notmine           // found (>0) or error (<0) -> NOT_MINE before locks
+    cbnz x0, 345f                   // found (>0) -> let damage_open_failed emit exact SYNC_CONFLICT!
     add x0, x19, #IC_PAGER
     ldr w1, [x19, #(IC_DB + DB_ROOT_METADATA)]
     ADDR x2, nd_mk_merge_v1
     mov x3, #nd_mk_merge_v1_len
     bl L_nd_find_kv_rowid
-    cbnz x0, .Lci_notmine
+    cbz x0, 40f
+345: // Diagnose corrupt header or pending sync-merge via damage_open_failed (takes HOLD_TWO only if diagnosed!)
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #SU_SIZE
+    bl nd_memzero
+    ldp x9, x10, [x19, #IC_TARGET]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DIR)]
+    ldp x9, x10, [x19, #IC_DB_PATH]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    mov w9, #1
+    str w9, [x19, #(IC_LOCK_SETUP + SU_HAS_DB)]
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #0
+    bl SYM(damage_open_failed)
+    b .Lci_notmine
 
 40: // 5. Discover existing workspace and acquire startup locks (HOLD_TWO) if setup is readable
     ldr x0, [sp, #152]              // env_beads_cstr

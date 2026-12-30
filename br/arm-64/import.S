@@ -8045,13 +8045,243 @@ imp_rename_str_if:
     ldp x29, x30, [sp], #32
     ret
 
+// imp_jsonl_read_flags(x0 = const STR *raw, x1 = SET *out, x2 = uint64_t imp_flags) -> 0 or NOT_MINE.
+// Permits duplicate external_ref lines in jsonl_read ONLY when IMPF_RENAME_PREFIX is set (deduped in imp_apply_prefix_renames).
+.p2align 2
+imp_jsonl_read_flags:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ubfx x9, x2, #2, #1             // IMPF_RENAME_PREFIX (bit 2)
+    ADDR x10, SYM(g_jl_allow_dup_extref)
+    str x9, [x10]
+    bl SYM(jsonl_read)
+    ADDR x10, SYM(g_jl_allow_dup_extref)
+    str xzr, [x10]
+    ldp x29, x30, [sp], #16
+    ret
+
+// imp_id_taken(x0 = cand_p, x1 = cand_n, x2 = SET *inc_set, x3 = const STR *pfx_dash,
+//              x4 = const HYD *hy_or_0, x5 = const VEC *kv_map) -> 1 if taken, 0 if free.
+// Matches syncrest.rt::build_prefix_renames_for_issues: occupied = non-mismatched incoming IDs + hy_or_0 DB IDs + generated IDs.
+.p2align 2
+imp_id_taken:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // cand_p
+    mov x20, x1                     // cand_n
+    mov x21, x2                     // inc_set
+    mov x22, x3                     // pfx_dash*
+    mov x23, x4                     // hy_or_0
+    mov x24, x5                     // kv_map*
+
+    // 1. Check inc_set: taken iff found AND (tombstone || starts with pfx_dash)
+    mov x0, x21
+    mov x1, x19
+    mov x2, x20
+    bl SYM(set_find)
+    tbnz x0, #63, 2f
+    ldr x9, [x21, #S_ISSUES]
+    mov x10, #ISSUE_SIZE
+    madd x25, x0, x10, x9           // found ISSUE*
+    add x0, x25, #I_STATUS
+    ADDR x1, imp_s_tombstone
+    mov x2, #9
+    bl imp_str_eq
+    cbnz x0, 7f
+    ldp x9, x10, [x22]              // pfx_dash.p, .n
+    ldp x0, x11, [x25, #I_ID]
+    cmp x11, x10
+    b.lo 2f
+    mov x1, x9
+    mov x2, x10
+    bl SYM(k_equal)
+    cbnz x0, 7f
+
+2:  // 2. Check existing DB IDs in hy_or_0
+    cbz x23, 3f
+    ldr x10, [x23, #(HY_ISSUES + V_N)]
+    cbz x10, 3f
+    ldr x0, [x23, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x23, #HY_HT_TBL]
+    ldr x3, [x23, #HY_HT_MASK]
+    mov x4, x19
+    mov x5, x20
+    bl imp_ht_find
+    tbz x0, #63, 7f
+
+3:  // 3. Check already-generated new_ids in kv_map
+    ldp x25, x26, [x24, #V_P]
+    mov x9, #0
+31: cmp x9, x26
+    b.hs 8f
+    stp x9, xzr, [sp, #-16]!
+    add x0, x25, x9, lsl #5
+    add x0, x0, #KV_V
+    mov x1, x19
+    mov x2, x20
+    bl imp_str_eq
+    ldp x9, xzr, [sp], #16
+    cbnz x0, 7f
+    add x9, x9, #1
+    b 31b
+
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// imp_gen_fallback_id(x0 = const STR *pfx_dash, x1 = const ISSUE *iss, x2 = SET *inc_set,
+//                     x3 = const HYD *hy_or_0, x4 = const VEC *kv_map, x5 = STR *out) -> 0 ok or NOT_MINE.
+// Exact port of syncrest.rt::generate_fallback_id using ids.S (id_size_for, id_hash_number, id_base36_digits).
+.p2align 2
+imp_gen_fallback_id:
+    sub sp, sp, #192
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96..111]  = STR title
+    // [sp, #112..127] = STR desc
+    // [sp, #128..143] = STR creator
+    // [sp, #144..159] = DATE created (16B)
+    // [sp, #160]      = pfx_dash*
+    // [sp, #168]      = inc_set
+    // [sp, #176]      = hy_or_0
+    // [sp, #184]      = kv_map*
+    // x19 = out STR*, x20 = buf, x21 = pfx_dash.n, x22 = len, x23 = nonce
+    str x0, [sp, #160]
+    mov x24, x1                     // iss
+    str x2, [sp, #168]
+    str x3, [sp, #176]
+    str x4, [sp, #184]
+    mov x19, x5                     // out*
+
+    // Decode title, description, created_by (handles JSON escapes via issue_text)
+    mov x0, x24
+    mov x1, #I_TITLE
+    add x2, sp, #96
+    bl SYM(issue_text)
+    tbnz x0, #63, 9f
+    mov x0, x24
+    mov x1, #I_DESCRIPTION
+    add x2, sp, #112
+    bl SYM(issue_text)
+    tbnz x0, #63, 9f
+    mov x0, x24
+    mov x1, #I_CREATED_BY
+    add x2, sp, #128
+    bl SYM(issue_text)
+    tbnz x0, #63, 9f
+    ldr x9, [x24, #I_CREATED_SEC]
+    ldr w10, [x24, #I_CREATED_NS]
+    str x9, [sp, #144]
+    str w10, [sp, #152]
+    str wzr, [sp, #156]
+
+    // Allocate reusable candidate buffer (pfx_dash.n + 13) in arena and copy "<eff_prefix_low>-"
+    ldr x9, [sp, #160]
+    ldp x25, x21, [x9]              // pfx_dash.p, pfx_dash.n
+    add x0, x21, #13
+    bl SYM(arena_alloc)
+    mov x20, x0                     // buf
+    mov x1, x25
+    mov x2, x21
+    bl imp_memcpy
+
+    // start_len = id_size_for(inc_set->S_COUNT)
+    ldr x9, [sp, #168]
+    ldr x0, [x9, #S_COUNT]
+    bl SYM(id_size_for)
+    mov x22, x0                     // len = start_len..8
+1:  cmp x22, #8
+    b.hi 4f
+    mov x23, #0                     // nonce = 0..9
+2:  cmp x23, #10
+    b.hs 3f
+    add x0, sp, #96                 // title
+    add x1, sp, #112                // desc
+    add x2, sp, #128                // creator
+    add x3, sp, #144                // created DATE
+    mov x4, x23                     // nonce
+    bl SYM(id_hash_number)
+    mov x1, x22                     // len
+    add x2, x20, x21                // dst = buf + pfx_dash.n
+    bl SYM(id_base36_digits)
+    add x26, x21, x22               // cand_n
+    strb wzr, [x20, x26]
+    mov x0, x20
+    mov x1, x26
+    ldr x2, [sp, #168]
+    ldr x3, [sp, #160]
+    ldr x4, [sp, #176]
+    ldr x5, [sp, #184]
+    bl imp_id_taken
+    cbz x0, 8f
+    add x23, x23, #1
+    b 2b
+3:  add x22, x22, #1
+    b 1b
+
+4:  // Fallback length 12, nonce 0..2000
+    mov x22, #12
+    mov x23, #0
+5:  cmp x23, #2000
+    b.hi 9f
+    add x0, sp, #96
+    add x1, sp, #112
+    add x2, sp, #128
+    add x3, sp, #144
+    mov x4, x23
+    bl SYM(id_hash_number)
+    mov x1, x22
+    add x2, x20, x21
+    bl SYM(id_base36_digits)
+    add x26, x21, x22
+    strb wzr, [x20, x26]
+    mov x0, x20
+    mov x1, x26
+    ldr x2, [sp, #168]
+    ldr x3, [sp, #160]
+    ldr x4, [sp, #176]
+    ldr x5, [sp, #184]
+    bl imp_id_taken
+    cbz x0, 8f
+    add x23, x23, #1
+    b 5b
+
+8:  stp x20, x26, [x19]
+    mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #192
+    ret
+
 // imp_apply_prefix_renames(x0 = SET *inc_set, x1 = const STR *eff_prefix, x2 = const HYD *hy_or_0,
 //                          x3 = VEC *renames_out [IMPORT_RENAME]) -> 0 or NOT_MINE.
-// Implements --rename-prefix: renames non-tombstone issues whose id lacks "<eff_prefix>-", rewrites all deps & comments.
-// Returns NOT_MINE on collision (regenerated-on-collision) so we never diverge from br's hash fallback!
+// Implements --rename-prefix: renames non-tombstone issues whose id lacks "<eff_prefix>-", handles collision/unparseable
+// hash fallback, rewrites all deps & comments, and clears duplicate external_ref across incoming issues (syncrest.rt:2832).
 .p2align 2
 imp_apply_prefix_renames:
-    sub sp, sp, #176
+    sub sp, sp, #208
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -8064,6 +8294,8 @@ imp_apply_prefix_renames:
     // [sp, #136]      = renames_out
     // [sp, #144..159] = STR pfx_dash ("<eff_prefix>-")
     // [sp, #160]      = inc_set
+    // [sp, #168..183] = STR cand_id (new_id)
+    // [sp, #184..199] = STR fallback_reason
     mov x19, x0                     // inc_set
     str x19, [sp, #160]
     mov x20, x1                     // eff_prefix STR*
@@ -8121,16 +8353,16 @@ imp_apply_prefix_renames:
 3:  // Find first '-' in id
     mov x9, #0
 31: cmp x9, x22
-    b.hs .Lapr_err                  // no hyphen -> NOT_MINE
+    b.hs 345f                       // no hyphen -> regenerated-unparseable-id
     ldrb w10, [x21, x9]
     cmp w10, #'-'
     b.eq 32f
     add x9, x9, #1
     b 31b
-32: cbz x9, .Lapr_err               // empty old_prefix -> NOT_MINE
+32: cbz x9, 345f                    // empty old_prefix -> regenerated-unparseable-id
     add x9, x9, #1                  // suffix start (also equals old_prefix_len + 1)
     sub x10, x22, x9                // suffix_len
-    cbz x10, .Lapr_err
+    cbz x10, 345f                   // empty suffix -> regenerated-unparseable-id
     // Strip one doubled old_prefix ("old-old-abc" -> "abc", syncrest.rt:1836-1842)
     cmp x10, x9
     b.ls 325f                       // need at least old_prefix + '-' + 1 byte
@@ -8153,78 +8385,61 @@ imp_apply_prefix_renames:
     ldp x9, x10, [sp], #16
     mov x20, x0                     // new_id.p
     add x11, x24, x10               // new_id.n
+    stp x20, x11, [sp, #168]        // cand_id
     stp x9, x10, [sp, #-16]!
-    stp x11, xzr, [sp, #-16]!
     mov x1, x23
     mov x2, x24
     bl imp_memcpy
-    ldp x11, xzr, [sp], #16
     ldp x9, x10, [sp], #16
-    stp x11, xzr, [sp, #-16]!
     add x0, x20, x24
     add x1, x21, x9
     mov x2, x10
     bl imp_memcpy
-    ldp x11, xzr, [sp], #16         // x11 = new_id.n
-    // Collision check against inc_set and already-assigned renames and hy_or_0!
-    stp x11, xzr, [sp, #-16]!
-    mov x0, x19
-    mov x1, x20
-    mov x2, x11
-    bl SYM(set_find)
-    ldp x11, xzr, [sp], #16
-    tbz x0, #63, .Lapr_err          // collides with another incoming ID -> NOT_MINE!
-    ldr x9, [sp, #128]              // hy_or_0
-    cbz x9, 34f
-    ldr x10, [x9, #(HY_ISSUES + V_N)]
-    cbz x10, 34f
-    stp x11, xzr, [sp, #-16]!
-    ldr x0, [x9, #(HY_ISSUES + V_P)]
-    mov x1, #ISSUE_SIZE
-    ldr x2, [x9, #HY_HT_TBL]
-    ldr x3, [x9, #HY_HT_MASK]
-    mov x4, x20
-    mov x5, x11
-    bl imp_ht_find
-    ldp x11, xzr, [sp], #16
-    tbz x0, #63, .Lapr_err          // collides with existing DB ID -> NOT_MINE!
-34: // Check collision against earlier renamed new_ids
-    ldp x9, x10, [sp, #(96 + V_P)]
-    stp x11, xzr, [sp, #-16]!
-    mov x12, #0
-35: cmp x12, x10
-    b.hs 36f
-    stp x9, x10, [sp, #-16]!
-    stp x12, xzr, [sp, #-16]!
-    add x0, x9, x12, lsl #5
-    add x0, x0, #KV_V
-    mov x1, x20
-    ldr x2, [sp, #32]               // x11
-    bl imp_str_eq
-    mov x13, x0
-    ldp x12, xzr, [sp], #16
-    ldp x9, x10, [sp], #16
-    cbnz x13, .Lapr_err_sp16
-    add x12, x12, #1
-    b 35b
-36: ldp x11, xzr, [sp], #16
-    // Record in kv_map AND renames_out
-    stp x11, xzr, [sp, #-16]!
-    add x0, sp, #(96 + 16)
+    // Check collision against occupied (non-mismatched incoming + DB + generated)
+    ldp x0, x1, [sp, #168]
+    mov x2, x19
+    add x3, sp, #144                // &pfx_dash
+    ldr x4, [sp, #128]              // hy_or_0
+    add x5, sp, #96                 // &kv_map
+    bl imp_id_taken
+    cbnz x0, 340f                   // collision -> regenerated-on-collision!
+    stp xzr, xzr, [sp, #184]        // fallback = NULL
+    b 36f
+
+340: // Collision fallback: regenerate deterministic hash ID!
+    ADDR x9, imp_fb_coll
+    mov x10, #imp_fb_coll_len
+    stp x9, x10, [sp, #184]
+    b 348f
+345: // Unparseable ID fallback: regenerate deterministic hash ID!
+    ADDR x9, imp_fb_unp
+    mov x10, #imp_fb_unp_len
+    stp x9, x10, [sp, #184]
+348: add x0, sp, #144               // &pfx_dash
+    mov x1, x28                     // iss
+    mov x2, x19                     // inc_set
+    ldr x3, [sp, #128]              // hy_or_0
+    add x4, sp, #96                 // &kv_map
+    add x5, sp, #168                // &cand_id
+    bl imp_gen_fallback_id
+    cbnz x0, .Lapr_err
+
+36: // Record in kv_map AND renames_out
+    add x0, sp, #96
     mov x1, #KV_SIZE
     bl imp_vec_push
-    ldp x11, xzr, [sp], #16
     stp x21, x22, [x0, #KV_K]
-    stp x20, x11, [x0, #KV_V]
+    ldp x9, x10, [sp, #168]
+    stp x9, x10, [x0, #KV_V]
 
-    stp x11, xzr, [sp, #-16]!
-    ldr x0, [sp, #(136 + 16)]
+    ldr x0, [sp, #136]
     mov x1, #IRN_SIZE
     bl imp_vec_push
-    ldp x11, xzr, [sp], #16
     stp x21, x22, [x0, #IRN_OLD]
-    stp x20, x11, [x0, #IRN_NEW]
-    stp xzr, xzr, [x0, #IRN_FALLBACK]
+    ldp x9, x10, [sp, #168]
+    stp x9, x10, [x0, #IRN_NEW]
+    ldp x9, x10, [sp, #184]
+    stp x9, x10, [x0, #IRN_FALLBACK]
 
 .Lapr_next:
     add x27, x27, #1
@@ -8232,21 +8447,14 @@ imp_apply_prefix_renames:
 
 .Lapr_rewrite:
     ldr x9, [sp, #(96 + V_N)]
-    cbz x9, .Lapr_ok
+    cbz x9, .Lapr_dedup_extref
     // Rewrite every issue's ID, deps (issue_id & target), and comments (issue_id), then rebuild inc_set hash table!
     mov x27, #0
 .Lapr_rw_loop:
     cmp x27, x26
-    b.hs .Lapr_rehash
+    b.hs .Lapr_dedup_extref
     mov x9, #ISSUE_SIZE
     madd x28, x27, x9, x25
-    ldr x9, [x28, #(I_EXTERNAL_REF + 8)]
-    cbz x9, 405f
-    add x0, sp, #96                 // one that another issue's old id becomes, too
-    ldp x1, x2, [x28, #I_EXTERNAL_REF]
-    bl imp_kv_find
-    cbnz x0, .Lapr_err
-405:
     ldp x21, x22, [x28, #I_ID]
     add x0, sp, #96
     add x1, x28, #I_ID
@@ -8282,7 +8490,57 @@ imp_apply_prefix_renames:
 44: add x27, x27, #1
     b .Lapr_rw_loop
 
-.Lapr_rehash:
+.Lapr_dedup_extref:
+    // Clear duplicate external_ref on second/subsequent issues (matches syncrest.rt:2832-2845 under --rename-prefix)
+    mov x27, #0                     // i
+51: cmp x27, x26
+    b.hs .Lapr_rehash_chk
+    mov x9, #ISSUE_SIZE
+    madd x28, x27, x9, x25          // iss_i
+    ldr x9, [x28, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 54f
+    mov x0, x28
+    mov x1, #I_EXTERNAL_REF
+    add x2, sp, #168                // ext_i
+    bl SYM(issue_text)
+    tbnz x0, #63, .Lapr_err
+    ldr x9, [sp, #176]
+    cbz x9, 54f
+    mov x21, #0                     // j = 0..i-1
+52: cmp x21, x27
+    b.hs 54f
+    mov x9, #ISSUE_SIZE
+    madd x22, x21, x9, x25          // iss_j
+    ldr x9, [x22, #(I_EXTERNAL_REF + 8)]
+    cbz x9, 53f
+    mov x0, x22
+    mov x1, #I_EXTERNAL_REF
+    add x2, sp, #184                // ext_j
+    bl SYM(issue_text)
+    tbnz x0, #63, .Lapr_err
+    ldp x0, x1, [sp, #168]
+    ldp x2, x3, [sp, #184]
+    cmp x1, x3
+    b.ne 53f
+    mov x9, x1
+    mov x1, x2
+    mov x2, x9
+    bl SYM(k_equal)
+    cbz x0, 53f
+    // Duplicate external_ref -> clear on iss_i!
+    stp xzr, xzr, [x28, #I_EXTERNAL_REF]
+    ldr x9, [x28, #I_RAW]
+    bic x9, x9, #(1 << 19)
+    str x9, [x28, #I_RAW]
+    b 54f
+53: add x21, x21, #1
+    b 52b
+54: add x27, x27, #1
+    b 51b
+
+.Lapr_rehash_chk:
+    ldr x9, [sp, #(96 + V_N)]
+    cbz x9, .Lapr_ok
     mov x0, x25
     mov x1, #ISSUE_SIZE
     mov x2, x26
@@ -8293,8 +8551,6 @@ imp_apply_prefix_renames:
 .Lapr_ok:
     mov x0, #0
     b .Lapr_ret
-.Lapr_err_sp16:
-    add sp, sp, #16
 .Lapr_err:
     mov x0, #NOT_MINE
 .Lapr_ret:
@@ -8304,7 +8560,7 @@ imp_apply_prefix_renames:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #176
+    add sp, sp, #208
     ret
 
 // imp_cmp_dates(x0 = sec_a, w1 = ns_a, x2 = sec_b, w3 = ns_b) -> x0 (-1 if a<b, 0 if eq, 1 if a>b). Leaf.
@@ -8860,7 +9116,8 @@ imp_merge_into_db:
     // Parse incoming JSONL
     ldr x0, [x19, #IMA_JSONL]
     add x1, sp, #96                 // inc_set
-    bl SYM(jsonl_read)
+    ldr x2, [x19, #IMA_FLAGS]
+    bl imp_jsonl_read_flags
     cbnz x0, .Lmid_err
 
     // Count skipped wisps = nonblank - inc_set.count
@@ -9535,6 +9792,149 @@ imp_is_tombstone:
     mov x2, #9
     b imp_str_eq
 
+// imp_tomb_omitted_keep(x0 = const ISSUE *iss, x1 = const HYD *hy) -> x0:
+// 1 if tombstone belongs in import_omitted_ids (not expired or already in prev import_omitted_ids),
+// 0 if expired and absent from prev import_omitted_ids, or NOT_MINE (-1) if prev import_omitted_ids is odd.
+// Matches beads_rattle/shell/src/syncrest.rt:3286-3288 + sqlwrite.rt:2467-2485.
+.p2align 2
+imp_tomb_omitted_keep:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = retention days (u64), [sp, #56..71] = DATE {i64 sec, i64 ns}
+    mov x19, x0                     // iss
+    mov x20, x1                     // hy
+    add x0, sp, #48
+    bl SYM(setup_retention_days)
+    cbz x0, 7f                      // no retention_days configured -> keep
+    ldr x9, [sp, #48]
+    cbz x9, 7f                      // retention_days == 0 -> keep
+    ldp x0, x1, [x19, #I_DELETED_AT]
+    cbz x1, 7f                      // no deleted_at -> keep
+    add x2, sp, #56
+    bl SYM(date_read)
+    cbnz x0, 7f                     // unparseable deleted_at -> keep
+    // cutoff = (now_secs + TO_1970).saturating_sub(days.saturating_mul(86400))
+    ldr x9, [sp, #48]               // days
+    mov x10, #0x5180
+    movk x10, #1, lsl #16           // 86400
+    umulh x11, x9, x10
+    cbnz x11, 7f                    // days * 86400 overflowed -> cutoff = 0 -> not expired
+    mul x9, x9, x10                 // days * 86400
+    // TO_1970 = 62135596800 = 0x0000_000e_7791_f700
+    mov x10, #0xf700
+    movk x10, #0x7791, lsl #16
+    movk x10, #0x000e, lsl #32
+    ADDR x11, SYM(g_ctx)
+    ldr x11, [x11, #CTX_NOW_SEC]
+    add x11, x11, x10               // now_0001
+    cmp x9, x11
+    b.hs 7f                         // cutoff == 0 -> not expired
+    sub x11, x11, x9                // cutoff_0001
+    ldr x12, [sp, #56]              // del_sec
+    add x12, x12, x10               // del_0001
+    cmp x12, x11
+    b.hs 7f                         // del_0001 >= cutoff_0001 -> not expired -> keep
+    // Expired tombstone! Keep ONLY if present in previous HY_META["import_omitted_ids"].
+    add x0, x20, #HY_META
+    ADDR x1, imp_mk_omit
+    mov x2, #imp_mk_omit_len
+    bl imp_kv_find
+    cbz x0, 8f                      // no prev import_omitted_ids -> skip (0)
+    ldp x21, x22, [x0, #KV_V]       // p, n
+    add x22, x21, x22               // end
+1:  cmp x21, x22
+    b.hs 9f
+    ldrb w11, [x21]
+    cmp w11, #' '
+    b.eq 11f
+    cmp w11, #'\t'
+    b.eq 11f
+    cmp w11, #'\n'
+    b.eq 11f
+    cmp w11, #'\r'
+    b.ne 12f
+11: add x21, x21, #1
+    b 1b
+12: cmp w11, #'['
+    b.ne 9f
+    add x21, x21, #1
+2:  cmp x21, x22
+    b.hs 9f
+    ldrb w11, [x21]
+    cmp w11, #' '
+    b.eq 21f
+    cmp w11, #'\t'
+    b.eq 21f
+    cmp w11, #'\n'
+    b.eq 21f
+    cmp w11, #'\r'
+    b.ne 22f
+21: add x21, x21, #1
+    b 2b
+22: cmp w11, #']'
+    b.eq 8f                         // empty array -> absent
+3:  cmp w11, #'"'
+    b.ne 9f
+    add x21, x21, #1
+    mov x12, x21                    // elem start
+31: cmp x21, x22
+    b.hs 9f
+    ldrb w11, [x21]
+    cmp w11, #'\\'
+    b.eq 9f                         // escaped JSON string -> conservative NOT_MINE
+    cmp w11, #'"'
+    b.eq 32f
+    add x21, x21, #1
+    b 31b
+32: sub x2, x21, x12                // elem len
+    add x21, x21, #1                // past '"'
+    add x0, x19, #I_ID
+    mov x1, x12
+    bl imp_str_eq
+    cbnz x0, 7f                     // present in prev_omitted -> keep
+4:  cmp x21, x22
+    b.hs 9f
+    ldrb w11, [x21]
+    cmp w11, #' '
+    b.eq 41f
+    cmp w11, #'\t'
+    b.eq 41f
+    cmp w11, #'\n'
+    b.eq 41f
+    cmp w11, #'\r'
+    b.ne 42f
+41: add x21, x21, #1
+    b 4b
+42: cmp w11, #']'
+    b.eq 8f
+    cmp w11, #','
+    b.ne 9f
+    add x21, x21, #1
+5:  cmp x21, x22
+    b.hs 9f
+    ldrb w11, [x21]
+    cmp w11, #' '
+    b.eq 51f
+    cmp w11, #'\t'
+    b.eq 51f
+    cmp w11, #'\n'
+    b.eq 51f
+    cmp w11, #'\r'
+    b.ne 3b
+51: add x21, x21, #1
+    b 5b
+7:  mov x0, #1
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // imp_line_comments(x0 = const ISSUE *line, x1 = const STR *target, x2 = CMR **out, x3 = C_GIVEN or C_NUMBER): the line's comments, as the
 // target's, with that number. 0 or NOT_MINE
 .p2align 2
@@ -10152,7 +10552,8 @@ imp_merge_in_place:
     ldr x20, [x28, #MP_HY]
     ldr x0, [x19, #IMA_JSONL]
     add x1, x28, #MP_SET
-    bl SYM(jsonl_read)
+    ldr x2, [x19, #IMA_FLAGS]
+    bl imp_jsonl_read_flags
     cbnz x0, .Lmp_no
     mov x0, #IR_SIZE
     bl SYM(arena_alloc)
@@ -10734,9 +11135,11 @@ imp_merge_in_place:
     mov x0, x24
     bl imp_is_tombstone
     cbz x0, 3f
-    add x0, x28, #MP_TMP
-    bl SYM(setup_retention_days)
-    cbnz x0, .Lmp_no                // is it one that is old enough to leave the file?
+    mov x0, x24
+    mov x1, x20
+    bl imp_tomb_omitted_keep
+    tbnz x0, #63, .Lmp_no
+    cbz x0, 4f                      // expired tombstone absent from prev import_omitted_ids -> skip
 3:  add x0, x28, #MP_OMIT
     mov x1, #16
     bl imp_vec_push
@@ -12566,7 +12969,8 @@ FN(import_jsonl_to_db)
 21:
     add x0, sp, #IJD_JSONL
     add x1, sp, #IJD_SET_PRE
-    bl SYM(jsonl_read)
+    mov x2, x21
+    bl imp_jsonl_read_flags
     cbnz x0, .Lijd_bad_file
 
 22: // Acquire write + db + jsonl + exclusive opener locks unless caller already holds them!
@@ -14297,7 +14701,24 @@ FN(cmd_sync_import)
     mov x0, x20                     // nothing to import: br has opened its database all the same, and made it
     bl SYM(write_makes_db)
     cbnz x0, .Lcsi_nm
-225: mov x0, x20                    // setup
+225: // Check pending sync-merge on existing schema-19 DB BEFORE import_jsonl_to_db takes HOLD_JSONL (fetched_imp_merging)
+    ldr w9, [x20, #SU_HAS_DB]
+    cbz w9, 226f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    ldr x0, [x20, #SU_DB]
+    mov x1, x28
+    bl SYM(db_open)
+    cbnz x0, 226f
+    mov x0, x28
+    bl imp_auto_db_is_dirty
+    tbz x0, #63, 226f
+    mov x0, x20
+    mov x1, #0
+    bl SYM(damage_open_failed)
+    b .Lcsi_nm
+226: mov x0, x20                    // setup
     mov x1, #0                      // hold_or_null
     ldr x2, [x22, #16]              // imp_flags
     mov x3, x27                     // orphan_mode
@@ -14350,7 +14771,11 @@ FN(cmd_sync_import)
     cbnz x0, .Lcsi_nm               // aged (<19) or corrupt DB -> NOT_MINE!
     mov x0, x28
     bl imp_auto_db_is_dirty
-    tbnz x0, #63, .Lcsi_nm          // sync_merge_pending_v* -> NOT_MINE!
+    tbz x0, #63, 30f
+    mov x0, x20
+    mov x1, #2                      // DMG_NO_DB -> Refusing no-DB JSONL mutation while pending sync-merge state is ...
+    bl SYM(damage_open_failed)
+    b .Lcsi_nm
 30: // Pre-validate JSONL and TTY rich-box guard BEFORE acquiring locks!
     ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 305f
@@ -14360,7 +14785,8 @@ FN(cmd_sync_import)
     cbnz x0, .Lcsi_nm
     add x0, sp, #CSI_JSONL
     add x1, sp, #CSI_SET
-    bl SYM(jsonl_read)
+    ldr x2, [x22, #16]
+    bl imp_jsonl_read_flags
     cbnz x0, .Lcsi_nodb_bad
     add x0, sp, #CSI_JSONL
     bl imp_count_nonblank_lines
@@ -14404,7 +14830,8 @@ FN(cmd_sync_import)
     cbnz x0, .Lcsi_nodb_nm
     add x0, sp, #CSI_JSONL
     add x1, sp, #CSI_SET
-    bl SYM(jsonl_read)
+    ldr x2, [x22, #16]
+    bl imp_jsonl_read_flags
     cbnz x0, .Lcsi_nodb_nm
 
     add x0, sp, #CSI_JSONL
@@ -14451,7 +14878,7 @@ FN(cmd_sync_import)
     b.eq .Lcsi_nodb_nm
     b 35f
 326:
-    // If rebuild && !force: verify prefix match (else NOT_MINE so br emits prefix mismatch)
+    // If rebuild && !force: verify prefix match, emitting exact CONFIG_ERROR on mismatch (fetched_imp_nodb_rebuild_mismatch)
     tbz x26, #1, 35f
     tbnz x26, #0, 35f
     // Check all non-tombstone issues start with "<SU_PREFIX>-"
@@ -14463,16 +14890,14 @@ FN(cmd_sync_import)
 33: cmp x10, x24
     b.hs 35f
     mov x11, #ISSUE_SIZE
-    madd x12, x10, x11, x9
+    madd x23, x10, x11, x9          // x23 = ISSUE* (preserved across k_equal)
     stp x9, x10, [sp, #-16]!
-    stp x12, xzr, [sp, #-16]!
-    add x0, x12, #I_STATUS
+    add x0, x23, #I_STATUS
     ADDR x1, imp_s_tombstone
     mov x2, #9
     bl imp_str_eq
-    ldp x12, xzr, [sp], #16
     cbnz x0, 34f
-    ldp x0, x11, [x12, #I_ID]
+    ldp x0, x11, [x23, #I_ID]
     cmp x11, x28
     b.ls 339f
     ldrb w13, [x0, x28]
@@ -14487,7 +14912,47 @@ FN(cmd_sync_import)
     b 33b
 339:
     add sp, sp, #16
-    b .Lcsi_nodb_nm
+    ldr w9, [x23, #I_LINE]
+    cbz w9, .Lcsi_nodb_nm
+    mov x0, x20
+    ldr x1, [x22, #16]
+    bl csi_to_disk
+    cbz x0, 3391f
+    mov x0, x20
+    mov x1, #HOLD_NO_DB
+    add x2, sp, #CSI_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .Lcsi_nm
+3391:
+    add x0, sp, #CSI_HOLD
+    bl SYM(hold_drop)
+    ADDR x9, SYM(g_ctx)
+    ldr x24, [x9, #CTX_OUT_LEN]
+    ADDR x0, imp_pm_1
+    mov x1, #imp_pm_1_len
+    bl SYM(out_bytes)
+    ldr w0, [x23, #I_LINE]
+    bl SYM(out_u64)
+    ADDR x0, imp_pm_2
+    mov x1, #imp_pm_2_len
+    bl SYM(out_bytes)
+    mov x0, x27
+    mov x1, x28
+    bl SYM(out_bytes)
+    ADDR x0, imp_pm_3
+    mov x1, #imp_pm_3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x23, #I_ID]
+    bl SYM(out_bytes)
+    ADDR x0, imp_pm_4
+    mov x1, #imp_pm_4_len
+    bl SYM(out_bytes)
+    mov x0, x24
+    add x1, sp, #CSI_JSONL
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #CSI_JSONL]
+    bl SYM(error_config)
+    b .Lcsi_ret
 
 35: mov x9, #1
     str x9, [x21, #IR_BLK_REBUILT]
@@ -14700,6 +15165,12 @@ TEXT_LIT imp_s_old2, " (this br uses 19); rebuilt it from the JSONL \342\200\224
 TEXT_LIT imp_s_old3, "/.br_recovery\n"
 TEXT_LIT imp_sync_name, "/.sync.lock\0"
 TEXT_LIT imp_s_twice_ref, "duplicate external_ref"
+TEXT_LIT imp_fb_coll,     "regenerated-on-collision"
+TEXT_LIT imp_fb_unp,      "regenerated-unparseable-id"
+TEXT_LIT imp_pm_1,        "Prefix mismatch at line "
+TEXT_LIT imp_pm_2,        ": expected '"
+TEXT_LIT imp_pm_3,        "', found issue '"
+TEXT_LIT imp_pm_4,        "'"
 // { KD_*, length, name } of the columns that `br` reads of an older database
 imp_kinds_issues:
     .byte 52, 2

@@ -50,6 +50,7 @@ BSS_SYM(jl_seq_full, 8, 3)
 #define JL_OPEN_SIZE 4096
 BSS_SYM(jl_open, JL_OPEN_SIZE, 4)
 BSS_SYM(jl_no_value, 8, 3)
+BSS_SYM(g_jl_allow_dup_extref, 8, 3)
 
 // byte_class[0..127] bit masks
 #define BC_JSON_WS   0x01
@@ -295,9 +296,12 @@ FN(jsonl_read)
     mov x1, x24
     bl jl_number_comments
     cbnz x0, .Ljr_fail
-    // If external_ref is non-empty, check uniqueness across file
+    // If external_ref is non-empty, check uniqueness across file (unless caller permits duplicates e.g. --rename-prefix)
     ldp x1, x2, [x24, #I_EXTERNAL_REF]
     cbz x2, .Ljr_inc_cnt
+    ADDR x9, SYM(g_jl_allow_dup_extref)
+    ldr x9, [x9]
+    cbnz x9, .Ljr_inc_cnt
     mov x0, x25
     bl jl_ext_insert
     cbnz x0, .Ljr_fail
