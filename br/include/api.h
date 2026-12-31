@@ -542,6 +542,7 @@ int64_t index_drop(PAGER *pager, uint32_t root, const STR *key);
 
 /* commit.S: lane 2. The new pages take the place of the old database, so that a stop at any point leaves one of the two (fta-fyk.3.2) */
 int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold);       /* 0 or -errno */
+void commit_said_taken(void);                                    /* after one that failed: br's words, kept, if the old database's name in .br_recovery is taken */
 void    commit_tighten_ns(const char *db_path);                     /* tightens loose -fsqlite-ns-{gate,use} sidecars to (mode & 07700) under locks */
 int64_t commit_write_file(PAGER *pager, const char *path, uint64_t mode); /* writes standalone pager DB image to new path (O_EXCL) and fsyncs; 0 or -errno */
 int64_t sync_lock(SETUP *setup, HOLD *hold);                        /* .sync.lock for the export behind a command. 0: held, or this command has none; 1: somebody else has it; -errno: it can't be opened. Before anything is written */
@@ -896,6 +897,7 @@ int64_t damage_import_page_err_any(const DB *db);                /* like damage_
 int64_t rows_check_noted(const DB *db);                          /* db.S: rows_check, but for a table that is hurt */
 uint64_t hurt_not_here(const SETUP *setup);                     /* 1 if this is the line's own tracker and an id leads to another one */
 uint64_t hurt_keys(const SETUP *setup);                         /* 1 if metadata or its index is hurt in its database, or that can't be told */
+int64_t hurt_found(void);                                        /* a command that only reads has found an issue that it shows as JSON. 0, or NOT_MINE and br's error is kept */
 uint64_t hurt_any(const SETUP *setup);                          /* 1 if a tree of its database is hurt, or that can't be told */
 int64_t hurt_decide(SETUP *setup, DB *db);                       /* under the locks, behind trees_check(db, TREES_NOTE): 0 go on, or NOT_MINE, perhaps with br's error */
 int64_t hurt_touched(SETUP *setup);                              /* held.S, for a command that ends with NOT_MINE: 1 if its database has to be made anew, and the command to run once more; 2 if hurt_seen has the answer */

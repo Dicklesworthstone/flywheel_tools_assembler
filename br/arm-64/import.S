@@ -13472,8 +13472,10 @@ FN(import_jsonl_to_db)
     mov x1, x19
     ldr x2, [x25, #40]              // active_hold
     bl SYM(pager_commit)
-    cbnz x0, .Lijd_drop_nm
-    mov w9, #1
+    cbz x0, 1f
+    bl SYM(commit_said_taken)
+    b .Lijd_drop_nm
+1:  mov w9, #1
     str w9, [x19, #SU_HAS_DB]
 
 .Lijd_drop_ok:

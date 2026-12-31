@@ -4156,7 +4156,10 @@ FN(cmd_search)
     bl SYM(out_as_note)
     b 90f
     // JSON / TOON
-20: mov x0, x19
+20: cbz x21, 201f
+    bl SYM(hurt_found)
+    cbnz x0, 99f
+201: mov x0, x19
     bl ls_count_ties
     TELL lj_open
     ldr x9, [x19, #LS_FIELDS]

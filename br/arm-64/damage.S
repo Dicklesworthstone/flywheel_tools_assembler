@@ -8282,19 +8282,21 @@ dmg_hurt_row:
 #define HRR_LINKED  28                  // u32: only if an issue has a link
 #define HRR_FOUND   32                  // u32: only if there is an issue with this id
 #define HRR_OPTIONS 36                  // u32: it depends on more, with other options than --json, --all and --no-activity
-#define HRR_SIZE    40
+#define HRR_HITS    40                  // u32: only for an issue that it found and shows as JSON (hurt_found)
+#define HRR_LONELY  44                  // u32: it depends on more, if an issue has a link
+#define HRR_SIZE    48
 
 RODATA
 .p2align 2
-.macro HURT_READS cmd, when, refuse, some, six, unsure, spare, plain, linked=0, found=0, options=0
+.macro HURT_READS cmd, when, refuse, some, six, unsure, spare, plain, linked=0, found=0, options=0, hits=0, lonely=0
     .hword \cmd, \when
-    .word \refuse, \some, \six, \unsure, \spare, \plain, \linked, \found, \options
+    .word \refuse, \some, \six, \unsure, \spare, \plain, \linked, \found, \options, \hits, \lonely
 .endm
 dmg_reads:
     HURT_READS CMD_LIST,         HRW_APART, 0, 0, 0, (HT_DEPS | HT_A_LABELS | HT_KEYS), 0, 0
     HURT_READS CMD_LIST,         HRW_JSON, 0, 0, 0, 0, 0, 0, 0, 0, (HT_DEPS | HT_L | HT_ASSIGNEE)
     HURT_READS CMD_LIST,         0,        0, 0, 0, HT_A_LABELS, HT_DEPS, 0, 0, 0, HT_ASSIGNEE
-    HURT_READS CMD_SHOW,         0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, (HT_DEP_ONT | HT_A_DEPS), 0, 0, 0, (HT_DEPS | HT_ISSUES)
+    HURT_READS CMD_SHOW,         0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, HT_DEP_ONT, 0, 0, 0, (HT_DEPS | HT_ISSUES), 0, 0, HT_A_DEPS
     HURT_READS CMD_READY,        0,        HT_PAIR, 0, 0, 0, HT_BLOCKED, 0, HT_DEPS, 0, (HT_CONFIG | HT_A_ISSUES)
     HURT_READS CMD_STATS,        (HRW_CALM | HRW_JSON), 0, HT_PAIR, 0, 0, HT_BLOCKED, HT_L, HT_DEPS
     HURT_READS CMD_STATS,        HRW_CALM, HT_CONFIG, HT_PAIR, 0, 0, HT_BLOCKED, HT_L, HT_DEPS
@@ -8324,7 +8326,7 @@ dmg_reads:
     HURT_READS CMD_EPIC_STATUS,  0,        HT_CONFIG, 0, 0, (HT_DEPS | HT_DEP_TYPE | HT_A_ISSUES), 0, HT_L
     HURT_READS CMD_QUERY_LIST,   0,        HT_CONFIG, 0, 0, HT_ISSUES, HT_DEPS, HT_L
     HURT_READS CMD_CHANGELOG,    0,        0, 0, 0, (HT_ISSUES | HT_STATUS), HT_DEPS, HT_L
-    HURT_READS CMD_SEARCH,       0,        0, 0, 0, (HT_STATUS | HT_COMMENTS | HT_DEPS | HT_L), 0, 0
+    HURT_READS CMD_SEARCH,       0,        0, 0, 0, 0, 0, 0, 0, 0, (HT_STATUS | HT_COMMENTS | HT_DEPS | HT_L), (HT_DEPS | HT_A_LABELS)
     HURT_READS CMD_SYNC,         HRW_REC,  (HT_EVENTS | HT_EV_ISSUE | HT_KEYS | HT_ISSUES | HT_A_ISSUES), 0, 0, HT_SEQUENCE, 0, 0
     .hword 0, 0
 TEXT_LIT dmg_h_dep_of,       "idx_dependencies_issue"
@@ -8445,7 +8447,7 @@ dmg_reads_when:
     ldp x29, x30, [sp], #80
     ret
 
-// dmg_reads_plain() -> 1 if the line has no other options than --json, --all and --no-activity
+// dmg_reads_plain() -> 1 if the line has no other options than --json, --all, --no-activity and the port's own --now
 //   x19 how many it has of these
 .p2align 2
 dmg_reads_plain:
@@ -8473,6 +8475,11 @@ dmg_reads_plain:
     mov w1, #OPT_NO_ACTIVITY
     bl SYM(line_flag)
     add x19, x19, x0
+    add x0, sp, #32
+    mov w1, #OPT_NOW
+    bl SYM(line_value)
+    cmp x0, #0
+    cinc x19, x19, ne
     ldr w9, [sp, #(32 + L_NOPTIONS)]
     cmp x9, x19
     cset x0, eq
@@ -8649,7 +8656,25 @@ FN(hurt_reads)
     b.eq 40f
     bl dmg_reads_plain
     cbz x0, 9f
-40:
+40: ldr w9, [x22, #HRR_HITS]
+    tst x24, x9
+    b.eq 401f
+    cmp x23, #1
+    b.eq 9f                         // the import would come to it first
+    mov x9, #1
+    ADDR x10, SYM(g_hurt)
+    str x9, [x10, #HU_HITS]
+    b 7f
+401: ldr w9, [x22, #HRR_LONELY]
+    tst x24, x9
+    b.eq 402f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_DEPS_ISSUE]
+    ADDR x2, dmg_any_row
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+402:
     ldr w9, [x22, #HRR_LINKED]
     tst x24, x9
     b.eq 41f
@@ -8721,6 +8746,20 @@ FN(hurt_reads)
     ldp x29, x30, [sp], #80
     ret
 END(hurt_reads)
+
+// int64_t hurt_found(void): a command that hurt_reads let through has found an issue that it shows as JSON. 0, or NOT_MINE and br's error is kept: there it
+// comes to the hurt page
+FN(hurt_found)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_HITS]
+    cbz x0, 9f
+    bl dmg_hurt_error
+    mov x0, #NOT_MINE
+9:  ldp x29, x30, [sp], #16
+    ret
+END(hurt_found)
 
 // uint64_t hurt_keys(const SETUP *setup): 1 if metadata or its index is hurt in its database, or that can't be told, else 0. It says nothing
 FN(hurt_keys)

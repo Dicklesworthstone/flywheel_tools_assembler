@@ -1003,9 +1003,14 @@ c_keep_dir:          .ascii SEP_S ".br_recovery\0"
 c_keep_vacuum:       .asciz ".vacuum-"
 c_keep_dot:          .asciz "."
 c_keep_bak:          .asciz ".bak"
+c_there_1:           .asciz "Refusing to replace recovery namespace target '"
+c_there_2:           .asciz "' while moving '"
+c_there_3:           .asciz "'"
+c_there_slash:       .ascii SEP_S "\0"
 
 TEXT
 BSS_SYM(g_keep, 16, 3)              // KEEP_*, and the KF_* of what was moved
+BSS_SYM(g_keep_there, 8, 3)         // the KF_* whose KF_TO something else had already
 
 // c_keep_names(x0 = KF_*, x1 = which suffix): writes both names out
 .p2align 2
@@ -1195,9 +1200,8 @@ c_keep_family:
     ldr x1, [x19, #KF_TO]
     add x2, sp, #96
     bl SYM(sys_statat)
-    mov x26, #-E_INVAL
     cmn x0, #E_NOENT
-    b.ne 9f
+    b.ne 8f
     ldr x0, [x19, #KF_FROM]
     ldr x1, [x19, #KF_TO]
     bl SYM(sys_rename)
@@ -1217,9 +1221,19 @@ c_keep_family:
     bl c_fsync_dir
     mov x0, x19
     b 10f
+8:  mov x26, #-E_INVAL
+    tbnz x0, #63, 9f
+    mov x26, #-E_EXIST
 9:  mov x0, x19
     bl c_keep_back
-    mov x0, x26
+    cmn x26, #E_EXIST
+    b.ne 95f
+    mov x0, x19                     // for commit_said_taken
+    mov x1, x25
+    bl c_keep_names
+    ADDR x9, SYM(g_keep_there)
+    str x19, [x9]
+95: mov x0, x26
 10: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -1227,6 +1241,86 @@ c_keep_family:
     ldp x29, x30, [sp]
     add sp, sp, #(96 + STAT_STRUCT)
     ret
+
+// c_leaf(x0 = a name, NUL-terminated) -> what follows its last slash
+c_leaf:
+    mov x1, x0
+1:  ldrb w9, [x1], #1
+    cbz w9, 2f
+    cmp w9, #'/'
+    csel x0, x1, x0, eq
+    b 1b
+2:  ret
+
+// c_say_c(x0 = a text, NUL-terminated)
+c_say_c:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(c_length)
+    mov x1, x0
+    mov x0, x19
+    bl SYM(out_bytes)
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// void commit_said_taken(void): after a pager_commit that failed. If that was because the old database's name in .br_recovery is taken, br's words for it are
+// kept, for a command that ends with NOT_MINE now. Two databases of one command get the same name only while the clock stands still
+//   x19 KF_*  x20 g_ctx  x21 CTX_OUT_LEN before it
+FN(commit_said_taken)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = STR
+    ADDR x9, SYM(g_keep_there)
+    ldr x19, [x9]
+    cbz x19, 9f
+    str xzr, [x9]
+    ldr x0, [x19, #KF_FOLDER]
+    add x1, sp, #48
+    bl SYM(file_canon_dir)
+    cbnz x0, 9f
+    ADDR x20, SYM(g_ctx)
+    ldr x21, [x20, #CTX_OUT_LEN]
+    ADDR x0, c_there_1
+    bl c_say_c
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, c_keep_dir
+    bl c_say_c
+    ADDR x0, c_there_slash
+    bl c_say_c
+    ldr x0, [x19, #KF_TO]
+    bl c_leaf
+    bl c_say_c
+    ADDR x0, c_there_2
+    bl c_say_c
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, c_there_slash
+    bl c_say_c
+    ldr x0, [x19, #KF_FROM]
+    bl c_leaf
+    bl c_say_c
+    ADDR x0, c_there_3
+    bl c_say_c
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_sync_conflict)
+    cmp x0, #0
+    b.le 9f
+    mov x1, x21
+    bl SYM(fault_keep)
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(commit_said_taken)
 
 // ============================================================================
 // int64_t pager_commit(PAGER *pager, SETUP *setup, HOLD *hold)

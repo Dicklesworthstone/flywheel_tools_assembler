@@ -623,7 +623,7 @@ FN(elsewhere_try)
     b 4f                            // nobody has said that yet
 16:
     ldr x0, [sp, #80]
-    cbz x0, 6f
+    cbz x0, 61f
     ldr x1, [sp, #64]
     ldr x2, [sp, #72]
     add x3, sp, #88
@@ -637,7 +637,7 @@ FN(elsewhere_try)
     b.ne 5f
     ldr x9, [sp, #88]
     ldr x10, [x9, #RG_IS_LOCAL]
-    cbnz x10, 6f
+    cbnz x10, 61f
     ldr x19, [x9, #RG_DIR]
     str xzr, [sp, #112]
     tbnz x20, #6, 11f               // EW_ALONE
@@ -748,8 +748,13 @@ FN(elsewhere_try)
     ldr x0, [sp, #64]
     bl el_two_projects
     b 9f
+61: tbnz x20, #6, 6f                // EW_ALONE
+    bl SYM(run_over)                // all of them are the own tracker's: main asks refused_why about that one
+    mov x0, x21
+    bl SYM(refused_of)
+    b 62f
 6:  bl SYM(run_over)
-    ADDR x9, SYM(g_ctx)             // what it could say isn't br's word yet
+62: ADDR x9, SYM(g_ctx)             // what it could say isn't br's word yet
     str xzr, [x9, #CTX_FAULT]
     b 8f
 7:  ADDR x9, SYM(rt_changed)        // why has it come to nothing there?
