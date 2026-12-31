@@ -6274,17 +6274,23 @@ FN(setup_says_why)
     ret
 END(setup_says_why)
 
-// int64_t setup_open_said(SETUP *out): setup_open_base, and where br has words for what stops it, they are kept (fault_keep)
+// int64_t setup_open_said(SETUP *out): setup_open_base, and where br has words for what stops it, they are kept (fault_keep). A database of an older
+// schema is brought up to date, or br's error is kept
 FN(setup_open_said)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
+    ADDR x9, SYM(g_heal_left)
+    str xzr, [x9]
     bl SYM(setup_open_base)
     cbz x0, 9f
+    ADDR x9, SYM(g_heal_left)
+    ldr x9, [x9]
+    cbnz x9, 7f
     bl SYM(setup_says_why)
     cbz x0, 8f
-    mov x0, x19
+7:  mov x0, x19
     bl SYM(setup_open_fault)
     b 9f
 8:  mov x0, #NOT_MINE

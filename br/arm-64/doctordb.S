@@ -1507,6 +1507,9 @@ ddb_is_known_schema_row:
     ldr x0, [sp, #48]
     rev x0, x0
     bl ddb_bsearch_own
+    cbnz x0, 10f
+    mov x0, x19                     // its VACUUM and older releases space the same words otherwise
+    bl SYM(schema_row_known)
     b 10f
 9:  mov x0, #0
 10: ldp x21, x22, [sp, #32]
@@ -2353,6 +2356,13 @@ FN(ddb_open_walk)
     mov x4, x23
     bl ddb_is_index_of
     cbnz x0, 86f
+    ADDR x9, ddb_dep_pk2_spec       // or it has today's key already
+    cmp x23, x9
+    b.ne 859f
+    ldp x0, x1, [x22, #DIDX_NAME_P]
+    bl ddb_find_idx_spec
+    mov x23, x0
+    b 852b
 859:
     ldr x9, [sp, #272]
     bic x9, x9, #2                  // integrity_clean = 0

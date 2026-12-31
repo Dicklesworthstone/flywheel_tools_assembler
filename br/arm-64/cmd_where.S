@@ -1233,6 +1233,30 @@ wh_named_row:
     ldp x29, x30, [sp], #80
     ret
 
+// int64_t id_prefix_of_file(const SETUP *setup, STR *out): what a tracker with a database gives an id where neither the settings nor the database
+// name a prefix (load_config_from_startup_layers): that of the file's first issue which is no tombstone, or "br". 0 or NOT_MINE
+FN(id_prefix_of_file)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] = STR
+    mov x19, x1
+    stp xzr, xzr, [sp, #32]
+    ldr w9, [x0, #SU_HAS_JSONL]
+    cbz w9, 1f
+    ldr x0, [x0, #SU_JSONL]
+    add x1, sp, #32
+    bl wh_first_prefix
+    tbnz x0, #63, 9f
+1:  ldp x0, x1, [sp, #32]
+    mov x2, x19
+    bl SYM(id_normalize_prefix)     // "br" for nothing
+    mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(id_prefix_of_file)
+
 // int64_t id_prefix_here(const STR *set, const SET *issues, STR *out): the prefix that an id without one gets (config/mod.rs,
 // load_config_from_startup_layers, and id_config_from_layer): that of the settings and the environment, `set`, if there is one. Else that in the
 // database; that of the file's first issue which is no tombstone; or "br". Without a database, that of the first of `issues`. 0 or NOT_MINE

@@ -337,7 +337,7 @@ gl_db_cfg_cb:
     ldp x29, x30, [sp], #112
     ret
 
-// gl_resolve_prefix(x0=GL_CTX *gc): sets GC_HAS_PFX / GC_PFX (setup_prefix -> DB config -> id_first_prefix).
+// gl_resolve_prefix(x0=GL_CTX *gc): sets GC_HAS_PFX / GC_PFX (setup_prefix -> DB config -> the file's first issue, or br).
 .p2align 2
 gl_resolve_prefix:
     stp x29, x30, [sp, #-48]!
@@ -367,11 +367,15 @@ gl_resolve_prefix:
     bl SYM(tree_walk)
     ldr w9, [x19, #GC_HAS_PFX]
     cbnz w9, 9f
+    add x0, x19, #GC_SETUP
+    add x1, x19, #GC_PFX
+    bl SYM(id_prefix_of_file)
+    cbnz x0, 9f
+    b 3f
 2:  add x0, x19, #GC_SET
     add x1, x19, #GC_PFX
     bl SYM(id_first_prefix)
-    cbz x0, 9f
-    mov w9, #1
+3:  mov w9, #1
     str w9, [x19, #GC_HAS_PFX]
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48

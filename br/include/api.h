@@ -822,6 +822,7 @@ int64_t config_is_refused(const SETUP *setup, STR *what);          /* 1 if br st
 int64_t setup_config_fault(uint64_t at_import);                   /* setup.S: `br` loads its merged configuration: 0, or NOT_MINE with its error kept */
 int64_t setup_jsonl_outside(void);                               /* setup.S: 1 if the file is outside of .beads, and nobody has allowed that */
 int64_t config_refused(const SETUP *setup);                      /* the same, with br's error: the status, 0, or NOT_MINE. Before anything is put out */
+int64_t id_prefix_of_file(const SETUP *setup, STR *out);              /* cmd_where.S: with a database, and neither the settings nor it name a prefix: that of the file's first issue, or br. 0 or NOT_MINE */
 int64_t id_prefix_here(const STR *set, const SET *issues, STR *out);   /* what an id without a prefix gets: SU_PREFIX, or what the tracker says. 0 or NOT_MINE */
 int64_t db_unmerged(const DB *db);                               /* 0, or NOT_MINE if a merge is half done */
 
@@ -909,6 +910,10 @@ int64_t rows_check_labels_corrupt(void);                         /* rows.S: 0, o
 /* heal.S: databases of older schemas */
 int64_t heal_startup(SETUP *setup, int64_t emit_fault);          /* 0 go on, 1 go on as with --no-db, NOT_MINE */
 int64_t heal_on_dir_fail(SETUP *setup, int64_t emit_fault);
+uint64_t jsonl_excluded(const uint8_t *p, uint64_t n);              /* cmd_history.S: 1 if br never takes a file of that name for issues.jsonl */
+int64_t heal_engine_says(SETUP *setup, STR *said);                /* heal.S: 1 the WAL has lost its index, 2 the engine can't open the schema and why, 0 neither */
+uint64_t schema_row_known(const DB_VAL *vals);                    /* doc_write.S: 1 if a row of sqlite_master (5 values) says what br's releases say for schema 19 */
+int64_t doc_migrate_startup(SETUP *setup, uint64_t zero, STR *before, STR *reason, uint64_t *from);   /* doc_write.S: a database of schema 13 to 18: 0 migrated, 1 br refuses it, 256 + status, NOT_MINE */
 int64_t heal_observed(SETUP *setup, uint32_t *found);                /* 0: an older schema that opens; NOT_MINE. Says nothing */
 int64_t heal_open_any_schema(const char *path, DB *out);         /* reads only, and changes nothing. 0 or NOT_MINE */
 int64_t schema_text_odd(const uint8_t *text, uint64_t len);     /* db.S: 1 where a text of the schema has the word "without" or "virtual" */

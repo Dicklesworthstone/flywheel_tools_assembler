@@ -460,7 +460,7 @@ lr_db_cfg_cb:
     ldp x29, x30, [sp], #96
     ret
 
-// lr_resolve_prefix(x0=LR_CTX *st): populates LR_PFX matching shell/src/labels.rt (SU_PREFIX > DB config > id_first_prefix)
+// lr_resolve_prefix(x0=LR_CTX *st): populates LR_PFX matching shell/src/labels.rt (SU_PREFIX > DB config > the file's first issue, or br)
 .p2align 2
 lr_resolve_prefix:
     stp x29, x30, [sp, #-48]!
@@ -486,8 +486,12 @@ lr_resolve_prefix:
     add x3, sp, #32
     bl SYM(tree_walk)
     ldp x9, x10, [sp, #32]
-    cbz x10, 2f
+    cbz x10, 21f
     stp x9, x10, [x19, #LR_PFX]
+    b 9f
+21: add x0, x19, #LR_SETUP
+    add x1, x19, #LR_PFX
+    bl SYM(id_prefix_of_file)
     b 9f
 2:  // 3. Fallback: id_first_prefix(&set)
     add x0, x19, #LR_SET

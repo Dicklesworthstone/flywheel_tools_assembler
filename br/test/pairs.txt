@@ -7464,6 +7464,568 @@
 @sh25 -- doctor --no-db
 @sh25 -- doctor --no-db --json
 @sh25 -- doctor --quick --no-db
+# trackers that name no prefix: the file's first issue, or br; a folder's name abbreviated
+@nopfx --db --sql "DELETE FROM config WHERE key LIKE '%prefix%'"
+@nopfx -- create New --json
+@nopfx -- q New
+@nopfx -- --no-db create New --json
+@nopfxno --db --sql "DELETE FROM config WHERE key LIKE '%prefix%'" --gone .beads/issues.jsonl
+@nopfxno -- create New --json
+@nopfxno -- create New --dry-run --json
+@nopfxno -- where --json
+@nopfxblank --db --sql "DELETE FROM config WHERE key LIKE '%prefix%'" --put .beads/issues.jsonl=
+@nopfxblank -- create New --json
+@nopfxblank -- --no-db create New --json
+# databases of older schemas: brought up to date on opening, and by doctor migrate-schema
+@old17 --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17"
+@old17 -- doctor migrate-schema plan --json
+@old17 -- doctor migrate-schema plan
+@old17 -- doctor migrate-schema heal --json
+@old17 -- doctor migrate-schema heal
+@old17 -- doctor migrate-schema heal --dry-run --json
+@old17 -- doctor migrate-schema apply --plan-token x
+@old17 -- list --json
+@old17 -- stats --json
+@old17 -- create New --json
+@old17 -- close zz-1 --json
+@old17 -- --no-db list --json
+@old17 -- sync --status --json
+@old17 -- show zz-1
+@old17 -- ready
+@old17 -- update zz-2 --priority 0 --json
+@old17 -- dep add zz-2 zz-1
+@old17 -- comments add zz-1 words
+@old17 -- label add zz-1 x
+@old17 -- config set a.b c
+@old17 -- config get issue_prefix
+@old17 -- sync --flush-only
+@old17 -- sync --import-only
+@old17 -- sync --reconcile --dry-run --json
+@old17 -- list --no-auto-import --no-auto-flush --json
+@old17 -- --no-db close zz-1
+@old17 -- count --by status --json
+@old17 -- where --json
+@old17 -- info --json
+@old17 -- delete zz-1 --force --json
+@old17 -- search thing --json
+@old17 -- history list --json
+@old17 -- audit summary --json
+@old17 -- --db .beads/beads.db list --json
+@old17 -- --no-auto-flush close zz-2
+@old17 -- graph --all --json
+@old16 --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; DROP TABLE capacity_occupancy; PRAGMA user_version=16"
+@old16 -- doctor migrate-schema plan --json
+@old16 -- doctor migrate-schema plan
+@old16 -- doctor migrate-schema heal --json
+@old16 -- doctor migrate-schema heal
+@old16 -- doctor migrate-schema heal --dry-run --json
+@old16 -- doctor migrate-schema apply --plan-token x
+@old16 -- list --json
+@old16 -- stats --json
+@old16 -- create New --json
+@old16 -- close zz-1 --json
+@old16 -- --no-db list --json
+@old16 -- sync --status --json
+@old14 --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; DROP TABLE capacity_occupancy; DROP TABLE capacity_exemptions; DROP TABLE capacity_exemption_history; DROP TABLE gate_result_history; PRAGMA user_version=14"
+@old14 -- doctor migrate-schema plan --json
+@old14 -- doctor migrate-schema plan
+@old14 -- doctor migrate-schema heal --json
+@old14 -- doctor migrate-schema heal
+@old14 -- doctor migrate-schema heal --dry-run --json
+@old14 -- doctor migrate-schema apply --plan-token x
+@old14 -- list --json
+@old14 -- stats --json
+@old14 -- create New --json
+@old14 -- close zz-1 --json
+@old14 -- --no-db list --json
+@old14 -- sync --status --json
+@old13 --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; DROP TABLE capacity_occupancy; DROP TABLE capacity_exemptions; DROP TABLE capacity_exemption_history; DROP TABLE gate_result_history; PRAGMA user_version=13"
+@old13 -- doctor migrate-schema plan --json
+@old13 -- doctor migrate-schema plan
+@old13 -- doctor migrate-schema heal --json
+@old13 -- doctor migrate-schema heal
+@old13 -- doctor migrate-schema heal --dry-run --json
+@old13 -- doctor migrate-schema apply --plan-token x
+@old13 -- list --json
+@old13 -- stats --json
+@old13 -- create New --json
+@old13 -- close zz-1 --json
+@old13 -- --no-db list --json
+@old13 -- sync --status --json
+@old17few --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17; DROP INDEX idx_issues_status"
+@old17few -- doctor migrate-schema plan --json
+@old17few -- doctor migrate-schema plan
+@old17few -- doctor migrate-schema heal --json
+@old17few -- list --json
+@old17few -- stats --json
+@old17few -- create New --json
+@old17few -- close zz-1 --json
+@old17more --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17; CREATE INDEX idx_mine ON issues (title)"
+@old17more -- doctor migrate-schema plan --json
+@old17more -- doctor migrate-schema plan
+@old17more -- doctor migrate-schema heal --json
+@old17more -- doctor migrate-schema heal
+@old17more -- doctor migrate-schema heal --dry-run --json
+@old17more -- doctor migrate-schema apply --plan-token x
+@old17more -- list --json
+@old17more -- stats --json
+@old17more -- create New --json
+@old17more -- close zz-1 --json
+@old17more -- --no-db list --json
+@old17more -- sync --status --json
+@old17orph --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17; INSERT INTO dependencies (issue_id, depends_on_id) VALUES ('zz-9', 'zz-1')"
+@old17orph -- doctor migrate-schema plan --json
+@old17orph -- doctor migrate-schema plan
+@old17orph -- doctor migrate-schema heal --dry-run --json
+@old17orph -- doctor migrate-schema apply --plan-token x
+@old17far --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17; INSERT INTO dependencies (issue_id, depends_on_id) VALUES ('zz-1', 'zz-9'); INSERT INTO labels (issue_id, label) VALUES ('zz-9', 'x')"
+@old17far -- doctor migrate-schema plan --json
+@old17far -- doctor migrate-schema plan
+@old17far -- doctor migrate-schema heal --json
+@old17far -- doctor migrate-schema heal
+@old17far -- list --json
+@old17far -- stats --json
+@old17far -- create New --json
+@old17far -- close zz-1 --json
+@old17wal --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17" --lost "UPDATE issues SET title='Later' WHERE id='zz-1'" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@old17wal -- doctor migrate-schema plan --json
+@old17wal -- doctor migrate-schema plan
+@old17wal -- doctor migrate-schema heal --json
+@old17wal -- doctor migrate-schema heal
+@old17wal -- doctor migrate-schema heal --dry-run --json
+@old17wal -- doctor migrate-schema apply --plan-token x
+@old17wal -- list --json
+@old17wal -- stats --json
+@old17wal -- create New --json
+@old17wal -- close zz-1 --json
+@old17wal -- --no-db list --json
+@old17wal -- sync --status --json
+@old17own --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17" --lost "UPDATE issues SET title='Later' WHERE id='zz-1'" --index own --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@old17own -- doctor migrate-schema plan --json
+@old17own -- doctor migrate-schema plan
+@old17own -- doctor migrate-schema heal --json
+@old17own -- doctor migrate-schema heal
+@old17own -- doctor migrate-schema heal --dry-run --json
+@old17own -- doctor migrate-schema apply --plan-token x
+@old17own -- list --json
+@old17own -- stats --json
+@old17own -- create New --json
+@old17own -- close zz-1 --json
+@old17own -- --no-db list --json
+@old17own -- sync --status --json
+@old17no --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17" --gone .beads/issues.jsonl
+@old17no -- doctor migrate-schema plan --json
+@old17no -- doctor migrate-schema plan
+@old17no -- doctor migrate-schema heal --json
+@old17no -- doctor migrate-schema heal
+@old17no -- list --json
+@old17no -- stats --json
+@old17no -- create New --json
+@old17no -- close zz-1 --json
+@old17no -- --no-db list --json
+@old17no -- sync --status --json
+@old17dirty --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17; UPDATE issues SET title='Only here', updated_at='2025-06-01T10:00:00Z' WHERE id='zz-2'; INSERT OR REPLACE INTO dirty_issues (issue_id, marked_at) VALUES ('zz-2', '2025-06-01T10:00:00Z')"
+@old17dirty -- doctor migrate-schema plan --json
+@old17dirty -- doctor migrate-schema plan
+@old17dirty -- doctor migrate-schema heal --json
+@old17dirty -- doctor migrate-schema heal
+@old17dirty -- list --json
+@old17dirty -- stats --json
+@old17dirty -- create New --json
+@old17dirty -- close zz-1 --json
+@old17dirty -- --no-db list --json
+@old17dirty -- sync --status --json
+@old17dirty -- sync --flush-only --json
+@new17 --db --sql "PRAGMA user_version=17"
+@new17 -- doctor migrate-schema plan --json
+@new17 -- doctor migrate-schema plan
+@new17 -- doctor migrate-schema heal --json
+@new17 -- doctor migrate-schema heal
+@new17 -- doctor migrate-schema heal --dry-run --json
+@new17 -- doctor migrate-schema apply --plan-token x
+@new17 -- list --json
+@new17 -- stats --json
+@new17 -- create New --json
+@new17 -- close zz-1 --json
+@new17 -- --no-db list --json
+@new17 -- sync --status --json
+@way17 --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17"
+@way17 -- config set a.b c
+@way17 -- config set issue_prefix=yy
+@way17 -- config set nothing
+@way17 -- config delete a.b
+@way17 -- config delete issue_prefix
+@way17 -- config list --json
+@way17 -- config path
+@way17 -- config schema
+@way17 -- audit record --kind note --issue-id zz-1 --json
+@way17 -- audit summary --json
+@way17 -- audit log zz-1 --json
+@way17 -- agents --check
+@way17 -- agents --add --force
+@way17 -- history list
+@way17 -- history prune --keep 1
+@way17 -- history diff nothing
+@way17 -- query save mine --status open
+@way17 -- query list --json
+@way17 -- query run mine
+@way17 -- query delete mine
+@way17 -- sync --import-only
+@way17 -- sync --import-only --json
+@way17 -- sync --import-only --force --json
+@way17 -- sync --import-only --rebuild --json
+@way17 -- sync --reconcile
+@way17 -- sync --merge --json
+@way17 -- sync --status
+@way17 -- init
+@way17 -- init --force
+@way17 -- info
+@way17 -- info --json
+@way17 -- where
+@way17 -- version
+@way17 -- doctor --quick
+@way17 -- epic status --json
+@way17 -- epic close-eligible --json
+@way17 -- changelog --json
+@way17 -- lint --json
+@way17 -- orphans --json
+@way17 -- stale --json
+@way17 -- label list-all --json
+@way17 -- label rename core kern
+@way17 -- dep tree zz-1
+@way17 -- dep cycles --json
+@way17 -- dep list zz-2 --json
+@way17 -- defer zz-1 --json
+@way17 -- undefer zz-1
+@way17 -- reopen zz-1
+@way17 -- q Quick
+@way17 -- comments list zz-1 --json
+@way17 -- update --claim zz-1 --json
+@way17 -- blocked --json
+@way17 -- capacity --json
+@way17 -- gate list zz-1 --json
+@way17 -- scheduler --json
+@way17 -- coordination status --json
+@way17 -- completions bash
+@way17 -- --no-db config set a.b c
+@way17 -- --no-db create New
+@way17 -- --no-auto-import list --json
+@way17 -- --allow-stale list --json
+@way17 -- --db .beads/beads.db config set a.b c
+@way17 -- schema
+@way17 -- robot-docs guide
+@way4 --db --sql "PRAGMA user_version=4"
+@way4 -- config set a.b c
+@way4 -- config set issue_prefix=yy
+@way4 -- config set nothing
+@way4 -- config delete a.b
+@way4 -- config delete issue_prefix
+@way4 -- config list --json
+@way4 -- config path
+@way4 -- config schema
+@way4 -- audit record --kind note --issue-id zz-1 --json
+@way4 -- audit summary --json
+@way4 -- audit log zz-1 --json
+@way4 -- agents --check
+@way4 -- agents --add --force
+@way4 -- history list
+@way4 -- history prune --keep 1
+@way4 -- history diff nothing
+@way4 -- query save mine --status open
+@way4 -- query list --json
+@way4 -- query run mine
+@way4 -- query delete mine
+@way4 -- sync --import-only
+@way4 -- sync --import-only --json
+@way4 -- sync --import-only --force --json
+@way4 -- sync --import-only --rebuild --json
+@way4 -- sync --reconcile
+@way4 -- sync --merge --json
+@way4 -- sync --status
+@way4 -- init
+@way4 -- init --force
+@way4 -- info
+@way4 -- info --json
+@way4 -- where
+@way4 -- version
+@way4 -- doctor --quick
+@way4 -- epic status --json
+@way4 -- epic close-eligible --json
+@way4 -- changelog --json
+@way4 -- lint --json
+@way4 -- orphans --json
+@way4 -- stale --json
+@way4 -- label list-all --json
+@way4 -- label rename core kern
+@way4 -- dep tree zz-1
+@way4 -- dep cycles --json
+@way4 -- dep list zz-2 --json
+@way4 -- defer zz-1 --json
+@way4 -- undefer zz-1
+@way4 -- reopen zz-1
+@way4 -- q Quick
+@way4 -- comments list zz-1 --json
+@way4 -- update --claim zz-1 --json
+@way4 -- blocked --json
+@way4 -- capacity --json
+@way4 -- gate list zz-1 --json
+@way4 -- scheduler --json
+@way4 -- coordination status --json
+@way4 -- completions bash
+@way4 -- --no-db config set a.b c
+@way4 -- --no-db create New
+@way4 -- --no-auto-import list --json
+@way4 -- --allow-stale list --json
+@way4 -- --db .beads/beads.db config set a.b c
+@way4 -- schema
+@way4 -- robot-docs guide
+@wax17 --db --sql "CREATE TEMP TABLE k AS SELECT * FROM dependencies; DROP TABLE dependencies; CREATE TABLE dependencies (issue_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'blocks', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, created_by TEXT NOT NULL DEFAULT '', metadata TEXT DEFAULT '{}', thread_id TEXT DEFAULT '', PRIMARY KEY (issue_id, depends_on_id), FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE); INSERT INTO dependencies SELECT * FROM k; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id); CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id); CREATE INDEX idx_dependencies_type ON dependencies(type); CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type); CREATE INDEX idx_dependencies_thread ON dependencies(thread_id) WHERE thread_id != ''; CREATE INDEX idx_dependencies_blocking ON dependencies(depends_on_id, issue_id) WHERE (type = 'blocks' OR type = 'parent-child' OR type = 'conditional-blocks' OR type = 'waits-for'); ALTER TABLE issues DROP COLUMN prerequisites; PRAGMA user_version=17"
+@wax17 -- --no-db audit record --kind note
+@wax17 -- --no-db config delete a.b
+@wax17 -- --no-db history prune --keep 1
+@wax17 -- --no-db query save mine --status open
+@wax17 -- --no-db agents --add --force
+@wax17 -- agents --add --dry-run
+@wax17 -- sync --witness --json
+@wax17 -- sync --reconcile --dry-run --json
+@wax17 -- sync --reconcile-additive --json
+@wax17 -- sync --migrate-source-repo-path --json
+@wax17 -- sync --merge --force-jsonl --json
+@wax17 -- sync --merge --force-db --json
+@wax17 -- --no-db sync --merge --json
+@wax17 -- --no-db sync --import-only --json
+@wax17 -- sync
+@wax17 -- sync --merge --import-only
+@wax17 -- history restore nothing.jsonl
+@wax17 -- capacity exempt zz-1 --reason x
+@wax17 -- epic close-eligible --dry-run --json
+@wax4 --db --sql "PRAGMA user_version=4"
+@wax4 -- --no-db audit record --kind note
+@wax4 -- --no-db config delete a.b
+@wax4 -- --no-db history prune --keep 1
+@wax4 -- --no-db query save mine --status open
+@wax4 -- --no-db agents --add --force
+@wax4 -- agents --add --dry-run
+@wax4 -- sync --witness --json
+@wax4 -- sync --reconcile --dry-run --json
+@wax4 -- sync --reconcile-additive --json
+@wax4 -- sync --migrate-source-repo-path --json
+@wax4 -- sync --merge --force-jsonl --json
+@wax4 -- sync --merge --force-db --json
+@wax4 -- --no-db sync --merge --json
+@wax4 -- --no-db sync --import-only --json
+@wax4 -- sync
+@wax4 -- sync --merge --import-only
+@wax4 -- history restore nothing.jsonl
+@wax4 -- capacity exempt zz-1 --reason x
+@wax4 -- epic close-eligible --dry-run --json
+@wax17 -- --no-db sync --merge --force-jsonl --json
+@wax17 -- --no-db sync --merge --force-db
+@wax17 -- --no-db sync --reconcile --json
+@wax17 -- --no-db sync --reconcile --dry-run --json
+@wax17 -- --no-db sync --flush-only --json
+@wax17 -- --no-db sync --status --json
+@wax17 -- --no-db sync --import-only --force
+@wax4 -- --no-db sync --merge --force-jsonl --json
+@wax4 -- --no-db sync --merge --force-db
+@wax4 -- --no-db sync --reconcile --json
+@wax4 -- --no-db sync --reconcile --dry-run --json
+@wax4 -- --no-db sync --flush-only --json
+@wax4 -- --no-db sync --status --json
+@wax4 -- --no-db sync --import-only --force
+# and beside a WAL whose index is lost
+@mssound4 --db --sql "PRAGMA user_version=4" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4"
+@mssound4 -- doctor migrate-schema plan
+@mssound4 -- doctor migrate-schema plan --json
+@mssound4 -- doctor migrate-schema heal --dry-run --json
+@mssound4 -- doctor migrate-schema heal --json
+@mssound4 -- doctor migrate-schema heal
+@mssound4 -- doctor migrate-schema apply --plan-token x --json
+@mssound4 -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound4x --db --sql "PRAGMA user_version=4" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@mssound4x -- doctor migrate-schema plan
+@mssound4x -- doctor migrate-schema plan --json
+@mssound4x -- doctor migrate-schema heal --dry-run --json
+@mssound4x -- doctor migrate-schema heal --json
+@mssound4x -- doctor migrate-schema heal
+@mssound4x -- doctor migrate-schema apply --plan-token x --json
+@mssound4x -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound4none --db --sql "PRAGMA user_version=4" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --index none
+@mssound4none -- doctor migrate-schema plan
+@mssound4none -- doctor migrate-schema plan --json
+@mssound4none -- doctor migrate-schema heal --dry-run --json
+@mssound4none -- doctor migrate-schema heal --json
+@mssound4none -- doctor migrate-schema heal
+@mssound4none -- doctor migrate-schema apply --plan-token x --json
+@mssound4none -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound4own --db --sql "PRAGMA user_version=4" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --index own
+@mssound4own -- doctor migrate-schema plan
+@mssound4own -- doctor migrate-schema plan --json
+@mssound4own -- doctor migrate-schema heal --dry-run --json
+@mssound4own -- doctor migrate-schema heal --json
+@mssound4own -- doctor migrate-schema heal
+@mssound4own -- doctor migrate-schema apply --plan-token x --json
+@mssound4own -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound16 --db --sql "PRAGMA user_version=16" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16"
+@mssound16 -- doctor migrate-schema plan
+@mssound16 -- doctor migrate-schema plan --json
+@mssound16 -- doctor migrate-schema heal --dry-run --json
+@mssound16 -- doctor migrate-schema heal --json
+@mssound16 -- doctor migrate-schema heal
+@mssound16 -- doctor migrate-schema apply --plan-token x --json
+@mssound16 -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound16x --db --sql "PRAGMA user_version=16" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@mssound16x -- doctor migrate-schema plan
+@mssound16x -- doctor migrate-schema plan --json
+@mssound16x -- doctor migrate-schema heal --dry-run --json
+@mssound16x -- doctor migrate-schema heal --json
+@mssound16x -- doctor migrate-schema heal
+@mssound16x -- doctor migrate-schema apply --plan-token x --json
+@mssound16x -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound16none --db --sql "PRAGMA user_version=16" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --index none
+@mssound16none -- doctor migrate-schema plan
+@mssound16none -- doctor migrate-schema plan --json
+@mssound16none -- doctor migrate-schema heal --dry-run --json
+@mssound16none -- doctor migrate-schema heal --json
+@mssound16none -- doctor migrate-schema heal
+@mssound16none -- doctor migrate-schema apply --plan-token x --json
+@mssound16none -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@mssound16own --db --sql "PRAGMA user_version=16" --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --index own
+@mssound16own -- doctor migrate-schema plan
+@mssound16own -- doctor migrate-schema plan --json
+@mssound16own -- doctor migrate-schema heal --dry-run --json
+@mssound16own -- doctor migrate-schema heal --json
+@mssound16own -- doctor migrate-schema heal
+@mssound16own -- doctor migrate-schema apply --plan-token x --json
+@mssound16own -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto4 --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4"
+@msauto4 -- doctor migrate-schema plan
+@msauto4 -- doctor migrate-schema plan --json
+@msauto4 -- doctor migrate-schema heal --dry-run --json
+@msauto4 -- doctor migrate-schema heal --json
+@msauto4 -- doctor migrate-schema heal
+@msauto4 -- doctor migrate-schema apply --plan-token x --json
+@msauto4 -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto4x --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@msauto4x -- doctor migrate-schema plan
+@msauto4x -- doctor migrate-schema plan --json
+@msauto4x -- doctor migrate-schema heal --dry-run --json
+@msauto4x -- doctor migrate-schema heal --json
+@msauto4x -- doctor migrate-schema heal
+@msauto4x -- doctor migrate-schema apply --plan-token x --json
+@msauto4x -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto4none --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --index none
+@msauto4none -- doctor migrate-schema plan
+@msauto4none -- doctor migrate-schema plan --json
+@msauto4none -- doctor migrate-schema heal --dry-run --json
+@msauto4none -- doctor migrate-schema heal --json
+@msauto4none -- doctor migrate-schema heal
+@msauto4none -- doctor migrate-schema apply --plan-token x --json
+@msauto4none -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto4own --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --index own
+@msauto4own -- doctor migrate-schema plan
+@msauto4own -- doctor migrate-schema plan --json
+@msauto4own -- doctor migrate-schema heal --dry-run --json
+@msauto4own -- doctor migrate-schema heal --json
+@msauto4own -- doctor migrate-schema heal
+@msauto4own -- doctor migrate-schema apply --plan-token x --json
+@msauto4own -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto16 --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16"
+@msauto16 -- doctor migrate-schema plan
+@msauto16 -- doctor migrate-schema plan --json
+@msauto16 -- doctor migrate-schema heal --dry-run --json
+@msauto16 -- doctor migrate-schema heal --json
+@msauto16 -- doctor migrate-schema heal
+@msauto16 -- doctor migrate-schema apply --plan-token x --json
+@msauto16 -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto16x --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@msauto16x -- doctor migrate-schema plan
+@msauto16x -- doctor migrate-schema plan --json
+@msauto16x -- doctor migrate-schema heal --dry-run --json
+@msauto16x -- doctor migrate-schema heal --json
+@msauto16x -- doctor migrate-schema heal
+@msauto16x -- doctor migrate-schema apply --plan-token x --json
+@msauto16x -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto16none --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --index none
+@msauto16none -- doctor migrate-schema plan
+@msauto16none -- doctor migrate-schema plan --json
+@msauto16none -- doctor migrate-schema heal --dry-run --json
+@msauto16none -- doctor migrate-schema heal --json
+@msauto16none -- doctor migrate-schema heal
+@msauto16none -- doctor migrate-schema apply --plan-token x --json
+@msauto16none -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msauto16own --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; DELETE FROM sqlite_master WHERE name='sqlite_autoindex_issues_1'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --index own
+@msauto16own -- doctor migrate-schema plan
+@msauto16own -- doctor migrate-schema plan --json
+@msauto16own -- doctor migrate-schema heal --dry-run --json
+@msauto16own -- doctor migrate-schema heal --json
+@msauto16own -- doctor migrate-schema heal
+@msauto16own -- doctor migrate-schema apply --plan-token x --json
+@msauto16own -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx4 --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4"
+@msidx4 -- doctor migrate-schema plan
+@msidx4 -- doctor migrate-schema plan --json
+@msidx4 -- doctor migrate-schema heal --dry-run --json
+@msidx4 -- doctor migrate-schema heal --json
+@msidx4 -- doctor migrate-schema heal
+@msidx4 -- doctor migrate-schema apply --plan-token x --json
+@msidx4 -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx4x --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@msidx4x -- doctor migrate-schema plan
+@msidx4x -- doctor migrate-schema plan --json
+@msidx4x -- doctor migrate-schema heal --dry-run --json
+@msidx4x -- doctor migrate-schema heal --json
+@msidx4x -- doctor migrate-schema heal
+@msidx4x -- doctor migrate-schema apply --plan-token x --json
+@msidx4x -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx4none --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --index none
+@msidx4none -- doctor migrate-schema plan
+@msidx4none -- doctor migrate-schema plan --json
+@msidx4none -- doctor migrate-schema heal --dry-run --json
+@msidx4none -- doctor migrate-schema heal --json
+@msidx4none -- doctor migrate-schema heal
+@msidx4none -- doctor migrate-schema apply --plan-token x --json
+@msidx4none -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx4own --db --sql "PRAGMA user_version=4" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=4" --index own
+@msidx4own -- doctor migrate-schema plan
+@msidx4own -- doctor migrate-schema plan --json
+@msidx4own -- doctor migrate-schema heal --dry-run --json
+@msidx4own -- doctor migrate-schema heal --json
+@msidx4own -- doctor migrate-schema heal
+@msidx4own -- doctor migrate-schema apply --plan-token x --json
+@msidx4own -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx16 --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16"
+@msidx16 -- doctor migrate-schema plan
+@msidx16 -- doctor migrate-schema plan --json
+@msidx16 -- doctor migrate-schema heal --dry-run --json
+@msidx16 -- doctor migrate-schema heal --json
+@msidx16 -- doctor migrate-schema heal
+@msidx16 -- doctor migrate-schema apply --plan-token x --json
+@msidx16 -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx16x --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --put '.beads/beads.db.fsqlite-migration-state={"last_upgrade_version":1}'
+@msidx16x -- doctor migrate-schema plan
+@msidx16x -- doctor migrate-schema plan --json
+@msidx16x -- doctor migrate-schema heal --dry-run --json
+@msidx16x -- doctor migrate-schema heal --json
+@msidx16x -- doctor migrate-schema heal
+@msidx16x -- doctor migrate-schema apply --plan-token x --json
+@msidx16x -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx16none --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --index none
+@msidx16none -- doctor migrate-schema plan
+@msidx16none -- doctor migrate-schema plan --json
+@msidx16none -- doctor migrate-schema heal --dry-run --json
+@msidx16none -- doctor migrate-schema heal --json
+@msidx16none -- doctor migrate-schema heal
+@msidx16none -- doctor migrate-schema apply --plan-token x --json
+@msidx16none -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
+@msidx16own --db --sql "PRAGMA user_version=16" --lost "PRAGMA writable_schema=ON; UPDATE sqlite_master SET tbl_name='gone', sql=replace(sql,' ON issues',' ON gone') WHERE name='idx_issues_status'; UPDATE issues SET title='Later' WHERE id='zz-1'; PRAGMA user_version=16" --index own
+@msidx16own -- doctor migrate-schema plan
+@msidx16own -- doctor migrate-schema plan --json
+@msidx16own -- doctor migrate-schema heal --dry-run --json
+@msidx16own -- doctor migrate-schema heal --json
+@msidx16own -- doctor migrate-schema heal
+@msidx16own -- doctor migrate-schema apply --plan-token x --json
+@msidx16own -- doctor migrate-schema undo 20260101T000000.000000Z-1-0 --json
 @NOCOMMENTS --put '.beads/issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n{"id":"zz-3","title":"C","status":"closed","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","closed_at":"2026-01-02T03:04:05Z","close_reason":"Done"}\n'
 @NOCOMMENTS -- reopen zz-3 --reason Again
 @NOCOMMENTS -- reopen zz-3 --transition-comment y

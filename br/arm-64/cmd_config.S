@@ -4240,7 +4240,7 @@ FN(cmd_config_set)
 
 2:  // 2. Discover optional workspace (setup_open_base or verified no-tracker)
     add x0, sp, #CS_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbnz x0, 21f
     mov x9, #1
     str x9, [sp, #CS_HAS_TRK]
@@ -4249,17 +4249,10 @@ FN(cmd_config_set)
     bl SYM(db_lockable)
     cbnz x0, .ccs_not_mine
     b 24f
-21: bl SYM(setup_says_why)
-    cbz x0, 211f
-    ldr x9, [sp, #(CS_SETUP + SU_DB)]
-    cbz x9, 212f
-    add x0, sp, #CS_SETUP
-    bl SYM(setup_open_fault)        // the same again, with br's words
-    b .ccs_not_mine
-212: mov x9, #1                     // it hasn't come as far as the database: this isn't what br's start is about
-    str x9, [sp, #CS_SHUT]
-    b 24f
-211: bl SYM(tracker_missing)
+21: ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]        // br's words
+    cbnz x9, .ccs_not_mine
+    bl SYM(tracker_missing)
     cbz x0, .ccs_not_mine
 
 24: // Detect rich TTY panel mode BEFORE taking locks or mutating files
@@ -4901,7 +4894,7 @@ FN(cmd_config_delete)
 
 2:  // 2. Discover optional workspace
     add x0, x19, #CD_SETUP
-    bl SYM(setup_open_base)
+    bl SYM(setup_open_said)
     cbnz x0, 21f
     mov x9, #1
     str x9, [x19, #CD_HAS_TRK]
@@ -4918,12 +4911,10 @@ FN(cmd_config_delete)
     add x4, x19, #CD_P_PATH
     bl cf_path_join
     b 24f
-21: bl SYM(setup_says_why)
-    cbz x0, 211f
-    add x0, x19, #CD_SETUP
-    bl SYM(setup_open_fault)        // the same again, with br's words
-    b .ccd_not_mine
-211: bl SYM(tracker_missing)
+21: ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]        // br's words
+    cbnz x9, .ccd_not_mine
+    bl SYM(tracker_missing)
     cbnz x0, 24f
     // Tracker exists, but setup_open_base failed: check invalid YAML in .beads/config.yaml under --no-db
     ADDR x9, SYM(g_ctx)

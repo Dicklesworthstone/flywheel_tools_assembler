@@ -1241,9 +1241,71 @@ FN(newdb_seen_prefix)
     ret
 END(newdb_seen_prefix)
 
+// nd_abbreviated(x0 = p, x1 = n, x2 = STR *out): util/id.rs, abbreviate_prefix: the name in the letters of a prefix; one of more than six of them
+// becomes the first letters of its words, or, if it is one word, its first three letters or digits
+//   x19 out  x20 the name's letters  x21 their number  x22 the short one
+.p2align 2
+nd_abbreviated:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x2
+    bl nd_normalize_db_prefix
+    ldp x20, x21, [x19]
+    cmp x21, #6
+    b.ls 9f
+    mov x0, #80
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x9, #0                      // where
+    mov x10, #0                     // words
+    mov x11, #0                     // 1 in a word
+1:  cmp x9, x21
+    b.hs 4f
+    ldrb w12, [x20, x9]
+    add x9, x9, #1
+    sub w13, w12, #'0'
+    cmp w13, #9
+    b.ls 2f
+    sub w13, w12, #'a'
+    cmp w13, #25
+    b.ls 2f
+    mov x11, #0
+    b 1b
+2:  cbnz x11, 1b
+    mov x11, #1
+    strb w12, [x22, x10]
+    add x10, x10, #1
+    b 1b
+4:  cmp x10, #1
+    b.hi 8f
+    mov x9, #0                      // one word
+    mov x10, #0
+5:  cmp x9, x21
+    b.hs 8f
+    ldrb w12, [x20, x9]
+    add x9, x9, #1
+    sub w13, w12, #'0'
+    cmp w13, #9
+    b.ls 6f
+    sub w13, w12, #'a'
+    cmp w13, #25
+    b.hi 5b
+6:  strb w12, [x22, x10]
+    add x10, x10, #1
+    cmp x10, #3
+    b.lo 5b
+8:  cbz x10, 9f
+    stp x22, x10, [x19]
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // int64_t newdb_bootstrap_prefix(const STR *settings, const char *beads_dir, const STR *jsonl, STR *out) -> 0 or NOT_MINE.
 // The prefix that br stores in a database that it makes of a file: the one of the settings and the environment (SU_PREFIX), else what stands
-// before the last - of the file's first id whose status isn't `tombstone`, a wisp's too, else the name of the folder above beads_dir.
+// before the last - of the file's first id whose status isn't `tombstone`, a wisp's too, else the name of the folder above beads_dir, abbreviated.
 FN(newdb_bootstrap_prefix)
     stp x29, x30, [sp, #-96]!
     mov x29, sp
@@ -1295,11 +1357,13 @@ FN(newdb_bootstrap_prefix)
     b 64b
 65: add x1, x0, x1
     add x0, x0, x2
-    sub x2, x1, x0
-    mov x1, x0
-    mov x0, #0
-    mov x3, x21
-    bl nd_prefix_of
+    sub x1, x1, x0
+    stp x0, x1, [sp, #64]
+    bl SYM(k_utf8)
+    cbz x0, 7f
+    ldp x0, x1, [sp, #64]
+    mov x2, x21
+    bl nd_abbreviated
     mov x0, #0
     b 95f
 7:  ADDR x0, nd_str_br

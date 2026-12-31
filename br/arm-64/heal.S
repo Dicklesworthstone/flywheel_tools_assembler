@@ -34,6 +34,7 @@
 #define HCF_OBSERVATIONAL   4   // observational_startup (never rewrites DB or takes write locks on stale schema)
 #define HCF_NODB_WRITE      8   // no_db_jsonl_write_intent || pending_merge_mutation_gate_required
 #define HCF_STORAGE_CMD     16  // command touches DB storage at startup
+#define HCF_OLD_ONLY        32  // asks only for a database of an older schema: whatever else is wrong with one is the command's own
 
 // Probe status codes (hl_open_any_db)
 #define HP_CURRENT_19       0   // effective schema == 19 (or 0-byte DB) -> normal path
@@ -150,6 +151,7 @@
 #define HL_WAL_SIZE         1312    // u64: size of mapped -wal file (0 if absent)
 #define HL_OPENREAD_PAGE    1320    // u64: root page failing OpenRead (byte 0 == 0x00)
 #define HL_WAL_BROKEN       1328    // u64: 1 where the head of the WAL is no head
+#define HL_MIG_REFUSED      1336    // u64: 1: br refuses to migrate it, and looks whether issues.jsonl has all of it
 #define HL_SIZE             1344
 #define HL_TRIES            16      // how often it begins again if somebody else changed the tracker before the locks were taken
 
@@ -629,6 +631,8 @@ TEXT_LIT hl_k_null,        "null"
 TEXT_LIT hl_reb_1,         "br: tracker database was on schema "
 TEXT_LIT hl_reb_2,         " (this br uses 19); rebuilt it from the JSONL \342\200\224 backup at "
 TEXT_LIT hl_reb_3,         SEP_S ".br_recovery\n"
+TEXT_LIT hl_mig_2,         " (this br uses 19); migrated it in place \342\200\224 backup at "
+TEXT_LIT hl_mig_3,         "\n"
 
 // Table & column names
 TEXT_LIT hl_t_table,       "table"
@@ -1154,7 +1158,7 @@ hl_classify_cmd:
     cmp x20, #CMD_COMPLETIONS
     b.eq .Lhcc_ign
     cmp x20, #CMD_AGENTS
-    b.eq .Lhcc_ign
+    b.eq .Lhcc_agents
     cmp x20, #CMD_UPGRADE
     b.eq .Lhcc_ign
     cmp x20, #CMD_VCS_STATUS
@@ -1188,17 +1192,9 @@ hl_classify_cmd:
     ADDR x9, SYM(g_ctx)
     str x22, [x9, #CTX_FLAGS]
     cbnz x0, .Lhcc_ign
-    // If --witness, --merge, --reconcile, --reconcile-additive, --migrate-source-repo-path: handled by merge.S -> IGNORED
+    // --witness, --reconcile-additive, --migrate-source-repo-path: br doesn't open the storage for them -> IGNORED
     add x0, sp, #48
     mov w1, #OPT_WITNESS
-    bl SYM(line_flag)
-    cbnz x0, .Lhcc_ign
-    add x0, sp, #48
-    mov w1, #OPT_MERGE
-    bl SYM(line_flag)
-    cbnz x0, .Lhcc_ign
-    add x0, sp, #48
-    mov w1, #OPT_RECONCILE
     bl SYM(line_flag)
     cbnz x0, .Lhcc_ign
     add x0, sp, #48
@@ -1210,6 +1206,44 @@ hl_classify_cmd:
     bl SYM(line_flag)
     cbnz x0, .Lhcc_ign
 
+    // --merge and --reconcile: which wait for merge.S with everything but an older schema
+    add x0, sp, #48
+    mov w1, #OPT_MERGE
+    bl SYM(line_flag)
+    str x0, [sp, #80]
+    add x0, sp, #48
+    mov w1, #OPT_RECONCILE
+    bl SYM(line_flag)
+    ldr x9, [sp, #80]
+    add x9, x9, x0
+    cbz x9, 05f
+    cmp x9, #1
+    b.ne .Lhcc_ign
+    str x0, [sp, #88]
+    add x0, sp, #48
+    mov w1, #OPT_STATUS
+    bl SYM(line_flag)
+    cbnz x0, .Lhcc_ign
+    add x0, sp, #48
+    mov w1, #OPT_FLUSH_ONLY
+    bl SYM(line_flag)
+    cbnz x0, .Lhcc_ign
+    add x0, sp, #48
+    mov w1, #OPT_IMPORT_ONLY
+    bl SYM(line_flag)
+    cbnz x0, .Lhcc_ign
+    ldr x9, [sp, #88]
+    cbz x9, 03f
+    add x0, sp, #48
+    mov w1, #OPT_DRY_RUN            // it only looks
+    bl SYM(line_flag)
+    cbnz x0, .Lhcc_ign
+03: mov x21, #(HCF_STORAGE_CMD | HCF_OLD_ONLY)
+    ldr x9, [x19, #HL_NO_DB]
+    cbz x9, .Lhcc_store
+    orr x21, x21, #HCF_NODB_WRITE
+    b .Lhcc_store
+05:
     // Count --status, --flush-only, --import-only (must be exactly one mode!)
     mov x21, #0                     // cf
     add x0, sp, #48
@@ -1239,13 +1273,21 @@ hl_classify_cmd:
     // sync --flush-only: NODB_WRITE | STORAGE_CMD
     mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD)
     b .Lhcc_store
-11: // sync --import-only: NODB_WRITE (for --no-db pending-merge gate!); if !no-db, leave to import.S (IGNORED), but for a file that isn't there
+11: // sync --import-only: NODB_WRITE (for --no-db pending-merge gate!); if !no-db, all but an older schema is import.S's, but for a file that isn't there
     ldr x9, [x19, #HL_NO_DB]
     cbnz x9, 12f
     ldr x9, [x19, #HL_SU]
     ldr w9, [x9, #SU_HAS_JSONL]
-    cbnz w9, .Lhcc_ign
+    cbz w9, 12f
+    mov x21, #(HCF_STORAGE_CMD | HCF_OLD_ONLY)
+    b .Lhcc_store
 12: mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD)
+    b .Lhcc_store
+
+.Lhcc_agents:                       // --add, --remove and --update lock the tracker, and never heal it: as a write with --no-db
+    mov x9, #1
+    str x9, [x19, #HL_NO_DB]
+    mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD | HCF_OLD_ONLY)
     b .Lhcc_store
 
 .Lhcc_nonsync:
@@ -1338,8 +1380,21 @@ hl_classify_cmd:
     // Check mutating / no_db_jsonl_write_intent
     mov x0, x20
     bl SYM(setup_cmd_is_write)
-    cbz x0, .Lhcc_store
+    cbz x0, 13f
     orr x21, x21, #HCF_NODB_WRITE
+    b .Lhcc_store
+13: // config set, audit record, history prune, ..: with --no-db they change nothing beside an older schema either
+    ldr x9, [x19, #HL_NO_DB]
+    cbz x9, .Lhcc_store
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_FLAGS]
+    bl SYM(open_refused_disposition)
+    ADDR x9, SYM(g_ctx)
+    str x22, [x9, #CTX_FLAGS]
+    cmp x0, #1
+    b.ne .Lhcc_store
+    orr x21, x21, #HCF_NODB_WRITE
+    orr x21, x21, #HCF_OLD_ONLY
     b .Lhcc_store
 
 .Lhcc_ign:
@@ -8072,6 +8127,8 @@ hl_audit_stale:
     // (Unless HL_MIG_WOULD_RUN != 0, set by heal_doctor_audit to keep auditing for doctor migrate-schema heal!)
     ldr x9, [x19, #HL_MIG_WOULD_RUN]
     cbnz x9, 20f
+    ldr x9, [x19, #HL_MIG_REFUSED]
+    cbnz x9, 20f
     ldr x9, [x19, #HL_EFF_VER]
     cmp x9, #13
     b.lo 20f
@@ -8976,6 +9033,7 @@ hl_emit_nodb_unindexed_fault:
     cmp x9, #HL_WAL_HDR_SZ
     b.eq 12f
     mov x0, x19
+    mov x1, #1                      // --no-db asks nothing of the mark
     bl hl_lost_frames
     b 9f
 1:  ldp x0, x1, [x20, #SU_DB]
@@ -10416,15 +10474,128 @@ FN(heal_shm_short)
     ret
 END(heal_shm_short)
 
-// hl_lost_frames(x0 = HL_CTX *) -> nothing. An older schema, a WAL with frames, and no index for them, for a command that
-// only looks or writes with --no-db: br indexes a copy of the frames, says what is wrong with them, and otherwise it is busy.
+// hl_migrate(x0 = HL_CTX *) -> 0: the database was of schema 13 to 18, and it is migrated in place (g_notice says so); 1: it isn't one that br migrates; NOT_MINE: an error, with br's words
+.p2align 2
+hl_migrate:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR the copy of before  [sp, #48]: STR why not  [sp, #64]: the old version
+    mov x19, x0
+    ldr x9, [x19, #HL_EFF_VER]
+    cmp x9, #13
+    b.lo 1f
+    cmp x9, #18
+    b.hi 1f
+    ldr x9, [x19, #HL_WAL_UNINDEXED]
+    ldr x10, [x19, #HL_HAS_TORN_WAL]
+    orr x9, x9, x10
+    cbnz x9, 1f
+    ldr x9, [x19, #HL_CMD_ID]
+    cmp x9, #CMD_INFO               // it lists what a migration leaves behind, and br leaves other files than the port
+    b.eq 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [sp, #48]
+    ldr x0, [x19, #HL_SU]
+    mov x1, #0
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl SYM(doc_migrate_startup)
+    cbz x0, 2f
+    cmn x0, #1
+    b.eq 1f
+    cmp x0, #1
+    b.ne 3f
+    str x0, [x19, #HL_MIG_REFUSED]
+1:  mov x0, #1
+    b 9f
+2:  ADDR x9, SYM(g_notice)
+    ldp x0, x1, [x9]
+    cbz x1, 21f
+    bl SYM(out_bytes)
+21: HL_PUT hl_reb_1
+    ldr x0, [sp, #64]
+    bl SYM(out_u64)
+    HL_PUT hl_mig_2
+    ldp x0, x1, [sp, #32]
+    bl SYM(out_bytes)
+    HL_PUT hl_mig_3
+    mov x0, x20
+    ADDR x1, SYM(g_notice)
+    bl SYM(out_taken)
+    bl SYM(changes_done)            // the new database is whole: the command may begin again on it
+    mov x0, #0
+    b 9f
+3:  sub x0, x0, #0x100
+    mov x1, x20
+    bl SYM(fault_keep)
+    mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// hl_observable(x0 = HL_CTX *) -> 0: the older schema opens for a command that only looks (`sync --status`, `sync --reconcile --dry-run`, lists that mustn't import); NOT_MINE: it
+// doesn't, with br's words if they are known
+.p2align 2
+hl_observable:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    // If unindexed WAL has committed frames (> 0), observational read-only open hits BusyRecovery (NOT_MINE).
+    // If unindexed WAL has 0 frames (32B header-only), fsqlite reloads sqlite_master first: emit exact diag if malformed, else NOT_MINE!
+    ldr x9, [x19, #HL_WAL_UNINDEXED]
+    cbz x9, 5f
+    ldr x10, [x19, #HL_WAL_SIZE]
+    cmp x10, #HL_WAL_HDR_SZ
+    b.eq 5f
+    bl hl_fast_open_disabled
+    cbnz x0, 9f
+    ldr x9, [x19, #HL_SU]
+    ldp x0, x1, [x9, #SU_DB]
+    bl SYM(wal_marked)
+    mov x1, x0
+    mov x0, x19
+    bl hl_lost_frames
+    b 9f
+5:  add x0, x19, #HL_DB
+    add x1, x19, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cbz x0, 6f
+    cmp x0, #1
+    b.ne 9f
+    mov x0, x19
+    bl hl_emit_schema_diag_fault
+    b 9f
+6:  ldr x9, [x19, #HL_WAL_UNINDEXED]
+    cbz x9, 7f
+    ldr x9, [x19, #HL_SU]
+    ldp x0, x1, [x9, #SU_DB]
+    bl SYM(wal_marked)
+    cbz x0, 9f
+    mov x0, x19
+    bl hl_emit_obs_unindexed_fault
+    b 9f
+7:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// hl_lost_frames(x0 = HL_CTX *, x1 = has the engine marked this database) -> nothing. An older schema, a WAL with frames, and no index for them, for a command that
+// only looks or writes with --no-db: br indexes a copy of the frames, says what is wrong with them or with the schema, and otherwise it is busy. Without the mark
+// the engine first repairs that copy, and says so: that is left out, and only what it says before it comes to that is answered.
 .p2align 2
 hl_lost_frames:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32]: what is wrong, [sp, #48]: the length of the output before
+    // [sp, #32]: what is wrong, [sp, #48]: the engine's mark
     mov x19, x0
+    str x1, [sp, #48]
     ldr x9, [x19, #HL_EMIT_FAULT]
     cbz x9, 9f
     add x0, x19, #HL_DB
@@ -10438,6 +10609,8 @@ hl_lost_frames:
     b 9f
 1:  ldr x9, [x19, #HL_NO_DB]
     cbz x9, 2f
+    ldr x9, [sp, #48]
+    cbz x9, 9f
     ldr x0, [x19, #HL_SU]
     mov x1, #(4 | 32)               // REFUSE_BUSY | REFUSE_FAULT
     mov x2, #0
@@ -10446,7 +10619,14 @@ hl_lost_frames:
 2:  add x0, x19, #HL_DB
     add x1, x19, #HL_DIAG_ERR
     bl hl_validate_old_schema_diag
-    cbnz x0, 9f
+    cbz x0, 3f
+    cmp x0, #1
+    b.ne 9f
+    mov x0, x19
+    bl hl_emit_schema_diag_fault
+    b 9f
+3:  ldr x9, [sp, #48]
+    cbz x9, 9f
     ldr x0, [x19, #HL_SU]
     mov x1, #HOLD_TWO
     bl hl_touch_locks
@@ -10880,7 +11060,10 @@ FN(heal_startup)
 1:  // Probe DB (handles schema 0..20+, WAL, unindexed WAL, SHM, loose ns sidecars)
     mov x0, x21
     bl hl_open_any_db
-    cmp x0, #HP_CURRENT_19
+    tbz x22, #5, 103f               // HCF_OLD_ONLY
+    cmp x0, #HP_STALE
+    b.ne .Lhs_ok
+103: cmp x0, #HP_CURRENT_19
     b.eq .Lhs_v19_dup
     cmp x0, #HP_UNHANDLED
     b.ne 104f
@@ -11046,39 +11229,10 @@ FN(heal_startup)
 3:  // ---- Branch 3: !no_db && HP_STALE (hdr_ver < 19 && eff_ver < 19 && !loose_ns) ----
     // 3a. Observational startup (sync --status, or ro_fast && --no-auto-import && --no-auto-flush)
     tbz x22, #2, 4f                 // HCF_OBSERVATIONAL
-    // If unindexed WAL has committed frames (> 0), observational read-only open hits BusyRecovery (NOT_MINE).
-    // If unindexed WAL has 0 frames (32B header-only), fsqlite reloads sqlite_master first: emit exact diag if malformed, else NOT_MINE!
-    ldr x9, [x21, #HL_WAL_UNINDEXED]
-    cbz x9, 305f
-    ldr x10, [x21, #HL_WAL_SIZE]
-    cmp x10, #HL_WAL_HDR_SZ
-    b.eq 305f
-    bl hl_fast_open_disabled
+    mov x0, x21
+    bl hl_observable
     cbnz x0, .Lhs_nm
-    ldp x0, x1, [x19, #SU_DB]
-    bl SYM(wal_marked)
-    cbz x0, .Lhs_nm
-    mov x0, x21
-    bl hl_lost_frames
-    b .Lhs_nm
-305: add x0, x21, #HL_DB
-    add x1, x21, #HL_DIAG_ERR
-    bl hl_validate_old_schema_diag
-    cbz x0, 306f
-    cmp x0, #1
-    b.ne .Lhs_nm
-    mov x0, x21
-    bl hl_emit_schema_diag_fault
-    b .Lhs_nm
-306: ldr x9, [x21, #HL_WAL_UNINDEXED]
-    cbz x9, 307f
-    ldp x0, x1, [x19, #SU_DB]
-    bl SYM(wal_marked)
-    cbz x0, .Lhs_nm
-    mov x0, x21
-    bl hl_emit_obs_unindexed_fault
-    b .Lhs_nm
-307: // ZERO locks acquired! Emit exact observational warning into g_notice and fall back to --no-db!
+    // ZERO locks acquired! Emit exact observational warning into g_notice and fall back to --no-db!
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
     HL_PUT hl_obs_1
@@ -11096,7 +11250,11 @@ FN(heal_startup)
     mov x0, #1                      // fallback to --no-db!
     b .Lhs_ret
 
-4:  // 3b. Ordinary command on stale schema: run COMPLETE audit in memory BEFORE taking any locks!
+4:  // 3b. Ordinary command on stale schema: br migrates it. Where it doesn't: run COMPLETE audit in memory BEFORE taking any locks!
+    mov x0, x21
+    bl hl_migrate
+    cbz x0, .Lhs_retry
+    tbnz x0, #63, .Lhs_nm
     mov x0, x21
     bl hl_audit_stale
     cbnz x0, 400f
@@ -11449,7 +11607,7 @@ FN(heal_on_dir_fail)
 END(heal_on_dir_fail)
 
 // int64_t heal_observed(SETUP *su, uint32_t *found) -> 0: the database has the older schema *found and opens; NOT_MINE. For a command that never upgrades it. Takes no
-// lock, says nothing
+// lock. Where it doesn't open, br's words are kept, if they are known
 FN(heal_observed)
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -11470,8 +11628,13 @@ FN(heal_observed)
     bl hl_open_any_db
     cmp x0, #HP_STALE
     b.ne 9f
-    ldr x9, [x21, #HL_WAL_UNINDEXED]
-    cbnz x9, 9f
+    mov x9, #1
+    str x9, [x21, #HL_EMIT_FAULT]
+    mov x9, #2                      // HCF_RO_FAST
+    str x9, [x21, #HL_CF]
+    mov x0, x21
+    bl hl_observable
+    cbnz x0, 9f
     add x0, x21, #HL_DB
     bl hl_validate_old_schema
     cbnz x0, 9f
@@ -11485,6 +11648,43 @@ FN(heal_observed)
     ldp x29, x30, [sp], #48
     ret
 END(heal_observed)
+
+// int64_t heal_engine_says(SETUP *su, STR *said) -> 1: the engine can't look into the database before somebody makes the index of its WAL anew; 2: it can't open such a
+// schema, and `said` is why; 0: neither, as far as it is known. For who opens the database itself, of whatever schema, and only looks
+FN(heal_engine_says)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, #HL_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    str x19, [x21, #HL_SU]
+    mov x9, #1                      // an index that doesn't fit counts as none
+    str x9, [x21, #HL_NO_DB]
+    mov x0, x21
+    bl hl_open_any_db
+    cmp x0, #HP_UNHANDLED
+    b.eq 8f
+    ldr x9, [x21, #HL_WAL_UNINDEXED]
+    cbnz x9, 1f
+    add x0, x21, #HL_DB
+    mov x1, x20
+    bl hl_validate_old_schema_diag
+    cmp x0, #1
+    b.ne 8f
+    mov x0, #2
+    b 9f
+1:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(heal_engine_says)
 
 // hl_any_master_cb(x0=DB_ROW*, x1=DB *db) -> 0 ok, NOT_MINE corrupt
 // Populates DB_ROOT_* table rootpages for any schema version (used by heal_open_any_schema).

@@ -772,6 +772,106 @@ dw_settings_said:
     ldp x29, x30, [sp], #32
     ret
 
+// dw_engine_refuses(x0 = SETUP *) -> 0, or the status with br's error out: the engine can't open the database
+dw_engine_refuses:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR why
+    mov x19, x0
+    add x1, sp, #32
+    bl SYM(heal_engine_says)
+    cbz x0, 9f
+    mov x20, x0
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl dw_touch_locks
+    cmp x20, #1
+    b.ne 1f
+    bl SYM(error_database_busy_recovery)
+    b 9f
+1:  ldp x0, x1, [sp, #32]
+    bl SYM(error_database)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_jsonl_place(x0 = DW_PREP *, x1 = the name in metadata.json, x2 = its length, or 0): SU_JSONL as br finds the file. 0, or NOT_MINE for heal, the only one that reads it, where
+// it may lie elsewhere
+dw_jsonl_place:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ADDR x0, dw_env_jsonl
+    bl dw_env_nonempty
+    cbnz x0, 7f
+    cbz x20, 3f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, dw_s_issues_jsonl
+    bl dw_str_eq_c
+    cbnz x0, 3f
+    mov x0, x20
+    mov x1, x21
+    bl SYM(jsonl_excluded)
+    cbnz x0, 3f
+    ldrb w9, [x20]
+    cmp w9, #'/'
+    b.eq 7f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, dw_s_dotdot
+    bl dw_contains_c
+    cbnz x0, 7f
+    ldp x0, x1, [x19, #(DWP_SU + SU_DIR)]
+    mov x2, x20
+    mov x3, x21
+    add x4, x19, #(DWP_SU + SU_JSONL)
+    bl dw_join_path
+    b 8f
+3:  add x0, x19, #(DWP_SU + SU_DIR)
+    ADDR x1, dw_s_issues_jsonl
+    add x2, x19, #(DWP_SU + SU_JSONL)
+    bl dw_join_c
+    ldr x0, [x19, #(DWP_SU + SU_JSONL)]
+    bl dw_stat_is_reg
+    cbnz x0, 8f
+    add x0, x19, #(DWP_SU + SU_DIR)
+    ADDR x1, dw_s_beads_jsonl
+    add x2, sp, #48
+    bl dw_join_c
+    ldr x0, [sp, #48]
+    bl dw_stat_is_reg
+    cbz x0, 8f
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [x19, #(DWP_SU + SU_JSONL)]
+    b 8f
+7:  add x0, x19, #(DWP_SU + SU_DIR)
+    ADDR x1, dw_s_issues_jsonl
+    add x2, x19, #(DWP_SU + SU_JSONL)
+    bl dw_join_c
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
+    b.ne 8f
+    mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+RODATA
+dw_env_jsonl:       .asciz "BEADS_JSONL="
+dw_s_beads_jsonl:   .asciz "beads.jsonl"
+dw_s_dotdot:        .asciz ".."
+TEXT
+.p2align 2
+
 // dw_prepare_migrate_plan(x0=cli_db_or_0, x1=DW_PREP *out) -> 0 ok, >0 emitted error status, NOT_MINE
 // Read-only preparation matching examining.rt::prepare_for_migrate_plan. Acquires NO locks.
 dw_prepare_migrate_plan:
@@ -878,11 +978,10 @@ dw_prepare_migrate_plan:
     add x4, x20, #(DWP_SU + SU_DB)
     bl dw_join_path
 
-6:  // jsonl_path = beads_dir/issues.jsonl
-    add x0, x20, #(DWP_SU + SU_DIR)
-    ADDR x1, dw_s_issues_jsonl
-    add x2, x20, #(DWP_SU + SU_JSONL)
-    bl dw_join_c
+6:  mov x0, x20
+    ldp x1, x2, [sp, #(112 + MI_JL_P)]
+    bl dw_jsonl_place
+    cbnz x0, 97f
 
     // Populate SU_HAS_DB, DWP_DB_EXISTS, SU_HAS_JSONL
     ldr x0, [x20, #(DWP_SU + SU_DB)]
@@ -1117,7 +1216,7 @@ dw_build_v13_18_missing_msg:
     ldp x29, x30, [sp], #80
     ret
 
-// dw_check_v13_18_refusal(x0=DOCTOR_DB*, x1=STR* reason_out) -> 1 if refused, 0 if eligible
+// dw_check_v13_18_refusal(x0=DOCTOR_DB*, x1=STR* reason_out) -> 1 if a table is missing that br asks for first, else 0
 dw_check_v13_18_refusal:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -1150,61 +1249,7 @@ dw_check_v13_18_refusal:
     mov x0, #1
     b 10f
 
-2:  // 2. Walk DDB_SCHEMAS for dependencies 2-col PK and 6 non-autoindex indexes
-    ldr x21, [x19, #DDB_SCHEMAS]
-    ldr x22, [x19, #DDB_NSCHEMAS]
-    mov x23, #0                     // i
-    mov x24, #0                     // dep_sql_ok
-    mov x25, #0                     // dep_idx_cnt
-3:  cmp x23, x22
-    b.hs 4f
-    mov x9, #DS_SIZE
-    madd x26, x23, x9, x21
-    ldp x0, x1, [x26, #DS_TYPE_P]
-    ADDR x2, dw_s_table
-    bl dw_str_eq_c
-    cbz x0, 35f
-    ldp x0, x1, [x26, #DS_NAME_P]
-    ADDR x2, dw_s_dependencies
-    bl dw_str_eq_c
-    cbz x0, 39f
-    ldp x0, x1, [x26, #DS_SQL_P]
-    cbz x0, 39f
-    ADDR x2, dw_s_pk2
-    bl dw_contains_c
-    cbz x0, 39f
-    ldp x0, x1, [x26, #DS_SQL_P]
-    ADDR x2, dw_s_pk3
-    bl dw_contains_c
-    cbnz x0, 39f
-    mov x24, #1
-    b 39f
-35: ldp x0, x1, [x26, #DS_TYPE_P]
-    ADDR x2, dw_s_index
-    bl dw_str_eq_c
-    cbz x0, 39f
-    ldp x0, x1, [x26, #DS_TBL_P]
-    ADDR x2, dw_s_dependencies
-    bl dw_str_eq_c
-    cbz x0, 39f
-    ldp x0, x1, [x26, #DS_NAME_P]
-    ADDR x2, dw_s_auto_pfx
-    bl dw_starts_with_c
-    cbnz x0, 39f
-    add x25, x25, #1
-39: add x23, x23, #1
-    b 3b
-
-4:  cbz x24, 5f
-    cmp x25, #6
-    b.ne 5f
-    mov x0, #0
-    b 10f
-5:  ADDR x0, dw_s_v13_bad_deps
-    bl dw_c_len
-    ADDR x9, dw_s_v13_bad_deps
-    stp x9, x0, [x20]
-    mov x0, #1
+2:  mov x0, #0                      // the rest is dw_mig_shape's
 10: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -1754,7 +1799,10 @@ FN(doc_run_migrate_plan)
     bl SYM(error_database_not_found)
     b 99f
 
-1:  // Open and walk DB
+1:  add x0, sp, #(96 + DWP_SU)
+    bl dw_engine_refuses
+    cbnz x0, 99f
+    // Open and walk DB
     ldr x0, [sp, #(96 + DWP_SU + SU_DB)]
     add x1, sp, #256
     bl SYM(ddb_open_walk)
@@ -3652,7 +3700,10 @@ FN(doc_run_migrate_heal)
     bl dw_heal_not_needed
     b 99f
 
-2:  // For live heal on v13..18, try reviewed in-place migration FIRST (GH #551)!
+2:  add x0, sp, #(96 + DWP_SU)
+    bl dw_engine_refuses
+    cbnz x0, 99f
+    // For live heal on v13..18, try reviewed in-place migration FIRST (GH #551)!
     add x11, sp, #512
     stp xzr, xzr, [x11]             // fallback_reason = empty
     cbnz x20, 29f                   // dry_run -> go to audit
@@ -3750,19 +3801,17 @@ FN(doc_run_migrate_heal)
     ldr x9, [sp, #520]
     cbnz x9, 4f                     // already have fallback_reason from reviewed migration attempt
     ldr x9, [sp, #(256 + HI_V13_18_REF)]
-    cbz x9, 97f                     // genuine un-handled v13..18 live heal -> NOT_MINE
     cmp x9, #1
-    b.ne 35f
+    b.eq 31f
+    cbnz x21, 97f                   // --discard-db-only: br says why the migration isn't possible, and that isn't known
+    ldr x9, [sp, #(256 + HI_ORPH_DEP)]
+    cbz x9, 97f
+    b 4f                            // it is refused below, whatever that was
+31:
     mov x0, x23
     ldp x1, x2, [sp, #(256 + HI_REF_TBL)]
     add x3, sp, #512
     bl dw_build_v13_18_missing_msg
-    b 4f
-35: ADDR x0, dw_s_v13_bad_deps
-    bl dw_c_len
-    ADDR x9, dw_s_v13_bad_deps
-    add x11, sp, #512
-    stp x9, x0, [x11]
 
 4:  // Handle audit_rc == 2 (fatal audit error)
     cmp x24, #2
@@ -4034,6 +4083,9 @@ FN(doc_run_migrate_apply)
 
 2:  ldr x9, [sp, #(48 + DWP_DB_EXISTS)]
     cbz x9, 97f
+    add x0, sp, #(48 + DWP_SU)
+    bl dw_engine_refuses
+    cbnz x0, 99f
     ldr x0, [sp, #(48 + DWP_SU + SU_DB)]
     add x1, sp, #208
     bl SYM(ddb_open_walk)
@@ -19291,15 +19343,13 @@ dw_logical_witness:
     mov x1, #LW_SIZE
     bl dw_memzero
 
-    ldr w9, [x19, #DDB_FLAGS]
-    tst w9, #DDB_F_CLEAN
-    b.eq 97f
+    mov x0, x19
+    add x1, x20, #LW_IC_P
+    bl dw_mig_integrity
+    cbnz x0, 97f
     ldr w9, [x19, #DDB_EFF_UVER]
     uxtw x9, w9
     str x9, [x20, #LW_UVER]
-    ADDR x9, dw_sm_s_ok
-    mov x10, #2
-    stp x9, x10, [x20, #LW_IC_P]
 
     mov x0, x19
     ADDR x1, dw_s_issues
@@ -19992,106 +20042,649 @@ dw_emit_forecast_json:
     ldp x29, x30, [sp], #48
     ret
 
-// dw_mig_verify_v13_18_canonical(x0=DDB*, x1=from_ver, x2=STR* reason_out) -> 0 ok, 1 refused, -1 NOT_MINE
-dw_mig_verify_v13_18_canonical:
-    stp x29, x30, [sp, #-96]!
+// dw_shape_skip(x0=STR *text, x1=cstr) -> 1 and the text goes on behind it, if it begins with it. 0 otherwise
+dw_shape_skip:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    mov x2, x1
+    ldp x0, x1, [x19]
+    bl dw_starts_with_c
+    cbz x0, 9f
+    mov x0, x20
+    bl dw_c_len
+    ldp x9, x10, [x19]
+    add x9, x9, x0
+    sub x10, x10, x0
+    stp x9, x10, [x19]
+    mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+#define SH_NAME 0
+#define SH_TBL 8
+#define SH_HASH 16
+#define SH_UNIQUE 24
+#define SH_FROM 25
+#define SH_TO 26
+#define SH_SIZE 32
+// what is known of a row of sqlite_master
+#define SR_FP 0                         // STR: its definition's words, behind "create table"
+#define SR_KIND 16                      // 0 as br's releases made it, 1 only the name is br's, 2 somebody else's, 3 as they made it for another schema
+#define SR_SIZE 24
+
+// dw_shape_row(x0=const DDB_SCHEMA *, x1=schema version, x2=SR *out) -> its number in dw_shapes, or -1
+dw_shape_row:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    str xzr, [x21, #SR_KIND]
+    ldp x0, x1, [x19, #DS_SQL_P]
+    cbz x1, 8f                      // the engine makes it itself, for its table
+    mov x9, #2
+    str x9, [x21, #SR_KIND]
+    mov x2, x21
+    bl dw_ddl_token_fingerprint
+    mov x0, x21
+    ADDR x1, dw_sh_create
+    bl dw_shape_skip
+    cbz x0, 8f
+    mov x0, x21
+    ADDR x1, dw_sh_unique
+    bl dw_shape_skip
+    mov x25, x0
+    ldp x0, x1, [x19, #DS_TYPE_P]
+    ADDR x2, dw_s_index
+    bl dw_str_eq_c
+    mov x22, x0
+    mov x0, x21
+    ADDR x1, dw_sh_table
+    cbz x22, 1f
+    ADDR x1, dw_sh_index
+1:  bl dw_shape_skip
+    cbz x0, 8f
+    mov x0, x21
+    ADDR x1, dw_sh_ifnot
+    bl dw_shape_skip
+    ADDR x23, dw_shapes
+    mov x24, #0
+2:  ldr x2, [x23, #SH_NAME]
+    cbz x2, 8f
+    ldr x9, [x23, #SH_TBL]
+    cmp x9, #0
+    cset x9, ne
+    cmp x9, x22
+    b.ne 5f
+    ldp x0, x1, [x19, #DS_NAME_P]
+    bl dw_str_eq_c
+    cbz x0, 5f
+    cbz x22, 3f
+    ldp x0, x1, [x19, #DS_TBL_P]
+    ldr x2, [x23, #SH_TBL]
+    bl dw_str_eq_c
+    cbz x0, 8f
+3:  ldr x9, [x21, #SR_KIND]
+    cmp x9, #3
+    b.eq 31f
+    mov x9, #1
+    str x9, [x21, #SR_KIND]
+31: ldrb w9, [x23, #SH_UNIQUE]
+    cmp x25, x9
+    b.ne 5f
+    ldp x0, x1, [x21, #SR_FP]
+    bl dw_sha256_hex
+    mov x1, #64
+    ldr x2, [x23, #SH_HASH]
+    mov x3, #64
+    bl dw_str_eq
+    cbz x0, 5f
+    mov x9, #3
+    str x9, [x21, #SR_KIND]
+    ldrb w9, [x23, #SH_FROM]
+    cmp x20, x9
+    b.lo 5f
+    ldrb w9, [x23, #SH_TO]
+    cmp x20, x9
+    b.hi 5f
+    str xzr, [x21, #SR_KIND]
+    mov x0, x24
+    b 9f
+5:  add x23, x23, #SH_SIZE
+    add x24, x24, #1
+    b 2b
+8:  mov x0, #-1
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_mig_shape(x0=DDB *, x1=schema version 13..18, x2=STR *reason) -> 0: each table and each index is as br's releases made them; 1: br refuses it, and says `reason`; 2: br refuses it, but
+// which table it names isn't known (and reason is empty); NOT_MINE: somebody else changed the schema, and what br makes of that isn't known
+//   x19 ddb  x20 version  x21 reason  x22 row  x23 how many are left  x24 SR *  x25 the seen ones, a bit each  x26 br's table  x27 its flags: 1 there, 2 br refuses it, 4 its definition isn't known
+//   x28 a table before it isn't known
+dw_mig_shape:
+    stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..95]: tmp cols/intpk
+    stp x27, x28, [sp, #80]
+    // [sp, #96]: SR *all  [sp, #104]: DVEC
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    stp xzr, xzr, [x21]
+    ldr x23, [x19, #DDB_NSCHEMAS]
+    cbz x23, 97f
+    mov x9, #SR_SIZE
+    mul x0, x23, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #96]
+    mov x24, x0
+    ldr x22, [x19, #DDB_SCHEMAS]
+    mov x25, #0
+1:  ldp x0, x1, [x22, #DS_TYPE_P]
+    ADDR x2, dw_s_table
+    bl dw_str_eq_c
+    cbnz x0, 2f
+    ldp x0, x1, [x22, #DS_TYPE_P]
+    ADDR x2, dw_s_index
+    bl dw_str_eq_c
+    cbz x0, 97f                     // a trigger or a view
+2:  mov x0, x22
+    mov x1, x20
+    mov x2, x24
+    bl dw_shape_row
+    tbnz x0, #63, 3f
+    mov x9, #1
+    lsl x9, x9, x0
+    orr x25, x25, x9
+3:  add x22, x22, #DS_SIZE
+    add x24, x24, #SR_SIZE
+    sub x23, x23, #1
+    cbnz x23, 1b
+
+    // what br asks of its core tables: their definition, and that it knows each index by name
+    mov x28, #0
+    ADDR x26, dw_shape_core
+10: ldr x9, [x26]
+    cbz x9, 30f
+    ldr x22, [x19, #DDB_SCHEMAS]
+    ldr x23, [x19, #DDB_NSCHEMAS]
+    ldr x24, [sp, #96]
+    mov x27, #0
+11: ldp x0, x1, [x22, #DS_TBL_P]
+    ldr x2, [x26]
+    bl dw_str_eq_c
+    cbz x0, 15f
+    ldp x0, x1, [x22, #DS_TYPE_P]
+    ADDR x2, dw_s_table
+    bl dw_str_eq_c
+    ldr x9, [x24, #SR_KIND]
+    cbnz x0, 12f
+    cmp x9, #2
+    b.ne 15f
+    orr x27, x27, #2
+    b 15f
+12: orr x27, x27, #1
+    cbz x9, 15f
+    orr x27, x27, #4
+    cmp x9, #3
+    b.ne 13f
+    orr x27, x27, #2
+    b 15f
+13:
+    ldr x9, [x26, #8]
+    cbz x9, 15f
+    ldp x0, x1, [x24, #SR_FP]
+    cbz x1, 15f
+    ADDR x2, dw_sh_refs
+    bl dw_contains_c
+    cbnz x0, 15f
+    orr x27, x27, #2                // it belongs to an issue and doesn't say so
+15: add x22, x22, #DS_SIZE
+    add x24, x24, #SR_SIZE
+    sub x23, x23, #1
+    cbnz x23, 11b
+    tbz x27, #0, 97f
+    tbnz x27, #1, 20f
+    tbz x27, #2, 16f
+    mov x28, #1
+16: add x26, x26, #16
+    b 10b
+20: cmp x20, #15
+    b.eq 97f                        // br converts one older shape of that schema
+    mov x0, #2
+    cbnz x28, 99f
+    add x0, sp, #104
+    mov x1, #400
+    bl SYM(doc_sb_init)
+    add x0, sp, #104
+    ADDR x1, dw_sh_w1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    ldr x1, [x26]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    ADDR x1, dw_sh_w2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #104
+    mov x1, x21
+    bl dw_sb_to_str
+    mov x0, #1
+    b 99f
+
+30: // nothing that br refuses. Is it exactly a release's?
+    cbnz x28, 97f
+    ldr x23, [x19, #DDB_NSCHEMAS]
+    ldr x24, [sp, #96]
+31: ldr x9, [x24, #SR_KIND]
+    cbnz x9, 97f
+    add x24, x24, #SR_SIZE
+    sub x23, x23, #1
+    cbnz x23, 31b
+    ADDR x9, dw_shapes
+    mov x10, #1
+32: ldr x11, [x9, #SH_NAME]
+    cbz x11, 35f
+    ldrb w11, [x9, #SH_FROM]
+    cmp x20, x11
+    b.lo 33f
+    ldrb w11, [x9, #SH_TO]
+    cmp x20, x11
+    b.hi 33f
+    tst x25, x10
+    b.ne 33f
+    ldr x11, [x9, #SH_TBL]
+    cbz x11, 97f                    // a table isn't there. An index is made anew
+33: lsl x10, x10, #1
+    add x9, x9, #SH_SIZE
+    b 32b
+35: cmp x20, #18
+    b.hs 37f
+    ldr x22, [x19, #DDB_SCHEMAS]
+36: ldp x0, x1, [x22, #DS_NAME_P]
+    ADDR x2, dw_s_issues
+    bl dw_str_eq_c
+    mov x9, x0
+    mov x0, x22
+    add x22, x22, #DS_SIZE
+    cbz x9, 36b                     // it is there
+    add x0, x0, #DS_SQL_P
+    add x1, sp, #104
+    bl dw_mig_add_column
+    cbnz x0, 97f
+37: mov x0, #0
+    b 99f
+97: mov x0, #NOT_MINE
+99: ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #128
+    ret
+
+// uint64_t schema_row_known(const DB_VAL vals[5]): 1 if that row of sqlite_master says what br's releases say for today's schema, in whatever spacing
+FN(schema_row_known)
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    // [sp, #16]: DDB_SCHEMA  [sp, #96]: SR
+    ldr x9, [x0, #(4 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x9, x10, [x0, #(0 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #(16 + DS_TYPE_P)]
+    ldp x9, x10, [x0, #(1 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #(16 + DS_NAME_P)]
+    ldp x9, x10, [x0, #(2 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #(16 + DS_TBL_P)]
+    ldp x9, x10, [x0, #(4 * DV_SIZE + DV_PTR)]
+    stp x9, x10, [sp, #(16 + DS_SQL_P)]
+    cbz x10, 8f
+    add x0, sp, #16
+    mov x1, #19
+    add x2, sp, #96
+    bl dw_shape_row
+    tbnz x0, #63, 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #128
+    ret
+END(schema_row_known)
+
+// dw_mig_add_column(x0=const STR *sql, x1=STR *out) -> 0: the definition of `issues` with today's last column, where br's engine puts it: behind the last one. NOT_MINE: it isn't found
+dw_mig_add_column:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldp x19, x20, [x0]
+    mov x21, x1
+    mov x22, x20
+1:  cbz x22, 8f
+    sub x22, x22, #1
+    add x0, x19, x22
+    sub x1, x20, x22
+    ADDR x2, dw_sh_ac
+    bl dw_starts_with_c
+    cbz x0, 1b
+    add x22, x22, #18               // to the comma
+    add x0, x20, #64
+    bl SYM(arena_alloc)
+    str x0, [x21]
+    mov x1, x19
+    mov x2, x22
+    bl dw_memcpy
+    ADDR x0, dw_sh_prereq
+    bl dw_c_len
+    str x0, [sp, #48]
+    mov x2, x0
+    ldr x0, [x21]
+    add x0, x0, x22
+    ADDR x1, dw_sh_prereq
+    bl dw_memcpy
+    ldr x9, [sp, #48]
+    ldr x0, [x21]
+    add x0, x0, x22
+    add x0, x0, x9
+    add x1, x19, x22
+    sub x2, x20, x22
+    add x10, x20, x9
+    str x10, [x21, #8]
+    bl dw_memcpy
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_mig_put_text(x0=PAGER *, x1, x2: a table's name, x3, x4: the words that define it) -> 0 or NOT_MINE
+dw_mig_put_text:
+    sub sp, sp, #224
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64]: DB_VAL[5]  [sp, #184]: STR record  [sp, #200]: its rowid
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    add x3, sp, #200
+    bl dw_pager_find_root_rowid
+    uxtw x0, w0
+    cbz x0, 8f
+    mov x9, #DB_VAL_INT
+    str x9, [sp, #(64 + 3 * DV_SIZE + DV_TYPE)]
+    str x0, [sp, #(64 + 3 * DV_SIZE + DV_INT)]
+    mov x9, #DB_VAL_TEXT
+    str x9, [sp, #(64 + 0 * DV_SIZE + DV_TYPE)]
+    str x9, [sp, #(64 + 1 * DV_SIZE + DV_TYPE)]
+    str x9, [sp, #(64 + 2 * DV_SIZE + DV_TYPE)]
+    str x9, [sp, #(64 + 4 * DV_SIZE + DV_TYPE)]
+    add x0, sp, #64
+    ADDR x9, dw_s_table
+    mov x10, #5
+    stp x9, x10, [x0, #(0 * DV_SIZE + DV_PTR)]
+    stp x20, x21, [x0, #(1 * DV_SIZE + DV_PTR)]
+    stp x20, x21, [x0, #(2 * DV_SIZE + DV_PTR)]
+    stp x22, x23, [x0, #(4 * DV_SIZE + DV_PTR)]
+    mov x1, #5
+    add x2, sp, #184
+    bl SYM(record_make)
+    mov x0, x19
+    mov w1, #1
+    ldr x2, [sp, #200]
+    add x3, sp, #184
+    bl SYM(table_put)
+    cbz x0, 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #224
+    ret
+
+// dw_mig_keep_texts(x0=PAGER *new, x1=DDB *old, x2=old version) -> 0 or NOT_MINE: the new database's tables get the words that define them in the old one, and those that the migration makes
+// get its own (dw_mig_made)
+dw_mig_keep_texts:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64]: STR sql
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x22, [x20, #DDB_SCHEMAS]
+    ldr x23, [x20, #DDB_NSCHEMAS]
+1:  cbz x23, 7f
+    ldp x0, x1, [x22, #DS_TYPE_P]
+    ADDR x2, dw_s_table
+    bl dw_str_eq_c
+    cbz x0, 6f
+    ldp x9, x10, [x22, #DS_SQL_P]
+    cbz x10, 6f
+    stp x9, x10, [sp, #64]
+    ldp x0, x1, [x22, #DS_NAME_P]
+    ADDR x2, dw_s_dependencies
+    bl dw_str_eq_c
+    cbnz x0, 6f
+    cmp x21, #18
+    b.hs 2f
+    ldp x0, x1, [x22, #DS_NAME_P]
+    ADDR x2, dw_s_issues
+    bl dw_str_eq_c
+    cbz x0, 2f
+    add x0, x22, #DS_SQL_P
+    add x1, sp, #64
+    bl dw_mig_add_column
+    cbnz x0, 8f
+2:  mov x0, x19
+    ldp x1, x2, [x22, #DS_NAME_P]
+    ldp x3, x4, [sp, #64]
+    bl dw_mig_put_text
+    cbnz x0, 8f
+6:  add x22, x22, #DS_SIZE
+    sub x23, x23, #1
+    b 1b
+7:  ADDR x22, dw_mig_made
+71: ldr x0, [x22]
+    cbz x0, 79f
+    ldr x9, [x22, #16]
+    cmp x21, x9
+    b.hi 72f
+    bl dw_c_len
+    str x0, [sp, #64]
+    ldr x0, [x22, #8]
+    bl dw_c_len
+    mov x4, x0
+    ldr x3, [x22, #8]
+    ldr x2, [sp, #64]
+    ldr x1, [x22]
+    mov x0, x19
+    bl dw_mig_put_text
+    cbnz x0, 8f
+72: add x22, x22, #24
+    b 71b
+79: mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_mig_gone(x0=DDB *, x1=schema version, x2=1: of the tables whose shape the migration itself asks for, 0: of the others) -> how many indexes that the releases of that version made aren't
+// there. Those of `dependencies` don't count: that table is made anew
+//   x19 rows  x20 version  x21 x2  x22 SH *  x23 the sum  x24, x25 rows, how many
+dw_mig_gone:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x23, #0
+    ADDR x22, dw_shapes
+1:  ldr x9, [x22, #SH_NAME]
+    cbz x9, 9f
+    ldr x10, [x22, #SH_TBL]
+    cbz x10, 5f
+    ldrb w9, [x22, #SH_FROM]
+    cmp x20, x9
+    b.lo 5f
+    ldrb w9, [x22, #SH_TO]
+    cmp x20, x9
+    b.hi 5f
+    ADDR x9, dw_sh_n8
+    cmp x10, x9
+    b.eq 5f
+    mov x11, #1
+    ADDR x9, dw_sh_n1
+    cmp x10, x9
+    b.eq 2f
+    ADDR x9, dw_sh_n2
+    cmp x10, x9
+    b.eq 2f
+    ADDR x9, dw_sh_n3
+    cmp x10, x9
+    b.eq 2f
+    ADDR x9, dw_sh_n12
+    cmp x10, x9
+    b.eq 2f
+    mov x11, #0
+2:  cmp x11, x21
+    b.ne 5f
+    ldr x24, [x19, #DDB_SCHEMAS]
+    ldr x25, [x19, #DDB_NSCHEMAS]
+3:  cbz x25, 4f
+    ldp x0, x1, [x24, #DS_NAME_P]
+    ldr x2, [x22, #SH_NAME]
+    bl dw_str_eq_c
+    cbnz x0, 5f
+    add x24, x24, #DS_SIZE
+    sub x25, x25, #1
+    b 3b
+4:  add x23, x23, #1
+5:  add x22, x22, #SH_SIZE
+    b 1b
+9:  mov x0, x23
+    ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_mig_integrity(x0=DDB *, x1=STR *said) -> 0 and what the engine's check says of it: "ok", or that a page of an older schema is never used, which the migration repairs. NOT_MINE otherwise
+dw_mig_integrity:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x1
+    ldr w9, [x0, #DDB_FLAGS]
+    tst w9, #DDB_F_CLEAN
+    b.eq 1f
+    ADDR x9, dw_sm_s_ok
+    mov x10, #2
+    stp x9, x10, [x19]
+    mov x0, #0
+    b 9f
+1:  ldr w9, [x0, #DDB_EFF_UVER]
+    cmp w9, #19
+    b.hs 8f
+    ldr x9, [x0, #DDB_UNUSED]
+    cbz x9, 8f
+    add x1, sp, #32
+    bl SYM(index_check)
+    cmp x0, #1
+    b.ne 8f
+    add x0, sp, #32
+    mov x1, x19
+    bl SYM(index_fault_text)
+    cmp x0, #1
+    b.ne 8f
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// (x3 = 1: to migrate it now, and not only to plan that)
+// dw_mig_verify_v13_18_canonical(x0=DDB*, x1=from_ver, x2=STR* reason_out, x3) -> 0 ok, 1 refused, 2 refused and br's words aren't known (reason empty), -1 NOT_MINE
+dw_mig_verify_v13_18_canonical:
+    stp x29, x30, [sp, #-128]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    // [sp, #80]: STR  [sp, #104]: how many issues are left  [sp, #112]: where the last one was found  [sp, #120]: x3
     mov x19, x0                     // ddb
     mov x20, x1                     // from_ver
     mov x21, x2                     // reason_out
+    str x3, [sp, #120]
 
-    // 1. Existing refusal checks (issues/dirty_issues/export_hashes + dependencies 2-col PK & 6 indexes)
+    // 1. The tables that have to be there
     mov x0, x19
     mov x1, x21
     bl dw_check_v13_18_refusal
     cbnz x0, 81f                    // 1 = refused
 
-    // 2. Integrity must be clean
-    ldr w9, [x19, #DDB_FLAGS]
-    tst w9, #DDB_F_CLEAN
+    // 2. The shape, and the engine's check
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl dw_mig_shape
+    cmn x0, #1
     b.eq 97f
+    mov x24, x0
+    mov x0, x19
+    add x1, sp, #80
+    bl dw_mig_integrity
+    cbz x0, 2f
+    cbz x24, 97f
+    mov x24, #2                     // br says something else first
+    stp xzr, xzr, [x21]
+2:  mov x0, x24
+    cbnz x24, 99f
 
-    // 3. No triggers/views; all tables must be in dw_canon_tbls
-    ldr x22, [x19, #DDB_SCHEMAS]
-    ldr x23, [x19, #DDB_NSCHEMAS]
-    mov x24, #0
-1:  cmp x24, x23
-    b.hs 2f
-    mov x9, #DS_SIZE
-    madd x25, x24, x9, x22
-    ldp x0, x1, [x25, #DS_TYPE_P]
-    ADDR x2, dw_s_table
-    bl dw_str_eq_c
-    cbnz x0, 11f
-    ldp x0, x1, [x25, #DS_TYPE_P]
-    ADDR x2, dw_s_index
-    bl dw_str_eq_c
-    cbz x0, 97f                     // trigger/view -> NOT_MINE
-    b 19f
-11: ldp x0, x1, [x25, #DS_NAME_P]
-    add x2, sp, #80
-    add x3, sp, #88
-    bl dw_canon_table_info
-    cbz x0, 97f                     // unknown user table -> NOT_MINE
-19: add x24, x24, #1
-    b 1b
-
-2:  // 4. Version-gated canonical tables & columns (reject legacy_v15 or malformed schema drift)
+3:  // What only the migration itself finds, when br has begun it already: an index of its newer tables is gone, or a dependency's issue. What it leaves then is only br's
+    ldr x9, [sp, #120]
+    cbz x9, 80f
     mov x0, x19
-    ADDR x1, dw_s_issues
-    ADDR x2, dw_sm_col_srp          // "source_repo_path"
-    bl dw_ddb_table_has_col_in_sql
-    cbz x0, 97f
-    mov x0, x19
-    ADDR x1, dw_s_issues
-    ADDR x2, dw_sm_col_ac           // "agent_context"
-    bl dw_ddb_table_has_col_in_sql
-    cbz x0, 97f
-    mov x0, x19
-    ADDR x1, dw_s_dependencies
-    ADDR x2, dw_c_thread_id
-    bl dw_ddb_table_has_col_in_sql
-    cbz x0, 97f
-    cmp x20, #15
-    b.lo 3f
-    mov x0, x19
-    ADDR x1, dw_ct_12               // gate_result_history
-    mov x2, #19
-    bl dw_find_ddb_table
-    cbz x0, 97f
-    cmp x20, #16
-    b.lo 3f
-    mov x0, x19
-    ADDR x1, dw_ct_02               // capacity_exemptions
-    mov x2, #19
-    bl dw_find_ddb_table
-    cbz x0, 97f
-    mov x0, x19
-    ADDR x1, dw_ct_01               // capacity_exemption_history
-    mov x2, #26
-    bl dw_find_ddb_table
-    cbz x0, 97f
-    cmp x20, #17
-    b.lo 3f
-    mov x0, x19
-    ADDR x1, dw_ct_03               // capacity_occupancy
-    mov x2, #18
-    bl dw_find_ddb_table
-    cbz x0, 97f
-    cmp x20, #18
-    b.lo 3f
-    mov x0, x19
-    ADDR x1, dw_s_issues
-    ADDR x2, dw_sm_col_prereq
-    bl dw_ddb_table_has_col_in_sql
-    cbz x0, 97f
-
-3:  // 5. Refuse orphan dependencies.issue_id (same check as br_schema.rs:5095)
+    mov x1, x20
+    mov x2, #1
+    bl dw_mig_gone
+    cbnz x0, 82f
+    str xzr, [sp, #112]
     mov x0, x19
     ADDR x1, dw_s_dependencies
     mov x2, #12
@@ -20112,10 +20705,13 @@ dw_mig_verify_v13_18_canonical:
     ldr x11, [x10, #DV_TYPE]
     cmp x11, #DB_VAL_TEXT
     b.ne 82f
-    // Linear search in issues rows (fast for typical trackers; issues.id is col 0)
-    mov x26, #0
-32: cmp x26, x25
-    b.hs 82f                        // orphan dep!
+    // from the issue of the dependency before it on, and around
+    ldr x26, [sp, #112]
+    mov x9, x25
+32: str x9, [sp, #104]              // how many are left to look at
+    cbz x9, 82f                     // it is gone
+    cmp x26, x25
+    csel x26, x26, xzr, lo
     mov x9, #DROW_SIZE
     madd x9, x26, x9, x24
     ldr x10, [x9, #DROW_NCOLS]
@@ -20130,16 +20726,19 @@ dw_mig_verify_v13_18_canonical:
     bl dw_str_eq
     cbnz x0, 34f
 33: add x26, x26, #1
+    ldr x9, [sp, #104]
+    sub x9, x9, #1
     b 32b
-34: add x22, x22, #DROW_SIZE
+34: str x26, [sp, #112]
+    add x22, x22, #DROW_SIZE
     sub x23, x23, #1
     b 31b
 
 80: mov x0, #0
     b 99f
-82: ADDR x9, dw_sm_err_orp_dep
-    mov x10, #dw_sm_err_orp_dep_len
-    stp x9, x10, [x21]
+82: stp xzr, xzr, [x21]
+    mov x0, #2
+    b 99f
 81: mov x0, #1
     b 99f
 97: mov x0, #-1
@@ -20147,7 +20746,7 @@ dw_mig_verify_v13_18_canonical:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #128
     ret
 
 // dw_mig_chash_field(x0=DVEC* sb, x1=DB_VAL* vals, x2=ncols, x3=col_idx)
@@ -20265,7 +20864,7 @@ dw_mig_content_hash_row:
     mov x2, #4
     bl dw_sb_sized
 
-26: // 9..13: assignee(10), owner(11), created_by(14), external_ref(19), source_system(20)
+26: // 9..13: assignee(10), owner(11), created_by(14), external_ref(21), source_system(22)
     add x0, sp, #48
     mov x1, x19
     mov x2, x20
@@ -20284,12 +20883,12 @@ dw_mig_content_hash_row:
     add x0, sp, #48
     mov x1, x19
     mov x2, x20
-    mov x3, #19
+    mov x3, #21
     bl dw_mig_chash_field
     add x0, sp, #48
     mov x1, x19
     mov x2, x20
-    mov x3, #20
+    mov x3, #22
     bl dw_mig_chash_field
 
     // 14: pinned(34) -> "pinned" if int != 0 else ""
@@ -20440,6 +21039,12 @@ dw_mig_build_v19_db:
     rev16 w10, w10
     strh w10, [x0, #5]
     strb wzr, [x0, #7]
+
+    mov x0, x20
+    ldr x1, [x19, #MBA_OLD_DDB]
+    ldr x2, [x19, #MBA_FROM_VER]
+    bl dw_mig_keep_texts
+    cbnz x0, 97f
 
     // 1) Copy every row of every table in old_ddb into new_db
     ldr x9, [x19, #MBA_OLD_DDB]
@@ -20759,12 +21364,30 @@ dw_mig_build_v19_db:
 39: add x22, x22, #32
     b 21b
 
-40: // Stamp page 1 header: change_counter = old_fcc + 1, page_count, user_version = 19, sqlite_version = 3052000
+40: // Stamp page 1 header: change_counter = old_fcc + 1, page_count, user_version = 19, sqlite_version = 3052000, and as many changes of the schema as br makes: it drops each index that
+    // is there, and makes them all
+    ldr x19, [sp, #368]
+    ldr x0, [x19, #MBA_OLD_DDB]
+    ldr x1, [x19, #MBA_FROM_VER]
+    mov x2, #0
+    bl dw_mig_gone
+    mov x22, x0
     mov x0, x20
     mov w1, #1
     bl SYM(pager_write)
     cbz x0, 97f
-    ldr x19, [sp, #368]
+    ldr x9, [x19, #MBA_FROM_VER]
+    sub x9, x9, #13
+    ADDR x10, dw_mig_turns
+    add x10, x10, x9
+    ldrb w10, [x10]
+    ldr x11, [x19, #MBA_OLD_DDB]
+    ldr w11, [x11, #DB_SCHEMA_COOKIE]
+    add w10, w10, w11
+    sub w10, w10, w22
+    str w10, [x21, #DB_SCHEMA_COOKIE]
+    rev w10, w10
+    str w10, [x0, #40]
     ldr w9, [x19, #MBA_OLD_FCC]
     add w9, w9, #1
     rev w9, w9
@@ -21076,8 +21699,7 @@ dw_mig_copy_family_to_dir:
     cbnz x0, 10f
     ldr x0, [sp, #80]
     ldp x1, x2, [sp, #96]
-    ldr x3, [x23, #RC_MODE]
-    and x3, x3, #0777
+    mov x3, #0600                   // the receipt has the source's mode
     bl SYM(file_put_mode)
     cbnz x0, 10f
 19: add x22, x22, #1
@@ -21179,15 +21801,19 @@ dw_mig_plan_v13_18:
     mov x0, x21
     mov x1, x22
     add x2, sp, #464
+    mov x3, #0
     bl dw_mig_verify_v13_18_canonical
     cmn x0, #1
     b.eq 97f
     cbz x0, 1f
+    ldr x9, [sp, #472]
+    cbz x9, 97f
     // Refused (e.g. orphan dependencies) -> emit refusal!
     mov x0, x20
     mov x1, #HOLD_TWO
     bl dw_touch_locks
     ldp x0, x1, [sp, #464]
+    cbz x1, 97f
     bl dw_report_migration_refusal
     b 99f
 
@@ -21292,7 +21918,11 @@ dw_mig_plan_v13_18:
     bl SYM(doc_sb_put)
     add x0, sp, #440
     ADDR x1, dw_sm_pj_8
-    bl SYM(doc_sb_put_c)
+    ldr x9, [sp, #(240 + LW_IC_N)]
+    cmp x9, #2                      // "ok"
+    b.eq 79f
+    ADDR x1, dw_sm_pj_9
+79: bl SYM(doc_sb_put_c)
 
 80: ldp x0, x1, [sp, #(440 + WV_PTR)]
     bl SYM(out_bytes)
@@ -21375,6 +22005,7 @@ dw_mig_apply_core:
     mov x0, x20
     mov x1, x21
     add x2, sp, #800
+    mov x3, #1
     bl dw_mig_verify_v13_18_canonical
     cmn x0, #1
     b.eq 97f
@@ -21388,12 +22019,12 @@ dw_mig_apply_core:
     mov x0, #1
     b 99f
 
-1:  // Acquire HOLD_TWO | HOLD_OPENERS_EX
+1:  // Acquire HOLD_TWO, and not the openers' lease: br takes none, and doesn't wait for others that read
     add x0, sp, #96
     mov x1, #H_SIZE
     bl dw_memzero
     mov x0, x19
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_USE_TIMEOUT)
+    mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
     add x2, sp, #96
     bl SYM(hold_take)
     cmn x0, #1
@@ -21419,13 +22050,20 @@ dw_mig_apply_core:
     cmp x21, #13
     b.lo 90f
     cmp x21, #18
-    b.hi 90f
+    b.ls 205f
+    ldr x9, [sp, #1656]
+    cbnz x9, 90f
+    add x0, sp, #96                 // somebody else has migrated it before these locks, and nothing is written
+    bl SYM(hold_drop)
+    b 97f
+205:
     ldr x9, [sp, #1672]
     str x21, [x9, #MAR_FROM_VER]
 
     mov x0, x20
     mov x1, x21
     add x2, sp, #800
+    mov x3, #1
     bl dw_mig_verify_v13_18_canonical
     cbz x0, 21f
     mov x22, x0
@@ -21433,7 +22071,9 @@ dw_mig_apply_core:
     bl SYM(hold_drop)
     str xzr, [sp, #1648]
     cmp x22, #1
-    b.ne 90f
+    b.lo 90f
+    cmp x22, #2
+    b.hi 90f
     ldr x9, [sp, #1672]
     add x11, sp, #800
     ldp x10, x12, [x11]
@@ -21809,16 +22449,39 @@ dw_mig_apply_core:
     ldr x1, [sp, #816]
     NUMBER w2, RENAME_F_NOREPLACE
     bl SYM(sys_rename_ex)
-    cbnz x0, 90f
+    cbnz x0, 85f
 49: add x24, x24, #1
     b 4b
+85: // the database is still the old one: what lay beside it comes back
+    cmp x24, #1
+    b.ls 90f
+    sub x24, x24, #1
+    mov x9, #RC_SIZE
+    add x10, sp, #224
+    madd x25, x24, x9, x10
+    ldr x9, [x25, #RC_PRESENT]
+    cbz x9, 85b
+    add x0, x19, #SU_DB
+    ldr x1, [x25, #RC_SUF]
+    add x2, sp, #800
+    bl SYM(doc_sidecar_path)
+    add x0, sp, #784
+    add x1, x19, #SU_DB
+    ldr x2, [x25, #RC_SUF]
+    add x3, sp, #816
+    bl dw_mig_backup_comp_path
+    ldr x0, [sp, #816]
+    ldr x1, [sp, #800]
+    NUMBER w2, RENAME_F_NOREPLACE
+    bl SYM(sys_rename_ex)
+    b 85b
 
 5:  // ATOMIC EXCHANGE candidate <-> live db_path!
     ldr x0, [sp, #768]
     ldr x1, [x19, #SU_DB]
     NUMBER w2, RENAME_F_EXCHANGE
     bl SYM(sys_rename_ex)
-    cbnz x0, 90f
+    cbnz x0, 85b
 
     // Move displaced original main (now at cand_path) to maintenance-displaced/<db_fname>
     add x0, sp, #784
@@ -22036,6 +22699,63 @@ dw_mig_apply_core_heal:
     add sp, sp, #112
     ret
 
+// int64_t doc_migrate_startup(SETUP *, uint64_t zero, STR *before, STR *reason, uint64_t *from): a command opens a database of schema 13 to 18: 0 it is migrated, 1 br refuses it (and nothing
+// is written), 256 + status with an error, NOT_MINE
+FN(doc_migrate_startup)
+    sub sp, sp, #(80 + SU_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR the name  [sp, #64]: STR its folder  [sp, #80]: SETUP with the whole path, as br's receipts and its notice have it
+    mov x19, x0
+    mov x20, x2
+    mov x21, x3
+    mov x22, x4
+    add x0, sp, #80
+    mov x1, x19
+    mov x2, #SU_SIZE
+    bl dw_memcpy
+    add x0, x19, #SU_DB
+    add x1, sp, #48
+    bl dw_file_name
+    cbz x0, 8f
+    add x0, x19, #SU_DB
+    add x1, sp, #64
+    bl dw_parent_dir
+    cbz x0, 8f
+    ldr x9, [sp, #72]
+    cbnz x9, 1f
+    ADDR x9, dw_s_dot
+    mov x10, #1
+    stp x9, x10, [sp, #64]
+1:  ldr x0, [sp, #64]
+    add x1, sp, #64
+    bl SYM(file_canon_dir)
+    cbnz x0, 8f
+    ldp x0, x1, [sp, #64]
+    ldp x2, x3, [sp, #48]
+    add x4, sp, #(80 + SU_DB)
+    bl dw_join_path
+    ldr x0, [x19, #SU_DIR]
+    add x1, sp, #(80 + SU_DIR)
+    bl SYM(file_canon_dir)
+    cbnz x0, 8f
+    add x0, sp, #80
+    mov x1, #0
+    mov x2, x20
+    mov x3, x21
+    mov x4, x22
+    bl dw_mig_apply_core_heal
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + SU_SIZE)
+    ret
+END(doc_migrate_startup)
+
 // dw_heal_render_migrated(x0=is_json, x1=from_ver, x2=STR* before_dir) -> 0
 dw_heal_render_migrated:
     sub sp, sp, #80
@@ -22164,6 +22884,8 @@ dw_mig_apply_cmd:
     cbz x0, 20f
     cmp x0, #1
     b.ne 19f
+    ldr x9, [sp, #(96 + MAR_FB_N)]
+    cbz x9, 97f
     mov x0, x20
     mov x1, #HOLD_TWO
     bl dw_touch_locks
@@ -23197,14 +23919,14 @@ dw_mig_undo_live:
     bl dw_mig_verify_family_dir
     cbz x0, 90f
 
-    // For live undo, acquire HOLD_TWO | HOLD_OPENERS_EX before mutating!
+    // For live undo, the two write locks before anything changes (br's undo takes no lease of the openers)
     ldr x9, [sp, #2016]             // dry_run
     cbnz x9, 25f
     add x0, sp, #96
     mov x1, #H_SIZE
     bl dw_memzero
     mov x0, x19
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_USE_TIMEOUT)
+    mov x1, #(HOLD_TWO | HOLD_USE_TIMEOUT)
     add x2, sp, #96
     bl SYM(hold_take)
     cmn x0, #1
@@ -23584,8 +24306,6 @@ dw_s_comments:              .asciz "comments"
 dw_s_dirty_issues:          .asciz "dirty_issues"
 dw_s_export_hashes:         .asciz "export_hashes"
 dw_s_auto_pfx:              .asciz "sqlite_autoindex_"
-dw_s_pk2:                   .asciz "PRIMARY KEY (issue_id, depends_on_id)"
-dw_s_pk3:                   .asciz "PRIMARY KEY (issue_id, depends_on_id, type)"
 dw_s_true:                  .asciz "true"
 dw_s_false:                 .asciz "false"
 dw_s_null:                  .asciz "null"
@@ -23659,7 +24379,6 @@ dw_s_unsup_ver2:            .asciz ". Run `br doctor migrate-schema heal` instea
 dw_s_v13_req1:              .asciz "Internal error: reviewed "
 dw_s_v13_req2:              .asciz "->19 migration requires table "
 dw_s_v13_req3:              .asciz ", but it is absent"
-dw_s_v13_bad_deps:          .asciz "Configuration error: reviewed schema migration refused: unsupported historical shape for core table dependencies; its columns, constraints, or operator indexes require an explicit data/schema decision. Preserve the source database and resolve that table before planning again; no migration token was issued"
 
 // Heal strings
 TEXT_LIT dw_s_heal_nn_json, "{\n  \"heal_needed\": false,\n  \"schema_version\": 19\n}\n"
@@ -23801,6 +24520,161 @@ dw_only_tables:     // br's AUXILIARY_HISTORY_TABLES, and the list of unsaved is
 dw_raw_sfxs:
     .quad dw_suf_empty, dw_suf_wal, dw_suf_shm, dw_suf_journal
 
+// The tables that a migration makes: name, br's words, the last schema that it makes them for
+.p2align 3
+dw_mig_made:
+    .quad dw_sh_n8, dw_mk_n8, 18
+    .quad dw_sh_n2, dw_mk_n2, 15
+    .quad dw_sh_n1, dw_mk_n1, 15
+    .quad dw_sh_n3, dw_mk_n3, 16
+    .quad 0
+
+// The tables and indexes that br's releases made for the schemas 13 to 19, with the fingerprints of their definitions: name, an index's table, sha256; unique, first schema, last schema
+dw_shapes:
+    .quad dw_sh_n0, 0, dw_sh_h0
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n1, 0, dw_sh_h1
+    .byte 0, 16, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n2, 0, dw_sh_h2
+    .byte 0, 16, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n3, 0, dw_sh_h3
+    .byte 0, 17, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n4, 0, dw_sh_h4
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n5, 0, dw_sh_h5
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n6, 0, dw_sh_h6
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n7, 0, dw_sh_h7
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n8, 0, dw_sh_h8
+    .byte 0, 13, 18, 0, 0, 0, 0, 0
+    .quad dw_sh_n9, 0, dw_sh_h9
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n10, 0, dw_sh_h10
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n11, 0, dw_sh_h11
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n12, 0, dw_sh_h12
+    .byte 0, 15, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n13, 0, dw_sh_h13
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n58, 0, dw_sh_h14
+    .byte 0, 13, 17, 0, 0, 0, 0, 0
+    .quad dw_sh_n58, 0, dw_sh_h15
+    .byte 0, 18, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n59, 0, dw_sh_h16
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n60, 0, dw_sh_h17
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n61, 0, dw_sh_h18
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n14, dw_sh_n0, dw_sh_h19
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n15, dw_sh_n1, dw_sh_h20
+    .byte 0, 16, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n16, dw_sh_n2, dw_sh_h21
+    .byte 0, 16, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n17, dw_sh_n3, dw_sh_h22
+    .byte 0, 17, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n18, dw_sh_n3, dw_sh_h23
+    .byte 0, 17, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n19, dw_sh_n3, dw_sh_h24
+    .byte 0, 17, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n20, dw_sh_n5, dw_sh_h25
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n21, dw_sh_n5, dw_sh_h26
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n22, dw_sh_n6, dw_sh_h27
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n23, dw_sh_n6, dw_sh_h28
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n24, dw_sh_n7, dw_sh_h29
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n25, dw_sh_n8, dw_sh_h30
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n26, dw_sh_n8, dw_sh_h31
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n27, dw_sh_n8, dw_sh_h32
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n28, dw_sh_n8, dw_sh_h33
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n29, dw_sh_n8, dw_sh_h34
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n30, dw_sh_n8, dw_sh_h35
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n31, dw_sh_n9, dw_sh_h36
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n32, dw_sh_n10, dw_sh_h37
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n33, dw_sh_n10, dw_sh_h38
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n34, dw_sh_n10, dw_sh_h39
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n35, dw_sh_n10, dw_sh_h40
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n36, dw_sh_n12, dw_sh_h41
+    .byte 0, 15, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n37, dw_sh_n12, dw_sh_h42
+    .byte 0, 15, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n38, dw_sh_n13, dw_sh_h43
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n39, dw_sh_n58, dw_sh_h44
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n40, dw_sh_n58, dw_sh_h45
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n41, dw_sh_n58, dw_sh_h46
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n42, dw_sh_n58, dw_sh_h47
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n43, dw_sh_n58, dw_sh_h48
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n44, dw_sh_n58, dw_sh_h49
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n45, dw_sh_n58, dw_sh_h50
+    .byte 1, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n46, dw_sh_n58, dw_sh_h51
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n47, dw_sh_n58, dw_sh_h52
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n48, dw_sh_n58, dw_sh_h53
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n49, dw_sh_n58, dw_sh_h54
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n50, dw_sh_n58, dw_sh_h55
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n51, dw_sh_n58, dw_sh_h56
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n52, dw_sh_n58, dw_sh_h57
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n53, dw_sh_n58, dw_sh_h58
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n54, dw_sh_n58, dw_sh_h59
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n55, dw_sh_n59, dw_sh_h60
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n56, dw_sh_n59, dw_sh_h61
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n57, dw_sh_n60, dw_sh_h62
+    .byte 0, 13, 19, 0, 0, 0, 0, 0
+    .quad dw_sh_n8, 0, dw_sh_dep19
+    .byte 0, 19, 19, 0, 0, 0, 0, 0
+    .quad 0, 0, 0, 0
+// the tables that br looks at, in its order, and whether they belong to an issue
+dw_shape_core:
+    .quad dw_sh_n58, 0
+    .quad dw_sh_n8, 1
+    .quad dw_sh_n59, 1
+    .quad dw_sh_n6, 1
+    .quad dw_sh_n10, 1
+    .quad dw_sh_n7, 0
+    .quad dw_sh_n60, 0
+    .quad dw_sh_n9, 1
+    .quad dw_sh_n11, 1
+    .quad dw_sh_n0, 1
+    .quad dw_sh_n4, 1
+    .quad 0, 0
+
 dw_canon_tbls:
     .quad dw_ct_00, 3,  0
     .quad dw_ct_01, 10, 1
@@ -23834,6 +24708,151 @@ dw_msu_req_fields:
 
 RODATA
 // Section 8-10 RODATA strings
+dw_sh_n0: .asciz "blocked_issues_cache"
+dw_sh_n1: .asciz "capacity_exemption_history"
+dw_sh_n2: .asciz "capacity_exemptions"
+dw_sh_n3: .asciz "capacity_occupancy"
+dw_sh_n4: .asciz "child_counters"
+dw_sh_n5: .asciz "close_metadata"
+dw_sh_n6: .asciz "comments"
+dw_sh_n7: .asciz "config"
+dw_sh_n8: .asciz "dependencies"
+dw_sh_n9: .asciz "dirty_issues"
+dw_sh_n10: .asciz "events"
+dw_sh_n11: .asciz "export_hashes"
+dw_sh_n12: .asciz "gate_result_history"
+dw_sh_n13: .asciz "gate_results"
+dw_sh_n14: .asciz "idx_blocked_cache_blocked_at"
+dw_sh_n15: .asciz "idx_capacity_exemption_history_issue"
+dw_sh_n16: .asciz "idx_capacity_exemptions_capacity"
+dw_sh_n17: .asciz "idx_capacity_occupancy_actor"
+dw_sh_n18: .asciz "idx_capacity_occupancy_harness"
+dw_sh_n19: .asciz "idx_capacity_occupancy_session"
+dw_sh_n20: .asciz "idx_close_metadata_bypassed"
+dw_sh_n21: .asciz "idx_close_metadata_recorded_at"
+dw_sh_n22: .asciz "idx_comments_created_at"
+dw_sh_n23: .asciz "idx_comments_issue"
+dw_sh_n24: .asciz "idx_config_key"
+dw_sh_n25: .asciz "idx_dependencies_blocking"
+dw_sh_n26: .asciz "idx_dependencies_depends_on"
+dw_sh_n27: .asciz "idx_dependencies_depends_on_type"
+dw_sh_n28: .asciz "idx_dependencies_issue"
+dw_sh_n29: .asciz "idx_dependencies_thread"
+dw_sh_n30: .asciz "idx_dependencies_type"
+dw_sh_n31: .asciz "idx_dirty_issues_marked_at"
+dw_sh_n32: .asciz "idx_events_actor"
+dw_sh_n33: .asciz "idx_events_created_at"
+dw_sh_n34: .asciz "idx_events_issue"
+dw_sh_n35: .asciz "idx_events_type"
+dw_sh_n36: .asciz "idx_gate_result_history_issue"
+dw_sh_n37: .asciz "idx_gate_result_history_scope"
+dw_sh_n38: .asciz "idx_gate_results_issue"
+dw_sh_n39: .asciz "idx_issues_assignee"
+dw_sh_n40: .asciz "idx_issues_content_hash"
+dw_sh_n41: .asciz "idx_issues_created_at"
+dw_sh_n42: .asciz "idx_issues_defer_until"
+dw_sh_n43: .asciz "idx_issues_due_at"
+dw_sh_n44: .asciz "idx_issues_ephemeral"
+dw_sh_n45: .asciz "idx_issues_external_ref_unique"
+dw_sh_n46: .asciz "idx_issues_issue_type"
+dw_sh_n47: .asciz "idx_issues_list_active_order"
+dw_sh_n48: .asciz "idx_issues_pinned"
+dw_sh_n49: .asciz "idx_issues_priority"
+dw_sh_n50: .asciz "idx_issues_ready"
+dw_sh_n51: .asciz "idx_issues_status"
+dw_sh_n52: .asciz "idx_issues_status_priority_created"
+dw_sh_n53: .asciz "idx_issues_tombstone"
+dw_sh_n54: .asciz "idx_issues_updated_at"
+dw_sh_n55: .asciz "idx_labels_issue"
+dw_sh_n56: .asciz "idx_labels_label"
+dw_sh_n57: .asciz "idx_metadata_key"
+dw_sh_n58: .asciz "issues"
+dw_sh_n59: .asciz "labels"
+dw_sh_n60: .asciz "metadata"
+dw_sh_n61: .asciz "sqlite_sequence"
+dw_sh_h0: .ascii "bd894c0c705cd73333082ee637de0baa43dc240eda8b6a9becde1c3f088cccda"
+dw_sh_h1: .ascii "1839bd73157e08a08ce8fe89422bc89c1e1390d226cf814230daa89745adea0e"
+dw_sh_h2: .ascii "6382cfecdf010b1a9ee89f181bea7d1e10d77c74d0fd14c94684d8d902a3a153"
+dw_sh_h3: .ascii "68c918e7dcc1f47c2a54da0368eac51d09499143e52a9e3b8b7ed732ad5b188e"
+dw_sh_h4: .ascii "e0e9c749d444ddd5ab3dcf1ac1a237fe5ec6946bddcbf5ebece0c5dc3c57aa89"
+dw_sh_h5: .ascii "18164b0295b26a55a3cef9cc91be233f8c8a367abbaebf1e9a50c63c6908128f"
+dw_sh_h6: .ascii "5a1cd1f706c5e68b066d741619917b692946ce104ba03819c197991a2b56b3a8"
+dw_sh_h7: .ascii "7ac7b4fa3377a2d41b80cbd20a166c1d4498a789125e56fcd27ae67c8ac79d9d"
+dw_sh_h8: .ascii "e19ded4fa114b340988923d4f1b527740752969f3680f60ceaf01fbb9cbb4698"
+dw_sh_h9: .ascii "abd3caa153a606c03de51bcf14ec80055d9eb375e272a1073cecf16fa973b47f"
+dw_sh_h10: .ascii "caf8e5ba7d6201fb8d6914764dffc145d86dbc49e4c7e0d142022a66c3ecc088"
+dw_sh_h11: .ascii "dee402de42ed884245bf5c8b5694b7e25b9dda7f6991216620e13c0a4bcbecfd"
+dw_sh_h12: .ascii "517c9e02de1ffe9f2f491f2bcb2da878584d9d0597e917019027f4bf55836a52"
+dw_sh_h13: .ascii "b17215777f48e0e0c54e133000796262bc689b1a782f3631a352b4e5c604a45e"
+dw_sh_h14: .ascii "d018a58cb488a72a98e17eea2cc865044e89f1f971d091c0a5191d95bf71b7eb"
+dw_sh_h15: .ascii "5eaf0c3663bd8993f90f9fd9eea7f19d8c9d9c1573d1158be2f6825b875cd37a"
+dw_sh_h16: .ascii "09db9fcad97b6ee1ddf80a31b2f545b10aa175fb44301050bd7fbbd27389cfbf"
+dw_sh_h17: .ascii "0aa8871cb5ff27d072b886e6ee1941a368f982b3c74db3b5044050dd9ea4a361"
+dw_sh_h18: .ascii "e93a2205303a54f1dd8d5425478ca3f6b5b9f68a738a6cbee33575cd016c4d9d"
+dw_sh_h19: .ascii "09a739472a64fa9467d20a20b5c25614ecf732586e032ebaa50aec2d1d4eaae6"
+dw_sh_h20: .ascii "74065ef15c3d5f2f6298725d83c6efa9ce9214359d07a6cdccba071f6852dac8"
+dw_sh_h21: .ascii "381a56a2fba93af7de4ac542bbe6f82d8762666c67ab3c4ecca1c658022384b7"
+dw_sh_h22: .ascii "06408ef778e452d87bf0fc6812e881e9c740e68b56fa67a622c6221bd61ddbb0"
+dw_sh_h23: .ascii "393738da6f20fcf2486b722ed2de4f609d54505a15e05146b720b4ca35fdc10a"
+dw_sh_h24: .ascii "e34249b6b1f34a5583dbb3335a7684d7bff437b842228aa346ac2a606c68f254"
+dw_sh_h25: .ascii "2bcccaf9fbaa64039a35f4bfce69dd7251a9e5a6fa65eda9dfb2b68dea6c5862"
+dw_sh_h26: .ascii "edea9bbf33e366100c668d510c156da8e82c3c755e086295ad468dd41cd13b68"
+dw_sh_h27: .ascii "2ff20fa8916476cec9c55175eb86004c82601cbee9e837ad0a9ff0a00e0260d8"
+dw_sh_h28: .ascii "16c6a62120dacfe8f45752747fef128de7aa2b4f77ad1a776774ff06ef6385c0"
+dw_sh_h29: .ascii "87246cd69914c628f19f49915ad26f660e790a86cbd5b476d2b159cf196de988"
+dw_sh_h30: .ascii "4da541584977e00ffbe6fe62040bb4ac3d924120d0b527b991fff692cd3230df"
+dw_sh_h31: .ascii "7e746a0a14fe627018f5d519d61179eb8d7c3f3289e85fdb3d678692deff56f2"
+dw_sh_h32: .ascii "178a84e41fe09cf183f4168f33971e63383b03dab357c20c5b09807e0aadb7e3"
+dw_sh_h33: .ascii "057240e64694e6a130f2d7080d64efa1844955d42bac43ce26bf1dd2546f07a8"
+dw_sh_h34: .ascii "aaa58c3585bef96440b7260d377da7e751034393d24fbdf4c81bfbd614469dbf"
+dw_sh_h35: .ascii "3d2d016b4947ba59c664a4160196ed7446c0a9cd9ff0e268ea2f64c994781d84"
+dw_sh_h36: .ascii "4c0a34d08f8fd4e7d60e2b94079b3277ecd51cf276c5797bb9a84ac9519bd674"
+dw_sh_h37: .ascii "eed343a52bbaa67495dfecf22646d7ca63d2535683b821cc3059899d41df82e5"
+dw_sh_h38: .ascii "1db9ae4e4da8c4834933b63eaf631fb230fff208d6366505199f624666ac2f7c"
+dw_sh_h39: .ascii "c9af6c6f37b77bea7f961fa1096655dc544a812877c61276891ef86ee8cb42bb"
+dw_sh_h40: .ascii "3baba638bf90eac6bbae85ecbac543d940fff2d01f69a2018b4175c17e60c288"
+dw_sh_h41: .ascii "7319db30e55b236a4bcb277ca9a5d44d37fa737abc09202375e8ecbebe0020d2"
+dw_sh_h42: .ascii "f7faf4882eb3642e053b363c329c952381bfaea3e949f5a13174cd69aa6cd2eb"
+dw_sh_h43: .ascii "db8ef2f91e3135810ee2b602eaeeba05a2c0880f82032905819293785d1b8131"
+dw_sh_h44: .ascii "6abfac89f75c62d5834e6764c7e1b4f0b7153822f8b899cd4287811c23188368"
+dw_sh_h45: .ascii "31f2f451c7b5c3427725b227e6fca2941e931abacab075862aaba20536925879"
+dw_sh_h46: .ascii "29013c243c0953c3596afb83979c7096c8713e5afee88643f99b2e301ad02c11"
+dw_sh_h47: .ascii "cda91c72e5c59e3713456e636bc13b6f4cb2782e09a034e4d974fec1df10030d"
+dw_sh_h48: .ascii "20ed4bd4fed691e14f4c16302b16b982642627d3414496db1321e537f6c08ebb"
+dw_sh_h49: .ascii "87bafbf2518093a89afddf558dc386d0d91a40d674b6aab01eb2b634c2b826d3"
+dw_sh_h50: .ascii "abbf51eacd43d42c76a772c3a9da8d4832da00b8316e6742e529a421fb3fa9f3"
+dw_sh_h51: .ascii "a8e45e338a2c51238c10b3cb2979388a907f4371cb52e408e0ca254aedb5d779"
+dw_sh_h52: .ascii "1a0ccece12d6c06c82b2861cd678247f899aa2288c75afc6f573c4f609d6d7a9"
+dw_sh_h53: .ascii "5bbb3d78da25319cf23755633b8e0a9da87424f8d4b265c3d3dc9e1ab409c3ed"
+dw_sh_h54: .ascii "5b1d87b39b22cfe9bd98d773a052785ab7752bb80c1a616c28519ac5a6118c1b"
+dw_sh_h55: .ascii "03996f53637f52a8c5e88df78ff4b3b812eb6756f4c361df2d99cc4298592270"
+dw_sh_h56: .ascii "d5ac8d234ccb39ac1a91d892df013df84f45a5e7035bc04acdb0966e95795335"
+dw_sh_h57: .ascii "e2cb0055e2b7d71147fe4d6ffd911d2feae369431433f0063a9efba06ec902fd"
+dw_sh_h58: .ascii "de0577b4faa19712c30a605167f750fa815c73ea0864f6bcdf063f343111a3c4"
+dw_sh_h59: .ascii "6912bdab5f0c26835b475b4aee0de39dbb9284dd8ecb3454fd38a2cc4cd214b4"
+dw_sh_h60: .ascii "799ab81b4aa7e20641177352f9b475cf70f7b89fb5326a6731d95aa6b69ae377"
+dw_sh_h61: .ascii "7d3b1a51ec861eb73b5f29cd54652eef195457e741df10374fbd80382eb2424d"
+dw_sh_h62: .ascii "ce85cdceeca77dc8badd728a5d10d5af79d8751a7de099af99eb1ee8ea21d0dd"
+dw_sh_dep19: .ascii "51ce27b4e9e4f7a72d703edb39a102131a7dd669bb6e81cd2896eca021cff730"
+dw_mk_n8:
+    .asciz "CREATE TABLE dependencies (\n            issue_id TEXT NOT NULL,\n            depends_on_id TEXT NOT NULL,\n            type TEXT NOT NULL DEFAULT 'blocks',\n            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n            created_by TEXT NOT NULL DEFAULT '',\n            metadata TEXT DEFAULT '{}',\n            thread_id TEXT DEFAULT '',\n            PRIMARY KEY (issue_id, depends_on_id, type),\n            FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE\n        )"
+dw_mk_n2:
+    .asciz "CREATE TABLE capacity_exemptions (\n            issue_id TEXT NOT NULL,\n            capacity_kind TEXT NOT NULL,\n            capacity_name TEXT NOT NULL,\n            provider TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            granted_by TEXT NOT NULL,\n            granted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n            expires_at DATETIME,\n            ended_at DATETIME,\n            ended_action TEXT,\n            ended_by TEXT,\n            PRIMARY KEY (issue_id, capacity_kind, capacity_name),\n            FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE\n        )"
+dw_mk_n1:
+    .asciz "CREATE TABLE capacity_exemption_history (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            issue_id TEXT NOT NULL,\n            capacity_kind TEXT NOT NULL,\n            capacity_name TEXT NOT NULL,\n            action TEXT NOT NULL,\n            provider TEXT NOT NULL,\n            reason TEXT,\n            actor TEXT NOT NULL,\n            expires_at DATETIME,\n            recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n            FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE\n        )"
+dw_mk_n3:
+    .asciz "CREATE TABLE capacity_occupancy (\n            issue_id TEXT PRIMARY KEY,\n            actor TEXT,\n            agent_name TEXT,\n            harness TEXT,\n            session TEXT,\n            recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,\n            FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE\n        )"
+dw_mig_turns:   .byte 110, 110, 107, 103, 99, 98    // from schema 13 .. 18: so often br changes the schema
+dw_sh_ac:       .asciz "agent_context TEXT,"
+dw_sh_prereq:   .asciz ", prerequisites TEXT NOT NULL DEFAULT ''"
+dw_sh_create:   .asciz "create "
+dw_sh_unique:   .asciz "unique "
+dw_sh_table:    .asciz "table "
+dw_sh_index:    .asciz "index "
+dw_sh_ifnot:    .asciz "if not exists "
+dw_sh_refs:     .asciz " references "
+dw_sh_w1:       .asciz "Configuration error: reviewed schema migration refused: unsupported historical shape for core table "
+dw_sh_w2:       .asciz "; its columns, constraints, or operator indexes require an explicit data/schema decision. Preserve the source database and resolve that table before planning again; no migration token was issued"
 dw_env_runs_dir:            .asciz "BR_DOCTOR_RUNS_DIR="
 dw_env_br_out_fmt:          .asciz "BR_OUTPUT_FORMAT="
 dw_env_toon_def:            .asciz "TOON_DEFAULT_FORMAT="
@@ -24808,6 +25827,7 @@ dw_sm_pj_4:                 .asciz ",\n  \"logical_witness\": "
 dw_sm_pj_5:                 .asciz ",\n  \"forecast\": "
 dw_sm_pj_6:                 .asciz ",\n  \"plan_token\": "
 dw_sm_pj_7:                 .asciz ",\n  \"apply_command\": \"br doctor migrate-schema apply --plan-token "
+dw_sm_pj_9:                 .asciz "\",\n  \"note\": \"the supported source schema has a repairable page-layout diagnostic; review the forecast and retain this receipt. Apply will recompute the complete logical witness, back up the current raw SQLite family, migrate it, run mandatory page-layout maintenance, and require a clean fresh-connection integrity check\"\n}\n"
 dw_sm_pj_8:                 .asciz "\",\n  \"note\": \"review the forecast and retain this receipt; apply will recompute the complete logical witness and refuse semantic drift, then back up the current raw SQLite family before migration and mandatory post-migration page maintenance\"\n}\n"
 
 // Prepared / commit-ready / applied receipt fragments
@@ -24853,7 +25873,6 @@ dw_sm_ut_liv1:              .asciz "Undid schema migration run "
 dw_sm_ut_liv2:              .asciz "\nDisplaced applied state retained at "
 
 // Error strings
-TEXT_LIT dw_sm_err_orp_dep, "schema migrate v19 refused: legacy dependencies contains orphan source issues"
 dw_sm_tok_bad1:             .asciz "schema migration plan token is stale or belongs to a different database state (provided "
 dw_sm_tok_bad2:             .asciz ", recomputed "
 dw_sm_tok_bad3:             .asciz "); run `br doctor migrate-schema plan` again"

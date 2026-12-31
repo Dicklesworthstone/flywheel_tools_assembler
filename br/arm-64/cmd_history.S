@@ -1225,6 +1225,11 @@ hs_trim_ascii:
 // Section 2: Tracker discovery & active JSONL path resolution (hs_discover)
 // ============================================================================
 
+// uint64_t jsonl_excluded(const uint8_t *p, uint64_t n): 1 if br never takes a file of that name for issues.jsonl
+FN(jsonl_excluded)
+    b hs_is_excluded_jsonl
+END(jsonl_excluded)
+
 // hs_is_excluded_jsonl(const uint8_t *p, uint64_t n) -> 1 if excluded, else 0
 .p2align 2
 hs_is_excluded_jsonl:
@@ -6400,8 +6405,23 @@ hs_take_write_locks:
     ldr x0, [x19, #(HX_SETUP + SU_DB)]
     mov x1, x21
     bl SYM(db_open)
+    cbz x0, 05f
+    // An older schema? The tracker found as other commands find it, which brings that up to date
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    str x9, [sp, #40]
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    bl SYM(setup_open_said)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [sp, #40]
+    str x10, [x9, #CTX_FLAGS]
     cbnz x0, .htwl_not_mine
-    mov x0, x21
+    ldr x0, [x19, #(HX_SETUP + SU_DB)]
+    mov x1, x21
+    bl SYM(db_open)
+    cbnz x0, .htwl_not_mine
+05: mov x0, x21
     ldr w1, [x21, #DB_ROOT_SEQUENCE]
     mov w2, #0
     bl SYM(root_check)

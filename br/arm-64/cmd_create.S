@@ -4803,7 +4803,7 @@ c_single_cb:
     stp x9, x10, [x21, #CV_TYPE_NORM]
 
 64: // 9. Resolve prefix for ID resolution & hash ID generation
-    // Precedence: 4-layer setup (SU_PREFIX normalized via id_prefix_make) > DB config (CV_DB_PREFIX) > first non-tombstone issue in set.
+    // Precedence: 4-layer setup (SU_PREFIX normalized via id_prefix_make) > DB config (CV_DB_PREFIX) > the file's first issue, or br.
     bl SYM(setup_has_configured_prefix)
     cbz x0, 65f
     ldp x0, x1, [x20, #(CC_SETUP + SU_PREFIX)]
@@ -4821,9 +4821,10 @@ c_single_cb:
     b .csc_nm
 66: ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 661f
-    ldr x0, [sp, #320]              // set
+    add x0, x20, #CC_SETUP
     add x1, sp, #128
-    bl SYM(id_first_prefix)
+    bl SYM(id_prefix_of_file)
+    cbnz x0, .csc_nm
     b 67f
 661: // --no-db: exact br prefix resolution (raw JSONL first non-"tombstone" id, else folder name)
     stp xzr, xzr, [sp, #144]        // empty settings STR
@@ -8135,9 +8136,10 @@ c_import_cb:
 268:
     ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 2681f
-    ldr x0, [x19, #WC_SET]
+    add x0, x20, #CC_SETUP
     add x1, sp, #128
-    bl SYM(id_first_prefix)
+    bl SYM(id_prefix_of_file)
+    cbnz x0, .cic_nm
     b 269f
 2681:
     stp xzr, xzr, [sp, #160]        // empty settings STR
