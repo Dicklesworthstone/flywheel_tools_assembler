@@ -724,6 +724,8 @@ FN(store_ready)
     add x2, sp, #SR_DUP
     bl rw_settings
     cbz x0, 13f
+    bl SYM(part_is_abroad)
+    cbnz x0, 9f                     // br opens another tracker to write: it makes that one anew
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY
     b.eq 121f
@@ -974,6 +976,11 @@ rw_db:
     bl SYM(db_open)
     mov x22, x0
     cbnz x22, 05f                   // x20 is 0
+    mov x0, x19
+    mov x1, x21
+    mov x2, #2
+    bl SYM(hurt_reads)
+    cbnz x0, 8f
     mov x0, x21
     mov x1, x19
     bl SYM(store_ready)
@@ -1004,8 +1011,15 @@ rw_db:
     orr x0, x0, x10
     str x0, [sp, #48]
 05: // Diagnose damaged database / malformed pending sync-merge before auto-import
-    cbz x22, 051f
-    bl SYM(setup_jsonl_outside)     // nothing is put right from a file elsewhere
+    cbnz x22, 056f
+    mov x0, x19
+    mov x1, x21
+    ADDR x9, SYM(rw_need_import)
+    ldr x2, [x9]
+    bl SYM(hurt_reads)
+    cbnz x0, 8f
+    b 051f
+056: bl SYM(setup_jsonl_outside)     // nothing is put right from a file elsewhere
     cbnz x0, 8f
 051: mov x0, x19
     mov x1, #0
@@ -1064,7 +1078,9 @@ rw_db:
     mov x0, x21
     bl SYM(damage_import_page_err)
     b 8f
-60: ldr x0, [x19, #SU_DB]           // what is in memory now
+60: ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_DB]
+    ldr x0, [x19, #SU_DB]           // what is in memory now
     mov x1, x21
     bl SYM(db_open)
     cbnz x0, 8f
@@ -1090,7 +1106,12 @@ rw_db:
     mov x10, #1
     str x10, [x9]
     b 8f
-7:  mov x20, x21
+7:  mov x0, x19
+    mov x1, x21
+    mov x2, #0
+    bl SYM(hurt_reads)
+    cbnz x0, 8f
+    mov x20, x21
     str x20, [x19, #SU_OPENED]
 8:  mov x0, x20
     ldp x21, x22, [sp, #32]
@@ -1828,6 +1849,51 @@ rw_lose:
     ldp x29, x30, [sp], #48
     ret
 
+// rw_sort_labels(x0 = SET *): each issue's labels
+//   x19 the issue  x20 how many are left  x21 its labels  x22 how many  x23 the one that goes in  x24 its place
+.p2align 2
+rw_sort_labels:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    ldp x19, x20, [x0, #S_ISSUES]
+1:  cbz x20, 9f
+    ldr x21, [x19, #I_LABELS]
+    ldr w22, [x19, #I_NLABELS]
+    mov x23, #1
+2:  cmp x23, x22
+    b.hs 6f
+    add x9, x21, x23, lsl #4
+    ldp x10, x11, [x9]
+    stp x10, x11, [sp, #64]
+    mov x24, x23
+3:  cbz x24, 5f
+    sub x1, x24, #1
+    add x1, x21, x1, lsl #4
+    add x0, sp, #64
+    bl SYM(k_compare)
+    tbz x0, #63, 5f
+    sub x24, x24, #1
+    add x9, x21, x24, lsl #4
+    ldp x10, x11, [x9]
+    stp x10, x11, [x9, #16]
+    b 3b
+5:  ldp x10, x11, [sp, #64]
+    add x9, x21, x24, lsl #4
+    stp x10, x11, [x9]
+    add x23, x23, #1
+    b 2b
+6:  add x19, x19, #ISSUE_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // SET *rows_set(SETUP *): the issues of the database in the order of their rows, with labels (in the order of their index, which sorts
 // them) and links (in the order of theirs), or 0 for what isn't ported yet
 FN(rows_set)
@@ -1837,7 +1903,7 @@ FN(rows_set)
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    str x27, [sp, #80]
+    stp x27, xzr, [sp, #80]         // and 1 if the labels have to be sorted here
     ADDR x9, SYM(rw_lbl_corrupt_db)
     str xzr, [x9]
     bl rw_db
@@ -1869,6 +1935,12 @@ FN(rows_set)
     ldr w9, [x19, #DB_FLAGS]
     tst w9, #DBF_LABELS_ALIAS
     b.ne 3f                         // labels.rootpage aliases sqlite_master leaf & autoindex verified empty -> 0 labels
+    ldr w0, [x19, #DB_ROOT_LABELS]
+    bl SYM(hurt_spares)
+    cbnz x0, 3f
+    ldr w0, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    bl SYM(hurt_spares)
+    cbnz x0, 3f
     mov x0, x21
     ldr w1, [x19, #DB_ROOT_LABELS]
     ADDR x2, rw_label_row
@@ -1883,7 +1955,29 @@ FN(rows_set)
     ADDR x2, rw_label_entry
     mov x3, x21
     bl SYM(tree_walk)
-    cbnz x0, 111f
+    cbz x0, 110f
+    ldr w20, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    mov x0, x19
+    mov w1, w20
+    bl SYM(hurt_index_table)
+    mov x9, x20
+    ldr x20, [x21, #W_SET]
+    cbz x0, 111f
+    ADDR x10, SYM(g_hurt)
+    ldr x10, [x10, #HU_READ]
+    cmp x9, x10
+    b.ne 111f
+    ldr x9, [x21, #W_ORDER]         // its first page is hurt: the rows as they come, and then sorted
+    mov x10, #0
+1101: cmp x10, x23
+    b.hs 1102f
+    str w10, [x9, x10, lsl #2]
+    add x10, x10, #1
+    b 1101b
+1102: str x23, [x21, #(W_ORDER + 8)]
+    mov x9, #1
+    str x9, [sp, #88]
+110:
     ldp x27, x9, [x21, #W_ORDER]
     cmp x9, x23
     b.eq 12f
@@ -2024,9 +2118,16 @@ FN(rows_set)
     str q0, [x14]
 21: subs x23, x23, #1
     b.ne 2b
+    ldr x9, [sp, #88]
+    cbz x9, 3f
+    mov x0, x20
+    bl rw_sort_labels
 
     // Links
-3:  mov x0, x21
+3:  ldr w0, [x19, #DB_ROOT_DEPS]
+    bl SYM(hurt_spares)
+    cbnz x0, 7f
+    mov x0, x21
     ldr w1, [x19, #DB_ROOT_DEPS]
     ADDR x2, rw_link_row
     bl rw_walk
@@ -2143,9 +2244,15 @@ FN(store_waits)
     str xzr, [x3, #V_CAP]
     mov x0, x9
     ldr w1, [x9, #DB_ROOT_BLOCKED]
+    str x1, [sp, #56]
     ADDR x2, rw_wait_row
     bl SYM(tree_walk)
-    ldp x9, x10, [sp, #32]
+    cbz x0, 3f
+    ldr x0, [sp, #56]
+    bl SYM(hurt_spares)
+    cbnz x0, 1f
+    mov x0, #NOT_MINE
+3:  ldp x9, x10, [sp, #32]
     str x9, [x19]
     str x10, [x20]
     b 2f
@@ -2508,10 +2615,14 @@ rw_seek:
 // rw_looks_empty(x0 = the DB, w1 = an index's first page): 1 if br's `show` finds nothing in it, since the page is of no known kind. 0 if it is
 // sound or damaged otherwise. -1 if it is of no known kind and this is a write, which would lose rows, or `comments`, which reads the table
 rw_looks_empty:
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
+    stp x0, x1, [sp, #16]
     bl SYM(damage_is_phantom_empty)
     cbz x0, 9f
+    ldp x0, x1, [sp, #16]
+    bl SYM(hurt_index_table)
+    cbnz x0, 7f                     // then its table says it
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY
     b.ne 8f
@@ -2522,8 +2633,10 @@ rw_looks_empty:
     b.eq 8f
     mov x0, #1
     b 9f
+7:  mov x0, #0
+    b 9f
 8:  mov x0, #-1
-9:  ldp x29, x30, [sp], #16
+9:  ldp x29, x30, [sp], #32
     ret
 
 // int64_t row_one(SETUP *, const uint8_t *id, uint64_t n, ISSUE *out, uint64_t is_brief): 0, 1 if there is none, or NOT_MINE.
@@ -2662,12 +2775,26 @@ rw_load_rels:
     mov w2, #0
     bl SYM(root_check)
     cbz x0, 14f
-    mov x0, x19
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW
+    b.ne 138f
+    mov x0, x22                     // `show` comes to the table only for the rows that the index names
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    ADDR x2, rw_has_row
+    bl rw_seek
+    cbz x0, 14f
+138: mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     mov x2, #0
     bl SYM(damage_page_tree_err)
     b 9f
 14: // Labels via sqlite_autoindex_labels_1 (phantom-empty -> 0 labels; 0x00 -> OpenRead failed)
+    ldr w0, [x19, #DB_ROOT_LABELS]
+    bl SYM(hurt_spares)
+    cbnz x0, 145f
+    ldr w0, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    bl SYM(hurt_spares)
+    cbnz x0, 145f
     // For CMD_COMMENTS_ADD: if sqlite_autoindex_labels_1 is damaged (0xff or 0x00), scan DB_ROOT_LABELS so write_one's auto-flush emits AUTO_FLUSH_FAILED!
     bl SYM(line_cmd_id)
     cmp x0, #CMD_COMMENTS_ADD

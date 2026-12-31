@@ -893,15 +893,25 @@ wh_open:
     ldp x29, x30, [sp], #32
     ret
 
-// int64_t db_unmerged(DB *): 0, or NOT_MINE if a merge is half done
+// int64_t db_unmerged(DB *): 0, or NOT_MINE if a merge is half done, or `br` couldn't see it
+//   x19 DB
 FN(db_unmerged)
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
-    ldr w1, [x0, #DB_ROOT_METADATA]
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w1, [x19, #DB_ROOT_SEQUENCE]
+    cbz w1, 1f
+    mov w2, #0
+    bl SYM(root_check)
+    cbnz x0, 9f
+1:  mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
     ADDR x2, wh_metadata_row
     mov x3, #0
     bl SYM(tree_walk)
-    ldp x29, x30, [sp], #16
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 END(db_unmerged)
 

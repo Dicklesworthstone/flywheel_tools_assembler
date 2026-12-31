@@ -3039,13 +3039,13 @@ sy_check_db_trees:
     mov w2, #1
     bl SYM(root_check)
     cbnz x0, 9f
+    cbz x20, 8f
     // idx_dirty_issues_marked_at (index)
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_DIRTY_MARKED]
     mov w2, #1
     bl SYM(root_check)
     cbnz x0, 9f
-    cbz x20, 8f
     // Use::Flush additionally requires sqlite_autoindex_issues_1 and issues table
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_IDX_ISSUES_ID]

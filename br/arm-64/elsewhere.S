@@ -62,6 +62,16 @@ TEXT_LIT el_two_3, "' resolve to different projects; use an explicit external:..
 
 TEXT
 
+// uint64_t elsewhere_looks(void): 1 while elsewhere_try asks whether the line can run in another tracker, else 0
+FN(elsewhere_looks)
+    ADDR x9, SYM(g_elsewhere)
+    ldr x10, [x9, #EL_TRIED]
+    ldr x9, [x9, #EL_DIR]
+    cmp x9, #0
+    csel x0, x10, xzr, eq
+    ret
+END(elsewhere_looks)
+
 // const char *elsewhere_dir(void): the folder of the other tracker that this run is for, or 0
 FN(elsewhere_dir)
     ADDR x9, SYM(g_elsewhere)
@@ -297,6 +307,13 @@ el_rests:
     cbnz x0, 8f
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 8f
+    ADDR x9, SYM(g_pending)
+    ldr x9, [x9, #PN_IMAGE]
+    cbz x9, 11f
+    mov x0, x19
+    bl SYM(hurt_any)                // what br does with such a tracker meanwhile isn't measured
+    cbnz x0, 8f
+11:
     tbz x20, #4, 6f                 // EW_CHANGES
     bl SYM(setup_no_auto_flush)
     cbnz x0, 6f
@@ -324,7 +341,10 @@ el_rests:
     bl SYM(tree_walk)
     cbz x0, 9f
 4:  tbnz x0, #63, 8f
-5:  mov x0, #1
+5:  mov x0, x19
+    bl SYM(hurt_any)
+    cbnz x0, 8f
+    mov x0, #1
     b 9f
 6:  mov x0, #0
     b 9f

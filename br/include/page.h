@@ -61,6 +61,22 @@
 #define IRF_MISSING    2
 #define IRF_RECOVERY   4
 
+/* ---- g_hurt (db.S): the tables and indexes whose first page is no page of a tree, as trees_check(db, TREES_NOTE) found them */
+#define TREES_NOTE     6
+#define HU_COUNT       0   /* uint64_t: how many */
+#define HU_PAGE        8   /* uint64_t: that page, of the first one */
+#define HU_INDEX       16  /* uint64_t: 1 where it is an index */
+#define HU_NAME        24  /* STR */
+#define HU_TOUCHED     40  /* uint64_t: the page that a change came to and couldn't use (btree.S), or 0 */
+#define HU_DB          48  /* DB * */
+#define HU_SETUP       56  /* SETUP *: hurt_decide has it from the write */
+#define HU_PARTIAL     64  /* uint64_t: 1 where it has only some of its table's rows */
+#define HU_LEFT        72  /* STR: tables.S: an entry of it that goes: no change if the same one comes back */
+#define HU_READ        88  /* uint64_t: the page that a reader came to and couldn't use (db.S), or 0 */
+#define HU_FLUSHES     96  /* uint64_t: 1 if this command only exports what was unsaved before it */
+#define HU_SPARE       104 /* uint64_t: 1 if `br` never comes to the hurt page for this command that only reads: its rows count as none */
+#define HU_SIZE        112
+
 /* ---- import_jsonl_to_db flags */
 #define IMPF_FORCE          1
 #define IMPF_REBUILD        2

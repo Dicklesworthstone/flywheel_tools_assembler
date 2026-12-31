@@ -6,6 +6,7 @@
 #include "sysdef.h"
 #include "line.h"
 #include "db.h"
+#include "page.h"
 
 #define S_IFMT  0xf000
 #define S_IFREG 0x8000
@@ -490,8 +491,11 @@ FN(schema_text_odd)
     ret
 END(schema_text_odd)
 
+BSS_SYM(g_hurt, HU_SIZE, 4)
+
 // L_tree_cb(const DB_ROW *row, uint64_t more[3]): a row of the schema. more: the DB, the bitmap that gets the row's root page, and mode
-// (0=freelist only, 1=strict all 73, 2=Use::Import no links, 3=Use::Import with links, 4=Use::Add, 5=non-comment write). 0 or NOT_MINE.
+// (0=freelist only, 1=strict all 73, 2=Use::Import no links, 3=Use::Import with links, 4=Use::Add, 5=non-comment write, TREES_NOTE: g_hurt has
+// the ones that aren't sound, and that is no refusal). 0 or NOT_MINE.
 .p2align 2
 L_tree_cb:
     stp x29, x30, [sp, #-176]!
@@ -538,10 +542,39 @@ L_tree_cb:
     ldrb w9, [x9]
     cmp w9, #'i'                    // "index", or else "table"
     cset w2, eq
+    str x2, [sp, #160]
     ldr x0, [x19]
     mov x1, x20
     bl L_check_page_hdr
-    cbz x0, 9f
+    cbnz x0, 8f
+    ldr x9, [x19, #16]
+    cmp x9, #TREES_NOTE
+    b.ne 9f
+    ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_READ]
+    ldr x10, [x9, #HU_COUNT]
+    add x11, x10, #1
+    str x11, [x9, #HU_COUNT]
+    cbnz x10, 8f
+    ldr x11, [sp, #160]
+    stp x20, x11, [x9, #HU_PAGE]
+    ldp x10, x11, [sp, #(40 + 1 * DV_SIZE + DV_PTR)]
+    stp x10, x11, [x9, #HU_NAME]
+    ldr x10, [sp, #(40 + 4 * DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x10, x11, [sp, #(40 + 4 * DV_SIZE + DV_PTR)]
+    NUMBER w12, 0x52454857          // "WHER", as br's own schema has it
+71: cmp x11, #5
+    b.lo 8f
+    ldr w13, [x10]
+    cmp w13, w12
+    b.eq 72f
+    add x10, x10, #1
+    sub x11, x11, #1
+    b 71b
+72: mov x10, #1
+    str x10, [x9, #HU_PARTIAL]
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
@@ -562,6 +595,13 @@ FN(trees_check)
     // [sp, #80..103] = more[3] of L_tree_cb
     mov x19, x0
     str x1, [sp, #96]
+    ADDR x9, SYM(g_hurt)
+    stp xzr, xzr, [x9, #HU_COUNT]
+    stp xzr, xzr, [x9, #HU_INDEX]
+    stp xzr, xzr, [x9, #(HU_NAME + 8)]
+    stp x19, xzr, [x9, #HU_DB]
+    stp xzr, xzr, [x9, #HU_PARTIAL]
+    str xzr, [x9, #(HU_LEFT + 8)]
     ldr x20, [x19, #DB_PAGE_COUNT]
     lsr x21, x20, #3
     add x21, x21, #1                // bytes of a bitmap
@@ -724,7 +764,11 @@ L_check_page_hdr:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
-9:  mov x0, #0
+9:  ADDR x9, SYM(g_hurt)            // hurt_touched asks for it
+    ldr x10, [x9, #HU_READ]
+    cbnz x10, 91f
+    str x20, [x9, #HU_READ]
+91: mov x0, #0
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -2071,7 +2115,16 @@ FN(index_seek)
     mov w1, w20
     mov w2, #1                      // index only
     bl L_check_page_hdr
-    cbz x0, 9f
+    cbnz x0, 31f
+    cbnz x24, 9f
+    mov x0, x19                     // its first page
+    mov w1, w20
+    mov x2, x21
+    mov x3, x22
+    ldp x4, x5, [sp, #144]
+    bl SYM(hurt_index_rows)
+    b 8f
+31:
     mov x25, x0                     // page
     mov w26, w1                     // kind (0x02 or 0x0a)
     mov w27, w2                     // cells
@@ -3673,10 +3726,22 @@ L_noop_cb:
 // int64_t rows_check(const DB *db): before a write: 0 if the rows of each table that `br` reads then stand in their order, and the index of
 // metadata's keys has each of them, else NOT_MINE
 FN(rows_check)
+    mov x1, #0
+    b L_rows_check
+END(rows_check)
+
+// int64_t rows_check_noted(const DB *db): the same, but a table whose first page is hurt is left to trees_check(db, TREES_NOTE) and hurt_decide
+FN(rows_check_noted)
+    mov x1, #1
+    b L_rows_check
+END(rows_check_noted)
+
+.p2align 2
+L_rows_check:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    stp x21, x1, [sp, #32]
     mov x19, x0
     bl SYM(line_cmd_id)
     mov x21, x0                     // cmd_id
@@ -3701,9 +3766,22 @@ FN(rows_check)
 13: ADDR x2, L_noop_cb              // comments add / update handle out-of-order issues via exact table_seek
 14: mov x0, x19
     mov x3, #0
-    bl SYM(tree_walk)
-    cbnz x0, 9f
-    b 1b
+    ldr x9, [sp, #40]
+    cbz x9, 15f
+    ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_READ]
+15: bl SYM(tree_walk)
+    cbz x0, 1b
+    ldr x9, [sp, #40]
+    cbz x9, 9f
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_READ]
+    ldrh w10, [x20, #-2]
+    ldr w10, [x19, x10]
+    cmp x9, x10
+    b.eq 1b
+    mov x0, #NOT_MINE
+    b 9f
 2:  ldr w1, [x19, #DB_ROOT_METADATA]
     cbz w1, 8f
     ldr w9, [x19, #DB_ROOT_IDX_METADATA_KEY]
@@ -3718,7 +3796,6 @@ FN(rows_check)
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
-END(rows_check)
 
 // int64_t db_meta_index_bad(const DB *db): 1 if metadata & idx_metadata_key have valid root pages
 // yet metadata's keys disagree with idx_metadata_key (e.g. add_db_odd_key), else 0.

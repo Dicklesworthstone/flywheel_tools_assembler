@@ -5,6 +5,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "db.h"
+#include "page.h"
 #include "hold.h"
 #include "line.h"
 
@@ -7712,6 +7713,1273 @@ FN(damage_comment_add_seek_miss_err)
     add sp, sp, #176
     ret
 END(damage_comment_add_seek_miss_err)
+
+// ---- One table or index whose first page is no page of a tree (g_hurt), and a command that writes ----
+//
+// A write leaves an index alone that it has nothing to say to: `br` doesn't notice then. It comes to one that has to change, and its engine ends the
+// write; `create`, `update` and `close` make the database anew of issues.jsonl then and write once more. A command that is given ids has all the
+// tables loaded before it looks for them, and one that is hurt ends it there.
+#define HUF_IDS    1               // given ids: a hurt table is an error at once
+#define HUF_STALE  8               // asks first by its index whether something is unsaved (and not so with --no-auto-import or --allow-stale)
+#define HUF_ANEW   4               // an index that has to change: the database is made anew, and the command runs once more
+#define HUF_NEW    2               // and so with a table
+#define HUF_PLAIN  16              // an index that has to change: the engine's error
+#define HUF_ANY    32              // writes no database
+
+RODATA
+.p2align 1
+dmg_hurt_cmds:
+    .hword CMD_CLOSE,         HUF_IDS | HUF_STALE | HUF_ANEW
+    .hword CMD_UPDATE,        HUF_IDS | HUF_STALE | HUF_ANEW
+    .hword CMD_CREATE,        HUF_NEW | HUF_ANEW
+    .hword CMD_Q,             HUF_PLAIN
+    .hword CMD_COMMENTS_ADD,  HUF_IDS | HUF_STALE
+    .hword CMD_LABEL_ADD,     HUF_IDS | HUF_STALE
+    .hword CMD_LABEL_REMOVE,  HUF_IDS | HUF_STALE
+    .hword CMD_DEP_ADD,       HUF_IDS | HUF_STALE
+    .hword CMD_DEP_REMOVE,    HUF_IDS | HUF_STALE
+    .hword CMD_REOPEN,        HUF_IDS | HUF_STALE
+    .hword CMD_DEFER,         HUF_IDS | HUF_STALE
+    .hword CMD_UNDEFER,       HUF_IDS | HUF_STALE
+    .hword CMD_DELETE,        HUF_IDS
+    .hword CMD_CONFIG_SET,    HUF_ANY
+    .hword 0, 0
+TEXT_LIT dmg_h_config,       "config"
+TEXT_LIT dmg_h_metadata,     "metadata"
+TEXT_LIT dmg_h_sequence,     "sqlite_sequence"
+TEXT_LIT dmg_h_iss_auto,     "sqlite_autoindex_issues_1"
+TEXT_LIT dmg_h_updated,      "idx_issues_updated_at"
+TEXT_LIT dmg_h_meta_key,     "idx_metadata_key"
+TEXT_LIT dmg_h_dirty_auto,   "sqlite_autoindex_dirty_issues_1"
+TEXT_LIT dmg_h_blocked_at,   "idx_blocked_cache_blocked_at"
+TEXT_LIT dmg_h_occ_auto,     "sqlite_autoindex_capacity_occupancy_1"
+TEXT_LIT dmg_h_index,        "index"
+TEXT_LIT dmg_h_events,       "events"
+TEXT_LIT dmg_h_capacity,     "capacity"
+TEXT_LIT dmg_h_close,        "close_metadata"
+TEXT_LIT dmg_h_gate,         "gate_result"
+TEXT_LIT dmg_h_child,        "child_counters"
+TEXT_LIT dmg_h_blocked,      "blocked"
+TEXT_LIT dmg_h_occupancy,    "capacity_occupancy"
+TEXT_LIT dmg_h_dirty_table,  "dirty_issues"
+TEXT_LIT dmg_h_issues,       "issues"
+TEXT_LIT dmg_h_comments,     "comments"
+TEXT_LIT dmg_h_labels,       "labels"
+TEXT_LIT dmg_h_deps,         "dependencies"
+TEXT_LIT dmg_h_hashes,       "export_hashes"
+TEXT_LIT dmg_h_dirty_at,     "idx_dirty_issues_marked_at"
+TEXT_LIT dmg_h_dep_on,       "idx_dependencies_depends_on"
+TEXT_LIT dmg_h_lab_auto,     "sqlite_autoindex_labels_1"
+TEXT_LIT dmg_h_hash_auto,    "sqlite_autoindex_export_hashes_1"
+TEXT_LIT dmg_h_failed,       "automatic database recovery failed after "
+TEXT_LIT dmg_h_write,        " write; original write error: "
+TEXT_LIT dmg_h_dirty,        "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the dirty-issue markers could not be read before the rebuild ("
+TEXT
+
+.macro HURT_IS sym
+    ADDR x0, \sym
+    mov x1, #\sym\()_len
+    bl dmg_hurt_is
+.endm
+
+.macro HURT_HAS sym
+    ADDR x0, \sym
+    mov x1, #\sym\()_len
+    bl dmg_hurt_has
+.endm
+
+// dmg_hurt_has(x0 = text, x1 = length) -> 1 if the hurt tree's name has it in it, else 0
+.p2align 2
+dmg_hurt_has:
+    ADDR x9, SYM(g_hurt)
+    ldp x10, x11, [x9, #HU_NAME]
+1:  cmp x11, x1
+    b.lo 8f
+    mov x12, #0
+2:  cmp x12, x1
+    b.hs 7f
+    ldrb w13, [x10, x12]
+    ldrb w14, [x0, x12]
+    add x12, x12, #1
+    cmp w13, w14
+    b.eq 2b
+    add x10, x10, #1
+    sub x11, x11, #1
+    b 1b
+7:  mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// dmg_hurt_is(x0 = text, x1 = length) -> 1 if the hurt tree has this name, else 0
+.p2align 2
+dmg_hurt_is:
+    ADDR x9, SYM(g_hurt)
+    ldp x10, x11, [x9, #HU_NAME]
+    cmp x1, x11
+    b.ne 8f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x2, x1
+    mov x1, x10
+    bl SYM(k_equal)
+    ldp x29, x30, [sp], #16
+    ret
+8:  mov x0, #0
+    ret
+
+// dmg_hurt_flags() -> HUF_* of the command, or 0
+.p2align 2
+dmg_hurt_flags:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    ADDR x9, dmg_hurt_cmds
+1:  ldrh w10, [x9], #2
+    ldrh w11, [x9], #2
+    cbz w10, 8f
+    cmp x10, x0
+    b.ne 1b
+    uxtw x0, w11
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// dmg_hurt_says(x0 = const DB *, x1 = STR *out) -> 1 and the engine's words for the hurt page, with "Database error: ", or 0
+.p2align 2
+dmg_hurt_says:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_hurt)
+    ldr x1, [x9, #HU_PAGE]
+    bl SYM(db_page)
+    cbz x0, 9f
+    ADDR x9, SYM(g_hurt)
+    ldp x1, x3, [x9, #HU_PAGE]      // and whether it is an index
+    ldr x2, [x19, #DB_USABLE]
+    mov x4, x20
+    bl dmg_validate_btree_header
+    lsr x0, x0, #63
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dmg_hurt_error(): that as br's error, given out when the command ends with NOT_MINE
+.p2align 2
+dmg_hurt_error:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_DB]
+    add x1, sp, #16
+    bl dmg_hurt_says
+    cbz x0, 9f
+    ldp x0, x1, [sp, #16]
+    mov x9, #dmg_s_db_pfx_len
+    add x0, x0, x9
+    sub x1, x1, x9
+    bl SYM(error_database)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, #0
+    bl SYM(fault_keep)
+9:  ldp x29, x30, [sp], #32
+    ret
+
+// dmg_hurt_not_here(x0 = SETUP *, or 0) -> 1 if this is the line's own tracker and an id leads to another one: `br` loads the other's tables then, and not these
+.p2align 2
+dmg_hurt_not_here:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    cbz x0, 8f
+    bl SYM(part_is_abroad)
+    cbnz x0, 8f
+    mov x0, x19
+    bl SYM(routes_elsewhere)
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// uint64_t hurt_any(const SETUP *setup): 1 if a tree of its database is hurt, or that can't be told, else 0. It says nothing
+FN(hurt_any)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    bl dmg_hurt_look
+    cbz x0, 8f
+    mov x1, #TREES_NOTE
+    bl SYM(trees_check)
+    cbnz x0, 8f
+    ADDR x9, SYM(g_hurt)
+    ldr x10, [x9, #HU_COUNT]
+    cbnz x10, 8f
+    mov x0, #0
+    b 9f
+8:  ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_COUNT]
+    mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_any)
+
+// int64_t hurt_decide(SETUP *setup, DB *db): under the locks, behind trees_check(db, TREES_NOTE): 0 if the command goes on, or NOT_MINE, perhaps with br's error
+//   x19 g_hurt  x20 HUF_*
+FN(hurt_decide)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x19, SYM(g_hurt)
+    str x0, [x19, #HU_SETUP]
+    ldr x9, [x19, #HU_COUNT]
+    cbz x9, 8f
+    cmp x9, #1
+    b.ne 9f
+    ldr x0, [x19, #HU_SETUP]
+    bl dmg_hurt_not_here
+    cbnz x0, 9f
+    bl dmg_hurt_flags
+    mov x20, x0
+    tst x20, #HUF_ANY
+    b.ne 8f
+    cbz x20, 9f
+    ldr x9, [x19, #HU_INDEX]
+    cbnz x9, 5f
+    HURT_IS dmg_h_config
+    cbnz x0, 9f
+    HURT_IS dmg_h_metadata
+    cbnz x0, 9f
+    HURT_IS dmg_h_sequence
+    cbnz x0, 9f
+    tst x20, #HUF_NEW
+    b.eq 3f
+    bl dmg_hurt_ask
+    b 9f
+3:  tst x20, #HUF_PLAIN
+    b.eq 33f
+    HURT_IS dmg_h_occupancy         // these it writes, and the engine loads the others only for the export
+    cbnz x0, 4f
+    HURT_IS dmg_h_dirty_table
+    cbnz x0, 4f
+    HURT_IS dmg_h_events
+    cbnz x0, 4f
+    HURT_IS dmg_h_issues
+    cbnz x0, 9f
+    b 8f
+33: tst x20, #HUF_IDS
+    b.eq 9f
+    ldr x0, [x19, #HU_SETUP]        // its settings come first
+    bl SYM(config_refused)
+    cbnz x0, 9f
+4:  bl dmg_hurt_error
+    b 9f
+5:  HURT_IS dmg_h_updated           // a change of an issue is one of its time, whatever a clock says
+    cbz x0, 51f
+    mov x9, #1
+    str x9, [x19, #HU_PARTIAL]
+51: HURT_IS dmg_h_iss_auto
+    cbnz x0, 9f
+    HURT_IS dmg_h_meta_key
+    cbnz x0, 9f
+    tst x20, #HUF_STALE
+    b.eq 8f
+    HURT_IS dmg_h_dirty_auto
+    cbz x0, 8f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 8f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 4b
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_decide)
+
+// dmg_hurt_ask() -> 1, and heal_startup makes the database anew when the command runs once more; or 0 if it has done so already, or can't
+.p2align 2
+dmg_hurt_ask:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_hurt_anew)
+    ldr x9, [x9]
+    cmp x9, #4
+    b.eq 8f
+    bl SYM(part_is_abroad)          // heal_startup takes the first tracker that the command opens, and that is the line's own
+    cbnz x0, 8f
+    HURT_HAS dmg_h_events           // `br` asks none of these what is deleted or unsaved
+    cbnz x0, 1f
+    HURT_HAS dmg_h_capacity
+    cbnz x0, 1f
+    HURT_HAS dmg_h_close
+    cbnz x0, 1f
+    HURT_HAS dmg_h_gate
+    cbnz x0, 1f
+    HURT_HAS dmg_h_child
+    cbnz x0, 1f
+    HURT_HAS dmg_h_blocked
+    cbnz x0, 1f
+    HURT_HAS dmg_h_hashes
+1:  cmp x0, #0
+    mov x9, #1
+    mov x10, #3
+    csel x9, x9, x10, ne
+    ADDR x0, SYM(g_hurt_anew)
+    str x9, [x0]
+    mov x1, #8
+    bl SYM(run_keep)
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// dmg_hurt_look(x0 = SETUP *) -> DB *, just opened, or 0
+.p2align 2
+dmg_hurt_look:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x1, x0
+    ldr x0, [x19, #SU_DB]
+    bl SYM(db_open)
+    cmp x0, #0
+    csel x0, x20, xzr, eq
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t hurt_seen(SETUP *setup): under the locks: what write_ready says of the trees. 1 if the database has to be made anew, else 0
+FN(hurt_seen)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    bl dmg_hurt_look
+    cbz x0, 9f
+    mov x20, x0
+    ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_READ]
+    mov x1, x19
+    bl SYM(store_ready)
+    cbz x0, 1f
+    ldr w9, [x20, #DB_ROOT_DIRTY]   // it asks this table whether something is unsaved
+    ADDR x10, SYM(g_hurt)
+    ldr x10, [x10, #HU_READ]
+    cmp x9, x10
+    b.ne 8f
+1:  mov x0, x19
+    mov x1, x20
+    bl SYM(write_ready)
+8:  ADDR x9, SYM(g_hurt_anew)
+    ldr x9, [x9]
+    and x0, x9, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_seen)
+
+// int64_t hurt_index_rows(const DB *db, uint32_t root, const uint8_t *key, uint64_t n, db_row_cb cb, void *ctx): index_seek for an index whose first
+// page is hurt. For a command that writes, `br` has the tables in memory and finds an issue's labels, links and comments without their index: here
+// each row of the table is asked. NOT_MINE for another index or command
+//   x19 DB
+FN(hurt_index_rows)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] the key  [sp, #48] cb, ctx  [sp, #64] the column  [sp, #72] 1 if the label is in it, too  [sp, #80] the label before
+    mov x19, x0
+    stp x2, x3, [sp, #32]
+    stp x4, x5, [sp, #48]
+    stp xzr, xzr, [sp, #80]
+    bl SYM(hurt_index_table)
+    cbz x0, 8f
+    uxtw x1, w0
+    ubfx x9, x0, #32, #1
+    ubfx x10, x0, #33, #1
+    stp x9, x10, [sp, #64]
+    mov x0, x19
+    ADDR x2, dmg_hurt_row
+    add x3, sp, #32
+    bl SYM(tree_walk)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(hurt_index_rows)
+
+// uint64_t hurt_index_table(const DB *db, uint32_t root): the first page of the table whose rows stand in for this index beside a command that writes, with bit
+// 32 for its second column, and bit 33 if the index has the label, too. Or 0
+//   x19 DB  x20 the index
+FN(hurt_index_table)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    uxtw x20, w1
+    bl dmg_hurt_flags
+    cbz x0, 8f
+    tst x0, #HUF_ANY
+    b.ne 8f
+    ldr w0, [x19, #DB_ROOT_LABELS]
+    ldr w9, [x19, #DB_ROOT_IDX_LABELS_ISSUE]
+    cmp w9, w20
+    b.eq 9f
+    ldr w9, [x19, #DB_ROOT_IDX_LABELS_AUTO]
+    cmp w9, w20
+    b.ne 1f
+    orr x0, x0, #0x200000000
+    b 9f
+1:  ldr w0, [x19, #DB_ROOT_DEPS]
+    ldr w9, [x19, #DB_ROOT_IDX_DEPS_ISSUE]
+    cmp w9, w20
+    b.eq 9f
+    ldr w0, [x19, #DB_ROOT_COMMENTS]
+    ldr w9, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    cmp w9, w20
+    b.ne 8f
+    orr x0, x0, #0x100000000
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_index_table)
+
+// dmg_hurt_row(x0 = const DB_ROW *, x1 = {STR key, cb, ctx, column, is_label, STR before}): gives the cb the entry that the index would have for this
+// row. The labels have to come in their order
+//   x19 the row  x20 the second argument
+.p2align 2
+dmg_hurt_row:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = DB_VAL[3]  [sp, #112] = DB_ROW
+    mov x19, x0
+    mov x20, x1
+    ldr x1, [x20, #32]
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x2, [sp, #(32 + DV_PTR)]
+    ldp x1, x3, [x20]
+    cmp x2, x3
+    b.ne 8f
+    bl SYM(k_equal)
+    cbz x0, 8f
+    mov x9, #DB_VAL_INT
+    ldr x10, [x19, #DR_ROWID]
+    stp x9, x10, [sp, #(32 + DV_SIZE)]
+    str xzr, [sp, #(32 + DV_SIZE + 16)]
+    ldr x9, [x20, #40]
+    cbz x9, 5f
+    ldp x9, x10, [sp, #(32 + DV_SIZE)]
+    stp x9, x10, [sp, #(32 + 2 * DV_SIZE)]
+    str xzr, [sp, #(32 + 2 * DV_SIZE + 16)]
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #(32 + DV_SIZE)
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x9, [x20, #48]
+    cbz x9, 4f
+    add x0, x20, #48
+    add x1, sp, #(32 + DV_SIZE + DV_PTR)
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.ge 9f
+4:  ldp x9, x10, [sp, #(32 + DV_SIZE + DV_PTR)]
+    stp x9, x10, [x20, #48]
+    mov x1, #3
+    b 6f
+5:  mov x1, #2
+6:  add x0, sp, #32
+    add x2, sp, #112
+    bl SYM(record_make)
+    str xzr, [sp, #(112 + DR_ROWID)]
+    ldp x9, x1, [x20, #16]
+    add x0, sp, #112
+    blr x9
+    b 10f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// ---- A hurt page and a command that only reads: `br` comes to it, or it doesn't, and which it is depends on the command, and for some trees on the rows
+
+#define HT_CONFIG   0x1
+#define HT_DEPS     0x2
+#define HT_DEP_ON   0x4
+#define HT_DEP_OF   0x8
+#define HT_ISSUES   0x10
+#define HT_LABELS   0x20
+#define HT_COMMENTS 0x40
+#define HT_A_ISSUES 0x80
+#define HT_A_LABELS 0x100
+#define HT_A_DEPS   0x200
+#define HT_A_DIRTY  0x400
+#define HT_BLOCKED  0x800
+#define HT_META     0x1000
+#define HT_META_KEY 0x2000
+#define HT_EVENTS   0x4000
+#define HT_DIRTY    0x8000
+#define HT_DIRTY_AT 0x10000
+#define HT_STATUS   0x20000
+#define HT_DEP_TYPE 0x40000
+#define HT_DEP_ONT  0x80000
+#define HT_A_HASHES 0x100000
+#define HT_A_GATES  0x200000
+#define HT_OTHER    0x400000            // another table
+#define HT_EV_ISSUE 0x800000
+#define HT_SEQUENCE 0x1000000
+#define HT_ASSIGNEE 0x2000000
+#define HT_COM_OF   0x4000000
+#define HT_LOADS    (HT_DEPS | HT_ISSUES | HT_LABELS | HT_COMMENTS | HT_BLOCKED | HT_EVENTS | HT_DIRTY | HT_OTHER | HT_A_DIRTY) // that a look for an id loads
+#define HT_KEYS     (HT_META | HT_META_KEY)
+#define HT_L        (HT_LABELS | HT_A_LABELS)
+#define HT_PAIR     (HT_DEP_ON | HT_DEP_OF)
+
+#define HRW_ID      1                   // with a word behind the command
+#define HRW_BARE    2                   // without one
+#define HRW_CALM    4                   // with --no-activity
+#define HRW_APART   8                   // with both --no-auto-import and --no-auto-flush
+#define HRW_REC     16                  // with --reconcile
+#define HRW_JSON    32                  // and a program reads the answer
+
+#define HRR_CMD     0                   // u16
+#define HRR_WHEN    2                   // u16: HRW_*
+#define HRR_REFUSE  4                   // u32, HT_*: `br` ends with the engine's error
+#define HRR_SOME    8                   // u32: and with these, if there is an issue
+#define HRR_SIX     12                  // u32: it opens the database to write, and refuses to make it anew
+#define HRR_UNSURE  16                  // u32: that depends on more
+#define HRR_SPARE   20                  // u32: it never comes to them
+#define HRR_PLAIN   24                  // u32: nor to these without an option that names labels
+#define HRR_LINKED  28                  // u32: only if an issue has a link
+#define HRR_FOUND   32                  // u32: only if there is an issue with this id
+#define HRR_OPTIONS 36                  // u32: it depends on more, with other options than --json, --all and --no-activity
+#define HRR_SIZE    40
+
+RODATA
+.p2align 2
+.macro HURT_READS cmd, when, refuse, some, six, unsure, spare, plain, linked=0, found=0, options=0
+    .hword \cmd, \when
+    .word \refuse, \some, \six, \unsure, \spare, \plain, \linked, \found, \options
+.endm
+dmg_reads:
+    HURT_READS CMD_LIST,         HRW_APART, 0, 0, 0, (HT_DEPS | HT_A_LABELS | HT_KEYS), 0, 0
+    HURT_READS CMD_LIST,         HRW_JSON, 0, 0, 0, 0, 0, 0, 0, 0, (HT_DEPS | HT_L | HT_ASSIGNEE)
+    HURT_READS CMD_LIST,         0,        0, 0, 0, HT_A_LABELS, HT_DEPS, 0, 0, 0, HT_ASSIGNEE
+    HURT_READS CMD_SHOW,         0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, (HT_DEP_ONT | HT_A_DEPS), 0, 0, 0, (HT_DEPS | HT_ISSUES)
+    HURT_READS CMD_READY,        0,        HT_PAIR, 0, 0, 0, HT_BLOCKED, 0, HT_DEPS, 0, (HT_CONFIG | HT_A_ISSUES)
+    HURT_READS CMD_STATS,        (HRW_CALM | HRW_JSON), 0, HT_PAIR, 0, 0, HT_BLOCKED, HT_L, HT_DEPS
+    HURT_READS CMD_STATS,        HRW_CALM, HT_CONFIG, HT_PAIR, 0, 0, HT_BLOCKED, HT_L, HT_DEPS
+    HURT_READS CMD_STATUS,       (HRW_CALM | HRW_JSON), 0, HT_PAIR, 0, 0, HT_BLOCKED, HT_L, HT_DEPS
+    HURT_READS CMD_STATUS,       HRW_CALM, HT_CONFIG, HT_PAIR, 0, 0, HT_BLOCKED, HT_L, HT_DEPS
+    HURT_READS CMD_STATS,        0,        0, HT_PAIR, HT_KEYS, 0, HT_BLOCKED, HT_L, HT_DEPS
+    HURT_READS CMD_STATUS,       0,        0, HT_PAIR, HT_KEYS, 0, HT_BLOCKED, HT_L, HT_DEPS
+    HURT_READS CMD_BLOCKED,      0,        HT_DEP_ON, 0, 0, HT_DEP_OF, HT_BLOCKED, HT_L, HT_DEPS, 0, HT_A_ISSUES
+    HURT_READS CMD_SCHEDULER,    0,        0, 0, 0, (HT_DEPS | HT_PAIR | HT_L | HT_A_GATES | HT_A_ISSUES), HT_BLOCKED, 0
+    HURT_READS CMD_COORDINATION_STATUS, 0, 0, 0, 0, (HT_DEPS | HT_COMMENTS | HT_COM_OF | HT_L | HT_A_DIRTY | HT_A_HASHES | HT_A_GATES | HT_A_ISSUES), HT_BLOCKED, 0
+    HURT_READS CMD_COUNT,        0,        0, 0, 0, 0, HT_DEPS, HT_L
+    HURT_READS CMD_STALE,        0,        0, 0, 0, 0, HT_DEPS, HT_L
+    HURT_READS CMD_LINT,         HRW_BARE, 0, 0, 0, 0, HT_DEPS, HT_L
+    HURT_READS CMD_LINT,         HRW_ID,   HT_LOADS, 0, HT_KEYS, HT_A_ISSUES, 0, 0
+    HURT_READS CMD_LABEL_LIST,   HRW_ID,   HT_LOADS, 0, HT_KEYS, (HT_A_ISSUES | HT_A_LABELS), 0, 0
+    HURT_READS CMD_LABEL_LIST,   0,        0, 0, 0, HT_ISSUES, HT_DEPS, 0
+    HURT_READS CMD_LABEL_LIST_ALL, 0,      0, 0, 0, HT_ISSUES, HT_DEPS, 0
+    HURT_READS CMD_AUDIT_LOG,    HRW_ID,   HT_LOADS, 0, HT_KEYS, HT_A_ISSUES, 0, 0
+    HURT_READS CMD_AUDIT_SUMMARY, 0,       HT_EVENTS, 0, HT_KEYS, 0, 0, 0
+    HURT_READS CMD_ORPHANS,      0,        (HT_ISSUES | HT_A_DIRTY), 0, HT_KEYS, 0, HT_DEPS, HT_L
+    HURT_READS CMD_COMMENTS,     0,        (HT_CONFIG | HT_A_ISSUES), 0, 0, 0, 0, 0, 0, HT_ISSUES
+    HURT_READS CMD_COMMENTS_LIST, 0,       (HT_CONFIG | HT_A_ISSUES), 0, 0, 0, 0, 0, 0, HT_ISSUES
+    HURT_READS CMD_DEP_LIST,     0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, 0, 0, HT_L, 0, (HT_DEPS | HT_ISSUES)
+    HURT_READS CMD_DEP_TREE,     0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, 0, 0, HT_L, 0, (HT_DEPS | HT_ISSUES)
+    HURT_READS CMD_GRAPH,        HRW_ID,   (HT_CONFIG | HT_A_ISSUES), 0, 0, (HT_COMMENTS | HT_DEP_OF), 0, HT_L, 0, (HT_DEPS | HT_ISSUES)
+    HURT_READS CMD_GRAPH,        HRW_BARE, HT_CONFIG, HT_A_DEPS, 0, 0, 0, HT_L, HT_DEPS
+    HURT_READS CMD_EPIC_STATUS,  0,        HT_CONFIG, 0, 0, (HT_DEPS | HT_DEP_TYPE | HT_A_ISSUES), 0, HT_L
+    HURT_READS CMD_QUERY_LIST,   0,        HT_CONFIG, 0, 0, HT_ISSUES, HT_DEPS, HT_L
+    HURT_READS CMD_CHANGELOG,    0,        0, 0, 0, (HT_ISSUES | HT_STATUS), HT_DEPS, HT_L
+    HURT_READS CMD_SEARCH,       0,        0, 0, 0, (HT_STATUS | HT_COMMENTS | HT_DEPS | HT_L), 0, 0
+    HURT_READS CMD_SYNC,         HRW_REC,  (HT_EVENTS | HT_EV_ISSUE | HT_KEYS | HT_ISSUES | HT_A_ISSUES), 0, 0, HT_SEQUENCE, 0, 0
+    .hword 0, 0
+TEXT_LIT dmg_h_dep_of,       "idx_dependencies_issue"
+TEXT_LIT dmg_h_dep_auto,     "sqlite_autoindex_dependencies_1"
+TEXT_LIT dmg_h_blocked_all,  "blocked_issues_cache"
+TEXT_LIT dmg_h_status,       "idx_issues_status"
+TEXT_LIT dmg_h_dep_type,     "idx_dependencies_type"
+TEXT_LIT dmg_h_dep_ont,      "idx_dependencies_depends_on_type"
+TEXT_LIT dmg_h_gate_auto,    "sqlite_autoindex_gate_results_1"
+TEXT_LIT dmg_h_ev_issue,     "idx_events_issue"
+TEXT_LIT dmg_h_assignee,     "idx_issues_assignee"
+TEXT_LIT dmg_h_com_of,       "idx_comments_issue"
+RELRO
+.p2align 3
+dmg_ht_names:
+    .quad dmg_h_config,      dmg_h_config_len,      HT_CONFIG
+    .quad dmg_h_deps,        dmg_h_deps_len,        HT_DEPS
+    .quad dmg_h_dep_on,      dmg_h_dep_on_len,      HT_DEP_ON
+    .quad dmg_h_dep_of,      dmg_h_dep_of_len,      HT_DEP_OF
+    .quad dmg_h_issues,      dmg_h_issues_len,      HT_ISSUES
+    .quad dmg_h_labels,      dmg_h_labels_len,      HT_LABELS
+    .quad dmg_h_comments,    dmg_h_comments_len,    HT_COMMENTS
+    .quad dmg_h_iss_auto,    dmg_h_iss_auto_len,    HT_A_ISSUES
+    .quad dmg_h_lab_auto,    dmg_h_lab_auto_len,    HT_A_LABELS
+    .quad dmg_h_dep_auto,    dmg_h_dep_auto_len,    HT_A_DEPS
+    .quad dmg_h_dirty_auto,  dmg_h_dirty_auto_len,  HT_A_DIRTY
+    .quad dmg_h_blocked_all, dmg_h_blocked_all_len, HT_BLOCKED
+    .quad dmg_h_metadata,    dmg_h_metadata_len,    HT_META
+    .quad dmg_h_meta_key,    dmg_h_meta_key_len,    HT_META_KEY
+    .quad dmg_h_events,      dmg_h_events_len,      HT_EVENTS
+    .quad dmg_h_dirty_table, dmg_h_dirty_table_len, HT_DIRTY
+    .quad dmg_h_dirty_at,    dmg_h_dirty_at_len,    HT_DIRTY_AT
+    .quad dmg_h_status,      dmg_h_status_len,      HT_STATUS
+    .quad dmg_h_dep_type,    dmg_h_dep_type_len,    HT_DEP_TYPE
+    .quad dmg_h_dep_ont,     dmg_h_dep_ont_len,     HT_DEP_ONT
+    .quad dmg_h_hash_auto,   dmg_h_hash_auto_len,   HT_A_HASHES
+    .quad dmg_h_gate_auto,   dmg_h_gate_auto_len,   HT_A_GATES
+    .quad dmg_h_ev_issue,    dmg_h_ev_issue_len,    HT_EV_ISSUE
+    .quad dmg_h_assignee,    dmg_h_assignee_len,    HT_ASSIGNEE
+    .quad dmg_h_com_of,      dmg_h_com_of_len,      HT_COM_OF
+    .quad dmg_h_sequence,    dmg_h_sequence_len,    HT_SEQUENCE
+    .quad 0
+TEXT
+.p2align 2
+
+// dmg_hurt_bit() -> HT_* of the hurt tree, or 0
+//   x19 the row of dmg_ht_names
+dmg_hurt_bit:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x19, dmg_ht_names
+1:  ldp x0, x1, [x19]
+    cbz x0, 2f
+    bl dmg_hurt_is
+    cbnz x0, 3f
+    add x19, x19, #24
+    b 1b
+2:  ADDR x19, SYM(g_hurt)
+    ldr x9, [x19, #HU_INDEX]
+    mov x0, #HT_OTHER
+    cbz x9, 9f
+    mov x0, #0
+    b 9f
+3:  ldr x0, [x19, #16]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dmg_reads_when(x0 = HRW_*, or 0) -> 1 if this line is all of these
+//   x19 HRW_*
+.p2align 2
+dmg_reads_when:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = LINE
+    mov x19, x0
+    cbz x19, 7f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    bl SYM(line_cmd_id)
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]       // line_command has set them back to those of the line alone
+    cbnz x0, 8f
+    ldr w9, [sp, #(32 + L_NWORDS)]
+    tbz x19, #0, 1f
+    cbz w9, 8f
+1:  tbz x19, #1, 2f
+    cbnz w9, 8f
+2:  tbz x19, #5, 21f
+    mov x9, #(F_JSON | F_TOON)
+    tst x20, x9
+    b.eq 8f
+21: tbz x19, #2, 3f
+    add x0, sp, #32
+    mov w1, #OPT_NO_ACTIVITY
+    bl SYM(line_flag)
+    cbz x0, 8f
+3:  tbz x19, #4, 4f
+    add x0, sp, #32
+    mov w1, #OPT_RECONCILE
+    bl SYM(line_flag)
+    cbz x0, 8f
+4:  tbz x19, #3, 7f
+    mov w0, #OPT_NO_AUTO_IMPORT
+    bl SYM(line_global)
+    cbz x0, 8f
+    mov w0, #OPT_NO_AUTO_FLUSH
+    bl SYM(line_global)
+    cbz x0, 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dmg_reads_plain() -> 1 if the line has no other options than --json, --all and --no-activity
+//   x19 how many it has of these
+.p2align 2
+dmg_reads_plain:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = LINE
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    bl SYM(line_cmd_id)
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_JSON
+    bl SYM(line_flag)
+    mov x19, x0
+    add x0, sp, #32
+    mov w1, #OPT_ALL
+    bl SYM(line_flag)
+    add x19, x19, x0
+    add x0, sp, #32
+    mov w1, #OPT_NO_ACTIVITY
+    bl SYM(line_flag)
+    add x19, x19, x0
+    ldr w9, [sp, #(32 + L_NOPTIONS)]
+    cmp x9, x19
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dmg_words_found(x0 = const DB *) -> 1 if each word of the line is an issue's whole id, else 0
+//   x19 DB  x20 the word  x21 how many are left
+.p2align 2
+dmg_words_found:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = LINE
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_FLAGS]
+    bl SYM(line_cmd_id)
+    add x1, sp, #48
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x20, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    ldr w21, [sp, #(48 + L_NWORDS)]
+    ldr x20, [sp, #(48 + L_WORDS)]
+    cbz x21, 8f
+1:  ldr x0, [x20]
+    bl SYM(c_length)
+    mov x3, x0
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_ISSUES_ID]
+    ldr x2, [x20], #8
+    ADDR x4, dmg_any_row
+    mov x5, #0
+    bl SYM(index_seek)
+    cmp x0, #1
+    b.ne 8f
+    sub x21, x21, #1
+    cbnz x21, 1b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dmg_any_row(...) -> 1, for tree_walk
+.p2align 2
+dmg_any_row:
+    mov x0, #1
+    ret
+
+// uint64_t hurt_spares(uint32_t root): 1 if this tree is hurt, and `br` never comes to it for this command
+FN(hurt_spares)
+    ADDR x9, SYM(g_hurt)
+    ldr x10, [x9, #HU_SPARE]
+    cbz x10, 8f
+    ldr x10, [x9, #HU_PAGE]
+    uxtw x0, w0
+    cmp x0, x10
+    cset x0, eq
+    ret
+8:  mov x0, #0
+    ret
+END(hurt_spares)
+
+RODATA
+.p2align 3
+dmg_reads_abroad:                   // another tracker than the line's own (routes.jsonl)
+    HURT_READS 1, 0, HT_LOADS, 0, HT_KEYS, (HT_A_ISSUES | HT_CONFIG), 0, 0
+TEXT
+.p2align 2
+// int64_t hurt_reads(SETUP *setup, DB *db, uint64_t waits): for a command that only reads, behind the opening. 0 if it goes on, or NOT_MINE, and br's error may be there
+//   x19 SETUP  x20 DB  x21 the command  x22 its row  x23 waits  x24 HT_*
+FN(hurt_reads)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64] = STR
+    mov x19, x0
+    mov x20, x1
+    mov x23, x2
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 9f
+    bl SYM(part_is_abroad)
+    cbz x0, 11f
+    mov x0, x20                     // br opens that tracker to write, also for a command that only reads
+    mov x1, #TREES_NOTE
+    bl SYM(trees_check)
+    cbnz x0, 9f
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_COUNT]
+    cbz x9, 8f
+    cmp x9, #1
+    b.ne 9f
+    bl dmg_hurt_bit
+    mov x24, x0
+    ADDR x22, dmg_reads_abroad
+    ldp w9, w10, [x22, #HRR_REFUSE]
+    ldr w11, [x22, #HRR_SIX]
+    orr w9, w9, w10
+    ldr w10, [x22, #HRR_UNSURE]
+    orr w9, w9, w11
+    orr w9, w9, w10
+    tst x24, x9
+    b.ne 33f
+11: bl SYM(line_cmd_id)
+    mov x21, x0
+    ADDR x22, dmg_reads
+1:  ldrh w9, [x22, #HRR_CMD]
+    cbz w9, 8f
+    cmp x9, x21
+    b.ne 2f
+    ldrh w0, [x22, #HRR_WHEN]
+    bl dmg_reads_when
+    cbnz x0, 3f
+2:  add x22, x22, #HRR_SIZE
+    b 1b
+3:  ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_DB]
+    cmp x9, x20
+    b.eq 31f                        // it has looked at this one
+    mov x0, x20
+    mov x1, #TREES_NOTE
+    bl SYM(trees_check)
+    cbnz x0, 8f
+31: ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_COUNT]
+    cbz x9, 8f
+    cmp x9, #1
+    b.ne 9f
+    mov x0, x19
+    bl dmg_hurt_not_here
+    cbz x0, 34f
+    bl SYM(elsewhere_looks)
+    cbnz x0, 8f                     // it leaves this one as it is
+    b 9f
+34:
+    bl dmg_hurt_bit
+    mov x24, x0
+33: cmp x23, #2
+    b.ne 32f
+    tst x24, #HT_KEYS
+    b.eq 8f
+32:
+    ldr w9, [x22, #HRR_SPARE]
+    tst x24, x9
+    b.ne 7f
+    ldr w9, [x22, #HRR_PLAIN]
+    tst x24, x9
+    b.eq 4f
+    bl dmg_reads_plain
+    cbz x0, 9f
+    b 7f
+4:  ldr w9, [x22, #HRR_UNSURE]
+    tst x24, x9
+    b.ne 9f
+    ldr w9, [x22, #HRR_OPTIONS]
+    tst x24, x9
+    b.eq 40f
+    bl dmg_reads_plain
+    cbz x0, 9f
+40:
+    ldr w9, [x22, #HRR_LINKED]
+    tst x24, x9
+    b.eq 41f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_IDX_DEPS_ISSUE]
+    ADDR x2, dmg_any_row
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbz x0, 7f
+    tbnz x0, #63, 9f
+    b 8f
+41: ldr w9, [x22, #HRR_FOUND]
+    tst x24, x9
+    b.eq 42f
+    mov x0, x20
+    bl dmg_words_found
+    cbz x0, 9f
+    b 8f
+42:
+    ldp w9, w10, [x22, #HRR_REFUSE]
+    ldr w11, [x22, #HRR_SIX]
+    orr w9, w9, w10
+    orr w9, w9, w11
+    tst x24, x9
+    b.eq 8f
+    cmp x23, #1
+    b.eq 9f                         // the import would come to it first
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 9f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 9f
+    mov w0, #OPT_NO_AUTO_FLUSH
+    bl SYM(line_global)
+    cbnz x0, 9f
+    ldr w9, [x22, #HRR_SIX]
+    tst x24, x9
+    b.ne 6f
+    ldr w9, [x22, #HRR_REFUSE]
+    tst x24, x9
+    b.ne 5f
+    mov x0, x20
+    ldr w1, [x20, #DB_ROOT_ISSUES]
+    ADDR x2, dmg_any_row
+    mov x3, #0
+    bl SYM(tree_walk)
+    cmp x0, #1
+    b.ne 9f
+5:  bl dmg_hurt_error
+    b 9f
+6:  mov x0, x20
+    add x1, sp, #64
+    bl dmg_hurt_says
+    cbz x0, 9f
+    mov x0, x19
+    ldp x1, x2, [sp, #64]
+    mov x3, #0
+    bl dmg_emit_auto_recovery_open_err
+    b 9f
+7:  mov x9, #1
+    ADDR x10, SYM(g_hurt)
+    str x9, [x10, #HU_SPARE]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(hurt_reads)
+
+// int64_t hurt_none_unsaved(const DB *db): 1 if the index that names the unsaved issues in their order has no entry
+FN(hurt_none_unsaved)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, dmg_h_index
+    mov x2, #dmg_h_index_len
+    ADDR x3, dmg_h_dirty_at
+    mov x4, #dmg_h_dirty_at_len
+    bl dmg_find_schema_root
+    cmp x0, #0
+    b.le 8f
+    mov x1, x0
+    mov x0, x19
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldrb w9, [x0]
+    cmp w9, #10
+    b.ne 8f
+    ldrh w9, [x0, #3]
+    cmp w9, #0
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_none_unsaved)
+
+// int64_t hurt_touched(SETUP *setup): for a command that ends with NOT_MINE, and has read this tracker (or 0). 1 if a hurt page is the reason, and the
+// database has to be made anew before the command runs once more. 2 if the command met a hurt table before it had its locks: hurt_seen says the
+// rest behind them. Else 0, and br's error may be there
+//   x19 g_hurt  x20 HUF_*  x21 SETUP
+FN(hurt_touched)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x21, x0
+    bl SYM(part_is_abroad)
+    cbz x0, 11f
+    bl SYM(elsewhere_dir)
+    cbz x0, 8f
+11:
+    ADDR x9, SYM(parts_failed)
+    ldr x9, [x9]
+    cbnz x9, 8f                     // whose tracker that was isn't known any more
+    ADDR x9, SYM(g_hurt)
+    ldr x10, [x9, #HU_SETUP]
+    ldr x9, [x9, #HU_READ]
+    orr x9, x9, x10
+    cbz x9, 8f
+    mov x0, x21
+    bl dmg_hurt_not_here
+    cbnz x0, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 8f
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    ADDR x9, SYM(g_hurt_anew)
+    ldr x9, [x9]
+    tst x9, #1
+    b.ne 9f
+    ADDR x19, SYM(g_hurt)
+    ldr x9, [x19, #HU_SETUP]
+    cbnz x9, 1f
+    ldr x9, [x19, #HU_READ]
+    cbz x9, 8f
+    cbz x21, 8f
+    bl SYM(setup_no_db)
+    cbnz x0, 8f
+    bl dmg_hurt_flags
+    tst x0, #(HUF_IDS | HUF_NEW)
+    b.eq 8f
+    mov x0, x21
+    bl dmg_hurt_look
+    cbz x0, 8f
+    mov x1, #TREES_NOTE
+    bl SYM(trees_check)
+    cbnz x0, 8f
+    ldr x9, [x19, #HU_COUNT]
+    cmp x9, #1
+    b.ne 8f
+    ldr x10, [x19, #HU_INDEX]
+    cbnz x10, 8f
+    mov x0, #2
+    b 10f
+1:  ldr x9, [x19, #HU_COUNT]
+    cmp x9, #1
+    b.ne 8f
+    ldp x9, x10, [x19, #HU_PAGE]
+    cbz x10, 8f                     // hurt_decide has answered for a table
+    ldr x10, [x19, #HU_TOUCHED]
+    cmp x9, x10
+    b.eq 2f
+    ldr x10, [x19, #HU_READ]
+    cmp x9, x10
+    b.ne 8f
+    HURT_IS dmg_h_occ_auto          // only a change asks these two for a row
+    cbnz x0, 2f
+    HURT_IS dmg_h_dirty_auto
+    cbz x0, 8f
+2:  ldr x9, [x19, #HU_SETUP]
+    cbz x9, 8f
+    ldr x9, [x19, #HU_FLUSHES]
+    cbnz x9, 8f                     // the export came to it, not a change
+    bl dmg_hurt_flags
+    mov x20, x0
+    tst x20, #HUF_PLAIN
+    b.ne 5f
+    tst x20, #HUF_ANEW
+    b.eq 8f
+    HURT_IS dmg_h_dirty_at
+    cbnz x0, 6f
+    HURT_IS dmg_h_blocked_at        // `br` leaves rows alone there that this port writes anew
+    cbnz x0, 8f
+    bl dmg_hurt_ask
+    cbz x0, 8f
+    b 9f
+5:  bl dmg_hurt_error
+    b 8f
+6:  bl dmg_hurt_dirty
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #1
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(hurt_touched)
+
+// int64_t hurt_left(void): behind a change of the tables: 0, or NOT_MINE where the hurt index would have to lose an entry
+FN(hurt_left)
+    ADDR x9, SYM(g_hurt)
+    ldr x10, [x9, #(HU_LEFT + 8)]
+    cbz x10, 8f
+    ldr x10, [x9, #HU_PAGE]
+    str x10, [x9, #HU_TOUCHED]
+    mov x0, #NOT_MINE
+    ret
+8:  mov x0, #0
+    ret
+END(hurt_left)
+
+// dmg_hurt_dirty(): the index that names the unsaved issues in their order is hurt: `br` doesn't dare to make the database anew then
+//   x19 how much was put out  x20 the engine's words
+.p2align 2
+dmg_hurt_dirty:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] the folder  [sp, #48] the database  [sp, #64] the engine's words  [sp, #80] the write's  [sp, #96] the message
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_SETUP]
+    add x1, sp, #32
+    add x2, sp, #48
+    bl dmg_canon_db_path
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_DB]
+    add x1, sp, #64
+    bl dmg_hurt_says
+    cbz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_h_failed
+    mov x1, #dmg_h_failed_len
+    bl SYM(out_bytes)
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_ARGV]
+    ldr x9, [x9, #CTX_CMD]
+    ldr x20, [x10, x9, lsl #3]      // create, update, close: as they are typed
+    mov x0, x20
+    bl SYM(c_length)
+    mov x1, x0
+    mov x0, x20
+    bl SYM(out_bytes)
+    ADDR x0, dmg_h_write
+    mov x1, #dmg_h_write_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    mov x0, x19
+    add x1, sp, #80
+    bl SYM(out_taken)
+    ADDR x0, dmg_h_dirty
+    mov x1, #dmg_h_dirty_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_art2
+    mov x1, #dmg_s_art2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ar3
+    mov x1, #dmg_s_ar3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #32]
+    cbz x1, 2f
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_rec_dir
+    mov x1, #dmg_s_rec_dir_len
+    b 3f
+2:  ADDR x0, dmg_s_rec_rel
+    mov x1, #dmg_s_rec_rel_len
+3:  bl SYM(out_bytes)
+    ADDR x0, dmg_s_ar4
+    mov x1, #dmg_s_ar4_len
+    bl SYM(out_bytes)
+    mov x0, x19
+    add x1, sp, #96
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #80]
+    ldp x2, x3, [sp, #96]
+    bl SYM(error_sync_conflict_wrapped)
+    cmn x0, #1
+    b.eq 9f
+    mov x1, #0
+    bl SYM(fault_keep)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t hurt_export(const DB *view, STR *said): 0, 1 if `br` can't write issues.jsonl for a hurt index and says this, or NOT_MINE
+FN(hurt_export)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_COUNT]
+    cbz x9, 8f
+    HURT_IS dmg_h_comments
+    cbnz x0, 1f
+    HURT_IS dmg_h_labels
+    cbnz x0, 1f
+    HURT_IS dmg_h_deps
+    cbnz x0, 1f
+    HURT_IS dmg_h_hashes            // the file is written before `br` comes to these
+    cbnz x0, 9f
+    HURT_IS dmg_h_dep_on
+    cbnz x0, 1f
+    HURT_IS dmg_h_lab_auto
+    cbnz x0, 1f
+    HURT_IS dmg_h_hash_auto
+    cbz x0, 8f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD
+    b.eq 8f
+    b 9f
+1:  ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_DB]
+    mov x1, x19
+    bl dmg_hurt_says
+    cbnz x0, 10f
+9:  mov x0, #NOT_MINE
+    b 10f
+8:  mov x0, #0
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_export)
 
 // int64_t damage_comment_add_dirty_marked_err(SETUP *setup, const STR *issue_id, const STR *cause_body):
 // Emits br's wrapped SYNC_CONFLICT when comments add tries JSONL recovery and idx_dirty_issues_marked_at is unreadable.

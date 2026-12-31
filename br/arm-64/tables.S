@@ -1555,8 +1555,68 @@ tb_set_text_opt:
     ret
 1:  b tb_set_null
 
-// tb_idx_op(x0 = PAGER *, w1 = root, x2 = const DB_VAL *vals, x3 = ncols, x4 = is_put) -> 0 or NOT_MINE.
+// tb_hurt_op(the same): of the index whose first page is hurt (g_hurt). `br` changes one that has all rows only when the entry isn't the same
+// afterwards, and one that has some rows also when it is: then its engine finds the page, and so does this port.
+tb_hurt_op:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR key
+    ADDR x19, SYM(g_hurt)
+    mov x20, x4
+    ldr x9, [x19, #HU_PARTIAL]
+    cbnz x9, 7f
+    cmp x20, #2
+    b.eq 8f
+    mov x0, x2
+    mov x1, x3
+    add x2, sp, #32
+    bl SYM(record_make)
+    ldp x1, x3, [x19, #HU_LEFT]
+    cbnz x20, 2f
+    cbnz x3, 7f
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [x19, #HU_LEFT]
+    b 8f
+2:  ldp x0, x2, [sp, #32]
+    cmp x2, x3
+    b.ne 7f
+    bl SYM(k_equal)
+    cbz x0, 7f
+    stp xzr, xzr, [x19, #HU_LEFT]
+8:  mov x0, #0
+    b 9f
+7:  ldr x9, [x19, #HU_PAGE]
+    str x9, [x19, #HU_TOUCHED]
+    mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// tb_hurt_issue(x0 = PAGER *, x1 = const TB_ROOTS *, x2 = const DB_VAL vals[39], x3 = rowid) -> 0, or NOT_MINE where a change of this row, whichever
+// it is, has something to say to the hurt index
+tb_hurt_issue:
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_INDEX]
+    cbz x9, 8f
+    mov x4, #2
+    b tb_issue_indexes
+8:  mov x0, #0
+    ret
+
+// tb_idx_op(x0 = PAGER *, w1 = root, x2 = const DB_VAL *vals, x3 = ncols, x4 = 1 put, 0 drop, 2 only tb_hurt_issue's question) -> 0 or NOT_MINE.
 tb_idx_op:
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_PAGE]
+    cbz x9, 5f
+    uxtw x10, w1
+    cmp x9, x10
+    b.eq tb_hurt_op
+5:  cmp x4, #2
+    b.ne 6f
+    mov x0, #0
+    ret
+6:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -5172,7 +5232,64 @@ b.lo 0b
     ldp x29, x30, [sp], #144
     ret
 
-// tb_blocked_cache_rebuild(x0 = TB_CTX *tc, x1 = 1 for only what tb_touched names) -> 0 or NOT_MINE.
+// tb_bc_hurt(x0 = TB_CTX *, x1 = BCS *) -> 2 if a row of blocked_issues_cache would go or come, and one of its two indexes is hurt, else 0. `br` makes
+// these rows anew in a change of its own, behind the command's: if that fails, the rows and the mark "stale" stay
+//   x19 TB_CTX  x20 BCS  x21 the row or the node  x22 how many are left
+.p2align 2
+tb_bc_hurt:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_hurt)
+    ldp x10, x11, [x9, #HU_COUNT]
+    cbz x10, 8f
+    ldr w12, [x19, #(TC_ROOTS + TR_B_AUTO)]
+    cmp x11, x12
+    b.eq 10f
+    ldr w12, [x19, #(TC_ROOTS + TR_B_AT)]
+    cmp x11, x12
+    b.ne 8f
+10: ldp x21, x22, [x20, #(BCS_EXIST + V_P)]
+1:  cbz x22, 3f
+    ldr x9, [x20, #BCS_IN_PART]
+    cbz x9, 7f
+    mov x0, x20
+    add x1, x21, #BCR_ID
+    bl tb_bc_lookup
+    tbnz x0, #63, 2f
+    ldr x9, [x20, #(BCS_NODES + V_P)]
+    mov x10, #BN_SIZE
+    madd x9, x0, x10, x9
+    ldr w9, [x9, #BN_FLAGS]
+    tst w9, #BN_ANEW
+    b.ne 7f
+2:  add x21, x21, #BCR_SIZE
+    sub x22, x22, #1
+    b 1b
+3:  ldp x21, x22, [x20, #(BCS_NODES + V_P)]
+4:  cbz x22, 8f
+    ldr x9, [x20, #BCS_IN_PART]
+    cbz x9, 5f
+    ldr w9, [x21, #BN_FLAGS]
+    tst w9, #BN_ANEW
+    b.eq 6f
+5:  ldr x9, [x21, #(BN_BLOCKERS + V_N)]
+    cbnz x9, 7f
+6:  add x21, x21, #BN_SIZE
+    sub x22, x22, #1
+    b 4b
+7:  mov x0, #2
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_blocked_cache_rebuild(x0 = TB_CTX *tc, x1 = 1 for only what tb_touched names) -> 0, NOT_MINE, or 2 if it changed nothing (tb_bc_hurt).
 tb_blocked_cache_rebuild:
     sub sp, sp, #256
     stp x29, x30, [sp]
@@ -5412,6 +5529,10 @@ tb_blocked_cache_rebuild:
     mov x3, x20
     bl SYM(tree_walk)
     cbnz x0, 99f
+    mov x0, x19
+    mov x1, x20
+    bl tb_bc_hurt
+    cbnz x0, 100f
     ldp x22, x23, [x20, #(BCS_EXIST + V_P)]
 51: cbz x23, 59f
     ldr x24, [x22, #BCR_ROWID]
@@ -6760,6 +6881,12 @@ FN(change_comment)
     // 2. Update issues.updated_at and idx_issues_updated_at (skipped if issues row was NotFound in tree_seek)
     cbz x25, 29f
     ldr x0, [x23, #TC_PAGER]
+    add x1, x23, #TC_ROOTS
+    mov x2, x25
+    mov x3, x24
+    bl tb_hurt_issue
+    cbnz x0, 99f
+    ldr x0, [x23, #TC_PAGER]
     ldr w1, [x23, #(TC_ROOTS + TR_I_UPDATED)]
     add x2, x25, #(15 * DV_SIZE)    // old updated_at
     mov x3, x24
@@ -7209,6 +7336,12 @@ tb_remove_all_deps:
     mov x2, #ISSUE_COLS
     add x3, sp, #248
     bl SYM(record_decode)
+    cbnz x0, 99f
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x27
+    mov x3, x28
+    bl tb_hurt_issue
     cbnz x0, 99f
     ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_I_UPDATED)]
@@ -9284,6 +9417,8 @@ tb_blocked_settle:
     csel x1, xzr, x1, ne
     mov x0, x21
     bl tb_blocked_cache_rebuild
+    cmp x0, #2
+    b.eq 2f
     cbnz x0, 3f
     ADDR x9, SYM(tb_touched)
     str xzr, [x9, #(BS_SEEDS + V_N)]
@@ -12666,6 +12801,12 @@ tb_bump_updated_dirty:
     mov x2, #ISSUE_COLS
     add x3, sp, #104
     bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
+    add x1, x19, #TC_ROOTS
+    mov x2, x22
+    mov x3, x21
+    bl tb_hurt_issue
     cbnz x0, 9f
     ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_I_UPDATED)]

@@ -767,7 +767,7 @@ FN(write_ready)
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     mov x2, #1
-    mov x3, #1
+    mov x3, #TREES_NOTE
     bl w_db_ready
     cmp x0, #0
     csetm x0, ne
@@ -794,7 +794,7 @@ FN(write_ready_settled)
     mov x21, x1                     // db
     mov x20, x2                     // hold
     mov x2, #1
-    mov x3, #5
+    mov x3, #TREES_NOTE
     bl w_db_ready
     cbz x0, 9f
     cmn x0, #2                      // W_CERT_SETTLED_BAD?
@@ -874,34 +874,6 @@ FN(write_ready_import)
     ret
 END(write_ready_import)
 
-// w_tree_mode_for_cmd() -> x0 = trees_check mode for current command (4=Use::Add, 5=non-comment mutation, 1=strict).
-.p2align 2
-w_tree_mode_for_cmd:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    bl SYM(line_cmd_id)
-    cmp x0, #CMD_COMMENTS_ADD
-    b.eq 4f
-    cmp x0, #CMD_CREATE
-    b.eq 5f
-    cmp x0, #CMD_Q
-    b.eq 5f
-    cmp x0, #CMD_CLOSE
-    b.eq 5f
-    cmp x0, #CMD_DEFER
-    b.eq 5f
-    cmp x0, #CMD_LABEL_ADD
-    b.eq 5f
-    cmp x0, #CMD_UPDATE
-    b.eq 5f
-    mov x0, #1
-    b 9f
-4:  mov x0, #4
-    b 9f
-5:  mov x0, #5
-9:  ldp x29, x30, [sp], #16
-    ret
-
 // w_db_ready(x0 = SETUP *setup, x1 = const DB *db, x2 = uint64_t check_hist, x3 = uint64_t tree_mode) -> 0, NOT_MINE,
 // or -2 (W_CERT_SETTLED_BAD) if only the certificate of a settled database is damaged.
 .p2align 2
@@ -971,8 +943,13 @@ w_db_ready:
 1:  ldr x9, [sp, #96]
     cbz x9, 12f                     // rows of `metadata` alone
     mov x0, x20
+    cmp x9, #TREES_NOTE
+    b.eq 11f
     bl SYM(rows_check)
-    cbnz x0, 96f
+    cbnz x0, 95f
+    b 12f
+11: bl SYM(rows_check_noted)
+    cbnz x0, 95f
 12: // 2. Check -wal, -shm, -journal, -fsqlite-ns-gate, -fsqlite-ns-use, .fsqlite-migration-state
     mov x0, x21
     mov x1, x22
@@ -1194,8 +1171,15 @@ w_db_ready:
 815: mov x0, x20
     ldr x1, [sp, #96]               // tree_mode
     bl SYM(trees_check)
-    cbnz x0, 92f
-    ldr x9, [sp, #104]
+    cbnz x0, 95f
+    ldr x9, [sp, #96]
+    cmp x9, #TREES_NOTE
+    b.ne 816f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(hurt_decide)
+    cbnz x0, 95f
+816: ldr x9, [sp, #104]
     cbz x9, 99f
     mov x0, #-2                     // W_CERT_SETTLED_BAD
     b 99f
@@ -2029,8 +2013,7 @@ w_precheck_ready:
     mov x19, x0
     ldr x1, [x19, #SU_OPENED]
     cbz x1, 8f
-    bl w_tree_mode_for_cmd
-    mov x3, x0
+    mov x3, #1
     mov x0, x19
     ldr x1, [x19, #SU_OPENED]
     mov x2, #0
@@ -4753,6 +4736,11 @@ w_db_export:
     b .wde_ok
 
 10: // ---- 1b. Probe .sync.lock (before pending_export_state, matching br main.rs Phase 5) ----
+    ldr x9, [x19, #WX_NCHANGED]
+    cmp x9, #0
+    cset x9, eq
+    ADDR x10, SYM(g_hurt)
+    str x9, [x10, #HU_FLUSHES]
     mov x0, x21                     // setup
     add x1, sp, #384                // err_out
     bl w_probe_sync_lock
@@ -4839,20 +4827,19 @@ w_db_export:
     mov x2, #0                      // commit DB, take .sync.lock, no HOLD_JSONL, no history_keep, emit AUTO_FLUSH_FAILED!
     bl w_af_fail
     b .wde_ret
-200: // ---- 3c. Check auto-flush export indexes (idx_dependencies_depends_on, sqlite_autoindex_labels_1) on comments add ----
-    bl SYM(line_cmd_id)
-    cmp x0, #CMD_COMMENTS_ADD
-    b.ne 2005f
-    mov x0, x23                     // view
-    add x1, sp, #352                // err_out
-    bl SYM(damage_autoflush_idx_err)
-    cbz x0, 2005f
+200: mov x0, x23                     // an index that `br` reads for the export is hurt
+    add x1, sp, #352
+    bl SYM(hurt_export)
+    tbnz x0, #63, .wde_fail
+    cbz x0, 201f
+    cbnz x25, .wde_fail
+    tbz x22, #1, .wde_fail
     mov x0, x19
     add x1, sp, #352
-    mov x2, #16                     // af_need_jsonl_lock (commit DB, take .br-jsonl-write lock, emit AUTO_FLUSH_FAILED)
+    mov x2, #16                     // af_need_jsonl_lock
     bl w_af_fail
     b .wde_ret
-2005: // ---- 4. Branch: INCREMENTAL (!needs_flush && has_jsonl) vs FULL (needs_flush || !has_jsonl) ----
+201: // ---- 4. Branch: INCREMENTAL (!needs_flush && has_jsonl) vs FULL (needs_flush || !has_jsonl) ----
     cbnz x25, .wde_full
     tbz x22, #1, .wde_full
 
@@ -5450,8 +5437,7 @@ FN(write_one)
     b 16f
 1598:
     // Validate DB & sidecars for write (-wal-cert, -wal-cert-head, -journal, -fsqlite-ns-*, O_RDWR, format)
-    bl w_tree_mode_for_cmd
-    mov x3, x0
+    mov x3, #TREES_NOTE
     mov x0, x19
     mov x1, x25
     mov x2, #0                      // history handled via AUTO_FLUSH_FAILED in w_db_export
@@ -5638,6 +5624,8 @@ FN(write_one)
     add x1, x23, #WW_CHANGE         // CHANGE *
     mov x2, x22                     // more
     blr x21                         // change(issue, &ch, more)
+    cbnz x0, .wo_drop_rc
+    bl SYM(hurt_left)
     cbnz x0, .wo_drop_rc
 
     ldr x24, [sp, #96]              // is_no_db
@@ -6627,8 +6615,7 @@ FN(write_run)
     mov x1, x19
     bl SYM(store_ready)
     cbnz x0, .wr_drop_not_mine
-    bl w_tree_mode_for_cmd
-    mov x3, x0
+    mov x3, #TREES_NOTE
     mov x0, x19
     mov x1, x25
     mov x2, #0                      // history handled via AUTO_FLUSH_FAILED in w_db_export
@@ -6746,7 +6733,8 @@ FN(write_run)
     mov x10, #1
     str x10, [x23, #(WR_WC + WC_NO_FLUSH)]
     stp xzr, xzr, [x23, #(WR_WC + WC_TOUCHED)]
-19:
+19: bl SYM(hurt_left)
+    cbnz x0, .wr_drop_rc
     ldr x25, [x23, #(WR_WC + WC_NCHANGED)]
     ldr x24, [sp, #96]              // is_no_db
     cbz x24, .wr_export_db

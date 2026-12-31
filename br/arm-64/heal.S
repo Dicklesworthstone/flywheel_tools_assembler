@@ -152,7 +152,8 @@
 #define HL_OPENREAD_PAGE    1320    // u64: root page failing OpenRead (byte 0 == 0x00)
 #define HL_WAL_BROKEN       1328    // u64: 1 where the head of the WAL is no head
 #define HL_MIG_REFUSED      1336    // u64: 1: br refuses to migrate it, and looks whether issues.jsonl has all of it
-#define HL_SIZE             1344
+#define HL_HURT             1344    // u64: 1: g_hurt_anew asks for it
+#define HL_SIZE             1360
 #define HL_TRIES            16      // how often it begins again if somebody else changed the tracker before the locks were taken
 
 // Per-JSONL-issue audit metadata (64 bytes): unclamped updated_at + original_size presence
@@ -10968,14 +10969,25 @@ hl_v19_dup_cfg_rebuild_ok:
     mov x3, x20
     bl SYM(tree_walk)
     cbnz x0, 9f
+    ldr x9, [x19, #HL_HURT]
+    cbnz x9, 1f
     ldr w1, [x20, #DB_ROOT_CONFIG]
     cbz w1, 9f
     stp xzr, xzr, [sp, #32]         // count=0, dup=0
+    ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_READ]
     mov x0, x20
     ADDR x2, hl_dup_cfg_cb
     add x3, sp, #32
     bl SYM(tree_walk)
-    tbnz x0, #63, 9f
+    tbz x0, #63, 11f
+    ADDR x9, SYM(g_hurt)            // the table's own first page is hurt: `br` can't look for doubled keys in it, and makes the database anew, too
+    ldr x9, [x9, #HU_READ]
+    ldr w10, [x20, #DB_ROOT_CONFIG]
+    cmp x9, x10
+    b.ne 9f
+    b 1f
+11:
     ldr x9, [sp, #40]               // dup
     cbnz x9, 1f
     ldr w1, [x20, #DB_ROOT_METADATA]
@@ -11444,16 +11456,20 @@ FN(heal_startup)
     ldr x10, [x21, #HL_EFF_VER]
     cmp x9, x10
     b.ne .Lhs_ok
+    ADDR x9, SYM(g_hurt_anew)
+    ldr x10, [x9]
+    and x10, x10, #1
+    str x10, [x21, #HL_HURT]
     mov x0, x21
     bl hl_v19_dup_cfg_rebuild_ok
-    cbz x0, .Lhs_ok
+    cbz x0, .Lhs_hurt_seen
     bl SYM(setup_jsonl_outside)
     cbnz x0, .Lhs_nm
     mov x0, x21
     bl hl_rebuild_from_jsonl
-    cbz x0, .Lhs_ok
+    cbz x0, .Lhs_hurt_seen
     cmp x0, #1
-    b.ne .Lhs_ok
+    b.ne .Lhs_hurt_seen
     ldr x9, [sp, #64]
     add x9, x9, #1
     cmp x9, #HL_TRIES
@@ -11462,6 +11478,14 @@ FN(heal_startup)
     ldr x20, [x21, #HL_EMIT_FAULT]
     b .Lhs_begin
 
+.Lhs_hurt_seen:
+    ldr x9, [x21, #HL_HURT]
+    cbz x9, .Lhs_ok
+    ADDR x0, SYM(g_hurt_anew)
+    mov x9, #4
+    str x9, [x0]
+    mov x1, #8
+    bl SYM(run_keep)
 .Lhs_ok:
     mov x0, #0
     b .Lhs_ret

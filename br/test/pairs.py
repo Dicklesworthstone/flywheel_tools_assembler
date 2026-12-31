@@ -16,6 +16,8 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --lost TEXT          SQL of a program that dies right behind it (--db): its frames are in -wal, and -shm is gone. "" leaves a -wal of 32 bytes
   --index KIND         and -shm isn't gone, but (--lost): `own` as that program had it, `none` nothing but zeros, `old` of another WAL, `more` names more frames than
                        there are, `507` names no page size, no frame and no salts, `empty` the same with a right sum
+  --hurt TREE          the first page of this table or index begins with 0xff (--db): it is no page of a tree. TREE:N its page N, counted from 0 as the tree has them.
+                       e1/.beads/beads.db=TREE that database's, when all else is in place
   --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find), but in front of what --after puts
                        there if it stands in front of that
   --tty COLUMNS        both on a terminal with so many columns: answer and complaint come as one text, with its colors
@@ -87,7 +89,7 @@ FRAME = re.compile(r"(?:\x1b\[32m)?[\u2800-\u28ff](?:\x1b\[0m)? (?:(?!\x1b\[2K).
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--index", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--cut", "--git")
+WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--index", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--cut", "--git", "--hurt")
 
 
 def an_index(kind, own):
@@ -121,6 +123,25 @@ def a_minute_later(a, b):
     return (a[0], MINUTES.sub("N", a[1]), a[2]) == (b[0], MINUTES.sub("N", b[1]), b[2]) and all(abs(m - n) < 2 for m, n in zip(*ages, strict=True))
 
 
+def spoil(file, tree):
+    """the first byte of a page of this table or index: 0xff, what no page of a tree begins with"""
+    name, _, turn = tree.partition(":")
+    con = sqlite3.connect(f"{file.resolve().as_uri()}?mode=rw", uri=True)
+    con.execute("pragma wal_checkpoint(truncate)")
+    size, = con.execute("pragma page_size").fetchone()
+    pages = [con.execute("select rootpage from sqlite_master where name=?", (name,)).fetchone()[0]]
+    con.close()
+    with open(file, "r+b") as out:
+        content = out.read()
+        for page in pages:                                                      # the list grows: what stands below a page of branches
+            head = content[(page - 1) * size:page * size]
+            if head[0] in (2, 5):
+                pages += [int.from_bytes(head[at:at + 4], "big") for n in range(int.from_bytes(head[3:5], "big")) for at in [int.from_bytes(head[12 + 2 * n:14 + 2 * n], "big")]]
+                pages.append(int.from_bytes(head[8:12], "big"))
+        out.seek((pages[int(turn or 0)] - 1) * size)
+        out.write(b"\xff")
+
+
 def tables_of(file, mask):
     """every table's rows, and what SQLite says of the file"""
     if not file.is_file():                                                          # or a folder stands there
@@ -148,7 +169,10 @@ def tables_of(file, mask):
     out = {**alone, "(integrity)": sound, "(schema)": sorted(map(str, con.execute("select type, name, tbl_name, sql from sqlite_master")))}
     for (name,) in con.execute("select name from sqlite_master where type='table' order by name").fetchall():
         if name != "sqlite_stat1":
-            out[name] = [tuple(mask(v) for v in row) for row in con.execute(f'select rowid, * from "{name}"')]
+            try:
+                out[name] = [tuple(mask(v) for v in row) for row in con.execute(f'select rowid, * from "{name}"')]
+            except sqlite3.DatabaseError as error:                              # --hurt
+                out[name] = [(0, "unreadable", str(error))]
     for name in ("metadata", "config", "export_hashes"):
         out[name] = sorted(r[1:] for r in out.get(name, []) if r[1] not in ("jsonl_mtime", "jsonl_size", "jsonl_fast_witness"))
     for name in UNORDERED:
@@ -214,7 +238,7 @@ def compare(port, words, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
     place_it, place_after, later, sql, has_db, has_file, at, first_before = [], [], None, [], False, True, 0, []
-    lost, first, copied, kind, columns = None, [], False, None, 0
+    lost, first, copied, kind, hurt, columns = None, [], False, None, [], 0
     where = place_it
     while at < len(head):
         word = head[at]
@@ -252,6 +276,8 @@ def compare(port, words, base):
             lost = value
         elif word == "--index":
             kind = value
+        elif word == "--hurt":
+            hurt.append(value)
         elif word == "--br":
             (first if where is place_after or "--after" not in head else first_before).append(shlex.split(value))
         elif word == "--env" and "=" not in value:
@@ -335,6 +361,9 @@ def compare(port, words, base):
             con.executescript(";".join(sql))
             con.execute("pragma wal_checkpoint(truncate)")
             con.close()
+        for tree in hurt:
+            if "=" not in tree:
+                spoil(place / ".beads/beads.db", tree)
         if later is not None:
             (place / ".beads/issues.jsonl").write_text(later)
         if lost is not None:
@@ -357,6 +386,8 @@ def compare(port, words, base):
             put(*one)
         for words_first in first:
             subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
+        for one, _, tree in (tree.partition("=") for tree in hurt if "=" in tree):
+            spoil(place / one, tree)
         said[side], plan = [], "PLAN"
         lonely = [] if (place / ".beads/beads.db").exists() else [p.name for p in (place / ".beads").glob("beads.db*")]
         own.clear()

@@ -6878,7 +6878,9 @@ END(import_build_fresh)
 #define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the rows of `close_metadata` (AU_*)
 #define HY_NULLS        544     // VEC of uint8_t (32B): bit0=orig_size NULL, bit1=source_repo NULL/empty, bit2=closed_at NULL
 #define HY_LAX          576     // u64: for a repair. A table that is gone is an empty one, and each table has br's own columns, or it is refused
-#define HY_SIZE         592
+#define HY_HURT         592     // u64: g_hurt_anew, for a recovery: 1, or 3 where nothing of the old database may have to come along
+#define HY_NTOMBS       600     // u64: how many deleted issues it has
+#define HY_SIZE         608
 
 // Per-incoming action descriptor (48 bytes)
 #define IA_KIND         0       // u32: 0=insert, 1=update, 2=skip, 3=tomb_skip
@@ -7076,6 +7078,8 @@ imp_hyd_walk:
     add x9, x0, #HY_ROOTS
     ldr w1, [x9, x1, lsl #2]
     cbz w1, 1f
+    ldr x9, [x0, #HY_HURT]
+    cbnz x9, imp_hyd_walk_hurt
     ldr x0, [x0, #HY_DB]
     b SYM(tree_walk)
 1:  ldr x9, [x0, #HY_LAX]
@@ -7083,6 +7087,57 @@ imp_hyd_walk:
     cbnz x9, 2f
     mov x0, #NOT_MINE
 2:  ret
+
+// imp_hyd_walk_hurt(the same, w1 = the first page): the database is made anew for a tree whose first page is no page of one. If it is this table, then it
+// has nothing to give: that doesn't matter to its history, which stays behind, and to the rest only if there is something that has to come along
+//   x19 HYD  x20 the first page  x21 the table's place
+.p2align 2
+imp_hyd_walk_hurt:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    uxtw x20, w1
+    ldr x0, [x0, #HY_DB]
+    add x9, x19, #HY_ROOTS
+    mov x21, #0
+1:  ldr w10, [x9, x21, lsl #2]
+    cmp w10, w20
+    b.eq 2f
+    add x21, x21, #1
+    cmp x21, #18
+    b.lo 1b
+2:  bl SYM(tree_walk)
+    cbz x0, 9f
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_READ]
+    cmp x9, x20
+    b.ne 8f
+    cmp x21, #5                     // events
+    b.eq 7f
+    cmp x21, #12                    // close_metadata
+    b.eq 7f
+    cmp x21, #17                    // capacity_occupancy
+    b.eq 7f
+    mov x9, #3
+    str x9, [x19, #HY_HURT]
+    cmp x21, #1                     // dependencies, labels, comments
+    b.lo 8f
+    cmp x21, #3
+    b.ls 7f
+    cmp x21, #8                     // dirty_issues
+    b.ne 8f
+    ldr x0, [x19, #HY_DB]
+    bl SYM(hurt_none_unsaved)
+    cbz x0, 8f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 
 // imp_hyd_master_walk_cb(x0 = const DB_ROW *row, x1 = HYD *hy) -> 0 or NOT_MINE.
 .p2align 2
@@ -7788,6 +7843,13 @@ imp_hydrate_old_db:
     str x9, [x21, #HY_IN_PLACE]
     ubfx x9, x22, #1, #1
     str x9, [x21, #HY_LAX]
+    tbz x22, #2, 100f
+    ADDR x9, SYM(g_hurt_anew)
+    ldr x9, [x9]
+    tst x9, #1
+    csel x9, x9, xzr, ne
+    str x9, [x21, #HY_HURT]
+100:
 
     // Read old file_change_counter from page 1 bytes 24..27 BE
     mov x0, x19
@@ -7903,10 +7965,11 @@ imp_hydrate_old_db:
 
     ldr w1, [x21, #(HY_ROOTS + 17 * 4)]
     cbz w1, 3f
-    mov x0, x19
+    mov x0, x21
+    mov x1, #17
     ADDR x2, imp_hyd_raw_cb
     add x3, x21, #HY_CAPOCC
-    bl SYM(tree_walk)
+    bl imp_hyd_walk
     cbnz x0, .Lhy_err
 
 3:  mov x0, x21
@@ -9262,6 +9325,9 @@ imp_merge_into_db:
     mov x2, #9
     bl imp_str_eq
     cbz x0, .Lfr_next_db            // the others: imp_dirty_in_order
+    ldr x9, [x20, #HY_NTOMBS]
+    add x9, x9, #1
+    str x9, [x20, #HY_NTOMBS]
     // DB is tombstone: preserve unless inc_set ALSO has it as tombstone!
     tbnz x24, #63, .Lfr_keep_tomb
     ldr x9, [sp, #(96 + 48 + S_ISSUES)]
@@ -9287,6 +9353,14 @@ imp_merge_into_db:
     b .Lfr_scan_db
 
 .Lfr_order:                         // both kinds in the order in which `br` puts them back
+    ldr x9, [x20, #HY_HURT]
+    cmp x9, #3
+    b.ne 5f
+    ldr x9, [x20, #HY_NTOMBS]
+    cbnz x9, .Lmid_err_sp48
+    ldr x9, [x20, #(HY_DIRTY + V_N)]
+    cbnz x9, .Lmid_err_sp48
+5:
     mov x0, sp
     mov x1, x20
     mov x2, x21

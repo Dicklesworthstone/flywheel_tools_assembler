@@ -58,6 +58,9 @@ he_table:
     .byte CMD_ORPHANS, HE_ORPHANS, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
+// 1: a write came to a hurt page, and heal_startup makes the database anew of issues.jsonl when the command runs once more; 3: that, if nothing of the old
+// one has to come along; 4: heal_startup has seen it
+BSS_SYM(g_hurt_anew, 8, 3)
 BSS_SYM(g_read_unlocked, 8, 3)      // 1: br has warned that it can't look for a pending merge. It goes on without a lock then
 BSS_SYM(clock_given, 8, 3)          // not 0 with --now (line.S): then the time stands still
 
@@ -565,7 +568,38 @@ FN(read_again)
     str x21, [sp, #32]
     mov x19, x0
     ADDR x20, SYM(g_held)
-    bl he_how
+    cmn x19, #1
+    b.ne 1f
+    bl he_setup
+    mov x21, x0
+    bl SYM(hurt_touched)
+    cbz x0, 1f
+    cmp x0, #2
+    b.ne 13f
+    ldr x9, [x20, #HE_HELD]
+    tst x9, #HOLD_WRITE
+    b.ne 12f
+    bl SYM(elsewhere_dir)           // that has the other tracker's locks
+    cbnz x0, 12f
+    mov x0, #HOLD_TWO
+    mov x1, x21
+    bl he_take
+    cbz x0, 12f
+    bl he_error
+    b 9f
+12: mov x0, x21
+    bl SYM(hurt_seen)
+    cbnz x0, 13f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+    b 1f
+13: bl he_close_all
+    bl he_anew
+    cbz x0, 8f
+    mov x0, #READ_AGAIN
+    b 9f
+1:  bl he_how
     cbz x0, 7f
     ADDR x9, SYM(g_pending)
     ldr x9, [x9, #PN_IMAGE]

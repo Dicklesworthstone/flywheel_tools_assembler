@@ -14415,7 +14415,13 @@ mg_run_reconcile:
     mov x1, x0
     ldr x0, [x19, #(MC_SETUP + SU_DB)]
     bl SYM(db_open)
+    cbnz x0, 26f
+    add x0, x19, #MC_SETUP
+    ldr x1, [x19, #MC_DB]
+    mov x2, #0
+    bl SYM(hurt_reads)
     cbz x0, 3f
+    b .Lmrr_nm
     // Not schema-19 in dry-run -> check aged schema!
     b 26f
 

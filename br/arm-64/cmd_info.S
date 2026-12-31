@@ -609,6 +609,13 @@ in_open:
     add x0, x19, #IN_DATABASE       // `br` warns of a merge that is half done, and then goes on
     bl SYM(db_unmerged)
     cbnz x0, 9f
+    ldr w1, [x19, #(IN_DATABASE + DB_ROOT_IDX_ISSUES_ID)]
+    cbz w1, 2f
+    add x0, x19, #IN_DATABASE       // and leaves the count out without this one
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 9f
+2:
     add x0, x19, #IN_DATABASE
     add x1, x19, #IN_SETUP
     bl SYM(config_sure)

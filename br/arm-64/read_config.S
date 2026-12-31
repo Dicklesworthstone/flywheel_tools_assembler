@@ -1835,7 +1835,14 @@ rc_probe_db:
     add x1, x19, #RC_DB
     bl SYM(heal_open_any_schema)
     cbnz x0, 021f
-    ldr x0, [x19, #RC_EFF_DB]
+    cbnz w20, 022f
+    ldr w1, [x19, #(RC_DB + DB_ROOT_SEQUENCE)]
+    cbz w1, 022f
+    add x0, x19, #RC_DB             // `br` can't see whether a merge waits then, and warns
+    mov w2, #0
+    bl SYM(root_check)
+    cbnz x0, 9f
+022: ldr x0, [x19, #RC_EFF_DB]
     add x1, x19, #RC_DB
     bl SYM(heal_shm_short)
     cbz x0, 05f

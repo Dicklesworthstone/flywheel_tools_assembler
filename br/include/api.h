@@ -892,6 +892,18 @@ int64_t index_check(const void *ddb, STR *said);                /* 0 sound; 1 th
 uint64_t index_fault_text(const STR *said, STR *out);           /* 1 a warning, 2 an error, and br's message */
 uint64_t page_is_counted(const uint8_t *page, uint64_t head, uint64_t usable);   /* 1 if every byte of it is used once or counted as lost */
 int64_t damage_import_page_err_any(const DB *db);                /* like damage_import_page_err, for both read-only and write under locks */
+int64_t rows_check_noted(const DB *db);                          /* db.S: rows_check, but for a table that is hurt */
+uint64_t hurt_any(const SETUP *setup);                          /* 1 if a tree of its database is hurt, or that can't be told */
+int64_t hurt_decide(SETUP *setup, DB *db);                       /* under the locks, behind trees_check(db, TREES_NOTE): 0 go on, or NOT_MINE, perhaps with br's error */
+int64_t hurt_touched(SETUP *setup);                              /* held.S, for a command that ends with NOT_MINE: 1 if its database has to be made anew, and the command to run once more; 2 if hurt_seen has the answer */
+int64_t hurt_seen(SETUP *setup);                                 /* under the locks: 1 as above, or 0, perhaps with br's error */
+int64_t hurt_index_rows(const DB *db, uint32_t root, const uint8_t *key, uint64_t n, db_row_cb cb, void *ctx); /* index_seek for an index whose first page is hurt: of the table's rows, where `br` doesn't need the index */
+uint64_t hurt_index_table(const DB *db, uint32_t root);          /* not 0 if hurt_index_rows does that for this one */
+int64_t hurt_reads(SETUP *setup, DB *db, uint64_t waits);        /* rows.S, for a command that only reads: 0 if it goes on beside a hurt page, or NOT_MINE, perhaps with br's error; waits: 1 if an import is due, 2 before store_ready, for the tables that this reads */
+uint64_t hurt_spares(uint32_t root);                             /* 1 if this tree is hurt, and HU_SPARE */
+int64_t hurt_none_unsaved(const DB *db);                         /* 1 if the index of the unsaved issues has no entry */
+int64_t hurt_left(void);                                         /* behind a change: 0, or NOT_MINE where the hurt index would have to lose an entry */
+int64_t hurt_export(const DB *view, STR *said);                  /* 0, 1 if `br` can't export for a hurt index, and says this, or NOT_MINE */
 int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B-tree page error under HOLD_TWO (non-LATE roots + CMD_Q) */
 int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
 int64_t damage_comment_add_seek_miss_err(SETUP *setup, const uint8_t *id_p, uint64_t id_n, uint32_t root, int64_t rowid, uint64_t succ_pg);
@@ -1009,6 +1021,7 @@ uint64_t elsewhere_gated(void);                                  /* 1 if such a 
 int64_t elsewhere_locks(const SETUP *setup);                     /* setup.S: br's locks there for a command that only looks, with --no-db. 0, a status, or NOT_MINE */
 void elsewhere_hush(void);                                       /* main.S: nothing of a pending merge is said of the other tracker */
 int64_t label_words(void);                                       /* what label add and remove say of their words alone: 0, a status, or NOT_MINE */
+uint64_t elsewhere_looks(void);                                  /* 1 while elsewhere_try asks whether the line can run in another tracker */
 const char *elsewhere_dir(void);                                 /* its folder in such a run, else 0 */
 int64_t elsewhere_touched(STR *id, STR *actor);                  /* 1 with what the line's own last-touched says, in such a run, else 0 */
 void elsewhere_settle(uint64_t status);                                     /* main.S: what the line's own tracker still has to write */

@@ -1578,7 +1578,12 @@ L_bt_check_page:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
-9:  mov x0, #0
+9:  ADDR x9, SYM(g_hurt)            // hurt_touched asks for it
+    ldr x10, [x9, #HU_TOUCHED]
+    cbnz x10, 91f
+    uxtw x10, w20
+    str x10, [x9, #HU_TOUCHED]
+91: mov x0, #0
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
