@@ -4,8 +4,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT%2BOpenAI%2FAnthropic%20Rider-blue.svg)](./LICENSE)
 [![Assembly](https://img.shields.io/badge/assembly-arm64%20%7C%20x86--64-orange.svg)](br/)
-[![Native cases](https://img.shields.io/badge/native%20cases-25%2C985%20of%2026%2C128-yellowgreen.svg)](#commands)
-[![Missing](https://img.shields.io/badge/missing-124-orange.svg)](#limitations)
+[![Native cases](https://img.shields.io/badge/native%20cases-30%2C135%20of%2031%2C321-yellowgreen.svg)](#commands)
+[![Missing](https://img.shields.io/badge/missing-1%2C161-orange.svg)](#limitations)
 
 </div>
 
@@ -15,11 +15,13 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 25,985 of 26,128 captured cases of `br` as `br`
-> does (99.5 %). **That number flatters it**, because the port was written against these cases. Of 4,592 cases that were captured later, and
-> that nobody had looked at, it answers 3,083 (67.1 %), refuses 1,277 with status 97, and answers 228 wrongly. Some
-> answers are [known to be wrong](#known-wrong-answers), a few of them where data is at stake. There is no Windows build, and the Intel Mac
-> build has never been run.
+> **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 30,135 of 31,321 captured cases of `br` as `br`
+> does (96.2 %), ends with status 97 in 1,161, and answers 5 otherwise. **These numbers flatter it**, because the port was written against
+> these cases. When 4,592 new ones were played for the first time, it answered 3,083 (67.1 %).
+>
+> **It can lose data if another program has the same database open.** While this port writes, no `sqlite3` shell, viewer or script may
+> have `beads.db` open, not even idle. `br` itself is fine with that. This and other answers that are
+> [known to be wrong](#known-wrong-answers) stand in the tree now. There is no Windows release, and the Intel Mac build has never been run.
 
 ---
 
@@ -33,7 +35,7 @@ Two earlier projects made it practical to go below the compiler:
 1. **[beads_rust](https://github.com/Dicklesworthstone/beads_rust)** is `br` itself, the behavior to match.
 2. **[beads_rattle](https://github.com/Dicklesworthstone/beads_rattle)** is a port of `br` to
    [Rattle](https://github.com/anthropics/rattle), a language close to Rust whose compiler checks proofs. It has a written spec of what
-   `br` does and 26,130 captured cases to test a port against (two of them test nothing, so the counts here are of 26,128).
+   `br` does and thousands of captured cases to test a port against: 26,130 when this port began, and more since.
 
 With a spec and that many cases, the question became how far the same behavior can go in hand-written assembly: SIMD scans, the
 processors' SHA-256 instructions, a SQLite file read in place, no runtime and no allocator. This repository tries it on `br`. If it
@@ -57,31 +59,41 @@ br/out/mac-arm64/br ready --json     # ported: the same bytes as br 0.7.6
 FSQLITE_X=1 br/out/mac-arm64/br list  # not ported: says so, status 97
 ```
 
-Coverage is counted and never estimated. Each of the 26,128 cases is `native` (the same status and standard output as `br`), `missing`
+Coverage is counted and never estimated. Each of the 31,321 cases is `native` (the same status and standard output as `br`), `missing`
 (status 97) or `WRONG` (anything else). A `WRONG` that is the port's fault stops a landing.
 
 ### Where It Stands
 
 | | x86-64 Linux | arm64 Linux, under qemu |
 |---|---|---|
-| Cases answered as `br` does | **25,985** of 26,128 | **25,930** of 26,128 |
-| Ends with status 97 | 124 | 124 |
-| Can't be compared as recorded | 19 | 74 |
-| **Cases captured later, answered as `br` does** | **3,083** of 4,592 | Not counted |
-| .. of these, end with status 97 | 1,277 | |
-| .. of these, answered otherwise | **228** | |
+| Cases answered as `br` does | **30,135** of 31,321 | **30,080** of 31,321 |
+| Ends with status 97 | 1,161 | 1,161 |
+| Answered otherwise | 5 | 5 |
+| Can't be compared as recorded | 20 | 75 |
 
-Counted at commit [`16971e2`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2). The
-4,592 were captured from the same `br` 0.7.6 after the port's copy of the cases was taken, and played on 2026-12-30 for the first time. They
-are the better measure of what a new tracker or an unusual command line will meet.
+Counted at commit [`1bd3e86`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1bd3e86). The cases came in three lots, all from the
+same `br` 0.7.6:
+
+| Lot | Cases | As `br` does | Ends with 97 | Otherwise | Not comparable |
+|---|---|---|---|---|---|
+| Those that the port was begun with | 26,128 | 26,075 | 33 | 4 | 16 |
+| Captured later | 4,592 | 3,915 | 673 | 0 | 4 |
+| Captured last | 601 | 145 | 455 | 1 | 0 |
+| **All** | 31,321 | 30,135 | 1,161 | 5 | 20 |
+
+The second lot was played on 2026-12-30 for the first time, against [`16971e2`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2):
+3,083 as `br` does, 1,277 with status 97, and 228 wrong. That shows what the port does where nobody has fitted it. Most of those cases hold odd
+states on purpose, so it isn't the rate of everyday use either. By now all three lots have been worked against.
 
 Cases that can't be compared hold something of the place where they were recorded:
 
-- 4 tables of `history list` have the path of the recording's own folder in them.
-- For 15 cases the harness asked `br` with `--no-db`, and the case doesn't say so. With that option the port gives the same answer.
-- On arm64, 40 answers name the processor, x86_64, and some have a duration that qemu makes longer.
+- For 20 cases the harness asked `br` with `--no-db`, and the case doesn't say so. With that option the port gives the same answer.
+- On arm64, 40 answers name the processor, x86_64, and 15 have a duration that qemu makes longer.
 
-A second gate compares standard error. Of 7,743 captured error texts 7,720 were the same, and of 18,201 warnings all. On the Mac
+Of the 5 that are answered otherwise, 4 are tables of `history list` with the path of the recording's own folder in them. One is a
+[mistake of the port](#known-wrong-answers).
+
+A second gate compares standard error. At `16971e2`, of 7,743 captured error texts 7,720 were the same, and of 18,201 warnings all. On the Mac
 only samples of all this were run: see [How It Is Checked](#how-it-is-checked).
 
 ---
@@ -149,7 +161,7 @@ comment above each global function that says what it takes and returns.
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
 | Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **Not yet** |
-| Coverage of the 26,128 cases | The reference | Almost all | 25,985 on x86-64 |
+| Coverage of the 31,321 cases | The reference | Not counted | 30,135 on x86-64 |
 | Writes | Yes | Yes | Yes, and it refuses where it isn't sure |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
 | Platforms | Linux, macOS, Windows | x86-64 Linux | Linux, and macOS on Apple silicon |
@@ -252,57 +264,57 @@ python3 br/test/bench.py $ASM br ~/my-project --cpu "ready --json" "list --json"
 
 ## Commands
 
-Cases of each command that the program answers as `br` 0.7.6 does, at `16971e2` on x86-64. The rest end with 97, but for the 19 that can't
-be compared.
+Cases of each command that the program answers as `br` 0.7.6 does, at `1bd3e86` on x86-64. "Wrong use" are right answers, too: `br`'s own
+status 2.
 
-| Command | Answers | Wrong use | Ends with 97 | Not comparable | Cases |
-|---|---|---|---|---|---|
-| `comments` | 3,240 | 51 | 81 | 0 | 3,372 |
-| `sync` | 2,810 | 107 | 13 | 0 | 2,930 |
-| `list` | 2,746 | 99 | 6 | 0 | 2,851 |
-| `update` | 2,480 | 82 | 3 | 0 | 2,565 |
-| `dep` | 1,464 | 118 | 0 | 0 | 1,582 |
-| `create` | 1,165 | 62 | 2 | 0 | 1,229 |
-| `ready` | 1,098 | 47 | 1 | 14 | 1,160 |
-| `show` | 1,046 | 19 | 1 | 0 | 1,066 |
-| `doctor` | 803 | 135 | 0 | 0 | 938 |
-| `close` | 856 | 21 | 3 | 0 | 880 |
-| `query` | 593 | 30 | 0 | 0 | 623 |
-| `reopen` | 475 | 22 | 0 | 0 | 497 |
-| `search` | 392 | 37 | 0 | 0 | 429 |
-| `label` | 388 | 26 | 5 | 0 | 419 |
-| `blocked` | 354 | 19 | 0 | 1 | 374 |
-| `config` | 320 | 37 | 0 | 0 | 357 |
-| `audit` | 263 | 68 | 2 | 0 | 333 |
-| `capacity` | 246 | 40 | 0 | 0 | 286 |
-| `gate` | 191 | 25 | 0 | 0 | 216 |
-| `count` | 205 | 10 | 0 | 0 | 215 |
-| `delete` | 205 | 9 | 0 | 0 | 214 |
-| `capabilities` | 201 | 7 | 0 | 0 | 208 |
-| `stats` | 194 | 12 | 0 | 0 | 206 |
-| `defer` | 181 | 8 | 5 | 0 | 194 |
-| `history` | 167 | 21 | 0 | 4 | 192 |
-| `help` | 152 | 35 | 0 | 0 | 187 |
-| `vcs-status` | 171 | 13 | 0 | 0 | 184 |
-| `agents` | 171 | 8 | 0 | 0 | 179 |
-| `epic` | 151 | 16 | 0 | 0 | 167 |
-| `init` | 140 | 11 | 2 | 0 | 153 |
-| `coordination` | 128 | 17 | 0 | 0 | 145 |
-| `changelog` | 130 | 10 | 0 | 0 | 140 |
-| `q` | 124 | 6 | 0 | 0 | 130 |
-| `scheduler` | 106 | 15 | 0 | 0 | 121 |
-| `lint` | 108 | 4 | 0 | 0 | 112 |
-| `graph` | 104 | 6 | 0 | 0 | 110 |
-| `stale` | 92 | 11 | 0 | 0 | 103 |
-| `status` | 92 | 11 | 0 | 0 | 103 |
-| `where` | 94 | 5 | 0 | 0 | 99 |
-| `version` | 86 | 7 | 0 | 0 | 93 |
-| `undefer` | 82 | 7 | 0 | 0 | 89 |
-| `info` | 81 | 7 | 0 | 0 | 88 |
-| `orphans` | 81 | 4 | 0 | 0 | 85 |
-| `schema` | 74 | 8 | 0 | 0 | 82 |
-| Everything else | 346 | 76 | 0 | 0 | 422 |
-| **Total** | 24,596 | 1,389 | 124 | 19 | 26,128 |
+| Command | Answers | Wrong use | Ends with 97 | Otherwise than `br` | Not comparable | Cases |
+|---|---|---|---|---|---|---|
+| `sync` | 3,562 | 107 | 195 | 1 | 0 | 3,865 |
+| `comments` | 3,484 | 51 | 61 | 0 | 0 | 3,596 |
+| `list` | 3,120 | 99 | 117 | 0 | 0 | 3,336 |
+| `update` | 2,771 | 82 | 59 | 0 | 0 | 2,912 |
+| `dep` | 1,670 | 118 | 77 | 0 | 0 | 1,865 |
+| `create` | 1,464 | 63 | 22 | 0 | 0 | 1,549 |
+| `show` | 1,460 | 19 | 50 | 0 | 0 | 1,529 |
+| `ready` | 1,232 | 48 | 46 | 0 | 17 | 1,343 |
+| `close` | 1,067 | 26 | 105 | 0 | 0 | 1,198 |
+| `doctor` | 836 | 135 | 0 | 0 | 0 | 971 |
+| `query` | 669 | 30 | 1 | 0 | 0 | 700 |
+| `label` | 479 | 26 | 38 | 0 | 0 | 543 |
+| `reopen` | 505 | 22 | 5 | 0 | 0 | 532 |
+| `search` | 437 | 37 | 28 | 0 | 0 | 502 |
+| `audit` | 358 | 68 | 21 | 0 | 0 | 447 |
+| `blocked` | 404 | 19 | 17 | 0 | 3 | 443 |
+| `config` | 351 | 37 | 0 | 0 | 0 | 388 |
+| `capacity` | 316 | 40 | 18 | 0 | 0 | 374 |
+| `count` | 275 | 10 | 71 | 0 | 0 | 356 |
+| `stats` | 282 | 12 | 26 | 0 | 0 | 320 |
+| `epic` | 235 | 20 | 35 | 0 | 0 | 290 |
+| `gate` | 226 | 26 | 14 | 0 | 0 | 266 |
+| `delete` | 237 | 9 | 18 | 0 | 0 | 264 |
+| `history` | 192 | 21 | 1 | 4 | 0 | 218 |
+| `capabilities` | 201 | 7 | 0 | 0 | 0 | 208 |
+| `defer` | 197 | 8 | 2 | 0 | 0 | 207 |
+| `agents` | 192 | 8 | 0 | 0 | 0 | 200 |
+| `q` | 186 | 6 | 5 | 0 | 0 | 197 |
+| `init` | 177 | 11 | 1 | 0 | 0 | 189 |
+| `help` | 152 | 35 | 0 | 0 | 0 | 187 |
+| `changelog` | 154 | 10 | 21 | 0 | 0 | 185 |
+| `vcs-status` | 171 | 13 | 0 | 0 | 0 | 184 |
+| `coordination` | 146 | 17 | 11 | 0 | 0 | 174 |
+| `lint` | 140 | 4 | 29 | 0 | 0 | 173 |
+| `graph` | 128 | 6 | 28 | 0 | 0 | 162 |
+| `scheduler` | 128 | 15 | 11 | 0 | 0 | 154 |
+| `stale` | 125 | 11 | 10 | 0 | 0 | 146 |
+| `where` | 121 | 5 | 6 | 0 | 0 | 132 |
+| `status` | 104 | 11 | 0 | 0 | 0 | 115 |
+| `undefer` | 98 | 7 | 7 | 0 | 0 | 112 |
+| `orphans` | 95 | 4 | 5 | 0 | 0 | 104 |
+| `version` | 86 | 7 | 0 | 0 | 0 | 93 |
+| `info` | 81 | 7 | 0 | 0 | 0 | 88 |
+| `schema` | 74 | 8 | 0 | 0 | 0 | 82 |
+| Everything else | 346 | 76 | 0 | 0 | 0 | 422 |
+| **Total** | 28,734 | 1,401 | 1,161 | 5 | 20 | 31,321 |
 
 JSON, TOON, CSV and text work where `br` has them, into a pipe and at a terminal, with its panels, tables, colors and Markdown. arm64 and
 x86-64 come from one source (see [Files](#files)).
@@ -397,8 +409,8 @@ a linked git worktree.
 
 | Guard | How |
 |---|---|
-| A write is whole or not at all | `commit.S` writes the complete new database beside the old one, syncs it, and puts it in place by a rename, so that a crash leaves the old state or the new one. `sync --merge` writes several files, and a crash between them [can lose changes](#known-wrong-answers) |
-| `br` and the port can work side by side | The port takes the locks that `br` takes, in its order |
+| A write is whole or not at all | `commit.S` writes the complete new database beside the old one, syncs it, and puts it in place by a rename, so that a crash leaves the old state or the new one. That is also why [another program with the database open](#known-wrong-answers) is in danger: `br` writes into the same file |
+| `br` and the port can work side by side | The port takes the locks that `br` takes, in its order. It doesn't take SQLite's own, so this holds for `br` and for no other program |
 | Nothing is touched before it is sure | A handler that has to refuse does so before it writes, creates, renames or locks anything |
 | `issues.jsonl` isn't overwritten blindly | The same checks as `br`'s before an export: conflict markers, issues that only the file has, a file that is newer |
 | A stale database doesn't answer | Changes in `issues.jsonl` are imported first, as `br` does |
@@ -425,7 +437,7 @@ The tests:
 | Test | What it does |
 |---|---|
 | `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error |
-| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has 6,640 such lines: odd files, settings, locks, permissions, older databases |
+| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 8,900 more: odd files, settings, locks, permissions, older databases |
 | `md_fuzz.py`, `yaml_fuzz.py`, `regex_fuzz.py`, `fuzz_reader.py`, `accept_fuzz.py` in `br/test/` | Random Markdown, YAML, patterns and lines of `issues.jsonl`, against `br` |
 | `br/test/a2x_test.py` | Runs each instruction line of the modules on random states, as arm64 and as translated for x86-64, and compares them |
 | `br/test/kernels.c` | Kernels on random texts, against beads_rattle's own functions. Each text ends right before an unreadable page, so a read past the end is a crash |
@@ -437,8 +449,8 @@ The tests:
 | `br/test/smoke.sh` | The program works alone, in an empty folder |
 | `br/test/bench.py` | Times both programs, only where their status, output and standard error are equal |
 
-**Two of the 26,130 cases test nothing.** They have a word that the test harness doesn't know, so it stops before it starts any program.
-`native.py` leaves them out, so it counts 26,128.
+**Two of the cases test nothing.** They have a word that the test harness doesn't know, so it stops before it starts any program.
+`native.py` leaves them out.
 
 **What was run where.** The full count ran on Linux, x86-64 on a real processor and arm64 under qemu. The Mac program for Apple silicon comes
 from the same source but for its system calls, and only samples were run there. The Intel Mac program was only built.
@@ -481,34 +493,36 @@ both outputs, and a tracker that shows it, if you can make one without private d
 
 | Missing today | Notes |
 |---|---|
-| **Damaged databases** | About 110 of the 124 missing cases: a damaged page, or a damaged side file of the database engine |
-| **States of real trackers** | A database of schema 13 to 18, which older releases of `br` made, ends with 97 on every ordinary command, where `br` migrates it. Of 94 trackers in use 11 had one |
-| **`doctor` in full** | Of 376 answers of `doctor` on copies of the same 94 trackers 82 ended with 97, and 28 lacked a line that `br`'s database engine prints to standard error |
+| **Damaged databases** | Many answers of `br` beside a damaged page are ported by now, and many end with 97 |
+| **Rows that `br` can't read** | A date, a link or a comment that another program left in a form that `br` refuses: most of the 455 missing cases of the last lot |
+| **States of real trackers** | Older schemas are brought up to date as `br` does it. A database that lacks a column ends with 97 |
+| **`doctor` in full** | At `16971e2`, of 376 answers of `doctor` on copies of the same 94 trackers 82 ended with 97, and 28 lacked a line that `br`'s database engine prints to standard error |
 | **Other projects' trackers** | Some commands with ids that `routes.jsonl` sends elsewhere, and `create` with links to other projects |
 | **The log of `br`** | `-v`, `RUST_LOG=info` and `RUST_LOG=debug` print nothing here |
-| **Windows** | Being written. Nothing of it is in this tree yet |
+| **Windows** | `bash br/build.sh win-x64` builds a program. The one of `f6981b3` was run beside `br` on small invented trackers. Nobody has counted what it answers |
 | **Intel Macs** | The program is built, and has never been run |
 | **Older processors** | No fallback without the extensions in [Processors](#processors) |
 
 ### Known Wrong Answers
 
-These stand in the source at `16971e2`. Those that can touch your data come first. Repairs of all but the first and the last are written, and
-not in this tree yet.
+These stand in the source at `1bd3e86`. Those that can touch your data come first.
 
 | Where | `br` | This port |
 |---|---|---|
-| `epic close-eligible` where the close rules of `policy.yaml` forbid it | Refuses with 4, and closes nothing | Closes the epics |
-| `sync --merge`, killed while it writes | Not measured in the same way | At 9 of 70 points of interruption the other side's changes were lost without a word |
-| `sync --reconcile` with `beads.db` gone and changes still in its `-wal` | Refuses with 6 | Goes on, and drops the `-wal` |
-| `sync --import-only`, `config delete`, `query save` with `beads.db` gone | Keep the leftover `-wal` and `-shm` in `.br_recovery/` | Delete them |
-| `--no-db sync --merge` and `--no-db sync --reconcile` beside a database of an older schema | Refuse with 2 | Write |
-| `doctor migrate-schema heal` where the index of the `-wal` is lost | Says that the database is busy, and changes nothing | Rebuilds from `issues.jsonl`. The old database stays in `.br_recovery/` |
-| A new database in a folder with a long name, no prefix set anywhere | Shortens the name: `myt` | Takes all of it: `mytracker` |
-| `create` in a tracker that names no prefix | Takes that of the first issue in `issues.jsonl` | Takes that of the first issue in the database, or refuses |
-| `--db PATH init` | Makes `./.beads/beads.db`, with the locks beside PATH | Leaves a lock file in another folder in 20 of 224 combinations |
-| Reads beside a database with a damaged page | Fails, or answers from what is left, by its own rules | Another answer or status in about 100 of 2,847 lines |
-| Dates that another program wrote in another form, such as `2025-03-01 23:00:00` | Sorted as text | Sorted by time |
-| `BEADS_JSONL` or `jsonl_export` outside `.beads/`, id lengths and types beyond their limits, a prefix without a usable letter | Has its own rules for when that is an error | Another status, in most of the other 228 wrong cases |
+| Any write while another SQLite program has `beads.db` open, even without doing anything | Writes into the same file under SQLite's own locks. Both changes are there afterwards | Puts a new file in its place. The other program goes on in the old one: its next change can take the port's away, or is lost itself, and an index can be left wrong |
+| Any change of an issue whose `owner`, `close_reason`, `closed_by_session`, `deleted_by`, `delete_reason` or `original_type` is NULL | Leaves the NULL | Writes an empty text. No answer shows it |
+| `sync --merge` where a date in the database is a blob, a number or empty | Ends with an error, or keeps to its rule for it | Skips the date without a word |
+| `sync --flush-only` where an issue that is marked as changed is gone from the database | Ends with 6 | Answers 0 |
+| `update` that changes nothing, while other changes wait for the export | Leaves `last_export_time` | Sets it |
+| `show` with a part of an id that only `issues.jsonl` has | Ends with 6: the database and the file have gone apart | "Issue not found", 3 |
+| `config list` and `config get issue_prefix` without a database, where `metadata.json` names an export file with `..` | Takes the prefix of that file | Takes it from another file |
+| `sync --import-only --force`, `--rebuild` and `--rename-prefix` | Settle `issue_prefix` and drop rows of `config` by their own rules | Can store another prefix, and keep rows that `br` drops |
+| `capacity exempt`, `renew`, `revoke` beside a `policy.yaml` that `br` refuses | Imports nothing | Imports a changed `issues.jsonl` first |
+| Several mistakes in one line, such as a bad label and a bad prefix; conflict markers in a file named by `BEADS_JSONL`; `init` beside older or emptied databases | Tells of one of them first, in its own words | Tells of another one first, or in other words |
+| `sync --reconcile --dry-run` beside a database row that `br` can't read | Has its own answer | Another one (one captured case) |
+
+The second to the seventh are repaired in work that isn't in this tree yet. The three after them are from the message of
+[`59ac932`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59ac932); whether later commits have repaired some of them hasn't been checked. Repairs of the others are being worked on.
 
 ### Known Differences
 

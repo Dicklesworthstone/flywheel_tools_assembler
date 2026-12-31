@@ -13,7 +13,7 @@ This changelog is organized by capability rather than diff order. Each version s
 - **Native** = a captured case of `br` that the port answers with the same status and standard output. From 4a9bb05 on, standard error is compared too, on x86-64. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
 - Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
 
-**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [16971e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2), 2026-12-29. [912975d](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/912975d), a day later, holds unfinished changes that an automation recorded. They aren't described here. Counts are those that each commit recorded.
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [1bd3e86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1bd3e86), 2026-12-30.
 
 ## Version Timeline
 
@@ -21,7 +21,7 @@ There are no releases or tags yet. The first release waits until the port can st
 
 | Version | Date | Kind | Headline |
 |---|---|---|---|
-| [Unreleased](#unreleased) | 2026-12-29 | None | 25,985 of 26,128 captured cases native on x86-64 Linux, 124 missing. All commands have a handler, reads and writes. Trackers from real use still meet refusals. No Windows |
+| [Unreleased](#unreleased) | 2026-12-30 | None | 30,135 of 31,321 captured cases native on x86-64 Linux, 1,161 missing, 5 otherwise. A write can lose data if another SQLite program has the database open. No release for Windows |
 
 How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
 
@@ -50,6 +50,8 @@ How the count grew. The first rows cover only the commands that were being porte
 | [4182b86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4182b86) | The same: `doctor --repair` keeps what stands only in the database | 25,975 | 5 |
 | [039086a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/039086a) | The same: links to other projects | 25,983 | 0 |
 | [16971e2](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2) | The same: the order of `doctor`'s checks | 25,985 | 4 |
+| [f6981b3](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/f6981b3) | With 4,592 cases that were captured later: 30,720 cases. Changes to issues of other trackers, close gates, capacity limits | 29,068 | 228 |
+| [1bd3e86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1bd3e86) | With 601 more: 31,321 cases. Lost, older and damaged databases, dates of other programs | 30,135 | 5 |
 
 From c6d226a on, 15 to 18 cases of `ready` and `blocked` are counted apart: the harness asked `br` with `--no-db`, and the case doesn't say so. The 4 or 5 in some of the last rows are tables of `history list` with the path of the folder in them where the cases were recorded.
 
@@ -62,6 +64,8 @@ Up to 803773e the counts say nothing about standard error. Three of those 1,473 
 
 The commits to read first:
 
+- [1bd3e86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1bd3e86) -- the last of eleven that were tested together: what `br` does beside a database that is gone, cut off, of an older schema, lacking a table or damaged, and with dates that another program wrote. Its message says what is known to be wrong, the loss of data beside another open SQLite program first.
+- [59ac932](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/59ac932) and [f6981b3](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/f6981b3) -- of the 228 wrong answers in the cases captured later 196 are right now and 32 are refused, and `sync --merge` no longer loses the other side's changes when it is killed midway (83 points of interruption).
 - ([6275888](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/6275888)) and ([4182b86](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4182b86)) -- `doctor --repair` threw away what stood only in the database, and what it does now.
 - [039086a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/039086a) -- links to issues of other projects, and rows that other programs leave behind.
 - [3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd) -- `doctor` on databases from use, history and settings that name another database, and how the program ends when its output breaks off.
