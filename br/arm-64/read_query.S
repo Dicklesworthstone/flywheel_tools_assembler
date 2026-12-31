@@ -1411,6 +1411,21 @@ rq_open_storage:
     cbz x0, 30f                     // handled cleanly with RQ_DB open!
     cmp x0, #1
     b.ne .Lros_nm                   // NOT_MINE (unhandled pending merge / error)
+    add x0, x19, #RQ_SETUP          // it reads nothing of the issues: the open database will do, behind an import if one is due
+    bl SYM(rows_open)
+    cbnz x0, 208f
+    ldr x9, [x19, #(RQ_SETUP + SU_OPENED)]
+    cbz x9, 209f
+    add x10, x19, #RQ_DB
+    mov x11, #0
+205: ldr q0, [x9, x11]
+    str q0, [x10, x11]
+    add x11, x11, #16
+    cmp x11, #DB_SIZE
+    b.lo 205b
+    b 30f
+208: ldr x9, [x20, #CTX_FAULT]
+    cbnz x9, 21f
 
 209: // Load issues (triggers auto-import & validates JSONL)
     add x0, x19, #RQ_SETUP

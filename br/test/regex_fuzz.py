@@ -14,6 +14,10 @@ br, port, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
 count, seed = int(sys.argv[4]), int(sys.argv[5])
 SHOW, JOBS = int(os.environ.get('SHOW', 6)), int(os.environ.get('JOBS', 8))
 work.mkdir(parents=True)
+NAMES = ['L', 'Lu', 'lowercase_letter', 'Nd', 'Greek', 'Latin', 'han', 'Alphabetic', 'White_Space', 'Emoji', 'any', 'ASCII', 'assigned', 'Cn', 'isL', 'is greek', 'isc', 'C',
+         'sc', 'cf', 'lc', 'XIDS', 'Uppercase', 'P', 'punct', 'sc=Grek', 'script=Latin', 'scx=Greek', 'scx:Deva', 'gc=Lu', 'gc!=Lu', 'General_Category=Letter', 'age=3.0', 'Age=V6_0',
+         'age=99', 'gcb=Extend', 'wb=MidNum', 'sb=Lower', 'Word_Break=Katakana', 'sc=Lu', 'foo', 'foo=bar', 'sc=foo', 'Block=Greek', 'White_Space=yes', '', '=', 'L=', '=L', 'gre\u00e9k', 'Any=Any', 'cwcf', 'Dash',
+         'ext', 'extpict', 'In_Greek', 'Gr eek', 'GREEK', 'l_u', 'Lm', 'So', 'Zs', 'Sk', 'Sentence_Break=ATerm', 'Grapheme_Cluster_Break=RI', 'math', 'hex', 'ahex', 'Cased', 'ci']
 LETTERS = list('abksKSxz019_ .:-') + ['\n', '\t', 'é', 'ſ', '\u212a', '—', '日', '٣', '\ufe0f', '\u00a0', 'ß', '✓']
 
 
@@ -26,7 +30,18 @@ def literal(r):
     return '\\' + c if c in '.' and r.random() < .6 else c
 
 
-def group_class(r):
+def property_of(r):
+    if r.random() < .3:
+        return r.choice(['\\p', '\\P']) + r.choice('LNPSZCMlX')
+    return r.choice(['\\p{', '\\p{', '\\P{', '\\p{^', '\\P{^'][:r.choice([3, 5])]) + r.choice(NAMES) + ('}' if r.random() < .98 else '')
+
+
+def number_of(r):
+    c = r.choice([0x41, 0x6b, 0x7f, 0x80, 0xe9, 0xff, 0x212a, 0xd7ff, 0xd800, 0xe000, 0xffff, 0x1f600, 0x10ffff, 0x110000])
+    return '\\' + r.choice([f'x{c & 255:02x}', f'x{c & 255:02X}', f'u{c & 0xffff:04x}', f'U{c:08x}', f'x{{{c:x}}}', f'u{{{c:X}}}', f'U{{{c:x}}}', 'x{}', 'x4', 'x{4', 'xg1', 'u{ 41}'][:r.choice([7, 7, 12])])
+
+
+def group_class(r, deep=0):
     out = '[' + ('^' if r.random() < .3 else '') + (r.choice(['-', '--', ']']) if r.random() < .15 else '')
     for _ in range(r.randint(1, 4)):
         what = r.random()
@@ -39,8 +54,14 @@ def group_class(r):
             out += '\\' + r.choice('dwsDWS')
         elif what < .65:
             out += 'A-Z'
-        elif what < .67:
-            out += r.choice(['[:alpha:]', '&&', '~~', '[a]', '\\b', 'é-ü', '-'])
+        elif what < .69:
+            out += r.choice(['[:alpha:]', '[:^digit:]', '[:word:]', '[:foo:]', '[:alpha', '&&', '~~', '--', '[a]', '\\b', 'é-ü', '-', '&', '~', '#', ' '])
+        elif what < .73:
+            out += property_of(r)
+        elif what < .76:
+            out += number_of(r)
+        elif what < .82 and deep < 4:
+            out += r.choice(['', '', '&&', '--', '~~']) + group_class(r, deep + 1)
         else:
             out += literal(r)
     return out + ('-' if r.random() < .1 else '') + (']' if r.random() < .98 else '')
@@ -56,14 +77,21 @@ def pattern(r, deep=0):
             out += '.'
         elif what < .65:
             out += '\\' + r.choice('dwsDWS')
-        elif what < .75:
+        elif what < .73:
             out += group_class(r)
-        elif what < .83:
-            out += r.choice(['^', '$', '\\b', '\\B', '\\A', '\\z', '\\<', '\\>', '\\b{start}'][:r.choice([4, 9])])
+        elif what < .75:
+            out += property_of(r)
+        elif what < .76:
+            out += number_of(r)
+        elif what < .77:
+            words = [''.join(r.choice('abkS') for _ in range(r.randint(0, 5))) for _ in range(r.randint(2, 40))]
+            out += r.choice(['(', '(?:', '(?i:']) + '|'.join(words) + ')'
+        elif what < .84:
+            out += r.choice(['^', '$', '\\b', '\\B', '\\A', '\\z', '\\<', '\\>', '\\b{start}', '\\b{end}', '\\b{start-half}', '\\b{end-half}', '\\b{foo}', '\\b{', '\\b{2}'][:r.choice([4, 12, 15])])
         elif deep < 3:
-            out += r.choice(['(', '(', '(?:', '(?:', '(?i:', '(?s:', '(?m:', '(?-i:', '(?P<n>', '(?<n>', '(?im-s:', '(?x:', '(?=', '(?U:'][:r.choice([4, 14])]) + pattern(r, deep + 1) + (')' if r.random() < .98 else '')
+            out += r.choice(['(', '(', '(?:', '(?:', '(?i:', '(?s:', '(?m:', '(?-i:', '(?P<n>', '(?<n>', '(?im-s:', '(?x:', '(?=', '(?U:', '(?-u:', '(?R:', '(?Rm:', '(?x: # c\n', '(?<a.b[0]>', '(?i)', '(?x)', '(?P<é>', '(?<', '(?<!', '(?ii:', '(?i-:', '(?--i:', '(?q:', '(?'][:r.choice([4, 14, 20, 29])]) + pattern(r, deep + 1) + (')' if r.random() < .98 else '')
         if r.random() < .3:
-            out += r.choice(['*', '+', '?', '*?', '+?', '??', '{2}', '{0,2}', '{1,}', '{2,3}?', '{0}', '{,2}', '{3,1}', '**', '{'][:r.choice([4, 11, 15])])
+            out += r.choice(['*', '+', '?', '*?', '+?', '??', '{2}', '{0,2}', '{1,}', '{2,3}?', '{0}', '{,2}', '{3,1}', '**', '{', '{ 1 , 2 }', '{1', '{a}', '{,}', '{1,a}', '{99999999999}', '{30}', '{300}', '{1000}', '{2,900}', '{700,}'][:r.choice([4, 11, 15, 26])])
     if r.random() < .25 and deep < 4:
         out += '|' + pattern(r, deep + 1)
     return out
@@ -72,7 +100,7 @@ def pattern(r, deep=0):
 def whole(r):
     out = pattern(r)
     if r.random() < .25:
-        out = r.choice(['(?i)', '(?i)', '(?m)', '(?s)', '(?is)', '(?u)', '(?i-m)', '(?R)', '(?-u)', '(?)']) + out
+        out = r.choice(['(?x)', '(?x) ', '(?ix)', '(?Rm)', '(?sR)', '(?U)', '(?iu-x)', '(?i)', '(?i)', '(?m)', '(?s)', '(?is)', '(?u)', '(?i-m)', '(?R)', '(?-u)', '(?)']) + out
     if r.random() < .3:
         out = '^' + out
     if r.random() < .2:
@@ -103,7 +131,7 @@ LINE = json.dumps({"id": "zz-1", "title": "one", "status": "open", "priority": 2
 
 def worker(which):
     r = random.Random(seed * 1000 + which)
-    got = dict(match=0, no=0, invalid=0, refused=0, different=0)
+    got = dict(match=0, no=0, invalid=0, refused=0, different=0, too_big=0)
     shown = []
     folders = []
     for name in ('br', 'port'):
@@ -128,6 +156,7 @@ def worker(which):
                 got['invalid'] += 1
         elif a == b:
             got[kind] += 1
+            got['too_big'] += b'exceeds size limit' in a[1]
         else:
             got['different'] += 1
             shown.append(('different ' + kind, pat, say, a, b))
@@ -138,6 +167,7 @@ with ThreadPoolExecutor(JOBS) as pool:
     said = list(pool.map(worker, range(JOBS)))
 total = {k: sum(g[k] for g, _ in said) for k in said[0][0]}
 rows = sorted((x for _, s in said for x in s), key=lambda x: x[0])
+(work / 'odd.json').write_text(json.dumps([(w, p, s, a[1].decode('utf-8', 'replace'), (b[1] + b[2]).decode('utf-8', 'replace')) for w, p, s, a, b in rows], indent=1))
 for kind in ('different', 'refused'):
     for what, pat, say, a, b in [x for x in rows if x[0].startswith(kind)][:SHOW]:
         print(what, repr(pat), 'on', repr(say), a[0], b[0], repr((b[1] + b[2])[-160:]) if kind == 'different' else '')

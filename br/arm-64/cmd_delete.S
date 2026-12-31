@@ -1126,6 +1126,12 @@ dl_hard_events_est:
     ldp x29, x30, [sp], #144
     ret
 
+// dl_own(x0 = SETUP *, x1 = ctx): what dl_write_cb has against the line alone (setup_words)
+.p2align 2
+dl_own:
+    mov x0, #0
+    b dl_write_cb
+
 // dl_open_setup(x0 = DL_CTX *ctx) -> 0 ok, or NOT_MINE.
 // Calls setup_open first; if refused by policy_setup_compat (CTX_FAULT == 0), falls back to setup_open_base
 // and verifies routes.jsonl has no external targets for positional IDs (and refuses --from-file if routes.jsonl exists).
@@ -2279,6 +2285,9 @@ FN(cmd_delete)
     ubfx x11, x20, #2, #1           // F_QUIET (only if not JSON)
 3:  str x11, [x19, #DL_IS_QUIET]
 
+    ADDR x0, dl_own
+    mov x1, x19
+    bl SYM(setup_words)
     mov x0, x19
     bl dl_open_setup
     cbnz x0, .cdel_not_mine

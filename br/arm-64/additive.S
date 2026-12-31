@@ -3430,7 +3430,7 @@ ad_strict_issue:
     bl ad_memzero
     add x0, sp, #168
     add x1, sp, #184
-    mov x2, #JC_SALVAGE
+    mov x2, #JC_STRICT
     bl SYM(jsonl_check)
     tbnz x0, #63, .Lsi_nm
     ldr x9, [sp, #(184 + SG_NREJECTED)]
@@ -3895,27 +3895,13 @@ ad_strict_issue:
 124: add x27, x27, #1
     b 121b
 
-13: // 15. Check IssueValidator result from Step 6 + strict updated_at < created_at check
-    // (jsonl_check normalizes updated_at = max(updated_at, created_at) before validate, so check raw dates here!)
-    ldr x0, [x24, #I_UPDATED_SEC]
-    ldr w1, [x24, #I_UPDATED_NS]
-    ldr x2, [x24, #I_CREATED_SEC]
-    ldr w3, [x24, #I_CREATED_NS]
-    bl SYM(add_mg_date_cmp)
-    cmp x0, #0
-    cset x27, lt                    // x27 = 1 if updated_at < created_at
-
-    mov x25, #0                     // SGR* if SGK_NOT_VALID
+13: // 15. What the validator said of the line as it is, in step 6
     ldr x9, [sp, #(184 + SG_NREJECTED)]
-    cbz x9, 130f
-    ldr x10, [sp, #(184 + SG_REJECTED)]
-    ldr x11, [x10, #SGR_KIND]
-    cmp x11, #SGK_NOT_VALID
-    b.ne 130f
-    mov x25, x10
-130: orr x9, x27, x25
     cbz x9, 14f
-
+    ldr x25, [sp, #(184 + SG_REJECTED)]
+    ldr x11, [x25, #SGR_KIND]
+    cmp x11, #SGK_NOT_VALID
+    b.ne 14f
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     AD_PUT ad_e_val1
@@ -3925,58 +3911,9 @@ ad_strict_issue:
     mov x0, x22
     bl SYM(out_u64)
     AD_PUT ad_e_col_sp
-
-    cbnz x25, 131f
-    // Only updated_at < created_at
-    AD_PUT ad_e_upd_bef
-    b 138f
-131: cbnz x27, 132f
-    // Only SGR_ERROR
     ldp x0, x1, [x25, #SGR_ERROR]
     bl SYM(out_bytes)
-    b 138f
-132: // Both: splice "updated_at: cannot be before created_at" before "estimated_minutes:" or "closed_at:", else at end
-    ldp x20, x21, [x25, #SGR_ERROR] // p, len
-    mov x28, #0                     // scan idx
-133: cmp x28, x21
-    b.hs 136f
-    sub x9, x21, x28
-    mov x10, #ad_e_est_pfx_len
-    cmp x9, x10
-    b.lo 134f
-    add x0, x20, x28
-    ADDR x1, ad_e_est_pfx
-    mov x2, #ad_e_est_pfx_len
-    bl SYM(k_equal)
-    cbnz x0, 135f
-134: sub x9, x21, x28
-    mov x10, #ad_e_cls_pfx_len
-    cmp x9, x10
-    b.lo 1345f
-    add x0, x20, x28
-    ADDR x1, ad_e_cls_pfx
-    mov x2, #ad_e_cls_pfx_len
-    bl SYM(k_equal)
-    cbnz x0, 135f
-1345: add x28, x28, #1
-    b 133b
-135: // Found split point at x28!
-    cbz x28, 1355f
-    mov x0, x20
-    mov x1, x28
-    bl SYM(out_bytes)
-1355: AD_PUT ad_e_upd_bef
-    AD_PUT ad_csp
-    add x0, x20, x28
-    sub x1, x21, x28
-    bl SYM(out_bytes)
-    b 138f
-136: mov x0, x20
-    mov x1, x21
-    bl SYM(out_bytes)
-    AD_PUT ad_csp
-    AD_PUT ad_e_upd_bef
-138: mov x0, x26
+    mov x0, x26
     bl ad_err_cfg_from
     b .Lsi_ret
 

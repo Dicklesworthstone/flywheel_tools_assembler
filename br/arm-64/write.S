@@ -8,6 +8,7 @@
 #include "page.h"
 #include "hold.h"
 #include "line.h"
+#include "inplace.h"
 
 // CHANGE struct offsets (matching api.h: { PAGER *pager; DB *db; SETUP *setup; STR actor; DATE now; })
 #define CH_PAGER 0
@@ -3201,6 +3202,135 @@ FN(pending_settle)
     ret
 END(pending_settle)
 
+// int64_t db_file_empty(const SETUP *setup): 1 if the database is a file of 0 bytes and nothing lies beside it but perhaps a WAL of 0 bytes: `br` puts
+// its tables there. 2 if nobody may write it. Else 0
+FN(db_file_empty)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x1, [x19, #SU_DB]
+    cbz x1, 8f
+    add x0, sp, #32
+    bl w_no_bytes
+    cmp x0, #1
+    b.ne 8f
+    ldr w10, [sp, #(32 + STAT_MODE_OFF)]
+    tbz w10, #7, 7f
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, w_suf_wal
+    bl w_join_suffix
+    mov x1, x0
+    add x0, sp, #32
+    bl w_no_bytes
+    cbz x0, 8f
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, w_suf_shm
+    bl w_join_suffix
+    mov x1, x0
+    add x0, sp, #32
+    bl w_no_bytes
+    cmp x0, #2
+    b.ne 8f
+    ldp x0, x1, [x19, #SU_DB]
+    ADDR x2, w_suf_journal
+    bl w_join_suffix
+    mov x1, x0
+    add x0, sp, #32
+    bl w_no_bytes
+    cmp x0, #2
+    b.ne 8f
+    mov x0, #1
+    b 9f
+7:  mov x0, #2
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(db_file_empty)
+
+// w_no_bytes(x0 = STAT_STRUCT, x1 = path) -> 1 if it is a file of 0 bytes, 2 if there is none, else 0
+.p2align 2
+w_no_bytes:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x2, x0
+    mov x0, #AT_FDCWD
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 2f
+    cbnz x0, 8f
+#ifdef OS_MAC
+    ldrh w10, [x19, #STAT_MODE_OFF]
+#else
+    ldr w10, [x19, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 8f
+    ldr x10, [x19, #STAT_SIZE_OFF]
+    cbnz x10, 8f
+    mov x0, #1
+    b 9f
+2:  mov x0, #2
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// int64_t look_unread(SETUP *setup): file_unread for the commands that make no database: one of 0 bytes they leave as it is, with a warning
+FN(look_unread)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(file_unread)
+    cbnz x0, 9f
+    mov x0, x19
+    bl SYM(db_file_empty)
+    cbnz x0, 1f
+    mov x0, x19
+    mov x1, #0
+    bl SYM(wal_not_database)
+    cbz x0, 9f
+1:  ldr x0, [x19, #SU_DB]
+    bl SYM(heal_emit_pm_unknown_for_db)
+    cbnz x0, 9f
+    mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(look_unread)
+
+// int64_t pending_fresh(SETUP *setup): a database with br's tables and nothing in them, in memory until the command has its answer. 0 or not
+FN(pending_fresh)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // PAGER *
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0                      // DB *
+    mov x0, x20
+    bl SYM(newdb_fresh)
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, x20
+    bl SYM(pending_set)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(pending_fresh)
+
 // int64_t write_makes_db(SETUP *setup): in a tracker with issues.jsonl and no database `br` makes the database of the file at its start,
 // before it looks at anything of the command, and leaves it also where the command then fails. Here it is pending until the command has its
 // answer. 0 if there is one now (or was), NOT_MINE if this can't be done as `br` does it. Without --no-db, before the write's own locks.
@@ -3209,58 +3339,15 @@ FN(write_makes_db)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #48]: saved DB * (for newdb_fresh)
     // [sp, #64..]: STAT_STRUCT
     mov x19, x0
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 0f
-    // Check for 0-byte regular beads.db with -wal, -shm, and -journal ALL absent (br creates fresh schema-19 DB in place)
-    mov x0, #AT_FDCWD
-    ldr x1, [x19, #SU_DB]
-    add x2, sp, #64
-    bl SYM(sys_statat)
-    tbnz x0, #63, 05f
-    add x9, sp, #64
-#ifdef OS_MAC
-    ldrh w10, [x9, #STAT_MODE_OFF]
-#else
-    ldr w10, [x9, #STAT_MODE_OFF]
-#endif
-    mov w11, w10
-    and w10, w10, #0170000
-    cmp w10, #0100000
-    b.ne 05f
-    ldr x10, [x9, #STAT_SIZE_OFF]
-    cbnz x10, 05f
-    tbz w11, #7, 9f                 // nobody may write it: br says so, instead of making the tables
-    // Verify -wal, -shm, -journal are ALL absent (-E_NOENT)
-    ldp x0, x1, [x19, #SU_DB]
-    ADDR x2, w_suf_wal
-    bl w_join_suffix
-    mov x1, x0
-    mov x0, #AT_FDCWD
-    add x2, sp, #64
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne 05f
-    ldp x0, x1, [x19, #SU_DB]
-    ADDR x2, w_suf_shm
-    bl w_join_suffix
-    mov x1, x0
-    mov x0, #AT_FDCWD
-    add x2, sp, #64
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne 05f
-    ldp x0, x1, [x19, #SU_DB]
-    ADDR x2, w_suf_journal
-    bl w_join_suffix
-    mov x1, x0
-    mov x0, #AT_FDCWD
-    add x2, sp, #64
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne 05f
+    mov x0, x19                     // a file of 0 bytes: br makes its tables in there
+    bl SYM(db_file_empty)
+    cbz x0, 05f
+    cmp x0, #2
+    b.eq 9f                         // nobody may write it: br says so, instead of making the tables
     // 0-byte empty DB with no -wal/-shm/-journal!
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY?
@@ -3281,11 +3368,11 @@ FN(write_makes_db)
     cbnz x0, 05f
     mov x0, x19
     bl SYM(autosync_skips)
-    bl SYM(setup_no_auto_import)
-    cbnz x0, 05f
+    bl SYM(setup_no_auto_import)    // then it stays without issues
+    cbnz x0, 25f
     mov w0, #OPT_ALLOW_STALE
     bl SYM(line_global)
-    cbnz x0, 05f
+    cbnz x0, 25f
     b 3f
 05: mov x0, x19                     // or takes over a file that has changed since. What else is wrong with it the command will find
     bl SYM(rows_open)
@@ -3311,19 +3398,8 @@ FN(write_makes_db)
     // (matching br open_storage_with_cli).
     ldr w9, [x19, #SU_HAS_JSONL]
     cbnz w9, 3f
-25: mov x0, #PG_SIZE
-    bl SYM(arena_alloc)
-    mov x20, x0                     // PAGER *
-    mov x0, #DB_SIZE
-    bl SYM(arena_alloc)
-    mov x1, x0                      // DB *
-    mov x0, x20                     // PAGER *
-    str x1, [sp, #48]               // save DB *
-    bl SYM(newdb_fresh)
-    cbnz x0, 9f
-    mov x0, x19
-    mov x1, x20
-    bl SYM(pending_set)
+25: mov x0, x19
+    bl SYM(pending_fresh)
     cbnz x0, 9f
     b 4f
 3:  // History directory checks happen during auto-flush (write_one/write_run emit AUTO_FLUSH_FAILED; reads ignore .br_history).
@@ -4208,12 +4284,15 @@ w_format_af_warning:
     b.ne 1f
     tbnz x23, #2, 8f                // F_QUIET && !json && !toon -> emit nothing
 
-1:  mov x0, x19
+1:  add x0, sp, #80
+    bl SYM(setup_jsonl_spelled)
+    cbnz x0, 15f
+    mov x0, x19
     add x1, sp, #80
     bl SYM(jsonl_full_path)
     cbnz x0, 9f
 
-    mov x9, #(F_JSON | F_TOON)
+15: mov x9, #(F_JSON | F_TOON)
     tst x23, x9
     b.eq 2f
 
@@ -6437,11 +6516,12 @@ w_nodb_wisp_fail:
 // flags: WRF_NO_EXPORT: a command that `br` exports nothing behind, not even what waited. WRF_EARLY: the command will fail before `br` gets to
 // issues.jsonl, so that with --no-db its lock isn't taken. WRF_ARGS: with --no-db, `br` looks at the arguments before it reads issues.jsonl:
 // cb(0, more) looks at them alone, and answers 0 (go on), a status with its error said, NOT_MINE, or -2: well done, and no need of the tracker.
+// WRF_CONFIG: the callback asks for an unusable prefix by itself.
 // WRF_TRIAL: everything but the storing. 0 if the same call without it has nothing in its way
 // General 5-step write driver supporting multi-issue updates, no-ops (nchanged==0), optional last-touched,
 // and exact lock staging (HOLD_TWO [+ HOLD_OPENERS_SH] initially; HOLD_ADD | HOLD_JSONL [+ HOLD_OPENERS_EX] only when nchanged > 0).
 FN(write_run)
-    stp x29, x30, [sp, #-112]!
+    stp x29, x30, [sp, #-176]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -6450,6 +6530,7 @@ FN(write_run)
     stp x27, x28, [sp, #80]
     // [sp, #96]  = is_no_db
     // [sp, #104] = scratch (nflush flag)
+    // [sp, #112] = the note before the arguments were looked at, [sp, #128] behind that, [sp, #144] length of the output, flags, [sp, #160] status
     mov x19, x0                     // setup
     mov x20, x1                     // flags
     mov x21, x2                     // cb
@@ -6518,48 +6599,79 @@ FN(write_run)
     add x2, x23, #(WR_WC + WC_CHANGE + CH_ACTOR)
     bl SYM(write_actor)
     cbnz x0, .wr_not_mine
+    mov x27, #0
     cbnz x24, 35f
-    mov x0, x19
+    tbz x20, #2, 34f                // WRF_ARGS: where nothing is imported first, they come before a database is made, too
+    bl SYM(setup_words_early)
+    cbz x0, 34f
+    mov x27, #1
+    b 351f
+34: mov x0, x19
     bl SYM(write_makes_db)
     cbnz x0, .wr_not_mine
+    ADDR x9, SYM(rw_policy_bad)
+    ldr x9, [x9]
+    cbnz x9, .wr_policy
     mov x0, x19
     bl w_precheck_ready
     cbnz x0, .wr_not_mine
+    bl SYM(setup_words_found)       // the import had nothing against them
+    cbz x0, 354f
 35:
     tbz x20, #2, 354f               // WRF_ARGS
-    cbz x24, 354f
-    ADDR x9, SYM(g_ctx)
+351: ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOTE]
+    stp x10, x11, [sp, #112]
     ldr x25, [x9, #CTX_OUT_LEN]
     ldr x26, [x9, #CTX_FLAGS]
     mov x0, #0
     mov x1, x22
     blr x21
-    cbz x0, 354f
+    cbz x0, 353f
     cmn x0, #1
     b.eq .wr_not_mine
-    ADDR x9, SYM(g_ctx)             // the lock comes first: it is said again behind it
+    str x0, [sp, #160]
+    ADDR x9, SYM(g_ctx)             // the lock comes first: only what that says can take its place
+    ldp x10, x11, [x9, #CTX_NOTE]
+    stp x10, x11, [sp, #128]
+    ldr x10, [x9, #CTX_OUT_LEN]
+    ldr x11, [x9, #CTX_FLAGS]
+    stp x10, x11, [sp, #144]
     str x25, [x9, #CTX_OUT_LEN]
     str x26, [x9, #CTX_FLAGS]
-    stp xzr, xzr, [x9, #CTX_NOTE]
+    ldp x10, x11, [sp, #112]
+    stp x10, x11, [x9, #CTX_NOTE]
     mov x0, x19
     mov x1, #HOLD_TWO
     add x2, x23, #WR_HOLD
     bl SYM(hold_take)
     cbnz x0, .wr_ret
-    mov x0, #0
-    mov x1, x22
-    blr x21
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [sp, #128]
+    stp x10, x11, [x9, #CTX_NOTE]
+    ldp x10, x11, [sp, #144]
+    str x10, [x9, #CTX_OUT_LEN]
+    str x11, [x9, #CTX_FLAGS]
+    ldr x0, [sp, #160]
     cmn x0, #2
     b.eq 32f
     b .wr_drop_rc
+353: cbz x27, 354f
+    mov x27, #0
+    b 34b
 354:
     // ---- Step 2: initial locks (HOLD_NO_DB for --no-db, HOLD_TWO | HOLD_OPENERS_SH for DB) ----
     mov x0, x19
     mov x9, #(HOLD_TWO | HOLD_OPENERS_SH)
     mov x10, #HOLD_NO_DB
-    tbz x20, #1, 36f                // WRF_EARLY
-    mov x10, #HOLD_TWO
-36: cmp x24, #0
+    tbnz x20, #1, 355f              // WRF_EARLY
+    bl SYM(file_jsonl_homeless)
+    mov x9, #(HOLD_TWO | HOLD_OPENERS_SH)
+    mov x10, #HOLD_NO_DB
+    cbz x0, 36f
+355: mov x10, #HOLD_TWO             // the lock of issues.jsonl lies in its folder, and only an export makes that
+36: mov x0, x19
+    cmp x24, #0
     csel x1, x10, x9, ne
     add x2, x23, #WR_HOLD
     bl SYM(hold_take)
@@ -6708,9 +6820,13 @@ FN(write_run)
     bl SYM(damage_write_page_err)
     b .wr_drop_not_mine
 18: str x25, [x19, #SU_OPENED]
-    mov x0, x19
+    tbz x20, #4, 188f               // WRF_CONFIG: the callback says what is wrong with the prefix
+    bl SYM(setup_prefix_unusable)
+    cbnz x0, 189f
+188: mov x0, x19
     bl SYM(config_refused)
     cbnz x0, .wr_drop_rc
+189:
 
     mov x0, x19
     add x1, x23, #WR_SET
@@ -6798,8 +6914,20 @@ FN(write_run)
 .wr_step4:
     tbnz x20, #3, 32f               // WRF_TRIAL
     ldr x24, [sp, #96]              // is_no_db
-    cbnz x24, 295f
-    ldr x11, [x23, #WR_EX_OUT]
+    cbz x24, 27f
+    tbnz x20, #1, 295f              // WRF_EARLY
+    ldr x9, [x23, #(WR_HOLD + H_FD_JSONL)]
+    tbz x9, #63, 295f
+    mov x0, x19                     // its folder wasn't there
+    bl SYM(file_make_jsonl_folder)
+    cbnz x0, .wr_drop_not_mine
+    mov x0, x19
+    mov x1, #(HOLD_ADD | HOLD_JSONL)
+    add x2, x23, #WR_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .wr_drop_rc
+    b 295f
+27: ldr x11, [x23, #WR_EX_OUT]
     mov x1, #0
     tbz x11, #0, 28f
     mov x1, #(HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
@@ -6951,6 +7079,19 @@ FN(write_run)
     mov x0, x25
     b .wr_ret
 
+.wr_policy:                         // there is something to import, but `br` refuses the policy first, under the two locks of its start
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, x23, #WR_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .wr_ret
+    mov x0, x19
+    add x1, sp, #104
+    bl SYM(policy_load)
+    cmp x0, #0
+    b.gt .wr_drop_rc
+    b .wr_drop_not_mine
+
 .wr_not_mine:
     mov x0, #NOT_MINE
 .wr_ret:
@@ -6963,7 +7104,7 @@ FN(write_run)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp], #176
     ret
 END(write_run)
 

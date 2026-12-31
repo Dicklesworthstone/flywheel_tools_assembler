@@ -1109,10 +1109,7 @@ FN(cmd_query)
     b.eq .cq_not_mine
     b .cq_err_ret                   // e.g. NOT_INITIALIZED (status 2)
 
-6:  ldr x9, [x19, #(CQ_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, .cq_not_mine
-
-    // Check --no-db (CLI or config)
+6:  // Check --no-db (CLI or config)
     bl SYM(setup_no_db)
     mov x22, x0
     ADDR x9, SYM(g_ctx)
@@ -1204,9 +1201,7 @@ FN(cmd_query)
     // what is left is something in the database that isn't done here
     b .cq_drop_not_mine
 
-.cq_db_ready:
-    ldr x9, [x19, #(CQ_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, .cq_drop_not_mine
+.cq_db_ready:                       // a saved query has no id: a prefix that br can't use is no matter
     add x0, x19, #CQ_SETUP
     add x1, x19, #CQ_DB
     bl SYM(write_ready)

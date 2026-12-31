@@ -3676,7 +3676,31 @@ f_hold_take_impl:
     add x3, sp, #144
     add x4, sp, #160
     bl f_canon_parent_and_base
+    tbz x0, #63, .Lht_jl_folder
+    bl SYM(line_cmd_id)             // its folder isn't there: `sync` says so, and the export of a change makes it
+    cmp x0, #CMD_SYNC
+    b.ne 1f
+    mov x0, x19
+    add x1, x21, #H_CANON_DIR
+    bl SYM(setup_jsonl_gone)
+    cmp x0, #0
+    b.gt .Lht_fail
+    b .Lht_drop_notmine
+1:  tbz x20, #6, .Lht_drop_notmine  // HOLD_ADD
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, .Lht_drop_notmine  // F_NO_DB
+    mov x0, x19
+    bl SYM(file_make_jsonl_folder)
+    cbnz x0, .Lht_drop_notmine
+    add x0, x19, #SU_JSONL
+    mov x1, x19
+    add x2, x21, #H_CANON_DIR
+    add x3, sp, #144
+    add x4, sp, #160
+    bl f_canon_parent_and_base
     tbnz x0, #63, .Lht_drop_notmine
+.Lht_jl_folder:
     mov x0, #1                      // jsonl-write tag
     add x1, sp, #144
     add x2, sp, #160
@@ -9268,6 +9292,25 @@ f_check_orphaned_sidecar:
     add sp, sp, #(80 + STAT_STRUCT)
     ret
 
+// f_looks_late(x0 = the command) -> 1 if br opens no database before this reading command, so that it says nothing of a pending merge
+f_looks_late:
+    cmp x0, #CMD_GATE_LIST
+    b.eq 1f
+    cmp x0, #CMD_CAPACITY_EXEMPTIONS
+    b.eq 1f
+    mov x0, #0
+    ret
+1:  stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 2f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+2:  cmp x0, #0
+    cset x0, ne
+    ldp x29, x30, [sp], #16
+    ret
+
 // int64_t file_setup_fault(SETUP *su, int64_t cmd_id, uint64_t ctx_flags, uint64_t extra):
 // Read-only lock/folder/DB/sidecar/recovery preflight; if br's exact error & lock-creation sequence is certain,
 // acquires/drops only the exact prior locks, emits br's error (and pending-merge warning if any) via fault_keep,
@@ -10609,7 +10652,34 @@ FN(file_setup_fault)
     bl f_emit_br_err
     b .Lfsf_ret
 
-253: // 2B.5: Opener lease error on read (db_list_openers_*, setup_*_mode_folder_read_db, sync_status_lock_openers_*)
+253: // br takes no locks of its own accord for gate and capacity. Without an automatic import it doesn't look for a merge before them, and they
+    // take the two locks, then the lease
+    mov x0, x20
+    bl f_looks_late
+    cbz x0, 2530f
+    ldr x0, [x19, #SU_DB]
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne 2530f
+    ldr x0, [sp, #176]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbnz x0, .Lfsf_fail_ws
+    ldr x0, [sp, #192]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbnz x0, .Lfsf_fail_db
+    ldr x0, [sp, #224]
+    mov x1, #0
+    bl f_probe_lock_ro
+    cbz x0, 254f
+    mov x0, x19
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_SH)
+    add x2, sp, #400
+    mov x3, #0
+    bl f_hold_take_impl
+    b .Lfsf_from_hold_rc
+2530: // 2B.5: Opener lease error on read (db_list_openers_*, setup_*_mode_folder_read_db, sync_status_lock_openers_*)
     add x0, sp, #224                // op_lock
     ADDR x1, f_role_openers
     mov x2, #0
@@ -10621,6 +10691,15 @@ FN(file_setup_fault)
     add x1, sp, #272
     add x2, sp, #352                // pwarn = "Configuration error: " + op_body
     bl f_cat_pfx
+    mov x0, x19
+    add x1, sp, #368
+    bl f_ns_loose                   // which br looks at before it asks for the lease
+    cbz x0, 25305f
+    ADDR x0, f_pfx_sc_s
+    add x1, sp, #368
+    add x2, sp, #352
+    bl f_cat_pfx
+25305:
     // If ws_lock ALSO fails (mode_folder_read_db): emit ws_err with op_err as pwarn!
     add x0, sp, #176
     ADDR x1, f_role_workspace
@@ -10661,10 +10740,12 @@ FN(file_setup_fault)
     ldr x9, [sp, #384]              // is_status_sync
     cbnz x9, 25315f
     // Non-sync read beside aged DB (ver < 19) with JSONL: route to 256: for aged-DB ws/db/fallback checks!
-    ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, 2532f
     ldr x0, [x19, #SU_DB]
     bl f_db_header_version
+    cmp x0, #19
+    b.eq 25315f                     // it asks for the lease again behind these two
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 2532f
     tbnz x0, #63, 2532f
     cmp x0, #19
     b.hs 2532f
@@ -10681,6 +10762,16 @@ FN(file_setup_fault)
     cbnz x0, .Lfsf_from_hold_rc
     add x0, sp, #400
     bl SYM(hold_drop)
+    mov x0, x19                     // the database itself comes before the lease
+    add x1, sp, #368
+    bl SYM(file_check_db_lock_err)
+    cbz x0, 2532f
+    mov x0, #0
+    add x1, sp, #368
+    add x2, sp, #352
+    ldr x3, [sp, #288]
+    bl f_emit_br_err
+    b .Lfsf_ret
 2532: mov x0, #0
     add x1, sp, #272
     add x2, sp, #352
@@ -10898,11 +10989,17 @@ FN(file_setup_fault)
     ldr x0, [sp, #176]
     mov x1, #0
     bl f_probe_lock_ro
-    cbnz x0, .Lfsf_fail_ws
-    ldr x0, [sp, #192]
+    cbz x0, 2598f
+    mov x0, x19
+    bl SYM(file_lease_left)
+    b .Lfsf_fail_ws
+2598: ldr x0, [sp, #192]
     mov x1, #0
     bl f_probe_lock_ro
-    cbnz x0, .Lfsf_fail_db
+    cbz x0, 2600f
+    mov x0, x19
+    bl SYM(file_lease_left)
+    b .Lfsf_fail_db
 2600:
     // 26a. Unindexed (-wal >= 32B, no -shm) with valid v19 WAL:
     add x0, sp, #336
@@ -11514,6 +11611,77 @@ FN(file_dead_link_out)
     ret
 END(file_dead_link_out)
 
+// uint64_t file_jsonl_homeless(const SETUP *setup): 1 if the folder of issues.jsonl isn't there
+FN(file_jsonl_homeless)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ldp x19, x20, [x0, #SU_JSONL]
+1:  cbz x20, 8f
+    sub x20, x20, #1
+    ldrb w9, [x19, x20]
+    CMP_SEP w9
+    b.ne 1b
+    cbz x20, 8f
+    add x0, x20, #1
+    bl SYM(arena_alloc)
+    mov x1, x19
+    mov x19, x0
+    mov x2, x20
+    bl f_copy_n
+    mov x0, #AT_FDCWD
+    mov x1, x19
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(file_jsonl_homeless)
+
+// int64_t file_make_jsonl_folder(const SETUP *setup): makes the folder of issues.jsonl, and those above it, where they aren't there: 0, or what the system says
+FN(file_make_jsonl_folder)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldp x21, x20, [x0, #SU_JSONL]
+    add x0, x20, #1
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x1, x21
+    mov x2, x20
+    bl f_copy_n
+    mov x22, #0                     // where a name ends
+    mov x21, #0                     // what the last one gave
+1:  add x22, x22, #1
+    cmp x22, x20
+    b.hs 7f
+    ldrb w9, [x19, x22]
+    CMP_SEP w9
+    b.ne 1b
+    strb wzr, [x19, x22]
+    mov x0, x19
+    mov x1, #0777
+    bl SYM(sys_mkdir)
+    mov x21, x0
+    mov w9, #SEP
+    strb w9, [x19, x22]
+    b 1b
+7:  cmn x21, #E_EXIST
+    csel x21, xzr, x21, eq
+    mov x0, x21
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(file_make_jsonl_folder)
+
 // int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg):
 // Checks JSONL authority leaf (non-reg/symlink) then .br-jsonl-write-<hash>.lock without modifying disk.
 // Matches beads_rust v0.7.6 blocking_jsonl_family_write_lock_with_timeout (src/sync/mod.rs:1655).
@@ -11534,6 +11702,8 @@ FN(file_check_jsonl_lock_err)
     mov x19, x0                     // su
     mov x20, x1                     // out_msg
     cbz x19, 8f
+    bl SYM(setup_export_refused)    // `br` looks at its place before it takes a lock
+    cbnz x0, 9f
     ldr x0, [x19, #SU_DIR]
     cbz x0, 8f
     add x1, sp, #48
@@ -12433,6 +12603,30 @@ FN(file_family_refused)
     ret
 END(file_family_refused)
 
+// f_ns_loose(const SETUP *setup, STR *words) -> 1 with br's words if a database of version 19 has a namespace sidecar that more people may read than itself; else 0
+.p2align 2
+f_ns_loose:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #SU_DB]
+    cbz x0, 8f
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne 8f
+    add x0, x19, #SU_DB
+    mov x1, x20
+    bl SYM(wal_loose)
+    cmp x0, #1
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // int64_t file_unread(SETUP *setup): for info, where and config, which look into a database only if nothing stands in the way. 1: something does, the warning is
 // out, and nothing in there may be read; 0 go on; NOT_MINE
 FN(file_unread)
@@ -12442,6 +12636,26 @@ FN(file_unread)
     stp x19, x20, [sp, #16]
     // [sp, #32]: STR  [sp, #48]: HOLD
     mov x19, x0
+    add x1, sp, #32
+    bl f_ns_loose                   // with those br asks for no lock, and reads nothing
+    mov x1, #(1 | 8)                // REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY
+    cbnz x0, 2f
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(file_lease_refused)      // the first lock that they ask for. Without it they need no other, and still read what is there: from a copy
+    cmp x0, #1
+    b.ne 01f
+    mov x0, x19
+    mov x1, #(2 | 8)                // REFUSE_KIND_CONFIG | REFUSE_WARN_ONLY
+    add x2, sp, #32
+    bl SYM(open_refused)
+    cbnz x0, 8f
+    add x0, x19, #SU_DB
+    add x1, sp, #32
+    bl SYM(wal_loose)
+    cbz x0, 9f
+    b 8f
+01: mov x0, x19
     add x1, sp, #32
     bl SYM(file_check_db_lock_err)
     cbz x0, 05f
@@ -12453,7 +12667,14 @@ FN(file_unread)
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_OUT_LEN]
     mov x0, x19
-    mov x1, #HOLD_WRITE             // br waits for this one first
+    mov x1, #HOLD_OPENERS_SH        // the file of the lease stays, and br waits for the other two first
+    add x2, sp, #48
+    bl SYM(hold_take)
+    cbnz x0, 8f
+    add x0, sp, #48
+    bl SYM(hold_drop)
+    mov x0, x19
+    mov x1, #HOLD_TWO
     add x2, sp, #48
     bl SYM(hold_take)
     tbnz x0, #63, 8f
@@ -12562,6 +12783,274 @@ FN(file_lease_refused)
     add sp, sp, #(32 + STAT_STRUCT)
     ret
 END(file_lease_refused)
+
+// int64_t file_look_refused(SETUP *setup): for info and where, once setup_open has said nothing and given up. br takes the lease of those that have the database open
+// first (which file_lease_refused is for), and leaves its file; then .write.lock and the database's lock, and without one of them it stops. One of an
+// older schema needs the lease behind these, to be rebuilt. The status with its error, or NOT_MINE with nothing made if it could have them all
+FN(file_look_refused)
+    sub sp, sp, #(64 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR  [sp, #64]: HOLD
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 8f
+    ldr x10, [x9, #CTX_FLAGS]
+    tbnz x10, #1, 8f                // F_NO_DB
+    ldr x9, [x19, #SU_JSONL]
+    cbz x9, 8f                      // no tracker, or settings that can't be read
+    mov x20, #0                     // the version, 0 without a database
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 1f
+    ldr x0, [x19, #SU_DB]
+    bl f_db_header_version
+    mov x20, x0
+    cmp x20, #0
+    b.le 8f
+1:  cmp x20, #19
+    b.hi 8f
+    b.ne 2f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(file_lease_refused)
+    cbnz x0, 8f
+2:  mov x21, #HOLD_TWO
+    mov x0, x19
+    mov x1, #0
+    add x2, sp, #48
+    bl f_lock_err
+    tbnz x0, #63, 8f
+    cbnz x0, 4f
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #48
+    bl f_lock_err
+    tbnz x0, #63, 8f
+    cbnz x0, 4f
+    cbz x20, 8f
+    cmp x20, #19
+    b.eq 8f
+    mov x21, #(HOLD_TWO | HOLD_OPENERS_SH)
+    mov x0, x19
+    mov x1, #2
+    add x2, sp, #48
+    bl f_lock_err
+    cmp x0, #1
+    b.ne 8f
+4:  cmp x20, #19
+    b.ne 5f
+    mov x0, x19
+    mov x1, #HOLD_OPENERS_SH
+    add x2, sp, #64
+    bl SYM(hold_take)
+    cbnz x0, 7f
+    add x0, sp, #64
+    bl SYM(hold_drop)
+5:  mov x0, x19
+    mov x1, x21
+    add x2, sp, #64
+    bl SYM(hold_take)
+    cmp x0, #0
+    b.gt 6f
+    b.lt 7f
+    add x0, sp, #64
+    bl SYM(hold_drop)
+    b 7f
+6:  ADDR x9, SYM(g_ctx)             // an error is never TOON
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    b 9f
+7:  ADDR x9, SYM(g_ctx)
+    str x22, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + H_SIZE)
+    ret
+END(file_look_refused)
+
+// int64_t file_change_refused(SETUP *setup): the same for a command that changes something, but no issue: it looks for nothing before its locks. .write.lock, the
+// database's lock, the database itself, the lease. The status with its error, or NOT_MINE with nothing made if it could have them all
+FN(file_change_refused)
+    sub sp, sp, #(64 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR  [sp, #64]: HOLD
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ldr x10, [x9, #CTX_FAULT]
+    cbnz x10, 8f
+    ldr x10, [x9, #CTX_FLAGS]
+    tbnz x10, #1, 8f                // F_NO_DB
+    ldr x9, [x19, #SU_JSONL]
+    cbz x9, 8f                      // no tracker, or settings that can't be read
+    ldr w20, [x19, #SU_HAS_DB]
+    cbz w20, 1f
+    ldr x0, [x19, #SU_DB]
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne 8f
+1:  mov x21, #HOLD_TWO
+    mov x0, x19
+    mov x1, #0
+    add x2, sp, #48
+    bl f_lock_err
+    tbnz x0, #63, 8f
+    cbnz x0, 4f
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #48
+    bl f_lock_err
+    tbnz x0, #63, 8f
+    cbnz x0, 4f
+    cbz w20, 8f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(file_check_db_lock_err)
+    cbnz x0, 3f
+    mov x21, #(HOLD_TWO | HOLD_OPENERS_SH)
+    mov x0, x19
+    mov x1, #2
+    add x2, sp, #48
+    bl f_lock_err
+    cmp x0, #1
+    b.ne 8f
+    b 4f
+3:  mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, sp, #64
+    bl SYM(hold_take)
+    cmp x0, #0
+    b.gt 6f
+    b.lt 7f
+    add x0, sp, #64
+    bl SYM(hold_drop)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_config)
+    cmp x0, #0
+    b.gt 6f
+    b 7f
+4:  mov x0, x19
+    mov x1, x21
+    add x2, sp, #64
+    bl SYM(hold_take)
+    cmp x0, #0
+    b.gt 6f
+    b.lt 7f
+    add x0, sp, #64
+    bl SYM(hold_drop)
+    b 7f
+6:  ADDR x9, SYM(g_ctx)             // an error is never TOON
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_TOON
+    str x10, [x9, #CTX_FLAGS]
+    b 9f
+7:  ADDR x9, SYM(g_ctx)
+    str x22, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + H_SIZE)
+    ret
+END(file_change_refused)
+
+// void file_lease_left(const SETUP *setup): br has had the lease of a database of version 19 by the time that it can't have another lock, and its file stays
+FN(file_lease_left)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR of the tracker's folder. [sp, #48]: STR of the database's. [sp, #64]: STR of its name. [sp, #80]: STR of the lock
+    mov x19, x0
+    ldr x0, [x19, #SU_DB]
+    cbz x0, 9f
+    bl f_db_header_version
+    cmp x0, #19
+    b.ne 9f
+    mov x0, x19
+    add x1, sp, #32
+    bl f_ns_loose                   // .. and before that it stops at those
+    cbnz x0, 9f
+    ldr x0, [x19, #SU_DIR]
+    cbz x0, 9f
+    add x1, sp, #32
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 9f
+    add x0, x19, #SU_DB
+    mov x1, x19
+    add x2, sp, #32
+    add x3, sp, #48
+    add x4, sp, #64
+    bl f_canon_parent_and_base
+    tbnz x0, #63, 9f
+    mov x0, #2
+    add x1, sp, #48
+    add x2, sp, #64
+    add x3, sp, #80
+    bl f_authority_path
+    ldr x0, [sp, #80]
+    NUMBER w1, (O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0644
+    bl f_open_retry
+    tbnz x0, #63, 9f
+    bl SYM(sys_close)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(file_lease_left)
+
+// int64_t file_look_goes_on(const SETUP *setup): 1 if info and where have their answer though some lock isn't to be had: the lease of a database that they then
+// don't read, or that of one which isn't there. It changes nothing
+FN(file_look_goes_on)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x0
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 1f
+    add x1, sp, #32
+    bl f_ns_loose
+    cbnz x0, 9f
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(file_lease_refused)
+    cmp x0, #1
+    cset x0, eq
+    b 9f
+1:  mov x0, x19
+    mov x1, #0
+    add x2, sp, #32
+    bl f_lock_err
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #1
+    add x2, sp, #32
+    bl f_lock_err
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #2
+    add x2, sp, #32
+    bl f_lock_err
+    cmp x0, #1
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(file_look_goes_on)
 
 // f_stage_rebuild_failed(x0 = SETUP *su, x1 = const STR *db_cpar, x2 = const STR *db_base, x3 = const STR *op_lock, x4 = uint64_t is_transition):
 // Called while HOLD_THREE is held on a failed JSONL rebuild (broken openers or transition lock).

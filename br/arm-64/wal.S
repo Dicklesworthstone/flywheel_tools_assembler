@@ -102,6 +102,8 @@ TEXT_LIT w_suf_shm,     "-shm\0"
 TEXT_LIT w_suf_cert,    "-wal-cert\0"
 TEXT_LIT w_suf_chead,   "-wal-cert-head\0"
 TEXT_LIT w_suf_jsonl,   SEP_S "issues.jsonl\0"
+TEXT_LIT w_suf_jsonl_old, SEP_S "beads.jsonl\0"
+TEXT_LIT w_s_db_error,  "Database error: "
 TEXT_LIT w_suf_recdir,  SEP_S ".br_recovery\0"
 TEXT_LIT w_suf_trunc,   ".truncated-wal\0"
 TEXT_LIT w_suf_wlock,   SEP_S ".write.lock\0"
@@ -1249,13 +1251,17 @@ w_touch_hold_two:
     ret
 
 // w_emit_direct_conflict(x0 = pbuf, x1 = plen, x2 = call_mode, x3 = msg_p, x4 = msg_n) -> NOT_MINE
+// w_emit_direct: the same with x5 = 1 for an error of the database
 .p2align 2
 w_emit_direct_conflict:
-    stp x29, x30, [sp, #-64]!
+    mov x5, #0
+w_emit_direct:
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
+    str x5, [sp, #64]
     mov x19, x0                     // pbuf
     mov x20, x1                     // plen
     mov x21, x2                     // call_mode
@@ -1273,8 +1279,12 @@ w_emit_direct_conflict:
     cbnz x0, 9f
     mov x0, x22
     mov x1, x23
+    ldr x9, [sp, #64]
+    cbnz x9, 1f
     bl SYM(error_sync_conflict)
-    cmn x0, #1
+    b 2f
+1:  bl SYM(error_database)
+2:  cmn x0, #1
     b.eq 9f
     mov x1, x24
     bl SYM(fault_keep)
@@ -1282,7 +1292,7 @@ w_emit_direct_conflict:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // w_emit_direct_busy(x0 = pbuf, x1 = plen, x2 = call_mode) -> NOT_MINE
@@ -1960,6 +1970,200 @@ w_validate_wal_frames_for_recovery:
     ldp x29, x30, [sp], #96
     ret
 
+// int64_t wal_not_database(const SETUP *setup, uint64_t beside_log): 1 if the database's file has bytes and isn't one, else 0. With `beside_log` 0 only where no
+// log of the engine stands beside it. 0 also beside a rollback journal
+FN(wal_not_database)
+    sub sp, sp, #(80 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = the first 16 bytes, [sp, #64] = STR, [sp, #80] = stat
+    mov x19, x0
+    mov x22, x1
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 8f
+    ldp x20, x21, [x19, #SU_DB]
+    cbz x20, 8f
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #80
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    add x9, sp, #80
+    W_LOAD_MODE w10, x9
+    and w10, w10, #W_S_IFMT
+    cmp w10, #W_S_IFREG
+    b.ne 8f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbz x10, 8f
+    mov x0, x20
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x20, x0
+    add x1, sp, #48
+    mov x2, #16
+    bl SYM(sys_read)
+    mov x21, x0
+    mov x0, x20
+    bl SYM(sys_close)
+    tbnz x21, #63, 8f
+    cmp x21, #16
+    b.lo 1f
+    add x0, sp, #48
+    ADDR x1, w_sqlite_magic
+    mov x2, #16
+    bl w_mem_eq
+    cbnz x0, 8f
+1:  ldp x20, x21, [x19, #SU_DB]
+    add x0, x21, #16
+    bl SYM(arena_alloc)
+    str x0, [sp, #64]
+    mov x1, x20
+    mov x2, x21
+    bl w_memcpy
+    ldr x20, [sp, #64]
+    add x0, x20, x21
+    ADDR x1, w_suf_journal
+    mov x2, #w_suf_journal_len
+    bl w_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #80
+    bl SYM(sys_statat)
+    tbnz x0, #63, 2f
+    add x9, sp, #80
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 8f                    // what the engine says of a journal comes first
+2:  cbnz x22, 7f
+    add x0, x20, x21
+    ADDR x1, w_suf_wal
+    mov x2, #w_suf_wal_len
+    bl w_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x20
+    add x2, sp, #80
+    bl SYM(sys_statat)
+    tbnz x0, #63, 7f
+    add x9, sp, #80
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cmp x10, #W_WAL_HDR_SZ
+    b.hs 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + STAT_STRUCT)
+    ret
+END(wal_not_database)
+
+// int64_t wal_not_database_words(const char *path, STR *out): what the engine says of such a file, from "Database error: " on. 0, or NOT_MINE if it can't be looked at
+FN(wal_not_database_words)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1
+    mov x1, x0
+    mov x0, #AT_FDCWD
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    tbnz x0, #63, 8f
+    ldr x20, [sp, #(32 + STAT_SIZE_OFF)]
+    ADDR x9, w_s_hdr_magic
+    mov x10, #w_s_hdr_magic_len
+    stp x9, x10, [x19]
+    cmp x20, #100
+    b.hs 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_OUT_LEN]
+    str x9, [x19]
+    ADDR x0, w_s_hdr_small1
+    mov x1, #w_s_hdr_small1_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, w_s_hdr_small2
+    mov x1, #w_s_hdr_small2_len
+    bl SYM(out_bytes)
+    ldr x0, [x19]
+    mov x1, x19
+    bl SYM(out_taken)
+1:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(wal_not_database_words)
+
+// int64_t wal_not_database_says(SETUP *setup, uint64_t plain): what `br` says of such a file, behind the locks of the writers, and its status. With `plain` always the
+// engine's own words; else, where there is a JSONL file, that nothing is recovered from it
+FN(wal_not_database_says)
+    sub sp, sp, #(112 + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = STR the engine's words, [sp, #64] = STR all of them, [sp, #80] = STR, [sp, #112] = HOLD
+    mov x19, x0
+    mov x20, x1
+    ADDR x0, w_env_rust_log
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 8f
+1:
+    ldr x0, [x19, #SU_DB]
+    add x1, sp, #48
+    bl SYM(wal_not_database_words)
+    cbnz x0, 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cmp w9, #0
+    csinc x20, x20, xzr, ne         // nothing to recover from
+    cbnz x20, 3f
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #48
+    add x3, sp, #64
+    bl w_auto_rec_words
+    cbnz x0, 8f
+3:  mov x0, x19
+    mov x1, #HOLD_TWO
+    add x2, sp, #112
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    add x0, sp, #112
+    bl SYM(hold_drop)
+    mov x0, x19
+    add x1, sp, #80
+    bl SYM(file_check_db_lock_err)
+    cbz x0, 4f
+    ldp x0, x1, [sp, #80]
+    bl SYM(error_config)
+    b 9f
+4:  cbz x20, 5f
+    ldp x0, x1, [sp, #48]
+    mov x9, #w_s_db_error_len
+    add x0, x0, x9
+    sub x1, x1, x9
+    bl SYM(error_database)
+    b 9f
+5:  ldp x0, x1, [sp, #64]
+    bl SYM(error_sync_conflict)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + H_SIZE)
+    ret
+END(wal_not_database_says)
+
 // int64_t wal_check_no_header(const SETUP *su):
 // Preflight check for non-SQLite (< 16B or bad magic) regular main DB files beside a -wal
 // (matching br v0.7.6 sqlite.rs:2712 preflight_effective_schema_before_writable_open, which runs
@@ -2357,16 +2561,40 @@ w_refuse_no_header:
     ADDR x1, w_suf_jsonl
     mov x2, #w_suf_jsonl_len
     bl w_memcpy
+    mov x28, #1                     // 1: there is a file to recover from
     mov x0, x26
     add x1, sp, #160
     bl SYM(sys_stat)
-    tbnz x0, #63, .Lrnh_ret
-    add x9, sp, #160
+    tbz x0, #63, 58f
+    cmn x0, #AT_ENOENT
+    b.ne .Lrnh_ret
+    bl SYM(setup_jsonl_usual)
+    cbz x0, .Lrnh_ret
+    mov x9, #w_suf_jsonl_len        // the other name that br knows
+    add x0, x25, x9
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x1, x24
+    mov x2, x25
+    bl w_memcpy
+    add x0, x26, x25
+    ADDR x1, w_suf_jsonl_old
+    mov x2, #w_suf_jsonl_old_len
+    bl w_memcpy
+    mov x0, #AT_FDCWD
+    mov x1, x26
+    add x2, sp, #160
+    bl SYM(sys_statat)
+    cmn x0, #AT_ENOENT
+    b.ne .Lrnh_ret
+    mov x28, #0
+    b 59f
+58: add x9, sp, #160
     W_LOAD_MODE w10, x9
     and w10, w10, #W_S_IFMT
     cmp w10, #W_S_IFREG
     b.ne .Lrnh_ret
-
+59:
     // Format open_err into [sp, #112]:
     //   db_len < 100: "...database file too small for header: <db_len> bytes (< 100)"
     //   db_len >= 100: "...invalid database header: invalid database header magic"
@@ -2397,7 +2625,15 @@ w_refuse_no_header:
     mov x0, x20
     mov x1, x21
     mov x2, x22
-    add x3, sp, #112
+    cbnz x28, 62f
+    ldp x3, x4, [sp, #112]          // nothing to recover from: the engine's own words
+    mov x9, #w_s_db_error_len
+    add x3, x3, x9
+    sub x4, x4, x9
+    mov x5, #1
+    bl w_emit_direct
+    b .Lrnh_ret
+62: add x3, sp, #112
     bl w_emit_auto_rec_open_err
 
 .Lrnh_ret:
@@ -3183,6 +3419,57 @@ w_diagnose_cert_commit:
     ldp x29, x30, [sp], #112
     ret
 
+// w_auto_rec_words(x0 = pbuf, x1 = plen, x2 = const STR *open_err, x3 = STR *out) -> 0 or NOT_MINE: that nothing is recovered from the JSONL file
+.p2align 2
+w_auto_rec_words:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48..63] = STR canon_db, [sp, #64..79] = STR canon_parent
+    mov x21, x2
+    mov x22, x3
+    add x2, sp, #48                 // &canon_db
+    bl w_make_tmp_setup
+    cbz x0, 8f
+    ldr x0, [x0, #SU_DIR]
+    add x1, sp, #64                 // &canon_parent
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ADDR x0, w_s_ar1
+    mov x1, #w_s_ar1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x21]               // open_err
+    bl SYM(out_bytes)
+    ADDR x0, w_s_ar2
+    mov x1, #w_s_ar2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]           // canon_db
+    bl SYM(out_bytes)
+    ADDR x0, w_s_ar3
+    mov x1, #w_s_ar3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #64]           // canon_parent
+    bl SYM(out_bytes)
+    ADDR x0, w_suf_recdir
+    mov x1, #13                     // "/.br_recovery" (without NUL)
+    bl SYM(out_bytes)
+    ADDR x0, w_s_ar4
+    mov x1, #w_s_ar4_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    mov x1, x22
+    bl SYM(out_taken)
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // w_emit_auto_rec_open_err(x0 = pbuf, x1 = plen, x2 = call_mode, x3 = const STR *open_err) -> NOT_MINE
 .p2align 2
 w_emit_auto_rec_open_err:
@@ -3206,40 +3493,14 @@ w_emit_auto_rec_open_err:
     add x2, sp, #64                 // &canon_db
     bl w_make_tmp_setup
     cbz x0, 9f
-    mov x24, x0
     bl SYM(refused_elsewhere)
     cbnz x0, 9f
-    ldr x0, [x24, #SU_DIR]
-    add x1, sp, #96                 // &canon_parent
-    bl SYM(file_canon_dir)
-    tbnz x0, #63, 9f
-
-    ADDR x9, SYM(g_ctx)
-    ldr x23, [x9, #CTX_OUT_LEN]
-    ADDR x0, w_s_ar1
-    mov x1, #w_s_ar1_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [x22]               // open_err
-    bl SYM(out_bytes)
-    ADDR x0, w_s_ar2
-    mov x1, #w_s_ar2_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #64]           // canon_db
-    bl SYM(out_bytes)
-    ADDR x0, w_s_ar3
-    mov x1, #w_s_ar3_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #96]           // canon_parent
-    bl SYM(out_bytes)
-    ADDR x0, w_suf_recdir
-    mov x1, #13                     // "/.br_recovery" (without NUL)
-    bl SYM(out_bytes)
-    ADDR x0, w_s_ar4
-    mov x1, #w_s_ar4_len
-    bl SYM(out_bytes)
-    mov x0, x23
-    add x1, sp, #80
-    bl SYM(out_taken)
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    add x3, sp, #80
+    bl w_auto_rec_words
+    cbnz x0, 9f
 
     mov x0, x19
     mov x1, x20
@@ -4126,6 +4387,7 @@ w_mend_loose_on_ok:
     bl w_make_tmp_setup
     cbz x0, .Lwml_nm
 
+    and x22, x22, #~32              // WM_ALREADY_LOCKED: a second look, and nothing held
     bl w_mend_later
 
     add x0, sp, #96
@@ -4201,10 +4463,22 @@ FN(wal_settle)
     cbz x0, 05f
     cmn x0, #1
     b.eq .Lws_restore_nm
-    ldr x1, [sp, #80]
+    mov x1, #0                      // the error stands in the answer's place, from the start
     bl SYM(fault_keep)
     b .Lws_nm
-05: ADDR x9, SYM(g_ctx)
+05: mov x0, x23
+    add x1, sp, #112                // a STR, before the modes are there
+    bl SYM(file_check_db_lock_err)  // br has to have the database itself then, to write
+    cbz x0, 06f
+    add x0, sp, #128
+    bl SYM(hold_drop)
+    ldp x0, x1, [sp, #112]
+    bl SYM(error_config)
+    tbnz x0, #63, .Lws_restore_nm
+    mov x1, #0
+    bl SYM(fault_keep)
+    b .Lws_nm
+06: ADDR x9, SYM(g_ctx)
     ldp x11, x12, [sp, #88]
     stp x11, x12, [x9, #CTX_NOTE]
     mov x9, #1

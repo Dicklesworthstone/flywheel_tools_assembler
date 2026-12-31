@@ -4265,7 +4265,10 @@ FN(cmd_config_set)
     str x9, [sp, #CS_SHUT]
     b 24f
 211: bl SYM(tracker_missing)
-    cbz x0, .ccs_not_mine
+    cbnz x0, 24f
+    add x0, sp, #CS_SETUP
+    bl SYM(file_change_refused)
+    b .ccs_ret
 
 24: // Detect rich TTY panel mode BEFORE taking locks or mutating files
     ldr x0, [sp, #CS_IS_JSON]
@@ -4928,6 +4931,10 @@ FN(cmd_config_delete)
     cbnz x9, .ccd_not_mine
     bl SYM(tracker_missing)
     cbnz x0, 24f
+    add x0, x19, #CD_SETUP
+    bl SYM(file_change_refused)
+    cmp x0, #NOT_MINE
+    b.ne .ccd_ret
     // Tracker exists, but setup_open_base failed: check invalid YAML in .beads/config.yaml under --no-db
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]

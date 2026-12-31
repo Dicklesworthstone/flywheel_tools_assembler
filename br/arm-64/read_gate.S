@@ -1668,7 +1668,10 @@ FN(cmd_gate_list)
     bl SYM(read_failed)
     b .Lcgl_ret
 
-20: // Resolve prefix and issue ID. What is odd in the policy has been said by now, by setup_open or by policy_load
+20: add x0, x19, #GC_SETUP          // before it looks for the id
+    bl SYM(config_refused)
+    cbnz x0, .Lcgl_ret
+    // Resolve prefix and issue ID. What is odd in the policy has been said by now, by setup_open or by policy_load
     mov x0, x19
     bl gl_resolve_prefix
     add x0, x19, #GC_SET

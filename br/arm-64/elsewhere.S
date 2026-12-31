@@ -89,7 +89,7 @@ END(elsewhere_gated)
 // uint64_t elsewhere_first(void): for a command (EW_ALONE) whose own tracker br doesn't open where the id leads elsewhere: 1 if it does. All is as before
 //   x19 a state  x20 SETUP, and then the answer
 FN(elsewhere_first)
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     ADDR x9, SYM(g_elsewhere)
@@ -106,7 +106,10 @@ FN(elsewhere_first)
     mov x9, x20
     mov x20, #0
     cbnz x0, 1f                     // the command says why
-    mov x0, x9
+    str x9, [sp, #32]
+    bl SYM(setup_dir_shut)
+    cbnz x0, 1f
+    ldr x0, [sp, #32]
     bl SYM(routes_elsewhere)
     mov x20, x0
 1:  mov x0, x19
@@ -115,7 +118,7 @@ FN(elsewhere_first)
     b 9f
 8:  mov x0, #0
 9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 END(elsewhere_first)
 

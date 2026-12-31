@@ -3579,6 +3579,17 @@ ls_text_tree:
     ldp x29, x30, [sp], #160
     ret
 
+// ls_own(x0 = SETUP *, x1 = 1 if there is nothing to look for) -> 0, or br's error about that (setup_words)
+.p2align 2
+ls_own:
+    mov x0, #0
+    cbz x1, 1f
+    ADDR x0, ls_fld_query
+    ADDR x1, ls_err_qemp
+    mov x2, #ls_err_qemp_len
+    b SYM(error_validation)
+1:  ret
+
 // int64_t cmd_list(void)
 //   x19 LS  x20 the next key  x21 how many are printed  x22 how many are left behind the offset  x23 is JSON  x24 is quiet  x26 is CSV
 FN(cmd_list)
@@ -3646,8 +3657,10 @@ FN(cmd_list)
     // Text or CSV
     cbnz x24, 90f
     cbnz x26, 150f
+    bl SYM(setup_config_stops)      // the text asks for the whole configuration, behind the note
+    cbnz x0, 154f
     ldr x9, [x19, #(LS_SETUP + SU_BAD_PREFIX)]
-    cbz x9, 16f                     // the text asks for the whole configuration, behind the note
+    cbz x9, 16f
     add x0, x19, #LS_SETUP
     sub sp, sp, #16
     mov x1, sp
@@ -3655,7 +3668,7 @@ FN(cmd_list)
     add sp, sp, #16
     cbz x0, 16f
     tbnz x0, #63, 99f
-    cmp x21, x22
+154: cmp x21, x22
     b.eq 155f
     mov x0, x19
     mov x1, x22
@@ -4019,6 +4032,9 @@ FN(cmd_search)
     bl ls_ask
     tbnz x0, #63, 99f
     mov x25, x0                     // 1 if empty query, 0 if ok
+    ADDR x0, ls_own
+    mov x1, x25
+    bl SYM(setup_words)
     add x0, x19, #LS_SETUP
     bl SYM(setup_open)
     cbnz x0, 99f

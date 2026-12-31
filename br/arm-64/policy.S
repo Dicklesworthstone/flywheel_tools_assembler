@@ -10119,7 +10119,10 @@ FN(policy_check_close)
     mov x0, x25
     mov x1, x26
     ldp x2, x3, [sp, #368]
+    add x4, sp, #336
     bl SYM(regex_match)
+    cmn x0, #2
+    b.eq 121f
     tbnz x0, #63, .pcl_nm
     cbnz x0, .pcl_g2
     add x24, sp, #160
@@ -10152,7 +10155,41 @@ FN(policy_check_close)
     bl SYM(err_ctx_object)
     ADDR x9, p_gate_cl_rx
     mov x10, #18
-    stp x9, x10, [sp, #336]
+    b 122f
+121: add x24, sp, #160              // the pattern itself is wrong
+    stp xzr, xzr, [x24]
+    str xzr, [x24, #16]
+    mov x0, x24
+    ADDR x1, p_cl_bad1
+    bl p_buf_push_c
+    mov x0, x24
+    mov x1, x25
+    mov x2, x26
+    bl p_buf_push
+    mov x0, x24
+    ADDR x1, p_cl_bad2
+    bl p_buf_push_c
+    mov x0, x24
+    ldp x1, x2, [sp, #336]
+    bl p_buf_push
+    ADDR x9, p_lit_pattern
+    ADDR x10, p_lit_parse_error
+    stp x9, x10, [sp, #224]
+    mov x0, x25
+    mov x1, x26
+    add x2, sp, #256
+    bl SYM(err_jtext)
+    ldp x0, x1, [sp, #336]
+    add x2, sp, #272
+    bl SYM(err_jtext)
+    add x0, sp, #224
+    add x1, sp, #256
+    mov x2, #2
+    add x3, sp, #320
+    bl SYM(err_ctx_object)
+    ADDR x9, p_gate_cl_bad
+    mov x10, #26
+122: stp x9, x10, [sp, #336]
     mov x0, x24
     add x1, sp, #352
     bl p_buf_str
@@ -14931,11 +14968,21 @@ FN(policy_sync)
     cmp x0, #1
     b.eq 1f
     cbnz x0, 9f
-    ldr x0, [sp, #80]
+    ldr x9, [sp, #80]
+    cbz x9, 3f
+    ldr x10, [x9, #POL_NUNKNOWN]
+    cbz x10, 3f
+    mov x0, x19
+    bl p_file_stops
+    cbnz x0, 7f
+3:  ldr x0, [sp, #80]
     bl SYM(policy_warn_unknown)
-    mov x0, #0
+7:  mov x0, #0
     b 9f
-1:  ADDR x9, SYM(g_ctx)
+1:  mov x0, x19
+    bl p_file_stops
+    cbnz x0, 7b                     // the caller reads the file next, and says it
+    ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_FLAGS]       // line_command sets them back to those of the line alone
     mov x0, #CMD_SYNC
     add x1, sp, #48                 // LINE
@@ -15108,6 +15155,33 @@ p_routes_words:
     ldp x29, x30, [sp], #144
     ret
 
+// p_file_stops(x0 = SETUP *) -> 1 where `br` never gets to the policy: without a database it has read all of issues.jsonl by then, and something is wrong
+// there. Who reads it says what
+.p2align 2
+p_file_stops:
+    stp x29, x30, [sp, #-(48 + SET_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, SYM(g_ctx)
+    ldr x9, [x20, #CTX_FLAGS]
+    mov x0, #0
+    tbz x9, #1, 9f                  // F_NO_DB
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbz w9, 9f
+    ldr x9, [x20, #CTX_OUT_LEN]
+    str x9, [sp, #32]
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(issue_all)
+    ldr x9, [sp, #32]
+    str x9, [x20, #CTX_OUT_LEN]
+    cmp x0, #0
+    cset x0, ne
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(48 + SET_SIZE)
+    ret
+
 // int64_t policy_setup_compat(const SETUP *setup):
 // Compatibility guard called by setup_open for legacy commands not yet calling policy_load / routes_load directly.
 // Validates policy.yaml and (if routed) routes.jsonl/town.json; emits exact br errors via fault_keep when safe,
@@ -15161,6 +15235,20 @@ FN(policy_setup_compat)
     cbz x0, 11f
     cmp x0, #1
     b.ne .psc_nm                    // NOT_MINE -> don't emit
+    bl SYM(setup_words_early)       // nobody asks for the policy before the command's own words then
+    cbz x0, 101f
+    mov x0, x19
+    bl SYM(setup_words_wrong)
+    cbnz x0, .psc_done
+101: mov x0, x19
+    bl p_file_stops
+    cbnz x0, .psc_routes
+    cmp x21, #CMD_AUDIT_SUMMARY     // it finds out for itself that its database can't be opened, and that comes first
+    b.ne 102f
+    mov x0, x19
+    bl SYM(setup_db_stops)
+    cbnz x0, .psc_routes
+102:
     ldr x9, [sp, #224]
     cbz x9, 105f
     ADDR x9, SYM(g_ctx)
@@ -15183,6 +15271,26 @@ FN(policy_setup_compat)
     bl SYM(fault_keep)
     b .psc_nm
 11: ldr x20, [sp, #160]             // pol
+    cbz x20, 13f
+    ldr x9, [x20, #POL_NUNKNOWN]
+    cbz x9, 13f
+    mov x0, x19                     // the line's own words are wrong: `br` tells of the keys if it has opened the tracker by then
+    bl SYM(setup_words_wrong)
+    cbz x0, 12f
+    mov x0, x19
+    bl SYM(setup_words_opens)
+    cbz x0, .psc_done
+    mov x0, x20
+    bl SYM(policy_warn_unknown)
+    b .psc_done
+12: ldr x9, [x20, #POL_NUNKNOWN]
+    cbz x9, 13f
+    mov x0, x19
+    bl p_file_stops
+    cbz x0, 13f
+    mov x20, #0
+    b .psc_routes
+13:
 
     // 2. Check if policy affects this unaware command
     mov x0, x20
@@ -15362,7 +15470,6 @@ FN(policy_setup_compat)
     cbz x20, .psc_done
     ldr x9, [x20, #POL_NUNKNOWN]
     cbz x9, .psc_done
-.psc_warn:
     mov x0, x20
     bl SYM(policy_warn_unknown)
 .psc_done:
@@ -15500,6 +15607,10 @@ p_gate_cl_ref2: .asciz "typed_references_required_kind_missing"
 p_gate_cl_rsn: .asciz "close_reason_min_length"
 p_gate_cl_rx: .asciz "close_reason_regex"
 p_cl_rx1: .asciz "close_reason fails policy: must match pattern '"
+p_gate_cl_bad: .asciz "close_reason_regex_invalid"
+p_cl_bad1: .asciz "policy.yaml close_reason regex is invalid ('"
+p_cl_bad2: .asciz "'): "
+p_lit_parse_error: .asciz "parse_error"
 p_lit_pattern: .asciz "pattern"
 p_gate_cl_self: .asciz "forbid_self_close_after_in_progress"
 p_gate_min_rev: .asciz "gate_min_reviewers"

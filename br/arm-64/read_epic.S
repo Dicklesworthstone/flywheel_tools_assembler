@@ -2,7 +2,7 @@
 // Exports:
 //   int64_t cmd_epic_status(void)
 // Handles JSON, TOON (via main.S toon_finish), quiet (-q), plain text, rich TTY panels (panel.S),
-// and TERM=DUMB crossterm inline colors.
+// and crossterm's inline colors in the plain text.
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
@@ -33,6 +33,7 @@ es_s_epic:          .ascii "epic"
 es_s_pchild:        .ascii "parent-child"
 es_env_no_color:    .asciz "NO_COLOR="
 es_env_term:        .asciz "TERM="
+es_dumb:            .asciz "dumb"
 es_env_tmpdir:      .asciz "TMPDIR="
 es_s_dumb_lo:       .asciz "dumb"
 
@@ -72,7 +73,7 @@ TEXT_LIT es_r_lparen,       "("
 TEXT_LIT es_r_rpct,         "%)"
 TEXT_LIT es_r_ready,        "Ready for closure"
 
-// Crossterm ANSI fragments (TERM=DUMB colored plain mode)
+// Crossterm ANSI fragments
 TEXT_LIT es_ct_10,          "\x1b[38;5;10m"
 TEXT_LIT es_ct_11,          "\x1b[38;5;11m"
 TEXT_LIT es_ct_14,          "\x1b[38;5;14m"
@@ -100,17 +101,13 @@ es_clean_to_str:
     ldp x29, x30, [sp], #48
     ret
 
-// es_is_dumb_upper_colored(w0=no_color) -> 1 if TTY && !no_color && NO_COLOR empty && TERM != "dumb" && ci_eq(TERM,"dumb") && display.color!=0
+// es_colored(w0 = 1 with --no-color) -> 1 if the plain form has colors: neither NO_COLOR nor TERM=dumb forbids it, then display.color decides, and
+// where nothing is set, the terminal (config/mod.rs should_use_color)
 .p2align 2
-es_is_dumb_upper_colored:
-    stp x29, x30, [sp, #-32]!
+es_colored:
+    stp x29, x30, [sp, #-16]!
     mov x29, sp
-    str x19, [sp, #16]
     cbnz w0, 8f
-    mov x0, #1
-    bl SYM(sys_isatty)
-    cmp x0, #1
-    b.ne 8f
     ADDR x0, es_env_no_color
     bl SYM(env_find)
     cbz x0, 1f
@@ -118,47 +115,31 @@ es_is_dumb_upper_colored:
     cbnz w9, 8f
 1:  ADDR x0, es_env_term
     bl SYM(env_find)
-    cbz x0, 8f
-    mov x19, x0
-    // Must be 4 chars, case-insensitively "dumb", and NOT exact lowercase "dumb"
-    ldrb w9, [x19, #0]
-    cbz w9, 8f
-    ldrb w10, [x19, #1]
-    cbz w10, 8f
-    ldrb w11, [x19, #2]
-    cbz w11, 8f
-    ldrb w12, [x19, #3]
-    cbz w12, 8f
-    ldrb w13, [x19, #4]
-    cbnz w13, 8f
-    orr w14, w9, #32
-    cmp w14, #'d'
-    b.ne 8f
-    orr w14, w10, #32
-    cmp w14, #'u'
-    b.ne 8f
-    orr w14, w11, #32
-    cmp w14, #'m'
-    b.ne 8f
-    orr w14, w12, #32
-    cmp w14, #'b'
-    b.ne 8f
-    // Reject exact lowercase "dumb"
-    cmp w9, #'d'
-    b.ne 2f
-    cmp w10, #'u'
-    b.ne 2f
-    cmp w11, #'m'
-    b.ne 2f
-    cmp w12, #'b'
+    cbz x0, 2f
+    ADDR x1, es_dumb
+    ldr w9, [x1]
+    ldrb w10, [x0]
+    cbz w10, 2f
+    ldrb w10, [x0, #1]
+    cbz w10, 2f
+    ldrb w10, [x0, #2]
+    cbz w10, 2f
+    ldrb w10, [x0, #3]
+    cbz w10, 2f
+    ldrb w10, [x0, #4]
+    cbnz w10, 2f
+    ldr w10, [x0]
+    cmp w9, w10
     b.eq 8f
 2:  bl SYM(setup_display_color)
-    cbz x0, 8f                      // 0 = explicitly disabled; -1 or 1 = enabled
+    tbz x0, #63, 9f
     mov x0, #1
+    bl SYM(sys_isatty)
+    cmp x0, #1
+    cset x0, eq
     b 9f
 8:  mov x0, #0
-9:  ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
+9:  ldp x29, x30, [sp], #16
     ret
 
 // es_count_children(x0=const SET *set, x1=const STR *epic_id, x2=u64 *total_out, x3=u64 *closed_out)
@@ -554,7 +535,7 @@ es_emit_plain:
     bl SYM(out_bytes)
     b 39f
 
-20: // TERM=DUMB crossterm colored plain output!
+20: // In crossterm's colors
     cbz x9, 21f
     ADDR x0, es_ct_10
     mov x1, #es_ct_10_len
@@ -1035,7 +1016,7 @@ FN(cmd_epic_status)
     b .Lces_ret
 
 3:  ldr w0, [x19, #ES_NO_COLOR]
-    bl es_is_dumb_upper_colored
+    bl es_colored
     mov x1, x0
     mov x0, x19
     bl es_emit_plain

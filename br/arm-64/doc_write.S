@@ -3759,9 +3759,17 @@ FN(doc_run_migrate_heal)
     cmp x23, #19
     b.hs 1b
 
-    // Check malformed schema (audit_rc == 3) -> DATABASE_ERROR!
+    // Check malformed schema (audit_rc == 3, or 4 with br's text ready) -> DATABASE_ERROR!
     ldr x24, [sp, #(256 + HI_AUDIT_RC)]
-    cmp x24, #3
+    cmp x24, #4
+    b.ne 25f
+    add x0, sp, #(96 + DWP_SU)
+    mov x1, #HOLD_TWO
+    bl dw_touch_locks
+    ldp x0, x1, [sp, #(256 + HI_MAL_IDX)]
+    bl SYM(error_database)
+    b 99f
+25: cmp x24, #3
     b.ne 3f
     add x0, sp, #(96 + DWP_SU)
     mov x1, #HOLD_TWO
@@ -5725,6 +5733,57 @@ dw_scan_fingerprints_dir:
     add sp, sp, #(336 + STAT_STRUCT)
     ret
 
+// dw_log_without_index(x0 = STR *db_path) -> 1 if the database is of today's schema and whole, its log has rows and no index, and the engine's own files beside
+// it name another one; else 0
+dw_log_without_index:
+    sub sp, sp, #(112 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = STR a path, [sp, #48] = the version, [sp, #64] = STR the file, behind that a stat
+    mov x19, x0
+    mov x0, x19
+    ADDR x1, dw_suf_wal
+    add x2, sp, #32
+    bl dw_join_cat_c
+    ldr x0, [sp, #32]
+    add x1, sp, #112
+    bl dw_lstat
+    cbnz x0, 8f
+    add x9, sp, #112
+    DW_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 8f
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cmp x10, #32
+    b.ls 8f
+    mov x0, x19
+    ADDR x1, dw_suf_shm
+    add x2, sp, #32
+    bl dw_join_cat_c
+    ldr x0, [sp, #32]
+    add x1, sp, #112
+    bl dw_lstat
+    cmn x0, #E_NOENT
+    b.ne 8f
+    ldp x0, x1, [x19]
+    bl SYM(recover_ours)
+    cbnz x0, 8f
+    ldr x0, [x19]
+    add x1, sp, #48
+    bl SYM(ddb_read_hdr_user_version)
+    cbnz x0, 8f
+    ldr w9, [sp, #48]
+    cmp w9, #19
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(112 + STAT_STRUCT)
+    ret
+
 // dw_mutation_merge_pending(x0=STR* db_path, x1=STR* reason_out, x2=STR* ev_out) -> 1 if refused, 0 if ok, NOT_MINE if the database can't be read here
 // Exact port of doctor_writes.rt::mutation_merge_pending_refusal.
 dw_mutation_merge_pending:
@@ -5777,6 +5836,33 @@ dw_mutation_merge_pending:
     bl dw_sb_to_str
     b 20f
 1:
+    cbnz x0, 105f
+    mov x0, x19
+    bl dw_log_without_index
+    cbz x0, 105f
+    add x0, sp, #112                // the engine can't open it: its log has no index, and its own files name another database
+    mov x1, #96
+    bl SYM(doc_sb_init)
+    add x0, sp, #112
+    ADDR x1, dw_s_unable1
+    bl SYM(doc_sb_put_c)
+    ldr x0, [x19]
+    add x1, sp, #224
+    bl SYM(policy_canonical_path)
+    cbz x0, 104f
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #224]
+104: add x0, sp, #112
+    ldp x1, x2, [sp, #224]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    mov w1, #'\''
+    bl SYM(doc_sb_byte)
+    add x0, sp, #112
+    add x1, sp, #160
+    bl dw_sb_to_str
+    b 20f
+105:
     // Open DB via ddb_open_walk
     ldr x0, [x19]
     add x1, sp, #96
@@ -6408,6 +6494,17 @@ dw_check_refuse_gates:
 
 20: // Gate 3: sync.merge_pending (live only!)
     cbnz x21, 80f
+    ADDR x9, dw_s_op_repidx         // in a file that isn't a database no merge is pending. Of --repair the rest isn't here yet
+    cmp x20, x9
+    b.ne 21f
+    mov x0, #0
+    bl SYM(doc_engine_state)
+    cbnz x0, 21f
+    add x0, x19, #DWP_SU
+    mov x1, #1
+    bl SYM(wal_not_database)
+    cbnz x0, 80f
+21:
     add x0, x19, #(DWP_SU + SU_DB)
     add x1, sp, #160
     add x2, sp, #176
@@ -7965,7 +8062,17 @@ FN(doc_run_repair_indexes)
     and w10, w10, #S_IFMT
     cmp w10, #S_IFREG
     b.ne 97f
-    // Check snap_path is not a symlink or non-regular file (exact br errors)
+    add x0, sp, #(96 + DWP_SU)      // a file that isn't a database at all, with a log or without: it is opened before anything else
+    mov x1, #1
+    bl SYM(wal_not_database)
+    cbz x0, 102f
+    add x0, sp, #(96 + DWP_SU)
+    mov x1, #1
+    bl SYM(wal_not_database_says)
+    cmn x0, #1
+    b.eq 97f
+    b 99f
+102: // Check snap_path is not a symlink or non-regular file (exact br errors)
     ldr x0, [sp, #256]
     add x1, sp, #1456
     bl dw_lstat
@@ -24994,6 +25101,7 @@ dw_s_mp_hu_unfin:           .asciz ",\"schema_expected\":19,\"schema_state\":\"m
 dw_s_mp_hu_old:             .asciz ",\"schema_expected\":19,\"schema_state\":\"older_than_reviewed_range\""
 dw_s_mp_hu_new:             .asciz ",\"schema_expected\":19,\"schema_state\":\"newer_than_binary\""
 dw_s_dbe:                   .asciz "Database error: "
+dw_s_unable1:               .asciz "Database error: unable to open database file: '"
 dw_s_nodb_shut:             .asciz "Refusing no-DB mutation because pending sync-merge state could not be inspected under database-family authority: "
 dw_s_mp_unk_r1:             .asciz "could not prove that no sync merge is pending ("
 dw_s_mp_unk_r2:             .asciz "); doctor mutation fails closed"

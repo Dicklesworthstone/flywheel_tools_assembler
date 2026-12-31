@@ -1741,10 +1741,14 @@ FN(cmd_epic_close_eligible)
 
 2:  // Open tracker without blanket policy.yaml refusal
     add x0, x19, #EC_SETUP
-    bl SYM(setup_open_said)
-    cbnz x0, .cec_not_mine
+    bl SYM(setup_open_change)
+    cbnz x0, .cec_ret
     bl SYM(setup_prefix_unusable)
-    cbnz x0, .cec_not_mine
+    cbz x0, 25f
+    add x0, x19, #EC_SETUP
+    bl SYM(setup_config_said)
+    b .cec_not_mine
+25:
 
     ADDR x9, SYM(g_ctx)
     ldr x21, [x9, #CTX_FLAGS]

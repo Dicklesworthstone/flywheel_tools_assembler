@@ -1411,6 +1411,12 @@ FN(label_words)
     ret
 END(label_words)
 
+// lbl_own(x0 = SETUP *, x1 = ctx): what lbl_change_cb has against the line alone (setup_words)
+.p2align 2
+lbl_own:
+    mov x0, #0
+    b lbl_change_cb
+
 // lbl_cmd_change(x0 = is_add [1 or 0]) -> exit status or NOT_MINE.
 .p2align 2
 lbl_cmd_change:
@@ -1451,6 +1457,9 @@ lbl_cmd_change:
     ubfx x12, x10, #2, #1           // F_QUIET (only if not JSON)
 1:  str x12, [x20, #LC_IS_QUIET]
 
+    ADDR x0, lbl_own
+    mov x1, x20
+    bl SYM(setup_words)
     add x0, x20, #LC_SETUP
     bl SYM(setup_open)
     cbnz x0, .lcmd_not_mine

@@ -9086,3 +9086,449 @@
 --db @old_epic --sql 'delete from blocked_issues_cache' -- update zz-6 --add-label x + ready + blocked --json
 --db @old_epic --sql 'delete from blocked_issues_cache' -- update zz-2 --claim + ready + blocked --json
 --db @old_epic --sql 'delete from blocked_issues_cache' -- update zz-5 --parent zz-9 + ready + blocked --json
+# what README called known wrong answers
+--db --sql "update issues set owner=null,close_reason=null,closed_by_session=null,deleted_by=null,delete_reason=null,original_type=null" -- update zz-1 --title New
+--db --sql "update issues set owner=null,close_reason=null,closed_by_session=null,deleted_by=null,delete_reason=null,original_type=null" -- close zz-1
+--db --sql "update issues set owner=null,close_reason=null,closed_by_session=null,deleted_by=null,delete_reason=null,original_type=null" -- label add zz-1 x
+--db --sql "update issues set owner=null,close_reason=null,closed_by_session=null,deleted_by=null,delete_reason=null,original_type=null" -- comments add zz-1 hi
+--db --sql "update issues set due_at=x'0102' where id='zz-1'" -- sync --merge
+--db --sql "update issues set due_at=17 where id='zz-1'" -- sync --merge
+--db --sql "update issues set due_at='' where id='zz-1'" -- sync --merge
+--db --sql "update issues set updated_at='' where id='zz-1'" -- sync --merge
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-gone','2026-01-02T03:04:05Z')" -- sync --flush-only
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-gone','2026-01-02T03:04:05Z')" -- sync --flush-only --json
+--db --br "update zz-2 --title Waits --no-auto-flush" -- update zz-1 --priority 2
+--db --br "update zz-2 --title Waits --no-auto-flush" -- update zz-1 --status open
+--db --later-add '{"id":"zz-abc7","title":"Only there","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- show abc7 --no-auto-import
+--db --later-add '{"id":"zz-abc7","title":"Only there","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- show abc --no-auto-import --json
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../y.jsonl"}\n' --put 'y.jsonl={"id":"qq-1","title":"T","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}\n' -- config list
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../y.jsonl"}\n' --put 'y.jsonl={"id":"qq-1","title":"T","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}\n' -- config get issue_prefix
+--db --sql "insert or replace into config(key,value) values('issue_prefix','qq'),('foo','bar')" -- sync --import-only --force
+--db --sql "insert or replace into config(key,value) values('issue_prefix','qq'),('foo','bar')" -- sync --rebuild
+--db --sql "insert or replace into config(key,value) values('issue_prefix','qq'),('foo','bar')" -- sync --import-only --rebuild
+--db --sql "insert or replace into config(key,value) values('issue_prefix','qq'),('foo','bar')" -- sync --import-only --rename-prefix
+--db --sql "delete from config" -- sync --import-only --force
+--db --sql "delete from config" -- sync --rebuild
+--db --sql "delete from config" -- sync --import-only --rename-prefix
+--add '{"id":"Bad Id","title":"","labels":["a b"],"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- list
+--add '{"id":"qq-1","title":"T","labels":["a b"],"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- sync --import-only
+--add '{"id":"qq-1","title":"T","labels":["a b"],"created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' -- list
+--put 'out/x.jsonl=<<<<<<< HEAD\n{"id":"zz-7"}\n=======\n>>>>>>> x\n' --env BEADS_JSONL=out/x.jsonl --env BEADS_ALLOW_EXTERNAL_JSONL=1 -- list
+--put '.beads/x.jsonl=<<<<<<< HEAD\n{"id":"zz-7"}\n=======\n>>>>>>> x\n' --env BEADS_JSONL=.beads/x.jsonl -- list
+--put '.beads/x.jsonl=<<<<<<< HEAD\n{"id":"zz-7"}\n=======\n>>>>>>> x\n' --env BEADS_JSONL=.beads/x.jsonl -- sync --import-only
+--db --sql "PRAGMA user_version = 12" -- init
+--db --sql "PRAGMA user_version = 12" -- init --force
+--db --sql "update issues set created_at='no date' where id='zz-1'" -- sync --reconcile --dry-run
+--db --sql "update issues set due_at='no date' where id='zz-1'" -- sync --reconcile --dry-run
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- capacity exempt zz-1 --capacity c --reason r --expires 2027-01-01
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- capacity exempt zz-1 --reason r
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- capacity renew zz-1 --reason r
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- capacity revoke zz-1 --reason r
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- capacity list
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- capacity status
+--db --later-add '{"id":"zz-n9","title":"N","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}' --after --put '.beads/policy.yaml=workflow: [1,\n' -- create New
+--db --sql "delete from config" -- sync --import-only --force --json
+--db --sql "delete from config" --later 'First=>Changed' -- sync --import-only --force
+--db --sql "insert or replace into config(key,value) values('foo','bar')" -- sync --import-only --force
+--db --sql "insert or replace into config(key,value) values('foo','bar')" -- sync --rebuild
+--db --sql "insert or replace into config(key,value) values('foo','bar')" -- sync --import-only --rename-prefix
+--db --sql "insert or replace into config(key,value) values('issue_prefix','')" -- sync --import-only --force
+--db --sql "insert or replace into config(key,value) values('issue_prefix','')" -- sync --rebuild
+--db --sql "insert or replace into config(key,value) values('min_hash_length','5')" -- sync --import-only --force
+--db --sql "insert or replace into config(key,value) values('min_hash_length','5')" -- sync --rebuild
+--db --sql "insert or replace into config(key,value) values('issue-prefix','qq')" -- sync --import-only --force
+--db --later 'zz-=>qq-' -- sync --import-only --rename-prefix
+--db --later 'zz-=>qq-' -- sync --import-only --force --rename-prefix
+--db --later 'zz-=>qq-' -- sync --import-only --force
+--db --later 'zz-=>qq-' -- sync --rebuild
+--sql "PRAGMA user_version = 18" --db -- init --force
+--sql "PRAGMA user_version = 20" --db -- init --force
+--sql "PRAGMA user_version = 18" --db -- init
+--sql "DROP TABLE labels" --db -- init
+--sql "DROP TABLE labels" --db -- init --force
+--sql "DELETE FROM issues" --db -- init --force
+--sql "DELETE FROM metadata" --db -- init --force
+# an emptied beads.db whose log still has what is committed
+--db --after --put .beads/beads.db= -- sync --reconcile
+--db --after --put .beads/beads.db= -- sync --reconcile --dry-run
+--db --after --put .beads/beads.db= -- sync --reconcile --json
+--db --after --put .beads/beads.db= -- sync --reconcile --dry-run --json
+--db --after --put .beads/beads.db= -- sync --merge
+--db --after --put .beads/beads.db= -- sync --merge --json
+--db --after --put .beads/beads.db= -- sync --reconcile-additive
+--db --after --put .beads/beads.db= -- sync --reconcile-additive --json
+--db --after --put .beads/beads.db= -- sync --witness
+--db --after --put .beads/beads.db= -- sync --witness --json
+--db --after --put .beads/beads.db= -- sync --import-only --force
+--db --after --put .beads/beads.db= -- sync --rebuild
+--db --after --put .beads/beads.db= -- sync --flush-only
+--db --after --put .beads/beads.db= -- sync --flush-only --force
+--db --after --put .beads/beads.db= -- sync --status
+--db --after --put .beads/beads.db= -- sync --migrate-source-repo-path
+--db --after --put .beads/beads.db= -- create T --json
+--db --after --put .beads/beads.db= -- update zz-1 --title N
+--db --after --put .beads/beads.db= -- close zz-1
+--db --after --put .beads/beads.db= -- delete zz-1 --force
+--db --after --put .beads/beads.db= -- label add zz-1 x
+--db --after --put .beads/beads.db= -- comments add zz-1 hi
+--db --after --put .beads/beads.db= -- dep add zz-1 zz-2
+--db --after --put .beads/beads.db= -- defer zz-1
+--db --after --put .beads/beads.db= -- epic close-eligible
+--db --after --put .beads/beads.db= -- gate list
+--db --after --put .beads/beads.db= -- audit summary
+--db --after --put .beads/beads.db= -- config list
+--db --after --put .beads/beads.db= -- doctor
+--db --after --put .beads/beads.db= -- doctor --repair
+--db --after --put .beads/beads.db= -- doctor --repair-indexes
+--db --after --put .beads/beads.db= -- history list
+--db --after --put .beads/beads.db= -- stats
+--db --after --put .beads/beads.db= -- where
+--db --after --put .beads/beads.db= -- info
+--db --after --put .beads/beads.db= -- count
+--db --after --put .beads/beads.db= -- ready
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --reconcile
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --reconcile --dry-run
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --reconcile --json
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --reconcile --dry-run --json
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --merge
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --merge --json
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --reconcile-additive
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --reconcile-additive --json
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --witness
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --witness --json
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --import-only
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --import-only --force
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --rebuild
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --flush-only
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --flush-only --force
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --status
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- sync --migrate-source-repo-path
+--after --db --put .beads/beads.db= --put .beads/issues.jsonl= -- create T --json
+# a prefix in the database or in config.yaml that is odd
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list --json
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- dep cycles
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- query list
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- stats
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- count
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- graph --all
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- blocked
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- lint
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- changelog
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- ready
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- gate list zz-1
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list zz-1
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- audit summary
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- coordination status
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- scheduler
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list --json --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list-all --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- query list --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- query run q --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- count --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- epic status --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- blocked --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- stale --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- changelog --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- search First --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- gate list zz-1 --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- capacity exemptions --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- audit summary --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- orphans --no-auto-import
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- scheduler --no-auto-import
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list-all --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- dep cycles --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- query run q --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- stats --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- epic status --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- graph --all --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- stale --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- lint --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- search First --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- ready --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- capacity exemptions --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list zz-1 --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- orphans --allow-stale
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- coordination status --allow-stale
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list --json --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- dep cycles --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- query list --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- stats --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- count --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- graph --all --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- blocked --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- lint --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- changelog --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- ready --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- gate list zz-1 --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list zz-1 --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- audit summary --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- coordination status --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- scheduler --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list --json --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list-all --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- query list --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- query run q --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- count --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- epic status --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- blocked --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- stale --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- changelog --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- search First --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- gate list zz-1 --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- capacity exemptions --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- audit summary --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- orphans --no-auto-import --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- scheduler --no-auto-import --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- label list-all --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- dep cycles --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- query run q --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- stats --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- epic status --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- graph --all --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- stale --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- lint --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- search First --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- ready --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- capacity exemptions --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- label list zz-1 --allow-stale --no-auto-flush
+--db --sql 'update config set value='"'"'é'"'"' where key='"'"'issue_prefix'"'"' ' -- orphans --allow-stale --no-auto-flush
+--db --after --put '.beads/config.yaml=issue_prefix: "!!!"\n' -- coordination status --allow-stale --no-auto-flush
+# metadata.json names an export file in a folder that isn't there
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-1 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-1 --title New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-1 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-9 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-9 --title New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- --json update zz-9 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- --json update zz-9 --title New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- --json update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- create New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- create New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- create New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- close zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- close zz-1
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- close zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- reopen zz-3
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- reopen zz-3
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- reopen zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- delete zz-1 --force
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- delete zz-1 --force
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- delete zz-1 --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- comments add zz-1 hi
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- comments add zz-1 hi
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- comments add zz-1 hi
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- label add zz-1 x
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- label add zz-1 x
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- label add zz-1 x
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- dep add zz-1 zz-3
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- dep add zz-1 zz-3
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- dep add zz-1 zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- q Quick
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- q Quick
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- q Quick
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- defer zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- defer zz-1
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- defer zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- list
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- list
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- list
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- show zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- show zz-1
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- show zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --status
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --status
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --status
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --flush-only
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --flush-only
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --flush-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --import-only
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --import-only
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --import-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --merge
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --merge
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --merge
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --reconcile
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --reconcile
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- sync --reconcile
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- config set a.b=c
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- config set a.b=c
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- config set a.b=c
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- epic close-eligible
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- epic close-eligible
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- epic close-eligible
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- doctor
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- doctor
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- doctor
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- init --force
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- init --force
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- init --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- count
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- count
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- count
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- create New --no-db
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- create New --no-db
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"/nonexistent/y.jsonl"}\n' -- create New --no-db
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- update zz-1 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- update zz-1 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- update zz-9 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- --json update zz-9 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- --json update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- create New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- create New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- close zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- close zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- reopen zz-3
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- reopen zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- delete zz-1 --force
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- delete zz-1 --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- comments add zz-1 hi
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- comments add zz-1 hi
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- label add zz-1 x
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- label add zz-1 x
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- dep add zz-1 zz-3
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- dep add zz-1 zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- q Quick
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- q Quick
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- defer zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- defer zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- list
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- list
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- show zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- show zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --status
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --status
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --flush-only
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --flush-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --import-only
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --import-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --merge
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --merge
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --reconcile
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- sync --reconcile
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- config set a.b=c
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- config set a.b=c
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- epic close-eligible
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- epic close-eligible
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- doctor
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- doctor
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- init --force
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- init --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- count
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- count
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- create New --no-db
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"nosub/y.jsonl"}\n' -- create New --no-db
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-1 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-1 --title New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-1 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-9 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-9 --title New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- --json update zz-9 --title New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- --json update zz-9 --title New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- --json update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- create New
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- create New
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- create New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- close zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- close zz-1
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- close zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- reopen zz-3
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- reopen zz-3
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- reopen zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- delete zz-1 --force
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- delete zz-1 --force
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- delete zz-1 --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- comments add zz-1 hi
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- comments add zz-1 hi
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- comments add zz-1 hi
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- label add zz-1 x
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- label add zz-1 x
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- label add zz-1 x
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- dep add zz-1 zz-3
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- dep add zz-1 zz-3
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- dep add zz-1 zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- q Quick
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- q Quick
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- q Quick
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- defer zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- defer zz-1
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- defer zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- list
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- list
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- list
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- show zz-1
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- show zz-1
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- show zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --status
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --status
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --status
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --flush-only
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --flush-only
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --flush-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --import-only
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --import-only
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --import-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --merge
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --merge
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --merge
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --reconcile
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --reconcile
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- sync --reconcile
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- config set a.b=c
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- config set a.b=c
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- config set a.b=c
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- epic close-eligible
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- epic close-eligible
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- epic close-eligible
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- doctor
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- doctor
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- doctor
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- init --force
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- init --force
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- init --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- count
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- count
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- count
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- create New --no-db
+--put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- create New --no-db
+--db --env BR_ALLOW_EXTERNAL_JSONL=1 --env BEADS_ALLOW_EXTERNAL_JSONL=1 --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../nosub/y.jsonl"}\n' -- create New --no-db
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- update zz-1 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- --json update zz-9 --title New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- create New
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- close zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- reopen zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- delete zz-1 --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- comments add zz-1 hi
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- label add zz-1 x
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- dep add zz-1 zz-3
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- q Quick
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- defer zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- list
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- show zz-1
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- sync --status
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- sync --flush-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- sync --import-only
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- sync --merge
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- sync --reconcile
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- config set a.b=c
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- epic close-eligible
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- doctor
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- init --force
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- count
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- create New --no-db

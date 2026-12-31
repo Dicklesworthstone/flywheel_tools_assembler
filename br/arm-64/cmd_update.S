@@ -6,6 +6,7 @@
 #include "layout.h"
 #include "sysdef.h"
 #include "line.h"
+#include "inplace.h"
 #include "db.h"
 #include "page.h"
 #include "hold.h"
@@ -4065,6 +4066,219 @@ u_is_terminal:
 9:  ldp x29, x30, [sp], #32
     ret
 
+// u_pre_check(x0 = U_CTX *) -> 0 or NOT_MINE: what is wrong with the line itself, before any issue is looked at (UC_PRE_ERR_*; it is said under the
+// locks, so that their files are br's). Without ids the one touched last comes into UC_RAW_IDS
+//   x19 ctx  x20 values  x21 LINE  x22 UC_HAS  x23 SETUP  [sp, #96] id, [sp, #112] actor, [sp, #128] STR[3]
+.p2align 2
+u_pre_check:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
+    mov x19, x0
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbnz x9, 90f
+    ldr x20, [x19, #UC_VALS]
+    add x21, x20, #UV_LINE
+    ldr x22, [x19, #UC_HAS]
+    add x23, x20, #UV_SETUP
+
+    // 0a. --status closed / tombstone (check raw normalized status even alongside --claim!)
+    tbz x22, #UB_STATUS, 40f
+    ldp x0, x1, [x20, #UV_STATUS]
+    bl u_is_terminal
+    cbz x0, 40f
+    cmp x0, #1
+    b.ne 36f
+    mov x9, #1
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_status
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    ADDR x9, u_e_closed
+    mov x10, #u_e_closed_len
+    stp x9, x10, [x19, #UC_PRE_ERR_MSG]
+    b 90f
+36: mov x9, #1
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_status
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    ADDR x9, u_e_tombstone_st
+    mov x10, #u_e_tombstone_st_len
+    stp x9, x10, [x19, #UC_PRE_ERR_MSG]
+    b 90f
+
+40: // 0b. --description-file (read from CWD or stdin "-")
+    ldr x0, [x20, #UV_DESC_FILE]
+    cbz x0, 42f
+    tbnz x22, #UB_DESC, 42f         // it has been read
+    add x1, x20, #UV_DESC
+    add x2, x19, #UC_PRE_ERR_MSG
+    bl u_read_desc_file
+    cmn x0, #1
+    b.eq 95f
+    cbz x0, 41f
+    mov x9, #1
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_desc_file
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    b 90f
+41: orr x22, x22, #UH_DESC
+    str x22, [x19, #UC_HAS]
+
+42: // 0b2. --if-unchanged with >1 raw positional IDs (Step 0 error under HOLD_TWO!)
+    ldr w24, [x21, #L_NWORDS]
+    tbz x22, #UB_IF_UNCHANGED, 420f
+    cmp w24, #1
+    b.ls 420f
+    mov x0, x24
+    add x1, sp, #96
+    bl u_u64_str
+    ADDR x9, u_e_ifu_raw1
+    mov x10, #u_e_ifu_raw1_len
+    stp x9, x10, [sp, #128]
+    ldp x9, x10, [sp, #96]
+    stp x9, x10, [sp, #144]
+    ADDR x9, u_e_ifu_raw2
+    mov x10, #u_e_ifu_raw2_len
+    stp x9, x10, [sp, #160]
+    add x0, sp, #128
+    mov x1, #3
+    add x2, x19, #UC_PRE_ERR_MSG
+    bl u_cat
+    mov x9, #2
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_if_unchanged
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    ADDR x9, u_e_ifu_hint
+    mov x10, #u_e_ifu_hint_len
+    stp x9, x10, [x19, #UC_PRE_ERR_HINT]
+    b 90f
+
+420: // 0c. Positional IDs (or last-touched if L_NWORDS == 0)
+    cbnz w24, 90f
+    // Id-less mode: read .beads/last-touched (S14.1)
+    mov x0, x23
+    add x1, sp, #96                 // lt_id
+    add x2, sp, #112                // lt_actor
+    bl SYM(touched_read)
+    ldp x25, x26, [sp, #96]
+    cbnz x26, 421f
+    mov x9, #1
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_ids
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    ADDR x9, u_e_no_ids
+    mov x10, #u_e_no_ids_len
+    stp x9, x10, [x19, #UC_PRE_ERR_MSG]
+    b 90f
+421:
+    // Refused under --json / toon
+    tbz x22, #UB_IS_JSON, 422f
+    ADDR x9, u_e_noid_json1
+    mov x10, #u_e_noid_json1_len
+    stp x9, x10, [sp, #128]
+    stp x25, x26, [sp, #144]
+    ADDR x9, u_e_noid_json2
+    mov x10, #u_e_noid_json2_len
+    stp x9, x10, [sp, #160]
+    add x0, sp, #128
+    mov x1, #3
+    add x2, x19, #UC_PRE_ERR_MSG
+    bl u_cat
+    mov x9, #1
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_ids
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    b 90f
+422:
+    // Check recorded actor vs process actor
+    ldp x0, x1, [sp, #112]          // lt_actor
+    cbz x1, 423f
+    ldp x2, x3, [x19, #UC_ACTOR]
+    bl u_str_eq
+    cbnz x0, 423f
+    mov x0, #(7 * 16)
+    bl SYM(arena_alloc)
+    mov x27, x0
+    ADDR x9, u_e_noid_act1
+    mov x10, #u_e_noid_act1_len
+    stp x9, x10, [x27]
+    stp x25, x26, [x27, #16]
+    ADDR x9, u_e_noid_act2
+    mov x10, #u_e_noid_act2_len
+    stp x9, x10, [x27, #32]
+    ldp x9, x10, [sp, #112]
+    stp x9, x10, [x27, #48]
+    ADDR x9, u_e_noid_act3
+    mov x10, #u_e_noid_act3_len
+    stp x9, x10, [x27, #64]
+    ldp x9, x10, [x19, #UC_ACTOR]
+    stp x9, x10, [x27, #80]
+    ADDR x9, u_e_noid_act4
+    mov x10, #u_e_noid_act4_len
+    stp x9, x10, [x27, #96]
+    mov x0, x27
+    mov x1, #7
+    add x2, x19, #UC_PRE_ERR_MSG
+    bl u_cat
+    mov x9, #1
+    str x9, [x19, #UC_PRE_ERR_KIND]
+    ADDR x9, u_f_ids
+    str x9, [x19, #UC_PRE_ERR_FIELD]
+    b 90f
+423:
+    mov x0, #16
+    bl SYM(arena_alloc)
+    stp x25, x26, [x0]
+    mov x9, #1
+    stp x0, x9, [x19, #UC_RAW_IDS]
+    b 90f
+
+90: mov x0, #0
+    b 99f
+95: mov x0, #NOT_MINE
+99: ldr x27, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+
+// u_own(x0 = SETUP *, x1 = U_CTX *) -> 0, a status with br's error said, or NOT_MINE (setup_words)
+.p2align 2
+u_own:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    ldr x1, [x19, #UC_VALS]
+    add x1, x1, #UV_LINE
+    add x2, x19, #UC_ACTOR
+    bl SYM(write_actor)
+    cbnz x0, 8f
+    mov x0, x19
+    bl u_pre_check
+    cbnz x0, 8f
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbz x9, 9f
+    ldr x0, [x19, #UC_PRE_ERR_FIELD]
+    ldp x1, x2, [x19, #UC_PRE_ERR_MSG]
+    cmp x9, #2
+    b.eq 5f
+    bl SYM(error_validation)
+    b 9f
+5:  add x3, x19, #UC_PRE_ERR_HINT
+    bl SYM(error_validation_hint)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // u_open_setup(x0 = U_CTX *ctx) -> 0 or NOT_MINE.
 // Calls setup_open first to preserve all CTX_FAULT diagnostics; if policy_setup_compat refused a valid policy.yaml,
 // falls back to setup_open_base and verifies routes.jsonl has no external targets (or id-less with routes).
@@ -4081,6 +4295,9 @@ u_open_setup:
     // [sp, #104]     = u64 is_local
     mov x19, x0                     // ctx
     ldr x20, [x19, #UC_VALS]
+    ADDR x0, u_own
+    mov x1, x19
+    bl SYM(setup_words)
     add x0, x20, #UV_SETUP
     bl SYM(setup_open)
     cbz x0, 80f
@@ -9104,7 +9321,11 @@ u_exec_txn:
     add x22, x21, #UV_SETUP         // SETUP *su
 
     tbnz x20, #UB_NO_DB, 1f
-    mov x0, x22
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbz x9, 11f
+    bl SYM(setup_words_early)       // before anybody asks for a database
+    cbnz x0, 1f
+11: mov x0, x22
     bl SYM(write_makes_db)
     cbnz x0, .uet_ret
 1:
@@ -9131,13 +9352,14 @@ u_exec_txn:
     // Step 0 pre-lock error emitted under HOLD_TWO (before HOLD_JSONL!)
     ldr x9, [x19, #UC_PRE_ERR_KIND]
     cbz x9, 5f
-    tbnz x20, #UB_NO_DB, 3f
+    bl SYM(setup_words_early)
+    cbnz x0, 3f
     mov x0, x22                     // the policy came with the database, and says what it has to say
     mov x1, #0
     bl SYM(policy_load)
     cbnz x0, .uet_drop_rc
-    ldr x9, [x19, #UC_PRE_ERR_KIND]
-3:  ldr x0, [x19, #UC_PRE_ERR_FIELD]
+3:  ldr x9, [x19, #UC_PRE_ERR_KIND]
+    ldr x0, [x19, #UC_PRE_ERR_FIELD]
     ldp x1, x2, [x19, #UC_PRE_ERR_MSG]
     cmp x9, #2
     b.eq 4f
@@ -11276,155 +11498,14 @@ FN(cmd_update)
     cbnz x0, .cu_not_mine
 
     // ---- Step 0 pre-lock error collection (emitted under locks so lock files match br!) ----
-    // 0a. --status closed / tombstone (check raw normalized status even alongside --claim!)
-    tbz x22, #UB_STATUS, 40f
-    ldp x0, x1, [x20, #UV_STATUS]
-    bl u_is_terminal
-    cbz x0, 40f
-    cmp x0, #1
-    b.ne 36f
-    mov x9, #1
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_status
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    ADDR x9, u_e_closed
-    mov x10, #u_e_closed_len
-    stp x9, x10, [x19, #UC_PRE_ERR_MSG]
-    b 45f
-36: mov x9, #1
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_status
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    ADDR x9, u_e_tombstone_st
-    mov x10, #u_e_tombstone_st_len
-    stp x9, x10, [x19, #UC_PRE_ERR_MSG]
-    b 45f
-
-40: // 0b. --description-file (read from CWD or stdin "-")
-    ldr x0, [x20, #UV_DESC_FILE]
-    cbz x0, 42f
-    add x1, x20, #UV_DESC
-    add x2, x19, #UC_PRE_ERR_MSG
-    bl u_read_desc_file
-    cmn x0, #1
-    b.eq .cu_not_mine
-    cbz x0, 41f
-    mov x9, #1
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_desc_file
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    b 45f
-41: orr x22, x22, #UH_DESC
-    str x22, [x19, #UC_HAS]
-
-42: // 0b2. --if-unchanged with >1 raw positional IDs (Step 0 error under HOLD_TWO!)
+    mov x0, x19
+    bl u_pre_check
+    cbnz x0, .cu_not_mine
+    ldr x22, [x19, #UC_HAS]
     ldr w24, [x21, #L_NWORDS]
-    tbz x22, #UB_IF_UNCHANGED, 420f
-    cmp w24, #1
-    b.ls 420f
-    mov x0, x24
-    add x1, sp, #96
-    bl u_u64_str
-    ADDR x9, u_e_ifu_raw1
-    mov x10, #u_e_ifu_raw1_len
-    stp x9, x10, [sp, #128]
-    ldp x9, x10, [sp, #96]
-    stp x9, x10, [sp, #144]
-    ADDR x9, u_e_ifu_raw2
-    mov x10, #u_e_ifu_raw2_len
-    stp x9, x10, [sp, #160]
-    add x0, sp, #128
-    mov x1, #3
-    add x2, x19, #UC_PRE_ERR_MSG
-    bl u_cat
-    mov x9, #2
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_if_unchanged
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    ADDR x9, u_e_ifu_hint
-    mov x10, #u_e_ifu_hint_len
-    stp x9, x10, [x19, #UC_PRE_ERR_HINT]
-    b 45f
-
-420: // 0c. Positional IDs (or last-touched if L_NWORDS == 0)
-    cbnz w24, 44f
-    // Id-less mode: read .beads/last-touched (S14.1)
-    mov x0, x23
-    add x1, sp, #96                 // lt_id
-    add x2, sp, #112                // lt_actor
-    bl SYM(touched_read)
-    ldp x25, x26, [sp, #96]
-    cbnz x26, 421f
-    mov x9, #1
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_ids
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    ADDR x9, u_e_no_ids
-    mov x10, #u_e_no_ids_len
-    stp x9, x10, [x19, #UC_PRE_ERR_MSG]
-    b 45f
-421:
-    // Refused under --json / toon
-    tbz x22, #UB_IS_JSON, 422f
-    ADDR x9, u_e_noid_json1
-    mov x10, #u_e_noid_json1_len
-    stp x9, x10, [sp, #128]
-    stp x25, x26, [sp, #144]
-    ADDR x9, u_e_noid_json2
-    mov x10, #u_e_noid_json2_len
-    stp x9, x10, [sp, #160]
-    add x0, sp, #128
-    mov x1, #3
-    add x2, x19, #UC_PRE_ERR_MSG
-    bl u_cat
-    mov x9, #1
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_ids
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    b 45f
-422:
-    // Check recorded actor vs process actor
-    ldp x0, x1, [sp, #112]          // lt_actor
-    cbz x1, 423f
-    ldp x2, x3, [x19, #UC_ACTOR]
-    bl u_str_eq
-    cbnz x0, 423f
-    mov x0, #(7 * 16)
-    bl SYM(arena_alloc)
-    mov x27, x0
-    ADDR x9, u_e_noid_act1
-    mov x10, #u_e_noid_act1_len
-    stp x9, x10, [x27]
-    stp x25, x26, [x27, #16]
-    ADDR x9, u_e_noid_act2
-    mov x10, #u_e_noid_act2_len
-    stp x9, x10, [x27, #32]
-    ldp x9, x10, [sp, #112]
-    stp x9, x10, [x27, #48]
-    ADDR x9, u_e_noid_act3
-    mov x10, #u_e_noid_act3_len
-    stp x9, x10, [x27, #64]
-    ldp x9, x10, [x19, #UC_ACTOR]
-    stp x9, x10, [x27, #80]
-    ADDR x9, u_e_noid_act4
-    mov x10, #u_e_noid_act4_len
-    stp x9, x10, [x27, #96]
-    mov x0, x27
-    mov x1, #7
-    add x2, x19, #UC_PRE_ERR_MSG
-    bl u_cat
-    mov x9, #1
-    str x9, [x19, #UC_PRE_ERR_KIND]
-    ADDR x9, u_f_ids
-    str x9, [x19, #UC_PRE_ERR_FIELD]
-    b 45f
-423:
-    mov x0, #16
-    bl SYM(arena_alloc)
-    stp x25, x26, [x0]
-    mov x9, #1
-    stp x0, x9, [x19, #UC_RAW_IDS]
-    b 45f
+    ldr x9, [x19, #UC_PRE_ERR_KIND]
+    cbnz x9, 45f
+    cbz w24, 45f
 
 44: // Copy L_WORDS -> UC_RAW_IDS (STR[])
     lsl x0, x24, #4

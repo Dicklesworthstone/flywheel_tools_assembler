@@ -1997,6 +1997,28 @@ tb_idx1:
     ldp x29, x30, [sp], #80
     ret
 
+// tb_id_is_new(x0 = TB_CTX *, x1 = const STR *id) -> 0 if no issue has it, else NOT_MINE: SQLite wouldn't take a second one either
+tb_id_is_new:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    mov x2, x20
+    mov x3, #0
+    add x4, sp, #32
+    bl tb_find_one_text
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    cbz x9, 10f
+9:  mov x0, #NOT_MINE
+10: ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // tb_issue_indexes(x0 = PAGER *, x1 = const TB_ROOTS *, x2 = const DB_VAL vals[39], x3 = int64_t rowid, x4 = is_put) -> 0 or NOT_MINE.
 // Maintains all 17 indexes on `issues` (including every partial index predicate from schema.rs).
 tb_issue_indexes:
@@ -7590,6 +7612,10 @@ FN(change_issue)
 
 2:  // ==== CREATE mutations ====
     // 1. Insert `issues` row + 17 indexes
+    mov x0, x23
+    add x1, x24, #DV_PTR
+    bl tb_id_is_new
+    cbnz x0, .ci_fail
     mov x0, x24
     mov x1, #ISSUE_COLS
     add x2, x22, #CI_REC
@@ -10117,7 +10143,11 @@ tb_import_row:
     cbnz x0, 9f
     b 3f
 
-2:  ldr x0, [x19, #TC_PAGER]
+2:  mov x0, x19
+    add x1, x20, #IW_ID
+    bl tb_id_is_new
+    cbnz x0, 9f
+    ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
     add x2, sp, #80
     bl SYM(table_last)
@@ -10126,7 +10156,21 @@ tb_import_row:
     add x9, x9, #1
     str x9, [sp, #80]
 
-3:  mov x0, x21
+3:  ldr x9, [x21, #(21 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 31f
+    mov x0, x19                     // nor a second one with its external_ref
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_EXTREF)]
+    add x2, x21, #(21 * DV_SIZE + DV_PTR)
+    mov x3, #0
+    add x4, sp, #88
+    bl tb_find_one_text
+    cbnz x0, 9f
+    ldr x9, [sp, #88]
+    cbnz x9, 9f
+31: mov x0, x21
     mov x1, #ISSUE_COLS
     add x2, sp, #64
     bl SYM(record_make)
@@ -13930,6 +13974,10 @@ FN(change_additive_apply)
 
 .Lcaa_new:
     // Create issue + 17 indexes + labels + deps + comments (explicit rowid & sqlite_sequence)
+    mov x0, x19
+    add x1, x21, #IW_ID
+    bl tb_id_is_new
+    cbnz x0, .Lcaa_fail
     ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_ISSUES)]
     add x2, sp, #104

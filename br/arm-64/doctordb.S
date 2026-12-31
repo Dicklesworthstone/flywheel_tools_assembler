@@ -1524,6 +1524,110 @@ BSS_SYM(g_ddb_leaf, 24, 3)           // ddb_leaf_look: its answer, STR of the wo
 BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
 BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
 
+// ddb_blank_base(x0 = const char *path, x1 = DDB *): 1 if the file, which is mapped by now, has no bytes or is no database. Then an empty page takes its place, and
+// the WAL counts for nothing. 0 if it is a database, or if somebody asks who doesn't only look. NOT_MINE beside a journal, and beside a WAL that has page 1 for an
+// empty file
+ddb_blank_base:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] STR, behind it a stat
+    mov x19, x0
+    mov x20, x1
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
+    cbz x9, 8f
+    ldp x9, x10, [x20, #DB_MAIN]
+    mov x21, #1
+    cbz x9, 1f
+    cmp x10, #100
+    b.lo 2f
+    ADDR x11, ddb_sqlite_magic
+    ldp x12, x13, [x9]
+    ldp x14, x15, [x11]
+    cmp x12, x14
+    ccmp x13, x15, #0, eq
+    b.eq 8f
+    b 2f
+1:  mov x0, x19                     // no bytes, or no file at all?
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    tbnz x0, #63, 8f
+    mov x21, #2
+    ldp x9, x10, [x20, #DB_WAL]     // the engine would read page 1 from there
+    cmp x10, #WAL_HDR_SZ
+    b.lo 2f
+    ldr w11, [x9, #8]
+    rev w11, w11
+    sub x12, x11, #512
+    mov x13, #65024
+    cmp x12, x13
+    b.hi 2f
+    add x11, x11, #24
+    add x10, x9, x10
+    add x9, x9, #WAL_HDR_SZ
+12: add x12, x9, #4
+    cmp x12, x10
+    b.hi 2f
+    ldr w12, [x9]
+    rev w12, w12
+    cmp w12, #1
+    b.eq 7f
+    add x9, x9, x11
+    b 12b
+2:  mov x0, x19
+    bl ddb_c_len
+    mov x1, x0
+    stp x19, x1, [sp, #48]
+    add x0, sp, #48
+    ADDR x1, ddb_suf_journal
+    add x2, sp, #48
+    bl SYM(doc_sidecar_path)
+    ldr x0, [sp, #48]
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    tbnz x0, #63, 3f
+    ldr x9, [sp, #(64 + STAT_SIZE_OFF)]
+    cbnz x9, 7f
+3:  mov x0, #4096
+    bl SYM(arena_alloc)
+    ADDR x11, ddb_sqlite_magic
+    ldp x12, x13, [x11]
+    stp x12, x13, [x0]
+    mov w9, #0x10                   // 4096 bytes a page, big-endian
+    strb w9, [x0, #16]
+    mov w9, #1
+    strb w9, [x0, #18]
+    strb w9, [x0, #19]
+    strb w9, [x0, #31]              // one page
+    strb w9, [x0, #59]              // UTF-8
+    mov w9, #64
+    strb w9, [x0, #21]
+    mov w9, #32
+    strb w9, [x0, #22]
+    strb w9, [x0, #23]
+    mov w9, #13                     // a leaf with nothing in it
+    strb w9, [x0, #100]
+    mov w9, #0x10
+    strb w9, [x0, #105]
+    mov x1, #4096
+    stp x0, x1, [x20, #DB_MAIN]
+    stp xzr, xzr, [x20, #DB_WAL]
+    stp xzr, xzr, [x20, #DB_SHM]
+    str x21, [x20, #DDB_NONE]
+    mov x0, #1
+    b 9f
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
 // ddb_engine_frees(x0 = const STR *db) -> 1 if br's engine repairs this database when it opens a copy of it: the note that it has done so once isn't there. 0 if it is
 // there. NOT_MINE if there is another one, or somebody has told the engine not to
 ddb_engine_frees:
@@ -1654,6 +1758,11 @@ FN(ddb_open_walk)
     mov x2, #0
     bl ddb_map_opt_file
     cbnz x0, 99f
+    mov x0, x19
+    mov x1, x20
+    bl ddb_blank_base
+    tbnz x0, #63, 99f
+    cbnz x0, 4f
     ldp x9, x10, [x20, #DB_MAIN]
     cbz x9, 99f
     cmp x10, #100
@@ -8127,11 +8236,18 @@ ddb_check_suspect_close_reasons:
 
     // 1. Collect issue IDs that have an audit-historical-cycle-close-YYYY-MM-DD label
     mov x0, x19
+    ADDR x1, ddb_s_issues           // the query names this one first
+    bl ddb_find_table
+    ADDR x9, ddb_scr_no_iss
+    mov x10, #ddb_scr_no_iss_len
+    cbz x0, 100f
+    mov x0, x19
     ADDR x1, ddb_s_labels
     bl ddb_find_table
     cbnz x0, 101f
     ADDR x9, ddb_scr_no_lab
     mov x10, #ddb_scr_no_lab_len
+100:
     stp x9, x10, [sp, #192]
     mov x0, x20
     ADDR x1, ddb_chk_scr
@@ -8874,7 +8990,15 @@ ddb_check_counts_db_vs_jsonl:
 
     ADDR x1, ddb_s_issues
     bl ddb_find_table
-    cbz x0, 10f
+    cbnz x0, 101f
+    mov x0, x20
+    ADDR x1, ddb_chk_counts
+    mov x2, #2
+    ADDR x3, ddb_cnt_notab_str
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    b 8f
+101:
     ldr x21, [x0, #DTBL_ROWS]
     ldr x22, [x0, #DTBL_NROWS]
     mov x23, #0
@@ -9245,6 +9369,8 @@ ddb_check_sync_metadata:
     ldr x9, [x20]
     cbz x9, 10f
     str xzr, [sp, #208]             // 1: br may have failed to open it, and then only the dirty issues count
+    ldr x9, [x19, #DDB_NONE]
+    cbnz x9, 501f                   // it makes its tables in the empty copy
     ldr w9, [x19, #DDB_EFF_UVER]
     cmp w9, #19
     b.hi 10f                        // > 19 -> fallback (false, dirty > 0)
@@ -9522,7 +9648,116 @@ ddb_check_write_probe:
     add sp, sp, #128
     ret
 
-// ddb_has_sqlite3_on_path() -> 1 if executable `sqlite3` is in $PATH, else 0
+// ddb_says_none(x0 = const STR *db, x1 = DVEC *checks) -> 0 or NOT_MINE. db.open, of a file that is no database
+ddb_says_none:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] STR, [sp, #48] SBUF, [sp, #72] SBUF
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19]
+    add x1, sp, #32
+    bl SYM(wal_not_database_words)
+    cbnz x0, 9f
+    add x0, sp, #48
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    ADDR x1, ddb_copy_1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    ldp x1, x2, [sp, #32]
+    bl SYM(doc_sb_put)
+    add x0, sp, #72
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #72
+    ADDR x1, ddb_copy_d
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #72
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_jstr)
+    mov x0, x20
+    ADDR x1, ddb_chk_db_open
+    mov x2, #2
+    add x3, sp, #48
+    add x4, sp, #72
+    bl SYM(doc_push_check_fid)
+    mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// ddb_sqlite3_says_none(x0 = const char *program, x1 = DVEC *checks) -> 0 or NOT_MINE. sqlite3.integrity_check, of a file that is no database. SQLite's shell has
+// worded that in more than one way. Which one this is, its file says: newer ones name the argument, those before them the step, and of older ones nothing is said here
+ddb_sqlite3_says_none:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] STR the program
+    mov x19, x1
+    add x1, sp, #48
+    mov x2, #0
+    bl ddb_map_opt_file
+    cbnz x0, 8f
+    ldp x20, x21, [sp, #48]
+    cbz x20, 8f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, ddb_sq3_new
+    mov x3, #ddb_sq3_new_len
+    bl ddb_bytes_in
+    ADDR x3, ddb_sq3_none_new_str
+    cbnz x0, 1f
+    mov x0, x20
+    mov x1, x21
+    ADDR x2, ddb_sq3_step
+    mov x3, #ddb_sq3_step_len
+    bl ddb_bytes_in
+    cbz x0, 8f
+    ADDR x3, ddb_sq3_none_step_str
+1:  mov x0, x19
+    ADDR x1, ddb_chk_sq3_int
+    mov x2, #2
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ddb_bytes_in(x0, x1 = the bytes, x2, x3 = what is looked for, 2 or more) -> 1 or 0 (leaf)
+ddb_bytes_in:
+    cmp x1, x3
+    b.lo 8f
+    sub x1, x1, x3
+    add x1, x0, x1                  // the last place where it may begin
+    ldrb w4, [x2]
+1:  cmp x0, x1
+    b.hi 8f
+    ldrb w9, [x0], #1
+    cmp w9, w4
+    b.ne 1b
+    mov x9, #1
+2:  sub x10, x0, #1
+    ldrb w10, [x10, x9]
+    ldrb w11, [x2, x9]
+    cmp w10, w11
+    b.ne 1b
+    add x9, x9, #1
+    cmp x9, x3
+    b.lo 2b
+    mov x0, #1
+    ret
+8:  mov x0, #0
+    ret
+
+// ddb_has_sqlite3_on_path() -> 1 if executable `sqlite3` is in $PATH, and its name in x1, else 0
 #define HS3_FRAME (80 + STAT_STRUCT)
 ddb_has_sqlite3_on_path:
     sub sp, sp, #HS3_FRAME
@@ -9583,6 +9818,7 @@ ddb_has_sqlite3_on_path:
     add x19, x19, #1
     b 1b
 8:  mov x0, #1
+    ldr x1, [sp, #48]
     b 10f
 9:  mov x0, #0
 10: ldp x21, x22, [sp, #32]
@@ -9618,6 +9854,22 @@ FN(ddb_inspect_existing)
 
     // 2. Require valid & integrity-clean DDB (every page, freelist, btree, overflow & all 55 indexes verified!)
     cbz x20, 99f
+    ldr x9, [x20, #DDB_NONE]
+    cmp x9, #1
+    b.ne 201f
+    add x0, x19, #DIA_DB_P
+    mov x1, x21
+    bl ddb_says_none
+    cbnz x0, 99f
+    tbnz x22, #0, 7f
+    bl ddb_has_sqlite3_on_path
+    cbz x0, 2f
+    mov x0, x1
+    mov x1, x21
+    bl ddb_sqlite3_says_none
+    cbnz x0, 99f
+    b 7f
+201:
     ldr x9, [x20, #DDB_SAYS]
     cbz x9, 19f
     add x0, sp, #96
@@ -9761,6 +10013,21 @@ FN(ddb_inspect_existing)
     bl ddb_check_sync_metadata
     cbnz x0, 99f
 
+    ldr x9, [x20, #DDB_NONE]
+    cbz x9, 12305f
+    mov x0, x21                     // no table for issues: a file that was compared before leaves the engine without a word about it
+    ADDR x1, ddb_chk_wprobe
+    ldr x9, [x19, #DIA_JL_P]
+    ADDR x3, ddb_wp_none_str
+    mov x2, #0
+    cbnz x9, 12304f
+    ADDR x3, ddb_wp_notab_str
+    mov x2, #2
+12304:
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    b 13f
+12305:
     mov x0, x20
     mov x1, x21
     bl ddb_check_write_probe
@@ -10871,6 +11138,8 @@ ddb_ns_ref_d2:      .asciz ",\"reason\":"
 ddb_ns_ref_d3:      .asciz ",\"automatic_repair\":false"
 ddb_unable_1:       .asciz "Database error: unable to open database file: '"
 ddb_unable_2:       .asciz "'"
+ddb_suf_journal:    .asciz "-journal"
+TEXT_LIT ddb_sq3_new, "%r command line argument"
 ddb_copy_1:         .asciz "Failed to open DB snapshot for inspection: "
 ddb_copy_d:         .asciz "\"path\":"
 ddb_suf_mark:       .asciz ".fsqlite-migration-state"
@@ -11034,6 +11303,7 @@ TEXT_LIT ddb_sc_col_msg, "Missing required columns"
 // db.recoverable_anomalies strings
 TEXT_LIT ddb_ra_no_cfg,  "Failed to inspect recoverable anomalies: Database error: no such table: config"
 TEXT_LIT ddb_ra_no_meta, "Failed to inspect recoverable anomalies: Database error: no such table: metadata"
+TEXT_LIT ddb_scr_no_iss, "Failed to query closed beads for close_reason audit: no such table: issues"
 TEXT_LIT ddb_scr_no_lab, "Failed to query closed beads for close_reason audit: no such table: labels"
 ddb_ra_sm_1:        .asciz "sqlite_master contains duplicate "
 ddb_ra_sm_2:        .asciz " entries for '"
@@ -11129,6 +11399,7 @@ TEXT_LIT ddb_cnt_inv_msg,  "JSONL is invalid; cannot compare counts"
 TEXT_LIT ddb_cnt_mis_msg,  "JSONL not found; cannot compare counts"
 TEXT_LIT ddb_cnt_unr_msg,  "JSONL unreadable; cannot compare counts"
 TEXT_LIT ddb_cnt_diff_msg, "DB and JSONL counts differ"
+TEXT_LIT ddb_cnt_notab, "Failed to compare database and JSONL counts: Database error: no such table: issues"
 
 // sync.metadata strings
 ddb_smet_d1:        .asciz "\"dirty_issues\":"
@@ -11151,6 +11422,10 @@ TEXT_LIT ddb_smet_div,     "Database and JSONL have diverged (merge required)"
 TEXT_LIT ddb_wp_none,  "No issues available for rollback-only write probe"
 ddb_wp_ok_pfx:      .asciz "Rollback-only issue write succeeded for "
 TEXT_LIT ddb_sq3_skip, "sqlite3 not available; skipping orthogonal integrity validation"
+TEXT_LIT ddb_sq3_step, "in prepare, "
+TEXT_LIT ddb_sq3_none_step, "Configuration error: Error: in prepare, file is not a database (26)"
+TEXT_LIT ddb_sq3_none_new, "Configuration error: Parse error in 2nd command line argument: file is not a database (26)"
+TEXT_LIT ddb_wp_notab, "Failed to select probe issue: no such table: issues"
 
 // Anomaly codes & messages
 ddb_an_c_db_mis:    .asciz "database_missing"
@@ -11394,6 +11669,7 @@ DDB_STR_REF ddb_cnt_inv_msg
 DDB_STR_REF ddb_cnt_mis_msg
 DDB_STR_REF ddb_cnt_unr_msg
 DDB_STR_REF ddb_cnt_diff_msg
+DDB_STR_REF ddb_cnt_notab
 DDB_STR_REF ddb_smet_ok
 DDB_STR_REF ddb_smet_noexp
 DDB_STR_REF ddb_smet_dbnew
@@ -11402,6 +11678,9 @@ DDB_STR_REF ddb_smet_jlempty
 DDB_STR_REF ddb_smet_div
 DDB_STR_REF ddb_wp_none
 DDB_STR_REF ddb_sq3_skip
+DDB_STR_REF ddb_sq3_none_step
+DDB_STR_REF ddb_sq3_none_new
+DDB_STR_REF ddb_wp_notab
 DDB_STR_REF ddb_an_m_db_mis
 DDB_STR_REF ddb_an_m_jlcm
 DDB_STR_REF ddb_an_m_aged

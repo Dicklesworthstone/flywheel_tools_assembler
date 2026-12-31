@@ -555,6 +555,10 @@ imp_bad_file:
     ldr x24, [x9, #CTX_OUT_LEN]
     ldr w22, [x19, #SU_HAS_DB]
     cbz w22, 1f
+    mov x0, x19
+    bl SYM(db_file_empty)
+    cmp x0, #1
+    b.eq 1f
     mov x0, #DB_SIZE                // a damaged database, or one with rows that wait for their export, comes first
     bl SYM(arena_alloc)
     mov x23, x0
@@ -8125,6 +8129,9 @@ imp_rename_str_if:
     ldp x29, x30, [sp], #32
     ret
 
+// 1 while the file is imported into a database that stays, and has links that br doesn't store: they only matter in the lines that are written
+BSS_SYM(imp_odd_links, 8, 3)
+
 // imp_jsonl_read_flags(x0 = const STR *raw, x1 = SET *out, x2 = uint64_t imp_flags) -> 0 or NOT_MINE.
 // Permits duplicate external_ref lines in jsonl_read ONLY when IMPF_RENAME_PREFIX is set (deduped in imp_apply_prefix_renames).
 .p2align 2
@@ -8134,8 +8141,14 @@ imp_jsonl_read_flags:
     ubfx x9, x2, #2, #1             // IMPF_RENAME_PREFIX (bit 2)
     ADDR x10, SYM(g_jl_allow_dup_extref)
     str x9, [x10]
+    ADDR x10, SYM(imp_odd_links)
+    ldr x9, [x10]
+    ADDR x10, SYM(g_jl_links)
+    str x9, [x10]
     bl SYM(jsonl_read)
     ADDR x10, SYM(g_jl_allow_dup_extref)
+    str xzr, [x10]
+    ADDR x10, SYM(g_jl_links)
     str xzr, [x10]
     ldp x29, x30, [sp], #16
     ret
@@ -9145,6 +9158,25 @@ END(import_build_recovered)
 // Wait: keep <= 8 args by passing a small IMP_MERGE_ARGS struct in x0! (Zero stack-arg ABI complexity on x86-64!)
 // IMA_*: page.h
 
+// imp_no_choice(x0 = const STR *the settings' prefix): 0 if they choose one, 1 if they say none, 2 if it is "br", which `br` takes for its own default:
+// for --rename-prefix it then goes on to the row of `config`, and to the file. Changes only x0, x9 and x10.
+.p2align 2
+imp_no_choice:
+    cbz x0, 1f
+    ldp x9, x10, [x0]
+    cbz x10, 1f
+    mov x0, #0
+    cmp x10, #2
+    b.ne 2f
+    ldrh w9, [x9]
+    mov w10, #0x7262                // "br"
+    cmp w9, w10
+    b.ne 2f
+    mov x0, #2
+2:  ret
+1:  mov x0, #1
+    ret
+
 // imp_merge_into_db(x0 = const IMP_MERGE_ARGS *args) -> 0 or NOT_MINE.
 // --force and --rebuild (with or without --rename-prefix) make a new database here. Any other import goes to imp_merge_in_place.
 .p2align 2
@@ -9239,9 +9271,9 @@ imp_merge_into_db:
     cbnz x27, .Lmid_err             // `br` gives the wisps new ids, too, and lists them, and those aren't in the set
     // Determine effective prefix (configured -> detected -> "br")
     ldr x24, [x19, #IMA_PREFIX]
-    cbz x24, 1f
-    ldr x9, [x24, #8]
-    cbnz x9, 3f
+    mov x0, x24
+    bl imp_no_choice
+    cbz x0, 3f
 1:  // Try config.issue_prefix in old DB
     add x0, x20, #HY_CONFIG
     ADDR x1, imp_ck_prefix
@@ -9251,7 +9283,7 @@ imp_merge_into_db:
     ldr x9, [x0, #(KV_V + 8)]
     cbz x9, 2f
     add x24, x0, #KV_V
-    b 3f
+    b 21f
 2:  mov x0, #16
     bl SYM(arena_alloc)
     mov x24, x0
@@ -9287,7 +9319,11 @@ imp_merge_into_db:
     tbz x23, #8, 1f                 // a repair takes nothing of it, and the counter of the file's changes begins anew
     str wzr, [x21, #IM_OLD_FCC]
     b 2f
-1:  ldp x9, x10, [x20, #(HY_CONFIG + V_P)]
+1:  ldr x9, [x19, #IMA_PREFIX]      // nor does --force or --rebuild take more than the prefix, which it knows by now
+    cbz x9, 11f
+    ldr x9, [x9, #8]
+    cbnz x9, 2f
+11: ldp x9, x10, [x20, #(HY_CONFIG + V_P)]
     stp x9, x10, [x21, #(IM_RAW_CONFIG + V_P)]
     ldr x9, [x20, #(HY_CONFIG + V_CAP)]
     str x9, [x21, #(IM_RAW_CONFIG + V_CAP)]
@@ -10660,9 +10696,10 @@ imp_merge_in_place:
     ldr w9, [x20, #HY_BAD]
     cbnz w9, .Lmp_no                // conservative NOT_MINE: prefix rename beside non-empty gate/exemption tables
     ldr x24, [x19, #IMA_PREFIX]
-    cbz x24, 1f
-    ldr x9, [x24, #8]
-    cbnz x9, 15f
+    mov x0, x24
+    bl imp_no_choice
+    cbz x0, 15f
+    mov x25, x0                     // 2: the settings say "br" themselves
 1:  add x0, x20, #HY_CONFIG
     ADDR x1, imp_ck_prefix
     mov x2, #imp_ck_prefix_len
@@ -10684,14 +10721,16 @@ imp_merge_in_place:
     mov x10, #2
     stp x9, x10, [x24]
     b 15f
-12: ldp x9, x10, [x24]              // only of its own default does it think that nobody has chosen it, and stores that
+12: cmp x25, #2
+    b.eq 13f
+    ldp x9, x10, [x24]              // only of its own default does it think that nobody has chosen it, and stores that
     cmp x10, #2
     b.ne 15f
     ldrh w9, [x9]
     mov w10, #0x7262                // "br"
     cmp w9, w10
     b.ne 15f
-    mov x9, #1
+13: mov x9, #1
     str x9, [x24, #16]
     str x24, [x19, #IMA_PREFIX]
 15: add x0, x28, #MP_SET
@@ -10915,7 +10954,48 @@ imp_merge_in_place:
     cbz x0, 0f
     bl imp_say_stuck
     b .Lmp_no
-0:
+0:  ADDR x9, SYM(imp_odd_links)
+    ldr x9, [x9]
+    cbz x9, .Lmp_odd_done
+    // Is there one in a line that is written?
+    mov x24, #0                     // the bytes for error_jsonl
+    mov x23, #0
+.Lmp_odd_next:
+    cmp x23, x27
+    b.hs .Lmp_odd_done
+    mov x9, #ISSUE_SIZE
+    madd x25, x23, x9, x21
+    mov x9, #IA_SIZE
+    ldr x10, [x28, #MP_ACTIONS]
+    madd x10, x23, x9, x10
+    ldr w9, [x10, #IA_KIND]
+    cmp w9, #1
+    b.hi .Lmp_odd_skip
+    cbnz x24, .Lmp_odd_mark
+    mov x9, #ISSUE_SIZE             // the last line has the highest number
+    madd x9, x27, x9, x21
+    sub x9, x9, #ISSUE_SIZE
+    ldr w0, [x9, #I_LINE]
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x24, x0
+.Lmp_odd_mark:
+    ldr w9, [x25, #I_LINE]
+    mov w10, #1
+    strb w10, [x24, x9]
+    ldr w9, [x25, #I_BITS]
+    mov w10, #IB_ODD_LINK
+    tst w9, w10
+    b.eq .Lmp_odd_skip
+    ADDR x9, SYM(g_je_only)         // it stops the import. br says so once it comes to that line
+    str x24, [x9]
+.Lmp_odd_skip:
+    add x23, x23, #1
+    b .Lmp_odd_next
+.Lmp_odd_done:
+    ADDR x9, SYM(g_je_only)
+    ldr x9, [x9]
+    cbnz x9, .Lmp_no
     ldr x9, [x28, #(MP_MOVED + V_N)]
     cbz x9, .Lmp_rows
     mov x23, #0
@@ -10961,6 +11041,10 @@ imp_merge_in_place:
     add x9, x28, #MP_LINKS          // its links
     stp xzr, xzr, [x9]
     stp xzr, xzr, [x9, #16]
+    ldr w9, [x24, #I_BITS]
+    mov w10, #IB_ODD_LINK
+    tst w9, w10
+    b.ne 4f
     ldp x0, x1, [x24, #I_CREATED_AT]
     add x2, x28, #MP_TMP
     bl imp_date_to_rfc_plus
@@ -11079,6 +11163,19 @@ imp_merge_in_place:
     ldp x9, x10, [x28, #MP_UNION]
     stp x9, x10, [x0, #IW_CMTS]
 8:  // Is the line what the database has?
+    ldr w9, [x24, #I_BITS]
+    mov w10, #IB_ODD_LINK
+    tst w9, w10
+    b.eq 80f
+    ldrsw x11, [x25, #IA_DB_IDX]    // not with a link that no import stores, unless another program has
+    ldr x0, [x20, #HY_ISS_DEPS]
+    add x0, x0, x11, lsl #5
+    ldr x9, [x0, #V_N]
+    ldr w10, [x24, #I_NDEPS]
+    cmp x9, x10
+    b.eq .Lmp_no
+    b .Lmp_other
+80:
     ldr x9, [x28, #(MP_UNION + 8)]
     ldr w10, [x24, #I_NCOMMENTS]
     cmp x9, x10
@@ -12633,9 +12730,14 @@ imp_db_is_current_for_sync:
     cbnz x0, 9f
     // Count unique IDs in JSONL: jsonl_read guarantees unique IDs across all nonblank lines (including wisps!),
     // so nonblank_lines == jsonl_unique_id_count! Compare directly against exportable DB count (CS_OUT).
+    ADDR x9, SYM(g_jl_links)        // only the ids count
+    mov x10, #1
+    str x10, [x9]
     mov x0, x20
     add x1, sp, #176
     bl SYM(jsonl_read)
+    ADDR x9, SYM(g_jl_links)
+    str xzr, [x9]
     cbnz x0, 8f
     bl SYM(jsonl_no_value)          // jsonl_unique_id_count reads the lines as JSON of any kind. Without a count nothing speaks against the hash
     cbnz x0, 7f
@@ -12965,7 +13067,9 @@ FN(import_jsonl_to_db)
     mov x1, #IR_SIZE
     bl imp_memzero
 
-1:  // Resolve effective now into sp + IJD_NOW
+1:  ADDR x9, SYM(imp_odd_links)
+    str xzr, [x9]
+    // Resolve effective now into sp + IJD_NOW
     add x26, sp, #IJD_NOW
     cbz x23, 11f
     ldp x9, x10, [x23]
@@ -13050,7 +13154,29 @@ FN(import_jsonl_to_db)
     add x1, sp, #IJD_SET_PRE
     mov x2, x21
     bl imp_jsonl_read_flags
-    cbnz x0, .Lijd_bad_file
+    cbz x0, 22f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .Lijd_bad_file
+    mov x10, #(IMPF_FORCE | IMPF_REBUILD | IMPF_RENAME_PREFIX | IMPF_NO_DB)
+    tst x21, x10
+    b.ne .Lijd_bad_file
+    mov x10, #IMPF_DEFER
+    tst x21, x10
+    b.ne .Lijd_bad_file
+    ADDR x9, SYM(imp_odd_links)     // is it only for links? Then it's a question of what is written
+    mov x10, #1
+    str x10, [x9]
+    add x0, sp, #IJD_JSONL
+    add x1, sp, #IJD_SET_PRE
+    mov x2, x21
+    bl imp_jsonl_read_flags
+    cbz x0, 22f
+    ADDR x9, SYM(imp_odd_links)
+    str xzr, [x9]
+    ADDR x9, SYM(g_je_unsure)
+    mov x10, #1
+    str x10, [x9]
+    b .Lijd_bad_file
 
 22: // Acquire write + db + jsonl + exclusive opener locks unless caller already holds them!
     tst x21, #IMPF_ALREADY_LOCKED
@@ -13252,6 +13378,18 @@ FN(import_jsonl_to_db)
     add x9, x19, #SU_PREFIX
     str x9, [x27, #IMA_PREFIX]
     ldr x9, [x25, #8]
+    tbnz x9, #2, 44f                // IMPF_RENAME_PREFIX: the one that it renames to
+    tst x9, #(IMPF_FORCE | IMPF_REBUILD)
+    b.eq 44f
+    add x0, x19, #SU_PREFIX         // for these `br` makes the database anew, and stores the prefix as in any new one, whatever the old one had
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
+    add x9, x25, #48
+    str x9, [x27, #IMA_PREFIX]
+44: ldr x9, [x25, #8]
     ldr w10, [sp, #(IJD_OLD_DB + DB_FLAGS)]
     tbz w10, #5, 45f                // DBF_LABELS_ALIAS?
     mov x28, x9
@@ -13284,6 +13422,9 @@ FN(import_jsonl_to_db)
     mov x0, x27
     bl imp_merge_into_db
     cbz x0, 46f
+    ADDR x9, SYM(g_je_only)
+    ldr x9, [x9]
+    cbnz x9, .Lijd_drop_bad
     ldr x9, [x25, #8]
     tbz x9, #3, .Lijd_drop_nm       // IMPF_IS_AUTO?
     add x0, sp, #IJD_OLD_DB
@@ -13298,6 +13439,9 @@ FN(import_jsonl_to_db)
     b .Lijd_commit
 
 .Lijd_try_old_schema:
+    ADDR x9, SYM(imp_odd_links)     // here each line is written
+    ldr x9, [x9]
+    cbnz x9, .Lijd_drop_bad
     // DB exists and db_open failed: check if safe < 19 schema!
     ldr x0, [x19, #SU_DB]
     add x1, sp, #IJD_JSONL
@@ -13346,6 +13490,9 @@ FN(import_jsonl_to_db)
     b .Lijd_commit
 
 .Lijd_fresh_case:
+    ADDR x9, SYM(imp_odd_links)
+    ldr x9, [x9]
+    cbnz x9, .Lijd_drop_bad
     // Missing or 0-byte DB -> build fresh schema-19 DB!
     ldr x21, [x25, #8]
     mov x10, #(IMPF_RENAME_PREFIX | IMPF_DEFER)
@@ -13530,11 +13677,37 @@ FN(import_jsonl_to_db)
     ldr x0, [x25, #40]
     bl SYM(hold_drop)
     b .Lijd_nm
+.Lijd_drop_bad:
+    ldr x9, [x25, #0]
+    cbz x9, .Lijd_bad_file
+    ldr x0, [x25, #40]
+    bl SYM(hold_drop)
 .Lijd_bad_file:
     mov x0, x19
     add x1, sp, #IJD_JSONL
-    mov x2, x21
+    ldr x2, [x25, #8]
     bl imp_bad_file
+    ADDR x9, SYM(g_je_only)
+    str xzr, [x9]
+    ADDR x9, SYM(g_je_unsure)
+    str xzr, [x9]
+    ADDR x9, SYM(g_ctx)             // in a database of 0 bytes `br` has made its tables by then
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, .Lijd_nm
+    ldr x9, [x25, #8]
+    tbnz x9, #4, .Lijd_nm           // IMPF_NO_DB
+    ldr x9, [x25, #0]               // own locks are left already
+    cbnz x9, 1f
+    ldr x9, [x25, #40]
+    cbnz x9, .Lijd_nm
+1:  ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, .Lijd_nm
+    mov x0, x19
+    bl SYM(db_file_empty)
+    cmp x0, #1
+    b.ne .Lijd_nm
+    mov x0, x19
+    bl SYM(write_make_empty_db)
 .Lijd_nm:
     mov x0, #NOT_MINE
 .Lijd_ret:
@@ -13548,7 +13721,7 @@ FN(import_jsonl_to_db)
     ret
 END(import_jsonl_to_db)
 
-// imp_empty_sidecars_absent(x0 = SETUP *su) -> 1 if <db>-wal, <db>-shm, and <db>-journal are all -E_NOENT, else 0.
+// imp_empty_sidecars_absent(x0 = SETUP *su) -> 1 if <db>-shm and <db>-journal are -E_NOENT, and <db>-wal is, too, or has 0 bytes. Else 0.
 .p2align 2
 imp_empty_sidecars_absent:
     sub sp, sp, #(48 + STAT_STRUCT)
@@ -13573,8 +13746,16 @@ imp_empty_sidecars_absent:
     add x2, sp, #48
     bl SYM(sys_statat)
     cmn x0, #E_NOENT
+    b.eq 1f
+    cbnz x0, 9f                     // or one of 0 bytes
+    add x9, sp, #48
+    IMP_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
     b.ne 9f
-    // -shm
+    ldr x10, [x9, #STAT_SIZE_OFF]
+    cbnz x10, 9f
+1:  // -shm
     add x0, x21, x20
     ADDR x1, imp_suf_shm
     mov x2, #5
@@ -14862,7 +15043,15 @@ FN(cmd_sync_import)
     mov x2, x21
     bl imp_salvage_run
     b 23f
-22: ldr w9, [x20, #SU_HAS_JSONL]
+22: mov x0, x20                     // a file that isn't a database at all: br has seen that before it asks for the lock of the JSONL file
+    mov x1, #0
+    bl SYM(wal_not_database)
+    cbz x0, 221f
+    mov x0, x20
+    mov x1, #0
+    bl SYM(wal_not_database_says)
+    b .Lcsi_ret
+221: ldr w9, [x20, #SU_HAS_JSONL]
     cbnz w9, 225f
     mov x0, x20                     // nothing to import: br has opened its database all the same, and made it
     bl SYM(write_makes_db)

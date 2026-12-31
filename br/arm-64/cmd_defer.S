@@ -813,6 +813,12 @@ df_max_comment_id:
     b 1b
 4:  ret
 
+// df_own(x0 = SETUP *, x1 = ctx): what df_write_cb has against the line alone (setup_words)
+.p2align 2
+df_own:
+    mov x0, #0
+    b df_write_cb
+
 // df_open_setup(x0 = DF_CTX *ctx) -> 0 or NOT_MINE.
 // Calls setup_open first to preserve all standard faults; if policy_setup_compat refused a valid policy.yaml,
 // falls back to setup_open_base and verifies routes.jsonl has no external targets for positional IDs.
@@ -1944,7 +1950,10 @@ df_run:
     cmp x0, #DATE_ERR_NO_ZONE
     b.eq .dfr_not_mine
 
-55: mov x0, x20
+55: ADDR x0, df_own
+    mov x1, x20
+    bl SYM(setup_words)
+    mov x0, x20
     bl df_open_setup
     cbnz x0, .dfr_not_mine
 

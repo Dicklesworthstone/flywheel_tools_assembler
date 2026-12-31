@@ -58,6 +58,8 @@ int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for
 uint64_t setup_dir_of_db(const char *path, STR *out);            /* the tracker's folder that a database's path names: 1, or 0 if it names none */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
 void setup_opened_says(const STR *path, STR *out); /* "Opened fd for <external-path sha256=..> is not a regular file ..": br's words for a folder that it reads as a file */
+uint64_t setup_jsonl_refused(void);         // setup.S: 1 if `sync` may not have the file outside the tracker's folder that is named
+uint64_t setup_dir_shut(void);              // setup.S: 1 if the tracker's folder may not be searched
 uint64_t setup_says_why(void); /* behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it */
 uint64_t setup_db_folder_gone(void); /* 1 if the folder of the opened tracker's database isn't there */
 uint64_t setup_db_folder_named(void);
@@ -524,6 +526,21 @@ int64_t file_family_refused(const STR *folder, const STR *db, STR *said); /* + b
 int64_t file_is_shut(void);                                      /* 1 if this one does */
 int64_t file_unread(SETUP *setup);                               /* file.S: 1 if info, where and config may not look into the database: the warning is out. 0, NOT_MINE */
 int64_t file_lease_refused(const SETUP *setup, STR *out_msg);    /* 1 + the words behind "Configuration error: " if br can't have the lease of a database of version 19; 2 if it stops; 3 + the words behind "Database error: " if the index of its WAL is shut; else 0 */
+int64_t file_look_refused(SETUP *setup);    /* info and where, when setup_open gave up: the status and error of the lock that br can't have, or NOT_MINE with nothing made */
+void file_lease_left(const SETUP *setup);   /* makes the file of the lease, where br has had it before it stopped at another lock */
+int64_t setup_export_refused(const SETUP *setup, STR *why);  /* setup.S: 1 if br makes the change, and then doesn't write issues.jsonl for its place or its name */
+uint64_t setup_jsonl_spelled(STR *path);     /* setup.S: 1 and the path of issues.jsonl as metadata.json spells it, if that has ".." in it */
+uint64_t setup_jsonl_usual(void);                                         /* setup.S: 1 if nothing names the JSONL file, or as issues.jsonl */
+int64_t setup_name_end(const uint8_t *path, uint64_t n, STR *extension);  /* setup.S: 0 if `sync` lets a file have such a name, 1 if not, and its extension */
+int64_t setup_name_words(const uint8_t *path, uint64_t n, STR *out);       /* br's words for that */
+uint64_t setup_path_in_git(const uint8_t *path, uint64_t n);              /* 1 if a component is ".git" */
+void setup_external_path(const uint8_t *path, uint64_t n, STR *out);      /* br's name for a file outside of a tracker's folder */
+int64_t setup_jsonl_gone(const SETUP *setup, const STR *folder);  /* setup.S: the error of `sync` where the folder of issues.jsonl isn't there */
+uint64_t file_jsonl_homeless(const SETUP *setup);            /* file.S: 1 if the folder of issues.jsonl isn't there */
+int64_t file_make_jsonl_folder(const SETUP *setup);          /* file.S: makes it, before an export */
+int64_t setup_open_change(SETUP *out);      /* setup.S: setup_open_said for a command that changes something, with the errors of its locks */
+int64_t file_change_refused(SETUP *setup);  /* the same for config set and delete, which look for nothing before their locks */
+int64_t file_look_goes_on(const SETUP *setup);  /* 1 if these two answer though a lease isn't to be had */
 int64_t file_engine_shut(const SETUP *setup, STR *said);        /* 0 br's engine may have its files, 1 only read one, 2 + the words behind "Database error: ", 3 not known */
 int64_t file_engine_loose(const SETUP *setup, STR *said);       /* 1 + the words behind "Database error: ": the engine's gate or use file is more open than the database */
 int64_t ddb_ns_loose(const STR *db_path);                      /* which of the two that is: 1 the gate, 2 the use file, 0 neither */
@@ -633,7 +650,7 @@ void err_ctx_object(const char *const *keys, const STR *json_vals, uint64_t coun
 int64_t error_put(const char *code, const STR *parts, uint64_t nparts, const STR *hint, const STR *context); /* message = concat(parts); hint/context may be 0 */
 void error_quiet(uint64_t on);                                   /* 1: errors put nothing out, and only give their status and error_words. 0: as usual */
 void error_words(STR *words);                                    /* what the last error said of itself, without "Error: " and hints */
-int64_t regex_match(const uint8_t *pattern, uint64_t n, const uint8_t *text, uint64_t m); /* regex.S: 1 the crate regex finds a match, 0 none, NOT_MINE: a pattern that it refuses or that isn't here */
+int64_t regex_match(const uint8_t *pattern, uint64_t n, const uint8_t *text, uint64_t m, STR *why); /* regex.S: 1 the crate regex finds a match, 0 none, -2: it refuses the pattern with the words in WHY, or NOT_MINE */
 int64_t error_put_retry(const char *code, const STR *msg, const STR *hint, const STR *context, int64_t retryable); /* retryable: -1 default, 0 false, 1 true */
 int64_t error_not_found(const uint8_t *id, uint64_t n, const STR *nearest, uint64_t nnearest); /* ISSUE_NOT_FOUND (status 3); pass 0, 0 for CLI br */
 int64_t error_ambiguous(const uint8_t *partial, uint64_t n, const STR *matches, uint64_t count); /* AMBIGUOUS_ID (status 3) */
@@ -835,6 +852,16 @@ int64_t id_parent(const uint8_t *id, uint64_t n, STR *parent, uint64_t *number);
 uint64_t id_prefix(const uint8_t *id, uint64_t n);               /* how long its prefix is, or 0 if it is no id */
 uint64_t id_is_right(const uint8_t *id, uint64_t n);             /* errors.S: 1 if it has the form that br wants of an id, else 0 */
 int64_t config_is_refused(const SETUP *setup, STR *what);          /* 1 if br stops at the prefix in the open database once it loads the whole configuration, 0, or NOT_MINE */
+int64_t setup_prefix_error(void);                                     /* setup.S: br's error about a prefix that can't be used, said now: its status */
+// a command's own words, and what comes first: their fault, or that of the settings, the policy and the export file (setup.S)
+void setup_words(int64_t (*words)(SETUP *, void *ctx), void *ctx);
+uint64_t setup_words_early(void);
+uint64_t setup_words_wrong(SETUP *);
+uint64_t setup_words_found(void);
+uint64_t setup_words_opens(const SETUP *);
+uint64_t setup_db_stops(const SETUP *setup);                      /* 1 if beads.db is there, and can't be opened */
+uint64_t setup_config_stops(void);                                    /* setup.S: not 0 if the settings, or the place or the name of issues.jsonl, stop the command */
+int64_t setup_config_said(SETUP *setup);                         /* setup.S: NOT_MINE, with br's error kept if the prefix or the file's place stops the command */
 int64_t setup_config_fault(uint64_t at_import);                   /* setup.S: `br` loads its merged configuration: 0, or NOT_MINE with its error kept */
 int64_t setup_jsonl_outside(void);                               /* setup.S: 1 if the file is outside of .beads, and nobody has allowed that */
 int64_t config_refused(const SETUP *setup);                      /* the same, with br's error: the status, 0, or NOT_MINE. Before anything is put out */
@@ -985,6 +1012,9 @@ int64_t wal_head_good(DB *db);                                  /* 1 where `db` 
 int64_t wal_index_cut(DB *db);                                  /* 1 where the -shm of `db` fits its -wal and is cut off (96 to 32767 bytes); the head of the -wal has to be good */
 int64_t wal_frames_refused(DB *db, STR *why);                   /* 1 where br refuses to index the frames of the -wal of `db`, and why; its head has to be good */
 int64_t wal_load(DB *db, uint8_t *page, uint64_t n, uint32_t main_mode);
+int64_t wal_not_database(const SETUP *setup, uint64_t beside_log); /* wal.S: 1 if the database's file has bytes and isn't one. beside_log 0: only without a log */
+int64_t wal_not_database_words(const char *path, STR *out);    /* the engine's words for such a file, from "Database error: " on; 0 or NOT_MINE */
+int64_t wal_not_database_says(SETUP *setup, uint64_t plain);   /* br's words for that, behind the writers' locks, and its status. plain: never about recovery */
 int64_t wal_check_no_header(const SETUP *setup);                 /* a file that is no database, beside a -wal */
 int64_t wal_take(int64_t fd, uint64_t n);                        /* the file's first n bytes in new memory, and closes it. Their address, or NOT_MINE. Never mapped: somebody else may shorten it */
 int64_t wal_settle(void);                                        /* main.S: mends loose namespace sidecars under HOLD_TWO only after the command has its answer. 0 or NOT_MINE */

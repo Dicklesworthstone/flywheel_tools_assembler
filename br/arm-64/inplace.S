@@ -27,6 +27,7 @@
 #define SQ_SHARED_N    510
 #define SQ_ALL_N       512
 #define SHM_WRITER     120
+#define LOG_MOST       1000           // frames: SQLite's wal_autocheckpoint
 #define SHM_OPEN       128
 
 // The index of the -wal (WalIndexHdr), twice, and what is behind it
@@ -1547,7 +1548,8 @@ ip_void:
     ldp x29, x30, [sp], #32
     ret
 
-// ip_settle_old(IP *) -> 0 or -errno: what others committed into the -wal goes into beads.db, so that the -wal can begin anew. Alone only
+// ip_settle_old(IP *) -> 0 or -errno: what others committed into the -wal goes into beads.db, so that the -wal can begin anew. Alone, or with all locks
+// of the -shm
 //   x19 IP  x20 DB *  x21 which page  x22 how many
 .p2align 2
 ip_settle_old:
@@ -1922,7 +1924,7 @@ ip_base:
 
 // int64_t commit_in_place(PAGER *pager, SETUP *setup, char *path, const char *dir, const void *file): the pager's pages into beads.db itself. `path` has room for a suffix,
 // `file` is commit.S's CF_* or 0: issues.jsonl, which goes into its place in between.
-//   0  done, and nobody else has the database open: the -wal is empty but for its header. The caller takes away what else belonged to it, and calls
+//   0  done, and nobody else has the database open, or nobody reads it just now: the -wal is empty but for its header. The caller takes away what else belonged to it, and calls
 //      commit_in_place_end
 //   1  there is no database that this could go into: a new file is the way
 //   2  done, and the -wal is needed: others have it open, or the pages couldn't all be written into beads.db. commit_in_place_end follows, too
@@ -2204,8 +2206,32 @@ FN(commit_in_place)
     str x19, [x9]
     mov x21, #2
     ldr x9, [x19, #PL_ALONE]
-    cbz x9, .Lip_ret
+    cbnz x9, 15f
+
+    // Beside others: once the log is as long as SQLite lets it get, it goes into beads.db, if none of them reads just now, and no br is registered. Else it
+    // would grow with each write for as long as somebody has the database open. br does that each time, but it also fails if somebody else does it while it
+    // looks at the log
+    ldr w9, [x19, #(PL_HDR + WI_FRAMES)]
+    cmp w9, #LOG_MOST
+    b.lo .Lip_ret
+    ADDR x9, SYM(g_beside)
+    ldr x9, [x9]
+    cbnz x9, .Lip_ret
+    ldr x9, [x19, #PL_FIRST]
+    cbz x9, 14f
+    ldr x9, [x19, #PL_OLD]
+    ldr x9, [x9, #DB_WAL_TABLE]
+    cbz x9, .Lip_ret                // there are frames that we haven't seen
+14: ldr x0, [x19, #PL_SHM]
+    mov x1, #F_WRLCK
+    mov x2, #(SHM_WRITER + 1)
+    mov x3, #7
+    bl SYM(sys_range_lock)
+    cbnz x0, .Lip_ret
     mov x0, x19
+    bl ip_settle_old                // syncs the -wal first, with our frames in it
+    cbnz x0, .Lip_ret
+15: mov x0, x19
     bl ip_main
     cbnz x0, .Lip_ret               // whoever comes next finds these pages in the -wal
     mov x0, x19

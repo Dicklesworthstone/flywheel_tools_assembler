@@ -1059,34 +1059,20 @@ sy_emit_conflict_markers:
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     // [sp, #64..79]: STR display path
-    // [sp, #80..95]: STR canon_dir
     mov x19, x0                     // setup
     mov x20, x1                     // markers
     mov x21, x2                     // cnt
-    // Build absolute display path for setup->jsonl (canonicalize setup->dir + "/<base>" if relative)
+    bl SYM(setup_no_db)             // with --no-db `br` meets them while it opens the file, and names one of BEADS_JSONL as it's spelled
+    cbz x0, 11f
+    bl SYM(setup_jsonl_named)
+    cbz x0, 11f
     ldp x9, x10, [x19, #SU_JSONL]
     stp x9, x10, [sp, #64]
-    ldrb w11, [x9]
-    CMP_ABS x9, w11
-    b.eq 1f
-    ldr x0, [x19, #SU_DIR]
-    add x1, sp, #80
-    bl SYM(file_canon_dir)
-    cbnz x0, 1f
-    // Find last '/' in setup->jsonl
-    ldp x9, x10, [x19, #SU_JSONL]
-    mov x11, x10
-90: cbz x11, 1f
-    sub x11, x11, #1
-    ldrb w12, [x9, x11]
-    CMP_SEP w12
-    b.ne 90b
-    add x2, x9, x11                 // "/issues.jsonl" C string
-    ldp x0, x1, [sp, #80]
-    bl sy_join_cstr
-    mov x22, x0
-    bl sy_c_len
-    stp x22, x0, [sp, #64]
+    b 1f
+11: mov x0, x19                     // the file as `br` names it: also one that BEADS_JSONL or metadata.json gives
+    add x1, sp, #64
+    bl SYM(jsonl_full_path)
+    cbnz x0, 9f
 1:  // Build message in g_ctx out buffer, then copy to arena and restore CTX_OUT_LEN
     ADDR x22, SYM(g_ctx)
     ldr x23, [x22, #CTX_OUT_LEN]
@@ -1138,7 +1124,7 @@ sy_emit_conflict_markers:
     mov x0, x21
     mov x1, x24
     bl SYM(error_config)
-    ldp x23, x24, [sp, #48]
+9:  ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
@@ -7092,6 +7078,37 @@ sy_analyze_partial_ids:
     add sp, sp, #144
     ret
 
+// int64_t jsonl_ids_refused(const SETUP *setup, const STR *file): 0 if each line has an id of its own, for which `br` reads the whole file where it
+// only wants the ids. Else the status of what it says, or NOT_MINE
+FN(jsonl_ids_refused)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = SV the ids
+    mov x19, x0
+    mov x20, x1
+    mov x0, #SY_SIZE
+    bl SYM(arena_alloc)
+    add x9, x0, #SY_SETUP
+    mov x10, #0
+1:  ldr x11, [x19, x10]
+    str x11, [x9, x10]
+    add x10, x10, #8
+    cmp x10, #SU_SIZE
+    b.lo 1b
+    ldp x10, x11, [x20]
+    stp x10, x11, [x0, #SY_OLD_JSONL]
+    add x1, sp, #32
+    mov x2, #0
+    bl sy_analyze_partial_ids
+    cmn x0, #2
+    b.ne 2f
+    mov x0, #0
+2:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(jsonl_ids_refused)
+
 // sy_find_exphash_cb(x0=DB_ROW *row, x1=u32 *root_out): sqlite_master walk to find export_hashes rootpage
 sy_find_exphash_cb:
     sub sp, sp, #144
@@ -7392,7 +7409,17 @@ sy_run_flush_only:
     cbnz x0, 12f
     mov x9, #30000
     str x9, [x19, #(SY_HOLD + H_TIMEOUT_MS)]
-12: // Check existing DB write health BEFORE acquiring any locks (so broken DB returns NOT_MINE with zero side effects!)
+12: ldr x9, [x19, #SY_OPTS]
+    tbnz x9, #SO_B_NO_DB, 121f
+    add x0, x19, #SY_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database)
+    cbz x0, 121f
+    add x0, x19, #SY_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database_says)
+    b .Lf_ret
+121: // Check existing DB write health BEFORE acquiring any locks (so broken DB returns NOT_MINE with zero side effects!)
     mov x0, x19
     bl sy_check_db_write_health
     cbnz x0, .Lf_notmine
@@ -10256,11 +10283,17 @@ FN(cmd_sync)
 .Lcs_flush:
     mov x0, x19
     bl sy_run_flush_only
-    b .Lcs_ret
+    b 24f
 
 .Lcs_status:
     mov x0, x19
     bl sy_run_status
+24: cbnz x0, .Lcs_ret
+    ldr x9, [x19, #SY_OPTS]
+    tbnz x9, #SO_B_NO_DB, .Lcs_ret
+    add x0, x19, #SY_SETUP          // the lease that br has had stays there as a file, also where nothing is written
+    bl SYM(file_lease_left)
+    mov x0, #0
     b .Lcs_ret
 
 .Lcs_import:

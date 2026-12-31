@@ -55,6 +55,7 @@ he_table:
     .byte CMD_EPIC_STATUS, HE_FAST, CMD_LABEL_LIST_ALL, HE_FAST, CMD_LABEL_LIST, HE_LABEL_LIST
     .byte CMD_QUERY_LIST, HE_FAST, CMD_QUERY_RUN, HE_FAST
     .byte CMD_CONFIG_LIST, HE_LOCKED, CMD_CONFIG_GET, HE_LOCKED, CMD_GATE_LIST, HE_LOCKED, CMD_GRAPH, HE_FAST
+    .byte CMD_CAPACITY_EXEMPTIONS, HE_LOCKED
     .byte CMD_ORPHANS, HE_ORPHANS, 0xff
 
 BSS_SYM(g_held, HE_SIZE, 4)
@@ -708,11 +709,17 @@ he_take:
     orr x1, x1, #HOLD_ADD
 1:  add x2, x19, #HE_HOLD
     bl SYM(hold_take)
-    cbnz x0, 9f
+    cbnz x0, 3f
     str x23, [x19, #HE_HELD]
     ADDR x9, SYM(g_ctx)
     str x20, [x9, #CTX_OUT_LEN]
     stp x21, x22, [x9, #CTX_NOTE]
+    b 9f
+3:  tbnz x0, #63, 9f
+    mov x20, x0
+    ldr x0, [sp, #56]
+    bl SYM(file_lease_left)
+    mov x0, x20
 9:  ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]

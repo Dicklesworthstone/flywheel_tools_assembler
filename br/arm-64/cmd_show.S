@@ -2375,6 +2375,10 @@ sh_check_jsonl_divergence:
     cbnz x0, 80f
     ldr x9, [sp, #88]
     cbz x9, 80f
+    add x0, x19, #SW_SETUP          // for that br reads all of it
+    add x1, sp, #80
+    bl SYM(jsonl_ids_refused)
+    cbnz x0, 99f
     // Check each requested raw word
     mov x22, #0
 2:  cmp x22, x21
@@ -3500,6 +3504,25 @@ sh_panel:
     ldp x29, x30, [sp], #(32 + CD_SIZE)
     ret
 
+// sh_own(x0 = SETUP *, x1 = SW *) -> 0, or br's error where neither the line nor the tracker names an issue (setup_words)
+.p2align 2
+sh_own:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ldr w9, [x1, #(SW_LINE + L_NWORDS)]
+    cbnz w9, 8f
+    add x1, sp, #16
+    bl sh_read_last_touched
+    cbnz x0, 8f
+    ADDR x0, fld_ids
+    ADDR x1, msg_no_ids
+    mov x2, #msg_no_ids_len
+    bl SYM(error_validation)
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+
 // int64_t cmd_show(void)
 FN(cmd_show)
     stp x29, x30, [sp, #-80]!
@@ -3539,7 +3562,10 @@ FN(cmd_show)
     bl sh_open_routed
     cbz x0, 15f
     b 14f
-13: add x0, x19, #SW_SETUP
+13: ADDR x0, sh_own
+    mov x1, x19
+    bl SYM(setup_words)
+    add x0, x19, #SW_SETUP
     bl SYM(setup_open)
     cbnz x0, 9f
     b 15f

@@ -4415,6 +4415,30 @@ c_emit_dry_human:
 // SECTION 5: Single-issue create & q write_run callback
 // ============================================================================
 
+// c_own_file(x0 = SETUP *, x1 = CC_CTX *): what is wrong with the file of `create --file` (setup_words)
+.p2align 2
+c_own_file:
+    mov x0, #0
+    b c_import_cb
+
+// c_own_title(x0 = SETUP *, x1 = CC_CTX *): `q` without a title (setup_words)
+.p2align 2
+c_own_title:
+    ldr x9, [x1, #CC_FLAGS]
+    mov x0, #0
+    tbnz x9, #CB_HAS_TITLE, 1f
+    ADDR x0, c_f_title
+    ADDR x1, c_e_empty
+    mov x2, #c_e_empty_len
+    b SYM(error_validation)
+1:  ret
+
+// c_q_cb(x0 = WRITE_CTX *, x1 = CC_CTX *): c_single_cb, and with WRF_ARGS the title alone
+.p2align 2
+c_q_cb:
+    cbz x0, c_own_title
+    b c_single_cb
+
 // c_open_setup(x0 = SETUP *su) -> 0 or NOT_MINE.
 // Calls setup_open first so all standard setup/config/policy faults remain emitted via CTX_FAULT;
 // falls back to setup_open_base only when policy_setup_compat refused a valid non-empty policy.yaml.
@@ -9604,6 +9628,12 @@ FN(cmd_create)
     bl c_split_commas
 
 70: // Open tracker setup first (resolves BEADS_DIR, parent traversal, .beads/redirect; allows policy.yaml)
+    ldr x9, [x19, #CC_FLAGS]
+    tbz x9, #CB_HAS_IMPORT_FILE, 701f
+    ADDR x0, c_own_file
+    mov x1, x19
+    bl SYM(setup_words)
+701:
     add x0, x19, #CC_SETUP
     bl c_open_setup
     cbnz x0, .cc_nm
@@ -10017,6 +10047,9 @@ FN(cmd_q)
     stp x9, x10, [x20, #CV_REPO_NAME]
     stp xzr, xzr, [x20, #CV_REPO_PATH]
 
+    ADDR x0, c_own_title
+    mov x1, x19
+    bl SYM(setup_words)
     add x0, x19, #CC_SETUP
     bl c_open_setup
     cbnz x0, .cq_nm
@@ -10037,10 +10070,6 @@ FN(cmd_q)
     ldr x22, [x19, #CC_FLAGS]
     tbnz x22, #CB_HAS_TITLE, 48f
     tbz x22, #CB_IS_NO_DB, 48f
-    ldr w9, [x19, #(CC_SETUP + SU_HAS_DB)]
-    cbnz w9, .cq_nm
-    ldr x9, [x19, #(CC_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, .cq_nm
     mov x0, #H_SIZE
     bl SYM(arena_alloc)
     mov x23, x0
@@ -10062,8 +10091,8 @@ FN(cmd_q)
     b .cq_ret
 
 48: add x0, x19, #CC_SETUP
-    mov x1, #0
-    ADDR x2, c_single_cb
+    mov x1, #WRF_ARGS
+    ADDR x2, c_q_cb
     mov x3, x19
     bl SYM(write_run)
     cbnz x0, .cq_ret

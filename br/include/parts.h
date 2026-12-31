@@ -52,6 +52,7 @@
 #define PJF_OUT 1         /* br leaves it out */
 #define PJF_CLIMBS 4      /* there is a ".." in its path: br reads no issues.jsonl by such a path, so it imports nothing there */
 #define PJF_NOTHING 2     /* it has neither a database nor an issues.jsonl */
+#define PJF_OWN 8         /* it is the line's own tracker, which the command itself has open */
 
 /* ROUTE_GROUP (policy.S, routes_group_ids) */
 #define RG_DIR 0          /* STR: the folder, ends with a NUL */

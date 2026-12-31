@@ -11283,6 +11283,8 @@ FN(heal_startup)
     ldr x2, [sp, #72]               // probe_rc
     ldr x10, [x21, #HL_NO_DB]
     cbnz x10, 106f
+    cmp x2, #HP_NO_UPGRADE          // a newer one is never made anew
+    b.eq 106f
     cbnz x9, .Lhs_nm
 106:
 
@@ -12309,11 +12311,18 @@ FN(heal_doctor_audit)
     bl hl_validate_old_schema
     cbz x0, 10f
     add x0, x21, #HL_DB
+    add x1, x20, #HI_MAL_IDX        // 4: the whole text of what br says
+    bl hl_validate_old_schema_diag
+    mov x9, #4
+    cmp x0, #1
+    b.eq .Lhda_mal
+    add x0, x21, #HL_DB
     add x1, x20, #HI_MAL_IDX
     add x2, x20, #HI_MAL_TBL
     bl hl_find_orphan_index
     cbz x0, .Lhda_nm
     mov x9, #3                      // malformed_schema
+.Lhda_mal:
     str x9, [x20, #HI_AUDIT_RC]
     b .Lhda_ok
 

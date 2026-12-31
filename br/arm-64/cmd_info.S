@@ -291,8 +291,8 @@ FN(cmd_info)
     add x0, x19, #IN_SETUP
     bl SYM(setup_open)
     cbz x0, 1f
-    mov x0, x19
-    bl in_ro_lock_fault
+    add x0, x19, #IN_SETUP
+    bl SYM(file_look_refused)
     cmn x0, #1
     b.ne 9f
     cbz x20, 9f                     // --whats-new and --thanks don't need a tracker, and nobody hears why there is none
@@ -320,7 +320,7 @@ FN(cmd_info)
     ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbz w9, 11f
     add x0, x19, #IN_SETUP
-    bl SYM(file_unread)
+    bl SYM(look_unread)
     str x0, [x19, #IN_UNREAD]
     tbnz x0, #63, 9f
     cbnz x0, 12f
@@ -389,93 +389,6 @@ FN(cmd_info)
     ret
 END(cmd_info)
 
-// in_ro_lock_fault(x0 = IN *) -> >0 (emitted CONFIG_ERROR when .beads/ is unwritable and .write.lock is absent), or NOT_MINE.
-// br's main.rs acquires .write.lock for `info` whenever initialized && !no_db.
-.p2align 2
-in_ro_lock_fault:
-    sub sp, sp, #(64 + H_SIZE + STAT_STRUCT)
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    // [sp, #48]: HOLD (H_SIZE = 128)
-    // [sp, #(48 + H_SIZE)]: stat buf (STAT_STRUCT)
-    mov x19, x0
-    ADDR x9, SYM(g_ctx)
-    ldr x10, [x9, #CTX_FAULT]
-    cbnz x10, 9f
-    ldr x10, [x9, #CTX_FLAGS]
-    tbnz x10, #1, 9f                // F_NO_DB -> no write lock
-    ldr x20, [x19, #(IN_SETUP + SU_DIR)]
-    cbz x20, 9f
-    ldr x21, [x19, #(IN_SETUP + SU_DIR + 8)]
-    cbz x21, 9f
-    add x0, x19, #IN_SETUP
-    add x1, sp, #48
-    bl SYM(file_lease_refused)
-    cbnz x0, 9f
-    ldr x9, [x19, #(IN_SETUP + SU_JSONL)]
-    cbz x9, 9f                      // setup_open failed before dir check (e.g. bad config.yaml)
-    // Verify SU_DIR lacks owner-write (S_IWUSR = 0200)
-    mov x0, x20
-    add x1, sp, #(48 + H_SIZE)
-    bl SYM(sys_stat)
-    tbnz x0, #63, 9f
-#ifdef OS_MAC
-    ldrh w9, [sp, #(48 + H_SIZE + STAT_MODE_OFF)]
-#else
-    ldr w9, [sp, #(48 + H_SIZE + STAT_MODE_OFF)]
-#endif
-    tst w9, #0200
-    b.ne 9f
-    // Verify <SU_DIR>/.write.lock does not exist (guarantees hold_take cannot touch disk)
-    add x0, x21, #16
-    bl SYM(arena_alloc)
-    mov x22, x0
-    mov x9, #0
-1:  cmp x9, x21
-    b.hs 2f
-    ldrb w10, [x20, x9]
-    strb w10, [x22, x9]
-    add x9, x9, #1
-    b 1b
-2:  ADDR x11, in_s_wlock
-    add x12, x22, x21
-3:  ldrb w10, [x11], #1
-    strb w10, [x12], #1
-    cbnz w10, 3b
-    mov x0, #AT_FDCWD
-    mov x1, x22
-    add x2, sp, #(48 + H_SIZE)
-    bl SYM(sys_statat)
-    cmn x0, #E_NOENT
-    b.ne 9f
-    // Call hold_take(HOLD_TWO): fails with E_ACCES and emits exact CONFIG_ERROR
-    add x0, x19, #IN_SETUP
-    mov x1, #HOLD_TWO
-    add x2, sp, #48
-    bl SYM(hold_take)
-    cbnz x0, 4f
-    add x0, sp, #48
-    bl SYM(hold_drop)
-    b 9f
-4:  cmn x0, #1
-    b.eq 9f
-    ADDR x9, SYM(g_ctx)
-    ldr x10, [x9, #CTX_FLAGS]
-    bic x10, x10, #F_TOON
-    str x10, [x9, #CTX_FLAGS]
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #(64 + H_SIZE + STAT_STRUCT)
-    ret
-
-RODATA
-in_s_wlock: .ascii SEP_S ".write.lock\0"
-TEXT
 
 // in_message(IN) -> 0 or NOT_MINE: --whats-new, or --thanks
 //   x19, x20 the text  x21, x22 how it begins in JSON
@@ -1107,6 +1020,18 @@ in_engine:
     add x1, x19, #IN_LEASE
     bl SYM(lease_path)
     cbnz x0, 8f
+    add x0, x19, #IN_SETUP          // where nobody may have the lease, its file may be missing: else br has made it by now
+    add x1, sp, #48
+    bl SYM(file_lease_refused)
+    cmp x0, #1
+    b.ne 2f
+    ldr x0, [x19, #IN_LEASE]
+    sub sp, sp, #STAT_STRUCT
+    mov x1, sp
+    bl SYM(sys_stat)
+    add sp, sp, #STAT_STRUCT
+    cbz x0, 2f
+    stp xzr, xzr, [x19, #IN_LEASE]
 2:  ldr w9, [x19, #(IN_SETUP + SU_HAS_DB)]
     cbnz w9, 6f
     ldr x0, [x19, #(IN_SETUP + SU_DB)]          // with --no-db a link may stand there. The engine's files are named after the link, not after what it leads to

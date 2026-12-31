@@ -2350,6 +2350,10 @@ FN(newdb_merge_waits)
     ret
 END(newdb_merge_waits)
 
+RODATA
+nd_s_log: .asciz "-wal"
+nd_s_shm: .asciz "-shm"
+TEXT
 // nd_gate(x0 = SETUP * with folder and database, x1 = DB *, x2 = --force) -> 0 if br comes to init itself: it looks at the tracker of this folder first, as
 // before each command that changes something, for its schema and for a pending merge. Else NOT_MINE, with br's error kept or not
 //   x19 setup  x20 db
@@ -2380,7 +2384,23 @@ nd_gate:
     bl SYM(file_is_foreign)
     cbz x0, 1f
     cbz w21, 8f                     // no database at all: it has no merge
-    b 5f                            // but --force opens it
+    ldr x9, [sp, #(64 + STAT_SIZE_OFF)]
+    cbnz x9, 5f                     // but --force opens it
+    ldp x0, x1, [x19, #SU_DB]       // an empty one is a new database for the engine, unless its log has something
+    ADDR x2, nd_s_log
+    add x3, sp, #40
+    bl nd_join_cstr
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #40]
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 8f
+    cbnz x0, 5f
+    ldr x9, [sp, #(64 + STAT_SIZE_OFF)]
+    cmp x9, #32
+    b.ls 8f
+    b 5f
 1:  mov x0, x19
     mov x1, #1
     bl SYM(heal_startup)            // schemas
@@ -2610,6 +2630,7 @@ FN(cmd_init)
 
     // 4. Pre-check existing DB on `init --force` BEFORE taking any locks so NOT_MINE never locks disk!
     str wzr, [sp, #148]             // schema_mismatch_ver = 0
+    str xzr, [sp, #168]             // 1: the database is a file of 0 bytes, which gets its tables like one that wasn't there
     mov x0, #AT_FDCWD
     ldr x1, [x19, #IC_DB_PATH]
     add x2, sp, #256
@@ -2669,16 +2690,64 @@ FN(cmd_init)
     ldr w9, [x19, #IC_FORCE]
     cbz w9, 40f                     // !force -> ALREADY_INITIALIZED (known!)
     // db exists && force: pre-check schema version, db_open, and pending sync merge!
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #SU_SIZE
+    bl nd_memzero
+    ldp x9, x10, [x19, #IC_TARGET]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DIR)]
+    ldp x9, x10, [x19, #IC_DB_PATH]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    add x0, x19, #IC_LOCK_SETUP
+    bl SYM(db_file_empty)
+    cmp x0, #1
+    b.ne 338f
+    str x0, [sp, #168]
+    b 40f
+338:
     ldr x0, [x19, #IC_DB_PATH]
     add x1, sp, #144
     bl SYM(newdb_schema_version)
-    tbnz x0, #63, 39f               // corrupt header
+    tbnz x0, #63, 339f
     ldr w20, [sp, #144]             // ver
     cmp w20, #ND_SCHEMA_VER
     b.eq 34f
     // Non-19 schema version: known exact SCHEMA_MISMATCH error! Proceed to take startup locks then emit error.
     str w20, [sp, #148]
     b 40f
+339: ldp x0, x1, [x19, #IC_DB_PATH]   // it isn't a database, or an empty file beside a log
+    ADDR x2, nd_s_shm
+    add x3, sp, #96
+    bl nd_join_cstr
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #96]
+    add x2, sp, #256
+    bl SYM(sys_statat)
+    cbz x0, 3391f
+    ldp x0, x1, [x19, #IC_DB_PATH]
+    ADDR x2, nd_s_log
+    add x3, sp, #96
+    bl nd_join_cstr
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #96]
+    add x2, sp, #256
+    bl SYM(sys_statat)
+    cbnz x0, 3391f
+    ldr x9, [sp, #(256 + STAT_SIZE_OFF)]
+    cmp x9, #32
+    b.hi 39f                        // frames without a -shm: it is the engine's recovery that refuses, and damage_open_failed has its words
+3391: mov w9, #1
+    str w9, [x19, #(IC_LOCK_SETUP + SU_HAS_DB)]
+    add x0, x19, #IC_LOCK_SETUP
+    bl SYM(wal_check_no_header)
+    cbnz x0, .Lci_notmine           // br's words are kept
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database)
+    cbz x0, 39f                     // corrupt header -> let damage_open_failed diagnose & emit SYNC_CONFLICT!
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #1
+    bl SYM(wal_not_database_says)
+    b .Lci_ret
 34: // Schema 19: verify db_open + pager_open + no sync_merge_pending_v1/v2 BEFORE locking
     ldr x0, [x19, #IC_DB_PATH]
     add x1, x19, #IC_DB
@@ -2877,6 +2946,8 @@ FN(cmd_init)
     b .Lci_ret
 
 53: // db_existed && force
+    ldr x9, [sp, #168]
+    cbnz x9, 60f
     ldr w20, [sp, #148]             // pre-checked schema_mismatch_ver
     cbz w20, 54f
     bl .Lci_drop_hold
@@ -2884,6 +2955,16 @@ FN(cmd_init)
     bl nd_emit_schema_mismatch_no_upgrade
     b .Lci_ret
 54: // Re-open existing schema-19 DB under lock, update config.issue_prefix, commit via pager_commit
+    add x0, x19, #IC_LOCK_SETUP
+    add x1, sp, #96
+    bl SYM(file_lease_refused)
+    cmp x0, #1
+    b.ne 541f
+    bl .Lci_drop_hold
+    ldp x0, x1, [sp, #96]
+    bl SYM(error_config)
+    b .Lci_ret
+541:
     ldr x0, [x19, #IC_DB_PATH]
     add x1, x19, #IC_DB
     bl SYM(db_open)
@@ -2930,6 +3011,26 @@ FN(cmd_init)
 61: ldr x0, [x19, #IC_DB_PATH]
     bl SYM(file_folders)
     cbnz x0, .Lci_io_err
+    add x0, x19, #IC_LOCK_SETUP     // the lease of those that have the database open, alone, before there is one
+    mov x1, #SU_SIZE
+    bl nd_memzero
+    ldp x0, x1, [x19, #IC_TARGET]
+    stp x0, x1, [x19, #(IC_LOCK_SETUP + SU_DIR)]
+    ldp x0, x1, [x19, #IC_DB_PATH]
+    stp x0, x1, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    add x0, x19, #IC_LOCK_SETUP
+    mov x1, #HOLD_OPENERS_EX
+    mov x10, #(HOLD_OPENERS_EX | HOLD_ADD)
+    ldr w9, [x19, #IC_HAVE_HOLD]
+    cmp w9, #0
+    csel x1, x10, x1, ne
+    str wzr, [x19, #IC_HAVE_HOLD]   // without it hold_take lets go of the others, too
+    add x2, x19, #IC_HOLD
+    bl SYM(hold_take)
+    tbnz x0, #63, .Lci_notmine
+    cbnz x0, .Lci_ret
+    mov w9, #1
+    str w9, [x19, #IC_HAVE_HOLD]
     ldp x9, x10, [x19, #IC_DB_PATH]
     stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
     add x0, x19, #IC_LOCK_SETUP     // only its database is asked

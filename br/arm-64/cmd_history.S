@@ -6460,7 +6460,12 @@ hs_take_write_locks:
     mov x2, x20
     bl SYM(hold_take)
     cbnz x0, .htwl_ret
-    cbz x21, .htwl_ret
+    cbnz x21, 4f
+    add x0, x19, #HX_SETUP          // the lease that br has next stays there as a file
+    bl SYM(file_lease_left)
+    mov x0, #0
+    b .htwl_ret
+4:
     mov x0, x20
     bl SYM(hold_drop)
     ldp x0, x1, [sp, #48]
@@ -7742,18 +7747,26 @@ FN(cmd_history)
     add sp, sp, #16
     cbnz x0, .ch_ret
     b .ch_not_mine
-95: cmp x20, #CMD_HISTORY_RESTORE
-    b.eq 10f
-    add x0, x19, #HX_SETUP           // it opens the database before it deletes anything
+95: add x0, x19, #HX_SETUP           // it opens the database before it deletes or looks for anything
     mov x1, sp
     bl SYM(file_lease_refused)
     add sp, sp, #16
-    cbnz x0, .ch_not_mine
+    cbz x0, 97f
+    mov w9, #1                      // of version 19, so it is there
+    str w9, [x19, #(HX_SETUP + SU_HAS_DB)]
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    bic x10, x10, #F_NO_DB          // that makes no difference here
+    str x10, [x9, #CTX_FLAGS]
+    add x0, x19, #HX_SETUP
+    bl SYM(file_change_refused)
+    b .ch_ret
+97: cmp x20, #CMD_HISTORY_RESTORE
+    b.eq 10f
     mov x0, x19
     bl hs_cmd_prune
     b .ch_ret
-10: add sp, sp, #16
-    mov x0, x19
+10: mov x0, x19
     bl hs_cmd_restore
     b .ch_ret
 

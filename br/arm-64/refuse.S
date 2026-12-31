@@ -139,8 +139,8 @@ END(open_refused_warned)
 
 // int64_t open_refused_disposition(void):
 // Classifies the current CLI command per beads_rust v0.7.6 src/main.rs::pending_merge_startup_disposition:
-//   0 (RF_DISP_SKIP)     = doctor, sync --merge, a mere plan of sync --reconcile-additive (sync_mode_opens_storage: br never looks for a merge
-//                          before that one), or no parsed CLI command
+//   0 (RF_DISP_SKIP)     = doctor, sync --merge, a mere plan of sync --reconcile-additive, sync --migrate-source-repo-path (sync_mode_opens_storage: br
+//                          never looks for a merge before those two), or no parsed CLI command
 //   1 (RF_DISP_REFUSE)   = mutating command (must refuse on unknown pending sync-merge state)
 //   2 (RF_DISP_READONLY) = read-only command (emits sync_merge_pending_unknown warning)
 FN(open_refused_disposition)
@@ -209,6 +209,10 @@ FN(open_refused_disposition)
     cbz x0, .rd_refuse
     b .rd_readonly
 10: mov x0, x20
+    mov w1, #OPT_MIGRATE_SOURCE_REPO_PATH
+    bl SYM(line_value)
+    cbnz x0, .rd_skip               // it opens the database by itself, much later
+    mov x0, x20
     mov w1, #OPT_RECONCILE_ADDITIVE
     bl SYM(line_value)
     cbz x0, .rd_readonly
@@ -635,6 +639,10 @@ FN(open_refused)
 90: // No Display prefix: prepend according to (how & REFUSE_KIND_MASK)
     mov x24, x22
     mov x25, x23
+    tbz x20, #8, 900f               // REFUSE_PLAIN
+    str xzr, [sp, #104]
+    b 15f
+900:
     and x9, x20, #REFUSE_KIND_MASK
     cmp x9, #REFUSE_KIND_CONFLICT
     b.eq 91f

@@ -20,6 +20,7 @@
 #define DDB_ODD_SPACE     2        /* bytes that are used twice, or lost and not counted: only sqlite3 looks at that */
 #define DDB_ODD_FREED     4        /* somebody only looks, and br's engine would give the unused pages of its copy back when it opens it */
 #define DDB_LOST          352      /* 1: its WAL is there and has no index, so br reads a copy */
+#define DDB_NONE          360      /* 1: the file is no database, and 2: it has no bytes. What is here is an empty page then */
 #define DDB_SAYS          368      /* STR: why the engine can't open it, for its schema. Nothing else is known of it then */
 #define DDB_SIZE          384
 

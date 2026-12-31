@@ -142,6 +142,7 @@
 #define JC_SALVAGE     0
 #define JC_RECORDS     1
 #define JC_READ        2
+#define JC_STRICT      3
 
 /* ---- IMPORT_PLAN: what an import changes in a database that is there. import.S decides, change_import in tables.S writes */
 #define IP_ROWS        0   /* IMPORT_ROW *, in the order of the file's lines */

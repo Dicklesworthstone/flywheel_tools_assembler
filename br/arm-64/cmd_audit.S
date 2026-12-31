@@ -1564,7 +1564,7 @@ au_enter:
 
     // Open tracker (no blanket policy refusal; audit commands don't load policy.yaml)
     add x0, x20, #AU_SETUP
-    bl SYM(setup_open_said)
+    bl SYM(setup_open_change)
     cbz x0, 2f
     cmn x0, #1
     b.ne .ae_ret
@@ -1578,7 +1578,12 @@ au_enter:
     bl SYM(error_not_initialized)
     b .ae_ret
 
-2:  // Record output flags after setup_open_base
+2:  bl SYM(setup_prefix_unusable)
+    cbz x0, 20f
+    add x0, x20, #AU_SETUP
+    bl SYM(setup_config_said)
+    b .ae_not_mine
+20: // Record output flags after setup_open_base
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]
     mov x11, #0

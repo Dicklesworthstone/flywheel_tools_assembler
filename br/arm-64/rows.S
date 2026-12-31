@@ -40,6 +40,7 @@
 #define COLUMNS 39
 
 BSS_SYM(rw_stop, 8, 3)              // 1: an import found settings that end the command, also if it asks again
+BSS_SYM(rw_policy_bad, 8, 3)        // 1: nothing was imported, since `br` refuses the policy before that
 
 // What the walks of rows_set share
 #define W_DB 0
@@ -1750,7 +1751,16 @@ rw_db:
 11: ADDR x9, SYM(rw_need_import)
     ldr x9, [x9]
     cbz x9, 06f
-    mov x0, #1                      // for that `br` loads the merged configuration, before it reads a line of the file
+    mov x0, x19                     // the policy is read when the tracker is opened: one that `br` refuses ends the command before the import
+    add x1, sp, #56
+    bl SYM(policy_load_quiet)
+    str xzr, [sp, #56]
+    cmp x0, #1
+    b.ne 056f
+    ADDR x9, SYM(rw_policy_bad)
+    str x0, [x9]
+    b 8f
+056: mov x0, #1                     // for that `br` loads the merged configuration, before it reads a line of the file
     bl SYM(setup_config_fault)
     cbnz x0, 8f
 06: mov x0, x19

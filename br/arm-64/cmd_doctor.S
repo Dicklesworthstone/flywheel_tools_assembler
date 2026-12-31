@@ -10369,78 +10369,363 @@ doc_has_parent_comp:
 9:  mov x0, #0
     ret
 
-// doc_check_sync_jsonl_path(x0=const STR* jsonl, x1=const STR* beads_dir, x2=DVEC* checks) -> 0 or NOT_MINE
-doc_check_sync_jsonl_path:
-    sub sp, sp, #(192 + STAT_STRUCT)
+// What br's validate_sync_path says of a path (sync/path.rs)
+#define VP_FINE 0
+#define VP_OUTSIDE 1                // VR_A the path, VR_B the folder
+#define VP_NAME 2                   // VR_A the path without "..", VR_B its extension
+#define VP_DOTS 3                   // VR_A the path
+#define VP_LINK 4                   // VR_A the link, VR_B where it leads
+#define VP_GONE 5                   // VR_A the path, VR_B why
+#define VP_ODD 6                    // VR_A the path of something that isn't a plain file
+#define VP_GIT 7                    // VR_A the path
+#define VR_A 0
+#define VR_B 16
+#define VR_SIZE 32
+
+// doc_in_beads(x0=const STR *path, x1=const STR *beads_dir, x2=const STR *canon_bd) -> 1 if it is spelled below one of the two
+.p2align 2
+doc_in_beads:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x2
+    ldp x2, x3, [x1]
+    ldp x0, x1, [x19]
+    bl doc_path_within_dir
+    cbnz x0, 9f
+    ldp x0, x1, [x19]
+    ldp x2, x3, [x20]
+    bl doc_path_within_dir
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// doc_link_leads(x0=const char *link, x1=STR *out) -> 0 or NOT_MINE: what it names, without "..", as the system finds it, or as it is spelled if nothing is there
+//   [sp, #32] STR, [sp, #48] STR the link, [sp, #64] its folder, [sp, #80] SBUF, [sp, #112] its text
+.p2align 2
+doc_link_leads:
+    sub sp, sp, #512
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl doc_c_len
+    stp x19, x0, [sp, #48]
+    add x0, sp, #48
+    add x1, sp, #64
+    bl doc_parent_dir
+    cbz x0, 8f
+    mov x0, x19
+    add x1, sp, #112
+    mov x2, #400
+    bl SYM(sys_readlink)
+    cmp x0, #0
+    b.le 8f
+    cmp x0, #400
+    b.hs 8f
+    str x0, [sp, #56]
+    add x0, sp, #80
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    ldrb w9, [sp, #112]
+    add x10, sp, #112
+    CMP_ABS x10, w9
+    b.eq 1f
+    add x0, sp, #80
+    ldp x1, x2, [sp, #64]
+    bl SYM(doc_sb_put)
+    add x0, sp, #80
+    mov w1, #'/'
+    bl SYM(doc_sb_byte)
+1:  add x0, sp, #80
+    add x1, sp, #112
+    ldr x2, [sp, #56]
+    bl SYM(doc_sb_put)
+    add x0, sp, #80
+    add x1, sp, #32
+    bl doc_sb_to_str
+    add x0, sp, #32
+    mov x1, x20
+    bl SYM(path_lexical)
+    cbz x0, 2f
+    ldp x9, x10, [sp, #32]
+    stp x9, x10, [x20]
+2:  ldr x0, [x20]
+    bl doc_stat_exists
+    cbz x0, 7f
+    ldr x0, [x20]
+    mov x1, x20
+    bl SYM(policy_canonical_path)
+    b 9f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #512
+    ret
+
+// doc_sync_path(x0=const STR *path, x1=const STR *beads_dir, x2=const STR *canon_bd, x3=VR_* out) -> VP_*, or NOT_MINE
+.p2align 2
+doc_sync_path:
+    sub sp, sp, #(176 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..63] canon_bd, [sp, #64..79] par, [sp, #80..95] canon_par
-    // [sp, #96..119] SBUF, [sp, #120..135] det STR, [sp, #136..151] msg STR, [sp, #152..167] a link's target, [sp, #192..] stat
+    // [sp, #48] the path without "..", [sp, #64] one of those above it, [sp, #80] where a link leads, [sp, #96] STR, [sp, #112] SBUF, [sp, #144] STR, [sp, #176] stat
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    ldp x9, x10, [x19]
+    stp x9, x10, [x22, #VR_A]
+    add x1, sp, #48
+    bl SYM(path_lexical)
+    cbnz x0, 3f
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [sp, #64]
+1:  add x0, sp, #64                 // a link in the tracker's folder that leads out of it
+    mov x1, x20
+    mov x2, x21
+    bl doc_in_beads
+    cbz x0, 2f
+    ldr x0, [sp, #64]
+    add x1, sp, #176
+    bl doc_lstat
+    tbnz x0, #63, 15f
+    add x9, sp, #176
+    DOC_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFLNK
+    b.ne 15f
+    ldr x0, [sp, #64]
+    add x1, sp, #80
+    bl doc_link_leads
+    cbnz x0, 8f
+    add x0, sp, #112
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #80]
+    bl SYM(doc_sb_put)
+    ldp x9, x10, [sp, #48]
+    ldr x11, [sp, #72]
+    add x1, x9, x11
+    sub x2, x10, x11
+    add x0, sp, #112
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    add x1, sp, #96
+    bl doc_sb_to_str
+    ldp x0, x1, [sp, #96]
+    ldp x2, x3, [x21]
+    bl doc_path_within_dir
+    cbnz x0, 15f
+    ldp x9, x10, [sp, #64]
+    stp x9, x10, [x22, #VR_A]
+    ldp x9, x10, [sp, #80]
+    stp x9, x10, [x22, #VR_B]
+    mov x0, #VP_LINK
+    b 9f
+15: ldp x9, x10, [sp, #64]
+    stp x9, x10, [sp, #144]
+    add x0, sp, #144
+    add x1, sp, #64
+    bl doc_parent_dir
+    cbnz x0, 1b
+
+2:  ldp x0, x1, [x19]
+    bl doc_has_parent_comp
+    cbz x0, 4f
+    add x0, sp, #48
+    mov x1, x20
+    mov x2, x21
+    bl doc_in_beads
+    cbnz x0, 4f
+3:  mov x0, #VP_DOTS
+    b 9f
+4:  ldr x0, [sp, #48]
+    bl doc_stat_exists
+    cbz x0, 5f
+    ldr x0, [sp, #48]
+    add x1, sp, #176
+    bl doc_lstat
+    tbnz x0, #63, 8f
+    add x9, sp, #176
+    DOC_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    mov x0, #VP_ODD
+    cmp w10, #S_IFREG
+    b.ne 9f
+    ldr x0, [sp, #48]
+    add x1, sp, #80
+    bl SYM(policy_canonical_path)
+    cbnz x0, 8f
+    b 6f
+5:  add x0, sp, #48
+    add x1, sp, #64
+    bl doc_parent_dir
+    cbz x0, 51f
+    ldr x0, [sp, #64]
+    bl doc_stat_exists
+    cbnz x0, 55f
+51: add x0, sp, #48                 // its folder isn't there: only the spelling counts
+    mov x1, x20
+    mov x2, x21
+    bl doc_in_beads
+    cbnz x0, 7f
+    ldr x0, [sp, #48]
+    add x1, sp, #176
+    bl doc_lstat
+    tbz x0, #63, 8f
+    add x1, x22, #VR_B
+    bl SYM(error_os)
+    cbnz x0, 8f
+    mov x0, #VP_GONE
+    b 9f
+55: ldr x0, [sp, #64]
+    add x1, sp, #80
+    bl SYM(file_canon_dir)
+    cbnz x0, 8f
+6:  ldp x0, x1, [sp, #80]
+    ldp x2, x3, [x21]
+    bl doc_path_within_dir
+    cbnz x0, 7f
+    ldp x9, x10, [x21]
+    stp x9, x10, [x22, #VR_B]
+    mov x0, #VP_OUTSIDE
+    b 9f
+7:  ldp x0, x1, [sp, #48]
+    add x2, x22, #VR_B
+    bl SYM(setup_name_end)
+    tbnz x0, #63, 9f
+    cbz x0, 9f
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [x22, #VR_A]
+    mov x0, #VP_NAME
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(176 + STAT_STRUCT)
+    ret
+
+// doc_says_path(x0=SBUF *, x1=VP_*, x2=const VR_*) -> 0 or NOT_MINE: br's words for one of them
+.p2align 2
+doc_says_path:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    cmp x20, #VP_NAME
+    b.eq 2f
+    ADDR x1, doc_s_vp_path
+    cmp x20, #VP_LINK
+    b.ne 05f
+    ADDR x1, doc_s_vp_link
+05: cmp x20, #VP_GONE
+    b.ne 1f
+    ADDR x1, doc_s_vp_gone
+1:  bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x21, #VR_A]
+    bl SYM(doc_sb_put)
+    ADDR x1, doc_s_vp_dots
+    cmp x20, #VP_DOTS
+    b.eq 3f
+    ADDR x1, doc_s_vp_odd
+    cmp x20, #VP_ODD
+    b.eq 3f
+    ADDR x1, doc_s_vp_git
+    cmp x20, #VP_GIT
+    b.eq 3f
+    ADDR x1, doc_s_vp_outside
+    cmp x20, #VP_OUTSIDE
+    b.eq 15f
+    cmp x20, #VP_GONE
+    b.ne 14f
+    mov x0, x19
+    ADDR x1, doc_s_quote_colon
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x21, #VR_B]
+    bl SYM(doc_sb_put)
+    b 7f
+14:
+    ADDR x1, doc_s_sjp_out2
+15: mov x0, x19
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x21, #VR_B]
+    bl SYM(doc_sb_put)
+    ADDR x1, doc_s_quote1
+    b 3f
+2:  ldp x0, x1, [x21, #VR_A]
+    add x2, sp, #48
+    bl SYM(setup_name_words)
+    cbnz x0, 8f
+    mov x0, x19
+    ldp x1, x2, [sp, #48]
+    bl SYM(doc_sb_put)
+    b 7f
+3:  mov x0, x19
+    bl SYM(doc_sb_put_c)
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// doc_check_sync_jsonl_path(x0=const STR* jsonl, x1=const STR* beads_dir, x2=DVEC* checks) -> 0 or NOT_MINE
+.p2align 2
+doc_check_sync_jsonl_path:
+    sub sp, sp, #(256 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64] canon_bd, [sp, #80] where it really is, [sp, #96] SBUF, [sp, #128] det, [sp, #144] msg, [sp, #160] VR_*, [sp, #192] and [sp, #208] STR,
+    // [sp, #256] stat
     mov x19, x0                     // jsonl
     mov x20, x1                     // beads_dir
     mov x21, x2                     // checks
-    mov x22, #0                     // 1: a folder, or a link that stays inside. 2: a link that leads out
 
     ldr x0, [x20]
-    add x1, sp, #48
-    bl SYM(file_canon_dir)
-    cbnz x0, 97f
-
-    // Must end with ".jsonl", and go up nowhere
-    ldp x0, x1, [x19]
-    ADDR x2, doc_s_dot_jsonl
-    bl doc_ends_with_c
-    cbz x0, 97f
-    ldp x0, x1, [x19]
-    bl doc_has_parent_comp
-    cbnz x0, 97f
-
-    ldr x0, [x19]
-    add x1, sp, #192
-    bl doc_lstat
-    tbnz x0, #63, 10f
-    add x9, sp, #192
-    DOC_LOAD_MODE w10, x9
-    and w10, w10, #S_IFMT
-    cmp w10, #S_IFREG
-    b.eq 20f
-    mov x22, #1
-    cmp w10, #S_IFDIR
-    b.eq 20f
-    cmp w10, #S_IFLNK
-    b.ne 97f
-    ldr x0, [x19]
-    add x1, sp, #152
-    bl SYM(policy_canonical_path)
-    cbnz x0, 97f                    // it leads nowhere
-    ldp x0, x1, [sp, #152]
-    ldp x2, x3, [sp, #48]
-    bl doc_path_within_dir
-    cbnz x0, 20f
-    mov x22, #2
-    b 20f
-
-10: cmn x0, #E_NOENT
-    b.ne 97f
-
-20: // Parent directory must canonicalize inside canon_bd
-    mov x0, x19
     add x1, sp, #64
-    bl doc_parent_dir
-    cbz x0, 97f
-    ldr x0, [sp, #64]
-    add x1, sp, #80
     bl SYM(file_canon_dir)
     cbnz x0, 97f
-    ldp x0, x1, [sp, #80]
-    ldp x2, x3, [sp, #48]
-    bl doc_path_within_dir
-    cbz x0, 97f
 
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #(160 + VR_A)]
+    cbz x10, 05f
+    add x9, x9, x10                 // one that ends with "..", or is just ".", has no name of its own, which br takes for a name that isn't UTF-8
+    ldrb w11, [x9, #-1]
+    cmp w11, #'.'
+    b.ne 05f
+    cmp x10, #1
+    b.eq 03f
+    ldrb w11, [x9, #-2]
+    cmp w11, #'.'
+    b.ne 05f
+    cmp x10, #2
+    b.eq 03f
+    ldrb w11, [x9, #-3]
+    CMP_SEP w11
+    b.ne 05f
+03:
     add x0, sp, #96
-    mov x1, #256
+    mov x1, #384
     bl SYM(doc_sb_init)
     add x0, sp, #96
     ADDR x1, doc_s_j_path
@@ -10448,77 +10733,314 @@ doc_check_sync_jsonl_path:
     add x0, sp, #96
     ldp x1, x2, [x19]
     bl SYM(doc_sb_jstr)
-    cmp x22, #1
-    b.eq 30f
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_utf8_rem
+    bl SYM(doc_sb_put_c)
+    ADDR x24, doc_s_sjp_utf8
+    mov x22, #2
+    b 39f
+05: ldp x0, x1, [x19]
+    bl SYM(setup_path_in_git)
+    cbz x0, 1f
+    add x0, sp, #96                 // a git folder comes before all else
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    mov x1, #VP_GIT
+    add x2, sp, #160
+    bl doc_says_path
+    add x0, sp, #96
+    add x1, sp, #192
+    bl doc_sb_to_str
+    add x0, sp, #96
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_git
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #192]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    add x1, sp, #144
+    bl doc_sb_to_str
+    add x0, sp, #96
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, doc_s_j_path
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_reason
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #192]
+    bl SYM(doc_sb_jstr)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_git_rem
+    bl SYM(doc_sb_put_c)
+    mov x22, #2
+    b 80f
+
+1:  // Is it outside? It is where the system finds it, or its folder; and if that isn't there either, where it is spelled
+    ldr x0, [x19]
+    bl doc_stat_exists
+    cbz x0, 2f
+    ldr x0, [x19]
+    add x1, sp, #80
+    bl SYM(policy_canonical_path)
+    cbnz x0, 97f
+    b 3f
+2:  ldp x9, x10, [x19]
+    stp x9, x10, [sp, #80]
+    mov x0, x19
+    add x1, sp, #192
+    bl doc_parent_dir
+    cbz x0, 3f
+    ldr x0, [sp, #192]
+    bl doc_stat_exists
+    cbz x0, 3f
+    ldr x0, [sp, #192]
+    add x1, sp, #80
+    bl SYM(file_canon_dir)
+    cbnz x0, 97f
+3:  ldp x0, x1, [sp, #80]           // the git folder may be where a link leads
+    bl SYM(setup_path_in_git)
+    cbnz x0, 97f
+    add x0, sp, #80
+    mov x1, x20
+    add x2, sp, #64
+    bl doc_in_beads
+    cbz x0, 40f
+
+    // ---- in the tracker's folder ----
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #64
+    add x3, sp, #160
+    bl doc_sync_path
+    tbnz x0, #63, 97f
+    cmp x0, #VP_GONE
+    b.eq 97f
+    mov x23, x0                     // VP_*
+    add x0, sp, #96
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, doc_s_j_path
+    cmp x23, #VP_LINK
+    b.ne 31f
+    ADDR x1, doc_s_sjp_symlink
+31: bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #(160 + VR_A)]
+    bl SYM(doc_sb_jstr)
+    cbnz x23, 32f
     add x0, sp, #96
     ADDR x1, doc_s_j_comma_bd
     bl SYM(doc_sb_put_c)
     add x0, sp, #96
     ldp x1, x2, [x20]
     bl SYM(doc_sb_jstr)
-    cbnz x22, 31f
+    ADDR x24, doc_s_sjp_ok_msg
+    mov x22, #0
+    b 39f
+32: mov x22, #2
+    cmp x23, #VP_ODD
+    b.ne 33f
     add x0, sp, #96
-    add x1, sp, #120
-    bl doc_sb_to_str
-    ADDR x9, doc_s_sjp_ok_msg
-    b 33f
-
-30: add x0, sp, #96
     ADDR x1, doc_s_sjp_nonreg_rem
     bl SYM(doc_sb_put_c)
+    ADDR x24, doc_s_sjp_nonreg
+    b 39f
+33: cmp x23, #VP_DOTS
+    b.ne 34f
     add x0, sp, #96
-    add x1, sp, #120
-    bl doc_sb_to_str
-    ADDR x9, doc_s_sjp_nonreg
-    b 33f
-
-31: add x0, sp, #96
-    ADDR x1, doc_s_sjp_external
+    ADDR x1, doc_s_sjp_dots_rem
+    bl SYM(doc_sb_put_c)
+    ADDR x24, doc_s_sjp_dots
+    b 39f
+34: ADDR x1, doc_s_sjp_ext
+    cmp x23, #VP_NAME
+    b.eq 35f
+    ADDR x1, doc_s_sjp_target
+    cmp x23, #VP_LINK
+    b.eq 35f
+    ADDR x1, doc_s_j_comma_bd
+35: add x0, sp, #96
     bl SYM(doc_sb_put_c)
     add x0, sp, #96
-    add x1, sp, #120
+    ldp x1, x2, [sp, #(160 + VR_B)]
+    bl SYM(doc_sb_jstr)
+    cmp x23, #VP_NAME
+    b.eq 36f
+    ADDR x1, doc_s_sjp_link_rem
+    ADDR x24, doc_s_sjp_link
+    cmp x23, #VP_LINK
+    b.eq 355f
+    ADDR x1, doc_s_sjp_away_rem
+    ADDR x24, doc_s_sjp_away
+    mov x22, #1
+355: add x0, sp, #96
+    bl SYM(doc_sb_put_c)
+    b 39f
+36: add x0, sp, #96
+    ADDR x1, doc_s_sjp_ext_rem
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    add x1, sp, #128
     bl doc_sb_to_str
     add x0, sp, #96
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_ext_msg
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #(160 + VR_B)]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    add x1, sp, #144
+    bl doc_sb_to_str
+    b 85f
+39: mov x0, x24
+    bl doc_c_len
+    stp x24, x0, [sp, #144]
+    b 80f
+
+40: // ---- outside, which `sync --allow-external-jsonl` might take ----
+    mov x22, #0
+    add x0, sp, #96
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, doc_s_sjp_bad
+    bl SYM(doc_sb_put_c)
+    ldp x9, x10, [x19]              // spelled as one of the tracker's own? One without a root stands in the current folder
+    stp x9, x10, [sp, #208]
+    ldrb w11, [x9]
+    CMP_ABS x9, w11
+    b.eq 405f
+    ADDR x0, doc_s_here
+    add x1, sp, #192
+    bl SYM(file_canon_dir)
+    cbnz x0, 97f
+    add x0, sp, #192
+    ldr x1, [x19]
+    add x2, sp, #208
+    bl doc_join_c
+405: add x0, sp, #208
+    mov x1, x20
+    add x2, sp, #64
+    bl doc_in_beads
+    cbnz x0, 41f
+    add x0, sp, #208
+    add x1, sp, #192
+    bl SYM(path_lexical)
+    cbnz x0, 42f
+    add x0, sp, #192
+    mov x1, x20
+    add x2, sp, #64
+    bl doc_in_beads
+    cbz x0, 42f
+41: mov x0, x19
+    mov x1, x20
+    add x2, sp, #64
+    add x3, sp, #160
+    bl doc_sync_path
+    tbnz x0, #63, 97f
+    cbz x0, 50f
+    mov x22, #2
+    mov x1, x0
+    add x0, sp, #96
+    add x2, sp, #160
+    bl doc_says_path
+    cbnz x0, 97f
+    b 50f
+42: ldp x0, x1, [x19]
+    ADDR x2, doc_s_dot_jsonl
+    bl doc_ends_with_c
+    ADDR x24, doc_s_sjp_x_name
+    cbz x0, 45f
+    ldp x0, x1, [x19]
+    bl doc_has_parent_comp
+    ADDR x24, doc_s_vp_dots + 1
+    cbnz x0, 46f
+    ldr x0, [x19]
+    add x1, sp, #256
+    bl doc_lstat
+    tbnz x0, #63, 50f
+    add x9, sp, #256
+    DOC_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.eq 50f
+    ADDR x24, doc_s_sjp_x_link
+    cmp w10, #S_IFLNK
+    b.eq 46f
+    ADDR x24, doc_s_sjp_x_odd
+    b 46f
+45: ldp x0, x1, [x19]               // a name for something unfinished may do
+    add x2, sp, #208
+    bl SYM(setup_name_end)
+    tbnz x0, #63, 97f
+46: mov x22, #2
+    ldp x0, x1, [x19]
+    add x2, sp, #192
+    bl SYM(setup_external_path)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #192]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    mov x1, x24
+    bl SYM(doc_sb_put_c)
+50: add x0, sp, #96
+    add x1, sp, #144
+    bl doc_sb_to_str
+    cbnz x22, 51f
+    ADDR x24, doc_s_sjp_x_ok
+    mov x0, x24
+    bl doc_c_len
+    stp x24, x0, [sp, #144]
+51: add x0, sp, #96
     mov x1, #384
     bl SYM(doc_sb_init)
     add x0, sp, #96
-    ADDR x1, doc_s_sjp_out1
+    ADDR x1, doc_s_j_path
     bl SYM(doc_sb_put_c)
     add x0, sp, #96
     ldp x1, x2, [x19]
-    bl SYM(doc_sb_put)
+    bl SYM(doc_sb_jstr)
     add x0, sp, #96
-    ADDR x1, doc_s_sjp_out2
+    ADDR x1, doc_s_j_comma_bd
     bl SYM(doc_sb_put_c)
     add x0, sp, #96
-    ldp x1, x2, [sp, #152]
-    bl SYM(doc_sb_put)
+    ldp x1, x2, [x20]
+    bl SYM(doc_sb_jstr)
     add x0, sp, #96
-    mov w1, #39
-    bl SYM(doc_sb_byte)
-    add x0, sp, #96
-    add x1, sp, #136
-    bl doc_sb_to_str
-    b 34f
+    ADDR x1, doc_s_sjp_external
+    bl SYM(doc_sb_put_c)
 
-33: mov x0, x9
-    bl doc_c_len
-    stp x9, x0, [sp, #136]
-34: mov x0, x21
+80: add x0, sp, #96
+    add x1, sp, #128
+    bl doc_sb_to_str
+85: mov x0, x21
     ADDR x1, doc_chk_sync_jpath
-    mov x9, #2
-    cmp x22, #0
-    csel x2, x9, xzr, ne
-    add x3, sp, #136
-    add x4, sp, #120
+    mov x2, x22
+    add x3, sp, #144
+    add x4, sp, #128
     bl SYM(doc_push_check_fid)
     mov x0, #0
     b 99f
 97: mov x0, #NOT_MINE
-99: ldp x21, x22, [sp, #32]
+99: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(192 + STAT_STRUCT)
+    add sp, sp, #(256 + STAT_STRUCT)
     ret
 
 // doc_check_sync_conflict_markers(x0=const STR* jsonl, x1=DVEC* checks)
@@ -16769,7 +17291,37 @@ doc_s_sjp_ok_msg:           .asciz "JSONL path is within sync allowlist"
 doc_s_sjp_nonreg:           .asciz "JSONL path is not a regular file"
 doc_s_sjp_nonreg_rem:       .asciz ",\"remediation\":\"Replace the path with a regular .jsonl file\""
 doc_s_sjp_external:         .asciz ",\"external\":true"
-doc_s_sjp_out1:             .asciz "Configured external JSONL path is invalid: Configuration error: Symlink '"
+doc_s_sjp_bad:              .asciz "Configured external JSONL path is invalid: Configuration error: "
+doc_s_sjp_x_ok:             .asciz "Configured external JSONL path is valid for sync I/O"
+doc_s_sjp_x_name:           .asciz " must be a .jsonl file"
+doc_s_sjp_x_link:           .asciz " must not be a symlink"
+doc_s_sjp_x_odd:            .asciz " must be a regular file"
+doc_s_sjp_git:              .asciz "JSONL path targets git internals: "
+doc_s_sjp_utf8:             .asciz "Invalid JSONL path (not valid UTF-8)"
+doc_s_sjp_utf8_rem:         .asciz ",\"remediation\":\"Ensure the path is valid UTF-8\""
+doc_s_sjp_reason:           .asciz ",\"reason\":"
+doc_s_sjp_git_rem:          .asciz ",\"remediation\":\"Move JSONL file inside .beads/ directory\""
+doc_s_sjp_dots:             .asciz "JSONL path contains traversal sequences"
+doc_s_sjp_dots_rem:         .asciz ",\"remediation\":\"Remove '..' sequences from path\""
+doc_s_sjp_ext:              .asciz ",\"extension\":"
+doc_s_sjp_ext_msg:          .asciz "JSONL path has disallowed extension: "
+doc_s_sjp_ext_rem:          .asciz ",\"remediation\":\"Use a .jsonl extension for JSONL files\""
+doc_s_sjp_symlink:          .asciz "\"symlink\":"
+doc_s_sjp_target:           .asciz ",\"target\":"
+doc_s_sjp_link:             .asciz "JSONL path is a symlink pointing outside .beads/"
+doc_s_sjp_link_rem:         .asciz ",\"remediation\":\"Remove symlink and use a regular file inside .beads/\""
+doc_s_sjp_away:             .asciz "JSONL path is outside .beads/ directory"
+doc_s_sjp_away_rem:         .asciz ",\"remediation\":\"Use --allow-external-jsonl flag or move JSONL inside .beads/\""
+doc_s_vp_path:              .asciz "Path '"
+doc_s_vp_link:              .asciz "Symlink '"
+doc_s_vp_dots:              .asciz "' contains traversal sequences"
+doc_s_vp_odd:               .asciz "' must be a regular file"
+doc_s_vp_git:               .asciz "' targets git internals - sync never accesses .git/ (safety invariant NGI-3)"
+doc_s_vp_outside:           .asciz "' is outside the beads directory '"
+doc_s_quote1:               .asciz "'"
+doc_s_quote_colon:          .asciz "': "
+doc_s_here:                 .asciz "."
+doc_s_vp_gone:              .asciz "Failed to canonicalize path '"
 doc_s_sjp_out2:             .asciz "' points outside beads directory to '"
 doc_s_cm_ok_msg:            .asciz "No merge conflict markers found"
 doc_s_cm_no_scan:           .asciz "Could not scan for conflict markers: "

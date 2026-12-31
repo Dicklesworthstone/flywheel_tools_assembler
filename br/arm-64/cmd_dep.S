@@ -123,8 +123,6 @@ dp_lit_mermaid:   .asciz "mermaid"
 dp_lit_json_w:    .asciz "json"
 dp_lit_toon_w:    .asciz "toon"
 dp_fld_type:      .asciz "type"
-dp_lit_ephemeral: .ascii "\"ephemeral\""
-dp_lit_wisp_key:  .ascii "\"wisp\""
 dp_lit_blocked:   .ascii "blocked"
 dp_lit_open:      .ascii "open"
 dp_lit_inprog:    .ascii "in_progress"
@@ -674,7 +672,6 @@ dp_resolve_id:
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     str x23, [sp, #48]
-    // [sp, #64..79] = STR file (for wisp check)
     mov x19, x0                     // dw
     mov x20, x1                     // raw
     mov x21, x2                     // idx_out
@@ -690,26 +687,7 @@ dp_resolve_id:
     cbz x22, 10f
     cmn x22, #1
     b.eq 95f
-    // Under --no-db, if issues.jsonl mentions "ephemeral" or "wisp", return NOT_MINE on error so wisps never mismatch
-    ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FLAGS]
-    tbz x9, #1, 5f                  // F_NO_DB
-    ldr x0, [x19, #(DW_SETUP + SU_JSONL)]
-    cbz x0, 5f
-    add x1, sp, #64
-    bl SYM(file_map)
-    cbnz x0, 5f
-    ldp x0, x1, [sp, #64]
-    ADDR x2, dp_lit_ephemeral
-    mov x3, #11
-    bl SYM(k_has)
-    cbnz x0, 95f
-    ldp x0, x1, [sp, #64]
-    ADDR x2, dp_lit_wisp_key
-    mov x3, #6
-    bl SYM(k_has)
-    cbnz x0, 95f
-5:  bl dp_clear_toon
+    bl dp_clear_toon
     mov x0, x22
     add x1, x19, #DW_RES
     bl SYM(id_emit_error)
@@ -1830,9 +1808,7 @@ dep_cmd_cycles:
     add x0, x19, #DW_SETUP
     bl dp_try_jsonl_err
     b .dcc_ret
-3:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
-    cbnz x9, .dcc_not_mine
-
+3:                                  // it needs no prefix, so it doesn't mind a bad one
     // Collect blocking & parent-child arcs
     str xzr, [sp, #248]             // 1 once ids without an issue have a place
     ldr x9, [x19, #(DW_SET + S_LOST)]
@@ -2701,7 +2677,10 @@ dep_cmd_list:
     add x0, x19, #DW_SETUP
     bl dp_try_jsonl_err
     b .dcl_ret
-5:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
+5:  add x0, x19, #DW_SETUP
+    bl SYM(config_refused)
+    cbnz x0, .dcl_ret
+    ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .dcl_not_mine
     add x0, x19, #DW_SET            // br asks the other projects before it looks for the id
     bl SYM(projects_links)
@@ -3663,7 +3642,10 @@ dep_cmd_tree:
     add x0, x19, #DW_SETUP
     bl dp_try_jsonl_err
     b .dct_ret
-7:  ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
+7:  add x0, x19, #DW_SETUP
+    bl SYM(config_refused)
+    cbnz x0, .dct_ret
+    ldr x9, [x19, #(DW_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .dct_not_mine
     add x0, x19, #DW_SET            // br asks the other projects before it looks for the id
     bl SYM(projects_links)

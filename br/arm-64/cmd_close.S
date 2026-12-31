@@ -1420,6 +1420,8 @@ cl_emit_nodb_pre_err:
     b.hs 95f
 
     // If beads.db exists beside --no-db, require it to be O_RDWR openable
+    bl SYM(setup_no_db)
+    cbz x0, 1f
     ldr w9, [x20, #SU_HAS_DB]
     cbz w9, 1f
     ldr x0, [x20, #SU_DB]
@@ -2479,6 +2481,79 @@ cl_str_eq_ci:
 9:  mov x0, #0
     ret
 
+// cl_pre_check(x0 = CL_CTX *ctx): what is wrong with the line itself, before any issue is looked at: CCX_PRE_ERR_F and _M. Without ids the one
+// touched last comes into CCX_RAW_IDS
+.p2align 2
+cl_pre_check:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #CCX_PRE_ERR_F]
+    cbnz x9, 9f
+    ldr x10, [x19, #CCX_FLAGS]
+    tbnz x10, #CLB_IS_REOPEN, 4f
+    // 0a. --bypass-policy without non-blank --bypass-reason
+    tbz x10, #CLB_BYPASS, 1f
+    tbnz x10, #CLB_BYPASS_RSN, 2f
+    ADDR x9, cl_f_bypass_rsn
+    str x9, [x19, #CCX_PRE_ERR_F]
+    ADDR x9, cl_e_byp_need_r
+    mov x10, #cl_e_byp_need_r_len
+    b 8f
+1:  // 0b. non-blank --bypass-reason without --bypass-policy
+    tbz x10, #CLB_BYPASS_RSN, 2f
+    ADDR x9, cl_f_bypass_pol
+    str x9, [x19, #CCX_PRE_ERR_F]
+    ADDR x9, cl_e_byp_need_p
+    mov x10, #cl_e_byp_need_p_len
+    b 8f
+2:  // 0c. --suggest-next with > 1 ID
+    tbz x10, #CLB_NEXT, 4f
+    ldr x9, [x19, #CCX_LINE]
+    ldr w9, [x9, #L_NWORDS]
+    cmp w9, #1
+    b.ls 4f
+    ADDR x9, cl_f_suggest
+    str x9, [x19, #CCX_PRE_ERR_F]
+    ADDR x9, cl_e_next_one
+    mov x10, #cl_e_next_one_len
+    b 8f
+4:  // 0d. Positional IDs or id-less (last-touched)
+    ldr x9, [x19, #CCX_LINE]
+    ldr w9, [x9, #L_NWORDS]
+    cbnz w9, 9f
+    mov x0, x19
+    bl cl_check_idless
+    b 9f
+8:  stp x9, x10, [x19, #CCX_PRE_ERR_M]
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// cl_own(x0 = SETUP *, x1 = CL_CTX *) -> 0, a status with br's error said, or NOT_MINE (setup_words)
+.p2align 2
+cl_own:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    ldr x1, [x19, #CCX_LINE]
+    add x2, x19, #CCX_ACTOR
+    bl SYM(write_actor)
+    cbnz x0, 8f
+    mov x0, x19
+    bl cl_pre_check
+    ldr x0, [x19, #CCX_PRE_ERR_F]
+    cbz x0, 9f
+    ldp x1, x2, [x19, #CCX_PRE_ERR_M]
+    bl SYM(error_validation)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // cl_open_setup(x0 = CL_CTX *ctx) -> 0 or NOT_MINE.
 // Calls setup_open first to preserve all standard faults; if policy_setup_compat refused a valid policy.yaml,
 // falls back to setup_open_base and checks routes.jsonl has no external targets (or id-less with routes).
@@ -2494,6 +2569,9 @@ cl_open_setup:
     // [sp, #88..103] = STR target_dir
     // [sp, #104]     = u64 is_local
     mov x19, x0
+    ADDR x0, cl_own
+    mov x1, x19
+    bl SYM(setup_words)
     ldr x0, [x19, #CCX_SETUP]
     bl SYM(setup_open)
     cbz x0, 80f
@@ -5112,40 +5190,12 @@ FN(cmd_close)
     cbnz x0, .cc_not_mine
 
     // ---- Step 0 validation (precedence matches lib.rt::closing!) ----
-    // 0a. --bypass-policy without non-blank --bypass-reason
-    tbz x22, #CLB_BYPASS, 16f
-    tbnz x22, #CLB_BYPASS_RSN, 17f
-    ADDR x9, cl_f_bypass_rsn
-    str x9, [x19, #CCX_PRE_ERR_F]
-    ADDR x9, cl_e_byp_need_r
-    mov x10, #cl_e_byp_need_r_len
-    stp x9, x10, [x19, #CCX_PRE_ERR_M]
-    b 25f
-16: // 0b. non-blank --bypass-reason without --bypass-policy
-    tbz x22, #CLB_BYPASS_RSN, 17f
-    ADDR x9, cl_f_bypass_pol
-    str x9, [x19, #CCX_PRE_ERR_F]
-    ADDR x9, cl_e_byp_need_p
-    mov x10, #cl_e_byp_need_p_len
-    stp x9, x10, [x19, #CCX_PRE_ERR_M]
-    b 25f
-17: // 0c. --suggest-next with > 1 ID
-    ldr w23, [x20, #L_NWORDS]
-    tbz x22, #CLB_NEXT, 18f
-    cmp w23, #1
-    b.ls 18f
-    ADDR x9, cl_f_suggest
-    str x9, [x19, #CCX_PRE_ERR_F]
-    ADDR x9, cl_e_next_one
-    mov x10, #cl_e_next_one_len
-    stp x9, x10, [x19, #CCX_PRE_ERR_M]
-    b 25f
-
-18: // 0d. Positional IDs or id-less (last-touched)
-    cbnz w23, 19f
     mov x0, x19
-    bl cl_check_idless
-    b 25f
+    bl cl_pre_check
+    ldr x9, [x19, #CCX_PRE_ERR_F]
+    cbnz x9, 25f
+    ldr w23, [x20, #L_NWORDS]
+    cbz w23, 25f
 19: lsl x0, x23, #4
     bl SYM(arena_alloc)
     stp x0, x23, [x19, #CCX_RAW_IDS]
@@ -5167,8 +5217,8 @@ FN(cmd_close)
 25: // Step-0 error in --no-db mode runs under HOLD_TWO (before HOLD_JSONL).
     ldr x9, [x19, #CCX_PRE_ERR_F]
     cbz x9, 254f
-    ldr x10, [x19, #CCX_FLAGS]
-    tbz x10, #CLB_IS_NO_DB, 255f
+    bl SYM(setup_words_early)
+    cbz x0, 255f
     mov x0, x19
     bl cl_emit_nodb_pre_err
     b .cc_ret
@@ -5926,8 +5976,8 @@ FN(cmd_reopen)
 15: // Step-0 error in --no-db mode runs under HOLD_TWO (before HOLD_JSONL).
     ldr x9, [x19, #CCX_PRE_ERR_F]
     cbz x9, 154f
-    ldr x10, [x19, #CCX_FLAGS]
-    tbz x10, #CLB_IS_NO_DB, 155f
+    bl SYM(setup_words_early)
+    cbz x0, 155f
     mov x0, x19
     bl cl_emit_nodb_pre_err
     b .cr_ret

@@ -465,7 +465,13 @@ en_lease:
     mov x9, #2
 6:  str x9, [x19, #(ENG_LEASE + OL_HELD)]
     b 9f
-7:  bl en_new
+7:  cmn x0, #E_ACCES
+    b.ne 71f
+    str xzr, [x19, #(ENG_LEASE + OL_HELD)]      // only its name can be read: nobody knows
+    mov x9, #-1
+    str x9, [x19, #(ENG_LEASE + OL_AGE_S)]
+    b 9f
+71: bl en_new
     str x0, [x19, #(ENG_LEASE + OL_AGE_S)]
 9:  ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]

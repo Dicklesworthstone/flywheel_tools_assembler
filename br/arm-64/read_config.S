@@ -1812,9 +1812,24 @@ rc_probe_db:
     stp x11, x12, [x0, #SU_DB]
     mov w9, #1
     str w9, [x0, #SU_HAS_DB]
+    str x0, [sp, #32]
     bl SYM(file_unread)
     tbnz x0, #63, 9f
     cbnz x0, 03f
+    ldr x0, [sp, #32]
+    add x1, sp, #48
+    bl SYM(file_lease_refused)
+    cmp x0, #1
+    b.ne 06f
+    ldr x0, [sp, #32]
+    add x1, sp, #48
+    bl SYM(file_db_shut)            // it opens its copy to write in there, and the copy of one that nobody may write is like that too
+    cbnz x0, 03f
+    mov w10, #1
+    str w10, [x19, #RC_FORCED_RO]
+    add x0, x19, #RC_SETUP
+    bl SYM(read_watch)
+    b 02f
 06:
     ldr x9, [x19, #(RC_SETUP + SU_DB + 8)]
     cbz x9, 02f

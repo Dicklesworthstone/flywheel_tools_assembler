@@ -80,7 +80,8 @@
 #define MR_SIG           720    // uint8_t[32]: SHA-256 of canonical sync_equals byte stream
 #define MR_NOTE          752    // STR (16): merge note text
 #define MR_ORIG_ID       768    // STR (16): original ID before collision rekey
-#define MR_SIZE          784
+#define MR_UNREAD        784    // u64: an ephemeral row with a date that can't be read, see mg_hyd_date_in
+#define MR_SIZE          800
 
 // MR_FLAGS bits
 #define MF_FROM_DB       1      // hydrated from DB
@@ -173,6 +174,7 @@
 #define MC_CERTS         880    // M_VEC of M_KV (24)
 #define MC_WHOLE_IDS     904    // M_VEC of STR (24)
 #define MC_COLL_IDS      928    // M_VEC of STR (24)
+#define MC_EPH_REFS      952    // M_VEC of M_KV (24): of the ephemeral ones that have one, the ID and the external_ref
 #define MC_SIZE          1024
 
 // Schema-19 extra rootpages needed for direct pager writes (events, close_metadata, dirty_issues, deps, comments)
@@ -239,6 +241,7 @@
 #define RC_COLL_RENS     432    // M_VEC of M_KV (24)
 #define RC_EXIST_EH      456    // M_VEC of M_KV (24)
 #define RC_RAW_LINES     480    // M_VEC of M_KV (24): raw JSONL (id, trimmed_line) for jsonl_row_hashes
+#define RC_LINE          504    // u64: the number of the line that is read
 #define RC_SIZE          512
 
 // R_ACT (64 bytes): one planned non-ephemeral JSONL row in sync --reconcile
@@ -247,6 +250,7 @@
 #define RA_TARGET_ID     16     // STR (16)
 #define RA_KIND          32     // u64: 0=Create, 1=Update, 2=SkipEqual, 3=SkipOlder, 4=SkipTombstone
 #define RA_CHASH         40     // STR (16)
+#define RA_LINE          56     // u64: the line's number in the file, from 1
 #define RA_SIZE          64
 
 // W_CHUNK (80 bytes): one chunk in JsonlMerkleWitness
@@ -1093,7 +1097,12 @@ TEXT
 
 .p2align 2
 mg_memzero:
-    cbz x1, 2f
+3:  cmp x1, #16
+    b.lo 4f
+    stp xzr, xzr, [x0], #16
+    sub x1, x1, #16
+    b 3b
+4:  cbz x1, 2f
 1:  strb wzr, [x0], #1
     sub x1, x1, #1
     cbnz x1, 1b
@@ -1102,7 +1111,13 @@ mg_memzero:
 // mg_memcpy(x0=dst, x1=src, x2=n) -> x0=dst+n
 .p2align 2
 mg_memcpy:
-    cbz x2, 2f
+3:  cmp x2, #8
+    b.lo 4f
+    ldr x9, [x1], #8
+    str x9, [x0], #8
+    sub x2, x2, #8
+    b 3b
+4:  cbz x2, 2f
 1:  ldrb w9, [x1], #1
     strb w9, [x0], #1
     sub x2, x2, #1
@@ -1827,14 +1842,12 @@ mg_content_hash:
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..71]: M_BUF (24)
     // [sp, #72..87]: STR prio_digits
     // [sp, #88..119]: raw sha256 (32)
     mov x19, x0                     // iss
     mov x20, x1                     // hex_out
-    add x21, sp, #48
-    stp xzr, xzr, [x21]
-    str xzr, [x21, #16]
+    ADDR x21, mg_hash_buf           // the same room for each issue
+    str xzr, [x21, #MB_N]
 
     // 1. title, description, design, acceptance_criteria, notes, status
     mov x0, x21
@@ -2044,6 +2057,82 @@ mg_cmt_union_cmp:
 1:  mov x0, #-1
     b 9f
 2:  mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// mg_whole_diff(x0 = M_REC *a, x1 = M_REC *b) -> 0 if every field is the same, 1 if one surely isn't, 2 if that can't be said here. Not looked
+// at: content_hash
+.p2align 2
+mg_whole_diff:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl mg_compute_sig
+    mov x0, x20
+    bl mg_compute_sig
+    ldr x9, [x19, #I_CREATED_SEC]
+    ldr x10, [x20, #I_CREATED_SEC]
+    cmp x9, x10
+    b.ne 7f
+    ldr x9, [x19, #I_UPDATED_SEC]
+    ldr x10, [x20, #I_UPDATED_SEC]
+    cmp x9, x10
+    b.ne 7f
+    ldr x9, [x19, #I_CREATED_NS]            // and that of the update
+    ldr x10, [x20, #I_CREATED_NS]
+    cmp x9, x10
+    b.ne 7f
+    ldr x9, [x19, #MR_COMP_SET]
+    ldr x10, [x20, #MR_COMP_SET]
+    cmp x9, x10
+    b.ne 7f
+    mov x1, #0
+1:  add x2, x19, x1
+    add x3, x20, x1
+    ldr x9, [x2, #MR_SIG]
+    ldr x10, [x3, #MR_SIG]
+    cmp x9, x10
+    b.ne 7f
+    add x1, x1, #8
+    cmp x1, #32
+    b.ne 1b
+    // What the signature leaves out, or counts without its order
+    ldr x9, [x19, #I_BYPASS]
+    ldr x10, [x20, #I_BYPASS]
+    orr x9, x9, x10
+    ldr x10, [x19, #MR_BYPASS]
+    orr x9, x9, x10
+    ldr x10, [x20, #MR_BYPASS]
+    orr x9, x9, x10
+    ldr x10, [x19, #(MR_BY_REASON + 8)]
+    orr x9, x9, x10
+    ldr x10, [x20, #(MR_BY_REASON + 8)]
+    orr x9, x9, x10
+    ldr x10, [x19, #(MR_BY_GATES + 8)]
+    orr x9, x9, x10
+    ldr x10, [x20, #(MR_BY_GATES + 8)]
+    orr x9, x9, x10
+    ldr x10, [x19, #(I_SOURCE_REPO_PATH + 8)]
+    orr x9, x9, x10
+    ldr x10, [x20, #(I_SOURCE_REPO_PATH + 8)]
+    orr x9, x9, x10
+    ldr w10, [x19, #I_NCOMMENTS]            // their numbers
+    orr x9, x9, x10
+    cbnz x9, 8f
+    ldr w9, [x19, #I_NLABELS]
+    cmp w9, #1
+    b.hi 8f
+    ldr w9, [x19, #I_NDEPS]
+    cmp w9, #1
+    b.hi 8f
+    mov x0, #0
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #2
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -2463,6 +2552,7 @@ mg_clone_rec:
 #define MX_FEW     16
 BSS_SYM(mg_x, (MX_SIZE * MX_PLACES), 3)
 BSS_SYM(mg_x_next, 8, 3)
+BSS_SYM(mg_hash_buf, 24, 3)
 TEXT
 
 // mg_x_forget(x0=address of an array, or 0 for all): leaf
@@ -4237,6 +4327,7 @@ mg_normalize_for_nodb:
 #define HC_DEPS     48      // M_VEC of DEP
 #define HC_CMTS     72      // M_VEC of COMMENT
 #define HC_MC       96      // M_CTX *
+#define HC_KEEPS    104     // 1: an ephemeral row that can't be read stays, marked
 #define HC_SIZE     112
 
 // mg_hyd_dv_str(x0=const DB_VAL *v, x1=STR *dst): if TEXT, dup into dst
@@ -4280,6 +4371,31 @@ mg_hyd_dv_date:
     ldp x29, x30, [sp], #64
     ret
 
+// mg_hyd_date_in(x0, x1, x2 as mg_hyd_dv_date, x3 = its M_REC *, x4 = 1: an ephemeral one may have a date that can't be read) -> 0 or NOT_MINE
+.p2align 2
+mg_hyd_date_in:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x2, x3, [sp, #16]
+    str x4, [sp, #32]
+    bl mg_hyd_dv_date
+    cbz x0, 9f
+    ldr x9, [sp, #32]
+    cbz x9, 9f
+    ldp x2, x3, [sp, #16]
+    ldr w9, [x3, #I_BITS]
+    mov w10, #IB_WISP
+    tst w9, w10
+    b.eq 9f
+    mov x9, #1
+    str x9, [x3, #MR_UNREAD]
+    mov x0, #0
+    cbz x2, 9f
+    str xzr, [x2]
+    str wzr, [x2, #8]
+9:  ldp x29, x30, [sp], #48
+    ret
+
 .p2align 2
 mg_hyd_issue_cb:
     sub sp, sp, #1024
@@ -4321,7 +4437,24 @@ mg_hyd_issue_cb:
     ldp x0, x1, [sp, #(80 + DV_PTR)]
     mov x2, x21
     bl mg_str_dup
-    mov x0, #0
+    ldr x9, [x20, #HC_MC]           // the merge's own rows: two issues can't have the same external_ref
+    add x10, x9, #MC_EPH_IDS
+    ldr x11, [x20, #HC_EPH]
+    cmp x10, x11
+    b.ne 21f
+    ldr x10, [sp, #(80 + 21 * DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 21f
+    add x0, x9, #MC_EPH_REFS
+    mov x1, #MKV_SIZE
+    bl mg_vec_push
+    ldp x9, x10, [x21]
+    stp x9, x10, [x0, #MKV_K]
+    add x2, x0, #MKV_V
+    ldr x0, [sp, #(80 + 21 * DV_SIZE + DV_PTR)]
+    ldr x1, [sp, #(80 + 21 * DV_SIZE + DV_PTR + 8)]
+    bl mg_str_dup
+21: mov x0, #0
     b 10f
 3:  mov x0, #MR_SIZE
     bl SYM(arena_alloc)
@@ -4396,7 +4529,9 @@ mg_hyd_issue_cb:
     add x0, sp, #(80 + 13 * DV_SIZE)
     add x1, x21, #I_CREATED_AT
     add x2, sp, #56
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     ldr x9, [sp, #56]
     ldr w10, [sp, #64]
@@ -4412,7 +4547,9 @@ mg_hyd_issue_cb:
     add x0, sp, #(80 + 15 * DV_SIZE)
     add x1, x21, #I_UPDATED_AT
     add x2, sp, #56
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     ldr x9, [sp, #56]
     ldr w10, [sp, #64]
@@ -4422,7 +4559,9 @@ mg_hyd_issue_cb:
     add x0, sp, #(80 + 16 * DV_SIZE)
     add x1, x21, #I_CLOSED_AT
     mov x2, #0
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     add x0, sp, #(80 + 17 * DV_SIZE)
     add x1, x21, #I_CLOSE_REASON
@@ -4433,12 +4572,16 @@ mg_hyd_issue_cb:
     add x0, sp, #(80 + 19 * DV_SIZE)
     add x1, x21, #I_DUE_AT
     mov x2, #0
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     add x0, sp, #(80 + 20 * DV_SIZE)
     add x1, x21, #I_DEFER_UNTIL
     mov x2, #0
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     add x0, sp, #(80 + 21 * DV_SIZE)
     add x1, x21, #I_EXTERNAL_REF
@@ -4452,7 +4595,9 @@ mg_hyd_issue_cb:
     add x0, sp, #(80 + 24 * DV_SIZE)
     add x1, x21, #I_DELETED_AT
     mov x2, #0
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     add x0, sp, #(80 + 25 * DV_SIZE)
     add x1, x21, #I_DELETED_BY
@@ -4475,7 +4620,9 @@ mg_hyd_issue_cb:
     add x0, sp, #(80 + 29 * DV_SIZE)
     add x1, x21, #I_COMPACTED_AT
     mov x2, #0
-    bl mg_hyd_dv_date
+    mov x3, x21
+    ldr x4, [x20, #HC_KEEPS]
+    bl mg_hyd_date_in
     cbnz x0, 9f
     add x0, sp, #(80 + 30 * DV_SIZE)
     add x1, x21, #I_COMPACTED_AT_COMMIT
@@ -4947,6 +5094,7 @@ mg_join:
     ret
 
 // mg_hydrate_db(x0=M_CTX *mc, x1=DB *db, x2=M_VEC *left_out, x3=M_VEC *eph_out) -> 0 or NOT_MINE
+// x3 = 0: the ephemeral ones among the others. 1: the same, and one with a date that can't be read is there with MR_UNREAD: br reads it only if a line means it
 .p2align 2
 mg_hydrate_db:
     sub sp, sp, #240
@@ -4969,7 +5117,11 @@ mg_hydrate_db:
     bl mg_memzero
     str x20, [x23, #HC_DB]
     str x21, [x23, #HC_LEFT]
-    str x22, [x23, #HC_EPH]
+    cmp x22, #1
+    b.ne 01f
+    str x22, [x23, #HC_KEEPS]
+    mov x22, #0
+01: str x22, [x23, #HC_EPH]
     str x19, [x23, #HC_MC]
 
     // 1. Walk issues
@@ -7355,6 +7507,21 @@ mg_validate_unstored:
     bl mg_strvec_add_uniq
 15: add x22, x22, #1
     b 1b
+
+2:  // And those of ephemeral issues that the merge leaves alone
+    ldr x24, [x19, #(MC_EPH_REFS + MV_P)]
+    ldr x25, [x19, #(MC_EPH_REFS + MV_P + 8)]
+16: cbz x25, 2f
+    add x0, x19, #MC_FINAL_ROWS
+    mov x1, x24
+    bl mg_find_rec
+    cbnz x0, 17f
+    add x0, sp, #96
+    add x1, x24, #MKV_V
+    bl mg_strvec_add_uniq
+17: add x24, x24, #MKV_SIZE
+    sub x25, x25, #1
+    b 16b
 
 2:  // Check changed non-deleted rows in sorted ID order
     mov x22, #0
@@ -10062,11 +10229,15 @@ mg_apply_and_commit:
     mov x1, #IW_SIZE
     bl mg_vec_push
     mov x24, x0                     // IMPORT_ROW *iw
-    // IW_KIND: IW_IN_PLACE if ID existed in MC_ORIG_LEFT, else IW_NEW
+    // IW_KIND: IW_IN_PLACE if ID existed in MC_ORIG_LEFT or as an ephemeral issue, else IW_NEW
     add x0, x19, #MC_ORIG_LEFT
     mov x1, x23
     bl mg_find_rec
-    cmp x0, #0
+    cbnz x0, 421f
+    add x0, x19, #MC_EPH_IDS
+    mov x1, x23
+    bl mg_strvec_has
+421: cmp x0, #0
     mov w9, #IW_NEW
     mov w10, #IW_IN_PLACE
     csel w9, w10, w9, ne
@@ -11218,7 +11389,11 @@ mg_run_merge:
     // 2. Discover tracker via setup_open (refuses policy.yaml/routes.jsonl safely)
     add x0, x19, #MC_SETUP
     bl SYM(setup_open)
-    cbnz x0, .Lmm_nm
+    cbz x0, 20f
+    add x0, x19, #MC_SETUP
+    bl SYM(file_change_refused)
+    b .Lmm_ret
+20:
     bl SYM(setup_no_db)
     cbz x0, 21f
     mov x9, #1
@@ -11239,6 +11414,17 @@ mg_run_merge:
     // - unusable prefix
     ldr x9, [x19, #(MC_SETUP + SU_BAD_PREFIX)]
     cbnz x9, .Lmm_nm
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 22f
+    add x0, x19, #MC_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database)
+    cbz x0, 22f
+    add x0, x19, #MC_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database_says)
+    b .Lmm_ret
+22:
     // - issues.jsonl must not be a symlink or non-regular file if it exists
     mov x0, #AT_FDCWD
     ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
@@ -11277,7 +11463,15 @@ mg_run_merge:
     cmp w10, #MG_S_IFREG
     b.ne .Lmm_nm
     ldr x10, [sp, #(112 + STAT_SIZE_OFF)]
-    cbz x10, .Lmm_nm
+    cbnz x10, 24f
+    add x0, x19, #MC_SETUP          // one of 0 bytes gets its tables, and nothing is imported
+    bl SYM(db_file_empty)
+    cmp x0, #1
+    b.ne .Lmm_nm
+    add x0, x19, #MC_SETUP
+    bl SYM(pending_fresh)
+    cbnz x0, .Lmm_nm
+24:
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x20, x0
@@ -11696,11 +11890,30 @@ mg_run_merge:
     ldr x11, [x19, #(MC_RIGHT + MV_N)]
     cmp x10, x11
     b.ne 63f
-621: cbz x10, .Lmm_nm
+621: cbz x10, 622f
     ldr x11, [x9], #8
     ldr x11, [x11, #MR_CHASH]
     sub x10, x10, #1
     cbz x11, 621b
+    b 63f
+622: ldr x20, [x19, #(MC_LEFT + MV_P)]
+    ldr x21, [x19, #(MC_LEFT + MV_N)]
+    mov x22, #0                             // 2 with a pair that nobody can judge here
+623: cbz x21, 624f
+    add x0, x19, #MC_RIGHT
+    ldr x1, [x20]
+    bl mg_find_rec
+    cbz x0, 63f
+    mov x1, x0
+    ldr x0, [x20], #8
+    sub x21, x21, #1
+    bl mg_whole_diff
+    cmp x0, #1
+    b.eq 63f
+    orr x22, x22, x0
+    b 623b
+624: cbz x22, 7f
+    b .Lmm_nm
 63: ADDR x0, mg_err_miss_base
     mov x1, #mg_err_miss_base_len
     bl SYM(error_sync_conflict)
@@ -14192,6 +14405,21 @@ mg_run_reconcile:
     mov x1, x20
     bl mg_rec_setup_fallback
     cbnz x0, .Lmrr_ret
+    ldr x9, [x20, #RC_DRY_RUN]      // a plan looks, and takes no lock but the lease. Without that one it asks for the others, as every command that looks
+    cbz x9, 104f
+    add x0, x19, #MC_SETUP
+    add x1, sp, #96
+    bl SYM(file_lease_refused)
+    cmp x0, #1
+    b.ne 104f
+    add x0, x19, #MC_SETUP
+    mov x1, #CMD_LIST
+    ADDR x9, SYM(g_ctx)
+    ldr x2, [x9, #CTX_FLAGS]
+    mov x3, #0
+    bl SYM(file_setup_fault)
+    cbnz x0, .Lmrr_nm               // br's words are kept
+104:
     // Fallback succeeded; skip setup_no_db/setup_retention_days (not populated by setup_open_base)
     add x0, x19, #MC_SETUP
     bl SYM(policy_sync)
@@ -14212,7 +14440,17 @@ mg_run_reconcile:
     bl SYM(setup_retention_days)
     str x0, [x19, #MC_HAS_RET]
 
-115: // Resolve canonical absolute path of issues.jsonl
+115: ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, 116f
+    add x0, x19, #MC_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database)
+    cbz x0, 116f
+    add x0, x19, #MC_SETUP
+    mov x1, #0
+    bl SYM(wal_not_database_says)
+    b .Lmrr_ret
+116: // Resolve canonical absolute path of issues.jsonl
     add x0, x19, #MC_SETUP
     add x1, x20, #RC_ABS_JSONL
     bl SYM(jsonl_full_path)
@@ -14298,6 +14536,9 @@ mg_run_reconcile:
     tbnz x0, #63, 142f
     ldr x9, [sp, #(224 + STAT_SIZE_OFF)]
     cbnz x9, 142f
+    add x0, x19, #MC_SETUP
+    bl SYM(wal_check_no_header)     // what is committed stands in the log of this empty file
+    cbnz x0, .Lmrr_nm               // br's words are kept
     ldr w10, [x19, #(MC_SETUP + SU_HAS_JSONL)]
     cbz w10, 1415f
     // the file is there, too: br reconciles it into its new, empty tables, also with --dry-run
@@ -14638,7 +14879,7 @@ mg_run_reconcile:
     mov x0, x19
     ldr x1, [x19, #MC_DB]
     add x2, x19, #MC_LEFT
-    add x3, x19, #MC_EPH_IDS
+    mov x3, #1                      // a line's issue is looked for among all, also those that no file has
     bl mg_hydrate_db
     cbnz x0, .Lmrr_nm
     ldr x0, [x19, #MC_DB]
@@ -14734,14 +14975,7 @@ mg_run_reconcile:
     add x1, x20, #RC_ABS_JSONL
     ldr x9, [x20, #RC_IS_ALONE]
     cbnz x9, 362f                   // that import has been made already
-    ldr x9, [x20, #RC_DRY_RUN]
-    cbnz x9, 361f
-    mov x2, #JE_CHECK
-    bl SYM(error_jsonl)
-    tbnz x0, #63, .Lmrr_nm
-    cbnz x0, .Lmrr_ret
-    b 362f
-361: mov x0, #SG_SIZE                // a plan looks at each line by itself: links and comments only when they are stored
+    mov x0, #SG_SIZE                // a plan looks at each line by itself: links and comments only when they are stored (mg_rec_lines_ok)
     bl SYM(arena_alloc)
     mov x1, x0
     add x0, x19, #MC_JSONL_RAW
@@ -14757,6 +14991,9 @@ mg_run_reconcile:
 37: cmp x24, x23
     b.hs 4f
     mov x25, x24                    // line start
+    ldr x9, [x20, #RC_LINE]
+    add x9, x9, #1
+    str x9, [x20, #RC_LINE]
 371: cmp x24, x23
     b.hs 372f
     ldrb w9, [x24]
@@ -14819,6 +15056,8 @@ mg_run_reconcile:
     mov x1, #RA_SIZE
     bl mg_vec_push
     str x27, [x0, #RA_REC]
+    ldr x9, [x20, #RC_LINE]
+    str x9, [x0, #RA_LINE]
     ldr x9, [x27, #MR_CHASH]
     ldr x10, [x27, #(MR_CHASH + 8)]
     stp x9, x10, [x0, #RA_CHASH]
@@ -14967,6 +15206,8 @@ mg_run_reconcile:
     b 48f
 
 46: // Matched existing DB row x26 -> target_id = x26->I_ID
+    ldr x9, [x26, #MR_UNREAD]
+    cbnz x9, .Lmrr_nm
     ldp x9, x10, [x26, #I_ID]
     stp x9, x10, [x24, #RA_TARGET_ID]
     // If incoming_id != target_id -> record collision rename!
@@ -15056,6 +15297,13 @@ mg_run_reconcile:
 51: cmp x23, x22
     b.hs 52f
     ldr x24, [x21, x23, lsl #3]
+    ldr w9, [x24, #I_BITS]
+    mov w10, #IB_WISP
+    tst w9, w10
+    b.ne 515f
+    ldp x0, x1, [x24, #I_ID]
+    bl mg_has_wisp
+    cbnz x0, 515f
     add x0, x20, #RC_TARGET_IDS
     mov x1, x24
     bl mg_strvec_has
@@ -15087,7 +15335,11 @@ mg_run_reconcile:
     mov x9, #1
     str x9, [x20, #RC_META_REP]
     b 7f
-65: mov x0, x20
+65: mov x0, x19
+    mov x1, x20
+    bl mg_rec_lines_ok
+    cbnz x0, .Lmrr_ret
+    mov x0, x20
     bl mg_rec_apply_to_db
     cbnz x0, .Lmrr_ret
 
@@ -15174,6 +15426,79 @@ mg_run_reconcile:
 // ============================================================================
 // SECTION 8: sync --witness (chunked Merkle witness + base comparison & reuse plan)
 // ============================================================================
+
+// the ids of lines that stand for an issue with another id, and that one's: an M_VEC of M_KV, or 0
+BSS_SYM(g_mg_new_names, 8, 3)
+
+// void mg_new_name(STR *id): the id by which the database knows it (apply_collision_renames)
+FN(mg_new_name)
+    ADDR x9, SYM(g_mg_new_names)
+    ldr x9, [x9]
+    cbz x9, 1f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    mov x1, x0
+    mov x0, x9
+    bl mg_kv_find
+    cbz x0, 0f
+    ldp x9, x10, [x0, #MKV_V]
+    stp x9, x10, [x19]
+0:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+1:  ret
+END(mg_new_name)
+
+// mg_rec_lines_ok(x0 = M_CTX *mc, x1 = REC_CTX *) -> 0 if br stores the links and comments of all lines that are written, else the exit status of what
+// it says of the first bad one, or NOT_MINE. It doesn't look at the others
+.p2align 2
+mg_rec_lines_ok:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x20, #RC_LINE]
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    mov x21, #0                     // is there one?
+    ldr x9, [x20, #(RC_ACTIONS + MV_P)]
+    ldr x10, [x20, #(RC_ACTIONS + MV_N)]
+    mov w1, #1
+1:  cbz x10, 3f
+    ldr x2, [x9, #RA_KIND]
+    cmp x2, #1
+    b.hi 2f
+    ldr x2, [x9, #RA_LINE]
+    strb w1, [x0, x2]
+    mov x21, #1
+2:  add x9, x9, #RA_SIZE
+    sub x10, x10, #1
+    b 1b
+3:  cbz x21, 8f
+    ADDR x9, SYM(g_je_only)
+    str x0, [x9]
+    ADDR x9, SYM(g_je_each)
+    str x21, [x9]
+    ADDR x9, SYM(g_mg_new_names)
+    add x10, x20, #RC_COLL_RENS
+    str x10, [x9]
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x20, #RC_ABS_JSONL
+    mov x2, #JE_CHECK
+    bl SYM(error_jsonl)
+    ADDR x9, SYM(g_je_only)
+    str xzr, [x9]
+    ADDR x9, SYM(g_je_each)
+    str xzr, [x9]
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 
 // mg_wt_sha256_hex(x0=p, x1=n, x2=STR *hex_out): computes 64-byte lowercase hex SHA-256 in arena
 .p2align 2
@@ -18532,6 +18857,8 @@ mg_aw_meta_cb:
     ldr x9, [sp, #(32 + DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 8f
+    ldr x9, [sp, #(32 + DV_SIZE + DV_LEN)]
+    cbz x9, 8f                      // `br` reads an empty value as none
     ldp x0, x1, [sp, #(32 + DV_PTR)]
     ADDR x2, mg_mk_chash
     mov x3, #mg_mk_chash_len
@@ -20025,8 +20352,12 @@ mg_run_rec_add:
 14: add x0, x19, #MC_SETUP          // issues.jsonl, or what metadata.json calls it, or the file beside the database of --db
     add x1, sp, #128
     bl SYM(jsonl_full_path)
-    cbnz x0, .Lmra_nm
-
+    cbz x0, 141f
+    bl SYM(setup_jsonl_named)       // its folder isn't there
+    cbz x0, .Lmra_nm
+    ldp x9, x10, [x19, #(MC_SETUP + SU_JSONL)]
+    stp x9, x10, [sp, #128]
+141:
     // 2. Inspect beads.db via sys_statat (lstat; note: --reconcile-additive ignores --no-db!)
     mov x0, #AT_FDCWD
     ldr x1, [x19, #(MC_SETUP + SU_DB)]
@@ -20082,6 +20413,8 @@ mg_run_rec_add:
     cbz w9, .Lmra_db_schema
 
     // 3. Inspect issues.jsonl via sys_statat (lstat)
+    bl SYM(setup_jsonl_refused)
+    cbnz x0, .Lmra_src_syml
     mov x0, #AT_FDCWD
     ldr x1, [x19, #(MC_SETUP + SU_JSONL)]
     add x2, sp, #288
@@ -20237,7 +20570,16 @@ mg_run_rec_add:
 55: ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_ra_err_pol1
-    ldp x0, x1, [sp, #128]
+    bl SYM(setup_jsonl_refused)
+    cbz x0, 551f
+    bl SYM(setup_jsonl_named)
+    ldp x9, x10, [x19, #(MC_SETUP + SU_JSONL)]  // of a file outside the tracker's folder `br` hashes the name as it is spelled,
+    cbnz x0, 550f                               // but metadata.json's as a whole path
+    ldrb w11, [x9]
+    CMP_ABS x9, w11
+    b.ne 551f
+550: stp x9, x10, [sp, #128]
+551: ldp x0, x1, [sp, #128]
     ADDR x2, mg_ra_role_src
     mov x3, #mg_ra_role_src_len
     bl mg_ra_emit_desc
@@ -20284,7 +20626,11 @@ mg_run_rec_add:
 56: ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_ra_err_canon
-565: ldp x0, x1, [sp, #128]
+565: bl SYM(setup_jsonl_named)
+    cbz x0, 566f
+    ldp x9, x10, [x19, #(MC_SETUP + SU_JSONL)]  // of a file that isn't there `br` hashes the name as it is spelled
+    stp x9, x10, [sp, #128]
+566: ldp x0, x1, [sp, #128]
     ADDR x2, mg_ra_role_src
     mov x3, #mg_ra_role_src_len
     bl mg_ra_emit_desc
@@ -20388,6 +20734,12 @@ FN(cmd_sync_three)
 .Lcst_reconcile:
     mov x0, x19
     bl mg_run_reconcile
+    cbnz x0, .Lcst_ret
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, .Lcst_ret
+    add x0, x19, #MC_SETUP          // the lease's file stays, also after a plan
+    bl SYM(file_lease_left)
+    mov x0, #0
     b .Lcst_ret
 
 .Lcst_witness:

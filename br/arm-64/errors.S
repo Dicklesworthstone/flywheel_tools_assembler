@@ -4202,6 +4202,22 @@ jr_push_utf8:
     strb w2, [x0], #1
     ret
 
+// jr_copy(x0 = to, x1 = from, x2 = how many)
+jr_copy:
+    subs x2, x2, #16
+    b.lo 2f
+1:  ldp x9, x10, [x1], #16
+    stp x9, x10, [x0], #16
+    subs x2, x2, #16
+    b.hs 1b
+2:  adds x2, x2, #16
+    b.eq 4f
+3:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x2, x2, #1
+    b.ne 3b
+4:  ret
+
 // jr_parse_str_body(x0 = JR*, x1 = validate (0/1), x2 = STR *out (or 0 to discard)) -> 0 ok, 1 err
 // Opening '"' was already consumed.
 jr_parse_str_body:
@@ -4216,10 +4232,43 @@ jr_parse_str_body:
     mov x22, #0                     // buf_start
     mov x23, #0                     // buf_cur
     cbz x21, 1f
-    ldr x9, [x19, #JR_LEN]
-    ldr x10, [x19, #JR_POS]
-    sub x0, x9, x10
-    add x0, x0, #16                 // decoded len <= remaining bytes (even \uXXXX is 6->3 bytes)
+    ldp x9, x10, [x19, #JR_PTR]
+    ldr x11, [x19, #JR_POS]
+    add x22, x9, x11
+    sub x24, x10, x11               // the rest of the text
+    mov x0, x22
+    mov x1, x24
+    bl SYM(k_plain)
+    cmp x0, x24
+    b.hs 5f
+    ldrb w9, [x22, x0]
+    cmp w9, #'"'
+    b.ne 4f
+    mov x23, x0                     // nothing to decode: all at once
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    stp x0, x23, [x21]
+    mov x1, x22
+    mov x2, x23
+    bl jr_copy
+    ldr x9, [x19, #JR_POS]
+    add x9, x9, x23
+    add x9, x9, #1
+    str x9, [x19, #JR_POS]
+    b 71f
+4:  cmp x0, x24                     // how long it is at most: never longer than what is written (even \uXXXX is 6->3 bytes)
+    b.hs 5f
+    ldrb w9, [x22, x0]
+    add x0, x0, #1
+    cmp w9, #'"'
+    b.eq 5f
+    cmp w9, #'\\'
+    b.ne 4b
+    add x0, x0, #1
+    b 4b
+5:  cmp x0, x24
+    csel x0, x0, x24, lo
+    add x0, x0, #16
     bl SYM(arena_alloc)
     mov x22, x0
     mov x23, x0
@@ -9096,6 +9145,7 @@ END(jsonl_salvage)
 // int64_t jsonl_check(const STR *file, SALVAGE *out, uint64_t how): the same answers, for each of br's readers that look at a line by itself.
 // JC_SALVAGE as above. JC_RECORDS (validate_jsonl_snapshot_issue_records): an id that was there before is named instead of what isn't valid in
 // its line, and the id of an issue that isn't valid counts, too. JC_READ (read_issues_from_jsonl): nobody asks whether an issue is valid.
+// JC_STRICT (parse_strict_additive_issue): the issue has to be valid as it stands there, before anything is repaired.
 .macro ASCII_WHITE byte, scratch, no      // goes on if it is space, \t, \n, \f or \r
     cmp \byte, #32
     b.eq 991f
@@ -9237,12 +9287,14 @@ FN(jsonl_check)
 7:  ldr x9, [sp, #JS_HOW]
     cmp x9, #JC_READ
     b.eq 75f
+    cmp x9, #JC_STRICT
+    b.eq 74f
     mov x0, x22
     bl je_normalize_issue
     cbnz x0, .Ljs_no
     ldr x9, [sp, #JS_HOW]
     cbnz x9, 75f
-    mov x9, #SGK_NOT_VALID
+74: mov x9, #SGK_NOT_VALID
     str x9, [sp, #JS_KIND]
     mov x0, x22
     add x1, sp, #JS_WRONG
@@ -9349,6 +9401,17 @@ BSS_SYM(g_je_checked, 16, 3)
 // g_je_scanned: 1 if every line was an issue, and what is wrong was found behind that
 BSS_SYM(g_je_unread, 24, 3)
 BSS_SYM(g_je_scanned, 8, 3)
+// g_je_only: a byte for each line of the file, from 1, or 0: links are only looked at in lines whose byte isn't 0, since the others aren't written.
+// g_je_each: 1 with that if comments are looked at only there, too, behind the line's links (--reconcile), and not in all lines before that.
+// g_je_unsure: 1 if nobody has asked yet which lines are written: NOT_MINE for a link that isn't stored
+BSS_SYM(g_je_only, 8, 3)
+BSS_SYM(g_je_each, 8, 3)
+BSS_SYM(g_je_unsure, 8, 3)
+.macro JE_SURE
+    ADDR x9, SYM(g_je_unsure)
+    ldr x9, [x9]
+    cbnz x9, 95f
+.endm
 FN(error_jsonl)
     stp x29, x30, [sp, #-272]!
     mov x29, sp
@@ -9920,6 +9983,9 @@ FN(error_jsonl)
     stp x9, x10, [x11]
     add x22, x22, #1
 52: // Check comments: issue_id match & duplicate positive id
+    ADDR x9, SYM(g_je_each)
+    ldr x9, [x9]
+    cbnz x9, 59f
     ldr x26, [x25, #PI_CMTS]
     ldr x27, [x25, #PI_NCMTS]
     cbz x27, 59f
@@ -10012,7 +10078,10 @@ FN(error_jsonl)
     ldp x1, x2, [sp, #216]
     bl SYM(error_validation)
     b 99f
-58: add x28, x28, #1
+58: ADDR x9, SYM(g_je_each)
+    ldr x9, [x9]
+    cbnz x9, 73f
+    add x28, x28, #1
     b 53b
 59: add x24, x24, #1
     b 51b
@@ -10027,6 +10096,35 @@ FN(error_jsonl)
     madd x25, x24, x9, x19          // iss
     ldr w9, [x25, #PI_FLAGS]
     tbnz w9, #2, 74f                // skip ephemeral
+    ADDR x9, SYM(g_je_only)
+    ldr x9, [x9]
+    cbz x9, 611f
+    ldr x10, [x25, #PI_LINE]
+    ldrb w9, [x9, x10]
+    cbz w9, 74f
+    ADDR x9, SYM(g_je_each)
+    ldr x9, [x9]
+    cbz x9, 611f
+    add x0, x25, #PI_ID             // the line gets the id of the issue that it stands for before br looks at it
+    bl SYM(mg_new_name)
+    ldp x26, x27, [x25, #PI_DEPS]
+612: cbz x27, 613f
+    add x0, x26, #PDEP_ISSUE_ID
+    bl SYM(mg_new_name)
+    add x0, x26, #PDEP_TARGET
+    bl SYM(mg_new_name)
+    add x26, x26, #PDEP_SIZE
+    sub x27, x27, #1
+    b 612b
+613: ldr x26, [x25, #PI_CMTS]
+    ldr x27, [x25, #PI_NCMTS]
+614: cbz x27, 611f
+    add x0, x26, #PCMT_ISSUE_ID
+    bl SYM(mg_new_name)
+    add x26, x26, #PCMT_SIZE
+    sub x27, x27, #1
+    b 614b
+611:
     // Dependencies
     ldp x26, x27, [x25, #PI_DEPS]
     mov x28, #0                     // didx
@@ -10042,7 +10140,8 @@ FN(error_jsonl)
     mov x2, x9
     bl SYM(k_equal)
     cbnz x0, 64f
-63: ADDR x11, SYM(g_ctx)
+63: JE_SURE
+    ADDR x11, SYM(g_ctx)
     ldr x12, [x11, #CTX_OUT_LEN]
     str x12, [sp, #248]
     ADDR x0, je_dep_mis1
@@ -10073,6 +10172,7 @@ FN(error_jsonl)
     mov x2, x9
     bl SYM(k_equal)
     cbz x0, 65f
+    JE_SURE
     ldp x0, x1, [x25, #PI_ID]
     bl SYM(error_self_dependency)
     b 99f
@@ -10092,6 +10192,7 @@ FN(error_jsonl)
     bl jr_expect_eof
     cbz x0, 69f
 66: // Format dependencies[didx].metadata validation error
+    JE_SURE
     add x0, sp, #152
     add x1, sp, #232                // serde err STR
     bl jr_format_serde
@@ -10163,8 +10264,15 @@ FN(error_jsonl)
 69: add x0, x23, #PDEP_TYPE
     add x1, x25, #PI_ID
     add x2, x23, #PDEP_TARGET
+    bl SYM(link_outside)
+    cbz x0, 691f
+    JE_SURE
+    add x0, x23, #PDEP_TYPE
+    add x1, x25, #PI_ID
+    add x2, x23, #PDEP_TARGET
     bl SYM(link_refused)
     cbnz x0, 99f
+691:
     add x28, x28, #1
     b 62b
 
@@ -10176,7 +10284,17 @@ FN(error_jsonl)
     b.hs 74f
     mov x9, #PCMT_SIZE
     madd x23, x28, x9, x26
-    mov x21, #0                     // bitmask: bit0=content empty, bit1=content NUL, bit2=author empty, bit3=author >200
+    ADDR x9, SYM(g_je_each)
+    ldr x9, [x9]
+    cbz x9, 710f
+    ldp x0, x9, [x23, #PCMT_ISSUE_ID]
+    ldp x1, x10, [x25, #PI_ID]
+    cmp x9, x10
+    b.ne 54b
+    mov x2, x9
+    bl SYM(k_equal)
+    cbz x0, 54b
+710: mov x21, #0                    // bitmask: bit0=content empty, bit1=content NUL, bit2=author empty, bit3=author >200
     // 1. content empty
     ldp x0, x1, [x23, #PCMT_BODY]
     add x2, sp, #216
@@ -10207,10 +10325,13 @@ FN(error_jsonl)
     b.ls 714f
     orr x21, x21, #8
 714:
-    cbz x21, 73f
+    cbz x21, 715f
     mov x0, x21
     bl je_emit_cmt_verrs
     b 99f
+715: ADDR x9, SYM(g_je_each)
+    ldr x9, [x9]
+    cbnz x9, 55b
 73: add x28, x28, #1
     b 71b
 74: add x24, x24, #1
@@ -10858,6 +10979,8 @@ FN(out_taken)
     mov x20, x1
     ADDR x21, SYM(g_ctx)
     ldr x0, [x21, #CTX_OUT_LEN]
+    cmp x19, x0                     // an error in place of an answer begins at 0 again
+    csel x19, xzr, x19, hi
     sub x0, x0, x19
     str x0, [x20, #8]
     add x0, x0, #1

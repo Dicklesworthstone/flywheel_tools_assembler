@@ -422,6 +422,338 @@ lr_tally_project:
     ldp x29, x30, [sp], #96
     ret
 
+// The labels of the whole project straight from the rows. `br` asks the index over the status for the deleted issues, even where the table says something else, and
+// the table `labels` for the rest. It reads nothing more of an issue
+//
+// A table of words: its slots, how many less one, how many are taken
+#define LW_SLOTS 0
+#define LW_MASK 8
+#define LW_USED 16
+#define LS_WORD 0
+#define LS_HASH 16
+#define LS_CNT 24
+#define LS_SIZE 32
+#define LF_DB 0
+#define LF_GONE 16              // the ids of the deleted issues
+#define LF_LABELS 48            // the labels
+#define LF_TOTAL 80
+#define LF_SIZE 96
+
+// lw_slot(x0 = table, x1, x2 = a word, x3 = 1: a new slot with the count 0 if it isn't there yet) -> its slot, or 0
+//   x19 table  x20, x21 the word  x22 its hash  x23 which  x24 the slot
+.p2align 2
+lw_slot:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x3, [sp, #64]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x9, [x19, #LW_SLOTS]
+    orr x9, x9, x3
+    mov x24, #0
+    cbz x9, 8f
+    mov x0, x1
+    mov x1, x2
+    bl SYM(k_hash)
+    mov w22, w0
+    ldr x9, [sp, #64]
+    cbz x9, 3f
+    ldp x9, x10, [x19, #LW_MASK]    // never more than half full
+    add x9, x9, #1                  // its slots, 1 if it has none yet
+    add x10, x10, #1
+    lsl x10, x10, #1
+    cmp x9, x10
+    b.hs 3f
+    lsl x23, x9, #1                 // twice as many
+    mov x9, #128
+    cmp x23, x9
+    csel x23, x23, x9, hi
+    lsl x0, x23, #5
+    bl SYM(arena_alloc)
+    sub x23, x23, #1
+    ldp x9, x10, [x19, #LW_SLOTS]
+    stp x0, x23, [x19, #LW_SLOTS]
+    cbz x9, 3f
+    add x10, x9, x10, lsl #5        // the last of the old ones
+1:  cmp x9, x10
+    b.hi 3f
+    ldp x11, x12, [x9, #LS_WORD]
+    cbz x11, 2f
+    ldp x13, x14, [x9, #LS_HASH]
+    mov x15, x13
+11: and x15, x15, x23
+    add x24, x0, x15, lsl #5
+    add x15, x15, #1
+    ldr x3, [x24, #LS_WORD]
+    cbnz x3, 11b
+    stp x11, x12, [x24, #LS_WORD]
+    stp x13, x14, [x24, #LS_HASH]
+2:  add x9, x9, #LS_SIZE
+    b 1b
+3:  mov x23, x22
+4:  ldp x9, x10, [x19, #LW_SLOTS]
+    and x23, x23, x10
+    add x24, x9, x23, lsl #5
+    add x23, x23, #1
+    ldp x0, x10, [x24, #LS_WORD]
+    cbz x0, 5f
+    ldr x11, [x24, #LS_HASH]
+    cmp x11, x22
+    ccmp x10, x21, #0, eq
+    b.ne 4b
+    mov x1, x20
+    mov x2, x21
+    bl SYM(k_equal)
+    cbz x0, 4b
+    b 8f
+5:  ldr x9, [sp, #64]
+    cbnz x9, 6f
+    mov x24, #0
+    b 8f
+6:  stp x20, x21, [x24, #LS_WORD]
+    stp x22, xzr, [x24, #LS_HASH]
+    ldr x9, [x19, #LW_USED]
+    add x9, x9, #1
+    str x9, [x19, #LW_USED]
+8:  mov x0, x24
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// lf_status_row(x0 = DB_ROW * of the index over the status, x1 = LF *): the id of a deleted issue. 0 or NOT_MINE
+.p2align 2
+lf_status_row:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] two DB_VAL, [sp, #80] DB_ROW
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x9, [sp, #(32 + DV_PTR)]
+    cmp x9, #9
+    b.ne 7f
+    ADDR x1, lr_s_tomb
+    mov x2, #9
+    bl SYM(k_equal)
+    cbz x0, 7f
+    ldr x9, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_INT
+    b.ne 8f
+    ldr x0, [x19, #LF_DB]
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    ldr x2, [sp, #(32 + DV_SIZE + DV_INT)]
+    add x3, sp, #80
+    bl SYM(tree_seek)
+    cbnz x0, 8f
+    add x0, sp, #80
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldr x9, [sp, #32]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 8f
+    add x0, x19, #LF_GONE
+    ldp x1, x2, [sp, #(32 + DV_PTR)]
+    mov x3, #1
+    bl lw_slot
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// lf_label_row(x0 = DB_ROW * of `labels`, x1 = LF *): one more of its label, unless its issue is deleted. 0 or NOT_MINE
+.p2align 2
+lf_label_row:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] two DB_VAL: the issue and the label
+    mov x19, x1
+    add x1, sp, #32
+    stp xzr, xzr, [x1]
+    stp xzr, xzr, [x1, #16]
+    stp xzr, xzr, [x1, #32]
+    mov x2, #2
+    mov x3, #0
+    bl SYM(record_decode)
+    cbnz x0, 9f
+    ldr x9, [sp, #32]
+    ldr x10, [sp, #(32 + DV_SIZE)]
+    cmp x9, #DB_VAL_TEXT
+    ccmp x10, #DB_VAL_TEXT, #0, eq
+    b.ne 7f                         // br reads past it
+    add x0, x19, #LF_GONE
+    ldp x1, x2, [sp, #(32 + DV_PTR)]
+    mov x3, #0
+    bl lw_slot
+    cbnz x0, 7f
+    ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
+    bl SYM(k_utf8)
+    cbz x0, 8f
+    add x0, x19, #LF_LABELS
+    ldp x1, x2, [sp, #(32 + DV_SIZE + DV_PTR)]
+    mov x3, #1
+    bl lw_slot
+    ldr x9, [x0, #LS_CNT]
+    add x9, x9, #1
+    str x9, [x0, #LS_CNT]
+    ldr x9, [x19, #LF_TOTAL]
+    add x9, x9, #1
+    str x9, [x19, #LF_TOTAL]
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// lr_from_rows(x0 = LR_CTX *) -> 1: the labels are there, as behind lr_tally_project. 0: the issues have to be read. 2: br's error is kept
+//   x19 LR  x20 LF *  x21 LT *  x22 how many  x23 the gap  x24, x25 which
+.p2align 2
+lr_from_rows:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    mov x19, x0
+    bl SYM(setup_no_db)
+    cbnz x0, 8f
+    ldr w9, [x19, #(LR_SETUP + SU_HAS_DB)]
+    cbz w9, 8f
+    add x0, x19, #LR_SETUP
+    bl SYM(rows_open)
+    cbz x0, 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    mov x0, #2
+    cbnz x9, 9f
+    b 8f
+1:  ldr x21, [x19, #(LR_SETUP + SU_OPENED)]
+    cbz x21, 8f
+    mov x0, #LF_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    str x21, [x20, #LF_DB]
+    mov x0, x21
+    ldr w1, [x0, #DB_ROOT_IDX_ISSUES_STATUS]
+    cbz w1, 8f
+    ADDR x2, lf_status_row
+    mov x3, x20
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldr x0, [x20, #LF_DB]
+    ldr w1, [x0, #DB_ROOT_LABELS]
+    ADDR x2, lf_label_row
+    mov x3, x20
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+
+    ldr x22, [x20, #(LF_LABELS + LW_USED)]
+    mov x9, #LT_SIZE
+    mul x0, x22, x9
+    add x0, x0, #LT_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    stp x21, x22, [x19, #LR_ITEMS]
+    ldr x9, [x20, #LF_TOTAL]
+    str x9, [x19, #LR_TOTAL]
+    cbz x22, 7f
+    ldp x9, x10, [x20, #(LF_LABELS + LW_SLOTS)]
+    add x10, x9, x10, lsl #5        // the last one
+    mov x11, x21
+2:  cmp x9, x10
+    b.hi 3f
+    ldp x12, x13, [x9, #LS_WORD]
+    cbz x12, 21f
+    ldr x14, [x9, #LS_CNT]
+    stp x12, x13, [x11, #LT_LBL]
+    str x14, [x11, #LT_CNT]
+    add x11, x11, #LT_SIZE
+21: add x9, x9, #LS_SIZE
+    b 2b
+
+3:  // by their bytes: the gaps are 1, 4, 13, 40 and so on
+    mov x23, #1
+31: add x9, x23, x23, lsl #1
+    add x9, x9, #1
+    cmp x9, x22
+    b.hs 4f
+    mov x23, x9
+    b 31b
+4:  mov x24, x23                    // which one goes to its place among those before it
+5:  cmp x24, x22
+    b.hs 6f
+    mov x9, #LT_SIZE
+    madd x9, x24, x9, x21
+    ldp x10, x11, [x9, #LT_LBL]
+    ldr x12, [x9, #LT_CNT]
+    stp x10, x11, [x20, #LF_GONE]   // held here meanwhile
+    str x12, [x20, #(LF_GONE + 16)]
+    mov x25, x24
+51: cmp x25, x23
+    b.lo 52f
+    sub x9, x25, x23
+    mov x10, #LT_SIZE
+    madd x0, x9, x10, x21
+    add x1, x20, #LF_GONE
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.le 52f
+    sub x9, x25, x23
+    mov x10, #LT_SIZE
+    madd x11, x9, x10, x21
+    madd x12, x25, x10, x21
+    ldp x13, x14, [x11, #LT_LBL]
+    ldr x15, [x11, #LT_CNT]
+    stp x13, x14, [x12, #LT_LBL]
+    str x15, [x12, #LT_CNT]
+    mov x25, x9
+    b 51b
+52: mov x10, #LT_SIZE
+    madd x12, x25, x10, x21
+    ldp x13, x14, [x20, #LF_GONE]
+    ldr x15, [x20, #(LF_GONE + 16)]
+    stp x13, x14, [x12, #LT_LBL]
+    str x15, [x12, #LT_CNT]
+    add x24, x24, #1
+    b 5b
+6:  cmp x23, #1
+    b.eq 7f
+    sub x23, x23, #1
+    mov x9, #3
+    udiv x23, x23, x9
+    b 4b
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
 // lr_db_cfg_cb(x0=DB_ROW*, x1=STR *out): finds config key "issue_prefix" in DB
 .p2align 2
 lr_db_cfg_cb:
@@ -602,19 +934,46 @@ FN(cmd_label_list)
     add x0, x19, #LR_SETUP
     bl lr_seed_nodb_if_unset_tmpdir
 100:
+    cbnz w22, 101f                  // all labels of the project: the rows will do
+    mov x0, x19
+    bl lr_from_rows
+    cmp x0, #1
+    b.hi 102f
+    b.ne 101f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 103f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 105f
+103: add x0, x19, #LR_SETUP
+    bl SYM(config_refused)
+    cbnz x0, .Lcll_ret
+    b 105f
+101:
     add x0, x19, #LR_SETUP
     add x1, x19, #LR_SET
     bl SYM(issue_all)
     cbz x0, 1f
-    add x0, x19, #LR_SETUP
+102: add x0, x19, #LR_SETUP
     bl SYM(read_failed)
     b .Lcll_ret
 
-1:  cbnz w22, .Lcll_one
+1:  cbnz w22, 12f
+    bl SYM(setup_no_auto_import)    // for all labels it has them already if an import has looked at the database before
+    cbnz x0, 12f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 10f
+12: add x0, x19, #LR_SETUP          // before it looks for the id
+    bl SYM(config_refused)
+    cbnz x0, .Lcll_ret
+    cbnz w22, .Lcll_one
+10:
 
     // ---- Mode A: `br label list` (no issue -> project unique labels) ----
     mov x0, x19
     bl lr_tally_project
+105:
     ldp x23, x24, [x19, #LR_ITEMS]  // LT*, count
 
     ldr w9, [x19, #LR_IS_JSON]
@@ -711,7 +1070,8 @@ FN(cmd_label_list)
     mov x9, #LT_SIZE
     madd x10, x22, x9, x23
     ldp x0, x1, [x10, #LT_LBL]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, lr_t_nl
     mov x1, #1
     bl SYM(out_bytes)
@@ -827,7 +1187,8 @@ FN(cmd_label_list)
     mov x1, #lr_t_no_for_len
     bl SYM(out_bytes)
     ldp x0, x1, [x19, #LR_ISS_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, lr_t_dot_nl
     mov x1, #lr_t_dot_nl_len
     bl SYM(out_bytes)
@@ -836,7 +1197,8 @@ FN(cmd_label_list)
     mov x1, #lr_t_for_len
     bl SYM(out_bytes)
     ldp x0, x1, [x19, #LR_ISS_ID]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, lr_t_col_nl
     mov x1, #lr_t_col_nl_len
     bl SYM(out_bytes)
@@ -848,7 +1210,8 @@ FN(cmd_label_list)
     bl SYM(out_bytes)
     add x10, x23, x22, lsl #4
     ldp x0, x1, [x10]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, lr_t_nl
     mov x1, #1
     bl SYM(out_bytes)
@@ -925,17 +1288,22 @@ FN(cmd_label_list_all)
     add x0, x19, #LR_SETUP
     bl lr_seed_nodb_if_unset_tmpdir
 100:
+    mov x0, x19
+    bl lr_from_rows
+    cmp x0, #1
+    b.eq 11f
+    b.hi 102f
     add x0, x19, #LR_SETUP
     add x1, x19, #LR_SET
     bl SYM(issue_all)
     cbz x0, 1f
-    add x0, x19, #LR_SETUP
+102: add x0, x19, #LR_SETUP
     bl SYM(read_failed)
     b .Lcla_ret
 
 1:  mov x0, x19
     bl lr_tally_project
-    ldp x23, x24, [x19, #LR_ITEMS]  // LT*, unique count
+11: ldp x23, x24, [x19, #LR_ITEMS]  // LT*, unique count
 
     // JSON / TOON
     ldr w9, [x19, #LR_IS_JSON]
@@ -1135,7 +1503,8 @@ FN(cmd_label_list_all)
     mov x9, #LT_SIZE
     madd x25, x22, x9, x23
     ldp x0, x1, [x25, #LT_LBL]
-    bl SYM(out_bytes)
+    mov x2, #0
+    bl SYM(out_clean)
     ADDR x0, lr_t_sp_lparen
     mov x1, #lr_t_sp_lparen_len
     bl SYM(out_bytes)

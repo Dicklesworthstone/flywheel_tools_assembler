@@ -21,6 +21,8 @@
 #define PS_DUP_CMTS  96     // comments that were there twice
 #define PS_SIZE      112
 
+#define JL_EMPTY_TEXT 256   // in I_BITS while a line is read: source_repo or agent_context is ""
+
 // Required issue fields bitmask: id(0), title(1), created_at(11), updated_at(13)
 #define ISSUE_REQ_MASK 0x2803
 
@@ -51,6 +53,8 @@ BSS_SYM(jl_seq_full, 8, 3)
 BSS_SYM(jl_open, JL_OPEN_SIZE, 4)
 BSS_SYM(jl_no_value, 8, 3)
 BSS_SYM(g_jl_allow_dup_extref, 8, 3)
+// 1: a line whose links br wouldn't store is read, and marked with IB_ODD_LINK. An import only cares for them in the lines that it writes
+BSS_SYM(g_jl_links, 8, 3)
 
 // byte_class[0..127] bit masks
 #define BC_JSON_WS   0x01
@@ -292,6 +296,9 @@ FN(jsonl_read)
     tst w9, #IB_WISP
     b.eq 1f
     str x24, [sp, #176]             // and its external_ref may be another one's, too
+    mov x0, x25
+    mov x1, x24
+    bl jl_count_twice
     b .Ljr_inc_cnt
 1:  mov x0, x25
     mov x1, x24
@@ -2121,6 +2128,35 @@ jl_number_comments:
     ldp x29, x30, [sp], #80
     ret
 
+// void jl_count_twice(x0 = PSTATE *, x1 = ISSUE *): counts the comments that are there twice, the same in all. For a line that no import writes
+jl_count_twice:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    ldr x20, [x1, #I_COMMENTS]
+    ldr w21, [x1, #I_NCOMMENTS]
+    mov x22, x20
+1:  cbz x21, 3f
+    ldr x9, [x22, #C_NUMBER]
+    str x9, [x22, #C_GIVEN]
+    mov x0, x20
+    mov x1, x22
+    bl jl_same_comment
+    cmp x0, #1
+    b.ne 2f
+    ldr x9, [x19, #PS_DUP_CMTS]
+    add x9, x9, #1
+    str x9, [x19, #PS_DUP_CMTS]
+2:  add x22, x22, #COMMENT_SIZE
+    sub x21, x21, #1
+    b 1b
+3:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // jl_same_comment(x0 = the line's first COMMENT *, x1 = this one) -> 0 if none before it has its number, 1 if one is the same in all, 2 if not
 jl_same_comment:
     stp x29, x30, [sp, #-48]!
@@ -3510,8 +3546,8 @@ jl_parse_issue:
     mov x1, x20
     bl jl_scan_any
     cbz x0, .Lpi_fail
-    cbz x2, .Lpi_fail               // source_repo / agent_context cannot be ""
     mov x19, x0
+    cbz x2, .Lfk_ft_empty
     add x9, x21, x28
     stp x1, x2, [x9]
     cbz x3, .Lpi_kv_next
@@ -3520,6 +3556,11 @@ jl_parse_issue:
     lsl x11, x11, x23
     orr x10, x10, x11
     str x10, [x21, #I_RAW]
+    b .Lpi_kv_next
+.Lfk_ft_empty:                      // source_repo and agent_context can't be "" but in a wisp, and what it is comes out at the end
+    ldr w9, [x21, #I_BITS]
+    orr w9, w9, #JL_EMPTY_TEXT
+    str w9, [x21, #I_BITS]
     b .Lpi_kv_next
 
 .Lfk_status:
@@ -3965,7 +4006,12 @@ jl_parse_issue:
 .Lpi_post_deps:
     ldr w9, [x21, #I_BITS]
     tst w9, #IB_WISP
-    b.ne .Lpi_ok                    // nobody imports it, and jl_drop_wisps takes it away
+    b.eq 1f
+    and w9, w9, #(JL_EMPTY_TEXT - 1)
+    str w9, [x21, #I_BITS]
+    b .Lpi_ok                       // nobody imports it, and jl_drop_wisps takes it away
+1:  tst w9, #JL_EMPTY_TEXT
+    b.ne .Lpi_fail
     // 3. Validate dependencies against it->id, S3.2 best dedup, and metadata JSON
     ldr w22, [x21, #I_NDEPS]
     cbz w22, .Lpi_post_cmts
@@ -3977,23 +4023,23 @@ jl_parse_issue:
     ldp x0, x9, [x25, #D_ISSUE_ID]
     ldp x1, x10, [x21, #I_ID]
     cmp x9, x10
-    b.ne .Lpi_fail
+    b.ne .Lpi_odd_link
     mov x2, x9
     bl SYM(k_equal)
-    cbz x0, .Lpi_fail
+    cbz x0, .Lpi_odd_link
     ldp x0, x9, [x25, #D_TARGET]
     ldp x1, x10, [x21, #I_ID]
     cmp x9, x10
     b.ne .Lpi_dp1_n
     mov x2, x9
     bl SYM(k_equal)
-    cbnz x0, .Lpi_fail              // self-dependency!
+    cbnz x0, .Lpi_odd_link          // self-dependency!
 .Lpi_dp1_n:
     add x0, x25, #D_TYPE
     add x1, x21, #I_ID
     add x2, x25, #D_TARGET
     bl SYM(link_outside)
-    cbnz x0, .Lpi_fail              // a parent in another project
+    cbnz x0, .Lpi_odd_link          // a parent in another project
     add x24, x24, #1
     cmp x24, x22
     b.lo .Lpi_dp1
@@ -4111,16 +4157,25 @@ jl_parse_issue:
     mov x2, #0
     mov x3, #1                      // check_f64 = 1
     bl jl_skip_value
-    cbz x0, .Lpi_fail
+    cbz x0, .Lpi_odd_link
     mov x1, x26
     bl jl_skip_ws
     cmp x0, x26
-    b.ne .Lpi_fail
+    b.ne .Lpi_odd_link
 .Lpi_dm_n:
     add x24, x24, #1
     cmp x24, x22
     b.lo .Lpi_dm
 
+    b .Lpi_post_cmts
+.Lpi_odd_link:
+    ADDR x9, SYM(g_jl_links)
+    ldr x9, [x9]
+    cbz x9, .Lpi_fail
+    ldr w9, [x21, #I_BITS]
+    mov w10, #IB_ODD_LINK
+    orr w9, w9, w10
+    str w9, [x21, #I_BITS]
 .Lpi_post_cmts:
     // 4. Validate comments issue_id == it->id
     ldr w22, [x21, #I_NCOMMENTS]

@@ -164,6 +164,9 @@ BSS_SYM(md_s, MD_STATE, 4)
 .endm
 
 RODATA
+#include "fold_data.h"
+.p2align 2
+md_folds: FOLD_ROWS
 .p2align 3
 md_special:                             // \n \r ! & * <, and [ \ ] _ ` | ~
     .quad (1 << 10 | 1 << 13 | 1 << 33 | 1 << 38 | 1 << 42 | 1 << 60)
@@ -3102,7 +3105,7 @@ md_refdef:
 9:  MD_OUT 112
 
 // md_find_label(x0 = STR *, which it folds, x1 = one of the vectors, whose elements begin with a folded label, x2 = bytes of one) -> the element, or 0.
-// Labels are equal if Unicode's full case folding makes them equal. Ours folds letter by letter: where that isn't the same, MD_BAD
+// Labels are equal if Unicode's full case folding makes them equal
 .p2align 2
 md_find_label:
     MD_IN 112
@@ -3128,62 +3131,93 @@ md_find_label:
     b 1b
 8:  mov x0, #0
 9:  MD_OUT 112
-// md_fold(x0 = const STR *, x1 = STR *). A character that folds to more than one is refused: they are ß and its capital, İ ŉ ǰ ΐ ΰ և, U+1E96 to 1E9E,
-// the Greek ones of U+1F50 to 1FFC and the ligatures from U+FB00 on
+// md_fold(x0 = const STR *, x1 = STR *): the letters that are more than one without case are written out first (fold_data.h), then text_fold does the others
+//   x19 from  x20 how many bytes  x21 out  x22 to  x23 where the result goes
 .p2align 2
 md_fold:
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
-    ldp x9, x10, [x0]
-1:  cbz x10, 5f
-    ldrb w11, [x9], #1
-    sub x10, x10, #1
-    cmp w11, #0xc3
-    b.lo 1b
-    cbz x10, 5f
-    ldrb w12, [x9]
-    lsl w11, w11, #8
-    orr w11, w11, w12
-    mov w12, #0xc39f
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xc4b0
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xc589
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xc7b0
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xce90
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xceb0
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xd687
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xe1ba
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xe1bd
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xe1be
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xe1bf
-    cmp w11, w12
-    b.eq 8f
-    mov w12, #0xefac
-    cmp w11, w12
-    b.ne 1b
-8:  mov x9, #1
-    str x9, [x28, #MD_BAD]
-5:  bl SYM(text_fold)
-    ldp x29, x30, [sp], #16
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64]: STR
+    ldp x19, x20, [x0]
+    mov x23, x1
+    mov x9, #0
+1:  cmp x9, x20
+    b.hs 7f                         // ASCII
+    ldrb w10, [x19, x9]
+    add x9, x9, #1
+    tbz w10, #7, 1b
+    add x0, x20, x20, lsl #1        // three bytes become seven at most, and two six
+    add x0, x0, #8
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x22, x0
+2:  cbz x20, 6f
+    ldrb w9, [x19]
+    mov x10, #1                     // how many bytes this one has, and its number
+    mov w11, w9
+    cmp w9, #0xc0
+    b.lo 5f
+    cmp w9, #0xf0
+    b.hs 5f
+    cmp x20, #3
+    b.lo 3f
+    cmp w9, #0xe0
+    b.lo 3f
+    and w11, w9, #15
+    ldrb w12, [x19, #1]
+    and w12, w12, #63
+    orr w11, w12, w11, lsl #6
+    ldrb w12, [x19, #2]
+    and w12, w12, #63
+    orr w11, w12, w11, lsl #6
+    mov x10, #3
+    b 4f
+3:  cmp x20, #2
+    b.lo 5f
+    and w11, w9, #31
+    ldrb w12, [x19, #1]
+    and w12, w12, #63
+    orr w11, w12, w11, lsl #6
+    mov x10, #2
+4:  ADDR x13, md_folds
+    mov x14, #FOLDS_TO_MORE
+41: ldr w12, [x13]
+    cmp w12, w11
+    b.eq 45f
+    b.hi 5f
+    add x13, x13, #12
+    subs x14, x14, #1
+    b.ne 41b
+    b 5f
+45: add x19, x19, x10
+    sub x20, x20, x10
+    ldrb w14, [x13, #4]
+    add x13, x13, #5
+46: ldrb w12, [x13], #1
+    strb w12, [x22], #1
+    subs x14, x14, #1
+    b.ne 46b
+    b 2b
+5:  ldrb w12, [x19], #1             // as it is
+    strb w12, [x22], #1
+    sub x20, x20, #1
+    subs x10, x10, #1
+    b.ne 5b
+    b 2b
+6:  sub x9, x22, x21
+    stp x21, x9, [sp, #64]
+    b 8f
+7:  stp x19, x20, [sp, #64]
+8:  add x0, sp, #64
+    mov x1, x23
+    bl SYM(text_fold)
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
     ret
 
 // ---- lines of text ----

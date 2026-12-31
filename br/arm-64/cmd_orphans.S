@@ -1313,17 +1313,24 @@ or_locks:
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
+    str x20, [sp, #24]
+    mov x20, #HOLD_NO_DB
     bl SYM(setup_no_db)
+    cbnz x0, 1f
+    ldr w9, [x19, #(OR_SETUP + SU_HAS_DB)]
+    cbnz w9, 7f
+    bl SYM(setup_config_stops)      // no database has been made, then
     cbz x0, 7f
-    mov x0, #H_SIZE
+    mov x20, #HOLD_TWO
+1:  mov x0, #H_SIZE
     bl SYM(arena_alloc)
     mov x2, x0
     add x0, x19, #OR_SETUP
-    mov x1, #HOLD_NO_DB
+    mov x1, x20
     bl SYM(hold_take)               // the end of the program gives them back
     b 9f
 7:  mov x0, #0
-9:  ldr x19, [sp, #16]
+9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
 8:  mov x0, #0
@@ -1368,12 +1375,26 @@ FN(cmd_orphans)
 1:  bl SYM(rich_mode)
     tbnz x0, #63, 99f
     str x0, [x19, #OR_RICH]
-2:  add x0, x19, #OR_SETUP
+2:  cbz x20, 25f
+    ADDR x0, or_fix_refused
+    mov x1, x19
+    bl SYM(setup_words)
+25: add x0, x19, #OR_SETUP
     bl SYM(setup_open)
     cbz x0, 3f
     cmp x0, #NOT_MINE
     b.ne 99f
-    bl or_no_tracker
+    cbnz x20, 23f                   // --fix
+    bl SYM(setup_no_auto_import)    // with both of these it takes the lease alone
+    cbz x0, 21f
+    bl SYM(setup_no_auto_flush)
+    cbnz x0, 23f
+21:
+    add x0, x19, #OR_SETUP
+    bl SYM(file_look_refused)
+    cmp x0, #NOT_MINE
+    b.ne 99f
+23: bl or_no_tracker
     cbz x0, 22f
     cbnz x20, 20f
     b 10f
@@ -1393,21 +1414,15 @@ FN(cmd_orphans)
     str xzr, [x9, #CTX_FAULT]
     b 20f
 
-3:  cbz x20, 4f                     // main.rs opens the database for a write before the command looks at its options
-    bl SYM(setup_no_db)
-    cbnz x0, 21f
-4:  add x0, x19, #OR_SETUP
+3:  cbnz x20, 21f                   // br looks at its options before it opens a database
+    add x0, x19, #OR_SETUP
     add x1, x19, #OR_SET
     bl SYM(issue_all)
     cbz x0, 5f
-    cbz x20, 41f
-    ldr w9, [x19, #(OR_SETUP + SU_HAS_DB)]
-    cbnz w9, 98f                    // br would refuse --fix, unless the file is what its database is made of
-41: add x0, x19, #OR_SETUP
+    add x0, x19, #OR_SETUP
     bl SYM(read_failed)
     b 99f
-5:  cbnz x20, 21f
-    ldr x9, [x19, #OR_FIX]
+5:  ldr x9, [x19, #OR_FIX]
     cbz x9, 6f
     add x0, x19, #OR_SETUP
     bl or_unflushed

@@ -737,6 +737,10 @@ gr_err_ambig_to:
 //   [sp, #880..895]  STR rec_out (16B)
 #define GRA_FRAME 896
 .p2align 2
+gr_own:                             // (x0 = SETUP *, x1 = ctx): what it has against the line alone (setup_words)
+    mov x0, #1
+    b gr_apply
+.p2align 2
 gr_apply:
     sub sp, sp, #GRA_FRAME
     stp x29, x30, [sp]
@@ -749,6 +753,16 @@ gr_apply:
     mov x19, x0                     // wc
     mov x20, x1                     // ctx
 
+    str xzr, [sp, #96]
+    cmp x19, #1                     // gr_own
+    b.eq 05f
+    bl SYM(setup_words_early)
+    cbnz x0, 05f
+    add x0, x20, #GR_SETUP          // the look for something to import has read the policy already
+    add x1, sp, #96
+    bl SYM(policy_load)
+    cbnz x0, .gra_ret
+05:
     // 1. Validate --gate and --provider non-empty after trim (S42.3)
     ldp x0, x1, [x20, #GR_RAW_GATE]
     add x2, x20, #GR_GATE
@@ -773,11 +787,16 @@ gr_apply:
     b .gra_ret
 
 2:  // 2. Load policy.yaml (validates and emits unknown-key warning once)
-    str xzr, [sp, #96]
+    mov x0, #0
+    cmp x19, #1                     // gr_own, or 0: WRF_ARGS
+    b.ls .gra_ret
+    bl SYM(setup_words_early)
+    cbz x0, 21f
     add x0, x20, #GR_SETUP
     add x1, sp, #96
     bl SYM(policy_load)
     cbnz x0, .gra_ret
+21:
     ldr x21, [sp, #96]              // pol (may be 0 if no policy.yaml)
 
     // 3. Resolve issue ID via id_resolve
@@ -1539,11 +1558,18 @@ FN(cmd_gate_report)
     cbz x0, .cgr_not_mine
 
 54: // Open tracker without blanket policy.yaml refusal
+    ADDR x0, gr_own
+    mov x1, x19
+    bl SYM(setup_words)
     add x0, x19, #GR_SETUP
-    bl SYM(setup_open_said)
-    cbnz x0, .cgr_not_mine
+    bl SYM(setup_open_change)
+    cbnz x0, .cgr_ret
     bl SYM(setup_prefix_unusable)
-    cbnz x0, .cgr_not_mine
+    cbz x0, 55f
+    add x0, x19, #GR_SETUP
+    bl SYM(setup_config_said)
+    b .cgr_not_mine
+55:
 
     // Read flags after setup_open_base (config/env may set F_NO_DB)
     ADDR x9, SYM(g_ctx)
@@ -1592,8 +1618,9 @@ FN(cmd_gate_report)
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB
-    mov x1, #WRF_EARLY
-    csel x1, x1, xzr, ne
+    mov x1, #(WRF_EARLY | WRF_ARGS)
+    mov x9, #WRF_ARGS
+    csel x1, x1, x9, ne
     ADDR x2, gr_apply
     mov x3, x19
     bl SYM(write_run)

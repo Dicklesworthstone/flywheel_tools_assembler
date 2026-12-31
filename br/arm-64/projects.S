@@ -37,6 +37,7 @@ TEXT_LIT pj_closed, "closed"
 TEXT_LIT pj_blocked, "blocked"
 TEXT_LIT pj_waits, "\xe2\x8f\xb3 "
 TEXT_LIT pj_done, "\xe2\x9c\x93 "
+TEXT_LIT pj_here, "."
 TEXT_LIT pj_beads, ".beads"
 TEXT_LIT pj_beads_2, "_beads"
 TEXT_LIT pj_metadata, "metadata.json"
@@ -344,7 +345,11 @@ pj_collect:
     str x0, [sp, #144]
     add x23, x23, #1
     ldr x9, [sp, #104]
-    cbz x9, 8f                      // no path: the folder itself, so this very tracker
+    cbnz x9, 50f
+    ADDR x9, pj_here                // no path: the folder itself, so this very tracker
+    mov x10, #pj_here_len
+    stp x9, x10, [sp, #96]
+50:
     mov x24, x21                    // the same name again: what a command's settings say counts more than what the start's do
     mov x9, #PJ_SIZE
     madd x10, x22, x9, x21
@@ -414,10 +419,6 @@ pj_collect:
     add x1, x24, #PJ_CANON
     bl SYM(file_canon_dir)
     cbnz x0, 8f
-    ldp x0, x1, [x24, #PJ_CANON]    // the own tracker: it would be written while it is open
-    ldp x2, x3, [sp, #128]
-    bl pj_same
-    cbnz x0, 8f
     mov x25, x21
 75: cmp x25, x24
     b.hs 76f
@@ -448,12 +449,26 @@ pj_collect:
 76: mov x0, x24
     bl pj_names
     cbnz x0, 8f
+    ldp x0, x1, [x24, #PJ_CANON]
+    ldp x2, x3, [sp, #128]
+    bl pj_same
+    cbnz x0, 77f
     ldp x0, x1, [x24, #PJ_DIR]
     bl SYM(path_climbs)
     cbz x0, 78f
     ldr x9, [x24, #PJ_FLAGS]
     orr x9, x9, #PJF_CLIMBS
     str x9, [x24, #PJ_FLAGS]
+    b 78f
+77: ldr x9, [x24, #PJ_FLAGS]        // the own tracker
+    orr x9, x9, #PJF_OWN
+    str x9, [x24, #PJ_FLAGS]
+    ldr x9, [x20, #PT_FLAGS]
+    tst x9, #PTF_PLAIN
+    b.ne 78f
+    add x0, sp, #96
+    bl SYM(setup_db_setting)
+    cbnz x0, 8f                     // the command has another database open than the one that is asked and filled here
 78: add x24, x24, #PJ_SIZE
     b 71b
 79: mov x0, #0
@@ -1134,6 +1149,13 @@ FN(projects_look)
     mov x0, x20
     bl pj_said
     cbnz x0, 8f
+    ldr x9, [x20, #PJ_FLAGS]
+    tst x9, #PJF_OWN
+    b.eq 6f
+    mov x9, #1                      // the command itself will write what is new in its own tracker. (`br` has done so by now. If it still has the lock then,
+    str x9, [x22, #PT_DONE]         // it waits for itself until the time is up, and goes on without another import. That wait isn't copied)
+    mov x0, x22
+    bl SYM(part_fresh)
     b 6f
 3:  mov x0, x20
     bl pj_plain

@@ -5,6 +5,7 @@
 #include "sysdef.h"
 #include "db.h"
 #include "page.h"
+#include "hold.h"
 #include "line.h"
 
 #define S_IFMT  0170000
@@ -131,6 +132,7 @@
 #define CC_OUT_END_ACT  296     // STR (16; p==0 if None)
 #define CC_OUT_END_BY   312     // STR (16; p==0 if None)
 #define CC_OUT_STATE    328     // STR (16)
+#define CC_POLICY_READ  344     // u64: 1 once policy.yaml was read in front of the command's own words
 #define CC_LINE         352     // LINE (32)
 #define CC_SETUP        384     // SETUP (128)
 #define CC_SIZE         512
@@ -1265,9 +1267,17 @@ cap_apply:
     str xzr, [sp, #96]              // pol = 0
     stp xzr, xzr, [sp, #208]        // expires_rfc = {0, 0}
 
-    // 1. In DB mode: load/validate policy.yaml FIRST (matching br main.rs Phase 2 pre-open before capacity::execute)
+    // 1. In DB mode: load/validate policy.yaml FIRST (matching br main.rs Phase 2 pre-open before capacity::execute).
+    // It is the look at issues.jsonl that opens the tracker so early: without that the command's own words come first
     ldr x9, [x19, #WC_IS_NO_DB]
     cbnz x9, 1f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 1f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 1f
+    mov x9, #1
+    str x9, [x20, #CC_POLICY_READ]
     add x0, x20, #CC_SETUP
     add x1, sp, #96
     bl SYM(policy_load)
@@ -1323,7 +1333,21 @@ cap_apply:
 35: mov w9, #1
     str w9, [x20, #CC_HAS_EXP_DATE]
 
-4:  // 4. In --no-db mode: load/validate policy.yaml now (matching br capacity::execute -> mutation_setup)
+4:  ldr x9, [x19, #WC_IS_NO_DB]
+    ldr x10, [x20, #CC_POLICY_READ]
+    orr x9, x9, x10
+    cbnz x9, 41f
+    add x0, x20, #CC_SETUP
+    add x1, sp, #96
+    bl SYM(policy_load)
+    cbnz x0, .ca_ret
+41: bl SYM(setup_prefix_unusable)
+    cbz x0, 45f
+    bl SYM(setup_prefix_error)
+    cmp x0, #0
+    b.le .ca_not_mine
+    b .ca_ret
+45: // 4. In --no-db mode: load/validate policy.yaml now (matching br capacity::execute -> mutation_setup)
     ldr x9, [x19, #WC_IS_NO_DB]
     cbz x9, 5f
     add x0, x20, #CC_SETUP
@@ -2197,6 +2221,93 @@ cp_out_opt_json:
     ldp x29, x30, [sp], #32
     ret
 
+// cap_cb(x0 = WRITE_CTX *, x1 = CAP_CTX *): cap_apply, and with WRF_ARGS the command's own words alone
+.p2align 2
+cap_cb:
+    cbnz x0, cap_apply
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    mov x0, x19
+    bl cp_words_wrong
+    cbz x0, 9f
+    mov x1, x0
+    mov x0, x19
+    bl cp_words_say
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// cp_words_wrong(x0 = CAP_CTX *) -> 0 if the command's own words are right; 1: not one of --status and --group; 2: --expires is no time (CC_EXP_DATE has why)
+.p2align 2
+cp_words_wrong:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x0
+    ldr w9, [x19, #CC_HAS_STATUS]
+    ldr w10, [x19, #CC_HAS_GROUP]
+    cmp w9, w10
+    b.eq 1f
+    ldr x9, [x19, #CC_ACTION]
+    cmp x9, #2
+    b.eq 8f
+    ldr w9, [x19, #CC_HAS_EXPIRES]
+    cbz w9, 8f
+    ldp x9, x10, [x19, #CC_RAW_EXPIRES]
+    stp x9, x10, [sp, #32]
+    add x0, sp, #32
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #32]
+    cbz x1, 8f
+    ADDR x9, SYM(g_ctx)
+    add x2, x9, #CTX_NOW_SEC
+    mov x3, #0
+    add x4, x19, #CC_EXP_DATE
+    bl SYM(date_parse_flexible)
+    cbz x0, 8f
+    mov x0, #2
+    b 9f
+1:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// cp_words_say(x0 = CAP_CTX *, x1 = what cp_words_wrong gave, 1 or 2) -> the status
+.p2align 2
+cp_words_say:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    cmp x1, #1
+    b.eq 1f
+    ldp x9, x10, [x19, #CC_RAW_EXPIRES]
+    stp x9, x10, [sp, #32]
+    add x0, sp, #32
+    bl SYM(text_trim)
+    ldp x0, x1, [sp, #32]
+    ADDR x9, SYM(g_ctx)
+    add x2, x9, #CTX_NOW_SEC
+    mov x3, #0
+    add x4, x19, #CC_EXP_DATE
+    bl SYM(date_parse_flexible)
+    ADDR x1, cp_f_expires
+    add x2, x19, #CC_EXP_DATE
+    bl SYM(date_emit_error)
+    b 9f
+1:  ADDR x0, cp_f_capacity
+    ADDR x1, cp_m_cap_flag
+    mov x2, #cp_m_cap_flag_len
+    bl SYM(error_validation)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // cap_run(x0 = action [0=exempt, 1=renew, 2=revoke], x1 = cmd_id)
 .p2align 2
 cap_run:
@@ -2321,6 +2432,39 @@ cap_run:
 
 56: // Open tracker without blanket policy refusal
     add x0, x19, #CC_SETUP
+    bl SYM(setup_open_base)
+    cbz x0, 57f
+    bl SYM(setup_config_stops)      // where nothing is imported first, the command's own words come before those about the settings
+    cbz x0, 565f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 561f               // F_NO_DB
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 561f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 565f
+561: mov x0, x19
+    bl cp_words_wrong
+    cbz x0, 565f
+    mov x22, x0
+    mov x0, #H_SIZE
+    bl SYM(arena_alloc)
+    mov x23, x0
+    add x0, x19, #CC_SETUP
+    mov x1, #HOLD_TWO
+    mov x2, x23
+    bl SYM(hold_take)
+    cbnz x0, .cr_ret
+    mov x0, x19
+    mov x1, x22
+    bl cp_words_say
+    mov x22, x0
+    mov x0, x23
+    bl SYM(hold_drop)
+    mov x0, x22
+    b .cr_ret
+565: add x0, x19, #CC_SETUP
     bl SYM(setup_open_said)
     cbz x0, 57f
     bl cp_detect_no_tracker
@@ -2332,8 +2476,21 @@ cap_run:
     bl SYM(error_not_initialized)
     b .cr_ret
 
-57: bl SYM(setup_prefix_unusable)
-    cbnz x0, .cr_not_mine
+57: bl SYM(setup_prefix_unusable)   // beside a database cap_apply says it, behind the command's own words
+    cbz x0, 59f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 58f                 // F_NO_DB: those words come first there, too
+    mov x0, x19
+    bl cp_words_wrong
+    cbnz x0, 59f
+    b 585f
+58: ldr w9, [x19, #(CC_SETUP + SU_HAS_DB)]
+    cbnz w9, 59f
+585: add x0, x19, #CC_SETUP
+    bl SYM(setup_config_said)
+    b .cr_not_mine
+59:
 
     // Capture output flags after setup_open_base
     ADDR x9, SYM(g_ctx)
@@ -2378,8 +2535,8 @@ cap_run:
 
 10: // Execute under write_run(setup, WRF_NO_EXPORT | WRF_EARLY, cap_apply, ctx)
     add x0, x19, #CC_SETUP
-    mov x1, #(WRF_NO_EXPORT | WRF_EARLY)
-    ADDR x2, cap_apply
+    mov x1, #(WRF_NO_EXPORT | WRF_EARLY | WRF_CONFIG | WRF_ARGS)
+    ADDR x2, cap_cb
     mov x3, x19
     bl SYM(write_run)
     cbnz x0, .cr_ret
