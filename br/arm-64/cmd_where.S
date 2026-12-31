@@ -883,8 +883,18 @@ wh_open:
     cbz x0, 9f
     ldr x0, [x19, #(WH_SETUP + SU_DB)]
     add x1, x19, #WH_DATABASE
-    bl SYM(db_open)
+    bl SYM(heal_open_any_schema)
     cbnz x0, 9f
+    ldr w9, [x19, #(WH_DATABASE + DB_USER_VERSION)]
+    cmp w9, #19
+    b.hi 9f                         // heal_startup has said that nobody can tell whether a merge is half done
+    b.eq 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbnz x9, #1, 9f                 // F_NO_DB: `br` heals nothing, and asks it all the same
+    mov x0, #NOT_MINE
+    b 9f
+1:
     add x0, x19, #WH_DATABASE
     bl SYM(db_unmerged)
     b 9f

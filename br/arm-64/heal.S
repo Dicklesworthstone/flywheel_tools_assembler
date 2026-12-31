@@ -34,6 +34,8 @@
 #define HCF_OBSERVATIONAL   4   // observational_startup (never rewrites DB or takes write locks on stale schema)
 #define HCF_NODB_WRITE      8   // no_db_jsonl_write_intent || pending_merge_mutation_gate_required
 #define HCF_STORAGE_CMD     16  // command touches DB storage at startup
+#define HCF_MERGES          64  // sync --merge: opens the database itself, and has other words for a newer one
+#define HCF_LOOKS           128 // sync --reconcile --dry-run: heals nothing
 #define HCF_OLD_ONLY        32  // asks only for a database of an older schema: whatever else is wrong with one is the command's own
 
 // Probe status codes (hl_open_any_db)
@@ -153,7 +155,8 @@
 #define HL_WAL_BROKEN       1328    // u64: 1 where the head of the WAL is no head
 #define HL_MIG_REFUSED      1336    // u64: 1: br refuses to migrate it, and looks whether issues.jsonl has all of it
 #define HL_HURT             1344    // u64: 1: g_hurt_anew asks for it
-#define HL_SIZE             1360
+#define HL_MIG_WHY          1360    // STR (16): with HL_MIG_REFUSED: br's words for it
+#define HL_SIZE             1376
 #define HL_TRIES            16      // how often it begins again if somebody else changed the tracker before the locks were taken
 
 // Per-JSONL-issue audit metadata (64 bytes): unclamped updated_at + original_size presence
@@ -349,6 +352,8 @@ TEXT_LIT hl_no_upg_ctx,    "this command does not upgrade the tracker database; 
 TEXT_LIT hl_sm_mid,        ": Schema version mismatch: expected 19, found "
 TEXT_LIT hl_ns_1,          "cannot heal the schema-"
 TEXT_LIT hl_ns_2,          " database: there is no issues.jsonl to rebuild from and no reviewed migration exists for schema "
+TEXT_LIT hl_ns_21,         " database: there is no issues.jsonl to rebuild from and the reviewed migration did not complete ("
+TEXT_LIT hl_ns_22,         ")"
 TEXT_LIT hl_ns_3,          ". Export it with the br release that wrote it (`br sync --flush-only`), then rerun `br doctor migrate-schema heal`"
 TEXT_LIT hl_obs_1,         "warning: the tracker database is on schema "
 TEXT_LIT hl_obs_2,         " and explicitly read-only invocations never upgrade it; any ordinary br command upgrades it automatically when nothing exists only in the database, or run `br doctor migrate-schema heal`: Schema version mismatch: expected 19, found "
@@ -1238,9 +1243,15 @@ hl_classify_cmd:
     add x0, sp, #48
     mov w1, #OPT_DRY_RUN            // it only looks
     bl SYM(line_flag)
-    cbnz x0, .Lhcc_ign
-03: mov x21, #(HCF_STORAGE_CMD | HCF_OLD_ONLY)
+    cbz x0, 04f
     ldr x9, [x19, #HL_NO_DB]
+    cbnz x9, .Lhcc_ign
+    mov x21, #(HCF_STORAGE_CMD | HCF_OLD_ONLY | HCF_LOOKS)
+    b .Lhcc_store
+03: mov x21, #(HCF_STORAGE_CMD | HCF_OLD_ONLY | HCF_MERGES)
+    b 045f
+04: mov x21, #(HCF_STORAGE_CMD | HCF_OLD_ONLY)
+045: ldr x9, [x19, #HL_NO_DB]
     cbz x9, .Lhcc_store
     orr x21, x21, #HCF_NODB_WRITE
     b .Lhcc_store
@@ -9278,6 +9289,51 @@ hl_repair_loose_ns:
     b SYM(commit_tighten_ns)
 9:  ret
 
+// hl_only_newer(x0 = HL_CTX *) -> 1: the database has a newer schema, and nothing else is odd about it
+.p2align 2
+hl_only_newer:
+    ldr x9, [x0, #HL_EFF_VER]
+    ldr x10, [x0, #HL_LOOSE_NS]
+    ldr x11, [x0, #HL_WAL_UNINDEXED]
+    ldr x12, [x0, #HL_HAS_TORN_WAL]
+    orr x10, x10, x11
+    orr x10, x10, x12
+    cmp x10, #0
+    cset x0, eq
+    cmp x9, #HL_SCHEMA_VER
+    csel x0, x0, xzr, hi
+    ret
+
+// hl_newer_said(x0 = HL_CTX *) -> NOT_MINE, with br's words for a command that opens the database itself (`sync --merge`) and finds a newer schema
+.p2align 2
+hl_newer_said:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x0
+    ldr x0, [x19, #HL_SU]
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_newer1
+    ldr x0, [x19, #HL_EFF_VER]
+    bl SYM(out_u64)
+    HL_PUT hl_newer2
+    mov x0, x20
+    add x1, sp, #32
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #32]
+    bl SYM(error_config)
+    mov x1, x20
+    bl SYM(fault_keep)
+8:  mov x0, #NOT_MINE
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // hl_newer_loose(x0=HL_CTX *hl) -> 1 if modes would have to be tightened beside a schema that is newer than br's. It refuses then, and the
 // error is kept (behind the locks: the caller has asked for them, or they are asked for here)
 .p2align 2
@@ -10510,6 +10566,9 @@ hl_migrate:
     cmp x0, #1
     b.ne 3f
     str x0, [x19, #HL_MIG_REFUSED]
+    ldp x9, x10, [sp, #48]
+    add x11, x19, #HL_MIG_WHY
+    stp x9, x10, [x11]
 1:  mov x0, #1
     b 9f
 2:  ADDR x9, SYM(g_notice)
@@ -10709,16 +10768,29 @@ hl_no_source:
     mov x19, x0
     ldr x9, [x19, #HL_EFF_VER]
     cmp x9, #13
-    b.hs 8f
-    ADDR x9, SYM(g_ctx)
+    b.lo 1f
+    ldr x9, [x19, #HL_MIG_REFUSED]
+    cbz x9, 8f
+    ldr x9, [x19, #(HL_MIG_WHY + 8)]
+    cbz x9, 8f
+1:  ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_OUT_LEN]
     HL_PUT hl_ns_1
     ldr x0, [x19, #HL_EFF_VER]
     bl SYM(out_u64)
+    ldr x9, [x19, #HL_EFF_VER]
+    cmp x9, #13
+    b.hs 2f
     HL_PUT hl_ns_2
     ldr x0, [x19, #HL_EFF_VER]
     bl SYM(out_u64)
-    HL_PUT hl_ns_3
+    b 3f
+2:  HL_PUT hl_ns_21
+    add x9, x19, #HL_MIG_WHY
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT hl_ns_22
+3:  HL_PUT hl_ns_3
     mov x0, x20
     add x1, x19, #HL_AUDIT_ERR
     bl SYM(out_taken)
@@ -11074,7 +11146,23 @@ FN(heal_startup)
     bl hl_open_any_db
     tbz x22, #5, 103f               // HCF_OLD_ONLY
     cmp x0, #HP_STALE
+    b.eq 1035f
+    cmp x0, #HP_NO_UPGRADE
     b.ne .Lhs_ok
+    ldr x9, [x21, #HL_NO_DB]
+    cbnz x9, 1036f
+    mov x0, x21
+    bl hl_only_newer
+    cbz x0, .Lhs_ok
+    cbz x20, .Lhs_nm
+    tbz x22, #6, 1036f              // HCF_MERGES
+    mov x0, x21
+    bl hl_newer_said
+    b .Lhs_nm
+1035: tbnz x22, #7, .Lhs_ok         // HCF_LOOKS
+    b 103f
+1036: mov x0, #HP_NO_UPGRADE
+    b 103f
 103: cmp x0, #HP_CURRENT_19
     b.eq .Lhs_v19_dup
     cmp x0, #HP_UNHANDLED
