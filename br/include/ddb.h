@@ -2,7 +2,7 @@
 #ifndef BR_DDB_H
 #define BR_DDB_H
 
-// DOCTOR_DB (368 bytes; DB embedded at offset 0 so db_page(ddb, pgno) works directly)
+// DOCTOR_DB (384 bytes; DB embedded at offset 0 so db_page(ddb, pgno) works directly)
 #define DDB_HDR_UVER      256
 #define DDB_EFF_UVER      260
 #define DDB_SCHEMA_COOKIE 264
@@ -18,8 +18,10 @@
 #define DDB_ODD           344      /* what else is wrong with its pages */
 #define DDB_ODD_PAGES     1        /* the free list */
 #define DDB_ODD_SPACE     2        /* bytes that are used twice, or lost and not counted: only sqlite3 looks at that */
+#define DDB_ODD_FREED     4        /* somebody only looks, and br's engine would give the unused pages of its copy back when it opens it */
 #define DDB_LOST          352      /* 1: its WAL is there and has no index, so br reads a copy */
-#define DDB_SIZE          368
+#define DDB_SAYS          368      /* STR: why the engine can't open it, for its schema. Nothing else is known of it then */
+#define DDB_SIZE          384
 
 #define DDB_F_CANON_V19   1
 #define DDB_F_CLEAN       2

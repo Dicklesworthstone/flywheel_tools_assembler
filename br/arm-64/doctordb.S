@@ -1517,8 +1517,48 @@ ddb_is_known_schema_row:
 BSS_SYM(g_ddb_alone, 8, 3)           // 1: beads.db without its WAL
 BSS_SYM(g_ddb_shut, 8, 3)            // 1: ddb_namespace_identity said last that the engine's record names another file
 BSS_SYM(g_ddb_opened, 8, 3)          // 1: br has had the database open as for a write by now, and the engine's record names this file
+BSS_SYM(g_ddb_leaf, 24, 3)           // ddb_leaf_look: its answer, STR of the words
 BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
 BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
+
+// ddb_engine_frees(x0 = const STR *db) -> 1 if br's engine repairs this database when it opens a copy of it: the note that it has done so once isn't there. 0 if it is
+// there. NOT_MINE if there is another one, or somebody has told the engine not to
+ddb_engine_frees:
+    sub sp, sp, #(96 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    // [sp, #16] STR    [sp, #32] its beginning    [sp, #96] stat
+    ADDR x1, ddb_suf_mark
+    add x2, sp, #16
+    bl SYM(doc_sidecar_path)
+    ADDR x0, ddb_env_skip
+    bl SYM(env_find)
+    cbnz x0, 7f
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #16]
+    add x2, sp, #96
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 6f
+    tbnz x0, #63, 7f
+    ldr x0, [sp, #16]
+    add x1, sp, #32
+    mov x2, #30
+    bl SYM(doc_read_prefix)
+    cbnz x0, 7f
+    add x0, sp, #32
+    ADDR x1, ddb_mark_is
+    mov x2, #30
+    bl ddb_mem_eq
+    cbz x0, 7f
+    mov x0, #0
+    b 8f
+6:  mov x0, #1
+    b 8f
+7:  mov x0, #NOT_MINE
+8:  ldp x29, x30, [sp]
+    add sp, sp, #(96 + STAT_STRUCT)
+    ret
 
 // ============================================================================
 // FN(ddb_open_walk)(x0=const char *db_path, x1=DDB **out) -> 0 ok, NOT_MINE (-1)
@@ -1558,6 +1598,7 @@ FN(ddb_open_walk)
     //   [sp, #400]:      uint8_t *root_seen_bitmap
     str x1, [sp, #304]
     str xzr, [x1]
+    str xzr, [sp, #264]
     mov x19, x0                     // db_path cstr
     bl ddb_c_len
     stp x19, x0, [sp, #96]
@@ -1729,7 +1770,15 @@ FN(ddb_open_walk)
 #endif
     cbz x25, 511f
     ldr x9, [x20, #DDB_SHORT]
+    cbnz x9, 5110f
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
     cbz x9, 52f
+    add x0, sp, #96
+    bl ddb_stale_index_present
+    cbnz x0, 511f
+    b 52f
+5110:
     ADDR x9, SYM(g_ddb_lost_ok)
     ldr x9, [x9]
     cbz x9, 99f
@@ -1841,7 +1890,12 @@ FN(ddb_open_walk)
     cbz w0, 99f
 563: add x1, x22, x28
     cmp x0, x1
-    b.hi 99f
+    b.ls 564f
+    ldr x9, [sp, #360]
+    cbz x9, 99f
+    lsr x9, x0, #20                 // no table for a number out of the blue
+    cbnz x9, 99f
+564:
     str x0, [x20, #DB_PAGE_COUNT]
     add x0, x0, #1
     lsl x0, x0, #3
@@ -1906,7 +1960,7 @@ FN(ddb_open_walk)
     cmp w19, w1
     b.ne 99f
     cmp x1, x24
-    b.hi 99f
+    b.hi 599f
     ldr x9, [sp, #360]
     cbnz x9, 60f
     ldr w2, [x25, #24]
@@ -1917,6 +1971,10 @@ FN(ddb_open_walk)
     cmp w0, w2
     ccmp w1, w3, #0, eq
     b.ne 99f
+
+    b 60f
+599: str x26, [sp, #264]             // pages are missing, but those of the schema may be there
+    b 99f
 
 60: // 7. Validate effective page 1 header
     mov x0, x20
@@ -2200,8 +2258,22 @@ FN(ddb_open_walk)
     ldp x9, x10, [sp, #216]
     stp x9, x10, [x20, #DDB_INDEXES]
 
-    // 12. Check every page 1..=page_count was visited (no unreferenced pages!)
-    mov x9, #1
+    // 12. Check every page 1..=page_count was visited (no unreferenced pages!). Not in an auto-vacuum database: some of its pages are maps, and the engine doesn't
+    // look. sqlite3 looks at the maps, too
+    mov x0, x20
+    mov x1, #1
+    bl SYM(db_page)
+    cbz x0, 99f
+    ldr w9, [x0, #52]
+    cbz w9, 805f
+    ldr x9, [x20, #DDB_ODD]
+    orr x9, x9, #DDB_ODD_SPACE
+    str x9, [x20, #DDB_ODD]
+    ldr x11, [sp, #272]
+    bic x11, x11, #2
+    str x11, [sp, #272]
+    b 82f
+805: mov x9, #1
 81: cmp x9, x24
     b.hi 82f
     ldrb w10, [x25, x9]
@@ -2210,6 +2282,16 @@ FN(ddb_open_walk)
     ldr x11, [sp, #272]
     bic x11, x11, #2
     str x11, [sp, #272]
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
+    cbz x9, 82f
+    add x0, sp, #96
+    bl ddb_engine_frees
+    tbnz x0, #63, 99f
+    cbz x0, 82f
+    ldr x9, [x20, #DDB_ODD]
+    orr x9, x9, #DDB_ODD_FREED
+    str x9, [x20, #DDB_ODD]
     b 82f
 811:
     add x9, x9, #1
@@ -2286,10 +2368,34 @@ FN(ddb_open_walk)
     str w9, [x20, #DDB_FLAGS]
     ldr x1, [sp, #304]
     str x20, [x1]
-    mov x0, #0
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
+    cbz x9, 885f
+    mov x0, x20
+    add x1, x20, #DDB_SAYS
+    bl SYM(heal_schema_says)
+    cmp x0, #1
+    b.ne 885f
+    str wzr, [x20, #DDB_FLAGS]
+885: mov x0, #0
     b 98f
 
-99: mov x0, #NOT_MINE
+99: ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x9, [x9]
+    cbz x9, 990f                    // a repair wants all of it
+    ldr x9, [sp, #264]
+    cbz x9, 990f                    // its pages can't be read yet
+    mov x0, x20
+    add x1, x20, #DDB_SAYS
+    bl SYM(heal_schema_says)
+    cmp x0, #1
+    b.ne 990f
+    str wzr, [x20, #DDB_FLAGS]
+    ldr x1, [sp, #304]
+    str x20, [x1]
+    mov x0, #0
+    b 98f
+990: mov x0, #NOT_MINE
 98: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -2875,7 +2981,9 @@ ddb_stale_index_present:
     cmp x10, x12
     cset x0, hi
     b 8f
-7:  mov x0, #1
+7:  mov x0, x19                     // but for the empty one that another SQLite leaves
+    bl ddb_stock_empty_index_present
+    eor x0, x0, #1
     b 8f
 9:  mov x0, #0
 8:  ldp x19, x20, [sp, #16]
@@ -3004,6 +3112,63 @@ ddb_put_unable:
     ldp x29, x30, [sp], #48
     ret
 
+// ddb_put_own_folder(x0 = SBUF *) -> 0 or NOT_MINE: a folder that br makes for a copy, in the one that TMPDIR names: .tmp and six letters or digits by chance
+ddb_put_own_folder:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] by chance
+    mov x19, x0
+    ADDR x0, ddb_env_tmpdir
+    bl SYM(env_find)
+    mov x20, x0
+    cbz x0, 1f
+    ldrb w9, [x0]
+    CMP_ABS x0, w9
+    b.ne 97f                        // br puts the folder that it works in before it
+    b 2f
+1:  ADDR x20, ddb_tmp
+2:  mov x0, x19
+    mov x1, x20
+    bl SYM(doc_sb_put_c)
+    ldp x9, x10, [x19]
+    sub x10, x10, #1
+    ldrb w9, [x9, x10]
+    CMP_SEP w9
+    b.eq 3f
+    mov x0, x19
+    ADDR x1, ddb_slash
+    bl SYM(doc_sb_put_c)
+3:  mov x0, x19
+    ADDR x1, ddb_dot_tmp
+    bl SYM(doc_sb_put_c)
+    mov x21, #6
+4:  add x0, sp, #48
+    mov x1, #8
+    bl SYM(sys_random)
+    tbnz x0, #63, 97f
+    ldrb w9, [sp, #48]
+    and w9, w9, #63
+    cmp w9, #62
+    b.hs 4b
+    ADDR x10, ddb_letters
+    ldrb w9, [x10, x9]
+    strb w9, [sp, #48]
+    mov x0, x19
+    add x1, sp, #48
+    mov x2, #1
+    bl SYM(doc_sb_put)
+    subs x21, x21, #1
+    b.ne 4b
+    mov x0, #0
+    b 98f
+97: mov x0, #NOT_MINE
+98: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ddb_copy_refused(x0 = const STR *db, x1 = DVEC *checks) -> 0 or NOT_MINE. db.open: br's copy lies in a folder of its own in the one for such files, .tmp and six
 // letters or digits by chance
 ddb_copy_refused:
@@ -3014,51 +3179,13 @@ ddb_copy_refused:
     // [sp, #48] SBUF    [sp, #72] SBUF    [sp, #96] STR    [sp, #112] by chance
     mov x19, x0
     mov x20, x1
-    ADDR x0, ddb_env_tmpdir
-    bl SYM(env_find)
-    mov x21, x0
-    cbz x0, 1f
-    ldrb w9, [x0]
-    CMP_ABS x0, w9
-    b.ne 97f                        // br puts the folder that it works in before it
-    b 2f
-1:  ADDR x21, ddb_tmp
-2:  add x0, sp, #48
+    add x0, sp, #48
     mov x1, #512
     bl SYM(doc_sb_init)
     add x0, sp, #48
-    mov x1, x21
-    bl SYM(doc_sb_put_c)
-    ldp x9, x10, [sp, #48]
-    sub x10, x10, #1
-    ldrb w9, [x9, x10]
-    CMP_SEP w9
-    b.eq 3f
-    add x0, sp, #48
-    ADDR x1, ddb_slash
-    bl SYM(doc_sb_put_c)
-3:  add x0, sp, #48
-    ADDR x1, ddb_dot_tmp
-    bl SYM(doc_sb_put_c)
-    mov x22, #6
-4:  add x0, sp, #112
-    mov x1, #8
-    bl SYM(sys_random)
-    tbnz x0, #63, 97f
-    ldrb w9, [sp, #112]
-    and w9, w9, #63
-    cmp w9, #62
-    b.hs 4b
-    ADDR x10, ddb_letters
-    ldrb w9, [x10, x9]
-    strb w9, [sp, #112]
-    add x0, sp, #48
-    add x1, sp, #112
-    mov x2, #1
-    bl SYM(doc_sb_put)
-    subs x22, x22, #1
-    b.ne 4b
-    ldp x9, x10, [x19]              // the name behind the last /
+    bl ddb_put_own_folder
+    cbnz x0, 97f
+    ldp x9, x10, [x19]              // the name behind the last /, and it
     mov x11, x10
 5:  cbz x11, 6f
     sub x11, x11, #1
@@ -3128,6 +3255,242 @@ FN(ddb_opened_write)
 1:  ldp x29, x30, [sp], #32
     ret
 END(ddb_opened_write)
+
+// ddb_leaf_mode(x0 = const STR *db, x1 = the end of a name or ""): 0 we may read and write that file, 1 only read it, 2 not read it, 3 it is no file, 4 a file of somebody else's,
+// 5 there is none
+ddb_leaf_mode:
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    add x2, sp, #16
+    bl SYM(doc_sidecar_path)
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #16]
+    add x2, sp, #48
+    bl SYM(sys_statat)
+    mov x9, x0
+    mov x0, #5
+    tbnz x9, #63, 9f
+    add x9, sp, #48
+    DDB_LOAD_MODE w10, x9
+    str x10, [sp, #32]
+    and w10, w10, #S_IFMT
+    mov x0, #3
+    cmp w10, #S_IFREG
+    b.ne 9f
+    bl SYM(sys_geteuid)
+    cbz x0, 9f                      // root may
+    add x9, sp, #48
+    ldr w10, [x9, #STAT_UID_OFF]
+    cmp w10, w0
+    mov x0, #4
+    b.ne 9f
+    ldr x10, [sp, #32]
+    mov x0, #2
+    tbz x10, #8, 9f
+    mov x0, #1
+    tbz x10, #7, 9f
+    mov x0, #0
+9:  ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+
+// int64_t ddb_leaf_look(const STR *db): for a doctor that only looks and leaves the database alone: what can be read here? 0 all of it. 1 not enough of it to look for a pending merge.
+// 2 so, too, but only the engine can't: its index has to be sound. 3 it isn't known whose the engine's files are. 4 all of it, though not written. NOT_MINE. The words for 1 to 3 are kept
+FN(ddb_leaf_look)
+    sub sp, sp, #(96 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // x20 the database, x21 its WAL, x22 the index, x23 the gate, x24 the use: ddb_leaf_mode. [sp, #64]: SBUF. [sp, #88]: the version
+    mov x19, x0
+    ADDR x9, SYM(g_ddb_leaf)
+    str xzr, [x9]
+    stp xzr, xzr, [x9, #8]
+    ADDR x1, ddb_no_suf
+    bl ddb_leaf_mode
+    mov x20, x0
+    mov x0, x19
+    ADDR x1, ddb_suf_wal
+    bl ddb_leaf_mode
+    mov x21, x0
+    mov x0, x19
+    ADDR x1, ddb_suf_shm
+    bl ddb_leaf_mode
+    mov x22, x0
+    mov x0, x19
+    ADDR x1, ddb_suf_gate
+    bl ddb_leaf_mode
+    mov x23, x0
+    mov x0, x19
+    ADDR x1, ddb_suf_use
+    bl ddb_leaf_mode
+    mov x24, x0
+    cmp x20, #5
+    b.eq 80f                        // no database
+    cmp x20, #4
+    ccmp x21, #4, #4, ne
+    ccmp x22, #4, #4, ne
+    ccmp x23, #4, #4, ne
+    ccmp x24, #4, #4, ne
+    b.eq 80f                        // a file of somebody else's: whoever asks goes on as ever
+    cmp x21, #3
+    ccmp x22, #3, #4, ne
+    ccmp x23, #3, #4, ne
+    ccmp x24, #3, #4, ne
+    b.eq 80f
+    cbnz x20, 1f
+    cmp x21, #2
+    ccmp x23, #2, #4, ne
+    ccmp x24, #2, #4, ne
+    b.eq 1f
+    cbz x22, 80f
+    cmp x22, #5
+    b.eq 80f
+1:  mov x0, x19
+    bl SYM(ddb_ns_loose)
+    cbnz x0, 97f
+    cmp x23, #5
+    cset x9, eq
+    cmp x24, #5
+    cset x10, eq
+    cmp x9, x10
+    b.ne 73f                        // one without the other: that has its words already
+    cbnz x9, 2f
+    ADDR x1, ddb_suf_gate
+    cmp x23, #2
+    b.eq 3f
+    ADDR x1, ddb_suf_use
+    cmp x24, #2
+    b.eq 3f
+    ADDR x9, ddb_leaf_eacces
+    mov x10, #ddb_leaf_eacces_len
+    cmp x20, #2
+    b.eq 72f
+    cmp x20, #3
+    b.ne 4f
+    bl ddb_leaf_is_dead_link
+    cbnz x0, 5f
+    ADDR x9, ddb_leaf_no_file
+    mov x10, #ddb_leaf_no_file_len
+    b 72f
+3:  str x1, [sp, #88]               // the engine can't open its own file
+    add x0, sp, #64
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ldp x1, x2, [x19]
+    ldr x3, [sp, #88]
+    bl ddb_put_unable
+    ldp x9, x10, [sp, #64]
+    b 72f
+5:  add x0, sp, #64                 // a link that leads nowhere
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_leaf_link_1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_put)
+    add x0, sp, #64
+    ADDR x1, ddb_leaf_link_2
+    bl SYM(doc_sb_put_c)
+    ldp x9, x10, [sp, #64]
+    b 71f
+2:  // the engine's two files aren't there
+    cmp x20, #3
+    b.eq 97f
+    cmp x20, #2
+    b.ne 4f
+    cmp x21, #5
+    ccmp x22, #5, #0, eq
+    b.ne 97f
+    ADDR x9, ddb_leaf_db
+    mov x10, #ddb_leaf_db_len
+    b 71f
+4:  // the database can be read
+    ldr x0, [x19]
+    add x1, sp, #88
+    bl SYM(ddb_read_hdr_user_version)
+    cbnz x0, 97f
+    ldr x9, [sp, #88]
+    cmp x9, #19
+    cset x11, eq
+    cmp x21, #5
+    b.ne 41f
+    cmp x22, #5                     // no WAL: only the database's own mode can be odd
+    b.ne 97f
+    b 74f
+41: cmp x22, #5
+    b.eq 42f
+    cbz x11, 97f
+    cmp x23, #5
+    b.eq 97f
+    ADDR x9, ddb_leaf_shm
+    mov x10, #ddb_leaf_shm_len
+    cmp x22, #2
+    b.ne 43f
+    cbnz x20, 97f
+    cbnz x21, 97f
+    b 71f
+43: ADDR x9, ddb_leaf_engine        // the engine's own refusal
+    mov x10, #ddb_leaf_engine_len
+    cmp x21, #2
+    b.eq 71f
+    cmp x22, #1
+    b.eq 70f
+    b 74f                           // the database's own mode doesn't matter then
+42: // a WAL without an index
+    cmp x21, #2
+    b.ne 74f
+    cbz x11, 97f
+    cbnz x20, 97f
+    ADDR x9, ddb_leaf_wal
+    mov x10, #ddb_leaf_wal_len
+    b 71f
+70: mov x0, #2
+    b 79f
+71: mov x0, #1
+    b 79f
+72: mov x0, #3
+    b 79f
+73: mov x9, #0
+    mov x10, #0
+    b 72b
+74: mov x9, #0
+    mov x10, #0
+    mov x0, #4
+79: ADDR x11, SYM(g_ddb_leaf)
+    str x0, [x11]
+    stp x9, x10, [x11, #8]
+    b 98f
+80: mov x0, #0
+    b 98f
+97: mov x0, #NOT_MINE
+98: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(96 + STAT_STRUCT)
+    ret
+END(ddb_leaf_look)
+
+// ddb_leaf_is_dead_link(x19 = const STR *db): 1 if what stands in the database's place leads to nothing
+ddb_leaf_is_dead_link:
+    sub sp, sp, #(16 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    ldr x0, [x19]
+    add x1, sp, #16
+    bl SYM(sys_stat)
+    cmp x0, #0
+    cset x0, ne
+    ldp x29, x30, [sp]
+    add sp, sp, #(16 + STAT_STRUCT)
+    ret
 
 // ============================================================================
 // FN(ddb_namespace_identity)(x0=const STR *db_path, x1=DVEC *checks) -> 1 (live), 0 (blocked), NOT_MINE (-1)
@@ -3223,7 +3586,16 @@ FN(ddb_namespace_identity)
     mov x0, #0
     b 98f
 
-20: // Both exist: verify gate, use, db are regular non-symlink files
+20: ADDR x9, SYM(g_ddb_leaf)
+    ldr x10, [x9]
+    cmp x10, #3
+    b.ne 205f
+    ldp x10, x11, [x9, #8]
+    cbz x10, 99f
+    stp x10, x11, [sp, #144]
+    b 252f
+205:
+    // Both exist: verify gate, use, db are regular non-symlink files
     add x9, sp, #160
     DDB_LOAD_MODE w10, x9
     and w11, w10, #S_IFMT
@@ -3312,6 +3684,7 @@ FN(ddb_namespace_identity)
     add x0, sp, #144                // STR
     add x1, sp, #120
     bl ddb_sb_str
+252:
     add x0, sp, #96
     mov x1, #512
     bl SYM(doc_sb_init)
@@ -3809,6 +4182,7 @@ FN(ddb_sync_merge_pending)
     // [sp, #160..183]: DVEC cur_rows (STR)
     // [sp, #184..207]: DVEC leg_rows (STR)
     // [sp, #208..231]: SBUF diag
+    // [sp, #240] [sp, #248..263]: for the words about an index
     mov x19, x0                     // db_path STR *
     mov x20, x1                     // live_inspectable
     mov x21, x2                     // ddb
@@ -3825,7 +4199,39 @@ FN(ddb_sync_merge_pending)
     mov x0, #0
     b 98f
 
-10: // Check ns sidecars need mode repair
+10: ADDR x9, SYM(g_ddb_leaf)
+    ldr x10, [x9]
+    cmp x10, #1
+    b.eq 105f
+    cmp x10, #2
+    b.ne 107f
+    cbz x21, 99f
+    ldr x9, [x21, #DDB_LOST]
+    cbnz x9, 99f
+105:
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    add x0, sp, #64
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_unproven
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ADDR x9, SYM(g_ddb_leaf)
+    ldp x1, x2, [x9, #8]
+    bl SYM(doc_sb_put)
+    b 25f
+107:
+    // Check ns sidecars need mode repair
     mov x0, x19
     bl SYM(ddb_ns_loose)
     cbz x0, 20f
@@ -3853,14 +4259,7 @@ FN(ddb_sync_merge_pending)
     bl SYM(doc_sb_put_c)
     b 25f
 
-20: // Poisoned or stale WAL index -> NOT_MINE
-    mov x0, x19
-    bl ddb_poisoned_index_present
-    cbnz x0, 99f
-    mov x0, x19
-    bl ddb_stale_index_present
-    cbnz x0, 99f
-    cbz x21, 99f
+20: cbz x21, 99f
     ldr x9, [x21, #DDB_SHORT]
     cbz x9, 200f
     add x0, sp, #112
@@ -3881,6 +4280,58 @@ FN(ddb_sync_merge_pending)
     bl SYM(doc_sb_put_c)
     b 25f
 200:
+    ldr x9, [x21, #DDB_SAYS]
+    cbz x9, 2005f
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    add x0, sp, #64
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_says
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [x21, #DDB_SAYS]
+    bl SYM(doc_sb_put)
+    b 25f
+2005:
+    ldr x9, [x21, #DDB_LOST]
+    cbz x9, 2006f
+    ldr x9, [x21, #DDB_ODD]
+    tst x9, #DDB_ODD_FREED
+    b.eq 2006f
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    add x0, sp, #64
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_changed
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    bl ddb_put_own_folder
+    cbnz x0, 99f
+    add x0, sp, #64
+    ADDR x1, ddb_snapshot_wal
+    bl SYM(doc_sb_put_c)
+    b 25f
+2006:
     ldr w10, [x21, #DDB_EFF_UVER]
     cmp w10, #19
     b.ne 201f
@@ -3958,7 +4409,47 @@ FN(ddb_sync_merge_pending)
     ADDR x1, ddb_smp_ns_m2
     bl SYM(doc_sb_put_c)
 
-25: // Shared emitter for "pending":"unknown"
+25: // Shared emitter for "pending":"unknown". A WAL index that no reader can use has a beginning and an advice of its own
+    mov x0, x19
+    bl ddb_poisoned_index_present
+    cbz x0, 251f
+    ADDR x23, ddb_smp_poison
+    ADDR x24, ddb_adv_poison
+    ADDR x9, ddb_det_poison
+    b 252f
+251: mov x0, x19
+    bl ddb_stale_index_present
+    cbz x0, 253f
+    ADDR x23, ddb_smp_stale
+    ADDR x24, ddb_adv_stale
+    ADDR x9, ddb_det_stale
+252: str x9, [sp, #240]
+    ldp x9, x10, [sp, #64]
+    add x9, x9, #47                 // behind "Could not prove that no sync merge is pending:"
+    sub x10, x10, #47
+    stp x9, x10, [sp, #248]
+    add x0, sp, #64
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    mov x1, x23
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [sp, #248]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    mov x1, #1024
+    bl SYM(doc_sb_init)
+    add x0, sp, #112
+    mov x1, x24
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #136
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    ldr x1, [sp, #240]
+    bl SYM(doc_sb_put_c)
+253:
     add x0, sp, #88
     mov x1, #512
     bl SYM(doc_sb_init)
@@ -4957,6 +5448,46 @@ ddb_check_ro_open_obs:
     ldr x9, [x21, #DDB_SHORT]
     ADDR x3, ddb_ro_busy_msg_str
     cbnz x9, 19f
+    ldr x9, [x21, #DDB_SAYS]
+    cbz x9, 190f
+    add x0, sp, #72
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #72
+    ADDR x1, ddb_ro_says
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #72
+    ldp x1, x2, [x21, #DDB_SAYS]
+    bl SYM(doc_sb_put)
+    add x0, sp, #48
+    add x1, sp, #72
+    bl ddb_sb_str
+    add x3, sp, #48
+    b 19f
+190:
+    ldr x9, [x21, #DDB_LOST]
+    cbz x9, 191f
+    ldr x9, [x21, #DDB_ODD]
+    tst x9, #DDB_ODD_FREED
+    b.eq 191f
+    add x0, sp, #72
+    mov x1, #512
+    bl SYM(doc_sb_init)
+    add x0, sp, #72
+    ADDR x1, ddb_ro_changed
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #72
+    bl ddb_put_own_folder
+    cbnz x0, 99f
+    add x0, sp, #72
+    ADDR x1, ddb_snapshot_wal
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #48
+    add x1, sp, #72
+    bl ddb_sb_str
+    add x3, sp, #48
+    b 19f
+191:
     mov x0, x21
     bl ddb_copy_unsound
     cbz x0, 20f
@@ -9077,7 +9608,40 @@ FN(ddb_inspect_existing)
 
     // 2. Require valid & integrity-clean DDB (every page, freelist, btree, overflow & all 55 indexes verified!)
     cbz x20, 99f
-    ADDR x9, SYM(g_ddb_refused)
+    ldr x9, [x20, #DDB_SAYS]
+    cbz x9, 19f
+    add x0, sp, #96
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, ddb_open_says
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [x20, #DDB_SAYS]
+    bl SYM(doc_sb_put)
+    add x0, sp, #80
+    add x1, sp, #96
+    bl ddb_sb_str
+    add x0, sp, #96
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, ddb_copy_d
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [x19, #DIA_DB_P]
+    bl SYM(doc_sb_jstr)
+    mov x0, x21
+    ADDR x1, ddb_chk_db_open
+    mov x2, #2
+    add x3, sp, #80
+    add x4, sp, #96
+    bl SYM(doc_push_check_fid)
+    tbnz x22, #0, 7f
+    bl ddb_has_sqlite3_on_path
+    cbz x0, 2f
+    b 99f                           // behind that br has the words of the program sqlite3
+19: ADDR x9, SYM(g_ddb_refused)
     ldr x9, [x9]
     cbz x9, 20f
     tbz x22, #2, 99f
@@ -9103,10 +9667,6 @@ FN(ddb_inspect_existing)
     cmp x0, #1
     b.ne 22f
     tbz x22, #2, 99f
-    ldr x9, [x20, #DDB_LOST]
-    cbz x9, 22f
-    ldr x9, [x20, #DDB_UNUSED]      // of a copy with such pages br tells something else
-    cbnz x9, 99f
 22:
     // 3. schema.tables + schema.columns
     mov x0, x20
@@ -10303,6 +10863,25 @@ ddb_unable_1:       .asciz "Database error: unable to open database file: '"
 ddb_unable_2:       .asciz "'"
 ddb_copy_1:         .asciz "Failed to open DB snapshot for inspection: "
 ddb_copy_d:         .asciz "\"path\":"
+ddb_suf_mark:       .asciz ".fsqlite-migration-state"
+ddb_env_skip:       .asciz "FRANKENSQLITE_SKIP_MIGRATION="
+ddb_mark_is:        .asciz "{\n  \"last_upgrade_version\": 1,"
+ddb_smp_poison:     .asciz "Could not inspect pending sync-merge state because the derived WAL index is in the initialized-zero-page poison state: "
+ddb_smp_stale:      .asciz "Could not inspect pending sync-merge state because the derived WAL index was left stale by an engine that did not maintain it: "
+ddb_adv_poison:     .asciz "The database and WAL are present, but the derived WAL index is in the known initialized-zero-page poison state from GitHub #507. Preserve the complete database family and run `br doctor migrate-schema recover`; that command retains the poisoned index as evidence and requires the main database and WAL to come out unchanged (when the WAL holds frames it first rehearses on a private copy of the whole family). If the database also has corrupt indexes, recovery says so and `br doctor --repair-indexes` then rebuilds them. Do not run generic `br doctor --repair` or delete the WAL: committed records may exist only in WAL."
+ddb_adv_stale:      .asciz "The database and WAL are intact, but the derived WAL index (`-shm`) was left by an engine that did not maintain it (br 0.6.0 or earlier) and no read-only open can use it. Any ordinary br command that writes or auto-imports rebuilds it automatically; to do it explicitly, close other br processes and run `br doctor migrate-schema recover`, which keeps the complete pre-recovery family under .beads/.br_recovery. If the database also has corrupt indexes, recovery says so and `br doctor --repair-indexes` then rebuilds them. Do not delete the WAL."
+ddb_det_poison:     .asciz "\"wal_index_state\":\"initialized_zero_page_poison\",\"wal_index_recovery\":\"explicit\",\"recovery_command\":\"br doctor migrate-schema recover\",\"generic_repair_safe\":false,\"schema_state\":\"independent_of_schema_version\""
+ddb_det_stale:      .asciz "\"wal_index_state\":\"stale_foreign_engine_index\",\"wal_index_recovery\":\"automatic\",\"recovery_command\":\"br doctor migrate-schema recover\",\"generic_repair_safe\":false,\"schema_state\":\"independent_of_schema_version\""
+ddb_smp_unproven:   .asciz "Could not prove that no sync merge is pending: "
+ddb_no_suf:         .asciz ""
+ddb_leaf_link_1:    .asciz "Sync conflict: Cannot inspect pending sync-merge state because database path '"
+ddb_leaf_link_2:    .asciz "' is a symlink"
+ddb_smp_changed:    .asciz "Could not prove that no sync merge is pending: Sync conflict: Private recovery changed database payload "
+ddb_ro_changed:     .asciz "Failed to probe the read-only open contract: Sync conflict: Private recovery changed database payload "
+ddb_snapshot_wal:   .asciz "/snapshot.db-wal"
+ddb_smp_says:       .asciz "Could not prove that no sync merge is pending: Database error: "
+ddb_ro_says:        .asciz "Failed to probe the read-only open contract: Database error: "
+ddb_open_says:      .asciz "Failed to open DB snapshot for inspection: Database error: "
 ddb_env_tmpdir:     .asciz "TMPDIR="
 ddb_tmp:            .asciz "/tmp"
 ddb_slash:          .asciz "/"
@@ -10345,6 +10924,12 @@ ddb_smig_h_old:     .asciz ",\"schema_expected\":19,\"schema_state\":\"older_tha
 ddb_smig_h_new:     .asciz ",\"schema_expected\":19,\"schema_state\":\"newer_than_binary\""
 
 // sync.merge_pending strings
+TEXT_LIT ddb_leaf_eacces, "I/O error: Permission denied (os error 13)"
+TEXT_LIT ddb_leaf_engine, "Database error: I/O error: Permission denied (os error 13)"
+TEXT_LIT ddb_leaf_no_file, "Configuration error: Database pathname is not a regular, non-symlink file"
+TEXT_LIT ddb_leaf_db, "Sync conflict: database changed before its no-follow schema-preflight handle could be opened: Permission denied (os error 13)"
+TEXT_LIT ddb_leaf_wal, "Sync conflict: WAL changed before its no-follow schema-preflight handle could be opened: Permission denied (os error 13)"
+TEXT_LIT ddb_leaf_shm, "Sync conflict: SHM changed before its no-follow schema-preflight handle could be opened: Permission denied (os error 13)"
 TEXT_LIT ddb_smp_blocked_msg, "Pending sync-merge state is unknown: live database inspection was skipped to preserve the namespace identity evidence"
 TEXT_LIT ddb_smp_blocked_det, "\"inspected\":false,\"blocked_by\":\"db.namespace_identity\""
 TEXT_LIT ddb_smp_ok_msg,      "No pending sync merge requires artifact reconciliation"

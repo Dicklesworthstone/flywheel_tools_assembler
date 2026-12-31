@@ -2758,6 +2758,12 @@ FN(index_check)
     str x9, [sp, #XC_PASS]
     ldr x9, [x19, #DDB_UNUSED]
     cbz x9, 1b
+    ldr x9, [x19, #DDB_ODD]
+    tst x9, #DDB_ODD_FREED
+    b.eq 61f
+    orr x25, x25, #2                // not for the engine then, but sqlite3 reads the database itself
+    b 1b
+61:
     add x0, sp, #XC_SAID
     mov x1, #64
     bl SYM(doc_sb_init)

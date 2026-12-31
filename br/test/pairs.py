@@ -14,6 +14,8 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --later 'OLD=>NEW'   the same in the file after br has made its database (--db), as somebody else's change; --later-add LINE
   --sql TEXT           SQL that another program runs on the database that br has made (--db), for rows that this br wouldn't write itself
   --lost TEXT          SQL of a program that dies right behind it (--db): its frames are in -wal, and -shm is gone. "" leaves a -wal of 32 bytes
+  --index KIND         and -shm isn't gone, but (--lost): `own` as that program had it, `none` nothing but zeros, `old` of another WAL, `more` names more frames than
+                       there are, `507` names no page size, no frame and no salts, `empty` the same with a right sum
   --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find), but in front of what --after puts
                        there if it stands in front of that
   --tty COLUMNS        both on a terminal with so many columns: answer and complaint come as one text, with its colors
@@ -85,7 +87,27 @@ FRAME = re.compile(r"(?:\x1b\[32m)?[\u2800-\u28ff](?:\x1b\[0m)? (?:(?!\x1b\[2K).
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--cut", "--git")
+WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--index", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--cut", "--git")
+
+
+def an_index(kind, own):
+    """the -shm of --index: its header stands there twice, 48 bytes each, and ends with a sum over the first 40"""
+    head = bytearray(own[:48])
+    if kind == "none":
+        return bytes(len(own))
+    if kind == "old":
+        head[32:40] = bytes(255 - x for x in head[32:40])
+    if kind == "more":
+        head[16:20] = (int.from_bytes(head[16:20], sys.byteorder) + 7).to_bytes(4, sys.byteorder)
+    if kind in ("507", "empty"):
+        head[14:24], head[32:40] = bytes(10), bytes(8)
+    a = b = 0
+    for i in range(0, 40, 8):
+        a = (a + int.from_bytes(head[i:i + 4], sys.byteorder) + b) % 2**32
+        b = (b + int.from_bytes(head[i + 4:i + 8], sys.byteorder) + a) % 2**32
+    if kind not in ("own", "507"):
+        head[40:48] = a.to_bytes(4, sys.byteorder) + b.to_bytes(4, sys.byteorder)
+    return bytes(head) * 2 + own[96:]
 
 
 def wrong(text):
@@ -112,6 +134,7 @@ def tables_of(file, mask):
     con, alone = sqlite3.connect(file), {}
     try:
         sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
+        con.execute("select count(*) from sqlite_master").fetchall()
     except sqlite3.OperationalError as error:                                   # a dead link beside it, say: read the file alone, and tell of it
         wal = file.with_name(file.name + "-wal")
         if "unable to open" not in str(error) or not os.access(file, os.R_OK) or wal.is_file() and wal.stat().st_size > 32:
@@ -119,6 +142,9 @@ def tables_of(file, mask):
         con.close()
         con, alone = sqlite3.connect(f"{file.resolve().as_uri()}?immutable=1", uri=True), {"(opened)": ["alone"]}
         sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
+    except sqlite3.DatabaseError as error:                                      # its schema is damaged, so that SQLite can't read its tables either
+        con.close()
+        return {"(refused)": [str(error), f"{file.stat().st_size} bytes"]}
     out = {**alone, "(integrity)": sound, "(schema)": sorted(map(str, con.execute("select type, name, tbl_name, sql from sqlite_master")))}
     for (name,) in con.execute("select name from sqlite_master where type='table' order by name").fetchall():
         if name != "sqlite_stat1":
@@ -188,7 +214,7 @@ def compare(port, words, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
     place_it, place_after, later, sql, has_db, has_file, at, first_before = [], [], None, [], False, True, 0, []
-    lost, first, copied, columns = None, [], False, 0
+    lost, first, copied, kind, columns = None, [], False, None, 0
     where = place_it
     while at < len(head):
         word = head[at]
@@ -224,6 +250,8 @@ def compare(port, words, base):
             sql.append(value)
         elif word == "--lost":
             lost = value
+        elif word == "--index":
+            kind = value
         elif word == "--br":
             (first if where is place_after or "--after" not in head else first_before).append(shlex.split(value))
         elif word == "--env" and "=" not in value:
@@ -313,11 +341,13 @@ def compare(port, words, base):
             file, wal, index = (place / ".beads" / f"beads.db{end}" for end in ("", "-wal", "-shm"))
             con = sqlite3.connect(file)
             con.executescript(f"pragma journal_mode=wal; pragma wal_autocheckpoint=0; begin immediate; {lost or 'pragma user_version=19'}; commit")
-            as_it_was = file.read_bytes(), wal.read_bytes()
+            as_it_was = file.read_bytes(), wal.read_bytes(), index.read_bytes()
             con.close()
             file.write_bytes(as_it_was[0])
             wal.write_bytes(as_it_was[1] if lost else as_it_was[1][:32])
             index.unlink(missing_ok=True)
+            if kind:
+                index.write_bytes(an_index(kind, as_it_was[2]))
         if copied:
             shutil.copy2(place / ".beads/beads.db", place / ".beads/copy")
             os.replace(place / ".beads/copy", place / ".beads/beads.db")

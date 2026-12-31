@@ -2516,7 +2516,7 @@ doc_check_workspace_waiters:
     add sp, sp, #(192 + STAT_STRUCT)
     ret
 
-BSS_SYM(doc_g_engine_, 24, 3)            // doc_engine_state: the answer, STR of the words
+BSS_SYM(doc_g_engine_, 40, 3)            // doc_engine_state: the answer, STR of the words, STR of the whole sentence
 
 // int64_t doc_startup_look(const STR *folder, const STR *db, uint64_t *had_lock, STR *said): may br have the tracker and its database? SL_OK, or an SL_* with br's
 // whole message, or NOT_MINE. In br's order: what stands in the database's place, .write.lock, the database's lock, the database. br makes a lock before it asks for
@@ -2615,6 +2615,21 @@ doc_engine_shut:
     str x0, [x9]
     ldp x10, x11, [x21]
     stp x10, x11, [x9, #8]
+    stp xzr, xzr, [x9, #24]
+    cmp x0, #2
+    b.ne 10f
+    mov x0, x20                     // before the engine opens anything, br reads the files itself
+    bl SYM(ddb_leaf_look)
+    ADDR x10, SYM(g_ddb_leaf)
+    str xzr, [x10]
+    sub x9, x0, #1
+    cmp x9, #1
+    b.hi 10f
+    ldp x10, x11, [x10, #8]
+    ADDR x9, SYM(doc_g_engine_)
+    stp x10, x11, [x9, #24]
+10: ADDR x9, SYM(doc_g_engine_)
+    ldr x0, [x9]
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
@@ -2630,6 +2645,16 @@ FN(doc_engine_state)
 1:  ldr x0, [x9]
     ret
 END(doc_engine_state)
+
+// int64_t doc_engine_sentence(STR *said): 1 with br's whole sentence about the files that nobody may read, if it is another one than "Database error: " and the words of doc_engine_state
+FN(doc_engine_sentence)
+    ADDR x9, SYM(doc_g_engine_)
+    ldp x10, x11, [x9, #24]
+    stp x10, x11, [x0]
+    cmp x10, #0
+    cset x0, ne
+    ret
+END(doc_engine_sentence)
 
 // int64_t doc_startup_said(const STR *folder, const STR *db, uint64_t json): for undo and migrate-schema, which br doesn't begin without the tracker and its
 // database. 0 go on, else the status with br's error out, or NOT_MINE
@@ -14708,8 +14733,18 @@ doc_run_flat:
     mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
     tst x9, x11
     b.ne 10f
+    ADDR x9, SYM(g_ddb_leaf)
+    str xzr, [x9]
     ldr x9, [x23, #PR_NO_DB]
     cbz x9, 63f
+    ldr x9, [sp, #880]
+    tst x9, #(DFB_REPAIR_TEXT | DFB_ALLOW_REP)
+    b.ne 620f
+    add x0, x23, #PR_DBPATH_P
+    bl SYM(ddb_leaf_look)
+    tbnz x0, #63, 97f
+    cbnz x0, 10f
+620:
     add x0, x23, #PR_BD_P           // it takes no lock then, but looks for a pending merge
     add x1, x23, #PR_DBPATH_P
     add x2, sp, #576
@@ -14751,6 +14786,12 @@ doc_run_flat:
     bl doc_stat_exists
     str x0, [x23, #PR_DB_EXISTS]
     cbz x0, 11f
+    ADDR x9, SYM(g_ddb_leaf)
+    ldr x9, [x9]
+    cmp x9, #1
+    b.eq 11f                        // nobody can read it
+    cmp x9, #3
+    b.eq 11f
     // If !no_db && !collect_only && !preserv_rpt && !repair_snap and DB exists, probe O_RDWR|O_NOFOLLOW.
     ldr x9, [sp, #880]
     mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP)
@@ -14959,6 +15000,10 @@ doc_run_flat:
     // sync.merge_pending
     ldr x9, [x23, #PR_DB_EXISTS]
     cbnz x9, 20f
+    ADDR x9, SYM(g_ddb_leaf)        // a link that leads nowhere has words of its own
+    ldr x9, [x9]
+    cmp x9, #1
+    b.eq 20f
     // DB missing -> sync.merge_pending error
     add x0, sp, #592
     mov x1, #256

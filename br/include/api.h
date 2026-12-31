@@ -596,6 +596,7 @@ int64_t write_dirty(SETUP *setup, const ISSUE *const *changed, uint64_t count, I
 int64_t write_makes_db(SETUP *setup);                            /* setup_open calls it. Before the locks: makes the database of issues.jsonl, or takes over a file that has changed, as br does. 0 or NOT_MINE */
 int64_t write_af_note(const SETUP *setup, const STR *err);       /* formats AUTO_FLUSH_FAILED warning for `err` and appends to CTX_NOTE; 0 or NOT_MINE */
 int64_t write_make_empty_db(SETUP *setup);                       /* creates empty cookie-61 schema-19 DB under HOLD_TWO|HOLD_OPENERS_EX (+ .sync.lock if write); 0 or -1 */
+int64_t heal_schema_says(DB *db, STR *out);                      /* heal.S: 1 and the engine's words if it can't open a database with such a sqlite_master */
 int64_t write_orphans_refused(SETUP *setup);                     /* 0, or NOT_MINE where br makes no new database beside the leftovers of a lost one */
 int64_t write_orphans_aside(const SETUP *setup);                 /* commit.S: before a commit where no database is: keeps the engine's leftovers */
 void    write_prep_orphan_rebuild(const SETUP *setup);           /* sets g_keep = KEEP_REBUILT when !SU_HAS_DB && SU_HAS_JSONL and orphan sidecars exist */

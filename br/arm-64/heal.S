@@ -7160,6 +7160,11 @@ hl_validate_old_schema_diag:
     add sp, sp, #192
     ret
 
+// int64_t heal_schema_says(DB *db, STR *out): 1 and the engine's words if it can't open a database with such a sqlite_master; 0 if it can, NOT_MINE if I can't tell
+FN(heal_schema_says)
+    b hl_validate_old_schema_diag
+END(heal_schema_says)
+
 // hl_validate_old_schema(x0=DB *db) -> 0 if sqlite_master is engine-openable AND rootpage headers valid, else NOT_MINE
 .p2align 2
 hl_validate_old_schema:

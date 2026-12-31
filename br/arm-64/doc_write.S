@@ -5283,11 +5283,11 @@ dw_prepare_doctor_mutation:
 // dw_engine_gate(x0=no_db, x1=dry_run, x2=1 if it only looks where nothing is wrong) -> 0 go on, a status with br's error out, or NOT_MINE: for --repair and
 // --repair-indexes where a file of the engine is shut. Without --no-db the gate for a pending merge says it
 dw_engine_gate:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
-    // [sp, #48]: STR, the engine's words. [sp, #64]: SBUF
+    // [sp, #48]: STR, the engine's words. [sp, #64]: SBUF. [sp, #96]: STR
     mov x19, x0
     mov x20, x1
     mov x21, x2
@@ -5307,8 +5307,16 @@ dw_engine_gate:
     add x0, sp, #64
     ADDR x1, dw_s_nodb_shut
     bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    bl SYM(doc_engine_sentence)
+    cbnz x0, 2f
     add x0, sp, #64
-    ldp x1, x2, [sp, #48]
+    ADDR x1, dw_s_dbe
+    bl SYM(doc_sb_put_c)
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [sp, #96]
+2:  add x0, sp, #64
+    ldp x1, x2, [sp, #96]
     bl SYM(doc_sb_put)
     ldp x0, x1, [sp, #(64 + WV_PTR)]
     bl SYM(error_sync_conflict)
@@ -5318,7 +5326,7 @@ dw_engine_gate:
 8:  mov x0, #0
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #112
     ret
 
 // dw_emit_refuse_envelope(x0=STR* message, x1=gate_cstr, x2=STR* evidence_inner) -> 4
@@ -5709,6 +5717,9 @@ dw_mutation_merge_pending:
     add x0, sp, #112
     ldp x1, x2, [sp, #208]
     bl SYM(doc_sb_put)
+    add x0, sp, #160
+    bl SYM(doc_engine_sentence)
+    cbnz x0, 20f
     add x0, sp, #112
     add x1, sp, #160
     bl dw_sb_to_str
@@ -23921,7 +23932,7 @@ dw_s_mp_hu_unfin:           .asciz ",\"schema_expected\":19,\"schema_state\":\"m
 dw_s_mp_hu_old:             .asciz ",\"schema_expected\":19,\"schema_state\":\"older_than_reviewed_range\""
 dw_s_mp_hu_new:             .asciz ",\"schema_expected\":19,\"schema_state\":\"newer_than_binary\""
 dw_s_dbe:                   .asciz "Database error: "
-dw_s_nodb_shut:             .asciz "Refusing no-DB mutation because pending sync-merge state could not be inspected under database-family authority: Database error: "
+dw_s_nodb_shut:             .asciz "Refusing no-DB mutation because pending sync-merge state could not be inspected under database-family authority: "
 dw_s_mp_unk_r1:             .asciz "could not prove that no sync merge is pending ("
 dw_s_mp_unk_r2:             .asciz "); doctor mutation fails closed"
 dw_s_mp_unk_r2_sp:          .asciz "); doctor mutation fails closed, and this database's schema version says repair is not the command that clears it"

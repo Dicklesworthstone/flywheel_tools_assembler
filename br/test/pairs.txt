@@ -7080,6 +7080,390 @@
 --db --after --cut .beads/beads.db=319488 -- list
 --db --after --cut .beads/beads.db=319488 -- stats --json
 --db --after --cut .beads/beads.db=319488 -- sync --import-only
+
+# doctor beside each kind of index of the WAL (gone, good, none of its own, stale, initialized with zeros, short), and beside a schema that br's engine refuses
+@ixframesgone --db --lost "update issues set title='Later' where id='zz-1'"
+@ixframesgone -- doctor --quick
+@ixframesgone -- doctor --quick --json
+@ixframesgone -- doctor
+@ixframesgone -- doctor --json
+@ixframesown --db --lost "update issues set title='Later' where id='zz-1'" --index own
+@ixframesown -- doctor --quick
+@ixframesown -- doctor --quick --json
+@ixframesown -- doctor
+@ixframesown -- doctor --json
+@ixframesnone --db --lost "update issues set title='Later' where id='zz-1'" --index none
+@ixframesnone -- doctor --quick
+@ixframesnone -- doctor --quick --json
+@ixframesnone -- doctor
+@ixframesnone -- doctor --json
+@ixframesold --db --lost "update issues set title='Later' where id='zz-1'" --index old
+@ixframesold -- doctor --quick
+@ixframesold -- doctor --quick --json
+@ixframesold -- doctor
+@ixframesold -- doctor --json
+@ixframesmore --db --lost "update issues set title='Later' where id='zz-1'" --index more
+@ixframesmore -- doctor --quick
+@ixframesmore -- doctor --quick --json
+@ixframesmore -- doctor
+@ixframesmore -- doctor --json
+@ixframes507 --db --lost "update issues set title='Later' where id='zz-1'" --index 507
+@ixframes507 -- doctor --quick
+@ixframes507 -- doctor --quick --json
+@ixframes507 -- doctor
+@ixframes507 -- doctor --json
+@ixframesempty --db --lost "update issues set title='Later' where id='zz-1'" --index empty
+@ixframesempty -- doctor --quick
+@ixframesempty -- doctor --quick --json
+@ixframesempty -- doctor
+@ixframesempty -- doctor --json
+@ixbaregone --db --lost ""
+@ixbaregone -- doctor --quick
+@ixbaregone -- doctor --quick --json
+@ixbaregone -- doctor
+@ixbaregone -- doctor --json
+@ixbareown --db --lost "" --index own
+@ixbareown -- doctor --quick
+@ixbareown -- doctor --quick --json
+@ixbareown -- doctor
+@ixbareown -- doctor --json
+@ixbarenone --db --lost "" --index none
+@ixbarenone -- doctor --quick
+@ixbarenone -- doctor --quick --json
+@ixbarenone -- doctor
+@ixbarenone -- doctor --json
+@ixbareold --db --lost "" --index old
+@ixbareold -- doctor --quick
+@ixbareold -- doctor --quick --json
+@ixbareold -- doctor
+@ixbareold -- doctor --json
+@ixbaremore --db --lost "" --index more
+@ixbaremore -- doctor --quick
+@ixbaremore -- doctor --quick --json
+@ixbaremore -- doctor
+@ixbaremore -- doctor --json
+@ixbare507 --db --lost "" --index 507
+@ixbare507 -- doctor --quick
+@ixbare507 -- doctor --quick --json
+@ixbare507 -- doctor
+@ixbare507 -- doctor --json
+@ixbareempty --db --lost "" --index empty
+@ixbareempty -- doctor --quick
+@ixbareempty -- doctor --quick --json
+@ixbareempty -- doctor
+@ixbareempty -- doctor --json
+@ixslotgone --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0"
+@ixslotgone -- doctor --quick
+@ixslotgone -- doctor --quick --json
+@ixslotgone -- doctor
+@ixslotgone -- doctor --json
+@ixslotown --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --index own
+@ixslotown -- doctor --quick
+@ixslotown -- doctor --quick --json
+@ixslotown -- doctor
+@ixslotown -- doctor --json
+@ixslotnone --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --index none
+@ixslotnone -- doctor --quick
+@ixslotnone -- doctor --quick --json
+@ixslotnone -- doctor
+@ixslotnone -- doctor --json
+@ixslotold --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --index old
+@ixslotold -- doctor --quick
+@ixslotold -- doctor --quick --json
+@ixslotold -- doctor
+@ixslotold -- doctor --json
+@ixslotmore --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --index more
+@ixslotmore -- doctor --quick
+@ixslotmore -- doctor --quick --json
+@ixslotmore -- doctor
+@ixslotmore -- doctor --json
+@ixslot507 --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --index 507
+@ixslot507 -- doctor --quick
+@ixslot507 -- doctor --quick --json
+@ixslot507 -- doctor
+@ixslot507 -- doctor --json
+@ixslotempty --db --lost "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --index empty
+@ixslotempty -- doctor --quick
+@ixslotempty -- doctor --quick --json
+@ixslotempty -- doctor
+@ixslotempty -- doctor --json
+@ixoldergone --db --lost "pragma user_version=16"
+@ixoldergone -- doctor --quick
+@ixoldergone -- doctor --quick --json
+@ixoldergone -- doctor
+@ixoldergone -- doctor --json
+@ixolderown --db --lost "pragma user_version=16" --index own
+@ixolderown -- doctor --quick
+@ixolderown -- doctor --quick --json
+@ixolderown -- doctor
+@ixolderown -- doctor --json
+@ixoldernone --db --lost "pragma user_version=16" --index none
+@ixoldernone -- doctor --quick
+@ixoldernone -- doctor --quick --json
+@ixoldernone -- doctor
+@ixoldernone -- doctor --json
+@ixolderold --db --lost "pragma user_version=16" --index old
+@ixolderold -- doctor --quick
+@ixolderold -- doctor --quick --json
+@ixolderold -- doctor
+@ixolderold -- doctor --json
+@ixoldermore --db --lost "pragma user_version=16" --index more
+@ixoldermore -- doctor --quick
+@ixoldermore -- doctor --quick --json
+@ixoldermore -- doctor
+@ixoldermore -- doctor --json
+@ixolder507 --db --lost "pragma user_version=16" --index 507
+@ixolder507 -- doctor --quick
+@ixolder507 -- doctor --quick --json
+@ixolder507 -- doctor
+@ixolder507 -- doctor --json
+@ixolderempty --db --lost "pragma user_version=16" --index empty
+@ixolderempty -- doctor --quick
+@ixolderempty -- doctor --quick --json
+@ixolderempty -- doctor
+@ixolderempty -- doctor --json
+@isslot --db --sql "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0"
+@isslot -- doctor --quick
+@isslot -- doctor --quick --json
+@isslot -- doctor
+@isslot -- doctor --json
+@istable --db --sql "pragma writable_schema=1; delete from sqlite_master where name='labels'; pragma writable_schema=0"
+@istable -- doctor --quick
+@istable -- doctor --quick --json
+@istable -- doctor
+@istable -- doctor --json
+@isslotold --db --sql "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0; pragma user_version=4"
+@isslotold -- doctor --quick
+@isslotold -- doctor --quick --json
+@isslotold -- doctor
+@isslotold -- doctor --json
+@isboth --db --sql "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --index 507
+@isbotho --db --sql "pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --index old
+@isboth -- doctor --quick
+@isboth -- doctor --quick --json
+@isbotho -- doctor --quick
+@isbotho -- doctor --quick --json
+
+# doctor beside pages that nobody uses: br's engine gives them back in its own copy, unless its note says that it has looked once. Where it does, it also tells of it on standard
+# error, and this port says nothing there: those 14 lines are not in here
+@pg --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0"
+@pg -- doctor --quick
+@pg -- doctor --quick --json
+@pg -- doctor
+@pg -- doctor --json
+@pgn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgn -- doctor
+@pgn -- doctor --json
+@pgo --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --after --put .beads/x=1 --put '.beads/beads.db.fsqlite-migration-state={}'
+@pgo -- doctor --quick
+@pgo -- doctor --quick --json
+@pgo -- doctor
+@pgo -- doctor --json
+@pgold --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma user_version=16"
+@pgold -- doctor --quick
+@pgold -- doctor --quick --json
+@pgold -- doctor
+@pgold -- doctor --json
+@pgoldn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma user_version=16" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgoldn -- doctor
+@pgoldn -- doctor --json
+@pgidx --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma writable_schema=1; update sqlite_master set sql=replace(sql, 'is_template', 'ephemeral') where type='index' and sql like '%is_template%'; pragma writable_schema=0"
+@pgidx -- doctor --quick
+@pgidx -- doctor --quick --json
+@pgidx -- doctor
+@pgidx -- doctor --json
+@pgidxn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma writable_schema=1; update sqlite_master set sql=replace(sql, 'is_template', 'ephemeral') where type='index' and sql like '%is_template%'; pragma writable_schema=0" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgidxn -- doctor --quick
+@pgidxn -- doctor --quick --json
+@pgidxn -- doctor
+@pgidxn -- doctor --json
+@pgidxo --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma writable_schema=1; update sqlite_master set sql=replace(sql, 'is_template', 'ephemeral') where type='index' and sql like '%is_template%'; pragma writable_schema=0" --after --put .beads/x=1 --put '.beads/beads.db.fsqlite-migration-state={}'
+@pgidxo -- doctor --quick
+@pgidxo -- doctor --quick --json
+@pgidxo -- doctor
+@pgidxo -- doctor --json
+@pglost --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'"
+@pglost -- doctor --quick
+@pglost -- doctor --quick --json
+@pglost -- doctor
+@pglost -- doctor --json
+@pglostn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --after --gone .beads/beads.db.fsqlite-migration-state
+@pglostn -- doctor
+@pglostn -- doctor --json
+@pglostold --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma user_version=16" --lost "update issues set title='Later' where id='zz-1'"
+@pglostold -- doctor --quick
+@pglostold -- doctor --quick --json
+@pglostold -- doctor
+@pglostold -- doctor --json
+@pglostoldn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma user_version=16" --lost "update issues set title='Later' where id='zz-1'" --after --gone .beads/beads.db.fsqlite-migration-state
+@pglostoldn -- doctor
+@pglostoldn -- doctor --json
+@pgbare --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost ""
+@pgbare -- doctor --quick
+@pgbare -- doctor --quick --json
+@pgbare -- doctor
+@pgbare -- doctor --json
+@pgbaren --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgbaren -- doctor
+@pgbaren -- doctor --json
+@pgempty --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "" --index empty
+@pgempty -- doctor --quick
+@pgempty -- doctor --quick --json
+@pgempty -- doctor
+@pgempty -- doctor --json
+@pgemptyn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "" --index empty --after --gone .beads/beads.db.fsqlite-migration-state
+@pgemptyn -- doctor
+@pgemptyn -- doctor --json
+@pgold84 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma user_version=16" --lost "" --index empty
+@pgold84 -- doctor --quick
+@pgold84 -- doctor --quick --json
+@pgold84 -- doctor
+@pgold84 -- doctor --json
+@pgold84n --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0; pragma user_version=16" --lost "" --index empty --after --gone .beads/beads.db.fsqlite-migration-state
+@pgold84n -- doctor
+@pgold84n -- doctor --json
+@pgfree --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); DROP TABLE mine"
+@pgfree -- doctor --quick
+@pgfree -- doctor --quick --json
+@pgfree -- doctor
+@pgfree -- doctor --json
+@pgfreen --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); DROP TABLE mine" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgfreen -- doctor --quick
+@pgfreen -- doctor --quick --json
+@pgfreen -- doctor
+@pgfreen -- doctor --json
+@pgfreelost --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); DROP TABLE mine" --lost "update issues set title='Later' where id='zz-1'"
+@pgfreelost -- doctor --quick
+@pgfreelost -- doctor --quick --json
+@pgfreelost -- doctor
+@pgfreelost -- doctor --json
+@pgfreelostn --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); DROP TABLE mine" --lost "update issues set title='Later' where id='zz-1'" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgfreelostn -- doctor --quick
+@pgfreelostn -- doctor --quick --json
+@pgfreelostn -- doctor
+@pgfreelostn -- doctor --json
+@pgidx0 --db --sql "pragma writable_schema=1; update sqlite_master set sql=replace(sql, 'is_template', 'ephemeral') where type='index' and sql like '%is_template%'; pragma writable_schema=0"
+@pgidx0 -- doctor --quick
+@pgidx0 -- doctor --quick --json
+@pgidx0 -- doctor
+@pgidx0 -- doctor --json
+@pgidx0n --db --sql "pragma writable_schema=1; update sqlite_master set sql=replace(sql, 'is_template', 'ephemeral') where type='index' and sql like '%is_template%'; pragma writable_schema=0" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgidx0n -- doctor --quick
+@pgidx0n -- doctor --quick --json
+@pgidx0n -- doctor
+@pgidx0n -- doctor --json
+@pgvac --db --sql "pragma auto_vacuum=1; vacuum"
+@pgvac -- doctor --quick
+@pgvac -- doctor --quick --json
+@pgvac -- doctor
+@pgvac -- doctor --json
+@pgvacn --db --sql "pragma auto_vacuum=1; vacuum" --after --gone .beads/beads.db.fsqlite-migration-state
+@pgvacn -- doctor --quick
+@pgvacn -- doctor --quick --json
+@pgvacn -- doctor
+@pgvacn -- doctor --json
+@ps1 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --index old
+@ps1 -- doctor --quick
+@ps1 -- doctor --quick --json
+@ps1 -- doctor
+@ps2 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --index 507
+@ps2 -- doctor --quick
+@ps2 -- doctor --quick --json
+@ps2 -- doctor
+@ps3 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --index none
+@ps3 -- doctor --quick
+@ps3 -- doctor --quick --json
+@ps3 -- doctor
+@ps4 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'; pragma writable_schema=1; delete from sqlite_master where name='sqlite_autoindex_labels_1'; pragma writable_schema=0"
+@ps4 -- doctor --quick
+@ps4 -- doctor --quick --json
+@ps4 -- doctor
+@ps5 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "update issues set title='Later' where id='zz-1'" --after --put .beads/beads.db-shm=x
+@ps5 -- doctor --quick
+@ps5 -- doctor --quick --json
+@ps5 -- doctor
+@ps6 --db --sql "CREATE TABLE mine(a); INSERT INTO mine VALUES(zeroblob(20000)); pragma writable_schema=1; delete from sqlite_master where name='mine'; pragma writable_schema=0" --lost "" --after --put .beads/beads.db-shm=x
+@ps6 -- doctor --quick
+@ps6 -- doctor --quick --json
+@ps6 -- doctor
+
+# doctor --no-db beside a database, or a file of the engine, that nobody may read or write
+@sh1 --db --after --mode .beads/beads.db=000
+@sh1 -- doctor --no-db
+@sh1 -- doctor --no-db --json
+@sh1 -- doctor --quick --no-db
+@sh2 --db --after --mode .beads/beads.db=444
+@sh2 -- doctor --no-db
+@sh2 -- doctor --no-db --json
+@sh2 -- doctor --quick --no-db
+@sh3 --db --after --mode .beads/beads.db-fsqlite-ns-use=000
+@sh3 -- doctor --no-db
+@sh3 -- doctor --no-db --json
+@sh3 -- doctor --quick --no-db
+@sh4 --db --after --mode .beads/beads.db-fsqlite-ns-gate=000
+@sh4 -- doctor --no-db
+@sh4 -- doctor --no-db --json
+@sh4 -- doctor --quick --no-db
+@sh5 --db --after --mode .beads/beads.db-wal=000
+@sh5 -- doctor --no-db
+@sh5 -- doctor --no-db --json
+@sh5 -- doctor --quick --no-db
+@sh6 --db --after --mode .beads/beads.db-shm=444
+@sh6 -- doctor --no-db
+@sh6 -- doctor --no-db --json
+@sh6 -- doctor --quick --no-db
+@sh7 --db --after --mode .beads/beads.db-shm=000
+@sh7 -- doctor --no-db
+@sh7 -- doctor --no-db --json
+@sh7 -- doctor --quick --no-db
+@sh8 --db --after --mode .beads/beads.db-fsqlite-ns-gate=000 --mode .beads/beads.db-fsqlite-ns-use=000
+@sh8 -- doctor --no-db
+@sh8 -- doctor --no-db --json
+@sh8 -- doctor --quick --no-db
+@sh9 --db --after --mode .beads/beads.db=000 --mode .beads/beads.db-fsqlite-ns-use=000
+@sh9 -- doctor --no-db
+@sh9 -- doctor --no-db --json
+@sh9 -- doctor --quick --no-db
+@sh10 --db --after --mode .beads/beads.db=000 --mode .beads/beads.db-wal=000
+@sh10 -- doctor --no-db
+@sh10 -- doctor --no-db --json
+@sh10 -- doctor --quick --no-db
+@sh11 --db --after --mode .beads/beads.db=444 --mode .beads/beads.db-shm=444
+@sh11 -- doctor --no-db
+@sh11 -- doctor --no-db --json
+@sh11 -- doctor --quick --no-db
+@sh12 --db --after --mode .beads/beads.db=200
+@sh12 -- doctor --no-db
+@sh12 -- doctor --no-db --json
+@sh12 -- doctor --quick --no-db
+@sh13 --db --after --mode .beads/beads.db-fsqlite-ns-gate=444 --mode .beads/beads.db-fsqlite-ns-use=000
+@sh13 -- doctor --no-db
+@sh13 -- doctor --no-db --json
+@sh13 -- doctor --quick --no-db
+@sh20 --db --lost "update issues set title='Later' where id='zz-1'" --after --mode .beads/beads.db=444
+@sh20 -- doctor --no-db
+@sh20 -- doctor --no-db --json
+@sh20 -- doctor --quick --no-db
+@sh21 --db --lost "update issues set title='Later' where id='zz-1'" --after --mode .beads/beads.db-wal=000
+@sh21 -- doctor --no-db
+@sh21 -- doctor --no-db --json
+@sh21 -- doctor --quick --no-db
+@sh22 --db --lost "update issues set title='Later' where id='zz-1'" --index own --after --mode .beads/beads.db-wal=000
+@sh22 -- doctor --no-db
+@sh22 -- doctor --no-db --json
+@sh22 -- doctor --quick --no-db
+@sh23 --db --lost "update issues set title='Later' where id='zz-1'" --index own --after --mode .beads/beads.db-shm=444
+@sh23 -- doctor --no-db
+@sh23 -- doctor --no-db --json
+@sh23 -- doctor --quick --no-db
+@sh24 --db --sql "pragma user_version=16" --after --mode .beads/beads.db=000
+@sh24 -- doctor --no-db
+@sh24 -- doctor --no-db --json
+@sh24 -- doctor --quick --no-db
+@sh25 --db --sql "pragma user_version=16" --after --mode .beads/beads.db=444
+@sh25 -- doctor --no-db
+@sh25 -- doctor --no-db --json
+@sh25 -- doctor --quick --no-db
 @NOCOMMENTS --put '.beads/issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n{"id":"zz-3","title":"C","status":"closed","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","closed_at":"2026-01-02T03:04:05Z","close_reason":"Done"}\n'
 @NOCOMMENTS -- reopen zz-3 --reason Again
 @NOCOMMENTS -- reopen zz-3 --transition-comment y
