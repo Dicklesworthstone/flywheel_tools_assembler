@@ -1343,8 +1343,8 @@ dp_cmp_newest:
     ldr w5, [x11, #I_PRIORITY]
     cmp w4, w5
     b.ne 1f
-    ldr x4, [x10, #I_CREATED_SEC]
-    ldr x5, [x11, #I_CREATED_SEC]
+    ISSUE_ORDER x4, x10, I_CREATED_SEC, I_CREATED_ORDER, x9
+    ISSUE_ORDER x5, x11, I_CREATED_SEC, I_CREATED_ORDER, x9
     cmp x4, x5
     b.ne 2f
     ldr w4, [x10, #I_CREATED_NS]
@@ -2357,8 +2357,8 @@ dl_cmp_tie:
     b.ne 81f
     cbnz w14, 3f                    // both ext -> compare ext IDs asc
     // Both local: created_sec desc, created_ns desc, id asc
-    ldr x4, [x16, #I_CREATED_SEC]
-    ldr x5, [x17, #I_CREATED_SEC]
+    ISSUE_ORDER x4, x16, I_CREATED_SEC, I_CREATED_ORDER, x6
+    ISSUE_ORDER x5, x17, I_CREATED_SEC, I_CREATED_ORDER, x6
     cmp x4, x5
     b.ne 82f
     ldr w4, [x16, #I_CREATED_NS]

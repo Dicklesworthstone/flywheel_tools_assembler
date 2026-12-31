@@ -889,7 +889,23 @@ FN(cmd_stale)
     b.lt 31f
     cmp x10, x27
     b.hi 4f
-31: mov x12, #1
+31: ADDR x12, SYM(g_dates_raw)
+    ldr x12, [x12]
+    cbz x12, 32f
+    mov x0, x28                     // a row holds a date that `br` didn't write: SQL compares the texts first
+    cmp x27, #0
+    mov x1, #2
+    csel x1, x1, xzr, ne
+    mov x2, #1
+    bl SYM(row_date_place)
+    ldr x9, [x21, #I_UPDATED_ORDER]
+    ldr w10, [x21, #I_UPDATED_NS]
+    cmp x9, x0
+    b.gt 4f
+    b.lt 32f
+    cmp x10, x27
+    b.hi 4f
+32: mov x12, #1
     add x9, x9, x12, lsl #63        // so that they are in order without a sign
     add x11, x23, x24, lsl #4
     str x9, [x11, #K_HIGH]

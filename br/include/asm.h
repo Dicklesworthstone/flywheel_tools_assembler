@@ -134,6 +134,16 @@
     mov \tmp, #0x7fffffffffffffff
     csel \sec, \tmp, \sec, ls
 .endm
+/* What SQL sorts issues by, with time and place I_CREATED_SEC and I_CREATED_ORDER, or those of updated_at: the time, or the text's own place if a row
+ * holds a form that isn't br's. The nanoseconds decide between equal ones. The flags are lost. */
+.macro ISSUE_ORDER sec, issue, time, place, tmp
+    ADDR \tmp, SYM(g_dates_raw)
+    ldr \tmp, [\tmp]
+    ldr \sec, [\issue, #\time]
+    cmp \tmp, #0
+    ldr \tmp, [\issue, #\place]
+    csel \sec, \sec, \tmp, eq
+.endm
 #elif defined(__x86_64__)
 .intel_syntax noprefix
 .macro ADDR reg, name

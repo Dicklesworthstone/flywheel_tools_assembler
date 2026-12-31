@@ -3514,8 +3514,8 @@ c_title_hits:
     mov x12, #ISSUE_SIZE
     madd x0, x10, x12, x21
     madd x1, x11, x12, x21
-    ldr x10, [x0, #I_CREATED_SEC]
-    ldr x11, [x1, #I_CREATED_SEC]
+    ISSUE_ORDER x10, x0, I_CREATED_SEC, I_CREATED_ORDER, x12
+    ISSUE_ORDER x11, x1, I_CREATED_SEC, I_CREATED_ORDER, x12
     cmp x10, x11
     b.lt 65f
     b.gt 63f

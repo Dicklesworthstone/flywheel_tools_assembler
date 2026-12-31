@@ -581,7 +581,7 @@ ln_list:
     mov x1, x20
     bl ln_shown
     cbz x0, 2f
-    ldr x9, [x20, #I_CREATED_SEC]
+    ISSUE_ORDER x9, x20, I_CREATED_SEC, I_CREATED_ORDER, x11
     ldr w10, [x20, #I_CREATED_NS]
     mov x11, #0x8000000000          // 2^39: no date is before it, or 2^40 behind it
     add x9, x9, x11

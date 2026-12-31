@@ -2227,14 +2227,91 @@ ls_sort_by_title:
     ldp x29, x30, [sp], #112
     ret
 
+// ls_by_time(LS *) -> 1 where `br` puts the issues in order itself, by the times that their dates name, and 0 where SQL does it, by the texts in the
+// rows. That is the same as long as `br` alone writes them (g_dates_raw).
+ls_by_time:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #LS_FLAGS]
+    ldr w10, [x19, #LS_IS_SEARCH]
+    cbz w10, 1f
+    tst w9, #LF_CLIENT
+    b.ne 7f
+    tst w9, #LF_FOLDED
+    b.eq 8f
+    tst w9, #(LF_CREATED | LF_UPDATED)
+    b.ne 7f
+    tst w9, #LF_TITLE
+    b.ne 7f
+    tst w9, #LF_REVERSE
+    b.ne 7f
+    b 8f
+1:  tst w9, #LF_REVERSE
+    b.ne 8f
+    ldr x10, [x19, #LS_RAW_SORT]
+    cbnz x10, 8f
+    tst w9, #LF_CLIENT
+    b.ne 7f                         // without the limit and the offset
+    ldr x10, [x19, #LS_OFFSET]
+    cbnz x10, 8f
+    bl ls_only_shown                // 1: there is a query that reads the short columns alone, and SQL sorts for it
+    ldr x9, [x19, #LS_LIMIT]
+    ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_FLAGS]
+    tst x10, #F_JSON
+    b.eq 4f
+    ldr x10, [x19, #LS_FIELDS]
+    cbnz x10, 2f
+    cbz x9, 7f
+    cmp x9, #96                     // from there on it reads all
+    b.lo 8f
+    cmp x0, #1
+    b.eq 7f
+    b 8f
+2:  cbnz x9, 8f
+    cmp x0, #1
+    b.ne 7f
+    ldr x10, [x19, #LS_FIELD_CODES]
+    ldr x11, [x19, #(LS_FIELD_CODES + 8)]
+3:  cbz x11, 8f
+    ldrb w12, [x10], #1
+    sub x11, x11, #1
+    cmp w12, #5                     // id, title, status, priority, issue_type
+    b.ls 3b
+    cmp w12, #24                    // labels and the two counts
+    b.hs 3b
+    b 7f
+4:  cbnz x9, 8f
+    cmp x0, #1
+    b.ne 7f
+#ifdef F_CSV
+    tst x10, #F_CSV
+    b.ne 7f
+#endif
+    ldr w9, [x19, #LS_FLAGS]
+    tst w9, #(LF_LONG | LF_PRETTY)
+    b.ne 7f
+    b 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // ls_choose(LS *): the keys of the issues that are asked for, in order. 0 or NOT_MINE
 ls_choose:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
     mov x19, x0
+    bl ls_by_time
+    mov x25, x0
     ldr x20, [x19, #(LS_SET + S_ISSUES)]
     ldr x21, [x19, #(LS_SET + S_COUNT)]
     lsl x0, x21, #4
@@ -2255,12 +2332,17 @@ ls_choose:
     bl ls_is_shown
     tbnz x0, #63, 9f
     cbz x0, 4f
-    ldr x9, [x20, #I_CREATED_SEC]
-    ldr w10, [x20, #I_CREATED_NS]
     tst w24, #LF_UPDATED
-    b.eq 2f
+    b.ne 12f
+    ldr w10, [x20, #I_CREATED_NS]
+    ldr x9, [x20, #I_CREATED_SEC]
+    cbnz x25, 2f
+    ISSUE_ORDER x9, x20, I_CREATED_SEC, I_CREATED_ORDER, x11
+    b 2f
+12: ldr w10, [x20, #I_UPDATED_NS]
     ldr x9, [x20, #I_UPDATED_SEC]
-    ldr w10, [x20, #I_UPDATED_NS]
+    cbnz x25, 2f
+    ISSUE_ORDER x9, x20, I_UPDATED_SEC, I_UPDATED_ORDER, x11
 2:  mov x11, #0x8000000000          // 2^39: no date is before it, or 2^40 behind it
     add x9, x9, x11
     ldr w12, [x20, #I_PRIORITY]
@@ -2296,10 +2378,11 @@ ls_choose:
     bl ls_sort_by_title
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldp x23, x24, [sp, #48]
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // ls_count_ties(LS *): for each issue, its links to issues that there are or that lead outside (in a database, all), and the links of others

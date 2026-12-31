@@ -60,6 +60,7 @@
 #define RS_ACTOR          532   // u32: --assignee without a value: whoever asks
 #define RS_DONE_WAITS     536   // u8[N]: which done issues blocked_issues_cache has, too
 #define RS_OPEN           544   // u8[N]: who waits itself for another project that isn't as far, 0 if nobody
+#define RS_BY_TIME        552   // u64: 1 where `br` sorts itself, by the times that the dates name, and not SQL by their texts
 #define RSTATE_SIZE       560
 
 // Option slots
@@ -1716,6 +1717,68 @@ issue_matches_filters:
     ldp x29, x30, [sp], #64
     ret
 
+// rs_by_time(RSTATE *): sets RS_BY_TIME. Text and what has no limit is read without one, and then `br` sorts the hybrid order itself, as it does when it
+// takes away what has a label of --exclude-label, or when links lead to another project. 0, or NOT_MINE below a parent with so many issues that `br`
+// asks for them in parts.
+rs_by_time:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ADDR x9, SYM(g_dates_raw)
+    ldr x9, [x9]
+    cbz x9, 8f
+    ldp x20, x21, [x19, #(RS_SET + S_ISSUES)]
+    ldr x9, [x19, #RS_MEMBERS]
+    cbz x9, 1f
+    cmp x21, #800
+    b.hs 9f
+1:  ldr w9, [x19, #RS_SORT]
+    cbnz w9, 8f
+    ldr w9, [x19, #RS_IS_JSON]
+    cbz w9, 7f
+    ldr x9, [x19, #RS_LIMIT]
+    cbz x9, 7f
+2:  cbz x21, 8f
+    ldr x22, [x19, #RS_EXCL_LABELS]
+    ldr w23, [x19, #RS_NEXCL_LABELS]
+3:  cbz w23, 4f
+    ldp x1, x2, [x22], #16
+    mov x0, x20
+    bl has_label
+    cbnz x0, 7f
+    sub w23, w23, #1
+    b 3b
+4:  ldr x22, [x20, #I_DEPS]
+    ldr w23, [x20, #I_NDEPS]
+5:  cbz w23, 6f
+    ldp x0, x1, [x22, #D_TYPE]
+    bl classify_dep_type
+    cmp x0, #1                      // one that blocks
+    b.ne 51f
+    ldp x0, x1, [x22, #D_TARGET]
+    bl is_external
+    cmp x0, #1
+    b.eq 7f
+51: add x22, x22, #DEP_SIZE
+    sub w23, w23, #1
+    b 5b
+6:  add x20, x20, #ISSUE_SIZE
+    sub x21, x21, #1
+    b 2b
+7:  mov x9, #1
+    str x9, [x19, #RS_BY_TIME]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // cmp_ready(RSTATE *st, uint32_t idx_a, uint32_t idx_b) -> <0 if a before b, >0 if b before a, 0 if eq.
 cmp_ready:
     stp x29, x30, [sp, #-32]!
@@ -1753,9 +1816,15 @@ cmp_ready:
 
 .Lcr_date:
     // created_at ascending (signed sec, unsigned ns)
+    ldr x13, [x0, #RS_BY_TIME]
+    cbz x13, 1f
     ldr x14, [x11, #I_CREATED_SEC]
     ldr x15, [x12, #I_CREATED_SEC]
-    cmp x14, x15
+    b 2f
+1:
+    ISSUE_ORDER x14, x11, I_CREATED_SEC, I_CREATED_ORDER, x13
+    ISSUE_ORDER x15, x12, I_CREATED_SEC, I_CREATED_ORDER, x13
+2:  cmp x14, x15
     b.lt .Lcr_lt
     b.gt .Lcr_gt
     ldr w14, [x11, #I_CREATED_NS]
@@ -2453,6 +2522,9 @@ run_ready:
 .Lrr_sort:
     cbz x22, .Lrr_emit
     bl SYM(rows_check_labels_corrupt)
+    cbnz x0, .Lrr_bad
+    mov x0, x19
+    bl rs_by_time
     cbnz x0, .Lrr_bad
     mov x0, x19
     mov x1, x21

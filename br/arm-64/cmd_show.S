@@ -1710,7 +1710,7 @@ sh_ties:
     str q0, [x24, #TI_ID]
     ldr q0, [x25, #I_STATUS]
     str q0, [x24, #TI_STATUS]
-    ldr x9, [x25, #I_CREATED_SEC]
+    ISSUE_ORDER x9, x25, I_CREATED_SEC, I_CREATED_ORDER, x10
     str x9, [x24, #TI_SEC]
     ldr w9, [x25, #I_CREATED_NS]
     str w9, [x24, #TI_NS]

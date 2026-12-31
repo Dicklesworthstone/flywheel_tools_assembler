@@ -112,8 +112,38 @@ rw_text:
 2:  ldp x29, x30, [sp], #16
     ret
 
-// rw_date(x0 = STR, x1 = DATE): the date of a row as `br` prints it, which writes +00:00 there and Z here, or SQLite's
-// own form for one that a default made. NOT_MINE for any other. The text must hold a date.
+#define SECOND 1000000000
+
+// rw_shown(x0 = const DATE *, x1 = STR *): the date as `br` prints it
+//   x19 STR  x20 g_ctx  x21 the text
+rw_shown:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x1
+    ADDR x20, SYM(g_ctx)
+    ldr x21, [x20, #CTX_OUT_LEN]    // behind the answer, and then taken off
+    bl SYM(out_date)
+    ldr x9, [x20, #CTX_OUT_LEN]
+    str x21, [x20, #CTX_OUT_LEN]
+    sub x9, x9, x21
+    str x9, [x19, #8]
+    ldr x10, [x20, #CTX_OUT_PTR]
+    add x21, x10, x21
+    mov x0, #32                     // it has at most 30
+    bl SYM(arena_alloc)
+    str x0, [x19]
+    ldp q0, q1, [x21]
+    stp q0, q1, [x0]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// rw_date(x0 = STR, x1 = DATE): the date of a row, and its text as `br` prints it. `br` writes +00:00 there and shows Z, SQLite's own default is
+// without a zone, and others write what they like. NOT_MINE for what is no date for `br`, and for a leap second.
+//   x19 STR  x20 DATE  x21 the text  x22 its length
 rw_date:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -133,24 +163,45 @@ rw_date:
     b.ne 9f
     b 2f
 1:  cmp w9, #'T'
-    b.ne 9f
+    b.ne 7f
     add x10, x21, x22
     ldrb w9, [x10, #-1]
+    sub x11, x22, #1                // where the zone begins
     cmp w9, #'Z'
-    b.eq 6f
+    b.eq 12f
     cmp x22, #25
     b.lo 9f
+    sub x11, x22, #6
     cmp w9, #'0'
-    b.ne 9f
+    b.ne 7f
     ldrb w9, [x10, #-6]
     cmp w9, #'+'
-    b.ne 9f
+    b.ne 7f
     ldur w10, [x10, #-5]            // "00:0"
-    movz w11, #0x3030
-    movk w11, #0x303a, lsl #16
-    cmp w10, w11
-    b.ne 9f
-    sub x22, x22, #6
+    movz w12, #0x3030
+    movk w12, #0x303a, lsl #16
+    cmp w10, w12
+    b.ne 7f
+12: subs x12, x11, #19              // the point and its digits: 3, 6 or 9 of them, and the last three say something
+    b.eq 13f
+    cmp x12, #4
+    b.eq 121f
+    cmp x12, #7
+    b.eq 121f
+    cmp x12, #10
+    b.ne 7f
+121: add x12, x21, x11
+    ldrb w9, [x12, #-1]
+    ldrb w10, [x12, #-2]
+    ldrb w12, [x12, #-3]
+    orr w9, w9, w10
+    orr w9, w9, w12
+    cmp w9, #'0'
+    b.eq 7f
+13: add x12, x11, #1
+    cmp x12, x22
+    b.eq 6f
+    mov x22, x11
 2:  add x0, x22, #1
     bl SYM(arena_alloc)
     mov x9, #0
@@ -171,10 +222,217 @@ rw_date:
     mov x2, x20
     bl SYM(date_read)
     b 10f
+7:  mov x0, x21                     // another zone, a blank before the time, other digits
+    mov x1, x22
+    mov x2, x20
+    bl SYM(date_parse_rfc3339)
+    cbnz x0, 9f
+    ldr w9, [x20, #8]
+    NUMBER w10, SECOND
+    cmp w9, w10
+    b.hs 9f
+    mov x0, x20
+    mov x1, x19
+    bl rw_shown
+    mov x0, #0
+    b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+BSS_SYM(g_dates_raw, 8, 3)          // 1: a row that was read has created_at or updated_at in another form than `br` writes
+BSS_SYM(g_dates_far, 8, 3)          // 1: one that was read lies far from now, where there is no place for it in the order
+TEXT
+
+#define DAY_SECONDS 86400
+#define ORDER_DAYS 1000000          // so that no year before 0 is below zero
+#define ORDER_YEAR_1900 2208988800  // seconds before 1970
+#define ORDER_YEAR_2200 7258118400
+
+.macro WIDE reg, value              // up to 48 bits
+    movz \reg, #((\value) & 0xffff)
+    movk \reg, #(((\value) >> 16) & 0xffff), lsl #16
+    movk \reg, #(((\value) >> 32) & 0xffff), lsl #32
+.endm
+
+// rw_order(x0 = the row's text, x1 = its length, x2 = const DATE *) -> its place in SQL's order of texts, within 2^39 of zero; x1 = 0, or NOT_MINE.
+// The local day, blank or T, the local time, and then: no fraction and +, none and -, a fraction, none and Z or z, as their bytes go. That two texts of
+// the same local second with fractions differ in the zone or in the number of digits alone isn't seen: those go by the nanosecond. Leaf.
+rw_order:
+    ldr x9, [x2]                    // the second
+    add x10, x0, x1
+    ldrb w11, [x0, #10]
+    mov x3, #0                      // 1: `br` doesn't write it so
+    mov x4, #0                      // what comes behind the second
+    mov x5, #1                      // 0 for a blank, 2 for a t
+    cmp w11, #' '
+    b.ne 1f
+    mov x5, #0
+    mov x3, #1
+    b 2f
+1:  cmp w11, #'T'
+    b.eq 2f
+    cmp w11, #'t'
+    b.ne 9f
+    mov x5, #2
+    mov x3, #1
+2:  cmp x1, #19
+    b.eq 5f
+    ldrb w11, [x0, #19]
+    cmp w11, #'.'
+    mov x12, #2
+    csel x4, x12, x4, eq
+    ldrb w12, [x10, #-1]
+    mov x13, #3
+    cmp w12, #'Z'
+    b.eq 21f
+    mov x13, #4
+    cmp w12, #'z'
+    b.ne 3f
+21: mov x3, #1
+    cmp w11, #'.'
+    csel x4, x4, x13, eq
+    b 5f
+3:  ldrb w12, [x10, #-6]            // +hh:mm
+    cmp w12, #'-'
+    b.eq 31f
+    cmp w12, #'+'
+    b.ne 9f
+31: ldrb w13, [x10, #-5]
+    ldrb w14, [x10, #-4]
+    ldrb w15, [x10, #-2]
+    ldrb w16, [x10, #-1]
+    sub w13, w13, #'0'
+    sub w14, w14, #'0'
+    sub w15, w15, #'0'
+    sub w16, w16, #'0'
+    mov w17, #10
+    madd w13, w13, w17, w14
+    madd w15, w15, w17, w16
+    mov w17, #60
+    madd w13, w13, w17, w15
+    mul w13, w13, w17               // the zone in seconds
+    cbz w13, 4f
+    mov x3, #1
+4:  cmp w12, #'-'
+    b.eq 41f
+    add x9, x9, w13, uxtw
+    b 5f
+41: sub x9, x9, w13, uxtw
+    mov x3, #1
+    cmp w11, #'.'
+    mov x12, #1
+    csel x4, x4, x12, eq
+5:  ADDR x12, SYM(g_dates_raw)
+    cbz x3, 51f
+    str x3, [x12]
+51: WIDE x13, ORDER_YEAR_1900
+    add x14, x9, x13
+    tbnz x14, #63, 6f
+    WIDE x13, ORDER_YEAR_2200
+    cmp x9, x13
+    b.lt 7f
+6:  mov x13, #1
+    ADDR x14, SYM(g_dates_far)
+    str x13, [x14]
+7:  ldr x12, [x12]                  // the two don't go together
+    ADDR x14, SYM(g_dates_far)
+    ldr x14, [x14]
+    tst x12, x14
+    b.ne 9f
+    mov x0, x9
+    mov x1, x4
+    mov x2, x5
+    b SYM(row_date_place)
+9:  mov x1, #NOT_MINE
+    ret
+
+// int64_t row_date_place(int64_t second, uint64_t behind, uint64_t t): where a text with this local second stands: behind it 0 nothing and +, 1 -, 2 a
+// fraction, 3 Z, 4 z, and before it a blank (t = 0), T (1) or t (2). Leaf. x1 = 0 for rw_order
+FN(row_date_place)
+    WIDE x13, DAY_SECONDS
+    WIDE x16, ORDER_DAYS
+    mul x14, x16, x13
+    add x9, x0, x14
+    udiv x15, x9, x13               // whole days
+    msub x9, x15, x13, x9           // and what is left of the last one
+    sub x15, x15, x16
+    add x15, x15, x15, lsl #1       // each day comes three times
+    add x15, x15, x2
+    madd x9, x15, x13, x9
+    add x0, x1, x9, lsl #3
+    mov x1, #0
+    ret
+END(row_date_place)
+
+// int64_t row_date_of(const DB_VAL *, DATE *): what `br` reads from a column with a date. 0, or NOT_MINE for what it doesn't read, or what this one doesn't
+FN(row_date_of)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ldr x9, [x0, #DV_TYPE]
+    cmp x9, #DB_VAL_INT
+    b.eq 1f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x9, x10, [x0, #DV_PTR]
+    stp x9, x10, [sp, #16]
+    add x0, sp, #16
+    bl rw_date
+    b 10f
+1:  ldr x0, [x0, #DV_INT]
+    bl rw_number_date
+    mov x0, x1
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x29, x30, [sp], #32
+    ret
+END(row_date_of)
+
+// rw_number_date(x0 = seconds, milliseconds, microseconds or nanoseconds since 1970, x1 = DATE) -> its place in SQL's order, where numbers come before all
+// texts; x1 = 0, or NOT_MINE. As datetime_from_epoch_auto. Leaf.
+rw_number_date:
+    tbnz x0, #63, 9f
+    mov x9, #1
+    mov x10, #0                     // which of the four
+    WIDE x11, 10000000000           // 10^10
+    cmp x0, x11
+    b.ls 1f
+    mov x9, #1000
+    mov x10, #1
+    mul x11, x11, x9
+    cmp x0, x11
+    b.ls 1f
+    mov x10, #2
+    mov x12, #1000
+    mul x9, x9, x12
+    mul x11, x11, x12
+    cmp x0, x11
+    b.ls 1f
+    mov x10, #3
+    mul x9, x9, x12
+1:  udiv x12, x0, x9
+    msub x13, x12, x9, x0           // what is behind the second
+    WIDE x14, SECOND
+    udiv x14, x14, x9
+    mul x13, x13, x14
+    str x12, [x1]
+    str x13, [x1, #8]
+    ADDR x9, SYM(g_dates_raw)
+    mov x11, #1
+    str x11, [x9]
+    ADDR x9, SYM(g_dates_far)
+    ldr x9, [x9]
+    cbnz x9, 9f
+    lsr x9, x12, #36
+    cbnz x9, 9f
+    add x0, x12, x10, lsl #36
+    mov x9, #1
+    sub x0, x0, x9, lsl #39
+    mov x1, #0
+    ret
+9:  mov x1, #NOT_MINE
     ret
 
 // int64_t row_issue(const DB *, const DB_ROW *, ISSUE *out): a row of `issues`, without its labels, links and comments.
@@ -183,7 +441,8 @@ rw_date:
 #define RI_COLS (RI_VALS + COLUMNS * DV_SIZE + 8)
 #define RI_DATE (RI_COLS + 16)
 #define RI_CLOSED (RI_DATE + 16)
-#define RI_FRAME (RI_CLOSED + 16)
+#define RI_ORDER (RI_CLOSED + 16)
+#define RI_FRAME (RI_ORDER + 16)
 FN(row_issue)
     sub sp, sp, #RI_FRAME
     stp x29, x30, [sp]
@@ -237,6 +496,11 @@ FN(row_issue)
     b.eq 7f
     cmp w24, #IS_NUMBER
     b.hs 6f
+    cmp w24, #IS_DATE
+    b.lo 44f
+    cmp x25, #DB_VAL_INT
+    b.eq 45f
+44:
     mov x0, x21
     add x1, x19, x23
     bl rw_text
@@ -247,15 +511,38 @@ FN(row_issue)
     add x1, sp, #RI_DATE
     bl rw_date
     cbnz x0, 9f
-    ldr x9, [sp, #RI_DATE]
+    cmp x23, #I_CREATED_AT
+    b.eq 401f
+    cmp x23, #I_UPDATED_AT
+    b.ne 46f
+401:
+    ldp x0, x1, [x21, #DV_PTR]
+    add x2, sp, #RI_DATE
+    bl rw_order
+    cbnz x1, 9f
+    b 46f
+45: cmp x23, #I_DEFER_UNTIL         // SQLite's own datetime() decides there, for which it is another number
+    b.eq 9f
+    ldr x0, [x21, #DV_INT]
+    add x1, sp, #RI_DATE
+    bl rw_number_date
+    cbnz x1, 9f
+    str x0, [sp, #RI_ORDER]
+    add x0, sp, #RI_DATE
+    add x1, x19, x23
+    bl rw_shown
+    ldr x0, [sp, #RI_ORDER]
+46: ldr x9, [sp, #RI_DATE]
     ldr w10, [sp, #(RI_DATE + 8)]
     cmp x23, #I_CREATED_AT
     b.ne 5f
+    str x0, [x19, #I_CREATED_ORDER]
     str x9, [x19, #I_CREATED_SEC]
     str w10, [x19, #I_CREATED_NS]
     b 8f
 5:  cmp x23, #I_UPDATED_AT
     b.ne 51f
+    str x0, [x19, #I_UPDATED_ORDER]
     str x9, [x19, #I_UPDATED_SEC]
     str w10, [x19, #I_UPDATED_NS]
     b 8f

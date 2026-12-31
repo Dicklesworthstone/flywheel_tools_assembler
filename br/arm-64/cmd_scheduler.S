@@ -446,8 +446,8 @@ sc_cmp_ready:
     b.lo 1f
     b.hi 2f
 
-    ldr x14, [x11, #I_CREATED_SEC]
-    ldr x15, [x12, #I_CREATED_SEC]
+    ISSUE_ORDER x14, x11, I_CREATED_SEC, I_CREATED_ORDER, x13
+    ISSUE_ORDER x15, x12, I_CREATED_SEC, I_CREATED_ORDER, x13
     cmp x14, x15
     b.lt 1f
     b.gt 2f

@@ -2122,7 +2122,7 @@ cl_compute_freed:
     ldr w9, [x27, #I_PRIORITY]
     and x9, x9, #0xff
     lsl x9, x9, #56
-    ldr x10, [x27, #I_CREATED_SEC]
+    ISSUE_ORDER x10, x27, I_CREATED_SEC, I_CREATED_ORDER, x11
     mov x11, #1
     lsl x11, x11, #54               // bias so signed secs >= -2^54 are non-negative
     add x10, x10, x11

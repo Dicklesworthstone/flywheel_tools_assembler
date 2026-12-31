@@ -99,6 +99,8 @@
 #define I_ROWID 608        /* i64 */
 #define I_BYPASS 616       /* address of DB_VAL[8], a row of `close_metadata`: a line's bypassed_policy (INT 0 or 1), bypass_reason and
                             * policy_gates_fired (serde's text of the list) in columns 4 to 6. 0 without such a field, and for a row */
+#define I_CREATED_ORDER 624 /* i64, with g_dates_raw: where a row's text of created_at stands in SQL's order (rows.S). Without it, I_CREATED_SEC tells that */
+#define I_UPDATED_ORDER 632
 #define ISSUE_SIZE 640
 
 #define IB_PINNED 1

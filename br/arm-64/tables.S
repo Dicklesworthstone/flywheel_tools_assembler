@@ -3779,8 +3779,8 @@ tb_copy_col:
     ret
 
 // tb_preserve_same_date(x0 = const DB_VAL *old_v, x1 = DB_VAL *new_v):
-// If both old_v and new_v are TEXT and represent the same UTC instant, copy old_v into new_v
-// so untouched SQLite date strings (e.g. trailing 'Z') are not rewritten on UPDATE.
+// If new_v is TEXT and old_v, a text or a number, names the same instant, copy old_v into new_v,
+// so untouched dates in another form (e.g. trailing 'Z') are not rewritten on UPDATE.
 tb_preserve_same_date:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -3788,15 +3788,12 @@ tb_preserve_same_date:
     // [sp, #32..47] = DATE old_d, [sp, #48..63] = DATE new_d
     mov x19, x0
     mov x20, x1
-    ldr x9, [x19, #DV_TYPE]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
     ldr x9, [x20, #DV_TYPE]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
-    ldp x0, x1, [x19, #DV_PTR]
-    add x2, sp, #32
-    bl tb_parse_date_any
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(row_date_of)
     cbnz x0, 9f
     ldp x0, x1, [x20, #DV_PTR]
     add x2, sp, #48
