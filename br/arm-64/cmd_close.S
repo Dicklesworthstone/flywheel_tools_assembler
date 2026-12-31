@@ -38,6 +38,10 @@
 #define WH_TITLE         56
 #define WH_WRITTEN       64
 #define WH_COMMENT       72      // STR (16)
+#define WH_STATUS        88      // tables.S: WHB_*
+#define WHB_DEFER        4
+#define WHB_CLOSED       8
+#define WHB_DELETED      16
 #define WH_SIZE          96
 
 // ID_RES struct offsets (matching ids.S)
@@ -5616,6 +5620,8 @@ cl_reopen_cb:
     // Prepare WISH for tables.S (WH_COMMENT = trimmed "Reopened: <r>" if --reason given)
     mov x0, #WH_SIZE
     bl SYM(arena_alloc)
+    mov x9, #(WHB_DEFER | WHB_CLOSED | WHB_DELETED)
+    str x9, [x0, #WH_STATUS]
     ldr x9, [x20, #CCX_FLAGS]
     tbz x9, #CLB_HAS_REASON, 315f
     ldp x9, x10, [x20, #CCX_TCMT_TRIM]

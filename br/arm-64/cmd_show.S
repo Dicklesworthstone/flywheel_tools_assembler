@@ -2784,9 +2784,17 @@ sh_text_later:
     ADDR x9, SYM(g_ctx)
     ldp x10, x11, [x9, #CTX_NOW_SEC]
     tbnz x10, #63, 9f
-    ldr x20, [x19, #I_DEFER_SEC]
-    adds xzr, x20, #1
-    b.vs 9f                         // a leap second
+    ldp x0, x1, [x19, #I_DEFER_UNTIL]
+    sub sp, sp, #16
+    mov x2, sp
+    bl SYM(date_read_loose)
+    ldp x20, x12, [sp], #16
+    cbnz x0, 9f
+    NUMBER w9, 1000000000
+    cmp w12, w9
+    b.hs 9f                         // a leap second
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
     subs x20, x20, x10
     b.lt 7f                         // defer_sec < now_sec
     b.gt 16f

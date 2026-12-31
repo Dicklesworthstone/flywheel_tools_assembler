@@ -913,7 +913,8 @@ int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B
 int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
 int64_t damage_comment_add_seek_miss_err(SETUP *setup, const uint8_t *id_p, uint64_t id_n, uint32_t root, int64_t rowid, uint64_t succ_pg);
 int64_t row_date_place(int64_t second, uint64_t behind, uint64_t t); /* rows.S: with g_dates_raw, where SQL has a text of this date among the others */
-int64_t row_date_of(const DB_VAL *, DATE *); /* rows.S: a column with a date. 0 or NOT_MINE */
+int64_t row_date_of(const DB_VAL *, DATE *); /* rows.S: a column with a date. 0, or something else */
+int64_t row_date_usual(DB_VAL *, uint64_t needed); /* rows.S: a number or an empty text becomes the text, or NULL, that `br` makes of it. 0, or something else */
 int64_t row_one_unindexed(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out, uint64_t is_brief);
 int64_t merge_warn_pending_ro(const DB *db);                     /* emit sync_merge_pending warning once for read-only command; 0 or NOT_MINE */
 int64_t damage_is_phantom_empty(const DB *db, uint32_t root);    /* 1 if the engine takes this page's kind for an empty table */

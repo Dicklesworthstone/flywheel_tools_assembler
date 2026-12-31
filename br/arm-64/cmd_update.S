@@ -8296,6 +8296,10 @@ u_wish:
     ubfx x9, x11, #UB_TITLE, #1
     str x9, [x0, #WH_TITLE]
     ubfx x9, x11, #UB_STATUS, #1
+    ubfx x10, x11, #UB_DUE, #1
+    orr x9, x9, x10, lsl #1         // WHB_DUE
+    ubfx x10, x11, #UB_DEFER, #1
+    orr x9, x9, x10, lsl #2         // WHB_DEFER
     str x9, [x0, #WH_STATUS]
     tbz x11, #UB_TRANS_CMT, 1f
     ldr x9, [x19, #UC_EXT]

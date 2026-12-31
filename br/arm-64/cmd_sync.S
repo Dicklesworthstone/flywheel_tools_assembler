@@ -3553,6 +3553,10 @@ sy_cmt_walk_cb:
     ldp x9, x10, [sp, #(48 + 3 * DV_SIZE + DV_PTR)]
     stp x9, x10, [x22, #C_TEXT]
     // col 4 = created_at
+    add x0, sp, #(48 + 4 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 9f
     ldr x9, [sp, #(48 + 4 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f

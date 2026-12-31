@@ -7594,10 +7594,11 @@ imp_hyd_dep_cb:
     stp x9, x10, [x21, #DPR_TARGET]
     ldp x9, x10, [sp, #(48 + 2 * DV_SIZE + DV_PTR)]
     stp x9, x10, [x21, #DPR_TYPE]
-    // col 3: created_at (TEXT)
-    ldr x9, [sp, #(48 + 3 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 1f
+    // col 3: created_at
+    add x0, sp, #(48 + 3 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 9f
     ldp x9, x10, [sp, #(48 + 3 * DV_SIZE + DV_PTR)]
     stp x9, x10, [x21, #DPR_CREATED]
 1:  // col 4: created_by
@@ -7662,9 +7663,10 @@ imp_hyd_cmt_cb:
     ldr x9, [sp, #(48 + 3 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
-    ldr x9, [sp, #(48 + 4 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
+    add x0, sp, #(48 + 4 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 9f
     // Track max comment id globally
     ldr x21, [x19, #DR_ROWID]
     ldr x9, [x20, #HY_MAX_CMT]
@@ -14825,7 +14827,13 @@ FN(cmd_sync_import)
     ldr x0, [x20, #SU_DB]
     mov x1, x28
     bl SYM(db_open)
-    cbnz x0, 17f                    // judged below
+    cbz x0, 165f
+    ldr w9, [x28, #DB_ROOT_ISSUES]  // judged below, but for one without `metadata`: there `br` stops before that lock, too
+    cbz w9, 17f
+    ldr w9, [x28, #DB_ROOT_METADATA]
+    cbz w9, .Lcsi_nm
+    b 17f
+165:
     mov x0, x28
     bl SYM(newdb_merge_waits)
     cbnz x0, .Lcsi_nm               // before the lock of issues.jsonl, which leaves a file

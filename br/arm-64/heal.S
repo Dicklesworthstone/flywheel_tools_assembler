@@ -10687,7 +10687,17 @@ hl_lost_frames:
     b 9f
 3:  ldr x9, [sp, #48]
     cbz x9, 9f
+    ldr x9, [x19, #HL_SU]
+    ldr x0, [x9, #SU_DB]
+    add x1, x19, #HL_DB
+    bl SYM(heal_shm_short)          // with such an index the engine is busy before anybody reads the schema
+    cbz x0, 4f
     ldr x0, [x19, #HL_SU]
+    mov x1, #(4 | 32)               // REFUSE_BUSY | REFUSE_FAULT
+    mov x2, #0
+    bl SYM(open_refused)
+    b 9f
+4:  ldr x0, [x19, #HL_SU]
     mov x1, #HOLD_TWO
     bl hl_touch_locks
     cbnz x0, 9f

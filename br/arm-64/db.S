@@ -550,6 +550,17 @@ L_tree_cb:
     ldr x9, [x19, #16]
     cmp x9, #TREES_NOTE
     b.ne 9f
+    ldr x0, [x19]
+    mov x1, x20
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldrb w9, [x0]                   // only a byte that no page begins with. A page of zeros is an empty tree to `br`'s engine once it writes there,
+    cbz w9, 9f                      // and one of another kind of tree is something else again
+    cmp w9, #2
+    ccmp w9, #5, #4, ne
+    ccmp w9, #10, #4, ne
+    ccmp w9, #13, #4, ne
+    b.eq 9f
     ADDR x9, SYM(g_hurt)
     str xzr, [x9, #HU_READ]
     ldr x10, [x9, #HU_COUNT]

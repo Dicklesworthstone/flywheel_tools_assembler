@@ -125,6 +125,11 @@ TEXT_LIT sm_j_actors, "},\"actors\":["
 TEXT_LIT sm_j_actor, "{\"actor\":"
 TEXT_LIT sm_j_next, ",{\"actor\":"
 TEXT_LIT sm_j_created, ",\"created\":"
+TEXT_LIT ev_f_issue, "events row missing issue_id"
+TEXT_LIT ev_f_type, "events row missing event_type for "
+TEXT_LIT ev_f_actor, "events row missing actor for "
+TEXT_LIT ev_f_date, "events row missing created_at for "
+TEXT_LIT ev_f_bad, "Invalid event timestamp: "
 TEXT_LIT sm_title, "Audit Summary (last "
 TEXT_LIT sm_title_end, " days)"
 TEXT_LIT sm_head, "Actor            Created  Updated   Closed Comments    Total\n"
@@ -169,46 +174,53 @@ FN(row_text)
     ret
 END(row_text)
 
-// ev_date(STR *, DATE *out) -> 0 or NOT_MINE: as br writes it, or as SQLite does: 2026-01-02 03:04:05
-//   x19 STR  x20 DATE
+// ev_date(STR *, DATE *out) -> 0, NOT_MINE, or another number for what `br` can't read, which is also a text without a letter
 .p2align 2
 ev_date:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    // [sp, #16] = DB_VAL
+    mov x9, #DB_VAL_TEXT
+    ldp x10, x11, [x0]
+    stp x9, x10, [sp, #16]
+    str x11, [sp, #32]
+    add x0, sp, #16
+    bl SYM(row_date_of)
+    ldp x29, x30, [sp], #48
+    ret
+
+// ev_stops(text, n, STR *): `br` ends with this text and that one, a configuration error. NOT_MINE, and main.S finds the error
+//   x19 STR  x20 where it begins
+.p2align 2
+ev_stops:
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32] = the text as RFC 3339
-    mov x19, x0
-    mov x20, x1
-    mov x2, x1
+    // [sp, #32] = STR
+    mov x19, x2
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    bl SYM(out_bytes)
     ldp x0, x1, [x19]
-    bl SYM(date_read)
-    cbz x0, 9f
-    ldp x9, x10, [x19]
-    cmp x10, #19
-    b.ne 8f
-    ldrb w11, [x9, #10]
-    cmp w11, #' '
-    b.ne 8f
-    add x12, sp, #32
-    mov x13, #0
-1:  ldrb w11, [x9, x13]
-    strb w11, [x12, x13]
-    add x13, x13, #1
-    cmp x13, #19
-    b.lo 1b
-    mov w11, #'T'
-    strb w11, [x12, #10]
-    mov w11, #'Z'
-    strb w11, [x12, #19]
-    mov x0, x12
-    mov x1, #20
-    mov x2, x20
-    bl SYM(date_read)
-    cbz x0, 9f
-8:  mov x0, #NOT_MINE
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #32
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #32]
+    bl SYM(error_config)
+    mov x1, x20
+    bl SYM(fault_keep)
+    mov x0, #NOT_MINE
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
     ret
+
+.macro STOPS text, str
+    ADDR x0, \text
+    mov x1, #\text\()_len
+    add x2, sp, #\str
+    bl ev_stops
+.endm
 
 // ev_kind(STR *): the kind of an event, in small letters
 .p2align 2
@@ -242,11 +254,11 @@ ev_is:
 //   x19 row  x20 LG  x21 EV
 .p2align 2
 ev_log_row:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
-    // [sp, #48] = STR
+    // [sp, #48] = STR, [sp, #64] = STR of the issue
     mov x19, x0
     mov x20, x1
     mov x1, #1
@@ -259,6 +271,8 @@ ev_log_row:
     add x0, sp, #48
     bl ev_is
     cbz x0, 9f
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [sp, #64]
     mov x0, #EV_SIZE
     bl SYM(arena_alloc)
     mov x21, x0
@@ -268,24 +282,25 @@ ev_log_row:
     mov x1, #2
     add x2, x21, #EV_TYPE
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 71f
     mov x0, x19
     mov x1, #3
     add x2, x21, #EV_ACTOR
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 72f
     mov x0, x19
     mov x1, #7
     add x2, sp, #48
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 73f
     add x0, sp, #48
     add x1, x21, #EV_DATE
     bl ev_date
-    cbnz x0, 8f
+    tbnz x0, #63, 8f
+    cbnz x0, 74f
     mov x0, x19
     mov x1, #4
     add x2, x21, #EV_OLD
@@ -337,10 +352,18 @@ ev_log_row:
     str x21, [x11]
     mov x0, #0
     b 9f
+71: STOPS ev_f_type, 64
+    b 9f
+72: STOPS ev_f_actor, 64
+    b 9f
+73: STOPS ev_f_date, 64
+    b 9f
+74: STOPS ev_f_bad, 48
+    b 9f
 8:  mov x0, #NOT_MINE
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // ---- br audit log
@@ -990,40 +1013,41 @@ sm_read:
 //   x19 row  x20 SM  x21 AC
 .p2align 2
 sm_row:
-    stp x29, x30, [sp, #-112]!
+    stp x29, x30, [sp, #-128]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
-    // [sp, #48] = kind, [sp, #64] = actor, [sp, #80] = a text, [sp, #96] = DATE
+    // [sp, #48] = kind, [sp, #64] = actor, [sp, #80] = a text, [sp, #96] = DATE, [sp, #112] = the issue
     mov x19, x0
     mov x20, x1
     mov x1, #1                      // an event without one of these stops `br`, whenever it was
-    add x2, sp, #80
+    add x2, sp, #112
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 70f
     mov x0, x19
     mov x1, #2
     add x2, sp, #48
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 71f
     mov x0, x19
     mov x1, #3
     add x2, sp, #64
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 72f
     mov x0, x19
     mov x1, #7
     add x2, sp, #80
     bl SYM(row_text)
-    cmp x0, #1
-    b.ne 8f
+    tbnz x0, #63, 8f
+    cbz x0, 73f
     add x0, sp, #80
     add x1, sp, #96
     bl ev_date
-    cbnz x0, 8f
+    tbnz x0, #63, 8f
+    cbnz x0, 74f
     add x9, x20, #SM_SINCE
     ldp x9, x10, [x9]
     ldr x11, [sp, #96]
@@ -1071,10 +1095,20 @@ sm_row:
     bl sm_one_more
 7:  mov x0, #0
     b 9f
+70: STOPS ev_f_issue, 112
+    b 9f
+71: STOPS ev_f_type, 112
+    b 9f
+72: STOPS ev_f_actor, 112
+    b 9f
+73: STOPS ev_f_date, 112
+    b 9f
+74: STOPS ev_f_bad, 80
+    b 9f
 8:  mov x0, #NOT_MINE
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp], #128
     ret
 
 // sm_one_more(AC), x19 = which number (leaf)

@@ -1274,8 +1274,10 @@ L_bt_cmp_val:
     ret
 10: // FLOAT vs FLOAT: map IEEE-754 non-NaN bits to unsigned monotone key
     lsl x6, x4, #1
+    cmp x6, #0
     csel x4, xzr, x4, eq            // -0.0 -> +0.0
     lsl x6, x5, #1
+    cmp x6, #0
     csel x5, xzr, x5, eq
     mov x7, #1
     lsl x7, x7, #63

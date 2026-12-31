@@ -367,73 +367,463 @@ FN(row_date_place)
     ret
 END(row_date_place)
 
-// int64_t row_date_of(const DB_VAL *, DATE *): what `br` reads from a column with a date. 0, or NOT_MINE for what it doesn't read, or what this one doesn't
+// int64_t row_date_of(const DB_VAL *, DATE *): what `br` reads from a column with a date. 0, or something else for nothing, for what it doesn't read, or
+// what this one doesn't
 FN(row_date_of)
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    ldr x9, [x0, #DV_TYPE]
-    cmp x9, #DB_VAL_INT
-    b.eq 1f
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
-    ldp x9, x10, [x0, #DV_PTR]
-    stp x9, x10, [sp, #16]
-    add x0, sp, #16
-    bl rw_date
-    b 10f
-1:  ldr x0, [x0, #DV_INT]
-    bl rw_number_date
-    mov x0, x1
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x29, x30, [sp], #32
-    ret
+    mov x2, #0
+    b rw_moment
 END(row_date_of)
 
-// rw_number_date(x0 = seconds, milliseconds, microseconds or nanoseconds since 1970, x1 = DATE) -> its place in SQL's order, where numbers come before all
-// texts; x1 = 0, or NOT_MINE. As datetime_from_epoch_auto. Leaf.
-rw_number_date:
-    tbnz x0, #63, 9f
-    mov x9, #1
+// rw_moment(x0 = DB_VAL, x1 = DATE, x2 = STR * or 0): a date of a row as `br` reads it (parse_datetime_value), and in STR as it prints it. x0 = 0, 1 if there is
+// nothing (NULL, or a text without a letter: the caller knows whether that is 1970), 2 if `br` can't read it, or NOT_MINE. x1 = the place of a number in SQL's
+// order, where numbers come before all texts.
+//   x19 DB_VAL  x20 DATE  x21 STR  x22 the place
+rw_moment:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] = STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #0
+    ldr x9, [x19, #DV_TYPE]
+    cbz x9, 6f
+    cmp x9, #DB_VAL_INT
+    b.eq 1f
+    cmp x9, #DB_VAL_FLOAT
+    b.eq 2f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 7f                         // a BLOB
+    mov x0, x19
+    add x1, sp, #48
+    bl rw_text
+    cbnz x0, 9f
+    ldr x9, [sp, #56]
+    cbz x9, 6f
+    add x0, sp, #48
+    mov x1, x20
+    bl rw_date
+    cbz x0, 4f
+    ldp x0, x1, [x19, #DV_PTR]
+    mov x2, x20
+    bl rw_unread
+    b 10f
+1:  ldr x0, [x19, #DV_INT]
+    mov x1, x20
+    bl rw_number
+    mov x22, x0
+    b 3f
+2:  ldr x0, [x19, #DV_INT]
+    mov x1, x20
+    bl rw_real
+    mov x22, x0
+    cbnz x1, 9f
+3:  cbz x21, 5f
+    mov x0, x20
+    mov x1, x21
+    bl rw_shown
+    b 5f
+4:  cbz x21, 5f
+    ldp x9, x10, [sp, #48]
+    stp x9, x10, [x21]
+5:  mov x0, #0
+    b 10f
+6:  mov x0, #1
+    b 10f
+7:  mov x0, #2
+    b 10f
+9:  mov x0, #NOT_MINE
+10: mov x1, x22
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t row_date_usual(DB_VAL *, uint64_t needed): a date in another form than a text becomes the text that `br` prints for it, and a text without a letter NULL,
+// or 1970 where there has to be a date. 0 also for a text, which stays; not 0 for what `br` can't read, or what this one doesn't
+FN(row_date_usual)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] = DATE, [sp, #48] = STR
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #DV_TYPE]
+    cbz x9, 4f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1f
+    ldr x9, [x19, #DV_LEN]
+    cbnz x9, 8f
+1:  add x1, sp, #32
+    add x2, sp, #48
+    bl rw_moment
+    cbz x0, 3f
+    cmp x0, #1
+    b.ne 9f
+    cbz x20, 5f
+2:  add x0, sp, #32
+    add x1, sp, #48
+    bl rw_epoch
+3:  mov x9, #DB_VAL_TEXT
+    ldp x10, x11, [sp, #48]
+    stp x9, x10, [x19]
+    str x11, [x19, #DV_LEN]
+    b 8f
+4:  cbnz x20, 2b
+5:  stp xzr, xzr, [x19]
+    str xzr, [x19, #DV_LEN]
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(row_date_usual)
+
+// rw_epoch(x0 = DATE, x1 = STR): the first moment of 1970, which is what `br` reads where there has to be a date and nothing stands. Leaf.
+rw_epoch:
+    stp xzr, xzr, [x0]
+    ADDR x9, rw_s_epoch
+    mov x10, #20
+    stp x9, x10, [x1]
+    ret
+
+// rw_unread(x0 = a text that isn't empty and that rw_date doesn't take, x1 = its length, x2 = DATE, which may change) -> 2 if none of the three ways in which
+// `br` reads a date (parse_datetime) takes it, or NOT_MINE where that isn't sure. `br` lets chrono read a date with `%Y-%m-%d %H:%M:%S`, which takes single
+// digits and blanks before them, too.
+//   x19 text  x20 its length  x21 DATE  x22 the day
+rw_unread:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x9, #0
+    mov x11, #0
+1:  ldrb w10, [x19, x9]
+    tbnz w10, #7, 9f                // chrono knows more signs for a minus, and more blanks
+    cmp w10, #'-'
+    cset w12, eq
+    orr x11, x11, x12
+    add x9, x9, #1
+    cmp x9, x20
+    b.lo 1b
+    ldrb w10, [x19]
+    cmp w10, #' '
+    b.ls 9f
+    cmp w10, #'+'
+    b.eq 9f
+    cmp w10, #'-'
+    b.eq 9f
+    sub w12, w10, #'0'
+    cmp w12, #9
+    b.hi 8f                         // it begins with something else
+    cbz x11, 8f                     // no year ends here
+    cmp x20, #10
+    b.lo 9f
+    mov x0, x19
+    ADDR x1, rw_s_day
+    mov x2, #10
+    bl rw_like
+    cbz x0, 9f
+    ldrb w9, [x19, #5]              // is there such a day?
+    ldrb w10, [x19, #6]
+    sub w9, w9, #'0'
+    sub w10, w10, #'0'
+    mov w11, #10
+    madd w10, w9, w11, w10
+    sub w9, w10, #1
+    cmp w9, #12
+    b.hs 8f
+    ldrb w9, [x19, #8]
+    ldrb w12, [x19, #9]
+    sub w9, w9, #'0'
+    sub w12, w12, #'0'
+    madd w22, w9, w11, w12
+    cbz w22, 8f
+    mov w9, #1
+    lsl w9, w9, w10
+    mov w12, #31
+    mov w11, #0x0a50                // April, June, September, November
+    tst w9, w11
+    mov w11, #30
+    csel w12, w11, w12, ne
+    cmp w22, w12
+    b.hi 8f
+    cmp w10, #2
+    b.ne 2f
+    cmp w22, #29
+    b.hi 8f
+    b.lo 2f
+    ldrb w9, [x19]                  // the 29th of February
+    ldrb w10, [x19, #1]
+    ldrb w11, [x19, #2]
+    ldrb w12, [x19, #3]
+    sub w9, w9, #'0'
+    sub w10, w10, #'0'
+    sub w11, w11, #'0'
+    sub w12, w12, #'0'
+    mov w13, #10
+    madd w9, w9, w13, w10
+    madd w11, w11, w13, w12
+    tst w11, #3
+    b.ne 8f
+    cbnz w11, 2f
+    tst w9, #3
+    b.ne 8f
+2:  cmp x20, #10
+    b.eq 8f                         // a day without a time
+    ldrb w9, [x19, #10]
+    orr w10, w9, #0x20
+    cmp w10, #'t'
+    b.eq 3f
+    cmp w9, #' '
+    b.ne 9f
+    cmp x20, #16
+    b.lo 9f
+    add x0, x19, #11
+    ADDR x1, rw_s_time
+    sub x2, x20, #11
+    mov x9, #8
+    cmp x2, x9
+    csel x2, x2, x9, lo
+    bl rw_like
+    cbz x0, 9f
+    cmp x20, #16
+    b.eq 8f                         // no seconds
+    cmp x20, #19
+    b.ls 9f
+3:  mov x0, x19                     // a zone is missing, or no hour is so late
+    mov x1, x20
+    mov x2, x21
+    bl SYM(date_parse_rfc3339)
+    cbz x0, 9f                      // it is one that rw_date refuses: a leap second, or too many digits
+8:  mov x0, #2
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// rw_like(x0 = text, x1 = its form, with a 0 for each digit, x2 = how long) -> 1 or 0. Leaf.
+rw_like:
+    mov x9, #0
+1:  cmp x9, x2
+    b.hs 3f
+    ldrb w10, [x0, x9]
+    ldrb w11, [x1, x9]
+    add x9, x9, #1
+    cmp w11, #'0'
+    b.ne 2f
+    sub w10, w10, #'0'
+    cmp w10, #9
+    b.ls 1b
+    b 4f
+2:  cmp w10, w11
+    b.eq 1b
+4:  mov x0, #0
+    ret
+3:  mov x0, #1
+    ret
+
+// rw_number(x0 = seconds, milliseconds, microseconds or nanoseconds since 1970, or before it, x1 = DATE) -> its place in SQL's order. As
+// datetime_from_epoch_auto: the size without the sign says which. Leaf.
+rw_number:
+    mov x15, #0
+    tbz x0, #63, 1f
+    mov x15, #1
+    neg x0, x0
+1:  mov x9, #1
     mov x10, #0                     // which of the four
     WIDE x11, 10000000000           // 10^10
     cmp x0, x11
-    b.ls 1f
+    b.ls 2f
     mov x9, #1000
     mov x10, #1
     mul x11, x11, x9
     cmp x0, x11
-    b.ls 1f
+    b.ls 2f
     mov x10, #2
     mov x12, #1000
     mul x9, x9, x12
     mul x11, x11, x12
     cmp x0, x11
-    b.ls 1f
+    b.ls 2f
     mov x10, #3
     mul x9, x9, x12
-1:  udiv x12, x0, x9
+2:  udiv x12, x0, x9
     msub x13, x12, x9, x0           // what is behind the second
-    WIDE x14, SECOND
+    lsl x10, x10, #36
+    cbz x15, 3f
+    neg x10, x10
+    neg x12, x12
+    cbz x13, 3f
+    sub x12, x12, #1                // the second that it lies in began earlier
+    sub x13, x9, x13
+3:  WIDE x14, SECOND
     udiv x14, x14, x9
     mul x13, x13, x14
     str x12, [x1]
     str x13, [x1, #8]
-    ADDR x9, SYM(g_dates_raw)
-    mov x11, #1
-    str x11, [x9]
-    ADDR x9, SYM(g_dates_far)
-    ldr x9, [x9]
-    cbnz x9, 9f
-    lsr x9, x12, #36
-    cbnz x9, 9f
-    add x0, x12, x10, lsl #36
+    add x0, x12, x10
     mov x9, #1
     sub x0, x0, x9, lsl #39
+    ret
+
+// rw_real(x0 = the eight bytes of a REAL, seconds since 1970, x1 = DATE) -> its place in SQL's order; x1 = 0, or NOT_MINE. As datetime_from_epoch_seconds_f64,
+// which rounds what is behind the second twice: to 53 binary digits, and to the nanosecond. Left out: what lies more than 10^10 seconds from 1970, or so near to
+// it that the parts of a second have more than 33 binary digits. Leaf.
+rw_real:
+    ubfx x9, x0, #52, #11
+    ubfx x10, x0, #0, #52
+    lsr x15, x0, #63
+    mov x11, #1023
+    cmp x9, x11
+    b.lo 9f                         // less than a second
+    mov x11, #(1023 + 34)
+    cmp x9, x11
+    b.hs 9f
+    mov x11, #1
+    orr x10, x10, x11, lsl #52
+    mov x12, #(1023 + 52)
+    sub x12, x12, x9                // so many digits are behind the point: 19 to 52
+    lsr x13, x10, x12               // the whole seconds
+    lsl x14, x13, x12
+    sub x10, x10, x14               // and the rest
+    cbz x10, 5f
+    cbz x15, 1f
+    add x13, x13, #1
+    lsl x14, x11, x12
+    sub x10, x14, x10
+1:  tbnz x10, #0, 2f
+    lsr x10, x10, #1
+    sub x12, x12, #1
+    b 1b
+2:  cmp x12, #33
+    b.hi 9f
+    WIDE x14, SECOND
+    mul x10, x10, x14
+    clz x9, x10
+    cmp x9, #11
+    b.hs 4f
+    mov x14, #11
+    sub x9, x14, x9                 // the last digits, which such a number has no room for: to the nearer one, or to the even one
+    lsr x14, x10, x9
+    lsl x2, x14, x9
+    sub x2, x10, x2
+    sub x3, x9, #1
+    lsl x3, x11, x3
+    cmp x2, x3
+    b.lo 3f
+    b.hi 21f
+    tbz x14, #0, 3f
+21: add x14, x14, #1
+3:  lsl x10, x14, x9
+4:  sub x9, x12, #1
+    lsl x9, x11, x9
+    add x10, x10, x9
+    lsr x10, x10, x12               // the nanoseconds
+5:  cbz x15, 6f
+    neg x13, x13
+6:  WIDE x14, SECOND
+    cmp x10, x14
+    b.lo 7f
+    add x13, x13, #1
+    mov x10, #0
+7:  str x13, [x1]
+    str x10, [x1, #8]
+    sub x0, x13, x11, lsl #39
     mov x1, #0
     ret
 9:  mov x1, #NOT_MINE
     ret
+
+// rw_raw(): a row has created_at or updated_at in another form than `br` writes, one that isn't a text. 0, or NOT_MINE beside a text that lies far from now. Leaf.
+rw_raw:
+    ADDR x9, SYM(g_dates_raw)
+    mov x10, #1
+    str x10, [x9]
+    ADDR x9, SYM(g_dates_far)
+    ldr x9, [x9]
+    mov x0, #NOT_MINE
+    cmp x9, #0
+    csel x0, x0, xzr, ne
+    ret
+
+#define JULIAN_1970 210866760000    // the seconds from the first Julian day to 1970
+#define JULIAN_DAYS 5373484         // the last one that SQLite knows
+
+// rw_waits(x0 = DB_VAL of defer_until, x1 = the DATE that `br` reads there) -> the first second at which SQL's `datetime(defer_until) <= datetime('now')` holds, or
+// the last one that there is: then it never does. A number is a Julian day there, whatever `br` reads in it. Leaf.
+rw_waits:
+    ldr x9, [x0, #DV_TYPE]
+    ldr x10, [x0, #DV_INT]
+    WIDE x11, JULIAN_DAYS
+    cmp x9, #DB_VAL_INT
+    b.eq 1f
+    cmp x9, #DB_VAL_FLOAT
+    b.eq 2f
+    ldrb w9, [x10, #10]
+    cmp w9, #'t'
+    b.eq 9f
+    ldr x9, [x1]
+    ldr w10, [x1, #8]
+    LATER_THAN_ALL w10, x9, x11
+    mov x0, x9
+    ret
+1:  cmp x10, x11
+    b.hi 9f                         // also one before the first day
+    mov x12, #0
+    b 3f
+2:  tbnz x10, #63, 9f
+    ubfx x12, x10, #52, #11
+    mov x13, #(1023 + 6)
+    cmp x12, x13
+    b.lo 4f                         // before the 64th day
+    mov x13, #(1023 + 23)
+    cmp x12, x13
+    b.hs 9f
+    ubfx x9, x10, #0, #52
+    mov x14, #1
+    orr x9, x9, x14, lsl #52
+    mov x13, #(1023 + 52)
+    sub x13, x13, x12               // so many digits are behind the point: 30 to 46
+    lsr x10, x9, x13
+    lsl x12, x10, x13
+    sub x12, x9, x12
+    cmp x10, x11
+    b.hs 9f
+    WIDE x9, DAY_SECONDS
+    mul x12, x12, x9
+    lsl x9, x14, x13                // to the nearest millisecond, as SQLite keeps it
+    mov x14, #2000
+    udiv x9, x9, x14
+    add x12, x12, x9
+    lsr x12, x12, x13
+3:  WIDE x9, DAY_SECONDS
+    madd x0, x10, x9, x12
+    WIDE x9, JULIAN_1970
+    sub x0, x0, x9
+    ret
+4:  mov x0, #0
+    WIDE x9, JULIAN_1970
+    sub x0, x0, x9
+    ret
+9:  mov x0, #0x7fffffffffffffff
+    ret
+
+RODATA
+rw_s_epoch:
+    .ascii "1970-01-01T00:00:00Z"
+rw_s_day:
+    .ascii "0000-00-00"
+rw_s_time:
+    .ascii "00:00:00"
+TEXT
+.p2align 2
 
 // int64_t row_issue(const DB *, const DB_ROW *, ISSUE *out): a row of `issues`, without its labels, links and comments.
 // NOT_MINE for a value of a type that `br` doesn't write there, and for an ephemeral issue.
@@ -497,41 +887,47 @@ FN(row_issue)
     cmp w24, #IS_NUMBER
     b.hs 6f
     cmp w24, #IS_DATE
-    b.lo 44f
-    cmp x25, #DB_VAL_INT
-    b.eq 45f
-44:
+    b.hs 45f
     mov x0, x21
     add x1, x19, x23
     bl rw_text
     cbnz x0, 9f
-    cmp w24, #IS_DATE
-    b.lo 8f
-    add x0, x19, x23
+    b 8f
+45: mov x0, x21
     add x1, sp, #RI_DATE
-    bl rw_date
-    cbnz x0, 9f
-    cmp x23, #I_CREATED_AT
-    b.eq 401f
-    cmp x23, #I_UPDATED_AT
+    add x2, x19, x23
+    bl rw_moment
+    cmp x0, #1
+    b.hi 9f
+    b.eq 454f
+    cmp w24, #IS_MOMENT
     b.ne 46f
-401:
+    cmp x25, #DB_VAL_TEXT
+    b.ne 453f
     ldp x0, x1, [x21, #DV_PTR]
     add x2, sp, #RI_DATE
     bl rw_order
     cbnz x1, 9f
     b 46f
-45: cmp x23, #I_DEFER_UNTIL         // SQLite's own datetime() decides there, for which it is another number
-    b.eq 9f
-    ldr x0, [x21, #DV_INT]
-    add x1, sp, #RI_DATE
-    bl rw_number_date
-    cbnz x1, 9f
-    str x0, [sp, #RI_ORDER]
-    add x0, sp, #RI_DATE
-    add x1, x19, x23
-    bl rw_shown
+453: str x1, [sp, #RI_ORDER]
+    bl rw_raw
+    cbnz x0, 9f
     ldr x0, [sp, #RI_ORDER]
+    b 46f
+454: cmp w24, #IS_MOMENT            // a text without a letter: no date, or 1970, and it stands before all other texts and behind the numbers
+    b.eq 455f
+    cmp x23, #I_DEFER_UNTIL
+    b.ne 8f
+    mov x9, #0x7fffffffffffffff     // SQL has nothing to compare there
+    str x9, [x19, #I_DEFER_SEC]
+    b 8f
+455: add x0, sp, #RI_DATE
+    add x1, x19, x23
+    bl rw_epoch
+    mov x1, #0
+    mov x9, #1
+    sub x1, x1, x9, lsl #38
+    b 453b
 46: ldr x9, [sp, #RI_DATE]
     ldr w10, [sp, #(RI_DATE + 8)]
     cmp x23, #I_CREATED_AT
@@ -548,8 +944,10 @@ FN(row_issue)
     b 8f
 51: cmp x23, #I_DEFER_UNTIL
     b.ne 52f
-    LATER_THAN_ALL w10, x9, x11
-    str x9, [x19, #I_DEFER_SEC]
+    mov x0, x21
+    add x1, sp, #RI_DATE
+    bl rw_waits
+    str x0, [x19, #I_DEFER_SEC]
     b 8f
 52: cmp x23, #I_CLOSED_AT
     b.ne 8f
@@ -1565,7 +1963,7 @@ rw_label_entry:
 
 // rw_link(x0 = DB_ROW, x1 = DEP): a row of `dependencies`: seven texts, of which the fourth is a date
 rw_link:
-    stp x29, x30, [sp, #-224]!
+    stp x29, x30, [sp, #-240]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
@@ -1584,19 +1982,27 @@ rw_link:
     mov x21, #0
 2:  mov x0, x20
     add x1, x19, x21, lsl #4        // D_* has them in the order of the table
+    cmp x21, #(D_CREATED_AT / 16)
+    b.eq 21f
     bl rw_text
     cbnz x0, 9f
-    add x20, x20, #DV_SIZE
+    b 22f
+21: mov x2, x1
+    add x1, sp, #216
+    bl rw_moment
+    cbz x0, 22f
+    cmp x0, #1
+    b.ne 9f
+    add x0, sp, #216
+    add x1, x19, #D_CREATED_AT
+    bl rw_epoch
+22: add x20, x20, #DV_SIZE
     add x21, x21, #1
     cmp x21, #7
     b.lo 2b
-    add x0, x19, #D_CREATED_AT
-    add x1, sp, #48
-    bl rw_date
-    cbnz x0, 9f
-    ldr x9, [sp, #48]
+    ldr x9, [sp, #216]
     str x9, [x19, #D_CREATED_SEC]
-    ldr w9, [sp, #56]
+    ldr w9, [sp, #224]
     str w9, [x19, #D_CREATED_NS]
     ldp x0, x1, [x19, #D_TYPE]
     cbz x1, 4f
@@ -1608,7 +2014,7 @@ rw_link:
 9:  mov x0, #NOT_MINE
 10: ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #224
+    ldp x29, x30, [sp], #240
     ret
 
 // rw_link_row(x0 = DB_ROW, x1 = W_*): an item of DEP_SIZE + 16 bytes: the link, and the index of its issue
@@ -2766,6 +3172,64 @@ rw_scan_link:
     ldp x29, x30, [sp], #(48 + DEP_SIZE)
     ret
 
+// rw_comment_date(x0 = DB_VAL of created_at, x1 = COMMENT): the date, and a key by which rw_cmp_comment brings them in SQL's order: numbers, a text without a
+// letter, and the other texts, which are their own. 0 or NOT_MINE
+//   x19 COMMENT  x20 DB_VAL  x21 the place of a number
+rw_comment_date:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48] = DATE
+    mov x19, x1
+    mov x20, x0
+    add x1, sp, #48
+    add x2, x19, #C_CREATED_AT
+    bl rw_moment
+    mov x21, x1
+    cmp x0, #1
+    b.hi 9f
+    b.eq 2f
+    ldr x9, [x20, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 1f
+    ldp x9, x10, [x20, #DV_PTR]
+    stp x9, x10, [x19, #C_ORDER]
+    b 8f
+1:  mov x0, #16                     // a byte before each digit, then what grows with the number
+    bl SYM(arena_alloc)
+    mov w9, #1
+    strb w9, [x0]
+    mov x9, #1
+    add x9, x21, x9, lsl #63
+    rev x9, x9
+    stur x9, [x0, #1]
+    ldr w9, [sp, #56]
+    rev w9, w9
+    stur w9, [x0, #9]
+    mov x9, #13
+    stp x0, x9, [x19, #C_ORDER]
+    b 8f
+2:  add x0, sp, #48
+    add x1, x19, #C_CREATED_AT
+    bl rw_epoch
+    ADDR x9, rw_s_two
+    mov x10, #1
+    stp x9, x10, [x19, #C_ORDER]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+RODATA
+rw_s_two:
+    .byte 2
+TEXT
+.p2align 2
+
 // rw_one_comment(x0 = DB_ROW, x1 = RO_*): an entry of the index of `comments` by the issue. A comment's number is its row's.
 rw_one_comment:
     stp x29, x30, [sp, #-224]!
@@ -2812,14 +3276,8 @@ rw_one_comment:
     bl rw_text
     cbnz x0, 9f
     add x0, sp, #(80 + 4 * DV_SIZE)
-    add x1, x19, #C_CREATED_AT
-    bl rw_text
-    cbnz x0, 9f
-    ldp x9, x10, [x19, #C_CREATED_AT]
-    stp x9, x10, [x19, #C_ORDER]    // `br` sorts by the text of the row
-    add x0, x19, #C_CREATED_AT
-    add x1, sp, #48
-    bl rw_date
+    mov x1, x19
+    bl rw_comment_date
     cbnz x0, 9f
     add x0, x19, #C_ISSUE_ID
     ldp x1, x2, [x20, #RO_ID]
@@ -2875,14 +3333,8 @@ rw_scan_comment:
     bl rw_text
     cbnz x0, 9f
     add x0, sp, #(64 + 4 * DV_SIZE)
-    add x1, x21, #C_CREATED_AT
-    bl rw_text
-    cbnz x0, 9f
-    ldp x9, x10, [x21, #C_CREATED_AT]
-    stp x9, x10, [x21, #C_ORDER]
-    add x0, x21, #C_CREATED_AT
-    add x1, sp, #184
-    bl rw_date
+    mov x1, x21
+    bl rw_comment_date
     cbnz x0, 9f
 8:  mov x0, #0
     b 10f

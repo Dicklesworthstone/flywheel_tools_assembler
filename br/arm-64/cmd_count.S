@@ -884,15 +884,16 @@ FN(cmd_stale)
     cmp w10, w11
     b.hs 98f                        // a leap second
     ldr x9, [x21, #I_UPDATED_SEC]
+    ADDR x12, SYM(g_dates_raw)
+    ldr x12, [x12]
+    cbnz x12, 31f
     cmp x9, x28
     b.gt 4f
-    b.lt 31f
+    b.lt 32f
     cmp x10, x27
     b.hi 4f
-31: ADDR x12, SYM(g_dates_raw)
-    ldr x12, [x12]
-    cbz x12, 32f
-    mov x0, x28                     // a row holds a date that `br` didn't write: SQL compares the texts first
+    b 32f
+31: mov x0, x28                     // a row holds a date that `br` didn't write: SQL compares what stands there
     cmp x27, #0
     mov x1, #2
     csel x1, x1, xzr, ne

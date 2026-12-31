@@ -52,6 +52,8 @@
 #define WH_TITLE        56
 #define WH_WRITTEN      64
 #define WH_COMMENT      72      // STR
+#define WH_STATUS       88      // tables.S: WHB_*
+#define WHB_DEFER       4
 #define WH_SIZE         96
 
 // ID_RES offsets (matching ids.S)
@@ -1676,6 +1678,8 @@ df_write_cb:
     mov x0, #WH_SIZE
     bl SYM(arena_alloc)
     str x0, [sp, #432]              // WISH *wish
+    mov x9, #WHB_DEFER
+    str x9, [x0, #WH_STATUS]
 
     mov x23, #0
 43: cmp x23, x22

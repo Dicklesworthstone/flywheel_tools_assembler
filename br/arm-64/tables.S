@@ -58,7 +58,11 @@
 #define WH_TITLE   56    // u64
 #define WH_WRITTEN 64    // u64
 #define WH_COMMENT 72    // STR
-#define WH_STATUS  88    // u64
+#define WH_STATUS  88    // u64: 1 if the line names a status, and WHB_*
+#define WHB_DUE    2     // the command says itself what these dates are
+#define WHB_DEFER  4
+#define WHB_CLOSED 8
+#define WHB_DELETED 16
 #define WH_SIZE    96
 #define CH_SIZE  64
 
@@ -3778,6 +3782,15 @@ tb_copy_col:
     str x11, [x5, #16]
     ret
 
+// tb_names_date(x19 = CHANGE *, w1 = WHB_*) -> not 0 if the command says itself what this date is. Leaf.
+tb_names_date:
+    ldr x9, [x19, #CH_WISH]
+    mov w0, #0
+    cbz x9, 1f
+    ldr w9, [x9, #WH_STATUS]
+    and w0, w9, w1
+1:  ret
+
 // tb_preserve_same_date(x0 = const DB_VAL *old_v, x1 = DB_VAL *new_v):
 // If new_v is TEXT and old_v, a text or a number, names the same instant, copy old_v into new_v,
 // so untouched dates in another form (e.g. trailing 'Z') are not rewritten on UPDATE.
@@ -3789,7 +3802,14 @@ tb_preserve_same_date:
     mov x19, x0
     mov x20, x1
     ldr x9, [x20, #DV_TYPE]
+    cbnz x9, 1f
+    ldr x9, [x19, #DV_TYPE]         // no date, and none before: an empty text stays
     cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldr x9, [x19, #DV_LEN]
+    cbz x9, 2f
+    b 9f
+1:  cmp x9, #DB_VAL_TEXT
     b.ne 9f
     mov x0, x19
     add x1, sp, #32
@@ -3807,7 +3827,7 @@ tb_preserve_same_date:
     ldr w10, [sp, #56]
     cmp w9, w10
     b.ne 9f
-    ldp x9, x10, [x19]
+2:  ldp x9, x10, [x19]
     ldr x11, [x19, #16]
     stp x9, x10, [x20]
     str x11, [x20, #16]
@@ -5762,7 +5782,17 @@ tb_fill_issue_from_vals:
     str x23, [x21, #I_ROWID]
 
     // Save content_hash (col 1) if requested
-    cbz x22, 1f
+    ADDR x25, tb_date_cols
+01: ldrb w9, [x25], #1              // dates in another form
+    cbz w9, 02f
+    ubfx x1, x9, #6, #1
+    and x9, x9, #63
+    mov x10, #DV_SIZE
+    madd x0, x9, x10, x24
+    bl SYM(row_date_usual)
+    cbnz x0, 99f
+    b 01b
+02: cbz x22, 1f
     add x0, x24, #(1 * DV_SIZE)
     mov x1, x22
     mov x2, #0                      // "" is a hash for br, too: only NULL leaves {0, 0}
@@ -6057,6 +6087,10 @@ tb_fill_issue_from_vals:
     mov x2, #0
     bl tb_load_col_str
     add x0, x24, #(3 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 99f
+    add x0, x24, #(3 * DV_SIZE)
     add x1, x23, #D_CREATED_AT
     mov x2, #0
     bl tb_load_col_str
@@ -6139,6 +6173,10 @@ tb_fill_issue_from_vals:
     mov x2, #0
     bl tb_load_col_str
     add x0, x24, #(4 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 99f
+    add x0, x24, #(4 * DV_SIZE)
     add x1, x23, #C_CREATED_AT
     mov x2, #0
     bl tb_load_col_str
@@ -6165,6 +6203,11 @@ tb_fill_issue_from_vals:
     ldp x29, x30, [sp]
     add sp, sp, #240
     ret
+
+RODATA
+tb_date_cols:                       // the columns of `issues` with a date, and 64 for one that has to be there
+    .byte 13 + 64, 15 + 64, 16, 19, 20, 24, 29, 0
+TEXT
 
 // tb_dep_scan_cb(x0 = const DB_ROW *row, x1 = {const STR *iss_id, VEC *rowids} *ctx):
 // Fallback scan of `dependencies` table when idx_dependencies_issue is damaged.
@@ -7894,18 +7937,34 @@ mov x5, #0
     mov x2, #36
     bl tb_copy_col
 154:
+    mov w1, #WHB_CLOSED
+    bl tb_names_date
+    cbnz x0, 1541f
     add x0, x25, #(16 * DV_SIZE)
     add x1, x24, #(16 * DV_SIZE)
     bl tb_preserve_same_date
+1541:
+    mov w1, #WHB_DUE
+    bl tb_names_date
+    cbnz x0, 155f
     add x0, x25, #(19 * DV_SIZE)
     add x1, x24, #(19 * DV_SIZE)
     bl tb_preserve_same_date
+155:
+    mov w1, #WHB_DEFER
+    bl tb_names_date
+    cbnz x0, 156f
     add x0, x25, #(20 * DV_SIZE)
     add x1, x24, #(20 * DV_SIZE)
     bl tb_preserve_same_date
+156:
+    mov w1, #WHB_DELETED
+    bl tb_names_date
+    cbnz x0, 157f
     add x0, x25, #(24 * DV_SIZE)
     add x1, x24, #(24 * DV_SIZE)
     bl tb_preserve_same_date
+157:
 
     // 1. Replace `issues` row & all 17 indexes (drop old indexes using old_vals, put row, put new indexes using new_vals)
     ldr x0, [x23, #TC_PAGER]
@@ -7984,6 +8043,7 @@ mov x5, #0
     ldr x9, [x19, #CH_WISH]
     cbz x9, 30f
     ldr x9, [x9, #WH_STATUS]
+    and x9, x9, #1
     cbz x9, 30f
     mov x9, #1
     str x9, [x22, #CI_NEED_BC]
@@ -11056,12 +11116,12 @@ tb_all_walk_cb:
     ldr x9, [x24, #(24 * DV_SIZE + DV_TYPE)]
     cbz x9, 6f                      // NULL deleted_at -> keep
     cmp x9, #DB_VAL_TEXT
-    b.ne 99f                        // numeric/blob timestamp -> NOT_MINE
-    add x9, x24, #(24 * DV_SIZE)
-    ldp x0, x1, [x9, #DV_PTR]
-    cbz x1, 6f                      // empty deleted_at -> keep
-    add x2, sp, #160
-    bl tb_parse_date_any
+    b.ne 47f
+    ldr x9, [x24, #(24 * DV_SIZE + DV_LEN)]
+    cbz x9, 6f                      // empty deleted_at -> keep
+47: add x0, x24, #(24 * DV_SIZE)
+    add x1, sp, #160
+    bl SYM(row_date_of)
     cbnz x0, 99f
     add x0, sp, #160
     mov x1, x25
