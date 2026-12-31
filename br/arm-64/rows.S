@@ -1419,7 +1419,10 @@ FN(store_ready)
     b.eq 121f
     bl SYM(line_cmd_id)
     cmp x0, #CMD_COMMENTS_ADD
-    b.eq 13f                        // comments add does not read `config` table!
+    b.ne 9f
+    mov x0, x19                     // beside other damage br makes it anew without a look at the settings
+    bl SYM(hurt_config_ends)
+    cbz x0, 13f
     b 9f
 121: bl rw_reads_config
     cbz x0, 13f                     // read-only command doesn't read config -> skip corrupt config page!

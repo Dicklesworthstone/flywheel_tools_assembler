@@ -3224,7 +3224,7 @@ f_probe_lock_ro:
 
 // f_take_openers_ex(const STR *openers_path, uint64_t wait_ms, uint64_t req_trans, int64_t *fd_trans_out, int64_t *fd_open_out):
 // Validates openers_path first (without creating .transition.lock), then takes .transition.lock (barrier) and .br-db-openers-<hash>.lock, both LOCK_EX.
-// When .transition.lock fails with req_trans != 0, emits WAL_CHECKPOINT_SKIPPED_MSG without creating openers_path.
+// When .transition.lock fails with req_trans != 0, emits WAL_CHECKPOINT_SKIPPED_MSG without creating openers_path. With req_trans 2 there is no barrier, and no such file.
 // Returns 0 on success, else 7 after emitting error.
 f_take_openers_ex:
     stp x29, x30, [sp, #-112]!
@@ -3277,6 +3277,8 @@ f_take_openers_ex:
 .Ltoe_loop:
     mov x26, #-1                    // trans_fd
     mov x27, #-1                    // open_fd
+    cmp x21, #2
+    b.eq 2f
     // 1. Try transition barrier
     ldr x0, [sp, #104]
     mov x1, x22
@@ -3765,7 +3767,11 @@ f_hold_take_impl:
     cmp w10, #0
     cset w10, ne
     and w2, w9, w10
-52: add x0, x21, #H_OPENERS_PATH
+52: ldr x9, [x21, #H_FLAGS]
+    mov x10, #2                     // no barrier
+    tst x9, #HF_NO_TRANSITION
+    csel x2, x10, x2, ne
+    add x0, x21, #H_OPENERS_PATH
     ldr x1, [sp, #192]              // wait_ms
     add x3, x21, #H_FD_TRANSITION
     add x4, x21, #H_FD_OPENERS

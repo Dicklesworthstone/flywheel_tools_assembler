@@ -7462,6 +7462,38 @@ dw_takes_pred:
     ldp x29, x30, [sp], #64
     ret
 
+// const void *doc_index_spec(const char *name): the line of dw_indexes_tbl for one of br's own indexes: name, table, u8 how many columns, u8 which rows it takes, u8 each column. 0 if there is none
+FN(doc_index_spec)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    bl dw_c_len
+    mov x20, x0
+    ADDR x21, dw_indexes_tbl
+1:  ldr x2, [x21]
+    cbz x2, 8f
+    mov x0, x19
+    mov x1, x20
+    bl dw_str_eq_c
+    cbnz x0, 8f
+    add x21, x21, #32
+    b 1b
+8:  ldr x9, [x21]
+    cmp x9, #0
+    csel x0, x21, xzr, ne
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(doc_index_spec)
+
+// uint64_t doc_index_takes(uint64_t which, const DB_VAL *row, uint64_t columns, uint64_t first): 1 if an index that takes such rows takes this one
+FN(doc_index_takes)
+    b dw_takes_pred
+END(doc_index_takes)
+
 // dw_ddb_has_schema_entry(x0=DDB*, x1=type_cstr, x2=name_p, x3=name_n) -> 1 or 0
 dw_ddb_has_schema_entry:
     stp x29, x30, [sp, #-80]!

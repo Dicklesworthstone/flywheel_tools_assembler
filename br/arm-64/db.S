@@ -3380,7 +3380,11 @@ FN(db_open_image)
     // Must have seen all 73 OWN rows
     ldr x0, [x23, #SC_OWN]
     cmp x0, #OWN_TOTAL
-    b.ne 9f
+    b.eq 604f
+    mov x0, x20
+    bl L_short_does
+    cbz x0, 9f
+604:
     ldr x0, [x23, #SC_FOREIGN]
     cbz x0, 605f
     mov x0, x20
@@ -3388,12 +3392,16 @@ FN(db_open_image)
     cbnz x0, 9f
 605:
     // Verify all 35 tracked rootpages (offsets 104..240) are non-zero
+    ldr x0, [x23, #SC_OWN]
+    cmp x0, #OWN_TOTAL
+    b.ne 615f
     mov x1, #DB_ROOT_ISSUES
 61: ldr w2, [x20, x1]
     cbz w2, 9f
     add x1, x1, #4
     cmp x1, #(DB_ROOT_IDX_DEPS_TARGET_TYPE + 4)
     b.lo 61b
+615:
 
     // Check overlap between sqlite_master pages (x22) and schema row rootpages (x25):
     // Only labels.rootpage (!= 1, non-private-WAL) may alias a sqlite_master leaf page (store.rt:2964).
@@ -3489,6 +3497,34 @@ FN(db_open_image)
     add sp, sp, #4096
     ret
 END(db_open_image)
+
+// L_short_does(DB *): the schema lacks some of br's own tables or indexes. 1 if this command does without: it changes no row of the database, and br makes nothing for it either (for all others,
+// lacking.S). A tree that isn't there has the root 0, which can't be read
+.p2align 2
+L_short_does:
+    ldr w9, [x0, #DB_ROOT_ISSUES]
+    cbz w9, 8f
+    ldr w9, [x0, #DB_ROOT_METADATA]
+    cbz w9, 8f
+    ldr w9, [x0, #DB_ROOT_CONFIG]
+    cbz w9, 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tst x9, #F_NO_DB
+    b.ne 7f
+    stp x29, x30, [sp, #-16]!
+    bl SYM(line_cmd_id)
+    ldp x29, x30, [sp], #16
+    cmp x0, #CMD_INFO
+    b.eq 7f
+    cmp x0, #CMD_INIT
+    b.eq 7f
+    cmp x0, #CMD_CONFIG_SET
+    b.eq 7f
+8:  mov x0, #0
+    ret
+7:  mov x0, #1
+    ret
 
 // ---- do the rows of an older schema fit each other? `br`'s engine wants that before it reads anything else: each index is on a table that
 // is there and has its columns, and each table has as many indexes of SQLite's own as its text calls for (store.rt is_fitting)

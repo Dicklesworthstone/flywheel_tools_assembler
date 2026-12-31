@@ -10531,6 +10531,55 @@ FN(heal_shm_short)
     ret
 END(heal_shm_short)
 
+// hl_complete(x0 = HL_CTX *), whose database is of this schema -> 1: something was missing there, it is made, and the command begins again; 0: nothing to do, or nothing that can be done here;
+// NOT_MINE: it can't be made
+.p2align 2
+hl_complete:
+    ldr x9, [x0, #HL_EMIT_FAULT]
+    cbnz x9, 1f
+    ldr x9, [x0, #HL_CMD_ID]        // not sure yet, but for this one, which has read its line by then
+    cmp x9, #CMD_CONFIG_DELETE
+    b.ne 8f
+1:
+    ldr x9, [x0, #HL_NO_DB]
+    ldr x10, [x0, #HL_LOOSE_NS]
+    orr x9, x9, x10
+    ldr x10, [x0, #HL_HAS_TORN_WAL]
+    orr x9, x9, x10
+    ldr x10, [x0, #HL_WAL_UNINDEXED]
+    orr x9, x9, x10
+    cbnz x9, 8f
+    ldr x9, [x0, #HL_HDR_VER]
+    ldr x10, [x0, #HL_EFF_VER]
+    cmp x9, x10
+    b.ne 8f
+    ldr x9, [x0, #HL_CMD_ID]        // these read what is there
+    cmp x9, #CMD_WHERE
+    b.eq 8f
+    cmp x9, #CMD_INFO
+    b.eq 8f
+    cmp x9, #CMD_INIT
+    b.eq 8f
+    cmp x9, #CMD_CONFIG_LIST
+    b.eq 8f
+    cmp x9, #CMD_CONFIG_GET
+    b.eq 8f
+    cmp x9, #CMD_CONFIG_SET
+    b.eq 8f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    ldr x9, [x0, #HL_SU]
+    str x9, [sp, #16]
+    add x0, x0, #HL_DB
+    bl SYM(schema_short)
+    cbz x0, 7f
+    ldr x0, [sp, #16]
+    bl SYM(schema_complete)
+7:  ldp x29, x30, [sp], #32
+    ret
+8:  mov x0, #0
+    ret
+
 // hl_migrate(x0 = HL_CTX *) -> 0: the database was of schema 13 to 18, and it is migrated in place (g_notice says so); 1: it isn't one that br migrates; NOT_MINE: an error, with br's words
 .p2align 2
 hl_migrate:
@@ -11073,7 +11122,11 @@ hl_v19_dup_cfg_rebuild_ok:
     bl SYM(db_page)
     cbz x0, 9f
     ldrb w9, [x0]
-    cbz w9, 9f                      // a page of zeros is an error that `br` ends with
+    cbz w9, 9f                      // a page of zeros is an error that `br` ends with, and one of an index, too
+    cmp w9, #2
+    b.eq 9f
+    cmp w9, #10
+    b.eq 9f
     b 1f
 11:
     ldr x9, [sp, #40]               // dup
@@ -11164,7 +11217,16 @@ FN(heal_startup)
     cmp x0, #HP_STALE
     b.eq 1035f
     cmp x0, #HP_NO_UPGRADE
+    b.eq 1034f
+    cmp x0, #HP_CURRENT_19
     b.ne .Lhs_ok
+    mov x0, x21                     // whatever else it lacks, a sync makes as well
+    bl hl_complete
+    cmp x0, #1
+    b.eq .Lhs_retry
+    tbnz x0, #63, .Lhs_nm
+    b .Lhs_ok
+1034:
     ldr x9, [x21, #HL_NO_DB]
     cbnz x9, 1036f
     mov x0, x21
@@ -11553,6 +11615,11 @@ FN(heal_startup)
     cbnz x9, .Lhs_ok
     bl SYM(elsewhere_gated)
     cbnz x0, .Lhs_ok                // the line leads to another tracker, and br never opens this one
+    mov x0, x21
+    bl hl_complete
+    cmp x0, #1
+    b.eq .Lhs_retry
+    tbnz x0, #63, .Lhs_nm
     mov x0, x22
     bl hl_opens_to_write
     cbz x0, .Lhs_ok

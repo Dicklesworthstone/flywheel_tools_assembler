@@ -13182,6 +13182,9 @@ FN(import_jsonl_to_db)
     mov w2, #0
     bl SYM(root_check)
     cbz x0, .Lijd_do_merge
+    add x0, sp, #IJD_OLD_DB
+    bl SYM(hurt_config_ends)
+    cbnz x0, .Lijd_drop_nm
     add x0, x19, #SU_PREFIX
     ldr x1, [x19, #SU_DIR]
     add x2, sp, #IJD_JSONL

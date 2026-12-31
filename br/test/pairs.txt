@@ -10659,3 +10659,177 @@
 --db --hurt sqlite_autoindex_issues_1:begin -- dep cycles
 --db --hurt sqlite_autoindex_labels_1:begin -- update zz-2 --title y --json
 --db --hurt sqlite_autoindex_labels_1:begin -- lint zz-1
+# a database that lacks a table or an index: br makes it when it opens the storage, the index with the rows of its table, and goes on (lacking.S)
+--db --sql 'DROP TABLE issues' -- list --json
+--db --sql 'DROP TABLE issues' -- update zz-1 --title N --json
+--db --sql 'DROP TABLE dependencies' -- show zz-1
+--db --sql 'DROP TABLE dependencies' -- create Neu -l core --json
+--db --sql 'DROP TABLE labels' -- ready --json
+--db --sql 'DROP TABLE labels' -- close zz-1 --json
+--db --sql 'DROP TABLE comments' -- count --by status
+--db --sql 'DROP TABLE comments' -- comments add zz-1 hallo
+--db --sql 'DROP TABLE events' -- search text --json
+--db --sql 'DROP TABLE events' -- dep add zz-1 zz-3 --json
+--db --sql 'DROP TABLE config' -- blocked
+--db --sql 'DROP TABLE config' -- delete zz-3
+--db --sql 'DROP TABLE metadata' -- lint --json
+--db --sql 'DROP TABLE metadata' -- reopen zz-3
+--db --sql 'DROP TABLE dirty_issues' -- list --json
+--db --sql 'DROP TABLE dirty_issues' -- sync --flush-only
+--db --sql 'DROP TABLE export_hashes' -- show zz-1
+--db --sql 'DROP TABLE export_hashes' -- sync --import-only --json
+--db --sql 'DROP TABLE blocked_issues_cache' -- ready --json
+--db --sql 'DROP TABLE blocked_issues_cache' -- sync --import-only --force
+--db --sql 'DROP TABLE child_counters' -- count --by status
+--db --sql 'DROP TABLE child_counters' -- config delete a
+--db --sql 'DROP TABLE close_metadata' -- stats --json
+--db --sql 'DROP TABLE close_metadata' -- sync --status --json
+--db --sql 'DROP TABLE gate_results' -- search text --json
+--db --sql 'DROP TABLE gate_results' -- update zz-9 --title N
+--db --sql 'DROP TABLE gate_result_history' -- blocked
+--db --sql 'DROP TABLE gate_result_history' -- query save q --status open
+--db --sql 'DROP TABLE capacity_exemptions' -- lint --json
+--db --sql 'DROP TABLE capacity_exemptions' -- update zz-1 --title N --json
+--db --sql 'DROP TABLE capacity_exemption_history' -- list --json
+--db --sql 'DROP TABLE capacity_exemption_history' -- create Neu -l core --json
+--db --sql 'DROP TABLE capacity_occupancy' -- show zz-1
+--db --sql 'DROP TABLE capacity_occupancy' -- close zz-1 --json
+--db --sql 'DROP INDEX idx_issues_status' -- ready --json
+--db --sql 'DROP INDEX idx_issues_status' -- comments add zz-1 hallo
+--db --sql 'DROP INDEX idx_issues_priority' -- count --by status
+--db --sql 'DROP INDEX idx_issues_priority' -- label add zz-1 neu
+--db --sql 'DROP INDEX idx_issues_issue_type' -- stats --json
+--db --sql 'DROP INDEX idx_issues_issue_type' -- dep add zz-1 zz-3 --json
+--db --sql 'DROP INDEX idx_issues_assignee' -- search text --json
+--db --sql 'DROP INDEX idx_issues_assignee' -- delete zz-3
+--db --sql 'DROP INDEX idx_issues_created_at' -- blocked
+--db --sql 'DROP INDEX idx_issues_created_at' -- reopen zz-3
+--db --sql 'DROP INDEX idx_issues_updated_at' -- lint --json
+--db --sql 'DROP INDEX idx_issues_updated_at' -- sync --flush-only
+--db --sql 'DROP INDEX idx_issues_content_hash' -- list --json
+--db --sql 'DROP INDEX idx_issues_content_hash' -- sync --import-only --json
+--db --sql 'DROP INDEX idx_issues_external_ref_unique' -- show zz-1
+--db --sql 'DROP INDEX idx_issues_external_ref_unique' -- sync --import-only --force
+--db --sql 'DROP INDEX idx_issues_ephemeral' -- ready --json
+--db --sql 'DROP INDEX idx_issues_ephemeral' -- config delete a
+--db --sql 'DROP INDEX idx_issues_pinned' -- count --by status
+--db --sql 'DROP INDEX idx_issues_pinned' -- sync --status --json
+--db --sql 'DROP INDEX idx_issues_tombstone' -- stats --json
+--db --sql 'DROP INDEX idx_issues_tombstone' -- update zz-9 --title N
+--db --sql 'DROP INDEX idx_issues_due_at' -- search text --json
+--db --sql 'DROP INDEX idx_issues_due_at' -- query save q --status open
+--db --sql 'DROP INDEX idx_issues_defer_until' -- blocked
+--db --sql 'DROP INDEX idx_issues_defer_until' -- update zz-1 --title N --json
+--db --sql 'DROP INDEX idx_issues_ready' -- lint --json
+--db --sql 'DROP INDEX idx_issues_ready' -- create Neu -l core --json
+--db --sql 'DROP INDEX idx_issues_status_priority_created' -- list --json
+--db --sql 'DROP INDEX idx_issues_status_priority_created' -- close zz-1 --json
+--db --sql 'DROP INDEX idx_issues_list_active_order' -- show zz-1
+--db --sql 'DROP INDEX idx_issues_list_active_order' -- comments add zz-1 hallo
+--db --sql 'DROP INDEX idx_dependencies_issue' -- ready --json
+--db --sql 'DROP INDEX idx_dependencies_issue' -- label add zz-1 neu
+--db --sql 'DROP INDEX idx_dependencies_depends_on' -- count --by status
+--db --sql 'DROP INDEX idx_dependencies_depends_on' -- dep add zz-1 zz-3 --json
+--db --sql 'DROP INDEX idx_dependencies_type' -- stats --json
+--db --sql 'DROP INDEX idx_dependencies_type' -- delete zz-3
+--db --sql 'DROP INDEX idx_dependencies_depends_on_type' -- search text --json
+--db --sql 'DROP INDEX idx_dependencies_depends_on_type' -- reopen zz-3
+--db --sql 'DROP INDEX idx_dependencies_thread' -- blocked
+--db --sql 'DROP INDEX idx_dependencies_thread' -- sync --flush-only
+--db --sql 'DROP INDEX idx_dependencies_blocking' -- lint --json
+--db --sql 'DROP INDEX idx_dependencies_blocking' -- sync --import-only --json
+--db --sql 'DROP INDEX idx_labels_label' -- list --json
+--db --sql 'DROP INDEX idx_labels_label' -- sync --import-only --force
+--db --sql 'DROP INDEX idx_labels_issue' -- show zz-1
+--db --sql 'DROP INDEX idx_labels_issue' -- config delete a
+--db --sql 'DROP INDEX idx_comments_issue' -- ready --json
+--db --sql 'DROP INDEX idx_comments_issue' -- sync --status --json
+--db --sql 'DROP INDEX idx_comments_created_at' -- count --by status
+--db --sql 'DROP INDEX idx_comments_created_at' -- update zz-9 --title N
+--db --sql 'DROP INDEX idx_events_issue' -- stats --json
+--db --sql 'DROP INDEX idx_events_issue' -- query save q --status open
+--db --sql 'DROP INDEX idx_events_type' -- search text --json
+--db --sql 'DROP INDEX idx_events_type' -- update zz-1 --title N --json
+--db --sql 'DROP INDEX idx_events_created_at' -- blocked
+--db --sql 'DROP INDEX idx_events_created_at' -- create Neu -l core --json
+--db --sql 'DROP INDEX idx_events_actor' -- lint --json
+--db --sql 'DROP INDEX idx_events_actor' -- close zz-1 --json
+--db --sql 'DROP INDEX idx_config_key' -- list --json
+--db --sql 'DROP INDEX idx_config_key' -- comments add zz-1 hallo
+--db --sql 'DROP INDEX idx_metadata_key' -- show zz-1
+--db --sql 'DROP INDEX idx_metadata_key' -- label add zz-1 neu
+--db --sql 'DROP INDEX idx_dirty_issues_marked_at' -- ready --json
+--db --sql 'DROP INDEX idx_dirty_issues_marked_at' -- dep add zz-1 zz-3 --json
+--db --sql 'DROP INDEX idx_blocked_cache_blocked_at' -- count --by status
+--db --sql 'DROP INDEX idx_blocked_cache_blocked_at' -- delete zz-3
+--db --sql 'DROP INDEX idx_close_metadata_recorded_at' -- stats --json
+--db --sql 'DROP INDEX idx_close_metadata_recorded_at' -- reopen zz-3
+--db --sql 'DROP INDEX idx_close_metadata_bypassed' -- search text --json
+--db --sql 'DROP INDEX idx_close_metadata_bypassed' -- sync --flush-only
+--db --sql 'DROP INDEX idx_gate_results_issue' -- blocked
+--db --sql 'DROP INDEX idx_gate_results_issue' -- sync --import-only --json
+--db --sql 'DROP INDEX idx_gate_result_history_issue' -- lint --json
+--db --sql 'DROP INDEX idx_gate_result_history_issue' -- sync --import-only --force
+--db --sql 'DROP INDEX idx_gate_result_history_scope' -- list --json
+--db --sql 'DROP INDEX idx_gate_result_history_scope' -- config delete a
+--db --sql 'DROP INDEX idx_capacity_exemptions_capacity' -- show zz-1
+--db --sql 'DROP INDEX idx_capacity_exemptions_capacity' -- sync --status --json
+--db --sql 'DROP INDEX idx_capacity_exemption_history_issue' -- ready --json
+--db --sql 'DROP INDEX idx_capacity_exemption_history_issue' -- update zz-9 --title N
+--db --sql 'DROP INDEX idx_capacity_occupancy_actor' -- count --by status
+--db --sql 'DROP INDEX idx_capacity_occupancy_actor' -- query save q --status open
+--db --sql 'DROP INDEX idx_capacity_occupancy_harness' -- stats --json
+--db --sql 'DROP INDEX idx_capacity_occupancy_harness' -- update zz-1 --title N --json
+--db --sql 'DROP INDEX idx_capacity_occupancy_session' -- search text --json
+--db --sql 'DROP INDEX idx_capacity_occupancy_session' -- create Neu -l core --json
+--db --sql 'DROP TABLE labels' -- where
+--db --sql 'DROP TABLE labels' -- info --json
+--db --sql 'DROP TABLE labels' -- config list
+--db --sql 'DROP TABLE labels' -- config get issue_prefix
+--db --sql 'DROP TABLE labels' -- config set a b
+--db --sql 'DROP TABLE labels' -- init
+--db --sql 'DROP TABLE labels' -- version
+--db --sql 'DROP TABLE labels' -- list --no-db --json
+--db --sql 'DROP TABLE labels' -- create N --no-db
+--db --sql 'DROP TABLE labels' -- update zz-1 --title N --no-db
+--db --sql 'DROP TABLE labels' -- sync --flush-only --no-db
+--db --sql 'DROP TABLE labels' -- sync --witness
+--db --sql 'DROP TABLE labels' -- history list
+--db --sql 'DROP TABLE labels' -- vcs-status
+--db --sql 'DROP INDEX idx_issues_status' -- where
+--db --sql 'DROP INDEX idx_issues_status' -- info --json
+--db --sql 'DROP INDEX idx_issues_status' -- config list
+--db --sql 'DROP INDEX idx_issues_status' -- config get issue_prefix
+--db --sql 'DROP INDEX idx_issues_status' -- config set a b
+--db --sql 'DROP INDEX idx_issues_status' -- init
+--db --sql 'DROP INDEX idx_issues_status' -- version
+--db --sql 'DROP INDEX idx_issues_status' -- list --no-db --json
+--db --sql 'DROP INDEX idx_issues_status' -- create N --no-db
+--db --sql 'DROP INDEX idx_issues_status' -- update zz-1 --title N --no-db
+--db --sql 'DROP INDEX idx_issues_status' -- sync --flush-only --no-db
+--db --sql 'DROP INDEX idx_issues_status' -- sync --witness
+--db --sql 'DROP INDEX idx_issues_status' -- history list
+--db --sql 'DROP INDEX idx_issues_status' -- vcs-status
+--db --sql 'DROP TABLE comments; DROP INDEX idx_issues_status; DROP INDEX idx_labels_label; DROP TABLE capacity_occupancy' -- list --json
+--db --sql 'DROP TABLE comments; DROP INDEX idx_issues_status; DROP INDEX idx_labels_label; DROP TABLE capacity_occupancy' -- update zz-1 --title N --json
+--db --sql 'DROP TABLE comments; DROP INDEX idx_issues_status; DROP INDEX idx_labels_label; DROP TABLE capacity_occupancy' -- create Neu --json
+--db --sql 'DROP TABLE comments; DROP INDEX idx_issues_status; DROP INDEX idx_labels_label; DROP TABLE capacity_occupancy' -- comments add zz-1 hallo --json
+--db --sql 'DROP TABLE comments; DROP INDEX idx_issues_status; DROP INDEX idx_labels_label; DROP TABLE capacity_occupancy' -- comments list zz-1
+--db --sql 'DROP TABLE comments; DROP INDEX idx_issues_status; DROP INDEX idx_labels_label; DROP TABLE capacity_occupancy' -- sync --status
+--db --sql 'DROP TABLE labels' --later-add '{bad' -- list --json
+--db --sql 'DROP TABLE labels' --later-add '{bad' -- update zz-1 --title N
+--db --sql 'DROP TABLE labels' --later-add '{bad' -- sync --import-only
+--db --sql 'DROP TABLE labels' --later-add '<<<<<<< HEAD' -- list --json
+--db --sql 'DROP TABLE labels' --later-add '<<<<<<< HEAD' -- update zz-1 --title N
+--db --sql 'DROP TABLE labels' --later-add '<<<<<<< HEAD' -- sync --import-only
+--db --sql 'DROP TABLE labels' --later 'First=>Other' -- list --json
+--db --sql 'DROP TABLE labels' --later 'First=>Other' -- update zz-1 --title N
+--db --sql 'DROP TABLE labels' --later 'First=>Other' -- sync --import-only
+--db --lost 'DROP INDEX idx_labels_label' -- list --json
+--db --lost 'DROP INDEX idx_labels_label' -- update zz-1 --title N --json
+--db --lost 'DROP INDEX idx_labels_label' --index own -- list --json
+--db --lost 'DROP INDEX idx_labels_label' --index own -- update zz-1 --title N --json
+# table config begins with a page that br ends with an error at: a rebuilt database would be wrong
+--db --hurt config:zero -- comments add zz-1 hi --json
+--db --hurt config:kind -- comments add zz-1 hi --json
+--db --hurt config:zero --no-jsonl -- comments add zz-1 hi

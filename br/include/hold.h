@@ -35,7 +35,8 @@
 #define H_TIMEOUT_MS     56   /* uint64_t: lock timeout in ms (default 30000) */
 #define H_CANON_DIR      64   /* STR (16 bytes): canonical path of .beads (NUL-terminated) */
 #define H_OPENERS_PATH   80   /* STR (16 bytes): canonical path of .br-db-openers-<hash>.lock (NUL-terminated) */
-#define H_FLAGS          96   /* uint64_t: internal flags */
+#define H_FLAGS          96   /* uint64_t: HF_* */
+#define HF_NO_TRANSITION 1    /* the exclusive openers' lock without .transition.lock, where br leaves none behind; set between two calls of hold_take */
 #define H_SIZE           128
 
 #ifndef __ASSEMBLER__

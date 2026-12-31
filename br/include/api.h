@@ -899,12 +899,17 @@ uint64_t hurt_not_here(const SETUP *setup);                     /* 1 if this is 
 uint64_t hurt_keys(const SETUP *setup);                         /* 1 if metadata or its index is hurt in its database, or that can't be told */
 int64_t hurt_found(void);                                        /* a command that only reads has found an issue that it shows as JSON. 0, or NOT_MINE and br's error is kept */
 uint64_t hurt_any(const SETUP *setup);                          /* 1 if a tree of its database is hurt, or that can't be told */
+uint64_t hurt_config_ends(const DB *db);                        /* 1 if table config begins with a page that br ends with an error at */
 int64_t hurt_decide(SETUP *setup, DB *db);                       /* under the locks, behind trees_check(db, TREES_NOTE): 0 go on, or NOT_MINE, perhaps with br's error */
 int64_t hurt_touched(SETUP *setup);                              /* held.S, for a command that ends with NOT_MINE: 1 if its database has to be made anew, and the command to run once more; 2 if hurt_seen has the answer */
 int64_t hurt_seen(SETUP *setup);                                 /* under the locks: 1 as above, or 0, perhaps with br's error */
 int64_t hurt_index_rows(const DB *db, uint32_t root, const uint8_t *key, uint64_t n, db_row_cb cb, void *ctx); /* index_seek for an index whose first page is hurt: of the table's rows, where `br` doesn't need the index */
 uint64_t hurt_index_table(const DB *db, uint32_t root);          /* not 0 if hurt_index_rows does that for this one */
 int64_t hurt_reads(SETUP *setup, DB *db, uint64_t waits);        /* rows.S, for a command that only reads: 0 if it goes on beside a hurt page, or NOT_MINE, perhaps with br's error; waits: 1 if an import is due, 2 before store_ready, for the tables that this reads */
+uint64_t schema_short(const DB *db);                              /* lacking.S: 1 if the schema has fewer rows than br makes */
+int64_t schema_complete(SETUP *setup);                            /* makes the tables and indexes that are missing. 1 done: begin again; 0 not done, nothing written; NOT_MINE */
+const void *doc_index_spec(const char *name);                     /* doc_write.S: which columns and rows one of br's own indexes has. 0 if there is none */
+uint64_t doc_index_takes(uint64_t which, const DB_VAL *row, uint64_t columns, uint64_t first);
 uint64_t hurt_hides_none(void);                                 /* 1 if the index of the states is hurt: no closed issue is counted as hidden */
 uint64_t hurt_spares(uint32_t root);                             /* 1 if this tree is hurt, and HU_SPARE */
 int64_t hurt_key_seen(const DB *db); // damage.S: NOT_MINE where `br` can't tell whether a merge waits, by the first page of idx_metadata_key

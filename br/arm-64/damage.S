@@ -7982,6 +7982,28 @@ FN(hurt_any)
     ret
 END(hurt_any)
 
+// uint64_t hurt_config_ends(const DB *db): 1 if table config begins with a page of zeros, or with one of an index. `br` ends with an error where it reads that one;
+// beside other damage it makes the database anew. Else 0
+FN(hurt_config_ends)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    cbz w1, 8f
+    bl SYM(db_page)
+    cbz x0, 8f
+    ldrb w9, [x0]
+    cbz w9, 7f
+    cmp w9, #2
+    b.eq 7f
+    cmp w9, #10
+    b.eq 7f
+8:  mov x0, #0
+    b 9f
+7:  mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+END(hurt_config_ends)
+
 // int64_t hurt_decide(SETUP *setup, DB *db): under the locks, behind trees_check(db, TREES_NOTE): 0 if the command goes on, or NOT_MINE, perhaps with br's error
 //   x19 g_hurt  x20 HUF_*  x21 DB
 FN(hurt_decide)

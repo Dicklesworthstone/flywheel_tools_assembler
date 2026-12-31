@@ -4240,7 +4240,9 @@ FN(cmd_config_set)
 
 2:  // 2. Discover optional workspace (setup_open_base or verified no-tracker)
     add x0, sp, #CS_SETUP
-    bl SYM(setup_open_said)
+    ADDR x9, SYM(g_heal_left)
+    str xzr, [x9]
+    bl SYM(setup_open_base)
     cbnz x0, 21f
     mov x9, #1
     str x9, [sp, #CS_HAS_TRK]
@@ -4249,10 +4251,20 @@ FN(cmd_config_set)
     bl SYM(db_lockable)
     cbnz x0, .ccs_not_mine
     b 24f
-21: ADDR x9, SYM(g_ctx)
-    ldr x9, [x9, #CTX_FAULT]        // br's words
-    cbnz x9, .ccs_not_mine
-    bl SYM(tracker_missing)
+21: ADDR x9, SYM(g_heal_left)       // an older schema that br would have brought up to date
+    ldr x9, [x9]
+    cbnz x9, 213f
+    bl SYM(setup_says_why)
+    cbz x0, 211f
+    ldr x9, [sp, #(CS_SETUP + SU_DB)]
+    cbz x9, 212f
+213: add x0, sp, #CS_SETUP
+    bl SYM(setup_open_fault)        // the same again, with br's words
+    b .ccs_not_mine
+212: mov x9, #1                     // it hasn't come as far as the database: this isn't what br's start is about
+    str x9, [sp, #CS_SHUT]
+    b 24f
+211: bl SYM(tracker_missing)
     cbz x0, .ccs_not_mine
 
 24: // Detect rich TTY panel mode BEFORE taking locks or mutating files
