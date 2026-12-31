@@ -8458,9 +8458,9 @@ sy_run_flush_only:
 
 .Lf_do_export:
     // ---- Step 3 (ALL IN MEMORY — zero files written yet; NOT_MINE still safe here!) ----
-    // 1. Acquire HOLD_OPENERS_EX before mutating any file or DB!
+    // 1. The openers' lease before mutating any file or DB!
     add x0, x19, #SY_SETUP
-    mov x1, #(HOLD_OPENERS_EX | HOLD_ADD | HOLD_USE_TIMEOUT)
+    mov x1, #(HOLD_OPENERS_EX | HOLD_OPENERS_TRY | HOLD_ADD | HOLD_USE_TIMEOUT)
     add x2, x19, #SY_HOLD
     bl SYM(hold_take)
     cbnz x0, .Lf_ret
@@ -8534,6 +8534,14 @@ sy_run_flush_only:
     bl sy_manifest_dangling
     cbnz x0, .Lf_notmine
 535:
+    ldr x0, [x19, #SY_PAGER]
+    add x1, x19, #SY_SETUP
+    add x2, x19, #SY_HOLD
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    cbz x0, 536f
+    bl sy_emit_io_err
+    b .Lf_ret
+536:
 
     // 3. Pre-run partial ID analysis in memory BEFORE history_keep (so NOT_MINE leaves zero files touched!)
     mov x9, #-2

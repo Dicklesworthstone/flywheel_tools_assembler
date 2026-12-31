@@ -12,6 +12,7 @@
 #include "page.h"
 #include "hold.h"
 #include "panel.h"
+#include "inplace.h"
 
 #define S_IFMT          0xF000
 #define S_IFREG         0x8000
@@ -621,7 +622,7 @@ imp_bad_file:
     mov x0, #H_SIZE
     bl SYM(arena_alloc)
     mov x23, x0
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     tbz x21, #3, 25f                // IMPF_IS_AUTO
     mov x0, x19
     bl imp_sync_lock_ok
@@ -13015,7 +13016,7 @@ FN(import_jsonl_to_db)
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     mov x2, x20
     bl SYM(hold_take)
     cbz x0, 165f
@@ -13057,7 +13058,7 @@ FN(import_jsonl_to_db)
     cbnz x20, 4f
 3:  add x20, sp, #IJD_HOLD
     mov x0, x19
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     tbz x21, #3, 31f                // IMPF_IS_AUTO: `br` locks issues.jsonl only where it has no database
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 305f                    // fresh DB creation never opens .sync.lock (left_lock_sync_fresh_*, add_setup_lock_sync_*)
@@ -13478,7 +13479,13 @@ FN(import_jsonl_to_db)
     ldr x2, [x25, #40]              // active_hold
     bl SYM(pager_commit)
     cbz x0, 1f
-    bl SYM(commit_said_taken)
+    cmn x0, #E_PEERS
+    b.ne 2f
+    bl SYM(error_peers)
+    mov x1, #0
+    bl SYM(fault_keep)
+    b .Lijd_drop_nm
+2:  bl SYM(commit_said_taken)
     b .Lijd_drop_nm
 1:  mov w9, #1
     str w9, [x19, #SU_HAS_DB]
@@ -14548,7 +14555,7 @@ imp_salvage_run:
     cbz x9, .Lisr_no
 
 2:  mov x0, x19
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     add x2, sp, #ISR_HOLD
     bl SYM(hold_take)
     cbnz x0, .Lisr_no
@@ -14623,7 +14630,7 @@ imp_salvage_run:
     bl SYM(write_ready)
     cbnz x0, .Lisr_no
     mov x0, x19
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     add x2, sp, #ISR_HOLD
     bl SYM(hold_take)
     cbnz x0, .Lisr_no

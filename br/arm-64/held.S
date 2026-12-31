@@ -510,7 +510,17 @@ FN(command_again)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    ADDR x19, SYM(g_held)
+    ADDR x9, SYM(g_commit_moved)    // he_moved sees that, too
+    str xzr, [x9]
+    ADDR x9, SYM(g_commit_busy)
+    ldr x9, [x9]
+    cbz x9, 0f
+    cmp x9, #2
+    b.ne 8f
+    bl SYM(error_busy)              // `br` doesn't get as far as the command
+    bl he_error
+    b 9f
+0:  ADDR x19, SYM(g_held)
     ADDR x9, SYM(rt_changed)
     ldr x9, [x9]
     cbnz x9, 8f
@@ -568,7 +578,20 @@ FN(read_again)
     str x21, [sp, #32]
     mov x19, x0
     ADDR x20, SYM(g_held)
-    cmn x19, #1
+    ADDR x9, SYM(g_commit_moved)    // somebody without our locks has written since this one read, so it has written nothing
+    ldr x10, [x9]
+    cbz x10, 14f
+    str xzr, [x9]
+    ADDR x9, SYM(rt_changed)
+    ldr x9, [x9]
+    cbnz x9, 8f
+    ldr x9, [x20, #HE_HELD]
+    cbz x9, 13f
+    str xzr, [x20, #HE_HELD]
+    add x0, x20, #HE_HOLD
+    bl SYM(hold_drop)
+    b 13f
+14: cmn x19, #1
     b.ne 1f
     bl he_setup
     mov x21, x0

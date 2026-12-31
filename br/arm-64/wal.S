@@ -1051,6 +1051,10 @@ w_can_fault:
     cbnz w9, 8f
 1:  bl w_concurrent_busy
     cbnz x0, 8f
+    ADDR x9, SYM(g_wal_cur)
+    ldp x0, x1, [x9]
+    bl wal_open
+    cbnz x0, 8f                     // db.S looks again
     bl SYM(open_refused_disposition)
     cmp x0, #RF_DISP_READONLY
     b.ne 9f
@@ -4318,6 +4322,81 @@ FN(wal_settle)
     add sp, sp, #(128 + H_SIZE + STAT_STRUCT)
     ret
 END(wal_settle)
+
+// Two files can't be read at one moment. While another program writes, the -shm may be of before a commit and the -wal of behind it. `br` calls that
+// a recovery that it refuses, or a busy one; we look again first, as long as somebody has the -shm open, up to two seconds
+#define MOVING_MOST 2000
+BSS_SYM(g_wal_moving, 8, 3)         // how often this program has looked again
+
+// wal_open(char *db, n) -> 1 if another process has its -shm open, and we have asked less than MOVING_MOST times
+.p2align 2
+wal_open:
+#ifdef OS_WIN
+    mov x0, #0                      // the engine has its index in memory there
+    ret
+#else
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ADDR x9, SYM(g_wal_moving)
+    ldr x9, [x9]
+    mov x10, #MOVING_MOST
+    cmp x9, x10
+    b.hs 8f
+    mov x19, x0
+    mov x20, x1
+    cbz x19, 8f
+    add x0, x1, #16
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x1, x19
+    mov x2, x20
+    bl w_memcpy
+    add x0, x21, x20
+    ADDR x1, w_suf_shm
+    mov x2, #w_suf_shm_len
+    bl w_memcpy
+    mov x0, x21
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x19, x0
+    mov x1, #F_WRLCK
+    mov x2, #128                    // whoever has it open keeps this byte
+    mov x3, #1
+    bl SYM(sys_range_taken)
+    cmp x0, #0
+    cset x20, gt
+    mov x0, x19
+    bl SYM(sys_close)
+    mov x0, x20
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+#endif
+
+FN(wal_moving)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl wal_open
+    cbz x0, 9f
+    ADDR x0, SYM(g_wal_moving)
+    ldr x9, [x0]
+    add x9, x9, #1
+    str x9, [x0]
+    mov x1, #8
+    bl SYM(run_keep)
+    mov x0, #1
+    bl SYM(sys_sleep)
+    mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+END(wal_moving)
 
 // int64_t wal_take(int64_t fd, uint64_t n): the first n bytes of the file, in new memory, and closes it. Their address, or NOT_MINE if it is
 // shorter. A -wal, a -shm or a certificate is never mapped: a checkpoint by somebody else makes it shorter, and then the bytes behind the

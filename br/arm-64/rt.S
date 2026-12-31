@@ -158,6 +158,11 @@ FN(sys_mmap)
     mov x0, #0
     CALL_LIBC _mmap
 END(sys_mmap)
+FN(sys_mmap_at)                    // where, length, prot, flags
+    mov x4, #-1
+    mov x5, #0
+    CALL_LIBC _mmap
+END(sys_mmap_at)
 // sys_clock(two u64): seconds and nanoseconds since 1970
 FN(sys_clock)
     mov x1, x0
@@ -288,6 +293,21 @@ FN(sys_range_lock)                 // struct flock: start, n, pid (u32), kind (u
     bl rt_fcntl
     LEAVE 48
 END(sys_range_lock)
+FN(sys_range_taken)
+    ENTER 48
+    stp x2, x3, [sp, #16]
+    str wzr, [sp, #32]
+    strh w1, [sp, #36]
+    strh wzr, [sp, #38]
+    mov x1, #F_GETLK
+    add x2, sp, #16
+    bl rt_fcntl
+    cbnz x0, 1f
+    ldrh w9, [sp, #36]
+    cmp w9, #F_UNLCK
+    cset x0, ne
+1:  LEAVE 48
+END(sys_range_taken)
 FN(sys_sleep)
     ENTER 32
     mov x9, #1000
@@ -507,6 +527,11 @@ FN(sys_mmap)
     mov x0, #0
     CALL_KERNEL NR_mmap
 END(sys_mmap)
+FN(sys_mmap_at)                    // where, length, prot, flags
+    mov x4, #-1
+    mov x5, #0
+    CALL_KERNEL NR_mmap
+END(sys_mmap_at)
 FN(sys_clock)
     mov x1, x0
     mov x0, #0
@@ -637,6 +662,23 @@ FN(sys_range_lock)                 // struct flock: kind (u16), from where (u16)
     add sp, sp, #32
     ret
 END(sys_range_lock)
+FN(sys_range_taken)
+    sub sp, sp, #32
+    strh w1, [sp]
+    strh wzr, [sp, #2]
+    stp x2, x3, [sp, #8]
+    str xzr, [sp, #24]
+    mov x1, #F_GETLK
+    mov x2, sp
+    mov x8, #NR_fcntl
+    svc #0
+    ldrh w9, [sp]
+    add sp, sp, #32
+    cbnz x0, 1f
+    cmp w9, #F_UNLCK
+    cset x0, ne
+1:  ret
+END(sys_range_taken)
 FN(sys_sleep)
     sub sp, sp, #16
     mov x9, #1000

@@ -2792,12 +2792,12 @@ FN(import_locks)
     add x1, sp, #32
     mov x2, #0
     bl SYM(db_open_image)
-    mov x9, #HOLD_ALL_WRITE
-    mov x10, #(HOLD_TWO | HOLD_OPENERS_EX)
+    mov x9, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
+    mov x10, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     cmp x0, #0
     csel x0, x10, x9, eq
     b 2f
-1:  mov x0, #(HOLD_TWO | HOLD_OPENERS_EX)
+1:  mov x0, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
 2:  ldr x19, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(32 + DB_SIZE + STAT_STRUCT)
@@ -3156,6 +3156,9 @@ FN(pending_settle)
     ADDR x20, SYM(g_pending)
     ldr x9, [x20, #PN_IMAGE]
     cbz x9, 8f
+    ADDR x9, SYM(g_commit_busy)
+    ldr x9, [x9]
+    cbnz x9, 8f                     // the command has waited for that writer already, and says so
     ldr x19, [x20, #PN_SETUP]
     mov x0, x19
     bl SYM(import_locks)
@@ -5730,7 +5733,7 @@ FN(write_one)
     ldr x9, [x23, #WW_EX_OUT]
     mov x1, #0
     tbz x9, #0, 26f                 // !did_db_write
-    orr x1, x1, #HOLD_OPENERS_EX
+    mov x1, #(HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
 26: mov x10, #26                    // bit 1 (did_export) | bit 3 (af_need_hist) | bit 4 (af_need_jsonl_lock)
     tst x9, x10
     b.eq 265f
@@ -5742,7 +5745,15 @@ FN(write_one)
     add x2, x23, #WW_HOLD
     bl SYM(hold_take)
     cbnz x0, .wo_drop_rc
-27: ldr x9, [x23, #WW_NO_FLUSH]
+27: ldr x9, [x23, #WW_EX_OUT]
+    tbz x9, #0, 271f
+    ldr x0, [x23, #(WW_CHANGE + CH_PAGER)]
+    mov x1, x19
+    add x2, x23, #WW_HOLD
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    cbnz x0, .wo_commit_err
+271:
+    ldr x9, [x23, #WW_NO_FLUSH]
     cbnz x9, 28f
     ldr x9, [x23, #WW_EX_OUT]
     tbz x9, #5, 275f                // !af_sync_failed
@@ -6791,7 +6802,7 @@ FN(write_run)
     ldr x11, [x23, #WR_EX_OUT]
     mov x1, #0
     tbz x11, #0, 28f
-    orr x1, x1, #HOLD_OPENERS_EX
+    mov x1, #(HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
 28: mov x9, #26                     // bit 1 (did_export) | bit 3 (af_need_hist) | bit 4 (af_need_jsonl_lock)
     tst x11, x9
     b.eq 285f
@@ -6805,6 +6816,16 @@ FN(write_run)
     cbnz x0, .wr_drop_rc
 
 286:
+    ldr x9, [sp, #96]
+    cbnz x9, 2861f
+    ldr x11, [x23, #WR_EX_OUT]
+    tbz x11, #0, 2861f
+    ldr x0, [x23, #(WR_WC + WC_CHANGE + CH_PAGER)]
+    mov x1, x19
+    add x2, x23, #WR_HOLD
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    cbnz x0, .wr_commit_err
+2861:
     ldr x9, [x23, #(WR_WC + WC_NO_FLUSH)]
     cbnz x9, 29f
     ldr x11, [x23, #WR_EX_OUT]

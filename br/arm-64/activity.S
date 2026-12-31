@@ -1429,7 +1429,7 @@ ac_keep:
     bl SYM(arena_alloc)
     mov x22, x0
     mov x0, x19
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     add x2, sp, #AK_HOLD
     bl SYM(hold_take)
     cbnz x0, 8f

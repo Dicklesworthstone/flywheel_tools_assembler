@@ -3225,7 +3225,7 @@ f_probe_lock_ro:
 // f_take_openers_ex(const STR *openers_path, uint64_t wait_ms, uint64_t req_trans, int64_t *fd_trans_out, int64_t *fd_open_out):
 // Validates openers_path first (without creating .transition.lock), then takes .transition.lock (barrier) and .br-db-openers-<hash>.lock, both LOCK_EX.
 // When .transition.lock fails with req_trans != 0, emits WAL_CHECKPOINT_SKIPPED_MSG without creating openers_path. With req_trans 2 there is no barrier, and no such file.
-// Returns 0 on success, else 7 after emitting error.
+// Returns 0 on success, else 7 after emitting error. With a wait_ms of -1 it asks once, and says -E_WOULDBLOCK without an error.
 f_take_openers_ex:
     stp x29, x30, [sp, #-112]!
     mov x29, sp
@@ -3318,7 +3318,8 @@ f_take_openers_ex:
 3:  tbnz x26, #63, 4f
     mov x0, x26
     bl SYM(sys_close)
-4:  bl f_clock_ms
+4:  tbnz x20, #63, .Ltoe_not_now
+    bl f_clock_ms
     ldr x9, [sp, #96]
     sub x10, x0, x9
     cmp x10, x20
@@ -3334,6 +3335,13 @@ f_take_openers_ex:
     str x26, [x22]
     str x27, [x23]
     mov x0, #0
+    b .Ltoe_ret
+
+.Ltoe_not_now:
+    mov x9, #-1
+    str x9, [x22]
+    str x9, [x23]
+    mov x0, #-E_WOULDBLOCK
     b .Ltoe_ret
 
 .Ltoe_timeout:
@@ -3773,9 +3781,16 @@ f_hold_take_impl:
     csel x2, x10, x2, ne
     add x0, x21, #H_OPENERS_PATH
     ldr x1, [sp, #192]              // wait_ms
+#ifndef OS_WIN
+    mov x9, #-1
+    tst x20, #HOLD_OPENERS_TRY
+    csel x1, x1, x9, eq
+#endif
     add x3, x21, #H_FD_TRANSITION
     add x4, x21, #H_FD_OPENERS
     bl f_take_openers_ex
+    cmn x0, #E_WOULDBLOCK
+    b.eq .Lht_op_sh                 // beside the others
     cbnz x0, .Lht_fail
     ldr x9, [x21, #H_HELD]
     orr x9, x9, #HOLD_OPENERS_EX

@@ -19,6 +19,11 @@
 #define HOLD_ADD         64   /* keep already-held fds in *out and acquire additional locks */
 #define HOLD_USE_TIMEOUT 128  /* use out->timeout_ms as set by caller instead of argv / default 30000ms */
 
+#ifdef OS_WIN
+#define HOLD_OPENERS_TRY 0    /* there every commit is a new file, which needs the lease alone */
+#else
+#define HOLD_OPENERS_TRY 256  /* with HOLD_OPENERS_EX: if it isn't free at once, HOLD_OPENERS_SH in its place, as br does it. Who has it may be waiting for a lock of ours */
+#endif
 #define HOLD_TWO         (HOLD_WRITE | HOLD_DB)
 #define HOLD_THREE       (HOLD_WRITE | HOLD_DB | HOLD_JSONL)
 #define HOLD_NO_DB       (HOLD_WRITE | HOLD_DB | HOLD_JSONL)

@@ -11366,7 +11366,7 @@ mg_run_merge:
     cbz x0, .Lmm_nm                 // non-trivial v2 -> NOT_MINE
 268: // Confirmed malformed pending receipt! Acquire locks + base lock (matching br & golden), then emit SYNC_CONFLICT!
     add x0, x19, #MC_SETUP
-    mov x1, #HOLD_ALL_WRITE         // br's merge doesn't take .sync.lock
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY) // br's merge doesn't take .sync.lock
     add x2, x19, #MC_HOLD
     bl SYM(hold_take)
     cbnz x0, .Lmm_ret
@@ -11383,7 +11383,7 @@ mg_run_merge:
 
 3:  // 4. Acquire workspace, DB, JSONL, openers, and sync locks!
     ldr x9, [x19, #MC_NO_DB]
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     mov x10, #HOLD_NO_DB
     cmp x9, #0
     csel x1, x10, x1, ne
@@ -14355,8 +14355,11 @@ mg_run_reconcile:
     // Note: in live apply (!dry_run), locks are acquired BEFORE reading issues.jsonl!
     cbnz x21, 2f
 
-    // ---- Live apply (!dry_run): take HOLD_TWO (or HOLD_TWO | HOLD_OPENERS_EX) ----
+    // ---- Live apply (!dry_run): take HOLD_TWO (or with the openers' lease) ----
+    mov x10, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    cmp x23, #0                     // `alone` makes a new database
+    csel x1, x10, x1, eq
     mov x9, #HOLD_TWO
     cmp x22, #0
     csel x1, x9, x1, ne
@@ -17330,6 +17333,12 @@ mg_commit_crash_safe:
     mov x20, x1                     // ch
     mov x23, x2                     // hex64 STR *
 
+    ldr x0, [x19, #MC_PAGER]
+    add x1, x19, #MC_SETUP
+    add x2, x19, #MC_HOLD
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    tbnz x0, #63, 99f
+
     // 1. Optional history backup of old issues.jsonl (leaves DB, issues.jsonl, base untouched)
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 1f
@@ -19275,7 +19284,7 @@ mg_run_migrate:
 
     // Acquire locks: --no-db takes HOLD_JSONL ONLY; DB mode takes HOLD_ALL_WRITE!
     ldr x9, [x19, #MC_NO_DB]
-    mov x1, #HOLD_ALL_WRITE
+    mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
     mov x10, #HOLD_JSONL
     cmp x9, #0
     csel x1, x10, x1, ne

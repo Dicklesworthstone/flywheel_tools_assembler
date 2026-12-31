@@ -2944,11 +2944,27 @@ FN(cmd_init)
     add x1, sp, #128                // db_bytes STR
     bl SYM(newdb_serialize)
     tbnz x0, #63, .Lci_db_io_fail
+#ifndef OS_WIN
+    ldr x9, [sp, #128]              // with a -wal, as every other new one (commit.S)
+    mov w10, #0x0202
+    strh w10, [x9, #18]
+#endif
     ldr x0, [x19, #IC_DB_PATH]
     ldp x1, x2, [sp, #128]
     mov x3, #0                      // default umask (0644), NOT 0600!
     bl SYM(file_put_mode)
     tbnz x0, #63, .Lci_io_err
+    ldr x0, [x19, #(IC_DB_PATH + 8)]
+    add x0, x0, #32
+    bl SYM(arena_alloc)             // with room for a suffix
+    mov x20, x0
+    ldp x1, x2, [x19, #IC_DB_PATH]
+    bl nd_memcpy
+    add x0, x19, #IC_PAGER
+    add x1, x19, #IC_LOCK_SETUP
+    mov x2, x20
+    ldr x3, [x19, #IC_TARGET]
+    bl SYM(commit_new_log)
 
 70: // 8. Write / update metadata.json, config.yaml, .gitignore, issues.jsonl
     ldr w9, [x19, #IC_DIR_EXISTED]

@@ -8039,12 +8039,22 @@ FN(doc_run_repair_indexes)
 
     // Step 4: take HOLD_TWO | HOLD_OPENERS_EX locks (no JSONL lock: --repair-indexes only touches DB)
     add x0, sp, #(96 + DWP_SU)
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     add x2, sp, #304
     bl SYM(hold_take)
     cmn x0, #1
     b.eq 97f
     cbnz x0, 99f
+    ldr x9, [sp, #(304 + H_HELD)]
+    tst x9, #HOLD_OPENERS_EX
+    b.ne 141f
+    add x0, sp, #304
+    bl SYM(hold_drop)
+    ADDR x0, dw_s_sole
+    mov x1, #dw_s_sole_len
+    bl SYM(error_sync_conflict)
+    b 99f
+141:
 
     // Step 5: re-verify under locks that nothing changed since step 1!
     // Once hold_take has succeeded, NEVER return NOT_MINE (always emit br's error).
@@ -24508,6 +24518,7 @@ dw_dbr_d3: .asciz "unreadable row"
 // Apply & Recover & Undo strings
 TEXT_LIT dw_s_apply_notok,  "schema migration apply requires a non-empty --plan-token"
 TEXT_LIT dw_s_apply_v19,    "schema migration apply refused because no migration is currently eligible"
+TEXT_LIT dw_s_sole, "index repair requires a verified sole opener; close peer br processes and retry"
 TEXT_LIT dw_s_rec_wal_frames, "engine recovery refused before opening: WAL contains frames that may hold committed, uncheckpointed changes; close other database readers/writers and have the owning SQLite engine complete a truncating checkpoint before retrying; do not delete or replace the WAL or rebuild this database from JSONL"
 dw_s_rec_sm_mid:            .ascii SEP_S ".br_recovery" SEP_S "schema-migrations" SEP_S "\0"
 dw_s_z_dash:                .asciz "Z-"

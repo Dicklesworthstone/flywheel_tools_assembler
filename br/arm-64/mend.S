@@ -614,8 +614,11 @@ FN(mend_settle)
     ldr x10, [x9, #ML_NEED]
     ldr x11, [x9, #ML_TOUCH]
     orr x10, x10, x11
-    cbnz x10, 1f
-    mov x0, #0
+    cbz x10, 11f
+    ADDR x10, SYM(g_commit_busy)
+    ldr x10, [x10]
+    cbz x10, 1f                     // or the command has waited for another program's writer already
+11: mov x0, #0
     ret
 1:  sub sp, sp, #MS_FRAME
     stp x29, x30, [sp]
@@ -647,7 +650,7 @@ FN(mend_settle)
     bl SYM(arena_alloc)
     mov x20, x0
     mov x0, x19
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX) // not that of issues.jsonl: br leaves none behind here
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY) // not that of issues.jsonl: br leaves none behind here
     add x2, sp, #MS_HOLD
     bl SYM(hold_take)
     cbnz x0, 8f
@@ -709,6 +712,12 @@ FN(mend_settle)
     mov x1, x19
     add x2, sp, #MS_HOLD
     bl SYM(pager_commit)
+    cbz x0, 7f
+    ADDR x9, SYM(g_commit_busy)
+    ldr x9, [x9]
+    cmp x9, #1
+    b.ne 7f
+    mov x0, #0                      // br gives these up, and answers
 7:  mov x22, x0
     add x0, sp, #MS_HOLD
     bl SYM(hold_drop)

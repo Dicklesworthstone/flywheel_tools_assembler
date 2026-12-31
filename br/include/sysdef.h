@@ -58,6 +58,7 @@
 #define AT_FDCWD (-2)
 #define E_WOULDBLOCK 35
 #define F_SETLK 8
+#define F_GETLK 7
 #define F_FULLFSYNC 51
 #define F_RDLCK 1
 #define F_UNLCK 2
@@ -89,6 +90,7 @@
 #define E_STALE 116
 #define CLONE_LIKE_VFORK 0x4111  /* CLONE_VM, CLONE_VFORK and SIGCHLD */
 #define F_SETLK 6
+#define F_GETLK 5
 #define F_RDLCK 0
 #define F_WRLCK 1
 #define F_UNLCK 2

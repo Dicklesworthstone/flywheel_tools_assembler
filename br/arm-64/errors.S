@@ -7,6 +7,7 @@
 #include "sysdef.h"
 #include "page.h"
 #include "typed.h"
+#include "inplace.h"
 
 RODATA
 // ---- Error code strings
@@ -76,6 +77,8 @@ e_fmt_cmds:
     .byte CMD_SCHEDULER, CMD_STATS, CMD_SCHEMA, CMD_DEP_LIST, CMD_QUERY_RUN, 0
 
 // ---- Formatting literals
+TEXT_LIT e_busy_db,     "database is busy"
+TEXT_LIT e_peers,       "WAL checkpoint skipped: another br process has the database open (FrankenSQLite checkpoints are only safe for a sole opener)"
 TEXT_LIT e_j_open,      "{\n  \"error\": {\n    \"code\": "
 TEXT_LIT e_j_msg,       ",\n    \"message\": "
 TEXT_LIT e_j_hint,      ",\n    \"hint\": "
@@ -1618,6 +1621,21 @@ FN(error_os)
     b.gt 1f
     neg x0, x0
 1:  mov x20, x0                     // errno
+    cmp x20, #E_BUSY_DB
+    b.eq 12f
+    cmp x20, #E_PEERS
+    b.ne 11f
+    ADDR x9, e_peers                // this one, too
+    mov x10, #e_peers_len
+    stp x9, x10, [x19]
+    mov x0, #0
+    b 10f
+12: ADDR x9, e_busy_db              // no number of the system: error_io knows this text
+    mov x10, #e_busy_db_len
+    stp x9, x10, [x19]
+    mov x0, #0
+    b 10f
+11:
 #ifdef OS_WIN
     add x1, sp, #32                 // parts[0]: what the system says, and its own number for it
     bl SYM(sys_error_text)
@@ -2471,6 +2489,20 @@ FN(error_database)
     b e_emit_plain
 END(error_database)
 
+// int64_t error_busy(void): the same for -E_BUSY_DB
+FN(error_busy)
+    ADDR x0, e_busy_db
+    mov x1, #e_busy_db_len
+    b SYM(error_database)
+END(error_busy)
+
+// int64_t error_peers(void): the same for -E_PEERS
+FN(error_peers)
+    ADDR x0, e_peers
+    mov x1, #e_peers_len
+    b SYM(error_config)
+END(error_peers)
+
 // int64_t error_database_busy_recovery(void)
 FN(error_database_busy_recovery)
     stp x29, x30, [sp, #-80]!
@@ -2810,7 +2842,15 @@ END(error_sync_conflict_wrapped)
 
 // int64_t error_io(const uint8_t *msg, uint64_t n)
 FN(error_io)
-    mov x3, x0
+    ADDR x9, e_busy_db
+    cmp x0, x9
+    b.ne 1f
+    b SYM(error_database)
+1:  ADDR x9, e_peers
+    cmp x0, x9
+    b.ne 2f
+    b SYM(error_config)
+2:  mov x3, x0
     mov x4, x1
     ADDR x0, ec_IO_ERROR
     ADDR x1, e_m_io

@@ -143,6 +143,11 @@ FN(sys_mmap)
     xor edi, edi
     CALL_LIBC _mmap
 END(sys_mmap)
+FN(sys_mmap_at)                    // where, length, prot, flags
+    mov r8, -1
+    xor r9d, r9d
+    CALL_LIBC _mmap
+END(sys_mmap_at)
 // sys_clock(two u64): seconds and nanoseconds since 1970
 FN(sys_clock)
     mov rsi, rdi
@@ -273,6 +278,32 @@ FN(sys_range_lock)                 // struct flock: start, n, pid (u32), kind (u
 1:  leave
     ret
 END(sys_range_lock)
+FN(sys_range_taken)
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov [rsp], rdx
+    mov [rsp + 8], rcx
+    mov dword ptr [rsp + 16], 0
+    mov word ptr [rsp + 20], si
+    mov word ptr [rsp + 22], 0
+    mov esi, F_GETLK
+    mov rdx, rsp
+    xor eax, eax
+    call _fcntl
+    movsxd rax, eax
+    cmp rax, -1
+    jne 1f
+    call ___error
+    movsxd rax, dword ptr [rax]
+    neg rax
+    jmp 2f
+1:  xor eax, eax
+    cmp word ptr [rsp + 20], F_UNLCK
+    setne al
+2:  leave
+    ret
+END(sys_range_taken)
 FN(sys_sleep)
     push rbp
     mov rbp, rsp
@@ -522,6 +553,12 @@ FN(sys_mmap)
     xor edi, edi
     CALL_KERNEL NR_mmap
 END(sys_mmap)
+FN(sys_mmap_at)                    // where, length, prot, flags
+    mov r8, -1
+    xor r9d, r9d
+    mov r10, rcx
+    CALL_KERNEL NR_mmap
+END(sys_mmap_at)
 FN(sys_clock)
     mov rsi, rdi
     xor edi, edi
@@ -637,6 +674,24 @@ FN(sys_range_lock)                 // struct flock: kind (u16), from where (u16)
     add rsp, 40
     ret
 END(sys_range_lock)
+FN(sys_range_taken)
+    sub rsp, 40
+    mov word ptr [rsp], si
+    mov word ptr [rsp + 2], 0
+    mov [rsp + 8], rdx
+    mov [rsp + 16], rcx
+    mov qword ptr [rsp + 24], 0
+    mov esi, F_GETLK
+    mov rdx, rsp
+    mov eax, NR_fcntl
+    syscall
+    test rax, rax
+    jnz 1f
+    cmp word ptr [rsp], F_UNLCK
+    setne al
+1:  add rsp, 40
+    ret
+END(sys_range_taken)
 FN(sys_sleep)
     sub rsp, 24
     mov rax, rdi

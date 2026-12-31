@@ -3204,6 +3204,7 @@ FN(db_open_image)
     mov x19, x0                     // path
     mov x20, x1                     // DB *out
     mov x23, x2                     // STR *image
+.Ldb_look_again:
     // Zero DB struct (256 bytes)
     mov x2, #0
 0:
@@ -3212,6 +3213,10 @@ FN(db_open_image)
     add x2, x2, #16
     cmp x2, #DB_SIZE
     b.lo 0b
+    mov x0, x20
+    mov x1, x19
+    mov x2, x23
+    bl SYM(stamp_db)                // which file this is, before the first byte is read: a commit asks whether it still is
     // 1. Check FSQLITE_TRUSTED_UNIX_* env vars
     bl L_check_env
     cbnz x0, 9f
@@ -3286,7 +3291,14 @@ FN(db_open_image)
     mov x2, x21                     // plen
     ldrh w3, [sp, #96]              // main_mode
     bl SYM(wal_load)
-    cbnz x0, 9f
+    cbz x0, 420f
+    mov x0, x19
+    mov x1, x21
+    bl SYM(wal_moving)
+    cbz x0, 9f
+    mov x23, #0
+    b .Ldb_look_again
+420:
     ldr x9, [x20, #DB_PAGE_SIZE]
     cbz x9, 9f
     b 60f
@@ -3484,7 +3496,9 @@ FN(db_open_image)
     add x28, x28, #1
     b 65b
 
-66: mov x0, #0
+66: mov x0, x20
+    bl SYM(stamp_index)
+    mov x0, #0
     b 8f
 9:  mov x0, #NOT_MINE
 8:  ldp x27, x28, [sp, #80]

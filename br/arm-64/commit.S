@@ -17,6 +17,7 @@
 #include "page.h"
 #include "hold.h"
 #include "line.h"
+#include "inplace.h"
 
 #define S_IFMT         0xF000
 #define S_IFREG        0x8000
@@ -413,6 +414,7 @@ c_create_tmp:
     ret
 
 // c_first_page(uint8_t *page, uint64_t page_count, const PAGER *pager or 0): what the header of the file says, on a copy of page 1
+FN(commit_first_page)
 c_first_page:
     // Always ensure db_size_pages (offset 28) matches exact written page_count
     rev w9, w1
@@ -467,7 +469,8 @@ TEXT
 BSS_SYM(g_sync, 24, 3)              // STR: the tracker's folder. u64: 1 if this command had .sync.lock already, or doesn't want it (epic --dry-run)
 
 // c_put_file(const CF_* *file, const char *tmp, PAGER *pager, uint8_t *wbuf): issues.jsonl into its place, its rows into the database, and
-// what that changes into the new database's file `tmp`, which is complete up to this and not yet synced. 0 or -errno.
+// what that changes into the new database's file `tmp`, which is complete up to this and not yet synced. 0 or -errno. With tmp 0 only into the pager's pages.
+FN(commit_put_file)
 c_put_file:
     stp x29, x30, [sp, #-240]!
     mov x29, sp
@@ -521,7 +524,9 @@ c_put_file:
     cbnz x24, 2b
     mov x27, #1
 
-3:  mov x0, x20
+3:  mov x0, #0
+    cbz x20, 9f
+    mov x0, x20
     NUMBER w1, (O_RDWR | O_NOFOLLOW | O_CLOEXEC)
     mov x2, #0
     bl c_open_retry
@@ -552,6 +557,10 @@ c_put_file:
     ldr w1, [x21, #PG_PAGE_COUNT]
     mov x2, x21
     bl c_first_page
+#ifndef OS_WIN
+    mov w9, #0x0202                 // as in c_write_pages
+    strh w9, [x22, #18]
+#endif
 6:  mov x0, x26
     mov x1, x22
     mov x2, x23
@@ -738,6 +747,13 @@ c_write_pages:
     cbz x21, 35f
     mov x2, x20
 35: bl c_first_page
+#ifndef OS_WIN
+    cbz x21, .Lwp_next              // a new beads.db has a -wal, as `br`'s has: commit_new_log makes it
+    cmp x21, #3
+    b.eq .Lwp_next                  // a copy has none
+    mov w9, #0x0202
+    strh w9, [x27, #18]
+#endif
 
 .Lwp_next:
     add x26, x26, x23
@@ -782,7 +798,7 @@ c_write_pages:
 
 // c_engine(x0 = the database's path in a buffer, x1 = its end there, x2 = int64_t fds[2..5]): all alone, -1 for a file that isn't there.
 // On Windows, also respects FrankenSQLite's -lock-reserved/-lock-pending/-lock-shared sidecars using advisory-lock's byte u64::MAX (len 1).
-// 0, or -E_WOULDBLOCK if somebody keeps one. The caller closes them.
+// 0, or -E_WOULDBLOCK if somebody keeps one. The caller closes them. Beside others (g_beside) only the second one, and not alone.
 c_engine:
     sub sp, sp, #(64 + STAT_STRUCT)
     stp x29, x30, [sp]
@@ -801,6 +817,13 @@ c_engine:
 #endif
     ADDR x1, c_suf_gate
     mov x23, #0
+#ifndef OS_WIN
+    ADDR x9, SYM(g_beside)
+    ldr x9, [x9]
+    cbz x9, 1f
+    ADDR x1, c_suf_use
+    mov x23, #1
+#endif
 1:  mov x0, x20
     bl c_copy_c
     mov x0, x19
@@ -829,7 +852,12 @@ c_engine:
     mov x3, #1
     bl SYM(sys_range_lock)
 #else
+    ADDR x9, SYM(g_beside)
+    ldr x9, [x9]
     mov x1, #(LOCK_EX | LOCK_NB)
+    mov x10, #(LOCK_SH | LOCK_NB)
+    cmp x9, #0
+    csel x1, x1, x10, eq
     bl SYM(sys_flock)
 #endif
     cbz x0, 4f
@@ -1009,6 +1037,7 @@ c_there_3:           .asciz "'"
 c_there_slash:       .ascii SEP_S "\0"
 
 TEXT
+BSS_SYM(g_peers, 8, 3)              // 1: the pages go into the database that is there, and then it's -E_PEERS
 BSS_SYM(g_keep, 16, 3)              // KEEP_*, and the KF_* of what was moved
 BSS_SYM(g_keep_there, 8, 3)         // the KF_* whose KF_TO something else had already
 
@@ -1330,6 +1359,22 @@ FN(pager_commit)
     b c_commit
 END(pager_commit)
 
+// int64_t commit_ahead(PAGER *pager, SETUP *setup, HOLD *hold): for a command that writes other files before its pager_commit. Waits for SQLite's own lock on
+// the database that is there, and keeps it for that commit. 0, or -errno as from pager_commit: then nothing has been changed
+FN(commit_ahead)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_ahead)
+    mov x10, #1
+    str x10, [x9]
+    mov x3, #0
+    bl c_commit
+    ADDR x9, SYM(g_ahead)
+    str xzr, [x9]
+    ldp x29, x30, [sp], #16
+    ret
+END(commit_ahead)
+
 // c_commit(pager, setup, hold, const CF_* *file or 0): the same, and with a file it is put into its place in between
 #ifdef OS_WIN
 #define PC_EXTRA 64
@@ -1384,6 +1429,9 @@ c_commit:
     cbz w25, .Lpc_inval
 
     cbnz x3, 1f
+    ADDR x9, SYM(g_ahead)
+    ldr x9, [x9]
+    cbnz x9, 1f
     ADDR x9, SYM(g_pending)
     ldr x9, [x9, #PN_IMAGE]
     cbnz x9, 1f                     // nothing of this database is on the disk yet
@@ -1398,12 +1446,13 @@ c_commit:
     ldr x12, [x11, #DB_MAIN]
     cbnz x12, .Lpc_ok
 
-1:  // 1. Ensure exclusive database opener lease (HOLD_OPENERS_EX) before touching disk!
+1:  // 1. The openers' lease: alone, or beside the others if the pages go into the database that is there (inplace.S)
+    mov x26, #(HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     cbnz x21, 11f
     // Caller passed hold == NULL: acquire local exclusive opener lease for duration of commit
     add x21, sp, #(240 + STAT_STRUCT)
     mov x0, x20
-    mov x1, #HOLD_OPENERS_EX
+    mov x1, x26
     mov x2, x21
     bl SYM(hold_take)
     cbnz x0, .Lpc_locked
@@ -1413,12 +1462,30 @@ c_commit:
 11: ldr x9, [x21, #H_HELD]
     tbnz x9, #4, 2f                 // HOLD_OPENERS_EX == 16 (bit 4) already held!
     mov x0, x20
-    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX)
+    orr x1, x26, #HOLD_ADD
     mov x2, x21
     bl SYM(hold_take)
     cbnz x0, .Lpc_locked
 
-2:  // 2. Split target into parent / base, allocate parent_cstr, side_buf, wbuf, and compute kept_mode
+2:  ldr x9, [x21, #H_HELD]
+    ubfx x9, x9, #4, #1
+    eor x9, x9, #1
+    ADDR x10, SYM(g_beside)
+    str x9, [x10]
+    ADDR x10, SYM(g_peers)
+    str xzr, [x10]
+    cbz x9, 21f
+    ADDR x9, SYM(g_keep)
+    ldr x11, [x9]
+    cbz x11, 21f
+    str xzr, [x9]
+    mov x0, #-E_PEERS
+    cmp x11, #KEEP_PACKED           // `br` imports first, and packs behind it: that much gets done
+    b.ne .Lpc_cleanup
+    mov x9, #1
+    str x9, [x10]
+21:
+    // 2. Split target into parent / base, allocate parent_cstr, side_buf, wbuf, and compute kept_mode
     mov x0, x22
     mov x1, x23
     add x2, sp, #96                 // parent
@@ -1470,6 +1537,50 @@ c_commit:
     mov x9, #0600                   // a new one, as `br` makes it
     csel x0, x0, x9, eq
     str x0, [sp, #208]
+
+    // A database that is there gets the pages into its own file: another program may have it open (inplace.S)
+    ADDR x9, SYM(g_keep)
+    ldr x9, [x9]
+    cbnz x9, 3f                     // `br` puts that one aside, too
+    mov x0, x19
+    mov x1, x20
+    ldr x2, [sp, #200]
+    ldr x3, [sp, #192]
+    add x9, sp, #PC_ENGINE
+    ldr x4, [x9, #(PC_FILE - PC_ENGINE)]
+    bl SYM(commit_in_place)
+    cbz x0, .Lpc_rest
+    cmp x0, #2
+    b.eq .Lpc_install
+    tbnz x0, #63, .Lpc_cleanup
+    cmp x0, #3
+    b.eq 31f
+#ifndef OS_WIN
+    ADDR x9, SYM(g_beside)          // for a new file nobody may have the old one open
+    ldr x10, [x9]
+    cbz x10, 3f
+    str xzr, [x9]
+    mov x0, x20
+    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX)
+    mov x2, x21
+    bl SYM(hold_take)
+    cbnz x0, .Lpc_locked
+    ldr x0, [sp, #(PC_ENGINE + 8)]
+    tbnz x0, #63, 30f
+    bl SYM(sys_close)
+30: ldr x0, [sp, #200]
+    strb wzr, [x0, x23]
+    add x1, x0, x23
+    add x2, sp, #PC_ENGINE
+    bl c_engine
+    cbnz x0, .Lpc_locked
+#endif
+3:  ADDR x9, SYM(g_ahead)
+    ldr x9, [x9]
+    cbz x9, 32f
+31: mov x0, #0                      // this far a commit_ahead goes
+    b .Lpc_cleanup
+32:
 
     // 3. Write & fsync the NEW complete DB image into sibling temp file BEFORE touching anything live
     add x9, sp, #96
@@ -1603,7 +1714,10 @@ c_commit:
     bl c_fsync_dir
     b 52f
 51: cmn x0, #E_NOENT
-    b.ne .Lpc_unlink_new
+    b.eq 52f
+    ldr x9, [sp, #176]
+    cbz x9, .Lpc_install            // it says nothing that isn't in the database, and its -shm stays with it
+    b .Lpc_unlink_new
 
 52: // 5b. -shm (preserve orphaned symlink when creating fresh DB without JSONL, matching br quarantine_orphaned_sidecars)
     ldr x0, [sp, #200]
@@ -1622,7 +1736,11 @@ c_commit:
     b.eq 53f
     ldr x0, [sp, #200]
     bl SYM(sys_unlink)
-53:
+53: mov x26, #1                     // 1: a name has gone
+    b 531f
+.Lpc_rest:                          // the -wal and its -shm are what they have to be
+    mov x26, #0
+531:
 
     // 5c. -journal (preserve dangling symlink matching br)
     ldr x0, [sp, #200]
@@ -1636,6 +1754,8 @@ c_commit:
     b.eq 54f
     ldr x0, [sp, #200]
     bl SYM(sys_unlink)
+    cmp x0, #0
+    csinc x26, x26, xzr, ne
 54:
 
     // 5d. -wal-cert
@@ -1645,6 +1765,8 @@ c_commit:
     bl c_copy_c
     ldr x0, [sp, #200]
     bl SYM(sys_unlink)
+    cmp x0, #0
+    csinc x26, x26, xzr, ne
 
     // 5e. -wal-cert-head (preserve unreadable e.g. mode 000 when g_keep == 0, matching br active-WAL commits)
     ldr x0, [sp, #200]
@@ -1664,22 +1786,31 @@ c_commit:
     bl SYM(sys_close)
 55: ldr x0, [sp, #200]
     bl SYM(sys_unlink)
+    cmp x0, #0
+    csinc x26, x26, xzr, ne
 56:
 
     // Durably settle all sidecar removals before moving new DB into place
+    cbz x26, .Lpc_install
     ldr x0, [sp, #192]
     bl c_fsync_dir
 
 .Lpc_install:
     // 6. Atomically move NEW DB into place and fsync parent dir!
     ldr x0, [sp, #176]              // new_tmp_path
+    cbz x0, 69f                     // it is in its own file already
     mov x1, x22                     // target
     bl SYM(sys_rename)
     tbnz x0, #63, .Lpc_not_moved
     str xzr, [sp, #176]
+    mov x0, x19
+    mov x1, x20
+    ldr x2, [sp, #200]
+    ldr x3, [sp, #192]
+    bl SYM(commit_new_log)
     ldr x0, [sp, #192]
     bl c_fsync_dir
-
+69:
     // 7. The engine's record of which file the database is
     ADDR x9, SYM(g_keep)
     ldr x10, [x9]
@@ -1696,7 +1827,12 @@ c_commit:
 .Lpc_ok:
     ADDR x9, SYM(g_pending)
     stp xzr, xzr, [x9, #PN_IMAGE]
-    mov x0, #0
+    ADDR x9, SYM(g_peers)
+    ldr x10, [x9]
+    str xzr, [x9]
+    cmp x10, #0
+    mov x0, #-E_PEERS
+    csel x0, xzr, x0, eq
     b .Lpc_cleanup
 
 .Lpc_not_moved:
@@ -1730,6 +1866,7 @@ c_commit:
 .Lpc_err:
 .Lpc_cleanup:
     mov x27, x0
+    bl SYM(commit_in_place_end)
 #ifdef OS_WIN
     add x9, sp, #PC_ENGINE
     ldr x0, [x9, #32]
@@ -1866,7 +2003,7 @@ FN(commit_write_file)
     bl c_open_retry
     tbnz x0, #63, 9f
     mov x1, x19                     // pager
-    mov x2, #1                      // is_pager = 1 (writes page 1 rollback header + fsync + close)
+    mov x2, #3                      // is_pager = 3: a copy (writes page 1 rollback header + fsync + close)
     mov x3, x22                     // wbuf
     bl c_write_pages
 9:  ldp x21, x22, [sp, #32]

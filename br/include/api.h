@@ -446,6 +446,18 @@ int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out,
 /* rt.S, what a write needs of the system. Each gives a result of 0 and up, or -errno. The program handles no signals,
  * so no call comes back interrupted. The numbers (LOCK_*, F_*LCK, E_*, AT_FDCWD) are in sysdef.h. */
 int64_t sys_open(const char *path, uint64_t flags, uint64_t mode);
+/* inplace.S: a commit into the database's own file */
+int64_t commit_in_place(PAGER *pager, SETUP *setup, char *path, const char *dir, const void *file);   /* 0 done, alone. 1 a new file is the way. 2 done, the -wal stays. -E_BUSY_DB, -errno: nothing is changed */
+void commit_new_log(PAGER *pager, SETUP *setup, char *path, const char *dir); /* a new beads.db is in its place: its empty -wal, and the -shm */
+void commit_in_place_end(void);                                  /* behind the first and the third: gives the locks back */
+int64_t error_peers(void);                          /* br's words where it needs the database alone, and another br has it open: 7 */
+int64_t error_busy(void);                                        /* errors.S: br's error for -E_BUSY_DB, for who has no number to give to error_os and error_io. The exit status */
+int64_t sys_mmap_at(void *where, uint64_t n, uint64_t prot, uint64_t flags);   /* memory of no file, at that place. Where it is, or -errno. Not on Windows */
+int64_t commit_ahead(PAGER *pager, SETUP *setup, HOLD *hold);    /* commit.S: for what writes other files before its pager_commit: waits for SQLite's own lock, and keeps it for that. 0 or -errno */
+void stamp_db(DB *db, const char *path, const STR *image);       /* db_open_image, before it reads: which file it is */
+void stamp_index(DB *db);                                        /* and behind it: the header of its -shm */
+int64_t commit_put_file(const void *file, const char *tmp, PAGER *pager, uint8_t *wbuf);   /* commit.S: issues.jsonl into its place, its rows into the pages, and with tmp into that file. 0 or -errno */
+void commit_first_page(uint8_t *page, uint64_t page_count, const PAGER *pager);   /* commit.S: what the header of the file says, on a copy of page 1 */
 int64_t sys_close(int64_t fd);
 int64_t sys_read(int64_t fd, void *p, uint64_t n);
 int64_t sys_write(int64_t fd, const void *p, uint64_t n);
@@ -470,6 +482,8 @@ int64_t sys_flock(int64_t fd, uint64_t how);                     /* LOCK_*. With
 void lock_key(const uint8_t *p, uint64_t n, uint64_t tag, STR *out);            /* `tag` bytes as they are, and the whole path behind them as br hashes it on Windows: UTF-16, \\?\C:\.. */
 void lock_sha256(const uint8_t *p, uint64_t n, uint8_t *digest, uint64_t tag);  /* its SHA-256. LOCK_SHA256 in asm.h */
 #endif
+int64_t sys_range_taken(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);  /* 1 if another process has a lock that such a one would have to wait for, 0, or -errno. Takes none. Not on Windows */
+int64_t wal_moving(const char *db, uint64_t n);     /* wal.S: 1 if another program has the -shm of this database open, after a moment's wait: then what didn't fit together may do so now. 0 once it has said so for two seconds */
 int64_t sys_range_lock(int64_t fd, uint64_t kind, uint64_t from, uint64_t n);   /* fcntl(F_SETLK) on bytes, as SQLite does: F_RDLCK, F_WRLCK, F_UNLCK. Doesn't wait. On macOS it and a flock of the same file see each other */
 int64_t sys_readlink(const char *path, char *p, uint64_t cap);
 int64_t sys_symlink(const char *target, const char *linkpath);

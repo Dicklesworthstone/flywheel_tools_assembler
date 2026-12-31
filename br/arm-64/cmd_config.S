@@ -5074,7 +5074,7 @@ FN(cmd_config_delete)
 41: add x0, x19, #CD_SETUP
     ldr x9, [x19, #CD_NO_DB]
     cbnz x9, 42f
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     b 43f
 42: ldr w10, [x19, #(CD_SETUP + SU_HAS_DB)]
     mov x11, #HOLD_TWO

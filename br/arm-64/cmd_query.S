@@ -1380,7 +1380,7 @@ FN(cmd_query)
     bl cq_build_saved_json
 
     add x0, x19, #CQ_SETUP
-    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX)
+    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     add x2, x19, #CQ_HOLD
     bl SYM(hold_take)
     cbz x0, 28f
@@ -1467,7 +1467,7 @@ FN(cmd_query)
     b .cq_drop_val_err
 
 31: add x0, x19, #CQ_SETUP
-    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX)
+    mov x1, #(HOLD_ADD | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     add x2, x19, #CQ_HOLD
     bl SYM(hold_take)
     cbz x0, 32f

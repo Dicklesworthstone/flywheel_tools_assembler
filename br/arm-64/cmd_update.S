@@ -9111,7 +9111,7 @@ u_exec_txn:
     // Step 2: acquire HOLD_TWO first (HOLD_TWO for --no-db, HOLD_TWO|HOLD_OPENERS_EX for DB).
     // Step 0 errors (closed, tombstone, desc-file, no-id) fail BEFORE taking HOLD_JSONL!
     mov x0, x22
-    mov x9, #(HOLD_TWO | HOLD_OPENERS_EX)
+    mov x9, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     mov x10, #HOLD_TWO
     tst x20, #UH_NO_DB
     csel x1, x10, x9, ne
@@ -9603,6 +9603,11 @@ u_exec_txn:
     add x3, sp, #320
     bl SYM(change_done_all)
     cbnz x0, .uet_drop_rc
+    ldr x0, [sp, #(224 + CH_PAGER)]
+    mov x1, x22
+    add x2, sp, #96
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    cbnz x0, .uet_commit_err
     mov x0, x22
     add x1, sp, #96
     bl SYM(sync_lock)
@@ -9622,6 +9627,11 @@ u_exec_txn:
     mov x1, #0
     bl SYM(change_done)
     cbnz x0, .uet_drop_rc
+    ldr x0, [sp, #(224 + CH_PAGER)]
+    mov x1, x22
+    add x2, sp, #96
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    cbnz x0, .uet_commit_err
 459: mov x0, x22
     add x1, sp, #96
     bl SYM(sync_lock)
@@ -9665,6 +9675,11 @@ u_exec_txn:
     add x1, sp, #288
     bl SYM(change_done)
     cbnz x0, .uet_drop_rc
+    ldr x0, [sp, #(224 + CH_PAGER)]
+    mov x1, x22
+    add x2, sp, #96
+    bl SYM(commit_ahead)            // SQLite's own lock, before the first change
+    cbnz x0, .uet_commit_err
     mov x0, x22
     add x1, sp, #96
     bl SYM(sync_lock)

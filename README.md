@@ -19,9 +19,10 @@ thousands of times a month.
 > does (96.2 %), ends with status 97 in 1,161, and answers 5 otherwise. **These numbers flatter it**, because the port was written against
 > these cases. When 4,592 new ones were played for the first time, it answered 3,083 (67.1 %).
 >
-> **It can lose data if another program has the same database open.** While this port writes, no `sqlite3` shell, viewer or script may
-> have `beads.db` open, not even idle. `br` itself is fine with that. This and other answers that are
-> [known to be wrong](#known-wrong-answers) stand in the tree now. There is no Windows release, and the Intel Mac build has never been run.
+> **On Windows it can lose data if another program has the same database open.** While this port writes there, no `sqlite3` shell, viewer
+> or script may have `beads.db` open, not even idle. On macOS and Linux it writes into the same file under SQLite's own locks, as `br` does;
+> up to `7ac4f29` it didn't. On macOS that part is assembled, but nobody has run it yet. This and other answers that are [known to be wrong](#known-wrong-answers) stand in the tree now. There is no
+> Windows release, and the Intel Mac build has never been run.
 
 ---
 
@@ -409,8 +410,8 @@ a linked git worktree.
 
 | Guard | How |
 |---|---|
-| A write is whole or not at all | `commit.S` writes the complete new database beside the old one, syncs it, and puts it in place by a rename, so that a crash leaves the old state or the new one. That is also why [another program with the database open](#known-wrong-answers) is in danger: `br` writes into the same file |
-| `br` and the port can work side by side | The port takes the locks that `br` takes, in its order. It doesn't take SQLite's own, so this holds for `br` and for no other program |
+| A write is whole or not at all | `inplace.S` writes the changed pages into SQLite's log, syncs it, and only then writes them into `beads.db`, as `br` does, so that a crash or a power failure leaves the old state or the new one. A new database, one that is made again from `issues.jsonl`, and on Windows every change gets a complete new file, which a rename puts in place |
+| `br` and the port can work side by side | The port takes the locks that `br` takes, in its order. On macOS and Linux it takes SQLite's own, too, so another program may have the database open, and write into it |
 | Nothing is touched before it is sure | A handler that has to refuse does so before it writes, creates, renames or locks anything |
 | `issues.jsonl` isn't overwritten blindly | The same checks as `br`'s before an export: conflict markers, issues that only the file has, a file that is newer |
 | A stale database doesn't answer | Changes in `issues.jsonl` are imported first, as `br` does |
@@ -438,6 +439,7 @@ The tests:
 |---|---|
 | `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error |
 | `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 8,900 more: odd files, settings, locks, permissions, older databases |
+| `br/test/beside.py` | Runs commands that write while another SQLite connection has the database open: both changes have to be there. `--kill` stops the port at each system call that changes something, and `--power` leaves out parts of what wasn't synced |
 | `md_fuzz.py`, `yaml_fuzz.py`, `regex_fuzz.py`, `fuzz_reader.py`, `accept_fuzz.py` in `br/test/` | Random Markdown, YAML, patterns and lines of `issues.jsonl`, against `br` |
 | `br/test/a2x_test.py` | Runs each instruction line of the modules on random states, as arm64 and as translated for x86-64, and compares them |
 | `br/test/kernels.c` | Kernels on random texts, against beads_rattle's own functions. Each text ends right before an unreadable page, so a read past the end is a crash |
@@ -509,7 +511,7 @@ These stand in the source at `1bd3e86`. Those that can touch your data come firs
 
 | Where | `br` | This port |
 |---|---|---|
-| Any write while another SQLite program has `beads.db` open, even without doing anything | Writes into the same file under SQLite's own locks. Both changes are there afterwards | Puts a new file in its place. The other program goes on in the old one: its next change can take the port's away, or is lost itself, and an index can be left wrong |
+| On Windows, any write while another SQLite program has `beads.db` open, even without doing anything | Writes into the same file under SQLite's own locks. Both changes are there afterwards | Puts a new file in its place. The other program goes on in the old one: its next change can take the port's away, or is lost itself, and an index can be left wrong |
 | Any change of an issue whose `owner`, `close_reason`, `closed_by_session`, `deleted_by`, `delete_reason` or `original_type` is NULL | Leaves the NULL | Writes an empty text. No answer shows it |
 | `sync --merge` where a date in the database is a blob, a number or empty | Ends with an error, or keeps to its rule for it | Skips the date without a word |
 | `sync --flush-only` where an issue that is marked as changed is gone from the database | Ends with 6 | Answers 0 |

@@ -2769,7 +2769,10 @@ FN(recover_startup)
     bl rc_asks
     cbnz x0, 8f
     b 9f
-14:
+14: ldr x9, [x19, #RC_SU]
+    ldp x0, x1, [x9, #SU_DB]
+    bl SYM(wal_moving)
+    cbnz x0, 10b                    // perhaps a commit was only half to be seen
     bl SYM(file_is_shut)
     cbnz x0, 8f
     mov x0, x21
