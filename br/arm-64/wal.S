@@ -3195,6 +3195,8 @@ w_emit_auto_rec_open_err:
 
     bl w_can_fault
     cbz x0, 9f
+    bl SYM(line_never_opens)
+    cbnz x0, 9f
     mov x0, x19
     mov x1, x20
     add x2, sp, #64                 // &canon_db
@@ -5481,7 +5483,15 @@ FN(wal_load)
     cmp x28, x1
     b.ne .Lwl_ref_busy
     cmp x1, x24
-    b.hi .Lwl_ref_busy
+    b.ls 632f
+    ldr x9, [x19, #DB_MAIN]         // the file is shorter than its own head says: damage.S finds the page that br can't read
+    ldr w10, [x9, #28]
+    rev w10, w10
+    ldr x11, [x19, #DB_MAIN_PAGES]
+    cmp x10, x11
+    b.hi .Lwl_nm
+    b .Lwl_ref_busy
+632:
     ldr w2, [x27, #24]
     ldr w3, [x27, #28]
     ubfx x0, x22, #0, #32

@@ -106,6 +106,10 @@ TEXT_LIT dmg_s_pg0,          "Database error: database disk image is malformed: 
 TEXT_LIT dmg_s_short1,       "Database error: database disk image is malformed: short read fetching committed page 1: got "
 TEXT_LIT dmg_s_shortn,       "Database error: database disk image is malformed: short read fetching page "
 TEXT_LIT dmg_s_short_got,    ": got "
+TEXT_LIT dmg_s_snap1,        "Database error: database is busy (snapshot conflict on pages: page "
+TEXT_LIT dmg_s_snap2,        " > snapshot db_size "
+TEXT_LIT dmg_s_snap3,        " (latest: "
+TEXT_LIT dmg_s_snap4,        "))"
 TEXT_LIT dmg_s_of,           " of "
 TEXT_LIT dmg_s_bt_parse1,    "Database error: database disk image is malformed: failed to parse B-tree page "
 TEXT_LIT dmg_s_bt_parse2,    " at header offset "
@@ -1432,6 +1436,44 @@ dmg_setup_ddb:
 
 // ---- Stage 2: Page Fetch, B-tree Header Validation, Overflow, Record Decode, Tree Walk ----
 
+// dmg_say_snapshot(x0 = page, x1 = how many the snapshot has, x2 = STR *out): the engine's words for a page behind them
+.p2align 2
+dmg_say_snapshot:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_snap1
+    mov x1, #dmg_s_snap1_len
+    bl SYM(out_bytes)
+    mov x0, x19
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_snap2
+    mov x1, #dmg_s_snap2_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_snap3
+    mov x1, #dmg_s_snap3_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_u64)
+    ADDR x0, dmg_s_snap4
+    mov x1, #dmg_s_snap4_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    mov x1, x21
+    bl SYM(out_taken)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // dmg_fetch_page(x0 = DMG_DB *, x1 = pno, x2 = const uint8_t **page_out, x3 = STR *err_out) -> 0 ok, 1 error.
 .p2align 2
 dmg_fetch_page:
@@ -1477,7 +1519,16 @@ dmg_fetch_page:
     mov x0, #0
     b 99f
 
-3:  // Short read! got = max(0, main_n - start)
+3:  ldr x9, [x19, #DD_VIS_PAGES]
+    cmp x20, x9
+    b.ls 30f
+    mov x0, x20                     // the file ends before it, and no frame of the WAL says otherwise
+    mov x1, x9
+    mov x2, x22
+    bl dmg_say_snapshot
+    mov x0, #1
+    b 99f
+30: // Short read! got = max(0, main_n - start)
     cmp x14, x11
     b.ls 31f
     sub x21, x14, x11               // got
@@ -4479,6 +4530,8 @@ dmg_emit_auto_recovery_open_err:
     cbnz x10, 99f
     ldr x10, [x9, #CTX_OUT_LEN]
     str x10, [sp, #112]
+    bl SYM(line_never_opens)        // so it doesn't come to a recovery
+    cbnz x0, 99f
 
     // Acquire & drop HOLD_TWO unless DMG_LOCKED
     tbnz x22, #0, 1f
@@ -6463,7 +6516,14 @@ dmg_page_tree_err_any:
     b .dpte_emit
 
 .dpte_short:
-    ldr x25, [x19, #DB_PAGE_SIZE]
+    ldr x1, [x19, #DB_PAGE_COUNT]
+    cmp x20, x1
+    b.ls 4f
+    mov x0, x20
+    add x2, sp, #96
+    bl dmg_say_snapshot
+    b .dpte_emit
+4:  ldr x25, [x19, #DB_PAGE_SIZE]
     sub x9, x20, #1
     mul x10, x9, x25
     ldr x11, [x19, #(DB_MAIN + 8)]

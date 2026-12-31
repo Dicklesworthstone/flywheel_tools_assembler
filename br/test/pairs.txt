@@ -6960,6 +6960,126 @@
 --db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --dry-run
 --db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --quiet
 --db --after --gone .beads/issues.jsonl --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"x.jsonl"}' -- doctor --repair --only x
+
+# the database is gone, and files of its engine are left: they are kept in .br_recovery, whatever command makes the new one
+--db --after --gone .beads/beads.db -- sync --import-only
+--db --after --gone .beads/beads.db -- sync --import-only --rebuild
+--db --after --gone .beads/beads.db -- sync --import-only --force
+--db --after --gone .beads/beads.db -- config delete a
+--db --after --gone .beads/beads.db -- sync --reconcile
+--db --after --gone .beads/beads.db -- query save q1 --status open
+--db --after --gone .beads/beads.db -- create Three
+--db --after --gone .beads/beads.db -- list
+--db --after --gone .beads/beads.db -- init
+--db --after --gone .beads/beads.db -- init --force
+--db --after --gone .beads/beads.db -- update zz-1 -p 0
+--db --after --gone .beads/beads.db -- config set a=b
+--db --lost "" --after --gone .beads/beads.db -- sync --import-only
+--db --lost "" --after --gone .beads/beads.db -- sync --import-only --rebuild
+--db --lost "" --after --gone .beads/beads.db -- sync --import-only --force
+--db --lost "" --after --gone .beads/beads.db -- config delete a
+--db --lost "" --after --gone .beads/beads.db -- sync --reconcile
+--db --lost "" --after --gone .beads/beads.db -- query save q1 --status open
+--db --lost "" --after --gone .beads/beads.db -- create Three
+--db --lost "" --after --gone .beads/beads.db -- list
+--db --lost "" --after --gone .beads/beads.db -- init
+--db --lost "" --after --gone .beads/beads.db -- init --force
+--db --lost "" --after --gone .beads/beads.db -- update zz-1 -p 0
+--db --lost "" --after --gone .beads/beads.db -- config set a=b
+--db --lost "" --after --gone .beads/beads.db --gone .beads/issues.jsonl -- list
+--db --lost "" --after --gone .beads/beads.db --gone .beads/issues.jsonl -- create Three
+--db --lost "" --after --gone .beads/beads.db --gone .beads/issues.jsonl -- init
+--db --lost "" --after --gone .beads/beads.db --gone .beads/issues.jsonl -- sync --import-only
+# an interrupted sync --merge, an older or newer schema: what init and the others say, and that they leave everything as it was
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- init
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- init --json
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- init --force
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- sync --import-only
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- sync --import-only --rebuild
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- config set a=b
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- query save q1 --status open
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- audit record --kind x
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- history prune --keep 1
+--db --sql "INSERT INTO metadata(key, value) VALUES('sync_merge_pending_v2', '{}')" -- agents --add --force
+--db --sql "PRAGMA user_version=18" -- init
+--db --sql "PRAGMA user_version=18" -- init --json
+--db --sql "PRAGMA user_version=18" -- init --force
+--db --sql "PRAGMA user_version=18" -- --no-db init
+--db --sql "PRAGMA user_version=18" -- create Three
+--db --sql "PRAGMA user_version=18" -- list
+--db --sql "PRAGMA user_version=12" -- init
+--db --sql "PRAGMA user_version=12" -- init --json
+--db --sql "PRAGMA user_version=12" -- init --force
+--db --sql "PRAGMA user_version=12" -- --no-db init
+--db --sql "PRAGMA user_version=12" -- create Three
+--db --sql "PRAGMA user_version=12" -- list
+--db --sql "PRAGMA user_version=20" -- init
+--db --sql "PRAGMA user_version=20" -- init --json
+--db --sql "PRAGMA user_version=20" -- init --force
+--db --sql "PRAGMA user_version=20" -- --no-db init
+--db --sql "PRAGMA user_version=20" -- create Three
+--db --sql "PRAGMA user_version=20" -- list
+# beads.db is no database, empty, or cut off
+--db --after --put .beads/beads.db=text -- init
+--db --after --put .beads/beads.db=text -- init --force
+--db --after --put .beads/beads.db=text -- create Three
+--db --after --put .beads/beads.db=text -- list
+--db --after --put .beads/beads.db=text -- config set a=b
+--db --after --put .beads/beads.db=text -- audit record --kind x
+--db --after --put .beads/beads.db=text -- history prune --keep 1
+--db --after --put .beads/beads.db=text -- agents --add --force
+--db --after --put .beads/beads.db=text -- sync --import-only
+--db --after --put .beads/beads.db=text -- sync --import-only --rebuild
+--db --after --put .beads/beads.db= -- init
+--db --after --put .beads/beads.db= -- init --force
+--db --after --put .beads/beads.db= -- create Three
+--db --after --put .beads/beads.db= -- list
+--db --after --put .beads/beads.db= -- config set a=b
+--db --after --put .beads/beads.db= -- audit record --kind x
+--db --after --put .beads/beads.db= -- history prune --keep 1
+--db --after --put .beads/beads.db= -- agents --add --force
+--db --after --put .beads/beads.db= -- sync --import-only
+--db --after --put .beads/beads.db= -- sync --import-only --rebuild
+--db --after --cut .beads/beads.db=99 -- init
+--db --after --cut .beads/beads.db=99 -- create Three
+--db --after --cut .beads/beads.db=99 -- list
+--db --after --cut .beads/beads.db=99 -- stats --json
+--db --after --cut .beads/beads.db=99 -- sync --import-only
+--db --after --cut .beads/beads.db=100 -- init
+--db --after --cut .beads/beads.db=100 -- create Three
+--db --after --cut .beads/beads.db=100 -- list
+--db --after --cut .beads/beads.db=100 -- stats --json
+--db --after --cut .beads/beads.db=100 -- sync --import-only
+--db --after --cut .beads/beads.db=2000 -- init
+--db --after --cut .beads/beads.db=2000 -- create Three
+--db --after --cut .beads/beads.db=2000 -- list
+--db --after --cut .beads/beads.db=2000 -- stats --json
+--db --after --cut .beads/beads.db=2000 -- sync --import-only
+--db --after --cut .beads/beads.db=4096 -- init
+--db --after --cut .beads/beads.db=4096 -- create Three
+--db --after --cut .beads/beads.db=4096 -- list
+--db --after --cut .beads/beads.db=4096 -- stats --json
+--db --after --cut .beads/beads.db=4096 -- sync --import-only
+--db --after --cut .beads/beads.db=4196 -- init
+--db --after --cut .beads/beads.db=4196 -- create Three
+--db --after --cut .beads/beads.db=4196 -- list
+--db --after --cut .beads/beads.db=4196 -- stats --json
+--db --after --cut .beads/beads.db=4196 -- sync --import-only
+--db --after --cut .beads/beads.db=61440 -- init
+--db --after --cut .beads/beads.db=61440 -- create Three
+--db --after --cut .beads/beads.db=61440 -- list
+--db --after --cut .beads/beads.db=61440 -- stats --json
+--db --after --cut .beads/beads.db=61440 -- sync --import-only
+--db --after --cut .beads/beads.db=160000 -- init
+--db --after --cut .beads/beads.db=160000 -- create Three
+--db --after --cut .beads/beads.db=160000 -- list
+--db --after --cut .beads/beads.db=160000 -- stats --json
+--db --after --cut .beads/beads.db=160000 -- sync --import-only
+--db --after --cut .beads/beads.db=319488 -- init
+--db --after --cut .beads/beads.db=319488 -- create Three
+--db --after --cut .beads/beads.db=319488 -- list
+--db --after --cut .beads/beads.db=319488 -- stats --json
+--db --after --cut .beads/beads.db=319488 -- sync --import-only
 @NOCOMMENTS --put '.beads/issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n{"id":"zz-3","title":"C","status":"closed","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","closed_at":"2026-01-02T03:04:05Z","close_reason":"Done"}\n'
 @NOCOMMENTS -- reopen zz-3 --reason Again
 @NOCOMMENTS -- reopen zz-3 --transition-comment y

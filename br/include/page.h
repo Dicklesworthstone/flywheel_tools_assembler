@@ -226,6 +226,7 @@ int64_t newdb_set_metadata(PAGER *pager, const DB *db, const uint8_t *key, uint6
 int64_t newdb_set_config(PAGER *pager, const DB *db, const uint8_t *key, uint64_t klen, const uint8_t *val, uint64_t vlen);
 int64_t newdb_serialize(PAGER *pager, STR *out);
 int64_t newdb_schema_version(const char *db_path, uint32_t *ver_out);
+int64_t newdb_merge_waits(const DB *db);                         /* 1 if a `sync --merge` was interrupted, 0, or -1 */
 int64_t newdb_seen_prefix(const STR *jsonl, STR *out);           /* the prefix of the first usable id in the file: 1, 0 if there is none, or NOT_MINE */
 int64_t newdb_bootstrap_prefix(const char *beads_dir, const STR *disk_jsonl, STR *out);
 const void *newdb_master_table(void);

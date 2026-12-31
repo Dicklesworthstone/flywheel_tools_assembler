@@ -3844,7 +3844,27 @@ FN(db_precheck)
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0                     // setup
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_CONFIG_DELETE      // it opens the storage
+    b.eq 1f
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #32                 // the DB's place is free until then
+    bl SYM(sys_statat)
+    cbnz x0, 1f
+    add x9, sp, #32
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #0170000
+    cmp w10, #0100000
+    b.ne 1f
     ldr x0, [x19, #SU_DB]
+    bl SYM(file_is_foreign)
+    cbnz x0, 05f
+1:  ldr x0, [x19, #SU_DB]
     add x1, sp, #32
     bl SYM(db_open)
     cbnz x0, 9f
@@ -3856,7 +3876,7 @@ FN(db_precheck)
     add x1, sp, #32
     bl SYM(write_ready)
     cbnz x0, 9f
-    mov x0, #0
+05: mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldr x19, [sp, #16]
@@ -5034,6 +5054,9 @@ FN(cmd_config_delete)
     // if both symlink error and missing DB!)
     ldr x9, [x19, #CD_ERR_CODE]
     cbnz x9, .ccd_not_mine
+    add x0, x19, #CD_SETUP
+    bl SYM(write_orphans_refused)
+    cbnz x0, .ccd_not_mine
     add x0, x19, #CD_SETUP
     ldr w9, [x19, #(CD_SETUP + SU_HAS_JSONL)]
     cbz w9, 401f

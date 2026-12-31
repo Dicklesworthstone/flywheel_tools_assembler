@@ -243,7 +243,12 @@ FN(br_main)
 3:  mov x0, x20
     b 9f
 8:  ldr x9, [x19, #CTX_FAULT]       // the command didn't come to its work, and for br neither
+    cbnz x9, 81f
+    cbz x21, 85f
+    bl SYM(refused_why)
+    ldr x9, [x19, #CTX_FAULT]
     cbz x9, 85f
+81:
     str xzr, [x19, #CTX_FAULT]
     str xzr, [x19, #CTX_OUT_LEN]
     ldp x10, x11, [x9, #FT_NOTE]

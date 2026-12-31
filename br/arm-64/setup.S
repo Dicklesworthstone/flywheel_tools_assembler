@@ -150,6 +150,7 @@
 #define SC_SIZE                 512
 
 BSS_SYM(g_setup_cfg, SC_SIZE, 4)
+BSS_SYM(g_opened, SU_SIZE, 4)         // SETUP: the first tracker that setup_open opened
 BSS_SYM(g_su_config, 8, 3)          // setup_config_fault: 1 for an import, 2
 
 TEXT
@@ -8661,6 +8662,16 @@ s_setup_open_impl:
     bl s_win_name
     cbz x0, .su_fail
 #endif
+    ADDR x9, SYM(g_opened)          // for refused_why. The first is the command's own
+    ldr x10, [x9, #SU_DB]
+    cbnz x10, 2f
+    mov x11, #0
+1:  ldr x10, [x19, x11]
+    str x10, [x9, x11]
+    add x11, x11, #8
+    cmp x11, #SU_SIZE
+    b.lo 1b
+2:
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     ldr x9, [x20, #SC_OVERRIDE_DIR]

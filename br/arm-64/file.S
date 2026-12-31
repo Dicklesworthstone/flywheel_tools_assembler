@@ -20,6 +20,7 @@
 #define FSF_DIR_UNWRITABLE  8
 #define FSF_AFTER_MAKES_DB  16
 #define FSF_SHARED          32
+#define FSF_OPENS_BIT       9       // 512: the caller opens the storage, also with a command that isn't among those
 
 #define REFUSE_KIND_DB       0
 #define REFUSE_KIND_CONFLICT 1
@@ -3385,6 +3386,15 @@ f_take_openers_ex:
     ldp x29, x30, [sp], #112
     ret
 
+// int64_t hold_own(void): 1 if a HOLD of this process has .write.lock: to ask for it again would wait for itself
+FN(hold_own)
+    ADDR x9, SYM(g_write_locks)
+    ldr x9, [x9]
+    cmp x9, #0
+    cset x0, gt
+    ret
+END(hold_own)
+
 // void hold_drop(HOLD *hold)
 // Releases and closes all open lock fds in reverse acquisition order. Idempotent.
 FN(hold_drop)
@@ -3419,6 +3429,10 @@ FN(hold_drop)
     tbnz x0, #63, 6f
     bl SYM(sys_close)
     str x20, [x19, #H_FD_WRITE]
+    ADDR x9, SYM(g_write_locks)
+    ldr x10, [x9]
+    sub x10, x10, #1
+    str x10, [x9]
 6:  str xzr, [x19, #H_HELD]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
@@ -3595,6 +3609,10 @@ f_hold_take_impl:
     ldr x9, [x21, #H_HELD]
     orr x9, x9, #HOLD_WRITE
     str x9, [x21, #H_HELD]
+    ADDR x9, SYM(g_write_locks)
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
 
     // ---- Step 2: .br-db-write-<hash>.lock (HOLD_DB)
 .Lht_db:
@@ -9341,6 +9359,8 @@ FN(file_setup_fault)
     // Classify command
     mov x0, x20
     bl SYM(setup_cmd_opens_storage)
+    ubfx x9, x22, #FSF_OPENS_BIT, #1
+    orr x0, x0, x9
     str x0, [sp, #312]              // opens_storage
     mov x0, x20
     bl SYM(setup_cmd_is_write)
@@ -11770,6 +11790,7 @@ FN(file_check_db_lock_err)
     ret
 END(file_check_db_lock_err)
 
+BSS_SYM(g_write_locks, 8, 3)        // how many HOLDs of this process have .write.lock
 // int64_t file_db_shut(const SETUP *setup, STR *out_msg): 1 with the words behind "Configuration error: " if beads.db is a plain file that can't be opened to be
 // written, else 0. br opens it so together with its locks, also for a command that then changes nothing. Asks only SU_DIR and SU_DB
 //   x19 setup  x20 out_msg  [sp, #32] stat

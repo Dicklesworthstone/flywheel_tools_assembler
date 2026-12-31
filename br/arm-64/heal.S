@@ -431,6 +431,12 @@ TEXT_LIT hl_dg_sc_nodb,    "Refusing no-DB mutation because pending sync-merge s
 TEXT_LIT hl_dg_unopen1,    "unable to open database file: '"
 TEXT_LIT hl_dg_unopen2,    "'"
 TEXT_LIT hl_dg_busy_wal,   "database is busy (recovery in progress). The WAL index (.beads/beads.db-shm) must be rebuilt before br can read the database. Run `br doctor migrate-schema recover`: it rebuilds the index, keeps the pre-recovery files under .beads/.br_recovery, and does not change issue data. If another br process is recovering the database right now, retry after it finishes."
+TEXT_LIT hl_dg_snap1,      "database is busy (snapshot conflict on pages: page "
+TEXT_LIT hl_dg_snap2,      " > snapshot db_size "
+TEXT_LIT hl_dg_snap3,      " (latest: "
+TEXT_LIT hl_dg_snap4,      "))"
+TEXT_LIT hl_newer1,        "Database schema version "
+TEXT_LIT hl_newer2,        " is newer than this br binary supports (19); refusing to modify or downgrade it"
 TEXT_LIT hl_dg_sr1,        "short read fetching committed page 1: got "
 TEXT_LIT hl_dg_srn,        "short read fetching page "
 TEXT_LIT hl_dg_got,        ": got "
@@ -1136,8 +1142,9 @@ hl_classify_cmd:
     b.lo 2f
     cmp x20, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
     b.ls .Lhcc_ign
-2:  cmp x20, #CMD_INIT
-    b.eq .Lhcc_ign
+2:  mov x21, #(HCF_NODB_WRITE | HCF_STORAGE_CMD)
+    cmp x20, #CMD_INIT
+    b.eq .Lhcc_store
     cmp x20, #CMD_VERSION
     b.eq .Lhcc_ign
     cmp x20, #CMD_SCHEMA
@@ -5997,7 +6004,26 @@ hl_vsch_check_master_tree:
 
     // Short read fetching page pgno!
     cbz x22, .Lvmt_diag
-    ldr x23, [x19, #DB_PAGE_SIZE]
+    ldr x24, [x19, #DB_PAGE_COUNT]
+    cmp x20, x24
+    b.ls 1f
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_snap1
+    mov x0, x20
+    bl SYM(out_u64)
+    HL_PUT hl_dg_snap2
+    mov x0, x24
+    bl SYM(out_u64)
+    HL_PUT hl_dg_snap3
+    mov x0, x24
+    bl SYM(out_u64)
+    HL_PUT hl_dg_snap4
+    mov x0, x25
+    mov x1, x22
+    bl SYM(out_taken)
+    b .Lvmt_diag
+1:  ldr x23, [x19, #DB_PAGE_SIZE]
     sub x9, x20, #1
     mul x9, x9, x23                 // start = (pgno - 1) * page_size
     ldr x10, [x19, #(DB_MAIN + 8)]  // main.n
@@ -9188,6 +9214,49 @@ hl_repair_loose_ns:
     b SYM(commit_tighten_ns)
 9:  ret
 
+// hl_newer_loose(x0=HL_CTX *hl) -> 1 if modes would have to be tightened beside a schema that is newer than br's. It refuses then, and the
+// error is kept (behind the locks: the caller has asked for them, or they are asked for here)
+.p2align 2
+hl_newer_loose:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: STR
+    mov x19, x0
+    ldr x9, [x19, #HL_LOOSE_NS]
+    cbz x9, 8f
+    ldr x20, [x19, #HL_HDR_VER]
+    cmp x20, #HL_SCHEMA_VER
+    b.hi 1f
+    ldr x20, [x19, #HL_EFF_VER]
+    cmp x20, #HL_SCHEMA_VER
+    b.ls 8f
+1:  ldr x0, [x19, #HL_SU]
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, 7f
+    ADDR x9, SYM(g_ctx)
+    ldr x21, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_newer1
+    mov x0, x20
+    bl SYM(out_u64)
+    HL_PUT hl_newer2
+    mov x0, x21
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_config)
+    mov x1, x21
+    bl SYM(fault_keep)
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // hl_said_nodb(x0=HL_CTX *hl): the same behind an error with --no-db, if one was kept: br does it before it looks
 .p2align 2
 hl_said_nodb:
@@ -10856,6 +10925,9 @@ FN(heal_startup)
     cbz x9, 2f
     // Under --no-db, br inspects the DB read-only under the lock first: if the WAL is unindexed (no valid SHM index),
     // br refuses with SYNC_CONFLICT ("unable to open database file" when SHM absent, or "database is busy (recovery in progress)" when SHM stale/blank)!
+    mov x0, x21
+    bl hl_newer_loose
+    cbnz x0, .Lhs_nm
     ldr x9, [x21, #HL_WAL_UNINDEXED]
     cbz x9, 11f
     mov x0, x21
@@ -10892,7 +10964,11 @@ FN(heal_startup)
 
 2:  // ---- Branch 2: !no_db && HP_NO_UPGRADE (schema > 19, hdr>=19 with WAL<19, or loose ns) ----
     cmp x2, #HP_NO_UPGRADE
+    b.eq 201f
+    ldr x9, [x21, #HL_CMD_ID]
+    cmp x9, #CMD_INIT               // it never heals one
     b.ne 3f
+201:
     mov x0, x19
     bl SYM(refused_elsewhere)       // br warns only, and answers from the tracker that the id leads to
     cbnz x0, .Lhs_nm
@@ -10939,6 +11015,12 @@ FN(heal_startup)
     cbnz x0, .Lhs_nm
     ldr x9, [x21, #HL_LOOSE_NS]
     cbz x9, 22f
+    ldr x9, [x21, #HL_HDR_VER]
+    ldr x10, [x21, #HL_EFF_VER]
+    cmp x9, x10
+    csel x9, x9, x10, hi
+    cmp x9, #HL_SCHEMA_VER
+    b.hi 22f                        // it tightens nothing beside a newer one
     mov x0, x21
     bl hl_repair_loose_ns
 22: // each command that changes nothing says first that it could not look for a pending merge
@@ -10947,7 +11029,10 @@ FN(heal_startup)
     b.ne 23f
     mov x0, x21
     bl hl_emit_pm_unknown_notice
-23: ADDR x0, hl_no_upg_ctx
+23: mov x0, x21
+    bl hl_newer_loose
+    cbnz x0, .Lhs_nm
+    ADDR x0, hl_no_upg_ctx
     mov x1, #hl_no_upg_ctx_len
     ldr x2, [x21, #HL_EFF_VER]
     bl hl_emit_schema_mismatch_fault

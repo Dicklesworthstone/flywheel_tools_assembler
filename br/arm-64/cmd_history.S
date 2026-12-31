@@ -6381,6 +6381,10 @@ hs_take_write_locks:
 #endif
     cmp w10, #1
     b.ne .htwl_not_mine
+    mov w9, #1
+    str w9, [x19, #(HX_SETUP + SU_HAS_DB)]
+    add x0, x19, #HX_SETUP
+    bl SYM(refused_of)
     add x0, x19, #HX_SETUP
     add x1, sp, #48
     bl SYM(file_db_shut)            // br opens it to write together with the locks: its words come behind them

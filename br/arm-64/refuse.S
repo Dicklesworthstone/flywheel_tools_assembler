@@ -53,6 +53,9 @@ TEXT_LIT rf_s_wt2,       "). Read-only command will proceed with automatic sync 
 // (terminated by 255). Flag-conditional commands (sync, epic close-eligible, orphans, agents) and
 // doctor (exempt) are handled explicitly in open_refused_disposition().
 .p2align 2
+rf_never_open:
+    .byte CMD_INIT, CMD_CONFIG_SET, CMD_CONFIG_EDIT, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE
+    .byte CMD_AUDIT_RECORD, CMD_AUDIT_COORDINATION, CMD_AUDIT_LABEL, CMD_AGENTS, 255
 rf_mut_cmds:
     .byte CMD_CLOSE, CMD_CREATE, CMD_DEFER, CMD_DELETE, CMD_INIT
     .byte CMD_Q, CMD_REOPEN, CMD_UNDEFER, CMD_UPDATE
@@ -274,6 +277,66 @@ FN(open_refused_disposition)
     ldp x29, x30, [sp], #64
     ret
 END(open_refused_disposition)
+
+// int64_t line_never_opens(void): 1 if this command changes something and never opens the storage as the others do: br looks for a pending merge before it, and that is all.
+// (init opens it without a recovery)
+FN(line_never_opens)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    ADDR x9, rf_never_open
+1:  ldrb w10, [x9], #1
+    cmp w10, #255
+    b.eq 2f
+    cmp x10, x0
+    b.ne 1b
+    mov x0, #1
+    b 9f
+2:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+END(line_never_opens)
+
+// void refused_of(const SETUP *setup): a command that doesn't come through setup_open says which tracker refused_why has to look at
+FN(refused_of)
+    ADDR x9, SYM(g_opened)
+    mov x11, #0
+1:  ldr x10, [x0, x11]
+    str x10, [x9, x11]
+    add x11, x11, #8
+    cmp x11, #SU_SIZE
+    b.lo 1b
+    ret
+END(refused_of)
+
+// void refused_why(void): behind a changing command that gave up without an error of its own. Before each of them br looks whether a merge is pending, so if
+// that is what is wrong, or if it can't look, those words are kept (fault_keep), and it is no gap
+FN(refused_why)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ADDR x19, SYM(g_opened)
+    ldr x9, [x19, #SU_DB]
+    cbz x9, 9f
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 9f
+    bl SYM(open_refused_disposition)
+    cmp x0, #RF_DISP_REFUSE
+    b.ne 9f
+    bl SYM(hold_own)
+    mov x20, x0                     // DMG_LOCKED
+    bl SYM(setup_no_db)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    ubfx x9, x9, #1, #1             // F_NO_DB
+    orr x0, x0, x9
+    orr x1, x20, x0, lsl #1         // DMG_NO_DB
+    mov x0, x19
+    bl SYM(damage_open_failed)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(refused_why)
 
 // rf_append_notice(x0 = const uint8_t *p, x1 = uint64_t n):
 // Appends p[0..n] to main.S's g_notice STR (preserving any prior notice bytes).

@@ -596,6 +596,8 @@ int64_t write_dirty(SETUP *setup, const ISSUE *const *changed, uint64_t count, I
 int64_t write_makes_db(SETUP *setup);                            /* setup_open calls it. Before the locks: makes the database of issues.jsonl, or takes over a file that has changed, as br does. 0 or NOT_MINE */
 int64_t write_af_note(const SETUP *setup, const STR *err);       /* formats AUTO_FLUSH_FAILED warning for `err` and appends to CTX_NOTE; 0 or NOT_MINE */
 int64_t write_make_empty_db(SETUP *setup);                       /* creates empty cookie-61 schema-19 DB under HOLD_TWO|HOLD_OPENERS_EX (+ .sync.lock if write); 0 or -1 */
+int64_t write_orphans_refused(SETUP *setup);                     /* 0, or NOT_MINE where br makes no new database beside the leftovers of a lost one */
+int64_t write_orphans_aside(const SETUP *setup);                 /* commit.S: before a commit where no database is: keeps the engine's leftovers */
 void    write_prep_orphan_rebuild(const SETUP *setup);           /* sets g_keep = KEEP_REBUILT when !SU_HAS_DB && SU_HAS_JSONL and orphan sidecars exist */
 int64_t write_stage_rebuilt_db(const SETUP *setup, const char *dst_path); /* builds schema-19 DB from issues.jsonl into dst_path (0600); 0 or -1 */
 int64_t write_one(SETUP *setup, ISSUE *issue, int64_t (*change)(ISSUE *, CHANGE *, void *), void *more);   /* the five steps above around one change of one issue */
@@ -873,6 +875,10 @@ SETUP *open_tracker(void);                                       /* whose databa
 
 /* damage.S, refuse.S: br's words for a database that can't be opened, or that is found damaged later. Those that end with _err put them out and
    return NOT_MINE, with the status kept for main.S (fault_keep) */
+int64_t line_never_opens(void);                                  /* refuse.S: 1 for a changing command that never opens the storage as others do */
+void    refused_of(const SETUP *setup);                          /* refuse.S: the tracker that refused_why looks at, for a command that opens it by itself */
+void    refused_why(void);                                       /* refuse.S: behind a changing command that gave up without an error: keeps br's, if the database is why */
+int64_t hold_own(void);                                          /* file.S: 1 if this process holds .write.lock through a HOLD */
 int64_t damage_open_failed(SETUP *setup, uint64_t flags);        /* behind a db_open or store_ready that failed: finds out why */
 int64_t damage_btree_page_err(const DB *db, uint32_t page, uint64_t is_index);
 int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   /* walks the whole tree for the first fault */

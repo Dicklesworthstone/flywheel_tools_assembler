@@ -19,10 +19,10 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --tty COLUMNS        both on a terminal with so many columns: answer and complaint come as one text, with its colors
   --env NAME=VALUE     HERE in a value is the tracker's folder; --env NAME: not set
   --put PATH=TEXT (HERE/ in it is the tracker's folder, too), --link PATH=TARGET, --hard PATH=NAME (a second name for the file PATH), --held PATH (somebody else has the lock on this
-                       file all the time), --mode PATH=755 (a folder), --gone PATH (it isn't there any more): something else in the
+                       file all the time), --mode PATH=755 (a folder), --gone PATH (it isn't there any more), --cut PATH=BYTES (only so many are left): something else in the
                        tracker's folder.
   --copied             the tracker's folder is a copy (--db): what br's engine notes beside the database names another file
-  --after              what stands behind it of these six is put there last, when br has made the database, and in the place of what is there;
+  --after              what stands behind it of these seven is put there last, when br has made the database, and in the place of what is there;
                        --mode then changes a file, too
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
   --git 'DATE WORDS'   runs git with these words in the tracker's folder, as somebody at this date
@@ -85,7 +85,7 @@ FRAME = re.compile(r"(?:\x1b\[32m)?[\u2800-\u28ff](?:\x1b\[0m)? (?:(?!\x1b\[2K).
 VERBOSE, LOG = {"-v", "-vv", "-vvv", "--verbose"}, re.compile(r"^\s*NOW\s+(?:TRACE|DEBUG|INFO|WARN) .*\n", re.M)     # who asks br for its log gets it, and from the port none
 UNORDERED = ("blocked_issues_cache", "dirty_issues", "child_counters")
 ESCAPE, ESCAPES = re.compile(r"\\([nrt\\])"), {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--git")
+WITH_VALUE = ("--tty", "--jsonl", "--add", "--swap", "--later", "--later-add", "--sql", "--lost", "--br", "--env", "--put", "--link", "--hard", "--held", "--mode", "--gone", "--cut", "--git")
 
 
 def wrong(text):
@@ -107,6 +107,8 @@ def tables_of(file, mask):
         return {"(a folder)": sorted(p.name for p in file.iterdir())}
     if file.is_file() and os.access(file, os.R_OK) and (head := file.read_bytes()[:16]) and head != b"SQLite format 3\0":
         return {"(no database)": [f"{file.stat().st_size} bytes, {hashlib.sha256(file.read_bytes()).hexdigest()}"]}
+    if head and file.stat().st_size < 4096 * int.from_bytes(file.read_bytes()[28:32], "big"):       # cut off: SQLite can't read its tables
+        return {"(cut off)": [f"{file.stat().st_size} bytes"]}
     con, alone = sqlite3.connect(file), {}
     try:
         sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
@@ -283,6 +285,8 @@ def compare(port, words, base):
                 link = to.with_name("link.new")
                 link.symlink_to(what)
                 os.replace(link, to)
+            elif kind == "--cut":
+                os.truncate(to, int(what))
             elif kind == "--hard":
                 (place / what).hardlink_to(to)
             elif kind == "--held":
@@ -324,6 +328,7 @@ def compare(port, words, base):
         for words_first in first:
             subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
         said[side], plan = [], "PLAN"
+        lonely = [] if (place / ".beads/beads.db").exists() else [p.name for p in (place / ".beads").glob("beads.db*")]
         own.clear()
         for run in runs:
             identities()
@@ -340,13 +345,14 @@ def compare(port, words, base):
             lock.close()
         beads = place / ".beads"
         read = lambda f: text_of(beads / f, mask)
+        aside = sorted(n for p in beads.glob(".br_recovery/*") if (n := STAMP.sub("PID", p.name)).split(".PID")[0] in lonely)     # what a database that is gone left behind
         shut = {}
         for top, folders, plain in os.walk(place):                              # what nobody may read or write: its mode is told, and then it is read
             for p in (pathlib.Path(top, name) for name in (*folders, *plain)):
                 if not p.is_symlink() and (rights := p.stat().st_mode & 0o7777) & 0o600 != 0o600:
                     shut[STAMP.sub("STAMP", str(p.relative_to(place)))] = f"{rights:o}"
                     p.chmod(rights | (0o700 if p.is_dir() else 0o600))
-        left[side] = {"rights": shut, "files": sorted(STAMP.sub("PID", p.name) for p in (beads.iterdir() if beads.is_dir() else ()) if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"),
+        left[side] = {"rights": shut, "files": sorted(STAMP.sub("PID", p.name) for p in (beads.iterdir() if beads.is_dir() else ()) if not ENGINE.search(p.name)), "issues.jsonl": read("issues.jsonl"), "aside": aside,
                       **{f: read(f) for f in TEXTS}, "db": tables_of(beads / "beads.db", mask), "more": {}}
         others = {}
         for p in sorted(place.rglob("*")):                                      # other databases, and the trackers in other folders
@@ -375,7 +381,7 @@ def compare(port, words, base):
     for run, a, b in zip(runs, said["br"], said["port"]):
         if a != b and not a_minute_later(a, b):
             out += [f"answer of {shlex.join(run)}", *apart(a, b)]
-    for what in ("rights", "files", "issues.jsonl", *TEXTS):
+    for what in ("rights", "files", "aside", "issues.jsonl", *TEXTS):
         a, b = left["br"][what], left["port"][what]
         if a != b:
             out += [what, *apart(a, b)]

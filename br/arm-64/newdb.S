@@ -1839,84 +1839,6 @@ nd_is_readable_setup:
     ldp x29, x30, [sp], #112
     ret
 
-// nd_quarantine_sidecars(x0=db_p, x1=db_n, x2=dir_p, x3=dir_n)
-.p2align 2
-nd_quarantine_sidecars:
-    // Frame: 96 saved + 64 STR locals + STAT_STRUCT (144) = 304 bytes
-    sub sp, sp, #304
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    stp x27, x28, [sp, #80]
-    mov x19, x0                     // db_p
-    mov x20, x1                     // db_n
-    mov x21, x2                     // dir_p
-    mov x22, x3                     // dir_n
-    // If db_path already exists (lstat == 0), do nothing
-    mov x0, #AT_FDCWD
-    mov x1, x19
-    add x2, sp, #160                // stat buf
-    bl SYM(sys_statat)
-    cbz x0, 95f
-    ADDR x23, nd_sidecar_sufs
-    mov x24, #0                     // made_rec_dir = 0
-1:  ldr x25, [x23], #8              // suf cstr
-    cbz x25, 95f
-    mov x0, x19
-    mov x1, x20
-    mov x2, x25
-    add x3, sp, #96                 // src STR
-    bl nd_join_cstr
-    mov x26, x0                     // src cstr
-    mov x0, #AT_FDCWD
-    mov x1, x26
-    add x2, sp, #160
-    bl SYM(sys_statat)
-    cbnz x0, 1b
-    add x2, sp, #160
-    ND_LOAD_MODE w9, x2
-    and w9, w9, #S_IFMT
-    cmp w9, #S_IFREG
-    b.ne 1b
-    cbnz x24, 2f
-    // Create <dir>/.br_recovery
-    mov x0, x21
-    mov x1, x22
-    ADDR x2, nd_f_br_recovery
-    add x3, sp, #112                // rec_dir STR
-    bl nd_join_path
-    mov x1, #0777
-    bl SYM(sys_mkdir)
-    mov x24, #1
-2:  // dest = rec_dir + "/beads.db" + suf + ".orphaned-sidecar"
-    ldp x0, x1, [sp, #112]
-    ADDR x2, nd_f_beads_db
-    add x3, sp, #128
-    bl nd_join_path
-    ldp x0, x1, [sp, #128]
-    mov x2, x25
-    add x3, sp, #128
-    bl nd_join_cstr
-    ldp x0, x1, [sp, #128]
-    ADDR x2, nd_suf_orphaned
-    add x3, sp, #144
-    bl nd_join_cstr
-    mov x1, x0                      // dest
-    mov x0, x26                     // src
-    bl SYM(sys_rename)
-    b 1b
-95: ldp x27, x28, [sp, #80]
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #304
-    ret
-
 // nd_discover_existing_dir(x0=env_beads_or_0, x1=cwd_p, x2=cwd_n, x3=STR *out) -> x0 (1 found, 0 not)
 .p2align 2
 nd_discover_existing_dir:
@@ -2406,6 +2328,102 @@ nd_db_is_here:
     ldp x29, x30, [sp], #64
     ret
 
+// int64_t newdb_merge_waits(const DB *db): 1 if its metadata has a row of an interrupted `sync --merge`, 0 if not, -1 if that can't be read
+//   x19 db  x20 pager
+FN(newdb_merge_waits)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x0, x19
+    mov x1, x20
+    bl SYM(pager_open)
+    tbnz x0, #63, 8f
+    mov x0, x20
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, nd_mk_merge_v2
+    mov x3, #nd_mk_merge_v2_len
+    bl L_nd_find_kv_rowid
+    tbnz x0, #63, 8f
+    cbnz x0, 7f
+    mov x0, x20
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, nd_mk_merge_v1
+    mov x3, #nd_mk_merge_v1_len
+    bl L_nd_find_kv_rowid
+    tbnz x0, #63, 8f
+    cbz x0, 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #-1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(newdb_merge_waits)
+
+// nd_gate(x0 = SETUP * with folder and database, x1 = DB *, x2 = --force) -> 0 if br comes to init itself: it looks at the tracker of this folder first, as
+// before each command that changes something, for its schema and for a pending merge. Else NOT_MINE, with br's error kept or not
+//   x19 setup  x20 db
+.p2align 2
+nd_gate:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov w21, w2
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    cbnz x0, 8f                     // there is none
+    add x9, sp, #64
+    ND_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    NUMBER w11, S_IFREG
+    cmp w10, w11
+    b.ne 7f
+    mov w9, #1
+    str w9, [x19, #SU_HAS_DB]
+    ldr x0, [x19, #SU_DB]
+    bl SYM(file_is_foreign)
+    cbz x0, 1f
+    cbz w21, 8f                     // no database at all: it has no merge
+    b 5f                            // but --force opens it
+1:  mov x0, x19
+    mov x1, #1
+    bl SYM(heal_startup)            // schemas
+    cbnz x0, 7f
+    ldr x0, [x19, #SU_DB]
+    mov x1, x20
+    bl SYM(db_open)
+    cbnz x0, 5f
+    mov x0, x20
+    bl SYM(newdb_merge_waits)
+    cbz x0, 8f
+5:  bl SYM(setup_no_db)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    ubfx x9, x9, #1, #1             // F_NO_DB
+    orr x0, x0, x9
+    lsl x1, x0, #1                  // DMG_NO_DB
+    mov x0, x19
+    bl SYM(damage_open_failed)
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  str wzr, [x19, #SU_HAS_DB]
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
 // ============================================================================
 // `cmd_init(void)` — full `br init` command handler (S33.1..S33.3, S50.2)
 // ============================================================================
@@ -2669,7 +2687,7 @@ FN(cmd_init)
     ldr x0, [x19, #IC_DB_PATH]
     add x1, sp, #144
     bl SYM(newdb_schema_version)
-    tbnz x0, #63, 345f              // corrupt header -> let damage_open_failed diagnose & emit SYNC_CONFLICT!
+    tbnz x0, #63, 39f               // corrupt header
     ldr w20, [sp, #144]             // ver
     cmp w20, #ND_SCHEMA_VER
     b.eq 34f
@@ -2680,40 +2698,28 @@ FN(cmd_init)
     ldr x0, [x19, #IC_DB_PATH]
     add x1, x19, #IC_DB
     bl SYM(db_open)
-    cbnz x0, 345f
+    cbnz x0, 39f
     add x0, x19, #IC_DB
     bl SYM(db_witness_fits)
-    cbnz x0, .Lci_notmine
+    cbnz x0, 39f
     add x0, x19, #IC_DB
     add x1, x19, #IC_PAGER
     bl SYM(pager_open)
-    tbnz x0, #63, .Lci_notmine
+    tbnz x0, #63, 39f
     add x0, x19, #IC_PAGER
     ldr w1, [x19, #(IC_DB + DB_ROOT_METADATA)]
     ADDR x2, nd_mk_merge_v2
     mov x3, #nd_mk_merge_v2_len
     bl L_nd_find_kv_rowid
-    cbnz x0, 345f                   // found (>0) -> let damage_open_failed emit exact SYNC_CONFLICT!
+    cbnz x0, 39f                    // found (>0) or error (<0)
     add x0, x19, #IC_PAGER
     ldr w1, [x19, #(IC_DB + DB_ROOT_METADATA)]
     ADDR x2, nd_mk_merge_v1
     mov x3, #nd_mk_merge_v1_len
     bl L_nd_find_kv_rowid
     cbz x0, 40f
-345: // Diagnose corrupt header or pending sync-merge via damage_open_failed (takes HOLD_TWO only if diagnosed!)
-    add x0, x19, #IC_LOCK_SETUP
-    mov x1, #SU_SIZE
-    bl nd_memzero
-    ldp x9, x10, [x19, #IC_TARGET]
-    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DIR)]
-    ldp x9, x10, [x19, #IC_DB_PATH]
-    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
-    mov w9, #1
-    str w9, [x19, #(IC_LOCK_SETUP + SU_HAS_DB)]
-    add x0, x19, #IC_LOCK_SETUP
-    mov x1, #0
-    bl SYM(damage_open_failed)
-    b .Lci_notmine
+39: mov w9, #-1                     // not ported, unless br refuses before it comes there
+    str w9, [sp, #148]
 
 40: // 5. Discover existing workspace and acquire startup locks (HOLD_TWO) if setup is readable
     ldr x0, [sp, #152]              // env_beads_cstr
@@ -2760,6 +2766,14 @@ FN(cmd_init)
     cmp w9, #1
     b.eq .Lci_notmine
     add x0, x19, #IC_LOCK_SETUP
+    add x1, x19, #IC_DB
+    ldr w2, [x19, #IC_FORCE]
+    bl nd_gate
+    cbnz x0, .Lci_notmine
+    ldr w9, [sp, #148]
+    cmn w9, #1
+    b.eq .Lci_notmine
+    add x0, x19, #IC_LOCK_SETUP
     mov x1, #HOLD_TWO
     add x2, x19, #IC_HOLD
     bl SYM(hold_take)
@@ -2767,6 +2781,8 @@ FN(cmd_init)
     cbnz x0, .Lci_ret               // hold_take emitted br's lock error
     mov w9, #1
     str w9, [x19, #IC_HAVE_HOLD]
+    ldr x0, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    bl SYM(commit_tighten_ns)
     add x0, x19, #IC_LOCK_SETUP
     add x1, sp, #96
     bl SYM(file_db_shut)
@@ -2791,7 +2807,10 @@ FN(cmd_init)
     // Exists and is not a directory -> IO_ERROR("File exists (os error 17)")
     mov x0, #-E_EXIST
     b .Lci_io_err
-51: mov w9, #1
+51: ldr w9, [sp, #148]
+    cmn w9, #1
+    b.eq .Lci_notmine
+    mov w9, #1
     str w9, [x19, #IC_DIR_EXISTED]
     ldr x0, [x19, #IC_DB_PATH]
     add x1, sp, #256
@@ -2870,10 +2889,11 @@ FN(cmd_init)
 61: ldr x0, [x19, #IC_DB_PATH]
     bl SYM(file_folders)
     cbnz x0, .Lci_io_err
-    ldp x0, x1, [x19, #IC_DB_PATH]
-    add x9, x19, #IC_CACHE
-    ldp x2, x3, [x9]
-    bl nd_quarantine_sidecars
+    ldp x9, x10, [x19, #IC_DB_PATH]
+    stp x9, x10, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    add x0, x19, #IC_LOCK_SETUP     // only its database is asked
+    bl SYM(file_quarantine_orphans)
+    cbnz x0, .Lci_notmine
     add x0, x19, #IC_PAGER
     add x1, x19, #IC_DB
     ldp x2, x3, [x19, #IC_PREFIX]
@@ -3179,8 +3199,6 @@ nd_f_config_yaml:    .asciz "config.yaml"
 nd_f_metadata_json:  .asciz "metadata.json"
 nd_f_gitignore:      .asciz ".gitignore"
 nd_f_issues_jsonl:   .asciz "issues.jsonl"
-nd_f_br_recovery:    .asciz ".br_recovery"
-nd_suf_orphaned:     .asciz ".orphaned-sidecar"
 
 nd_env_beads_dir:    .asciz "BEADS_DIR="
 nd_env_rust_log:     .asciz "RUST_LOG="
@@ -3199,16 +3217,6 @@ nd_ek_found:           .asciz "found"
 nd_ek_wrapper_ctx:     .asciz "wrapper_context"
 TEXT_LIT nd_no_upgrade_ctx, "this command does not upgrade the tracker database; run `br doctor migrate-schema heal` (backs up the database, then migrates or rebuilds it from issues.jsonl, keeping database-only issues), or review `br doctor migrate-schema plan` first"
 TEXT_LIT nd_sm_mid, ": Schema version mismatch: expected 19, found "
-
-// Sidecar suffixes for nd_quarantine_sidecars
-nd_sc_0: .asciz "-wal"
-nd_sc_1: .asciz "-shm"
-nd_sc_2: .asciz "-journal"
-nd_sc_3: .asciz "-wal-cert"
-nd_sc_4: .asciz "-wal-cert-head"
-nd_sc_5: .asciz "-fsqlite-ns-gate"
-nd_sc_6: .asciz "-fsqlite-ns-use"
-nd_sc_7: .asciz ".fsqlite-migration-state"
 
 // Schema-19 witness & init metadata/config keys
 TEXT_LIT nd_mk_witness,      "runtime_schema_witness_v1"
@@ -3325,8 +3333,6 @@ nd_rich_steps:                      // where INIT_CTX says what happened, and th
     .quad IC_GIT_CR, nd_r_s_git, nd_r_s_git_len
     .quad IC_JSONL_CR, nd_r_s_jl, nd_r_s_jl_len
     .quad 0
-nd_sidecar_sufs:
-    .quad nd_sc_0, nd_sc_1, nd_sc_2, nd_sc_3, nd_sc_4, nd_sc_5, nd_sc_6, nd_sc_7, 0
 
 .p2align 3
 nd_init_meta_table:

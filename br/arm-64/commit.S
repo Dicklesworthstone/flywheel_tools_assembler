@@ -1363,6 +1363,9 @@ c_commit:
     add x2, sp, #PC_ENGINE
     bl c_engine
     cbnz x0, .Lpc_locked
+    mov x0, x20
+    bl SYM(write_orphans_aside)
+    cbnz x0, .Lpc_inval
 
     // Target mode (sqlwrite.rt::kept_mode)
     mov x0, x22

@@ -14225,6 +14225,9 @@ mg_run_reconcile:
     cbnz w10, 12f
     mov x9, #1
     str x9, [x20, #RC_IS_ALONE]
+    add x0, x19, #MC_SETUP
+    bl SYM(write_orphans_refused)
+    cbnz x0, .Lmrr_nm
 
 12: // Check FSQLITE_TRUSTED_UNIX_* env var (fetched_rec_shared)
     bl mg_is_shared_env

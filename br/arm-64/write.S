@@ -2869,6 +2869,67 @@ FN(write_prep_orphan_rebuild)
     ret
 END(write_prep_orphan_rebuild)
 
+// int64_t write_orphans_refused(SETUP *setup): before a command that makes a database where none is takes its locks: 0, or NOT_MINE where br refuses, since what
+// lies beside the missing one may hold unsaved work. br's error is kept then
+FN(write_orphans_refused)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 8f
+    bl w_check_orphans_ok
+    cbz x0, 8f
+    bl SYM(line_cmd_id)
+    mov x1, x0
+    mov x0, x19
+    ADDR x9, SYM(g_ctx)
+    ldr x2, [x9, #CTX_FLAGS]
+    mov x3, #(16 | 512)             // as behind write_makes_db, and it opens the storage
+    bl SYM(file_setup_fault)
+    mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(write_orphans_refused)
+
+// int64_t write_orphans_aside(const SETUP *setup): commit.S asks before its first change. Where no database is, but files of the engine are, they go to
+// .br_recovery: with a JSONL file together with the commit (KEEP_REBUILT), without one at once. 0, or -1 if they can't
+FN(write_orphans_aside)
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x9, SYM(g_keep)
+    ldr x9, [x9]
+    cbnz x9, 8f                     // the command has said what becomes of them
+    mov x0, #AT_FDCWD
+    ldr x1, [x19, #SU_DB]
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.ne 8f
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbnz w9, 1f
+    mov x0, x19
+    bl SYM(file_quarantine_orphans)
+    b 9f
+1:  mov x0, x19
+    bl w_has_orphan
+    cbz x0, 8f
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+END(write_orphans_aside)
+
 // int64_t write_stage_rebuilt_db(const SETUP *setup, const char *dst_path):
 // Builds an empty schema-19 SQLite DB in memory (matching br's fresh DB before JSONL import)
 // and writes it to dst_path (mode 0600) via commit_write_file (used for .br_recovery/<db>.<stamp>.rebuild-failed

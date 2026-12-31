@@ -13305,6 +13305,13 @@ FN(import_jsonl_to_db)
     cbnz x0, .Lijd_drop_nm
     b .Lijd_commit
 103:
+    tbz x21, #1, 104f               // IMPF_REBUILD puts a file of 0 bytes aside, and what lies beside it
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 104f
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+104:
     ldr x24, [x25, #24]
     cbz x24, .Lijd_commit
     ldr x9, [x24, #IR_FLAGS]
@@ -14734,7 +14741,19 @@ FN(cmd_sync_import)
     cbnz x0, .Lcsi_nodb
 
     // ---- DB path:
-    ldr x0, [x22, #32]
+    ldr w9, [x20, #SU_HAS_DB]
+    cbz w9, 17f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x28, x0
+    ldr x0, [x20, #SU_DB]
+    mov x1, x28
+    bl SYM(db_open)
+    cbnz x0, 17f                    // judged below
+    mov x0, x28
+    bl SYM(newdb_merge_waits)
+    cbnz x0, .Lcsi_nm               // before the lock of issues.jsonl, which leaves a file
+17: ldr x0, [x22, #32]
     bl imp_parse_orphan_mode
     mov x27, x0                     // orphan_mode
     mov x0, x22
