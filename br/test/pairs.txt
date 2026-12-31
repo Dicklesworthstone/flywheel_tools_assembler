@@ -9401,3 +9401,193 @@
 --put 'sub/.beads/config.yaml=issue_prefix: su\n' --env BEADS_DIR=sub/.beads --put 'sub/.beads/redirect=../..\n' -- config set color y
 --put '.beads/redirect=no/such/folder\n' -- config set x y
 --put '.beads/redirect=no/such/folder\n' -- config set issue_prefix y --json
+# init --db: ./.beads all the same, and the locks beside what --db names
+--no-jsonl -- --db .beads/sub/x.db init --json
+--no-jsonl -- --db .beads/sub/x.db init --force
+--no-jsonl -- --db sub/x.db init --json
+--no-jsonl -- --db sub/x.db init --force
+--no-jsonl -- --db sub/.beads/x.db init --json
+--no-jsonl -- --db sub/.beads/x.db init --force
+--no-jsonl -- --db x.db init
+--no-jsonl -- --db x.db init --json
+--no-jsonl -- --db x.db init --force
+--no-jsonl -- --db none/none/z.db init
+--no-jsonl -- --db none/none/z.db init --json
+--no-jsonl -- --db none/none/z.db init --force
+--db -- --db x.db init
+--db -- --db none/x.db init --json
+--no-jsonl --put 'x.db=no database' -- --db x.db init
+--no-jsonl --put 'x.db=no database' -- --db x.db init --force
+# a damaged table or index of another tracker, that routes.jsonl leads to
+@abr --db --put '.beads/routes.jsonl={"prefix":"ea-","path":"e1"}\n{"prefix":"zz-","path":"."}\n' --put 'e1/.beads/issues.jsonl={"id":"ea-1","title":"T ea-1","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","labels":["b","a"],"comments":[{"id":1,"issue_id":"ea-1","author":"bob","text":"hi","created_at":"2026-01-02T03:04:05Z"}]}\n{"id":"ea-2","title":"T ea-2","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","dependencies":[{"issue_id":"ea-2","depends_on_id":"ea-1","type":"blocks","created_at":"2026-01-02T03:04:05Z"}]}\n{"id":"ea-3","title":"T ea-3","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --br 'show ea-1' --br 'comments add zz-1 --message Own --no-auto-flush'
+@abr --hurt e1/.beads/beads.db=blocked_issues_cache -- audit log ea-1
+@abr --hurt e1/.beads/beads.db=blocked_issues_cache -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=blocked_issues_cache -- dep add ea-3 ea-1
+@abr --hurt e1/.beads/beads.db=blocked_issues_cache -- dep tree ea-2
+@abr --hurt e1/.beads/beads.db=blocked_issues_cache -- label list ea-1
+@abr --hurt e1/.beads/beads.db=blocked_issues_cache -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=comments -- audit log ea-1
+@abr --hurt e1/.beads/beads.db=comments -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=comments -- dep add ea-3 ea-1
+@abr --hurt e1/.beads/beads.db=comments -- dep tree ea-2
+@abr --hurt e1/.beads/beads.db=comments -- label list ea-1
+@abr --hurt e1/.beads/beads.db=comments -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=config -- audit log ea-1
+@abr --hurt e1/.beads/beads.db=config -- defer ea-1 --until 2027-01-01
+@abr --hurt e1/.beads/beads.db=config -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=config -- label remove ea-1 a
+@abr --hurt e1/.beads/beads.db=config -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=dependencies -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=dependencies -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=dependencies -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=dependencies -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=dependencies -- lint ea-1
+@abr --hurt e1/.beads/beads.db=dependencies -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=dirty_issues -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=dirty_issues -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=dirty_issues -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=dirty_issues -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=dirty_issues -- lint ea-1
+@abr --hurt e1/.beads/beads.db=dirty_issues -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=events -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=events -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=events -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=events -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=events -- lint ea-1
+@abr --hurt e1/.beads/beads.db=events -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=export_hashes -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=export_hashes -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=export_hashes -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=export_hashes -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=export_hashes -- lint ea-1
+@abr --hurt e1/.beads/beads.db=export_hashes -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=idx_comments_issue -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=idx_comments_issue -- dep add ea-3 ea-1
+@abr --hurt e1/.beads/beads.db=idx_comments_issue -- dep tree ea-2
+@abr --hurt e1/.beads/beads.db=idx_comments_issue -- label list ea-1
+@abr --hurt e1/.beads/beads.db=idx_comments_issue -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_dependencies_depends_on -- close ea-1
+@abr --hurt e1/.beads/beads.db=idx_dependencies_depends_on -- defer ea-1 --until 2027-01-01
+@abr --hurt e1/.beads/beads.db=idx_dependencies_depends_on -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_dependencies_depends_on -- label remove ea-1 a
+@abr --hurt e1/.beads/beads.db=idx_dependencies_depends_on -- show ea-1
+@abr --hurt e1/.beads/beads.db=idx_dependencies_issue -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=idx_dependencies_issue -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=idx_dependencies_issue -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=idx_dependencies_issue -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_dirty_issues_marked_at -- audit log ea-1
+@abr --hurt e1/.beads/beads.db=idx_dirty_issues_marked_at -- dep list ea-2
+@abr --hurt e1/.beads/beads.db=idx_dirty_issues_marked_at -- label list ea-1
+@abr --hurt e1/.beads/beads.db=idx_dirty_issues_marked_at -- show ea-1
+@abr --hurt e1/.beads/beads.db=idx_events_issue -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=idx_events_issue -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_events_issue -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_list_active_order -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_list_active_order -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_list_active_order -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_ready -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_ready -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_ready -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_status -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=idx_issues_status -- dep list ea-2
+@abr --hurt e1/.beads/beads.db=idx_issues_status -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_status -- label remove ea-1 a
+@abr --hurt e1/.beads/beads.db=idx_issues_status -- show ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_updated_at -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_updated_at -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_issues_updated_at -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_issue -- close ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_issue -- defer ea-1 --until 2027-01-01
+@abr --hurt e1/.beads/beads.db=idx_labels_issue -- dep list ea-2
+@abr --hurt e1/.beads/beads.db=idx_labels_issue -- graph ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_issue -- reopen ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_label -- audit log ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_label -- comments list ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_label -- dep add ea-3 ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_label -- dep tree ea-2
+@abr --hurt e1/.beads/beads.db=idx_labels_label -- lint ea-1
+@abr --hurt e1/.beads/beads.db=idx_labels_label -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=idx_metadata_key -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=idx_metadata_key -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=idx_metadata_key -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=idx_metadata_key -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=idx_metadata_key -- lint ea-1
+@abr --hurt e1/.beads/beads.db=idx_metadata_key -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=issues -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=issues -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=issues -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=issues -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=issues -- lint ea-1
+@abr --hurt e1/.beads/beads.db=issues -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=labels -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=labels -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=labels -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=labels -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=labels -- lint ea-1
+@abr --hurt e1/.beads/beads.db=labels -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=metadata -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=metadata -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=metadata -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=metadata -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=metadata -- lint ea-1
+@abr --hurt e1/.beads/beads.db=metadata -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- lint ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dependencies_1 -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dependencies_1 -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dependencies_1 -- graph ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dependencies_1 -- label remove ea-1 a
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dependencies_1 -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dirty_issues_1 -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dirty_issues_1 -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dirty_issues_1 -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dirty_issues_1 -- label add ea-1 new
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dirty_issues_1 -- lint ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_dirty_issues_1 -- update ea-1 --title New
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_labels_1 -- comments add ea-1 --message Hello
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_labels_1 -- delete ea-3 --force
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_labels_1 -- dep remove ea-2 ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_labels_1 -- lint ea-1
+@abr --hurt e1/.beads/beads.db=sqlite_autoindex_labels_1 -- update ea-1 --title New
+# and one of the line's own tracker, where the ids lead away
+@abr --hurt .beads/beads.db=blocked_issues_cache -- audit log ea-1
+@abr --hurt .beads/beads.db=blocked_issues_cache -- show ea-1
+@abr --hurt .beads/beads.db=comments -- lint ea-1
+@abr --hurt .beads/beads.db=config -- close ea-1
+@abr --hurt .beads/beads.db=config -- update ea-1 --title New
+@abr --hurt .beads/beads.db=dependencies -- lint ea-1
+@abr --hurt .beads/beads.db=dirty_issues -- comments list ea-1
+@abr --hurt .beads/beads.db=events -- audit log ea-1
+@abr --hurt .beads/beads.db=events -- show ea-1
+@abr --hurt .beads/beads.db=export_hashes -- lint ea-1
+@abr --hurt .beads/beads.db=idx_comments_issue -- comments list ea-1
+@abr --hurt .beads/beads.db=idx_dependencies_depends_on -- audit log ea-1
+@abr --hurt .beads/beads.db=idx_dependencies_depends_on -- show ea-1
+@abr --hurt .beads/beads.db=idx_dependencies_issue -- lint ea-1
+@abr --hurt .beads/beads.db=idx_dirty_issues_marked_at -- comments list ea-1
+@abr --hurt .beads/beads.db=idx_events_issue -- audit log ea-1
+@abr --hurt .beads/beads.db=idx_events_issue -- show ea-1
+@abr --hurt .beads/beads.db=idx_issues_list_active_order -- lint ea-1
+@abr --hurt .beads/beads.db=idx_issues_ready -- comments list ea-1
+@abr --hurt .beads/beads.db=idx_issues_status -- audit log ea-1
+@abr --hurt .beads/beads.db=idx_issues_status -- show ea-1
+@abr --hurt .beads/beads.db=idx_issues_updated_at -- lint ea-1
+@abr --hurt .beads/beads.db=idx_labels_issue -- comments list ea-1
+@abr --hurt .beads/beads.db=idx_labels_label -- audit log ea-1
+@abr --hurt .beads/beads.db=idx_labels_label -- show ea-1
+@abr --hurt .beads/beads.db=idx_metadata_key -- close zz-1 ea-1
+@abr --hurt .beads/beads.db=issues -- audit log ea-1
+@abr --hurt .beads/beads.db=issues -- show ea-1
+@abr --hurt .beads/beads.db=labels -- lint ea-1
+@abr --hurt .beads/beads.db=metadata -- close ea-1
+@abr --hurt .beads/beads.db=metadata -- update ea-1 --title New
+@abr --hurt .beads/beads.db=sqlite_autoindex_blocked_issues_cache_1 -- lint ea-1
+@abr --hurt .beads/beads.db=sqlite_autoindex_dependencies_1 -- comments list ea-1
+@abr --hurt .beads/beads.db=sqlite_autoindex_dirty_issues_1 -- audit log ea-1
+@abr --hurt .beads/beads.db=sqlite_autoindex_dirty_issues_1 -- show ea-1
+@abr --hurt .beads/beads.db=sqlite_autoindex_issues_1 -- lint ea-1
+@abr --hurt .beads/beads.db=sqlite_autoindex_labels_1 -- comments list ea-1

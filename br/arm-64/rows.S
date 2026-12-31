@@ -1013,6 +1013,9 @@ FN(store_ready)
     cbz x0, 13f
     bl SYM(part_is_abroad)
     cbnz x0, 9f                     // br opens another tracker to write: it makes that one anew
+    mov x0, x20
+    bl SYM(hurt_not_here)
+    cbnz x0, 9f                     // and what it reads of this one then isn't measured
     bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY
     b.eq 121f

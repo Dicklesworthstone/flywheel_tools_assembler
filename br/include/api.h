@@ -55,6 +55,7 @@ int64_t setup_open_abroad(SETUP *out, const char *beads_dir_z);  /* the same, wi
 int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an explicit routed .beads directory (clears CLI/env db overrides, no policy_setup_compat) */
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
 int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for a folder that is known, quietly: 1: error_words says why */
+uint64_t setup_dir_of_db(const char *path, STR *out);            /* the tracker's folder that a database's path names: 1, or 0 if it names none */
 uint64_t setup_db_setting(STR *out);                             /* the database that db: or BD_DB names, as it is written there. 1, or 0 if none does */
 void setup_opened_says(const STR *path, STR *out); /* "Opened fd for <external-path sha256=..> is not a regular file ..": br's words for a folder that it reads as a file */
 uint64_t setup_says_why(void); /* behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it */
@@ -893,6 +894,8 @@ uint64_t index_fault_text(const STR *said, STR *out);           /* 1 a warning, 
 uint64_t page_is_counted(const uint8_t *page, uint64_t head, uint64_t usable);   /* 1 if every byte of it is used once or counted as lost */
 int64_t damage_import_page_err_any(const DB *db);                /* like damage_import_page_err, for both read-only and write under locks */
 int64_t rows_check_noted(const DB *db);                          /* db.S: rows_check, but for a table that is hurt */
+uint64_t hurt_not_here(const SETUP *setup);                     /* 1 if this is the line's own tracker and an id leads to another one */
+uint64_t hurt_keys(const SETUP *setup);                         /* 1 if metadata or its index is hurt in its database, or that can't be told */
 uint64_t hurt_any(const SETUP *setup);                          /* 1 if a tree of its database is hurt, or that can't be told */
 int64_t hurt_decide(SETUP *setup, DB *db);                       /* under the locks, behind trees_check(db, TREES_NOTE): 0 go on, or NOT_MINE, perhaps with br's error */
 int64_t hurt_touched(SETUP *setup);                              /* held.S, for a command that ends with NOT_MINE: 1 if its database has to be made anew, and the command to run once more; 2 if hurt_seen has the answer */

@@ -63,7 +63,8 @@
 #define IC_DIR_EXISTED 828 // u32
 #define IC_CACHE       832 // STR (16): the folder of the database: IC_TARGET, or BEADS_CACHE_DIR
 #define IC_ODD         848 // u32: 1 if something else than a file stands in the place of the database
-#define IC_SIZE        864
+#define IC_ASKED_DB    864 // const char *: --db, or 0
+#define IC_SIZE        880
 
 .macro ND_LOAD_MODE dst, base
 #ifdef OS_MAC
@@ -2313,85 +2314,6 @@ nd_db_is_set:
     add sp, sp, #(48 + SU_SIZE)
     ret
 
-// nd_db_is_here(x0 = the text of --db) -> 1 if its folder is there, and is no other tracker than the one in ./.beads; else 0.
-// Beside another one br locks that, and where there is no folder it says so (7)
-nd_db_is_here:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    // [sp, #32]: STR of its folder. [sp, #48]: STR of ./.beads
-    mov x19, x0
-    bl nd_c_len
-    mov x20, x0
-1:  cbz x20, 7f                     // only a name
-    sub x20, x20, #1
-    ldrb w9, [x19, x20]
-    cmp w9, #'/'
-    b.eq 2f
-#ifdef OS_WIN
-    cmp w9, #'\\'
-    b.ne 1b
-2:
-#else
-    b.ne 1b
-2:
-#endif
-    add x0, x20, #2
-    bl SYM(arena_alloc)
-    str x0, [sp, #32]
-    mov x1, x19
-    add x2, x20, #1                 // with its slash
-    bl nd_memcpy
-    ldr x0, [sp, #32]
-    add x1, sp, #32
-    bl SYM(file_canon_dir)
-    cbnz x0, 6f
-    ldp x9, x10, [sp, #32]
-    subs x10, x10, #6
-    b.lo 7f
-    add x0, x9, x10
-    ADDR x1, nd_f_dot_beads         // ".beads"
-    mov x2, #6
-    bl SYM(k_equal)
-    cbz x0, 7f                      // no tracker's folder
-    ADDR x0, nd_disp_dot_beads
-    add x1, sp, #48
-    bl SYM(file_canon_dir)
-    cbnz x0, 8f
-    ldp x0, x1, [sp, #32]
-    ldp x2, x3, [sp, #48]
-    cmp x1, x3
-    b.ne 8f
-    mov x1, x2
-    mov x2, x3
-    bl SYM(k_equal)
-    b 9f
-6:  cmn x0, #E_NOENT                // the folder isn't there. It is made now, if it is ./.beads
-    b.ne 8f
-    add x20, x20, #1                // the text up to the slash, and with it
-    mov x0, x19
-    mov x1, x20
-    ldrb w9, [x0]
-    cmp w9, #'.'
-    b.ne 8f
-    ldrb w9, [x0, #1]
-    CMP_SEP w9
-    b.ne 65f
-    add x0, x0, #2
-    sub x1, x1, #2
-65: cmp x1, #7
-    b.ne 8f
-    ADDR x1, nd_f_dot_beads         // ".beads"
-    mov x2, #6
-    bl SYM(k_equal)
-    b 9f
-7:  mov x0, #1
-    b 9f
-8:  mov x0, #0
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-
 // int64_t newdb_merge_waits(const DB *db): 1 if its metadata has a row of an interrupted `sync --merge`, 0 if not, -1 if that can't be read
 //   x19 db  x20 pager
 FN(newdb_merge_waits)
@@ -2537,9 +2459,8 @@ FN(cmd_init)
     cbnz w9, .Lci_notmine
 1:  mov w0, #OPT_DB                 // the locks that br takes first lie beside this database
     bl SYM(line_global)
+    str x0, [x19, #IC_ASKED_DB]
     cbz x0, 20f
-    bl nd_db_is_here
-    cbz x0, .Lci_notmine
     add x0, x19, #IC_CACHE          // empty until now
     mov x1, x0
     bl SYM(cache_folder)
@@ -2786,11 +2707,28 @@ FN(cmd_init)
     str w9, [sp, #148]
 
 40: // 5. Discover existing workspace and acquire startup locks (HOLD_TWO) if setup is readable
+    ldr x0, [x19, #IC_ASKED_DB]
+    cbz x0, 401f
+    add x1, sp, #96
+    bl SYM(setup_dir_of_db)
+    cbz x0, 401f
+    ldr x0, [sp, #96]
+    add x1, sp, #256
+    bl SYM(sys_stat)
+    cbnz x0, 50f                    // no tracker: no locks
+    add x1, sp, #256
+    ND_LOAD_MODE w9, x1
+    and w9, w9, #S_IFMT
+    cmp w9, #S_IFDIR
+    b.ne 50f
+    b 402f
+401:
     ldr x0, [sp, #152]              // env_beads_cstr
     ldp x1, x2, [x19, #IC_CWD]
     add x3, sp, #96                 // discovered STR
     bl nd_discover_existing_dir
     cbz x0, 50f
+402:
     ldp x0, x1, [sp, #96]
     add x2, sp, #96
     bl SYM(setup_follow_redirects)
@@ -2805,7 +2743,38 @@ FN(cmd_init)
     bl nd_memzero
     ldp x0, x1, [sp, #96]
     stp x0, x1, [x19, #(IC_LOCK_SETUP + SU_DIR)]
-    add x0, sp, #96
+    ldr x20, [x19, #IC_ASKED_DB]
+    cbz x20, 403f
+    mov x0, x20
+    bl nd_c_len
+    mov x21, x0
+404: cmp x21, #1
+    b.ls 405f
+    add x9, x20, x21
+    ldurb w9, [x9, #-1]
+    CMP_SEP w9
+    b.ne 405f
+    sub x21, x21, #1
+    b 404b
+405: add x0, x21, #1
+    bl SYM(arena_alloc)             // zeros
+    stp x0, x21, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    mov x1, x20
+    mov x2, x21
+    bl nd_memcpy
+    mov x9, x21
+406: cbz x9, 407f
+    sub x9, x9, #1
+    ldrb w10, [x20, x9]
+    CMP_SEP w10
+    b.ne 406b
+    b 42f
+407: ldp x0, x1, [x19, #IC_CWD]
+    ldr x2, [x19, #(IC_LOCK_SETUP + SU_DB)]
+    add x3, x19, #(IC_LOCK_SETUP + SU_DB)
+    bl nd_join_path
+    b 42f
+403: add x0, sp, #96
     mov x1, x0
     bl SYM(cache_folder)
     ldp x0, x1, [sp, #96]
@@ -2830,8 +2799,16 @@ FN(cmd_init)
     cmp w9, #1
     b.eq .Lci_notmine
     add x0, x19, #IC_LOCK_SETUP
+    ldr x9, [x19, #IC_ASKED_DB]
+    cbz x9, 408f
+    ldr x0, [x19, #IC_DB_PATH]
+    add x1, sp, #256
+    bl SYM(sys_stat)
+    mov w2, #0
+    cbnz x0, 409f
+408: ldr w2, [x19, #IC_FORCE]
+409: add x0, x19, #IC_LOCK_SETUP
     add x1, x19, #IC_DB
-    ldr w2, [x19, #IC_FORCE]
     bl nd_gate
     cbnz x0, .Lci_notmine
     ldr w9, [sp, #148]

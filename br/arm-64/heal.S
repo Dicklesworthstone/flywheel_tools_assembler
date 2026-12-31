@@ -11130,7 +11130,15 @@ FN(heal_startup)
     cbnz x0, .Lhs_nm
     ldr x9, [x21, #HL_WAL_UNINDEXED]
     cbz x9, 11f
-    mov x0, x21
+    ldr x9, [x21, #HL_EFF_VER]
+    cmp x9, #HL_SCHEMA_VER
+    b.hs 10f
+    add x0, x21, #HL_DB
+    add x1, x21, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cmp x0, #1
+    b.eq 13f                        // whether its WAL has an index doesn't matter then
+10: mov x0, x21
     bl hl_emit_nodb_unindexed_fault
     mov x0, x21
     bl hl_said_nodb
@@ -11145,7 +11153,7 @@ FN(heal_startup)
     cbz x0, 12f
     cmp x0, #1
     b.ne .Lhs_nm
-    mov x0, x21
+13: mov x0, x21
     bl hl_emit_schema_diag_fault
     mov x0, x21
     bl hl_said_nodb

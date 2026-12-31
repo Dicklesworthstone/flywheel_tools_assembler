@@ -307,6 +307,9 @@ el_rests:
     cbnz x0, 8f
     ldr w9, [x19, #SU_HAS_DB]
     cbz w9, 8f
+    mov x0, x19
+    bl SYM(hurt_keys)
+    cbnz x0, 8f
     ADDR x9, SYM(g_pending)
     ldr x9, [x9, #PN_IMAGE]
     cbz x9, 11f

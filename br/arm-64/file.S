@@ -7304,6 +7304,25 @@ FN(file_is_foreign)
     ret
 END(file_is_foreign)
 
+// f_gate_gone(x0 = const STR *db_path) -> 1 if the engine's -fsqlite-ns-gate isn't there
+.p2align 2
+f_gate_gone:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    ADDR x1, f_suf_ns_gate
+    add x2, sp, #16
+    bl f_join_suf
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #16]
+    add x2, sp, #32
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    cset x0, eq
+    ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
 // f_check_lock_err_msg(const STR *path, const char *role, const char *desc_role_or_null, uint64_t has_path_word, STR *out_body):
 // Read-only exact replica of doctordb.rt::check_lock_file_err. Returns 1 (with out_body filled) if broken, else 0.
 f_check_lock_err_msg:
@@ -10248,6 +10267,9 @@ FN(file_setup_fault)
     cmp x10, #40
     b.ls 207f
 2068: add x0, sp, #336
+    bl f_gate_gone
+    cbnz x0, .Lfsf_none
+    add x0, sp, #336
     add x1, sp, #272
     bl f_build_unable_open
     mov x0, x19
@@ -10550,6 +10572,9 @@ FN(file_setup_fault)
     cmp x10, #40
     b.ls 253f
 2521: add x0, sp, #336
+    bl f_gate_gone
+    cbnz x0, .Lfsf_none
+    add x0, sp, #336
     add x1, sp, #272
     bl f_build_unable_open
     ADDR x0, f_pfx_db_s
@@ -12727,6 +12752,9 @@ FN(file_config_ro_probe)
     cmp x10, #40
     b.ls 3f
 22: add x0, sp, #80
+    bl f_gate_gone
+    cbnz x0, .Lfcrp_nm
+    add x0, sp, #80
     add x1, sp, #112
     bl f_build_unable_open
     mov x0, x19

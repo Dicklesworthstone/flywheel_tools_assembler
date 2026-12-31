@@ -7890,9 +7890,9 @@ dmg_hurt_error:
 9:  ldp x29, x30, [sp], #32
     ret
 
-// dmg_hurt_not_here(x0 = SETUP *, or 0) -> 1 if this is the line's own tracker and an id leads to another one: `br` loads the other's tables then, and not these
+// uint64_t hurt_not_here(const SETUP *setup or 0) -> 1 if this is the line's own tracker and an id leads to another one: `br` loads the other's tables then, and not these
 .p2align 2
-dmg_hurt_not_here:
+FN(hurt_not_here)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     str x19, [sp, #16]
@@ -7907,6 +7907,7 @@ dmg_hurt_not_here:
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
+END(hurt_not_here)
 
 // uint64_t hurt_any(const SETUP *setup): 1 if a tree of its database is hurt, or that can't be told, else 0. It says nothing
 FN(hurt_any)
@@ -7944,7 +7945,7 @@ FN(hurt_decide)
     cmp x9, #1
     b.ne 9f
     ldr x0, [x19, #HU_SETUP]
-    bl dmg_hurt_not_here
+    bl SYM(hurt_not_here)
     cbnz x0, 9f
     bl dmg_hurt_flags
     mov x20, x0
@@ -8577,7 +8578,12 @@ FN(hurt_reads)
     b.ne 9f
     bl dmg_hurt_bit
     mov x24, x0
-    ADDR x22, dmg_reads_abroad
+    tst x24, #HT_COM_OF
+    b.eq 35f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW
+    b.eq 9f                         // it finds the comments there all the same, and not in the line's own tracker
+35: ADDR x22, dmg_reads_abroad
     ldp w9, w10, [x22, #HRR_REFUSE]
     ldr w11, [x22, #HRR_SIX]
     orr w9, w9, w10
@@ -8612,11 +8618,12 @@ FN(hurt_reads)
     cmp x9, #1
     b.ne 9f
     mov x0, x19
-    bl dmg_hurt_not_here
+    bl SYM(hurt_not_here)
     cbz x0, 34f
-    bl SYM(elsewhere_looks)
-    cbnz x0, 8f                     // it leaves this one as it is
-    b 9f
+    bl dmg_hurt_bit
+    tst x0, #HT_KEYS
+    b.ne 9f                         // it opens this one all the same, and looks into metadata
+    b 8f                            // and leaves the rest as it is
 34:
     bl dmg_hurt_bit
     mov x24, x0
@@ -8715,6 +8722,37 @@ FN(hurt_reads)
     ret
 END(hurt_reads)
 
+// uint64_t hurt_keys(const SETUP *setup): 1 if metadata or its index is hurt in its database, or that can't be told, else 0. It says nothing
+FN(hurt_keys)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    bl dmg_hurt_look
+    cbz x0, 8f
+    mov x1, #TREES_NOTE
+    bl SYM(trees_check)
+    cbnz x0, 8f
+    mov x19, #0
+    ADDR x9, SYM(g_hurt)
+    ldr x10, [x9, #HU_COUNT]
+    cbz x10, 7f
+    mov x19, #1
+    cmp x10, #1
+    b.ne 7f
+    bl dmg_hurt_bit
+    tst x0, #HT_KEYS
+    cset x19, ne
+7:  mov x0, x19
+    b 9f
+8:  mov x0, #1
+9:  ADDR x9, SYM(g_hurt)
+    str xzr, [x9, #HU_COUNT]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_keys)
+
+
 // int64_t hurt_none_unsaved(const DB *db): 1 if the index that names the unsaved issues in their order has no entry
 FN(hurt_none_unsaved)
     stp x29, x30, [sp, #-32]!
@@ -8769,7 +8807,7 @@ FN(hurt_touched)
     orr x9, x9, x10
     cbz x9, 8f
     mov x0, x21
-    bl dmg_hurt_not_here
+    bl SYM(hurt_not_here)
     cbnz x0, 8f
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FAULT]

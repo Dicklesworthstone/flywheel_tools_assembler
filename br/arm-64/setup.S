@@ -2483,6 +2483,23 @@ s_beads_dir_of:
     ldp x29, x30, [sp], #80
     ret
 
+// uint64_t setup_dir_of_db(const char *path, STR *out): the tracker's folder that a database's path names (its last .beads or _beads). 1, or 0 if it names none
+FN(setup_dir_of_db)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    bl s_c_len
+    mov x1, x0
+    mov x0, x19
+    mov x2, x20
+    bl s_beads_dir_of
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(setup_dir_of_db)
+
 // s_path_join(x0 = base_p, x1 = base_n, x2 = rel_p, x3 = rel_n, x4 = STR *out):
 // Joins base + "/" + rel (if rel starts with '/', copies rel; if base empty or ".", copies rel).
 // Allocates NUL-terminated path in arena.
@@ -6478,6 +6495,8 @@ s_setup_open_impl:
     bl SYM(line_global)
     str x0, [x20, #SC_CLI_DB]
     cbz x0, .su_scan_env
+    bl s_utf8_len
+    tbnz x0, #63, .su_fail          // br's engine works in a second file then, under the name that it shows
     mov w1, #1
     strb w1, [x20, #SC_HAS_CLI_DB]
 
