@@ -905,7 +905,9 @@ int64_t hurt_seen(SETUP *setup);                                 /* under the lo
 int64_t hurt_index_rows(const DB *db, uint32_t root, const uint8_t *key, uint64_t n, db_row_cb cb, void *ctx); /* index_seek for an index whose first page is hurt: of the table's rows, where `br` doesn't need the index */
 uint64_t hurt_index_table(const DB *db, uint32_t root);          /* not 0 if hurt_index_rows does that for this one */
 int64_t hurt_reads(SETUP *setup, DB *db, uint64_t waits);        /* rows.S, for a command that only reads: 0 if it goes on beside a hurt page, or NOT_MINE, perhaps with br's error; waits: 1 if an import is due, 2 before store_ready, for the tables that this reads */
+uint64_t hurt_hides_none(void);                                 /* 1 if the index of the states is hurt: no closed issue is counted as hidden */
 uint64_t hurt_spares(uint32_t root);                             /* 1 if this tree is hurt, and HU_SPARE */
+int64_t hurt_key_seen(const DB *db); // damage.S: NOT_MINE where `br` can't tell whether a merge waits, by the first page of idx_metadata_key
 int64_t hurt_none_unsaved(const DB *db);                         /* 1 if the index of the unsaved issues has no entry */
 int64_t hurt_left(void);                                         /* behind a change: 0, or NOT_MINE where the hurt index would have to lose an entry */
 int64_t hurt_export(const DB *view, STR *said);                  /* 0, 1 if `br` can't export for a hurt index, and says this, or NOT_MINE */

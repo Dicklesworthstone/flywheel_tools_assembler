@@ -985,6 +985,10 @@ sm_read:
     mov x0, x20
     bl SYM(db_unmerged)
     cbnz x0, 8f
+    mov x0, x20                     // and loads its settings before it answers
+    ldr w1, [x20, #DB_ROOT_CONFIG]
+    bl SYM(damage_is_zero_page)
+    cbnz x0, 8f
     mov x0, x20                     // `br` opens these two at its start
     ldr w1, [x20, #DB_ROOT_SEQUENCE]
     mov w2, #0

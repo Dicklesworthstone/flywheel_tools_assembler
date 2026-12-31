@@ -3867,6 +3867,8 @@ ls_mark:
     mov w10, #(LF_ALL | LF_ASKS_ALL | LF_ANY_TERMINAL | LF_OVERDUE)
     tst w9, w10
     cset w25, ne                    // 1 if hidden_closed_count must be 0
+    bl SYM(hurt_hides_none)
+    orr w25, w25, w0
     ldp x20, x21, [x19, #(LS_SET + S_ISSUES)]
     add x0, x21, #1
     bl SYM(arena_alloc)

@@ -10093,3 +10093,569 @@
 --db --sql 'PRAGMA user_version=19' --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'" --index own --after --cut .beads/beads.db-shm=32767 -- sync --reconcile --dry-run --json
 --db --sql 'PRAGMA user_version=19' --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'" --index own --after --cut .beads/beads.db-shm=32767 -- stats --json
 --db --sql 'PRAGMA user_version=19' --lost "SELECT 1; UPDATE issues SET title='Later' WHERE id='zz-1'" --index own --after --cut .beads/beads.db-shm=32767 -- audit log zz-1
+
+# A first page that is damaged in another way: of zeros, of the other kind of tree, or with a head that can't be right
+--db --hurt blocked_issues_cache:zero -- update zz-2 --title y --json
+--db --hurt blocked_issues_cache:zero -- list --json
+--db --hurt capacity_exemption_history:zero -- label add zz-1 l --json
+--db --hurt capacity_exemption_history:zero -- search T --json
+--db --hurt capacity_exemptions:zero -- defer zz-2 --json
+--db --hurt capacity_exemptions:zero -- orphans
+--db --hurt capacity_occupancy:zero -- label remove zz-1 a
+--db --hurt capacity_occupancy:zero -- graph zz-3
+--db --hurt child_counters:zero -- reopen zz-3
+--db --hurt child_counters:zero -- changelog
+--db --hurt close_metadata:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt close_metadata:zero -- coordination status --json
+--db --hurt comments:zero -- update zz-2 --title y --json
+--db --hurt comments:zero -- list --label a
+--db --hurt config:zero -- label add zz-1 l --json
+--db --hurt config:zero -- status --no-activity --json
+--db --hurt dependencies:zero -- defer zz-2 --json
+--db --hurt dependencies:zero -- count
+--db --hurt dirty_issues:zero -- label remove zz-1 a
+--db --hurt dirty_issues:zero -- blocked --json
+--db --hurt events:zero -- reopen zz-3
+--db --hurt events:zero -- audit summary
+--db --hurt export_hashes:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt export_hashes:zero -- dep cycles
+--db --hurt gate_result_history:zero -- update zz-2 --title y --json
+--db --hurt gate_result_history:zero -- lint zz-1
+--db --hurt gate_results:zero -- label add zz-1 l --json
+--db --hurt gate_results:zero -- sync --reconcile --dry-run
+--db --hurt issues:zero -- defer zz-2 --json
+--db --hurt issues:zero -- list --assignee ann --json
+--db --hurt labels:zero -- label remove zz-1 a
+--db --hurt labels:zero -- stats --no-activity
+--db --hurt metadata:zero -- reopen zz-3
+--db --hurt metadata:zero -- list
+--db --hurt idx_blocked_cache_blocked_at:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_blocked_cache_blocked_at:zero -- stats --json
+--db --hurt idx_capacity_exemption_history_issue:zero -- update zz-2 --title y --json
+--db --hurt idx_capacity_exemption_history_issue:zero -- audit log zz-1
+--db --hurt idx_capacity_exemptions_capacity:zero -- label add zz-1 l --json
+--db --hurt idx_capacity_exemptions_capacity:zero -- dep tree zz-3
+--db --hurt idx_capacity_occupancy_actor:zero -- defer zz-2 --json
+--db --hurt idx_capacity_occupancy_actor:zero -- lint
+--db --hurt idx_capacity_occupancy_harness:zero -- label remove zz-1 a
+--db --hurt idx_capacity_occupancy_harness:zero -- sync --status
+--db --hurt idx_capacity_occupancy_session:zero -- reopen zz-3
+--db --hurt idx_capacity_occupancy_session:zero -- count --by status --json
+--db --hurt idx_close_metadata_bypassed:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_close_metadata_bypassed:zero -- blocked --detailed
+--db --hurt idx_close_metadata_recorded_at:zero -- update zz-2 --title y --json
+--db --hurt idx_close_metadata_recorded_at:zero -- show zz-99
+--db --hurt idx_comments_created_at:zero -- label add zz-1 l --json
+--db --hurt idx_comments_created_at:zero -- ready
+--db --hurt idx_comments_issue:zero -- defer zz-2 --json
+--db --hurt idx_comments_issue:zero -- label list-all
+--db --hurt idx_config_key:zero -- label remove zz-1 a
+--db --hurt idx_config_key:zero -- dep list zz-3
+--db --hurt idx_dependencies_blocking:zero -- reopen zz-3
+--db --hurt idx_dependencies_blocking:zero -- stale
+--db --hurt idx_dependencies_depends_on:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_dependencies_depends_on:zero -- query list
+--db --hurt idx_dependencies_depends_on_type:zero -- update zz-2 --title y --json
+--db --hurt idx_dependencies_depends_on_type:zero -- list --no-auto-import --no-auto-flush
+--db --hurt idx_dependencies_issue:zero -- label add zz-1 l --json
+--db --hurt idx_dependencies_issue:zero -- ready --label a --json
+--db --hurt idx_dependencies_thread:zero -- defer zz-2 --json
+--db --hurt idx_dependencies_thread:zero -- config list
+--db --hurt idx_dependencies_type:zero -- label remove zz-1 a
+--db --hurt idx_dependencies_type:zero -- show zz-1 --json
+--db --hurt idx_dirty_issues_marked_at:zero -- reopen zz-3
+--db --hurt idx_dirty_issues_marked_at:zero -- label list zz-1
+--db --hurt idx_events_actor:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_events_actor:zero -- comments list zz-2
+--db --hurt idx_events_created_at:zero -- update zz-2 --title y --json
+--db --hurt idx_events_created_at:zero -- graph --all
+--db --hurt idx_events_issue:zero -- label add zz-1 l --json
+--db --hurt idx_events_issue:zero -- epic status
+--db --hurt idx_events_type:zero -- defer zz-2 --json
+--db --hurt idx_events_type:zero -- scheduler --json
+--db --hurt idx_gate_result_history_issue:zero -- label remove zz-1 a
+--db --hurt idx_gate_result_history_issue:zero -- list --fields id,title --json
+--db --hurt idx_gate_result_history_scope:zero -- reopen zz-3
+--db --hurt idx_gate_result_history_scope:zero -- search T --status open --json
+--db --hurt idx_gate_results_issue:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_gate_results_issue:zero -- list --json
+--db --hurt idx_issues_assignee:zero -- update zz-2 --title y --json
+--db --hurt idx_issues_assignee:zero -- search T --json
+--db --hurt idx_issues_content_hash:zero -- label add zz-1 l --json
+--db --hurt idx_issues_content_hash:zero -- orphans
+--db --hurt idx_issues_created_at:zero -- defer zz-2 --json
+--db --hurt idx_issues_created_at:zero -- graph zz-3
+--db --hurt idx_issues_defer_until:zero -- label remove zz-1 a
+--db --hurt idx_issues_defer_until:zero -- changelog
+--db --hurt idx_issues_due_at:zero -- reopen zz-3
+--db --hurt idx_issues_due_at:zero -- coordination status --json
+--db --hurt idx_issues_ephemeral:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_issues_ephemeral:zero -- list --label a
+--db --hurt idx_issues_external_ref_unique:zero -- update zz-2 --title y --json
+--db --hurt idx_issues_external_ref_unique:zero -- status --no-activity --json
+--db --hurt idx_issues_issue_type:zero -- label add zz-1 l --json
+--db --hurt idx_issues_issue_type:zero -- count
+--db --hurt idx_issues_list_active_order:zero -- defer zz-2 --json
+--db --hurt idx_issues_list_active_order:zero -- blocked --json
+--db --hurt idx_issues_pinned:zero -- label remove zz-1 a
+--db --hurt idx_issues_pinned:zero -- audit summary
+--db --hurt idx_issues_priority:zero -- reopen zz-3
+--db --hurt idx_issues_priority:zero -- dep cycles
+--db --hurt idx_issues_ready:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_issues_ready:zero -- lint zz-1
+--db --hurt idx_issues_status:zero -- update zz-2 --title y --json
+--db --hurt idx_issues_status:zero -- sync --reconcile --dry-run
+--db --hurt idx_issues_status_priority_created:zero -- label add zz-1 l --json
+--db --hurt idx_issues_status_priority_created:zero -- list --assignee ann --json
+--db --hurt idx_issues_tombstone:zero -- defer zz-2 --json
+--db --hurt idx_issues_tombstone:zero -- stats --no-activity
+--db --hurt idx_issues_updated_at:zero -- label remove zz-1 a
+--db --hurt idx_issues_updated_at:zero -- list
+--db --hurt idx_labels_issue:zero -- reopen zz-3
+--db --hurt idx_labels_issue:zero -- stats --json
+--db --hurt idx_labels_label:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_labels_label:zero -- audit log zz-1
+--db --hurt idx_metadata_key:zero -- update zz-2 --title y --json
+--db --hurt idx_metadata_key:zero -- dep tree zz-3
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:zero -- label add zz-1 l --json
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:zero -- lint
+--db --hurt sqlite_autoindex_capacity_exemptions_1:zero -- defer zz-2 --json
+--db --hurt sqlite_autoindex_capacity_exemptions_1:zero -- sync --status
+--db --hurt sqlite_autoindex_capacity_occupancy_1:zero -- label remove zz-1 a
+--db --hurt sqlite_autoindex_capacity_occupancy_1:zero -- count --by status --json
+--db --hurt sqlite_autoindex_child_counters_1:zero -- reopen zz-3
+--db --hurt sqlite_autoindex_child_counters_1:zero -- blocked --detailed
+--db --hurt sqlite_autoindex_close_metadata_1:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt sqlite_autoindex_close_metadata_1:zero -- show zz-99
+--db --hurt sqlite_autoindex_dependencies_1:zero -- update zz-2 --title y --json
+--db --hurt sqlite_autoindex_dependencies_1:zero -- ready
+--db --hurt sqlite_autoindex_dirty_issues_1:zero -- label add zz-1 l --json
+--db --hurt sqlite_autoindex_dirty_issues_1:zero -- label list-all
+--db --hurt sqlite_autoindex_export_hashes_1:zero -- defer zz-2 --json
+--db --hurt sqlite_autoindex_export_hashes_1:zero -- dep list zz-3
+--db --hurt sqlite_autoindex_gate_results_1:zero -- label remove zz-1 a
+--db --hurt sqlite_autoindex_gate_results_1:zero -- stale
+--db --hurt sqlite_autoindex_issues_1:zero -- reopen zz-3
+--db --hurt sqlite_autoindex_issues_1:zero -- query list
+--db --hurt sqlite_autoindex_labels_1:zero -- close zz-2 --reason x --no-auto-import
+--db --hurt sqlite_autoindex_labels_1:zero -- list --no-auto-import --no-auto-flush
+--db --hurt blocked_issues_cache:kind -- q T
+--db --hurt blocked_issues_cache:kind -- comments list zz-2
+--db --hurt capacity_exemption_history:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt capacity_exemption_history:kind -- graph --all
+--db --hurt capacity_exemptions:kind -- sync --flush-only --json
+--db --hurt capacity_exemptions:kind -- epic status
+--db --hurt capacity_occupancy:kind -- create T --parent zz-99 --dry-run
+--db --hurt capacity_occupancy:kind -- scheduler --json
+--db --hurt child_counters:kind -- list --fields id,title --json
+--db --hurt close_metadata:kind -- dep add zz-1 zz-3 --json
+--db --hurt close_metadata:kind -- search T --status open --json
+--db --hurt comments:kind -- q T
+--db --hurt comments:kind -- list --json
+--db --hurt config:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt config:kind -- search T --json
+--db --hurt dependencies:kind -- sync --flush-only --json
+--db --hurt dependencies:kind -- orphans
+--db --hurt dirty_issues:kind -- create T --parent zz-99 --dry-run
+--db --hurt dirty_issues:kind -- graph zz-3
+--db --hurt events:kind -- changelog
+--db --hurt export_hashes:kind -- dep add zz-1 zz-3 --json
+--db --hurt export_hashes:kind -- coordination status --json
+--db --hurt gate_result_history:kind -- q T
+--db --hurt gate_result_history:kind -- list --label a
+--db --hurt gate_results:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt gate_results:kind -- status --no-activity --json
+--db --hurt issues:kind -- sync --flush-only --json
+--db --hurt issues:kind -- count
+--db --hurt labels:kind -- create T --parent zz-99 --dry-run
+--db --hurt labels:kind -- blocked --json
+--db --hurt metadata:kind -- audit summary
+--db --hurt idx_blocked_cache_blocked_at:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_blocked_cache_blocked_at:kind -- dep cycles
+--db --hurt idx_capacity_exemption_history_issue:kind -- q T
+--db --hurt idx_capacity_exemption_history_issue:kind -- lint zz-1
+--db --hurt idx_capacity_exemptions_capacity:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_capacity_exemptions_capacity:kind -- sync --reconcile --dry-run
+--db --hurt idx_capacity_occupancy_actor:kind -- sync --flush-only --json
+--db --hurt idx_capacity_occupancy_actor:kind -- list --assignee ann --json
+--db --hurt idx_capacity_occupancy_harness:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_capacity_occupancy_harness:kind -- stats --no-activity
+--db --hurt idx_capacity_occupancy_session:kind -- list
+--db --hurt idx_close_metadata_bypassed:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_close_metadata_bypassed:kind -- stats --json
+--db --hurt idx_close_metadata_recorded_at:kind -- q T
+--db --hurt idx_close_metadata_recorded_at:kind -- audit log zz-1
+--db --hurt idx_comments_created_at:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_comments_created_at:kind -- dep tree zz-3
+--db --hurt idx_comments_issue:kind -- sync --flush-only --json
+--db --hurt idx_comments_issue:kind -- lint
+--db --hurt idx_config_key:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_config_key:kind -- sync --status
+--db --hurt idx_dependencies_blocking:kind -- count --by status --json
+--db --hurt idx_dependencies_depends_on:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_dependencies_depends_on:kind -- blocked --detailed
+--db --hurt idx_dependencies_depends_on_type:kind -- q T
+--db --hurt idx_dependencies_depends_on_type:kind -- show zz-99
+--db --hurt idx_dependencies_issue:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_dependencies_issue:kind -- ready
+--db --hurt idx_dependencies_thread:kind -- sync --flush-only --json
+--db --hurt idx_dependencies_thread:kind -- label list-all
+--db --hurt idx_dependencies_type:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_dependencies_type:kind -- dep list zz-3
+--db --hurt idx_dirty_issues_marked_at:kind -- stale
+--db --hurt idx_events_actor:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_events_actor:kind -- query list
+--db --hurt idx_events_created_at:kind -- q T
+--db --hurt idx_events_created_at:kind -- list --no-auto-import --no-auto-flush
+--db --hurt idx_events_issue:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_events_issue:kind -- ready --label a --json
+--db --hurt idx_events_type:kind -- sync --flush-only --json
+--db --hurt idx_events_type:kind -- config list
+--db --hurt idx_gate_result_history_issue:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_gate_result_history_issue:kind -- show zz-1 --json
+--db --hurt idx_gate_result_history_scope:kind -- label list zz-1
+--db --hurt idx_gate_results_issue:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_gate_results_issue:kind -- comments list zz-2
+--db --hurt idx_issues_assignee:kind -- q T
+--db --hurt idx_issues_assignee:kind -- graph --all
+--db --hurt idx_issues_content_hash:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_issues_content_hash:kind -- epic status
+--db --hurt idx_issues_created_at:kind -- sync --flush-only --json
+--db --hurt idx_issues_created_at:kind -- scheduler --json
+--db --hurt idx_issues_defer_until:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_issues_defer_until:kind -- list --fields id,title --json
+--db --hurt idx_issues_due_at:kind -- search T --status open --json
+--db --hurt idx_issues_ephemeral:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_issues_ephemeral:kind -- list --json
+--db --hurt idx_issues_external_ref_unique:kind -- q T
+--db --hurt idx_issues_external_ref_unique:kind -- search T --json
+--db --hurt idx_issues_issue_type:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_issues_issue_type:kind -- orphans
+--db --hurt idx_issues_list_active_order:kind -- sync --flush-only --json
+--db --hurt idx_issues_list_active_order:kind -- graph zz-3
+--db --hurt idx_issues_pinned:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_issues_pinned:kind -- changelog
+--db --hurt idx_issues_priority:kind -- coordination status --json
+--db --hurt idx_issues_ready:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_issues_ready:kind -- list --label a
+--db --hurt idx_issues_status:kind -- q T
+--db --hurt idx_issues_status:kind -- status --no-activity --json
+--db --hurt idx_issues_status_priority_created:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt idx_issues_status_priority_created:kind -- count
+--db --hurt idx_issues_tombstone:kind -- sync --flush-only --json
+--db --hurt idx_issues_tombstone:kind -- blocked --json
+--db --hurt idx_issues_updated_at:kind -- create T --parent zz-99 --dry-run
+--db --hurt idx_issues_updated_at:kind -- audit summary
+--db --hurt idx_labels_issue:kind -- dep cycles
+--db --hurt idx_labels_label:kind -- dep add zz-1 zz-3 --json
+--db --hurt idx_labels_label:kind -- lint zz-1
+--db --hurt idx_metadata_key:kind -- q T
+--db --hurt idx_metadata_key:kind -- sync --reconcile --dry-run
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:kind -- list --assignee ann --json
+--db --hurt sqlite_autoindex_capacity_exemptions_1:kind -- sync --flush-only --json
+--db --hurt sqlite_autoindex_capacity_exemptions_1:kind -- stats --no-activity
+--db --hurt sqlite_autoindex_capacity_occupancy_1:kind -- create T --parent zz-99 --dry-run
+--db --hurt sqlite_autoindex_capacity_occupancy_1:kind -- list
+--db --hurt sqlite_autoindex_child_counters_1:kind -- stats --json
+--db --hurt sqlite_autoindex_close_metadata_1:kind -- dep add zz-1 zz-3 --json
+--db --hurt sqlite_autoindex_close_metadata_1:kind -- audit log zz-1
+--db --hurt sqlite_autoindex_dependencies_1:kind -- q T
+--db --hurt sqlite_autoindex_dependencies_1:kind -- dep tree zz-3
+--db --hurt sqlite_autoindex_dirty_issues_1:kind -- update zz-1 --priority 0 --no-auto-flush
+--db --hurt sqlite_autoindex_dirty_issues_1:kind -- lint
+--db --hurt sqlite_autoindex_export_hashes_1:kind -- sync --flush-only --json
+--db --hurt sqlite_autoindex_export_hashes_1:kind -- sync --status
+--db --hurt sqlite_autoindex_gate_results_1:kind -- create T --parent zz-99 --dry-run
+--db --hurt sqlite_autoindex_gate_results_1:kind -- count --by status --json
+--db --hurt sqlite_autoindex_issues_1:kind -- blocked --detailed
+--db --hurt sqlite_autoindex_labels_1:kind -- dep add zz-1 zz-3 --json
+--db --hurt sqlite_autoindex_labels_1:kind -- show zz-99
+--db --hurt blocked_issues_cache:cells -- delete zz-3 --force
+--db --hurt blocked_issues_cache:cells -- query list
+--db --hurt capacity_exemption_history:cells -- close zz-1 --json
+--db --hurt capacity_exemption_history:cells -- list --no-auto-import --no-auto-flush
+--db --hurt capacity_exemptions:cells -- comments add zz-1 hi --json
+--db --hurt capacity_exemptions:cells -- ready --label a --json
+--db --hurt capacity_occupancy:cells -- update zz-1 --status in_progress
+--db --hurt capacity_occupancy:cells -- config list
+--db --hurt child_counters:cells -- close zz-9
+--db --hurt child_counters:cells -- show zz-1 --json
+--db --hurt close_metadata:cells -- config set a.b c
+--db --hurt close_metadata:cells -- label list zz-1
+--db --hurt comments:cells -- delete zz-3 --force
+--db --hurt comments:cells -- comments list zz-2
+--db --hurt config:cells -- close zz-1 --json
+--db --hurt config:cells -- graph --all
+--db --hurt dependencies:cells -- comments add zz-1 hi --json
+--db --hurt dependencies:cells -- epic status
+--db --hurt dirty_issues:cells -- update zz-1 --status in_progress
+--db --hurt dirty_issues:cells -- scheduler --json
+--db --hurt events:cells -- close zz-9
+--db --hurt events:cells -- list --fields id,title --json
+--db --hurt export_hashes:cells -- config set a.b c
+--db --hurt export_hashes:cells -- search T --status open --json
+--db --hurt gate_result_history:cells -- delete zz-3 --force
+--db --hurt gate_result_history:cells -- list --json
+--db --hurt gate_results:cells -- close zz-1 --json
+--db --hurt gate_results:cells -- search T --json
+--db --hurt issues:cells -- comments add zz-1 hi --json
+--db --hurt issues:cells -- orphans
+--db --hurt labels:cells -- update zz-1 --status in_progress
+--db --hurt labels:cells -- graph zz-3
+--db --hurt metadata:cells -- close zz-9
+--db --hurt metadata:cells -- changelog
+--db --hurt idx_blocked_cache_blocked_at:cells -- config set a.b c
+--db --hurt idx_blocked_cache_blocked_at:cells -- coordination status --json
+--db --hurt idx_capacity_exemption_history_issue:cells -- delete zz-3 --force
+--db --hurt idx_capacity_exemption_history_issue:cells -- list --label a
+--db --hurt idx_capacity_exemptions_capacity:cells -- close zz-1 --json
+--db --hurt idx_capacity_exemptions_capacity:cells -- status --no-activity --json
+--db --hurt idx_capacity_occupancy_actor:cells -- comments add zz-1 hi --json
+--db --hurt idx_capacity_occupancy_actor:cells -- count
+--db --hurt idx_capacity_occupancy_harness:cells -- update zz-1 --status in_progress
+--db --hurt idx_capacity_occupancy_harness:cells -- blocked --json
+--db --hurt idx_capacity_occupancy_session:cells -- close zz-9
+--db --hurt idx_capacity_occupancy_session:cells -- audit summary
+--db --hurt idx_close_metadata_bypassed:cells -- config set a.b c
+--db --hurt idx_close_metadata_bypassed:cells -- dep cycles
+--db --hurt idx_close_metadata_recorded_at:cells -- delete zz-3 --force
+--db --hurt idx_close_metadata_recorded_at:cells -- lint zz-1
+--db --hurt idx_comments_created_at:cells -- close zz-1 --json
+--db --hurt idx_comments_created_at:cells -- sync --reconcile --dry-run
+--db --hurt idx_comments_issue:cells -- comments add zz-1 hi --json
+--db --hurt idx_comments_issue:cells -- list --assignee ann --json
+--db --hurt idx_config_key:cells -- update zz-1 --status in_progress
+--db --hurt idx_config_key:cells -- stats --no-activity
+--db --hurt idx_dependencies_blocking:cells -- close zz-9
+--db --hurt idx_dependencies_blocking:cells -- list
+--db --hurt idx_dependencies_depends_on:cells -- config set a.b c
+--db --hurt idx_dependencies_depends_on:cells -- stats --json
+--db --hurt idx_dependencies_depends_on_type:cells -- delete zz-3 --force
+--db --hurt idx_dependencies_depends_on_type:cells -- audit log zz-1
+--db --hurt idx_dependencies_issue:cells -- close zz-1 --json
+--db --hurt idx_dependencies_issue:cells -- dep tree zz-3
+--db --hurt idx_dependencies_thread:cells -- comments add zz-1 hi --json
+--db --hurt idx_dependencies_thread:cells -- lint
+--db --hurt idx_dependencies_type:cells -- update zz-1 --status in_progress
+--db --hurt idx_dependencies_type:cells -- sync --status
+--db --hurt idx_dirty_issues_marked_at:cells -- close zz-9
+--db --hurt idx_dirty_issues_marked_at:cells -- count --by status --json
+--db --hurt idx_events_actor:cells -- config set a.b c
+--db --hurt idx_events_actor:cells -- blocked --detailed
+--db --hurt idx_events_created_at:cells -- delete zz-3 --force
+--db --hurt idx_events_created_at:cells -- show zz-99
+--db --hurt idx_events_issue:cells -- close zz-1 --json
+--db --hurt idx_events_issue:cells -- ready
+--db --hurt idx_events_type:cells -- comments add zz-1 hi --json
+--db --hurt idx_events_type:cells -- label list-all
+--db --hurt idx_gate_result_history_issue:cells -- update zz-1 --status in_progress
+--db --hurt idx_gate_result_history_issue:cells -- dep list zz-3
+--db --hurt idx_gate_result_history_scope:cells -- close zz-9
+--db --hurt idx_gate_result_history_scope:cells -- stale
+--db --hurt idx_gate_results_issue:cells -- config set a.b c
+--db --hurt idx_gate_results_issue:cells -- query list
+--db --hurt idx_issues_assignee:cells -- delete zz-3 --force
+--db --hurt idx_issues_assignee:cells -- list --no-auto-import --no-auto-flush
+--db --hurt idx_issues_content_hash:cells -- close zz-1 --json
+--db --hurt idx_issues_content_hash:cells -- ready --label a --json
+--db --hurt idx_issues_created_at:cells -- comments add zz-1 hi --json
+--db --hurt idx_issues_created_at:cells -- config list
+--db --hurt idx_issues_defer_until:cells -- update zz-1 --status in_progress
+--db --hurt idx_issues_defer_until:cells -- show zz-1 --json
+--db --hurt idx_issues_due_at:cells -- close zz-9
+--db --hurt idx_issues_due_at:cells -- label list zz-1
+--db --hurt idx_issues_ephemeral:cells -- config set a.b c
+--db --hurt idx_issues_ephemeral:cells -- comments list zz-2
+--db --hurt idx_issues_external_ref_unique:cells -- delete zz-3 --force
+--db --hurt idx_issues_external_ref_unique:cells -- graph --all
+--db --hurt idx_issues_issue_type:cells -- close zz-1 --json
+--db --hurt idx_issues_issue_type:cells -- epic status
+--db --hurt idx_issues_list_active_order:cells -- comments add zz-1 hi --json
+--db --hurt idx_issues_list_active_order:cells -- scheduler --json
+--db --hurt idx_issues_pinned:cells -- update zz-1 --status in_progress
+--db --hurt idx_issues_pinned:cells -- list --fields id,title --json
+--db --hurt idx_issues_priority:cells -- close zz-9
+--db --hurt idx_issues_priority:cells -- search T --status open --json
+--db --hurt idx_issues_ready:cells -- config set a.b c
+--db --hurt idx_issues_ready:cells -- list --json
+--db --hurt idx_issues_status:cells -- delete zz-3 --force
+--db --hurt idx_issues_status:cells -- search T --json
+--db --hurt idx_issues_status_priority_created:cells -- close zz-1 --json
+--db --hurt idx_issues_status_priority_created:cells -- orphans
+--db --hurt idx_issues_tombstone:cells -- comments add zz-1 hi --json
+--db --hurt idx_issues_tombstone:cells -- graph zz-3
+--db --hurt idx_issues_updated_at:cells -- update zz-1 --status in_progress
+--db --hurt idx_issues_updated_at:cells -- changelog
+--db --hurt idx_labels_issue:cells -- close zz-9
+--db --hurt idx_labels_issue:cells -- coordination status --json
+--db --hurt idx_labels_label:cells -- config set a.b c
+--db --hurt idx_labels_label:cells -- list --label a
+--db --hurt idx_metadata_key:cells -- delete zz-3 --force
+--db --hurt idx_metadata_key:cells -- status --no-activity --json
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:cells -- close zz-1 --json
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:cells -- count
+--db --hurt sqlite_autoindex_capacity_exemptions_1:cells -- comments add zz-1 hi --json
+--db --hurt sqlite_autoindex_capacity_exemptions_1:cells -- blocked --json
+--db --hurt sqlite_autoindex_capacity_occupancy_1:cells -- update zz-1 --status in_progress
+--db --hurt sqlite_autoindex_capacity_occupancy_1:cells -- audit summary
+--db --hurt sqlite_autoindex_child_counters_1:cells -- close zz-9
+--db --hurt sqlite_autoindex_child_counters_1:cells -- dep cycles
+--db --hurt sqlite_autoindex_close_metadata_1:cells -- config set a.b c
+--db --hurt sqlite_autoindex_close_metadata_1:cells -- lint zz-1
+--db --hurt sqlite_autoindex_dependencies_1:cells -- delete zz-3 --force
+--db --hurt sqlite_autoindex_dependencies_1:cells -- sync --reconcile --dry-run
+--db --hurt sqlite_autoindex_dirty_issues_1:cells -- close zz-1 --json
+--db --hurt sqlite_autoindex_dirty_issues_1:cells -- list --assignee ann --json
+--db --hurt sqlite_autoindex_export_hashes_1:cells -- comments add zz-1 hi --json
+--db --hurt sqlite_autoindex_export_hashes_1:cells -- stats --no-activity
+--db --hurt sqlite_autoindex_gate_results_1:cells -- update zz-1 --status in_progress
+--db --hurt sqlite_autoindex_gate_results_1:cells -- list
+--db --hurt sqlite_autoindex_issues_1:cells -- close zz-9
+--db --hurt sqlite_autoindex_issues_1:cells -- stats --json
+--db --hurt sqlite_autoindex_labels_1:cells -- config set a.b c
+--db --hurt sqlite_autoindex_labels_1:cells -- audit log zz-1
+--db --hurt blocked_issues_cache:begin -- label add zz-1 l --json
+--db --hurt blocked_issues_cache:begin -- blocked --detailed
+--db --hurt capacity_exemption_history:begin -- defer zz-2 --json
+--db --hurt capacity_exemption_history:begin -- show zz-99
+--db --hurt capacity_exemptions:begin -- label remove zz-1 a
+--db --hurt capacity_exemptions:begin -- ready
+--db --hurt capacity_occupancy:begin -- reopen zz-3
+--db --hurt capacity_occupancy:begin -- label list-all
+--db --hurt child_counters:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt child_counters:begin -- dep list zz-3
+--db --hurt close_metadata:begin -- update zz-2 --title y --json
+--db --hurt close_metadata:begin -- stale
+--db --hurt comments:begin -- label add zz-1 l --json
+--db --hurt comments:begin -- query list
+--db --hurt config:begin -- defer zz-2 --json
+--db --hurt config:begin -- list --no-auto-import --no-auto-flush
+--db --hurt dependencies:begin -- label remove zz-1 a
+--db --hurt dependencies:begin -- ready --label a --json
+--db --hurt dirty_issues:begin -- reopen zz-3
+--db --hurt dirty_issues:begin -- config list
+--db --hurt events:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt events:begin -- show zz-1 --json
+--db --hurt export_hashes:begin -- update zz-2 --title y --json
+--db --hurt export_hashes:begin -- label list zz-1
+--db --hurt gate_result_history:begin -- label add zz-1 l --json
+--db --hurt gate_result_history:begin -- comments list zz-2
+--db --hurt gate_results:begin -- defer zz-2 --json
+--db --hurt gate_results:begin -- graph --all
+--db --hurt issues:begin -- label remove zz-1 a
+--db --hurt issues:begin -- epic status
+--db --hurt labels:begin -- reopen zz-3
+--db --hurt labels:begin -- scheduler --json
+--db --hurt metadata:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt metadata:begin -- list --fields id,title --json
+--db --hurt idx_blocked_cache_blocked_at:begin -- update zz-2 --title y --json
+--db --hurt idx_blocked_cache_blocked_at:begin -- search T --status open --json
+--db --hurt idx_capacity_exemption_history_issue:begin -- label add zz-1 l --json
+--db --hurt idx_capacity_exemption_history_issue:begin -- list --json
+--db --hurt idx_capacity_exemptions_capacity:begin -- defer zz-2 --json
+--db --hurt idx_capacity_exemptions_capacity:begin -- search T --json
+--db --hurt idx_capacity_occupancy_actor:begin -- label remove zz-1 a
+--db --hurt idx_capacity_occupancy_actor:begin -- orphans
+--db --hurt idx_capacity_occupancy_harness:begin -- reopen zz-3
+--db --hurt idx_capacity_occupancy_harness:begin -- graph zz-3
+--db --hurt idx_capacity_occupancy_session:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_capacity_occupancy_session:begin -- changelog
+--db --hurt idx_close_metadata_bypassed:begin -- update zz-2 --title y --json
+--db --hurt idx_close_metadata_bypassed:begin -- coordination status --json
+--db --hurt idx_close_metadata_recorded_at:begin -- label add zz-1 l --json
+--db --hurt idx_close_metadata_recorded_at:begin -- list --label a
+--db --hurt idx_comments_created_at:begin -- defer zz-2 --json
+--db --hurt idx_comments_created_at:begin -- status --no-activity --json
+--db --hurt idx_comments_issue:begin -- label remove zz-1 a
+--db --hurt idx_comments_issue:begin -- count
+--db --hurt idx_config_key:begin -- reopen zz-3
+--db --hurt idx_config_key:begin -- blocked --json
+--db --hurt idx_dependencies_blocking:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_dependencies_blocking:begin -- audit summary
+--db --hurt idx_dependencies_depends_on:begin -- update zz-2 --title y --json
+--db --hurt idx_dependencies_depends_on:begin -- dep cycles
+--db --hurt idx_dependencies_depends_on_type:begin -- label add zz-1 l --json
+--db --hurt idx_dependencies_depends_on_type:begin -- lint zz-1
+--db --hurt idx_dependencies_issue:begin -- defer zz-2 --json
+--db --hurt idx_dependencies_issue:begin -- sync --reconcile --dry-run
+--db --hurt idx_dependencies_thread:begin -- label remove zz-1 a
+--db --hurt idx_dependencies_thread:begin -- list --assignee ann --json
+--db --hurt idx_dependencies_type:begin -- reopen zz-3
+--db --hurt idx_dependencies_type:begin -- stats --no-activity
+--db --hurt idx_dirty_issues_marked_at:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_dirty_issues_marked_at:begin -- list
+--db --hurt idx_events_actor:begin -- update zz-2 --title y --json
+--db --hurt idx_events_actor:begin -- stats --json
+--db --hurt idx_events_created_at:begin -- label add zz-1 l --json
+--db --hurt idx_events_created_at:begin -- audit log zz-1
+--db --hurt idx_events_issue:begin -- defer zz-2 --json
+--db --hurt idx_events_issue:begin -- dep tree zz-3
+--db --hurt idx_events_type:begin -- label remove zz-1 a
+--db --hurt idx_events_type:begin -- lint
+--db --hurt idx_gate_result_history_issue:begin -- reopen zz-3
+--db --hurt idx_gate_result_history_issue:begin -- sync --status
+--db --hurt idx_gate_result_history_scope:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_gate_result_history_scope:begin -- count --by status --json
+--db --hurt idx_gate_results_issue:begin -- update zz-2 --title y --json
+--db --hurt idx_gate_results_issue:begin -- blocked --detailed
+--db --hurt idx_issues_assignee:begin -- label add zz-1 l --json
+--db --hurt idx_issues_assignee:begin -- show zz-99
+--db --hurt idx_issues_content_hash:begin -- defer zz-2 --json
+--db --hurt idx_issues_content_hash:begin -- ready
+--db --hurt idx_issues_created_at:begin -- label remove zz-1 a
+--db --hurt idx_issues_created_at:begin -- label list-all
+--db --hurt idx_issues_defer_until:begin -- reopen zz-3
+--db --hurt idx_issues_defer_until:begin -- dep list zz-3
+--db --hurt idx_issues_due_at:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_issues_due_at:begin -- stale
+--db --hurt idx_issues_ephemeral:begin -- update zz-2 --title y --json
+--db --hurt idx_issues_ephemeral:begin -- query list
+--db --hurt idx_issues_external_ref_unique:begin -- label add zz-1 l --json
+--db --hurt idx_issues_external_ref_unique:begin -- list --no-auto-import --no-auto-flush
+--db --hurt idx_issues_issue_type:begin -- defer zz-2 --json
+--db --hurt idx_issues_issue_type:begin -- ready --label a --json
+--db --hurt idx_issues_list_active_order:begin -- label remove zz-1 a
+--db --hurt idx_issues_list_active_order:begin -- config list
+--db --hurt idx_issues_pinned:begin -- reopen zz-3
+--db --hurt idx_issues_pinned:begin -- show zz-1 --json
+--db --hurt idx_issues_priority:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_issues_priority:begin -- label list zz-1
+--db --hurt idx_issues_ready:begin -- update zz-2 --title y --json
+--db --hurt idx_issues_ready:begin -- comments list zz-2
+--db --hurt idx_issues_status:begin -- label add zz-1 l --json
+--db --hurt idx_issues_status:begin -- graph --all
+--db --hurt idx_issues_status_priority_created:begin -- defer zz-2 --json
+--db --hurt idx_issues_status_priority_created:begin -- epic status
+--db --hurt idx_issues_tombstone:begin -- label remove zz-1 a
+--db --hurt idx_issues_tombstone:begin -- scheduler --json
+--db --hurt idx_issues_updated_at:begin -- reopen zz-3
+--db --hurt idx_issues_updated_at:begin -- list --fields id,title --json
+--db --hurt idx_labels_issue:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt idx_labels_issue:begin -- search T --status open --json
+--db --hurt idx_labels_label:begin -- update zz-2 --title y --json
+--db --hurt idx_labels_label:begin -- list --json
+--db --hurt idx_metadata_key:begin -- label add zz-1 l --json
+--db --hurt idx_metadata_key:begin -- search T --json
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:begin -- defer zz-2 --json
+--db --hurt sqlite_autoindex_blocked_issues_cache_1:begin -- orphans
+--db --hurt sqlite_autoindex_capacity_exemptions_1:begin -- label remove zz-1 a
+--db --hurt sqlite_autoindex_capacity_exemptions_1:begin -- graph zz-3
+--db --hurt sqlite_autoindex_capacity_occupancy_1:begin -- reopen zz-3
+--db --hurt sqlite_autoindex_capacity_occupancy_1:begin -- changelog
+--db --hurt sqlite_autoindex_child_counters_1:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt sqlite_autoindex_child_counters_1:begin -- coordination status --json
+--db --hurt sqlite_autoindex_close_metadata_1:begin -- update zz-2 --title y --json
+--db --hurt sqlite_autoindex_close_metadata_1:begin -- list --label a
+--db --hurt sqlite_autoindex_dependencies_1:begin -- label add zz-1 l --json
+--db --hurt sqlite_autoindex_dependencies_1:begin -- status --no-activity --json
+--db --hurt sqlite_autoindex_dirty_issues_1:begin -- defer zz-2 --json
+--db --hurt sqlite_autoindex_dirty_issues_1:begin -- count
+--db --hurt sqlite_autoindex_export_hashes_1:begin -- label remove zz-1 a
+--db --hurt sqlite_autoindex_export_hashes_1:begin -- blocked --json
+--db --hurt sqlite_autoindex_gate_results_1:begin -- reopen zz-3
+--db --hurt sqlite_autoindex_gate_results_1:begin -- audit summary
+--db --hurt sqlite_autoindex_issues_1:begin -- close zz-2 --reason x --no-auto-import
+--db --hurt sqlite_autoindex_issues_1:begin -- dep cycles
+--db --hurt sqlite_autoindex_labels_1:begin -- update zz-2 --title y --json
+--db --hurt sqlite_autoindex_labels_1:begin -- lint zz-1

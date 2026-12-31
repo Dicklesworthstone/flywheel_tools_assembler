@@ -346,6 +346,57 @@ L_tc_s_lbl_auto:    .ascii "sqlite_autoindex_labels_1"
 L_tc_s_cmt_cr:      .ascii "idx_comments_created_at"
 TEXT
 
+RODATA
+L_unsure:                           // `br` counts the entries of some of these by their pages' heads, and looks for a key in others before it loads them
+    .byte 16
+    .ascii "idx_metadata_key"
+    .byte 27
+    .ascii "idx_close_metadata_bypassed"
+    .byte 21
+    .ascii "idx_dependencies_type"
+    .byte 17
+    .ascii "idx_issues_status"
+    .byte 16
+    .ascii "idx_events_issue"
+    .byte 31
+    .ascii "sqlite_autoindex_dirty_issues_1"
+    .byte 38
+    .ascii "sqlite_autoindex_capacity_exemptions_1"
+    .byte 25
+    .ascii "sqlite_autoindex_labels_1"
+    .byte 25
+    .ascii "sqlite_autoindex_issues_1"
+    .byte 31
+    .ascii "sqlite_autoindex_dependencies_1"
+    .byte 0
+TEXT
+
+// L_tree_unsure(x0 = name_p, x1 = name_n) -> 1 if what `br` does beside a broken head of this index isn't what it does beside a page of no kind
+//   x19 the name  x20 its length  x21 the next one
+.p2align 2
+L_tree_unsure:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADDR x21, L_unsure
+1:  ldrb w3, [x21], #1
+    cbz w3, 9f
+    mov x2, x21
+    add x21, x21, x3
+    mov x0, x19
+    mov x1, x20
+    bl L_str_eq_lit
+    cbz x0, 1b
+    b 10f
+9:  mov x0, #0
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // L_tree_skip(x0 = mode, x1 = name_p, x2 = name_n, x3 = tbl_p, x4 = tbl_n) -> 1 if this root header may be skipped
 .p2align 2
 L_tree_skip:
@@ -555,13 +606,45 @@ L_tree_cb:
     bl SYM(db_page)
     cbz x0, 9f
     ldrb w9, [x0]                   // only a byte that no page begins with. A page of zeros is an empty tree to `br`'s engine once it writes there,
-    cbz w9, 9f                      // and one of another kind of tree is something else again
+    ADDR x10, SYM(g_hurt)           // and one of another kind of tree is something else again
+    cbz w9, 78f
+    ldr x11, [sp, #160]
+    cbz x11, 73f
     cmp w9, #2
-    ccmp w9, #5, #4, ne
     ccmp w9, #10, #4, ne
+    b.eq 76f                        // the right kind, and something else is wrong with it
+    cmp w9, #5
     ccmp w9, #13, #4, ne
-    b.eq 9f
-    ADDR x9, SYM(g_hurt)
+    b.eq 77f
+    b 74f
+73: cmp w9, #5
+    ccmp w9, #13, #4, ne
+    b.eq 74f
+    cmp w9, #2
+    ccmp w9, #10, #4, ne
+    b.ne 74f
+    b 77f
+76: ldp x0, x1, [sp, #(40 + 1 * DV_SIZE + DV_PTR)]
+    bl L_tree_unsure
+    cbz x0, 74f
+78: ADDR x10, SYM(g_hurt)
+    str xzr, [x10, #HU_READ]
+    ldr x9, [x10, #HU_KIND]
+    ldr x11, [x10, #HU_COUNT]
+    orr x9, x9, x11
+    cbnz x9, 77f
+    mov x9, #2
+    str x9, [x10, #HU_KIND]
+    ldr x11, [sp, #160]
+    stp x20, x11, [x10, #HU_PAGE]
+    ldp x11, x12, [sp, #(40 + 1 * DV_SIZE + DV_PTR)]
+    stp x11, x12, [x10, #HU_NAME]
+    b 8f
+77: ADDR x10, SYM(g_hurt)
+    mov x9, #1
+    str x9, [x10, #HU_KIND]
+    b 9f
+74: ADDR x9, SYM(g_hurt)
     str xzr, [x9, #HU_READ]
     ldr x10, [x9, #HU_COUNT]
     add x11, x10, #1
@@ -613,6 +696,7 @@ FN(trees_check)
     stp x19, xzr, [x9, #HU_DB]
     stp xzr, xzr, [x9, #HU_PARTIAL]
     str xzr, [x9, #(HU_LEFT + 8)]
+    str xzr, [x9, #HU_KIND]
     ldr x20, [x19, #DB_PAGE_COUNT]
     lsr x21, x20, #3
     add x21, x21, #1                // bytes of a bitmap
@@ -674,8 +758,14 @@ FN(trees_check)
     bl L_bit
     cbz x0, 2b
     b 9f
-8:  mov x0, #0
-    b 10f
+8:  ADDR x9, SYM(g_hurt)
+    ldr x10, [x9, #HU_KIND]
+    mov x0, #0
+    cbz x10, 10f
+    ldr x11, [x9, #HU_COUNT]        // one of zeros, and another one that is hurt in another way
+    cbz x11, 9f
+    mov x10, #1
+    str x10, [x9, #HU_KIND]
 9:  mov x0, #NOT_MINE
 10: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
@@ -1474,6 +1564,7 @@ L_tree_walk_impl:
     str xzr, [sp, #(96 + DR_ROWID)]
     add x0, sp, #96
     mov x1, x22
+    cbz x21, 9f                     // a table was asked for: only its order counts without a callback
     blr x21
     cbnz x0, 8f
     b 10b
@@ -1546,6 +1637,7 @@ L_tree_walk_impl:
     str xzr, [sp, #(96 + DR_ROWID)]
     add x0, sp, #96
     mov x1, x22
+    cbz x21, 9f                     // a table was asked for: only its order counts without a callback
     blr x21
     cbnz x0, 8f
     b 10b

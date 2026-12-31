@@ -21,3 +21,9 @@ for n, tree in enumerate(TREES):
             print(f"--db --hurt {tree} -- {command}")
     for k in range(7):
         print(f"--db --hurt {tree} -- {READS[(n * 7 + k) % len(READS)]}")
+for k, damage in enumerate(("zero", "kind", "cells", "begin")):                         # and other DAMAGE than 0xff
+    for n, tree in enumerate(TREES):
+        command = COMMANDS[(n * 3 + k * 7 + 1) % len(COMMANDS)]
+        if not command.startswith("create T --type"):
+            print(f"--db --hurt {tree}:{damage} -- {command}")
+        print(f"--db --hurt {tree}:{damage} -- {READS[(n * 5 + k * 11) % len(READS)]}")

@@ -11068,6 +11068,12 @@ hl_v19_dup_cfg_rebuild_ok:
     ldr w10, [x20, #DB_ROOT_CONFIG]
     cmp x9, x10
     b.ne 9f
+    mov x0, x20
+    mov x1, x9
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldrb w9, [x0]
+    cbz w9, 9f                      // a page of zeros is an error that `br` ends with
     b 1f
 11:
     ldr x9, [sp, #40]               // dup
@@ -12913,6 +12919,8 @@ FN(heal_emit_pending_merge_ro)
     mov x19, x0                     // db
     ldr w1, [x19, #DB_ROOT_METADATA]
     cbz w1, .Lpmr_none
+    bl SYM(hurt_key_seen)
+    cbnz x0, .Lpmr_nm
     add x0, sp, #64
     mov x1, #48
     bl hl_memzero

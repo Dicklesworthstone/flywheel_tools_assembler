@@ -17,6 +17,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
   --index KIND         and -shm isn't gone, but (--lost): `own` as that program had it, `none` nothing but zeros, `old` of another WAL, `more` names more frames than
                        there are, `507` names no page size, no frame and no salts, `empty` the same with a right sum
   --hurt TREE          the first page of this table or index begins with 0xff (--db): it is no page of a tree. TREE:N its page N, counted from 0 as the tree has them.
+                       TREE:zero, a page of zeros; TREE:kind, one of an index for a table, or the other way round; TREE:cells, it says 65,535 rows; TREE:begin, they begin behind its end
                        e1/.beads/beads.db=TREE that database's, when all else is in place
   --br WORDS           br itself runs this before both, behind all of these (what it leaves is what they find), but in front of what --after puts
                        there if it stands in front of that
@@ -123,13 +124,19 @@ def a_minute_later(a, b):
     return (a[0], MINUTES.sub("N", a[1]), a[2]) == (b[0], MINUTES.sub("N", b[1]), b[2]) and all(abs(m - n) < 2 for m, n in zip(*ages, strict=True))
 
 
+DAMAGE = {"zero": lambda index, size: bytes(size), "kind": lambda index, size: b"\r" if index else b"\n",
+          "cells": lambda index, size: (b"\n" if index else b"\r") + b"\0\0\xff\xff\0\1\0", "begin": lambda index, size: (b"\n" if index else b"\r") + b"\0\0\0\1\xff\xf0\0"}
+
+
 def spoil(file, tree):
-    """the first byte of a page of this table or index: 0xff, what no page of a tree begins with"""
+    """the first byte of a page of this table or index: 0xff, what no page of a tree begins with; or another DAMAGE to its first page"""
     name, _, turn = tree.partition(":")
+    how, turn = (turn, 0) if turn in DAMAGE else (None, turn)
     con = sqlite3.connect(f"{file.resolve().as_uri()}?mode=rw", uri=True)
     con.execute("pragma wal_checkpoint(truncate)")
     size, = con.execute("pragma page_size").fetchone()
-    pages = [con.execute("select rootpage from sqlite_master where name=?", (name,)).fetchone()[0]]
+    kind, page = con.execute("select type, rootpage from sqlite_master where name=?", (name,)).fetchone()
+    pages = [page]
     con.close()
     with open(file, "r+b") as out:
         content = out.read()
@@ -139,7 +146,7 @@ def spoil(file, tree):
                 pages += [int.from_bytes(head[at:at + 4], "big") for n in range(int.from_bytes(head[3:5], "big")) for at in [int.from_bytes(head[12 + 2 * n:14 + 2 * n], "big")]]
                 pages.append(int.from_bytes(head[8:12], "big"))
         out.seek((pages[int(turn or 0)] - 1) * size)
-        out.write(b"\xff")
+        out.write(DAMAGE[how](kind == "index", size) if how else b"\xff")
 
 
 def tables_of(file, mask):

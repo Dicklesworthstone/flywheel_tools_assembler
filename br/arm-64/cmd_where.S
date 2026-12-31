@@ -916,6 +916,9 @@ FN(db_unmerged)
     bl SYM(root_check)
     cbnz x0, 9f
 1:  mov x0, x19
+    bl SYM(hurt_key_seen)
+    cbnz x0, 9f
+    mov x0, x19
     ldr w1, [x19, #DB_ROOT_METADATA]
     ADDR x2, wh_metadata_row
     mov x3, #0

@@ -1698,6 +1698,15 @@ dmg_validate_btree_header:
     b .dvh_err
 
 .dvh_bad_type:
+    cmp w26, #2
+    ccmp w26, #5, #4, ne
+    ccmp w26, #10, #4, ne
+    ccmp w26, #13, #4, ne
+    b.ne .dvh_no_type
+    stp xzr, xzr, [x23]             // a page of another kind of tree: `br` finds that at another place, with other words. None here
+    mov x0, #-1
+    b .dvh_ret
+.dvh_no_type:
     ADDR x0, dmg_s_bt_parse1
     mov x1, #dmg_s_bt_parse1_len
     bl SYM(out_bytes)
@@ -4510,6 +4519,9 @@ dmg_canon_db_path:
 // Acquires & drops HOLD_TWO unless DMG_LOCKED, then formats Automatic database recovery refused (conflict.rt:252-274).
 .p2align 2
 dmg_emit_auto_recovery_open_err:
+    cbnz x2, .dea_words
+    ret                             // broken in a way that this port has no words for
+.dea_words:
     sub sp, sp, #(128 + H_SIZE)
     stp x29, x30, [sp]
     mov x29, sp
@@ -6009,10 +6021,19 @@ FN(damage_open_failed)
     add x3, sp, #96
     bl dmg_fetch_page
     cbnz x0, 34f
-    ldr x9, [sp, #200]
-    ldrb w10, [x9]
-    cbnz w10, 34f
-    b .dof_openread
+    ldr x0, [sp, #200]
+    ldrb w10, [x0]
+    cbz w10, .dof_openread
+    cmp w10, #2
+    ccmp w10, #10, #4, ne
+    b.ne 34f
+    mov x1, x28                     // an index whose head can't be right
+    ldr x2, [x26, #DD_USABLE]
+    mov x3, #1
+    add x4, sp, #96
+    bl dmg_validate_btree_header
+    tbz x0, #63, 34f
+    b .dof_refuse_db
 
 34: // Check pending sync-merge rows in metadata (and if metadata walk fails while idx_metadata_key has a pending key -> refuse)
     mov x0, #DPM_SIZE
@@ -6128,6 +6149,8 @@ FN(damage_open_failed)
     bl SYM(out_taken)
 
 .dof_refuse_db:
+    ldr x9, [sp, #104]
+    cbz x9, .dof_ret                // broken in a way that this port has no words for
     mov x0, x19
     ldr x1, [sp, #208]
     orr x1, x1, #(REFUSE_KIND_DB | REFUSE_FAULT)
@@ -6406,7 +6429,34 @@ dmg_page_tree_err_any:
     add x1, sp, #96
     bl SYM(out_taken)
     b .dpte_emit
-15: mov x0, #8192
+15: cmp w20, #1
+    b.eq 16f
+    mov x0, x19
+    mov w1, w20
+    bl SYM(damage_is_zero_page)
+    cbz x0, 16f
+    mov x0, x19
+    mov w1, w20
+    bl SYM(damage_openread_err)     // it says so for a command that only reads
+    b .dpte_ret
+16: ldr w9, [x19, #DB_ROOT_IDX_DIRTY_AUTO]
+    cmp w9, w20
+    b.ne 17f
+    mov x0, x19
+    mov w1, w20
+    bl SYM(db_page)
+    cbz x0, 17f
+    ldrb w9, [x0]
+    cmp w9, #2
+    ccmp w9, #10, #4, ne
+    b.ne 17f
+    mov x1, x20
+    ldr x2, [x19, #DB_USABLE]
+    mov x3, #1
+    add x4, sp, #96
+    bl dmg_validate_btree_header
+    tbnz x0, #63, .dpte_ret
+17: mov x0, #8192
     bl SYM(arena_alloc)
     str x0, [sp, #136]
     stp xzr, xzr, [sp, #112]
@@ -7933,11 +7983,13 @@ FN(hurt_any)
 END(hurt_any)
 
 // int64_t hurt_decide(SETUP *setup, DB *db): under the locks, behind trees_check(db, TREES_NOTE): 0 if the command goes on, or NOT_MINE, perhaps with br's error
-//   x19 g_hurt  x20 HUF_*
+//   x19 g_hurt  x20 HUF_*  x21 DB
 FN(hurt_decide)
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x21, x1
     ADDR x19, SYM(g_hurt)
     str x0, [x19, #HU_SETUP]
     ldr x9, [x19, #HU_COUNT]
@@ -7986,7 +8038,32 @@ FN(hurt_decide)
     cbz x0, 51f
     mov x9, #1
     str x9, [x19, #HU_PARTIAL]
-51: HURT_IS dmg_h_iss_auto
+51: bl SYM(line_cmd_id)             // where `br` reads through the hurt index, and finds nothing there
+    cmp x0, #CMD_CLOSE
+    b.eq 52f
+    cmp x0, #CMD_DELETE
+    b.eq 53f
+    cmp x0, #CMD_UPDATE
+    b.ne 56f
+    HURT_IS dmg_h_status
+    cbz x0, 56f
+    mov w0, #OPT_CLAIM
+    bl SYM(line_global)
+    cbnz x0, 9f
+    b 56f
+52: HURT_IS dmg_h_dep_type
+    b 54f
+53: HURT_IS dmg_h_dep_on
+    cbnz x0, 55f
+    HURT_IS dmg_h_dep_auto
+54: cbz x0, 56f
+55: mov x0, x21
+    ldr w1, [x21, #DB_ROOT_DEPS]
+    ADDR x2, dmg_any_row
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+56: HURT_IS dmg_h_iss_auto
     cbnz x0, 9f
     HURT_IS dmg_h_meta_key
     cbnz x0, 9f
@@ -8003,7 +8080,8 @@ FN(hurt_decide)
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldr x21, [sp, #32]
+    ldp x29, x30, [sp], #48
     ret
 END(hurt_decide)
 
@@ -8319,6 +8397,7 @@ dmg_reads:
     HURT_READS CMD_ORPHANS,      0,        (HT_ISSUES | HT_A_DIRTY), 0, HT_KEYS, 0, HT_DEPS, HT_L
     HURT_READS CMD_COMMENTS,     0,        (HT_CONFIG | HT_A_ISSUES), 0, 0, 0, 0, 0, 0, HT_ISSUES
     HURT_READS CMD_COMMENTS_LIST, 0,       (HT_CONFIG | HT_A_ISSUES), 0, 0, 0, 0, 0, 0, HT_ISSUES
+    HURT_READS CMD_DEP_CYCLES,   0,        0, 0, 0, 0, 0, 0
     HURT_READS CMD_DEP_LIST,     0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, 0, 0, HT_L, 0, (HT_DEPS | HT_ISSUES)
     HURT_READS CMD_DEP_TREE,     0,        (HT_CONFIG | HT_PAIR | HT_A_ISSUES), 0, 0, 0, 0, HT_L, 0, (HT_DEPS | HT_ISSUES)
     HURT_READS CMD_GRAPH,        HRW_ID,   (HT_CONFIG | HT_A_ISSUES), 0, 0, (HT_COMMENTS | HT_DEP_OF), 0, HT_L, 0, (HT_DEPS | HT_ISSUES)
@@ -8326,7 +8405,7 @@ dmg_reads:
     HURT_READS CMD_EPIC_STATUS,  0,        HT_CONFIG, 0, 0, (HT_DEPS | HT_DEP_TYPE | HT_A_ISSUES), 0, HT_L
     HURT_READS CMD_QUERY_LIST,   0,        HT_CONFIG, 0, 0, HT_ISSUES, HT_DEPS, HT_L
     HURT_READS CMD_CHANGELOG,    0,        0, 0, 0, (HT_ISSUES | HT_STATUS), HT_DEPS, HT_L
-    HURT_READS CMD_SEARCH,       0,        0, 0, 0, 0, 0, 0, 0, 0, (HT_STATUS | HT_COMMENTS | HT_DEPS | HT_L), (HT_DEPS | HT_A_LABELS)
+    HURT_READS CMD_SEARCH,       0,        0, 0, 0, 0, 0, HT_STATUS, 0, 0, (HT_COMMENTS | HT_DEPS | HT_L), (HT_DEPS | HT_A_LABELS)
     HURT_READS CMD_SYNC,         HRW_REC,  (HT_EVENTS | HT_EV_ISSUE | HT_KEYS | HT_ISSUES | HT_A_ISSUES), 0, 0, HT_SEQUENCE, 0, 0
     .hword 0, 0
 TEXT_LIT dmg_h_dep_of,       "idx_dependencies_issue"
@@ -8537,6 +8616,38 @@ dmg_any_row:
     mov x0, #1
     ret
 
+// int64_t hurt_key_seen(const DB *db): NOT_MINE if `br` can't tell from this database whether a merge waits, since idx_metadata_key begins with a page of zeros, or with one whose head can't
+// be right. It warns then, and goes on. Else 0, also for a page of another kind: a command that leaves metadata alone never comes to that
+//   x19 DB
+FN(hurt_key_seen)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] = STR
+    mov x19, x0
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    cbz w1, 8f
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldrb w9, [x0]
+    cbz w9, 9f
+    cmp w9, #2
+    ccmp w9, #10, #4, ne
+    b.ne 8f
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    ldr x2, [x19, #DB_USABLE]
+    mov x3, #1
+    add x4, sp, #32
+    bl dmg_validate_btree_header
+    tbnz x0, #63, 9f
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(hurt_key_seen)
+
 // uint64_t hurt_spares(uint32_t root): 1 if this tree is hurt, and `br` never comes to it for this command
 FN(hurt_spares)
     ADDR x9, SYM(g_hurt)
@@ -8550,6 +8661,18 @@ FN(hurt_spares)
 8:  mov x0, #0
     ret
 END(hurt_spares)
+
+// uint64_t hurt_hides_none(void): 1 if the index of the states is hurt, and this command goes on all the same: `br` counts the closed issues that it hides through it, and finds none
+FN(hurt_hides_none)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_SPARE]
+    cbz x0, 9f
+    HURT_IS dmg_h_status
+9:  ldp x29, x30, [sp], #16
+    ret
+END(hurt_hides_none)
 
 RODATA
 .p2align 3
@@ -8618,9 +8741,37 @@ FN(hurt_reads)
     mov x0, x20
     mov x1, #TREES_NOTE
     bl SYM(trees_check)
-    cbnz x0, 8f
+    cbz x0, 31f
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_KIND]
+    cbz x9, 8f
 31: ADDR x9, SYM(g_hurt)
-    ldr x9, [x9, #HU_COUNT]
+    ldr x10, [x9, #HU_KIND]
+    cbz x10, 37f
+    cmp x10, #2
+    b.ne 9f
+    cmp x23, #1                     // one of zeros. The import would come to all of them
+    b.eq 9f
+    mov x0, x19
+    bl SYM(hurt_not_here)
+    cbnz x0, 9f
+    bl dmg_hurt_bit
+    cbz x0, 8f                      // an index that no command here reads
+    NUMBER w10, (HT_OTHER | HT_DIRTY | HT_DIRTY_AT | HT_EVENTS | HT_A_HASHES | HT_A_GATES | HT_A_DIRTY)
+    cmp x21, #CMD_SHOW
+    b.ne 36f
+    NUMBER w9, (HT_A_LABELS | HT_COM_OF)
+    orr w10, w10, w9
+36: ldp w9, w11, [x22, #HRR_REFUSE]
+    orr w9, w9, w11
+    ldp w11, w12, [x22, #HRR_SIX]   // and HRR_UNSURE
+    orr w9, w9, w11
+    orr w9, w9, w12
+    bic w10, w10, w9
+    tst w0, w10
+    b.ne 8f
+    b 9f
+37: ldr x9, [x9, #HU_COUNT]
     cbz x9, 8f
     cmp x9, #1
     b.ne 9f

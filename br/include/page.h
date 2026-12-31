@@ -76,6 +76,7 @@
 #define HU_FLUSHES     96  /* uint64_t: 1 if this command only exports what was unsaved before it */
 #define HU_SPARE       104 /* uint64_t: 1 if `br` never comes to the hurt page for this command that only reads: its rows count as none */
 #define HU_HITS             112     // u64: 1: only an issue that is found and shown leads to it (hurt_found)
+#define HU_KIND        120 /* uint64_t: 1 where a tree's first page is of another kind of tree, or more is hurt than one: trees_check says NOT_MINE. 2 where one is of zeros, and that is all: NOT_MINE, too, and HU_PAGE, HU_INDEX and HU_NAME are its */
 #define HU_SIZE        128
 
 /* ---- import_jsonl_to_db flags */
