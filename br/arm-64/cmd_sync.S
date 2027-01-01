@@ -392,6 +392,7 @@ TEXT_LIT sy_ef_dup_b,       "' in "
 TEXT_LIT sy_ef_dup_c,       " at line "
 TEXT_LIT sy_ef_ij_a,        "Invalid JSON at line "
 TEXT_LIT sy_ef_ij_int1,     ": invalid type: integer `"
+TEXT_LIT sy_bad_utf8, "stream did not contain valid UTF-8"
 TEXT_LIT sy_ef_ij_int2,     "`, expected struct PartialId at line 1 column "
 TEXT_LIT sy_ef_ij_tc,       ": trailing characters at line 1 column "
 TEXT_LIT sy_ef_ij_tk,       ": trailing comma at line 1 column "
@@ -6868,7 +6869,15 @@ sy_analyze_partial_ids:
     bl sy_trim_uni
     ldr x9, [sp, #104]
     cbz x9, 2b                      // blank line -> skip
-    // Advance from RAW line_start over ASCII JSON whitespace (' ', '\t', '\r') to get exact 1-based column!
+    mov x0, x23
+    sub x1, x24, x23
+    bl SYM(k_utf8)
+    cbnz x0, 425f
+    ADDR x0, sy_bad_utf8
+    mov x1, #sy_bad_utf8_len
+    bl SYM(error_io)
+    b 99f
+425: // Advance from RAW line_start over ASCII JSON whitespace (' ', '\t', '\r') to get exact 1-based column!
     mov x25, x23
 43: cmp x25, x24
     b.hs 2b
@@ -6919,6 +6928,7 @@ sy_analyze_partial_ids:
 454: add x28, x28, #1
     b 453b
 46: // Emit: Invalid JSON at line N: invalid type: integer `<tok>`, expected struct PartialId at line 1 column C
+    sub x26, x27, x23               // where the number ends
     ADDR x28, SYM(g_ctx)
     ldr x23, [x28, #CTX_OUT_LEN]
     SY_PUT sy_ef_ij_a
@@ -7058,14 +7068,21 @@ sy_analyze_partial_ids:
     bl SYM(error_config)
     b 99f
 
-70: // Fallback to error_jsonl(&old, &abs_jsonl, 0)
+70: // What serde says of this one line
     add x0, x19, #SY_SETUP
     add x1, sp, #112
     bl sy_abs_jsonl_path
-    add x0, x19, #SY_OLD_JSONL
+    ldr x9, [sp, #136]
+    ADDR x10, SYM(g_je_line)
+    str x9, [x10]
+    sub x9, x24, x23
+    stp x23, x9, [sp, #96]
+    add x0, sp, #96
     add x1, sp, #112
-    mov x2, #0
+    mov x2, #2
     bl SYM(error_jsonl)
+    ADDR x10, SYM(g_je_line)
+    str xzr, [x10]
     b 99f
 
 80: mov x0, #-2
@@ -7383,7 +7400,9 @@ sy_run_flush_only:
     // [sp, #464..479]: STR row_hashes_json / abs_jsonl
     // [sp, #480..495]: STR prefix
     // [sp, #496..503]: post_backup_rc (i64: -2 ok, >=0 pre-buffered error)
+    // [sp, #504..511]: not 0 where the lines couldn't be made
     // [sp, #512..591]: IMPORT_RESULT (80 bytes)
+    // [sp, #592..607]: STR: what is said of a date of a marked issue that can't be read, or 0
     mov x19, x0                     // sc
     ldr x20, [x19, #SY_META]        // m
     mov x28, #0                     // hold_active flag (1 once hold_take succeeded)
@@ -8148,9 +8167,11 @@ sy_run_flush_only:
     mov x0, x19
     ldr x1, [x19, #SY_SET]
     bl sy_build_export
-    cbnz x0, .Lf_notmine
-
-    // Parse purged_ids_pending_export (if invalid, empty set)
+    str x0, [sp, #504]
+    cbz x0, 401f
+    bl SYM(unread_given)            // a date that `br` can't read: it makes no lines yet
+    cbz x0, .Lf_notmine
+401: // Parse purged_ids_pending_export (if invalid, empty set)
     add x0, x20, #SM_PURGED_RAW
     add x1, sp, #296
     bl sy_parse_str_array_json
@@ -8334,6 +8355,8 @@ sy_run_flush_only:
     b 453f
 452: mov x24, #1
 453: cbz x24, 46f
+    ldr x9, [sp, #504]
+    cbnz x9, .Lf_notmine
     add x0, x20, #SM_EXP_HASH_HEX
     mov x1, #64
     add x2, x20, #SM_OBS_HASH_HEX
@@ -8365,8 +8388,31 @@ sy_run_flush_only:
 
 // ---- Active export path (must_export == 1) ----
 .Lf_export_guards:
+    ldp x10, x9, [x20, #SM_DIRTY_CNT]
+    stp x9, x10, [sp, #464]
+    str xzr, [sp, #592]
+    str xzr, [sp, #600]
+    add x0, x19, #SY_SETUP
+    mov x1, #0
+    add x2, sp, #464
+    mov x3, #0
+    add x4, sp, #592
+    bl SYM(unread_marked)
+    tbnz x0, #63, .Lf_notmine
+    cbnz x0, 499f
+    ldr x9, [sp, #504]              // `br` reads the marked ones, and only then the others
+    cbnz x9, .Lf_notmine
+499:
     ldr x21, [x19, #SY_OPTS]
-50: tbnz x21, #SO_B_FORCE, .Lf_do_export
+50: ldp x24, x23, [x20, #SM_DIRTY_CNT]
+500: cbz x24, 505f
+    ldr x0, [x19, #SY_SET]
+    ldp x1, x2, [x23], #16
+    bl SYM(set_find)
+    sub x24, x24, #1
+    tbz x0, #63, 500b
+    b .Lf_notmine                   // the mark of an issue that is gone: br writes the file and then ends with an error
+505: tbnz x21, #SO_B_FORCE, .Lf_do_export
     tbz x21, #SO_B_HAS_JSONL, .Lf_do_export
     // !force && has_jsonl: pre-backup conflict checks (dbwrite.rt:2178-2260)
     mov x23, #0                     // fresh_empty
@@ -8491,6 +8537,12 @@ sy_run_flush_only:
     add x2, x19, #SY_HOLD
     bl SYM(hold_take)
     cbnz x0, .Lf_ret
+    ldr x9, [sp, #592]
+    cbz x9, 5051f
+    ldr x21, [x19, #SY_OPTS]        // it keeps the old file, and then can't go on
+    tbnz x21, #SO_B_HAS_JSONL, 54f
+    b 546f
+5051:
 
     // 2. Build entire updated DB in memory via PAGER (pager_open + meta_delete + change_done + row_hashes)
     mov x0, #PG_SIZE
@@ -8595,7 +8647,15 @@ sy_run_flush_only:
     add x0, x19, #SY_SETUP
     bl SYM(history_failed)
     b .Lf_ret
-545: ldr x21, [x19, #SY_OPTS]
+545: ldr x0, [sp, #592]
+    cbz x0, 547f
+546: ldr x0, [sp, #592]
+    ldr x1, [sp, #600]
+    add x0, x0, #21                 // error_config says "Configuration error: "
+    sub x1, x1, #21
+    bl SYM(error_config)
+    b .Lf_ret
+547: ldr x21, [x19, #SY_OPTS]
     tbnz x21, #SO_B_FORCE, 60f
     // Post-backup check: return pre-buffered partial_ids error if any
     ldr x0, [sp, #496]

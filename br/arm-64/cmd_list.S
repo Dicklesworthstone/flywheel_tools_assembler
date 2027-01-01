@@ -3,6 +3,7 @@
 #include "asm.h"
 #include "layout.h"
 #include "sysdef.h"
+#include "page.h"
 
 // What `list` keeps, zeroed in the arena
 #define LS_SETUP 0
@@ -428,6 +429,55 @@ ls_lower_copy:
     ldp x29, x30, [sp], #48
     ret
 
+BSS_SYM(g_list_way, 8, 3)
+
+#define LO_BIT(n) (1 << n)
+#define LS_FILTERS (LO_BIT(LO_STATUS) | LO_BIT(LO_TYPE) | LO_BIT(LO_LABEL) | LO_BIT(LO_LABEL_ANY) | LO_BIT(LO_NOT_LABEL) | LO_BIT(LO_ID) | LO_BIT(LO_PRIORITY) | LO_BIT(LO_ASSIGNEE) | LO_BIT(LO_UNASSIGNED) | LO_BIT(LO_MIN) | LO_BIT(LO_MAX) | LO_BIT(LO_TITLE_CONTAINS) | LO_BIT(LO_DESC_CONTAINS) | LO_BIT(LO_NOTES_CONTAINS) | LO_BIT(LO_DEFERRED) | LO_BIT(LO_OVERDUE))
+
+// ls_way(LS *, x22 = a bit for each option that is there): g_list_way. br's should_use_full_relation_scan and should_use_full_default_visible_structured_scan
+ls_way:
+    mov x10, #LW_KNOWN
+    NUMBER w11, (LO_BIT(LO_LABEL) | LO_BIT(LO_LABEL_ANY))
+    tst x22, x11
+    b.eq 1f
+    orr x10, x10, #LW_NAMES
+    ldr x11, [x0, #(LS_LABELS + 8)]
+    cmp x11, #1
+    b.hi 11f
+    tst x22, #LO_BIT(LO_LABEL_ANY)
+    b.eq 1f
+11:
+    orr x10, x10, #LW_ANY
+1:  NUMBER w11, (LO_BIT(LO_NOT_LABEL) | LO_BIT(LO_FIELDS))
+    tst x22, x11
+    b.eq 2f
+    orr x10, x10, #LW_PART
+2:  NUMBER w11, (LO_BIT(LO_LABEL) | LO_BIT(LO_LABEL_ANY) | LO_BIT(LO_ASSIGNEE))
+    tst x22, x11
+    b.eq 21f
+    orr x10, x10, #LW_KEYED
+21: tst x22, #LO_BIT(LO_ASSIGNEE)
+    b.eq 211f
+    orr x10, x10, #LW_OF
+211: tst x22, #LO_BIT(LO_LIMIT)
+    b.eq 22f
+    orr x10, x10, #LW_LIMIT
+22: NUMBER w11, LS_FILTERS
+    tst x22, x11
+    b.ne 4f
+    ldp x9, x11, [x0, #LS_LIMIT]    // and LS_OFFSET
+    cbnz x11, 4f
+    cbz x9, 3f
+    cmp x9, #96
+    b.lo 4f
+    NUMBER w11, (LO_BIT(LO_ALL) | LO_BIT(LO_SORT) | LO_BIT(LO_REVERSE))
+    tst x22, x11
+    b.ne 4f
+3:  orr x10, x10, #LW_FULL
+4:  ADDR x9, SYM(g_list_way)
+    str x10, [x9]
+    ret
+
 // ls_read_options(LS *): 0 or NOT_MINE
 // Defers validation of --status, --priority, --fields, --sort, --priority-min/max (>4), and --limit/--offset
 // until after setup_open & issue_all so br's exact error precedence holds.
@@ -446,6 +496,7 @@ ls_read_options:
     str w9, [x19, #LS_PMIN_VAL]
     str w9, [x19, #LS_PMAX_VAL]
     mov x25, #0
+    mov x22, #0
     ldr w20, [x19, #(LS_LINE + L_NOPTIONS)]
     cbz w20, 90f
     ldr x21, [x19, #(LS_LINE + L_OPTIONS)]
@@ -628,6 +679,8 @@ ls_read_options:
 80: subs w20, w20, #1
     b.ne 2b
 90: str w25, [x19, #LS_FLAGS]
+    mov x0, x19
+    bl ls_way
     mov x0, #0
     b 100f
 99: mov x0, #NOT_MINE
@@ -3737,7 +3790,10 @@ FN(cmd_list)
     bl ls_note
     b 90f
     // JSON / TOON
-20: mov x0, x19
+20: cbz x25, 201f
+    bl SYM(hurt_found)
+    cbnz x0, 99f
+201: mov x0, x19
     bl ls_count_ties
     TELL lj_open
     ldr x9, [x19, #LS_FIELDS]

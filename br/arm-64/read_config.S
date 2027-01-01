@@ -1051,6 +1051,17 @@ rc_discover_light:
     stp x20, x21, [x19, #RC_BEADS_DIR]
     mov w9, #1
     str w9, [x19, #RC_HAS_WS]
+    mov x0, x20                     // what metadata.json names isn't looked at here
+    mov x1, x21
+    ADDR x2, rc_s_meta_json
+    mov x3, #13
+    add x4, sp, #64
+    bl rc_path_join
+    ldr x0, [sp, #64]
+    add x1, sp, #96
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.ne .Ldl_nm
     // Resolve eff_jsonl = beads_dir/issues.jsonl
     mov x0, x20
     mov x1, x21

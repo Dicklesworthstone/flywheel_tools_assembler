@@ -3181,6 +3181,7 @@ FN(pending_settle)
     mov x0, x19
     bl w_prep_orphan_commit
     cbnz x0, 6f
+    bl SYM(unread_over)
     add x0, sp, #(32 + H_SIZE + DB_SIZE)
     mov x1, x19
     add x2, sp, #32
@@ -3374,11 +3375,17 @@ FN(write_makes_db)
     bl SYM(line_global)
     cbnz x0, 25f
     b 3f
-05: mov x0, x19                     // or takes over a file that has changed since. What else is wrong with it the command will find
+05: mov x0, x19
+    bl SYM(hurt_dry_run)
+    cbnz x0, 9f
+    mov x0, x19                     // or takes over a file that has changed since. What else is wrong with it the command will find
     bl SYM(rows_open)
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 9f
+    cbz x0, 8f
+    bl SYM(unread_met)              // but for a date that `br` can't read: its import may have ended there
+    cbnz x0, 9f
     b 8f
 0:  bl SYM(part_leads)
     cbz x0, 02f
@@ -4046,7 +4053,7 @@ w_count_nonwisp_cb:
     ldp x29, x30, [sp], #64
     ret
 
-// w_is_ephemeral_db(x0 = const DB *db, x1 = const STR *id) -> 1 if id exists in db with ephemeral != 0, 0 if not, NOT_MINE err.
+// w_is_ephemeral_db(x0 = const DB *db, x1 = const STR *id) -> 1 if id exists in db with ephemeral != 0, 2 if without it, 0 if it isn't there, NOT_MINE err.
 .p2align 2
 w_is_ephemeral_db:
     stp x29, x30, [sp, #-112]!
@@ -4081,10 +4088,12 @@ w_is_ephemeral_db:
     cbnz x0, 9f
     ldr x9, [sp, #(72 + DV_TYPE)]
     cmp x9, #DB_VAL_INT
-    b.ne 7f
+    b.ne 6f
     ldr x9, [sp, #(72 + DV_INT)]
-    cbz x9, 7f
+    cbz x9, 6f
     mov x0, #1
+    b 10f
+6:  mov x0, #2
     b 10f
 7:  mov x0, #0
     b 10f
@@ -4192,7 +4201,8 @@ w_collect_dirty:
     bl w_is_ephemeral_db
     cmp x0, #1
     b.eq 58f                        // prior dirty ephemeral -> record & skip
-    b 98f                           // hard-deleted or unexpected -> NOT_MINE
+    cbz x0, 58f                     // only its mark is left
+    b 98f
 55: ldr w9, [x28, #I_BITS]
     tbnz w9, #2, 58f                // IB_WISP -> record & skip
     str x28, [x25, x26, lsl #3]
@@ -4799,6 +4809,8 @@ w_db_export:
     ldr x20, [x19, #WX_CHANGE]      // CHANGE *ch
     ldr x21, [x20, #CH_SETUP]       // SETUP *setup
     ldr x22, [x19, #WX_FLAGS]       // bit0=no_flush, bit1=has_jsonl
+    bl SYM(unread_write)
+    cbnz x0, .wde_fail
 
     // ---- 1. --no-auto-flush / WRF_NO_EXPORT ----
     tbz x22, #0, 10f
@@ -4933,7 +4945,20 @@ w_db_export:
     add x4, sp, #392                // STR_LIST removed (skipped wisp/ephemeral dirty IDs)
     bl w_collect_dirty
     cbnz x0, .wde_fail
-
+    mov x0, x21                     // a date that `br` can't read
+    add x1, sp, #176
+    add x2, sp, #392
+    mov x3, #1
+    add x4, sp, #352
+    bl SYM(unread_marked)
+    tbnz x0, #63, .wde_fail
+    cbz x0, 202f
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #16                     // af_need_jsonl_lock
+    bl w_af_fail
+    b .wde_ret
+202:
     // Check if any skipped wisp/ephemeral dirty ID was previously in issues.jsonl / jsonl_row_hashes
     str xzr, [sp, #424]             // strip_rc (0=none, 2=stripped unimp=0, 3=stripped unimp=1)
     stp xzr, xzr, [sp, #408]        // stripped STR
@@ -4974,8 +4999,11 @@ w_db_export:
     cbnz x9, 21f
     ldr x9, [sp, #(96 + WM_UNIMP)]
     cbnz x9, .wde_fail
+    mov x0, #6
+    bl SYM(change_set_unimported)
     mov x0, x20                     // ch
-    bl SYM(change_clear_dirty)
+    add x1, x19, #WX_HASH
+    bl SYM(change_done)
     cbnz x0, .wde_fail
     mov x9, #17                     // bit 0 (did_db_write) | bit 4 (af_need_jsonl_lock); no history, no file_put
     str x9, [x19, #WX_OUT]
@@ -5020,7 +5048,6 @@ w_db_export:
     add x4, x19, #WX_NEW
     bl SYM(export_file_db_certified)
     cbnz x0, .wde_fail
-    // No line changed -> br leaves file and skips history_keep/last_export_time (refuse for now)
     ldr x9, [sp, #424]
     cmp x9, #2
     b.hs 23f
@@ -5029,7 +5056,17 @@ w_db_export:
     cmp x9, x11
     b.ne 23f
     cmp x10, x12
-    b.eq .wde_fail
+    b.ne 23f
+    ldr x0, [sp, #384]              // no line has changed: the file stays, and the time of the last export
+    orr x0, x0, #4
+    bl SYM(change_set_unimported)
+    mov x0, x20
+    add x1, x19, #WX_HASH
+    bl SYM(change_done)
+    cbnz x0, .wde_fail
+    mov x9, #17                     // did_db_write | af_need_jsonl_lock
+    str x9, [x19, #WX_OUT]
+    b .wde_ok
 23: // Check history_ready BEFORE change_done (if setup_history_enabled != 0) so dirty_issues stays intact on bad .br_history!
     bl SYM(setup_history_enabled)
     cbz x0, 24f
@@ -5176,7 +5213,31 @@ w_db_export:
     bl w_parse_str_array
     cbnz x0, .wde_fail
 
-40: // Hydrate all exportable issues (walking issues.id index, skipping wisps & expired tombstones)
+40: mov x0, x21                     // behind the copy in .br_history: the marked ones, without their links
+    ldr x1, [x19, #WX_CHANGED]
+    ldr x2, [x19, #WX_NCHANGED]
+    add x3, sp, #176
+    add x4, sp, #392
+    bl w_collect_dirty
+    cbnz x0, .wde_fail
+    mov x0, x21
+    add x1, sp, #176
+    add x2, sp, #392
+    mov x3, #0
+    add x4, sp, #352
+    bl SYM(unread_marked)
+    tbnz x0, #63, .wde_fail
+    cbz x0, 401f
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #24                     // af_need_hist | af_need_jsonl_lock
+    mov x9, #16
+    tst x22, #2
+    csel x2, x2, x9, ne
+    bl w_af_fail
+    b .wde_ret
+401:
+    // Hydrate all exportable issues (walking issues.id index, skipping wisps & expired tombstones)
     str xzr, [sp, #320]
     add x0, sp, #320
     bl SYM(setup_retention_days)
@@ -5253,6 +5314,10 @@ w_db_export:
     b .wde_ret
 
 45: // Serialize all exportable issues from live view
+    add x0, sp, #176                // `br` leaves what it has written so far beside the file
+    add x1, sp, #352
+    bl SYM(unread_export)
+    cbnz x0, .wde_fail
     mov x0, x23                     // view
     add x1, sp, #176                // all
     add x2, x19, #WX_NEW

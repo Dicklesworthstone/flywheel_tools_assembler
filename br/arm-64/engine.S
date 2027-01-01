@@ -396,6 +396,7 @@ en_lease:
     ldr x0, [sp, #96]
     add x1, sp, #64
     bl en_names
+    tbnz x0, #63, 9f                // `br` finds the lease in that folder, or none
     ldp x22, x23, [sp, #64]
 2:  cbz x23, 4f
     ldp x0, x1, [x22]

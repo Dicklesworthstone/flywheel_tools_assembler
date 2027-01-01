@@ -43,6 +43,7 @@
 #define O_EXCL 0x800
 #define O_NOFOLLOW 0x100
 #define O_DIRECTORY 0x100000
+#define O_ENTER 0x40000000       /* O_SEARCH: a folder that may be entered, though perhaps not read */
 #define O_CLOEXEC 0x1000000
 #define MAP_ANON 0x1000
 #define MAP_NORESERVE 0x40
@@ -102,6 +103,7 @@
 #define E_NOSYS 38
 #if defined(__aarch64__) && !defined(BR_FOR_X64)
 #define O_DIRECTORY 0x4000
+#define O_ENTER 0x200000          /* O_PATH */
 #define O_NOFOLLOW 0x8000
 #define STAT_MODE_OFF 16   /* u32 */
 #define STAT_LINKS_OFF 20  /* u32 */
@@ -149,6 +151,7 @@
 #define NR_getrandom 278
 #else
 #define O_DIRECTORY 0x10000
+#define O_ENTER 0x200000
 #define O_NOFOLLOW 0x20000
 #define STAT_MODE_OFF 24   /* u32 */
 #define STAT_LINKS_OFF 16  /* u64 */

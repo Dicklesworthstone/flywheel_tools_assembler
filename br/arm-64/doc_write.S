@@ -1216,7 +1216,166 @@ dw_build_v13_18_missing_msg:
     ldp x29, x30, [sp], #80
     ret
 
-// dw_check_v13_18_refusal(x0=DOCTOR_DB*, x1=STR* reason_out) -> 1 if a table is missing that br asks for first, else 0
+// dw_rules_broken(x0=DOCTOR_DB*, x1=STR *said) -> 0: each row of `issues` keeps the three rules of its table. 1: some don't, and this is what br says. NOT_MINE:
+// some don't, and something else is wrong, too. The columns are where all the schemas 13 to 18 have them
+//   x19 ddb  x20 said  x21 the row  x22 how many are left  x23 its values  x24 how many it has  x25 how many rows break a rule
+dw_rules_broken:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #72]: DVEC sb  [sp, #96]: STR
+    mov x19, x0
+    mov x20, x1
+    mov x25, #0
+    ADDR x1, dw_s_issues
+    mov x2, #6
+    bl dw_find_ddb_table
+    cbz x0, 8f
+    ldp x21, x22, [x0, #DTBL_ROWS]
+1:  cbz x22, 5f
+    ldp x23, x24, [x21, #DROW_VALS]
+    add x21, x21, #DROW_SIZE
+    sub x22, x22, #1
+    cmp x24, #9
+    b.lo 1b                         // without these it isn't a row of such a table
+    // length(title) <= 500
+    ldr x9, [x23, #(2 * DV_SIZE + DV_TYPE)]
+    cmp x9, #DB_VAL_TEXT
+    b.eq 2f
+    cmp x9, #DB_VAL_BLOB
+    b.ne 3f
+    ldr x9, [x23, #(2 * DV_SIZE + DV_LEN)]
+    cmp x9, #500
+    b.hi 4f
+    b 3f
+2:  ldp x9, x10, [x23, #(2 * DV_SIZE + DV_PTR)]
+    mov x11, #0                     // its characters
+21: cbz x10, 22f
+    ldrb w12, [x9]
+    add x9, x9, #1
+    sub x10, x10, #1
+    and w12, w12, #0xC0
+    cmp w12, #0x80
+    b.eq 21b
+    add x11, x11, #1
+    b 21b
+22: cmp x11, #500
+    b.hi 4f
+3:  // priority >= 0 AND priority <= 4: a text is more than any number
+    ldr x9, [x23, #(8 * DV_SIZE + DV_TYPE)]
+    cbz x9, 31f
+    cmp x9, #DB_VAL_FLOAT
+    b.eq 7f
+    cmp x9, #DB_VAL_INT
+    b.ne 4f
+    ldr x9, [x23, #(8 * DV_SIZE + DV_INT)]
+    cmp x9, #4
+    b.hi 4f
+31: // closed with a date, a tombstone, or neither and without one
+    mov x9, #0
+    cmp x24, #17
+    b.lo 32f
+    ldr x9, [x23, #(16 * DV_SIZE + DV_TYPE)]
+32: str x9, [sp, #96]
+    ldr x9, [x23, #(7 * DV_SIZE + DV_TYPE)]
+    cbz x9, 7f
+    cmp x9, #DB_VAL_TEXT
+    b.ne 33f
+    ldp x0, x1, [x23, #(7 * DV_SIZE + DV_PTR)]
+    ADDR x2, dw_s_tombstone_w
+    mov x3, #9
+    bl dw_str_eq
+    cbnz x0, 1b
+    ldp x0, x1, [x23, #(7 * DV_SIZE + DV_PTR)]
+    ADDR x2, dw_s_closed_w
+    mov x3, #6
+    bl dw_str_eq
+    cbz x0, 33f
+    ldr x9, [sp, #96]
+    cbnz x9, 1b
+    b 4f
+33: ldr x9, [sp, #96]
+    cbz x9, 1b
+4:  add x25, x25, #1
+    b 1b
+5:  cbz x25, 8f
+    ldr w9, [x19, #DDB_FLAGS]
+    tst w9, #DDB_F_CLEAN
+    b.eq 7f
+    ldr w1, [x19, #DDB_EFF_UVER]
+    mov x0, x19
+    add x2, sp, #96
+    bl dw_mig_shape
+    cbnz x0, 7f
+    mov x9, #100                    // the engine says no more than these
+    cmp x25, x9
+    csel x25, x25, x9, lo
+    add x0, sp, #72
+    mov x1, #4096
+    bl SYM(doc_sb_init)
+    add x0, sp, #72
+    ADDR x1, dw_s_rules_1
+    bl SYM(doc_sb_put_c)
+6:  add x0, sp, #72
+    ADDR x1, dw_s_rules_2
+    bl SYM(doc_sb_put_c)
+    subs x25, x25, #1
+    b.eq 61f
+    add x0, sp, #72
+    ADDR x1, dw_s_rules_3
+    bl SYM(doc_sb_put_c)
+    b 6b
+61: add x0, sp, #72
+    mov w1, #'"'
+    bl SYM(doc_sb_byte)
+    add x0, sp, #72
+    mov x1, x20
+    bl dw_sb_to_str
+    mov x0, #1
+    b 9f
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// dw_batch_said(): the engine's own words on standard error, where br's upgrade puts back a dependency whose issue isn't there
+dw_batch_said:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_notice)
+    ldr x19, [x9, #8]
+    mov x9, #dw_s_batch_len
+    add x0, x19, x9
+    bl SYM(arena_alloc)
+    str x0, [sp, #24]
+    ADDR x9, SYM(g_notice)
+    ldr x1, [x9]
+    mov x2, x19
+    bl dw_memcpy
+    ldr x0, [sp, #24]
+    add x0, x0, x19
+    ADDR x1, dw_s_batch
+    mov x2, #dw_s_batch_len
+    bl dw_memcpy
+    ldr x0, [sp, #24]
+    mov x9, #dw_s_batch_len
+    add x1, x19, x9
+    ADDR x9, SYM(g_notice)
+    stp x0, x1, [x9]
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_check_v13_18_refusal(x0=DOCTOR_DB*, x1=STR* reason_out) -> 1 if a row breaks a rule or a table is missing that br asks for first, else 0. Or NOT_MINE
 dw_check_v13_18_refusal:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -1226,6 +1385,8 @@ dw_check_v13_18_refusal:
     stp x25, x26, [sp, #64]
     mov x19, x0                     // ddb
     mov x20, x1                     // reason_out
+    bl dw_rules_broken
+    cbnz x0, 10f
 
     // 1. Check required tables: issues, dirty_issues, export_hashes
     ADDR x21, dw_req_tbls
@@ -1823,6 +1984,8 @@ FN(doc_run_migrate_plan)
     add x1, sp, #264
     bl dw_check_v13_18_refusal
     cbz x0, 15f
+    cmn x0, #1
+    b.eq 97f
     add x0, sp, #(96 + DWP_SU)
     mov x1, #HOLD_TWO
     bl dw_touch_locks
@@ -3248,6 +3411,140 @@ dw_prepare_issue_for_export:
     ldp x29, x30, [sp], #80
     ret
 
+// dw_heal_rule_broken(x0=HEAL_INFO*, x1=STR *ids, x2=n, x3=ISSUE **out, x4=STR *said) -> 0, NOT_MINE, or 1: a row that is carried over
+// breaks a rule of the tables of today, and `said` is the first one that does. out: each one's issue
+dw_heal_rule_broken:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    str x4, [sp, #96]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+1:  cbz x21, 7f
+    ldp x23, x24, [x19, #HI_ISS_P]
+11: cbz x24, 8f
+    ldp x0, x1, [x23, #HLI_ID]
+    ldp x2, x3, [x20]
+    bl dw_str_eq
+    cbnz x0, 12f
+    add x23, x23, #HLI_SIZE
+    sub x24, x24, #1
+    b 11b
+12: ldr x23, [x23, #HLI_ISS]
+    cbz x23, 8f
+    ldp x9, x10, [x23, #I_TITLE]
+    mov x11, #0                     // its characters
+2:  cbz x10, 3f
+    ldrb w12, [x9]
+    add x9, x9, #1
+    sub x10, x10, #1
+    and w12, w12, #0xC0
+    cmp w12, #0x80
+    b.eq 2b
+    add x11, x11, #1
+    b 2b
+3:  ADDR x25, dw_s_rule_title
+    mov x26, #dw_s_rule_title_len
+    cmp x11, #500
+    b.hi 6f
+    ADDR x25, dw_s_rule_priority
+    mov x26, #dw_s_rule_priority_len
+    ldr w9, [x23, #I_PRIORITY]
+    cmp w9, #4
+    b.hi 6f
+    ldr x24, [x23, #I_CLOSED_AT]
+    cmp x24, #0
+    cset x24, ne                    // it has a date
+    str x23, [x22]
+    ldp x0, x1, [x23, #I_STATUS]
+    ADDR x2, dw_s_rule_tomb
+    mov x3, #dw_s_rule_tomb_len
+    bl dw_str_eq
+    cbnz x0, 4f
+    ldp x0, x1, [x23, #I_STATUS]
+    ADDR x2, dw_s_rule_shut
+    mov x3, #dw_s_rule_shut_len
+    bl dw_str_eq
+    ADDR x25, dw_s_rule_closed
+    mov x26, #dw_s_rule_closed_len
+    cmp x0, x24
+    b.ne 6f
+4:  add x20, x20, #16
+    add x22, x22, #8
+    sub x21, x21, #1
+    b 1b
+6:  ldr x9, [sp, #96]
+    stp x25, x26, [x9]
+    mov x0, #1
+    b 9f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// dw_heal_carry_error(x0=how many rows are carried over, x1=p, x2=n: the rule) -> the exit status
+dw_heal_carry_error:
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    // [sp, #16]: STR parts[6]  [sp, #112]: STR context  [sp, #128]: STR wrap, quoted  [sp, #144]: a name  [sp, #152]: the number's digits
+    stp x1, x2, [sp, #96]
+    ADDR x9, dw_s_carry_1
+    mov x10, #dw_s_carry_1_len
+    stp x9, x10, [sp, #16]
+    ADDR x9, dw_s_carry_2
+    mov x10, #dw_s_carry_2_len
+    stp x9, x10, [sp, #32]
+    ADDR x9, dw_s_carry_3
+    mov x10, #dw_s_carry_3_len
+    stp x9, x10, [sp, #64]
+    ADDR x9, dw_s_carry_4
+    mov x10, #dw_s_carry_4_len
+    stp x9, x10, [sp, #80]
+    add x9, sp, #176
+    mov x10, #10
+    mov x11, x0
+1:  udiv x12, x11, x10
+    msub x13, x12, x10, x11
+    add x13, x13, #'0'
+    sub x9, x9, #1
+    strb w13, [x9]
+    mov x11, x12
+    cbnz x11, 1b
+    add x10, sp, #176
+    sub x10, x10, x9
+    stp x9, x10, [sp, #48]
+    ADDR x0, dw_s_carry_1
+    mov x1, #dw_s_carry_1_len
+    add x2, sp, #128
+    bl SYM(err_jtext)
+    ADDR x9, dw_ek_wrapper_ctx
+    str x9, [sp, #144]
+    add x0, sp, #144
+    add x1, sp, #128
+    mov x2, #1
+    add x3, sp, #112
+    bl SYM(err_ctx_object)
+    ADDR x0, dw_ec_database
+    add x1, sp, #16
+    mov x2, #6
+    mov x3, #0
+    add x4, sp, #112
+    bl SYM(error_put)
+    ldp x29, x30, [sp], #176
+    ret
+
 // dw_heal_build_combined_jsonl(x0=HEAL_INFO*, x1=STR* dirty_ids, x2=n_dirty, x3=STR* combined_out) -> 0 ok, NOT_MINE err
 // Overlays restorable DB-only issues (encoded via export_line) onto hi->HI_JSONL_RAW, preserving line order.
 dw_heal_build_combined_jsonl:
@@ -3975,8 +4272,32 @@ FN(doc_run_migrate_heal)
 
 8:  // Build combined JSONL if rest_orig non-empty
     mov x25, #0                     // combined_or_0
+    mov x26, #0                     // its issues
     ldr x9, [sp, #(568 + WV_LEN)]
     cbz x9, 85f
+    lsl x0, x9, #3
+    bl SYM(arena_alloc)
+    mov x26, x0
+    add x0, sp, #256
+    add x11, sp, #568
+    ldp x1, x2, [x11, #WV_PTR]
+    mov x3, x26
+    add x4, sp, #528
+    bl dw_heal_rule_broken
+    tbnz x0, #63, 97f
+    cbz x0, 81f
+    ldr x0, [sp, #(256 + HI_CTX)]   // br makes a database of the file first
+    bl SYM(heal_file_builds)
+    cbnz x0, 97f
+    add x0, sp, #(96 + DWP_SU)
+    mov x1, #HOLD_THREE
+    bl dw_touch_locks
+    ldr x0, [sp, #(568 + WV_LEN)]
+    add x11, sp, #528
+    ldp x1, x2, [x11]
+    bl dw_heal_carry_error
+    b 99f
+81:
     add x0, sp, #256
     add x11, sp, #568
     ldp x1, x2, [x11, #WV_PTR]
@@ -3991,6 +4312,7 @@ FN(doc_run_migrate_heal)
     add x11, sp, #568
     ldp x2, x3, [x11, #WV_PTR]
     mov x4, #0
+    mov x5, x26
     bl SYM(heal_doctor_rebuild)
     tbnz x0, #63, 97f
     cbz x0, 9f
@@ -4124,6 +4446,8 @@ FN(doc_run_migrate_apply)
     add x1, sp, #216
     bl dw_check_v13_18_refusal
     cbz x0, 35f
+    cmn x0, #1
+    b.eq 97f
     add x0, sp, #(48 + DWP_SU)
     mov x1, #HOLD_TWO
     bl dw_touch_locks
@@ -20805,6 +21129,8 @@ dw_mig_verify_v13_18_canonical:
     mov x0, x19
     mov x1, x21
     bl dw_check_v13_18_refusal
+    cmn x0, #1
+    b.eq 97f
     cbnz x0, 81f                    // 1 = refused
 
     // 2. The shape, and the engine's check
@@ -20858,7 +21184,7 @@ dw_mig_verify_v13_18_canonical:
     ldr x26, [sp, #112]
     mov x9, x25
 32: str x9, [sp, #104]              // how many are left to look at
-    cbz x9, 82f                     // it is gone
+    cbz x9, 83f                     // it is gone
     cmp x26, x25
     csel x26, x26, xzr, lo
     mov x9, #DROW_SIZE
@@ -20885,6 +21211,7 @@ dw_mig_verify_v13_18_canonical:
 
 80: mov x0, #0
     b 99f
+83: bl dw_batch_said
 82: stp xzr, xzr, [x21]
     mov x0, #2
     b 99f
@@ -20930,6 +21257,7 @@ dw_mig_content_hash_row:
     // [sp, #48..71]   DVEC sb
     // [sp, #72..103]  raw sha256 (32B)
     // [sp, #104..127] DVEC num_sb
+    // [sp, #128..143] STR a status or a type as br reads it
     mov x19, x0                     // vals
     mov x20, x1                     // ncols
     mov x21, x2                     // hex65_out
@@ -20959,8 +21287,11 @@ dw_mig_content_hash_row:
     ldr x11, [x10, #DV_TYPE]
     cmp x11, #DB_VAL_TEXT
     b.ne 21f
+    ldp x0, x1, [x10, #DV_PTR]
+    add x2, sp, #128
+    bl SYM(policy_norm_status)
     add x0, sp, #48
-    ldp x1, x2, [x10, #DV_PTR]
+    ldp x1, x2, [sp, #128]
     bl dw_sb_sized
     b 22f
 21: add x0, sp, #48
@@ -21004,8 +21335,11 @@ dw_mig_content_hash_row:
     ldr x11, [x10, #DV_TYPE]
     cmp x11, #DB_VAL_TEXT
     b.ne 25f
+    ldp x0, x1, [x10, #DV_PTR]
+    add x2, sp, #128
+    bl SYM(policy_uni_lower)
     add x0, sp, #48
-    ldp x1, x2, [x10, #DV_PTR]
+    ldp x1, x2, [sp, #128]
     bl dw_sb_sized
     b 26f
 25: add x0, sp, #48
@@ -24526,6 +24860,12 @@ dw_s_plan_j6:               .asciz "\n    ]\n  },\n  \"forecast\": null,\n  \"pl
 dw_s_unsup_ver1:            .asciz "reviewed schema migration is available only from source schemas 13, 14, 15, 16, 17, and 18 to 19; observed unsupported source version "
 dw_s_unsup_ver2:            .asciz ". Run `br doctor migrate-schema heal` instead: it rebuilds this database from issues.jsonl, keeps database-only issues, and retains the old database as a backup"
 dw_s_v13_req1:              .asciz "Internal error: reviewed "
+dw_s_rules_1:               .asciz "Internal error: schema migration refused because PRAGMA integrity_check returned diagnostics that are not eligible for reviewed page-layout maintenance: \""
+dw_s_rules_2:               .asciz "CHECK constraint failed in issues"
+dw_s_rules_3:               .asciz "\\n"
+dw_s_tombstone_w:           .asciz "tombstone"
+dw_s_closed_w:              .asciz "closed"
+TEXT_LIT dw_s_batch,        "execute_batch failed on statement: INSERT INTO main.dependencies\n            (rowid, issue_id, depends_on_id, type, created_at, created_by, metadata, thread_id)\n            SELECT source_rowid, issue_id, depends_on_id, type, created_at,\n                   created_by, metadata, thread_id FROM main.dependencies_v19_stage\nError: ForeignKeyViolation\n"
 dw_s_v13_req2:              .asciz "->19 migration requires table "
 dw_s_v13_req3:              .asciz ", but it is absent"
 
@@ -24634,6 +24974,25 @@ dw_s_rec_wrap:              .asciz "engine recovery failed at private-recovery; 
 TEXT_LIT dw_s_colon_int,    ": Internal error: "
 TEXT_LIT dw_s_rec_inner,    "engine admission recovery changed protected database component \"-wal\"; retained the complete pre-state and recovery evidence"
 dw_ec_internal:             .asciz "INTERNAL_ERROR"
+dw_ec_database:             .asciz "DATABASE_ERROR"
+dw_s_rule_title:            .ascii "CHECK constraint failed: length(title) <= 500"
+.equ dw_s_rule_title_len, . - dw_s_rule_title
+dw_s_rule_priority:         .ascii "CHECK constraint failed: priority >= 0 AND priority <= 4"
+.equ dw_s_rule_priority_len, . - dw_s_rule_priority
+dw_s_rule_closed:           .ascii "CHECK constraint failed: status = 'closed' AND closed_at IS NOT NULL OR status = 'tombstone' OR status NOT IN ('closed', 'tombstone') AND closed_at IS NULL"
+.equ dw_s_rule_closed_len, . - dw_s_rule_closed
+dw_s_rule_tomb:             .ascii "tombstone"
+.equ dw_s_rule_tomb_len, . - dw_s_rule_tomb
+dw_s_rule_shut:             .ascii "closed"
+.equ dw_s_rule_shut_len, . - dw_s_rule_shut
+dw_s_carry_1:               .ascii "schema-heal restore rehearsal failed; the live database rebuild was not started"
+.equ dw_s_carry_1_len, . - dw_s_carry_1
+dw_s_carry_2:               .ascii ": Rebuild from JSONL succeeded, but failed to restore "
+.equ dw_s_carry_2_len, . - dw_s_carry_2
+dw_s_carry_3:               .ascii " dirty unflushed issue(s) and refresh their blocked-state cache. Issue restoration is atomic, but a cache-refresh failure can occur after restored rows have committed. Inspect the retained recovery evidence before attempting another repair."
+.equ dw_s_carry_3_len, . - dw_s_carry_3
+dw_s_carry_4:               .ascii ": Database error: "
+.equ dw_s_carry_4_len, . - dw_s_carry_4
 dw_ek_message:              .asciz "message"
 dw_ek_wrapper_ctx:          .asciz "wrapper_context"
 

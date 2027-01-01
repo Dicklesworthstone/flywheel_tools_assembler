@@ -5565,6 +5565,92 @@ s_jn_leads_back:
 9:  ldp x29, x30, [sp], #16
     ret
 
+// s_jn_through_none(x19 SETUP, x20 the settings, x21 the command, x22 the flags) -> 1 if metadata.json's name leads through a folder that isn't there, and the command changes something or
+// is a `sync`: br makes that folder on its way, or says what it lacks. In which order isn't known here. With --no-db it fails for all that opens the tracker
+s_jn_through_none:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    // [sp, #16], [sp, #32]: STR  [sp, #64]: STAT_STRUCT
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    ldp x0, x1, [x20, #SC_JSONL_RAW]
+    tbnz w9, #6, 2f                 // JN_DOTS
+    tbz x22, #1, 8f                 // F_NO_DB: with a plain name only this one goes another way
+    ldr x9, [x20, #SC_META_JSONL_P]
+    cbz x9, 8f
+    ldrb w9, [x20, #SC_JSONL_NAMED]
+    cbnz w9, 8f
+    ldrb w9, [x20, #SC_JSONL_BY_DB]
+    cbnz w9, 8f
+    ldp x0, x1, [x19, #SU_JSONL]
+2:  add x2, sp, #16
+    add x3, sp, #32
+    bl s_split_parent_file
+    cbz x0, 7f
+    ldp x0, x1, [sp, #16]
+    bl s_dup_z
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cbz x0, 8f
+    ldrb w9, [x20, #SC_JSONL_NAME]
+    tbnz w9, #6, 3f                 // JN_DOTS
+    cmp x21, #CMD_SYNC
+    b.eq 7f
+    bl s_says_opens
+    b 9f
+3:  cmp x21, #CMD_SYNC
+    b.ne 1f
+    bl s_sync_kind
+    cmp x0, #SK_STATUS
+    b.eq 8f
+    b 7f
+1:  bl s_changes
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
+// s_jn_usual(x19 SETUP) -> 1 if there is a database, and SU_JSONL is the tracker's own issues.jsonl after all
+s_jn_usual:
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x21, x22, [sp, #16]
+    // [sp, #32]: STR  [sp, #64]: STAT_STRUCT
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 8f
+    ldr x0, [x19, #SU_JSONL]
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cbnz x0, 8f
+    add x9, sp, #64
+    LOAD_DEV_INO x21, x22, x9
+    ldp x0, x1, [x19, #SU_DIR]
+    ADDR x2, mval_issues_jsonl
+    mov x3, #12
+    add x4, sp, #32
+    bl s_path_join
+    ldr x0, [sp, #32]
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cbnz x0, 8f
+    add x9, sp, #64
+    LOAD_DEV_INO x10, x11, x9
+    cmp x10, x21
+    b.ne 8f
+    cmp x11, x22
+    b.ne 8f
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+
 // s_sync_looks() -> 1 if this `sync` changes nothing: br locks nothing for it
 s_sync_looks:
     stp x29, x30, [sp, #-16]!
@@ -9135,8 +9221,26 @@ s_setup_open_impl:
     b.eq 1f
     cmp x0, #CMD_CONFIG_DELETE
     b.eq 1f
+    cmp x0, #CMD_CONFIG_LIST        // these open it as it's spelled, and take the prefix out of it
+    b.eq 11f
+    cmp x0, #CMD_CONFIG_GET
+    b.eq 11f
     bl s_says_opens_of
     cbz x0, .su_fail
+    b 1f
+11:
+#ifdef OS_WIN
+    b .su_fail
+#endif
+    ldrb w9, [x21]
+    CMP_ABS x21, w9
+    b.eq .su_fail
+    ldp x0, x1, [x19, #SU_DIR]
+    mov x2, x21
+    mov x3, x22
+    add x4, x19, #SU_JSONL
+    bl s_path_join
+    b .su_guards
 1:  ldrb w9, [x21]
     CMP_ABS x21, w9
     b.eq .su_fail
@@ -9446,6 +9550,8 @@ s_setup_open_impl:
     b.eq .su_fail
     b .su_fault_sync_jsonl_outside
 196:
+    bl s_jn_through_none
+    cbnz x0, .su_fail
     ldrb w9, [x20, #SC_JSONL_NAME]
     tst w9, #(JN_SYNC | JN_ODD)
     b.eq 192f
@@ -9512,12 +9618,26 @@ s_setup_open_impl:
     bl s_outside_faults
     cbnz x0, .su_fault_jsonl_outside
 191:
+    mov x0, x19                     // br hasn't looked at the policy either
+    bl SYM(elsewhere_unseen)
+    cbz x0, 1912f
+    mov x0, x19
+    mov x1, #0
+    bl SYM(policy_load_quiet)
+    cbnz x0, .su_fail
+1912:
     mov x0, #AT_FDCWD
     ldr x1, [x19, #SU_JSONL]
     add x2, sp, #448
     bl SYM(sys_statat)
     cmn x0, #AT_ENOENT
     b.ne 193f
+    tbnz x22, #1, 1911f             // F_NO_DB
+    add x0, x19, #SU_JSONL          // br makes the database, and reads it then, where metadata.json names it for the export file, too
+    add x1, x19, #SU_DB
+    bl SYM(k_compare)
+    cbz x0, .su_fail
+1911:
     cmp x21, #CMD_SYNC
     b.eq .su_sync_homeless
 .su_no_jsonl:
@@ -9663,6 +9783,8 @@ s_setup_open_impl:
     tbz w9, #7, 122f                // JN_INSIDE: `show --no-db` reads that one, and only an import looks at its name
     bl s_jn_leads_back              // unless its end is bad, too
     cbz x0, 122f
+    bl s_jn_usual                   // the database may have it already, and then nobody looks at the name
+    cbnz x0, .su_fail
     tbz x22, #1, 123f
     cmp x21, #CMD_SHOW
     b.eq 121f
@@ -9678,6 +9800,18 @@ s_setup_open_impl:
     bl s_outside_faults
     cbnz x0, .su_fault_jsonl_name
 121:
+#ifdef OS_MAC
+    tbz x22, #1, .su_dir_listed     // with --no-db `br` opens the folder itself to be read, and has no other way on macOS
+    ldr x0, [x19, #SU_DIR]
+    NUMBER w1, (O_RDONLY | O_NONBLOCK | O_DIRECTORY)
+    mov x2, #0
+    bl SYM(sys_open)
+    cmn x0, #E_ACCES
+    b.eq .su_fail
+    tbnz x0, #63, .su_dir_listed
+    bl SYM(sys_close)
+.su_dir_listed:
+#endif
     // Verify readable
     ldr x0, [x19, #SU_JSONL]
     NUMBER w1, (O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
@@ -9907,6 +10041,9 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_jsonl_eacces:
+    mov x0, x19                     // with --no-db br looks where the ids lead before it looks at this file
+    bl SYM(elsewhere_unseen)
+    cbnz x0, .su_fail
     // issues.jsonl may not be read. `br` says so in three ways: 1 "I/O error" where it only asks whether the file is newer, or reads it by its name;
     // 2 "Could not securely traverse" where a read has nothing else (--no-db); 3 "Could not open pinned JSONL leaf" where the file is taken over or written.
     // x23 which one  x27 = 1 if it has its locks before
@@ -10237,7 +10374,13 @@ s_setup_open_impl:
     str xzr, [x9, #CTX_FAULT]
 20: mov x0, #0
     b .su_ret
-21: ADDR x9, SYM(g_ctx)
+21: ldr w9, [x19, #SU_HAS_DB]
+    cbnz w9, 22f
+    tbnz x22, #1, 22f
+    mov x0, x19
+    bl SYM(elsewhere_unopened)
+    cbnz x0, 20b
+22: ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     mov x0, x19
     bl SYM(write_makes_db)
@@ -10348,6 +10491,9 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_jsonl_traverse:
+    mov x0, x19                     // with --no-db br looks where the ids lead before it looks at this file
+    bl SYM(elsewhere_unseen)
+    cbnz x0, .su_fail
     // Missing DB/JSONL parent dir with --db + --no-db: zero locks, emit CONFIG_ERROR
     // "Could not securely traverse JSONL source <external-path sha256=...>: No such file or directory (os error 2)"
     ldrb w9, [x20, #SC_EMIT_FAULT]
@@ -10466,6 +10612,9 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_jsonl_outside:
+    mov x0, x19                     // with --no-db br looks where the ids lead before it looks at this file
+    bl SYM(elsewhere_unseen)
+    cbnz x0, .su_fail
     // BEADS_JSONL outside SU_DIR on storage-opening or sync command.
     cmp x21, #CMD_SYNC
     b.eq .su_fault_sync_jsonl_outside
@@ -11134,6 +11283,9 @@ s_setup_open_impl:
     orr w9, w9, #JN_SAYS
     strb w9, [x20, #SC_JSONL_NAME]
 .su_fault_jsonl_nonreg:
+    mov x0, x19                     // with --no-db br looks where the ids lead before it looks at this file
+    bl SYM(elsewhere_unseen)
+    cbnz x0, .su_fail
     mov w9, #1
     strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
@@ -11290,6 +11442,9 @@ s_setup_open_impl:
     b .su_fnr_say
 
 .su_fault_jsonl_leaf:
+    mov x0, x19                     // with --no-db br looks where the ids lead before it looks at this file
+    bl SYM(elsewhere_unseen)
+    cbnz x0, .su_fail
     // "JSONL source leaf for <external-path sha256=...> must not be a symlink", no lock
     mov x23, #0
     cmp x21, #CMD_SHOW
@@ -11370,6 +11525,9 @@ s_setup_open_impl:
     b .su_keep_fault
 
 .su_fault_jsonl_symlink:
+    mov x0, x19                     // with --no-db br looks where the ids lead before it looks at this file
+    bl SYM(elsewhere_unseen)
+    cbnz x0, .su_fail
     mov w9, #1
     strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
@@ -11647,6 +11805,53 @@ FN(setup_external_projects)
     ldp x29, x30, [sp], #48
     ret
 END(setup_external_projects)
+
+// uint64_t setup_file_odd(const SETUP *setup): 1 if br, which takes the prefix from issues.jsonl before it looks where an id leads, may say something about that file: for its name or its
+// place, or as it can't be read or isn't UTF-8
+FN(setup_file_odd)
+    sub sp, sp, #(48 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: STR  [sp, #48]: STAT_STRUCT
+    ldr x19, [x0, #SU_JSONL]
+    cbz x19, 8f
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.eq 8f
+    cbnz x0, 7f
+    add x9, sp, #48
+    LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFREG
+    b.ne 8f                         // nothing that it reads
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w10, [x9, #SC_JSONL_OUTSIDE]
+    cbnz w10, 7f
+    ldrb w10, [x9, #SC_JSONL_NAME]
+    tbz w10, #6, 1f                 // JN_DOTS
+    tbz w10, #7, 7f                 // JN_INSIDE
+    ldp x0, x1, [x9, #SC_JSONL_RAW]
+    bl s_jsonl_name_kind            // with such dots the bits say nothing of the name itself
+    mov w10, w0
+1:  tbnz w10, #0, 7f                // JN_BAD
+    mov x0, x19
+    add x1, sp, #32
+    bl SYM(file_map)
+    cbnz x0, 7f
+    ldp x0, x1, [sp, #32]
+    bl SYM(k_utf8)
+    cbnz x0, 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + STAT_STRUCT)
+    ret
+END(setup_file_odd)
 
 FN(setup_no_db)
     ADDR x1, SYM(g_setup_cfg)

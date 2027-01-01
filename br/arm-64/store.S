@@ -196,9 +196,9 @@ st_is_rows:
     ret
 
 // int64_t issue_said(SETUP *, const SET *, const ASKED *part, uint8_t *marks): 1 in the byte of each issue that has a comment with `part` in
-// it, which is in small letters. The SET is issue_all's. 0 or NOT_MINE
+// it, which is in small letters, and that `br` finds by it (saidset.S; it looks for a part with letters outside ASCII in another way). The SET is issue_all's. 0 or NOT_MINE
 FN(issue_said)
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
@@ -209,16 +209,42 @@ FN(issue_said)
     b 9f
 1:  mov x20, x2
     mov x21, x3
-    ldp x19, x22, [x1, #S_ISSUES]
-2:  cbz x22, 8f
+    str xzr, [sp, #64]              // the hits: {number, the issue's id}, or 0
+    ldr x9, [x20, #16]              // ASKED's wide
+    cbnz x9, 13f
+    stp x1, x3, [sp, #80]
+    ldp x9, x10, [x1, #S_ISSUES]
+    mov x11, #0
+11: cbz x10, 12f
+    ldr w12, [x9, #I_NCOMMENTS]
+    add x11, x11, x12
+    add x9, x9, #ISSUE_SIZE
+    sub x10, x10, #1
+    b 11b
+12: str x11, [sp, #96]
+    lsl x0, x11, #4
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    stp x0, x0, [sp, #64]           // the first and the next one
+    ldr x1, [sp, #80]
+13: ldp x19, x22, [x1, #S_ISSUES]
+2:  cbz x22, 6f
     ldr x23, [x19, #I_COMMENTS]
     ldr w24, [x19, #I_NCOMMENTS]
 3:  cbz w24, 5f
     ldp x0, x1, [x23, #C_TEXT]
     mov x2, x20
     bl SYM(text_has)
-    cbnz x0, 4f
-    add x23, x23, #COMMENT_SIZE
+    cbz x0, 31f
+    ldr x9, [sp, #64]
+    cbz x9, 4f                      // one is enough
+    strb w0, [x21]
+    ldr x9, [sp, #72]
+    ldr x10, [x23, #C_NUMBER]
+    add x11, x19, #I_ID
+    stp x10, x11, [x9], #16
+    str x9, [sp, #72]
+31: add x23, x23, #COMMENT_SIZE
     sub w24, w24, #1
     b 3b
 4:  strb w0, [x21]
@@ -226,11 +252,36 @@ FN(issue_said)
     add x21, x21, #1
     sub x22, x22, #1
     b 2b
+6:  ldp x19, x9, [sp, #64]
+    cbz x19, 8f
+    sub x20, x9, x19
+    lsr x20, x20, #4
+    cbz x20, 8f
+    lsl x0, x20, #4
+    bl SYM(arena_alloc)
+    mov x2, x0
+    mov x0, x19
+    mov x1, x20
+    bl SYM(said_sort)
+    mov x19, x0
+    mov x0, #4096                   // a database in memory
+    bl SYM(said_new)
+    mov x21, x0
+7:  mov x0, x21
+    ldr x1, [x19, #8]
+    bl SYM(said_add)
+    cbnz x0, 9f
+    add x19, x19, #16
+    subs x20, x20, #1
+    b.ne 7b
+    mov x0, x21
+    ldp x1, x2, [sp, #80]
+    bl SYM(said_prune)
 8:  mov x0, #0
 9:  ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #112
     ret
 END(issue_said)
 

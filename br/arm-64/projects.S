@@ -465,8 +465,12 @@ pj_collect:
     str x9, [x24, #PJ_FLAGS]
     ldr x9, [x20, #PT_FLAGS]
     tst x9, #PTF_PLAIN
-    b.ne 78f
-    add x0, sp, #96
+    b.eq 771f
+    ADDR x9, SYM(g_pending)         // `br` has written by now what is still to be written here, such as the whole database
+    ldr x9, [x9, #PN_IMAGE]
+    cbnz x9, 8f
+    b 78f
+771: add x0, sp, #96
     bl SYM(setup_db_setting)
     cbnz x0, 8f                     // the command has another database open than the one that is asked and filled here
 78: add x24, x24, #PJ_SIZE
@@ -1031,9 +1035,12 @@ pj_plain:
     ldp x0, x1, [x19, #PJ_DB]
     bl pj_wal_of
     bl pj_size
+    ldp x10, x9, [sp, #32]
+    cbnz x9, 01f                    // all of it can still be in the WAL. But a file that is no database stays none
     cmp x0, #0
     b.gt 0f
-    ldp x0, x9, [sp, #32]
+    b 7f
+01: mov x0, x10
     cmp x9, #PJ_MAGIC
     b.lo 7f
     ADDR x1, pj_magic

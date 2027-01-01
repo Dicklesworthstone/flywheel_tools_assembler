@@ -2132,7 +2132,9 @@ FN(wal_not_database_says)
     add x3, sp, #64
     bl w_auto_rec_words
     cbnz x0, 8f
-3:  mov x0, x19
+3:  ldp x0, x1, [x19, #SU_DB]       // a command that only looks says first that it could not look for a pending merge
+    bl w_emit_schema_warn
+    mov x0, x19
     mov x1, #HOLD_TWO
     add x2, sp, #112
     bl SYM(hold_take)

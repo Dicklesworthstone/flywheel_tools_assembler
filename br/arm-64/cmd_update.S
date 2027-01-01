@@ -8517,6 +8517,18 @@ u_wish:
     orr x9, x9, x10, lsl #1         // WHB_DUE
     ubfx x10, x11, #UB_DEFER, #1
     orr x9, x9, x10, lsl #2         // WHB_DEFER
+    ubfx x10, x11, #UB_OWNER, #1
+    orr x9, x9, x10, lsl #5         // WHB_OWNER
+    ubfx x10, x11, #UB_AGENT_CTX, #1
+    orr x9, x9, x10, lsl #6         // WHB_CONTEXT
+    ubfx x10, x11, #UB_AGENT_CTX_FILE, #1
+    orr x9, x9, x10, lsl #6
+    ubfx x10, x11, #UB_AGENT_CTX_CLEAR, #1
+    orr x9, x9, x10, lsl #6
+    ubfx x10, x11, #UB_STATUS, #1
+    orr x9, x9, x10, lsl #7         // WHB_SAID
+    ubfx x10, x11, #UB_CLAIM, #1
+    orr x9, x9, x10, lsl #7
     str x9, [x0, #WH_STATUS]
     tbz x11, #UB_TRANS_CMT, 1f
     ldr x9, [x19, #UC_EXT]
@@ -9646,6 +9658,8 @@ u_exec_txn:
     b .uet_finish_touch
 
 .uet_commit_db:
+    bl SYM(unread_write)
+    cbnz x0, .uet_drop_not_mine
     // Auto-flush prep (unless --no-auto-flush):
     //   [sp, #464] = af_mode: 0 = normal (existing JSONL), 1 = absent JSONL (full export anew), 2 = dead link / bad JSONL lock (AUTO_FLUSH_FAILED)
     //   [sp, #448..463] = af_err STR when af_mode == 2
@@ -9877,6 +9891,10 @@ u_exec_txn:
     add x3, sp, #320
     bl SYM(write_dirty)
     cbnz x0, .uet_drop_rc
+    add x0, sp, #320
+    add x1, sp, #448
+    bl SYM(unread_export)
+    cbnz x0, .uet_drop_not_mine
     mov x0, #DB_SIZE
     bl SYM(arena_alloc)
     mov x28, x0
@@ -9893,6 +9911,12 @@ u_exec_txn:
     ldp x0, x1, [x19, #UC_NEW_JSONL]
     add x2, sp, #288
     bl SYM(jsonl_content_hash)
+    ldp x0, x1, [x19, #UC_NEW_JSONL]
+    ldp x2, x3, [x19, #UC_OLD_JSONL]
+    bl u_str_eq
+    str x0, [sp, #344]              // not 0: no line changes
+    lsl x0, x0, #2
+    bl SYM(change_set_unimported)
     add x0, sp, #224
     add x1, sp, #288
     bl SYM(change_done)
@@ -9906,12 +9930,7 @@ u_exec_txn:
     add x1, sp, #96
     bl SYM(sync_lock)
     cbnz x0, .uet_drop_not_mine
-
-    // FlushOutcome::NoChange (S12 / dbread.rt): if exported JSONL == disk JSONL, skip history_keep & file_put
-    ldp x0, x1, [x19, #UC_NEW_JSONL]
-    ldp x2, x3, [x19, #UC_OLD_JSONL]
-    bl u_str_eq
-    str x0, [sp, #344]
+    ldr x0, [sp, #344]
     cbnz x0, 48f
 
     // Step 4 (DB flush): history_keep -> pager_commit -> file_put -> last_touched

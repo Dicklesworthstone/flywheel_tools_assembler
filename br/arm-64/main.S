@@ -167,6 +167,9 @@ FN(br_main)
     bl SYM(read_again)              // a commit came between two pages
     cmn x0, #2                      // READ_AGAIN
     b.eq 41b
+    bl SYM(unread_settle)           // dates that `br` can't read either
+    cmn x0, #2
+    b.eq 41b
     cmn x0, #1
     b.ne 42f
     bl SYM(elsewhere_try)           // its ids may be another tracker's

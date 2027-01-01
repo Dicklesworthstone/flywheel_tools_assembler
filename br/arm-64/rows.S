@@ -375,8 +375,13 @@ FN(row_date_of)
     b rw_moment
 END(row_date_of)
 
+// int64_t row_date_shown(const DB_VAL *, DATE *, STR *): the same, and as `br` prints it
+FN(row_date_shown)
+    b rw_moment
+END(row_date_shown)
+
 // rw_moment(x0 = DB_VAL, x1 = DATE, x2 = STR * or 0): a date of a row as `br` reads it (parse_datetime_value), and in STR as it prints it. x0 = 0, 1 if there is
-// nothing (NULL, or a text without a letter: the caller knows whether that is 1970), 2 if `br` can't read it, or NOT_MINE. x1 = the place of a number in SQL's
+// nothing (NULL, or a text without a letter: the caller knows whether that is 1970), 2 if `br` can't read it, 3 if it has a stand-in for that (unread.S), or NOT_MINE. x1 = the place of a number in SQL's
 // order, where numbers come before all texts.
 //   x19 DB_VAL  x20 DATE  x21 STR  x22 the place
 rw_moment:
@@ -410,7 +415,9 @@ rw_moment:
     ldp x0, x1, [x19, #DV_PTR]
     mov x2, x20
     bl rw_unread
-    b 10f
+    cmp x0, #2
+    b.ne 10f
+    b 7f
 1:  ldr x0, [x19, #DV_INT]
     mov x1, x20
     bl rw_number
@@ -433,7 +440,10 @@ rw_moment:
     b 10f
 6:  mov x0, #1
     b 10f
-7:  mov x0, #2
+7:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl SYM(unread_give)
     b 10f
 9:  mov x0, #NOT_MINE
 10: mov x1, x22
@@ -442,8 +452,8 @@ rw_moment:
     ldp x29, x30, [sp], #64
     ret
 
-// int64_t row_date_usual(DB_VAL *, uint64_t needed): a date in another form than a text becomes the text that `br` prints for it, and a text without a letter NULL,
-// or 1970 where there has to be a date. 0 also for a text, which stays; not 0 for what `br` can't read, or what this one doesn't
+// int64_t row_date_usual(DB_VAL *, uint64_t needed): (2 with `needed`: whatever text there is stays, as `br` carries it along without reading it) a date in another form than a text becomes the text that `br` prints for it, and a text without a letter NULL,
+// or 1970 where there has to be a date. 0 also for a text, which stays, and for a stand-in (unread.S); not 0 for what `br` can't read, or what this one doesn't
 FN(row_date_usual)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -456,14 +466,29 @@ FN(row_date_usual)
     cmp x9, #DB_VAL_TEXT
     b.ne 1f
     ldr x9, [x19, #DV_LEN]
-    cbnz x9, 8f
-1:  add x1, sp, #32
+    cbz x9, 1f
+    mov x0, x19                     // a text stays, if `br` can read it
+    add x1, sp, #32
+    add x2, sp, #48
+    bl rw_moment
+    cmp x0, #3
+    b.eq 3f
+    cmp x0, #1
+    b.ls 8f
+    cmp x0, #2                      // without stand-ins it goes on with the text. If that leads nowhere, the next run has them
+    b.ne 9f
+    tbz x20, #1, 9f
+    b 8f
+1:  mov x0, x19
+    add x1, sp, #32
     add x2, sp, #48
     bl rw_moment
     cbz x0, 3f
+    cmp x0, #3
+    b.eq 3f
     cmp x0, #1
     b.ne 9f
-    cbz x20, 5f
+    tbz x20, #0, 5f
 2:  add x0, sp, #32
     add x1, sp, #48
     bl rw_epoch
@@ -472,7 +497,7 @@ FN(row_date_usual)
     stp x9, x10, [x19]
     str x11, [x19, #DV_LEN]
     b 8f
-4:  cbnz x20, 2b
+4:  tbnz x20, #0, 2b
 5:  stp xzr, xzr, [x19]
     str xzr, [x19, #DV_LEN]
 8:  mov x0, #0
@@ -501,7 +526,29 @@ rw_unread:
     mov x19, x0
     mov x20, x1
     mov x21, x2
-    mov x9, #0
+    mov x9, #0                      // each of the three has two colons, and only one that begins with a digit has a letter
+    mov x11, #0
+    mov x12, #0
+0:  ldrb w10, [x19, x9]
+    cmp w10, #':'
+    cset w13, eq
+    add x11, x11, x13
+    orr w10, w10, #0x20
+    sub w10, w10, #'a'
+    cmp w10, #25
+    cset w13, ls
+    orr x12, x12, x13
+    add x9, x9, #1
+    cmp x9, x20
+    b.lo 0b
+    cmp x11, #2
+    b.lo 8f
+    ldrb w10, [x19]
+    sub w10, w10, #'0'
+    cmp w10, #9
+    b.ls 01f
+    cbnz x12, 8f
+01: mov x9, #0
     mov x11, #0
 1:  ldrb w10, [x19, x9]
     tbnz w10, #7, 9f                // chrono knows more signs for a minus, and more blanks
@@ -852,6 +899,7 @@ FN(row_issue)
     b.lo 1b
     add x10, sp, #RI_VALS
     mov x9, #0
+    str xzr, [sp, #RI_CLOSED]
 2:  str xzr, [x10, x9]              // a row that is shorter than the table has NULL behind its end
     add x9, x9, #8
     cmp x9, #(COLUMNS * DV_SIZE)
@@ -898,6 +946,8 @@ FN(row_issue)
     add x1, sp, #RI_DATE
     add x2, x19, x23
     bl rw_moment
+    cmp x0, #3
+    b.eq 450f
     cmp x0, #1
     b.hi 9f
     b.eq 454f
@@ -910,6 +960,19 @@ FN(row_issue)
     bl rw_order
     cbnz x1, 9f
     b 46f
+450: mov x0, #0                      // `br` can't read it. Whether it has to is another question (unread.S)
+    cmp x23, #I_UPDATED_AT
+    b.ne 451f
+    mov x9, #1                      // `stale` compares the texts: what isn't one, or begins with a letter, comes behind every date
+    lsl x9, x9, #40
+    str x9, [x19, #I_UPDATED_SEC]
+    b 8f
+451: cmp x23, #I_DEFER_UNTIL
+    b.ne 46f
+    mov x0, x21
+    bl SYM(unread_waits)
+    str x0, [x19, #I_DEFER_SEC]
+    b 8f
 453: str x1, [sp, #RI_ORDER]
     bl rw_raw
     cbnz x0, 9f
@@ -1032,6 +1095,10 @@ FN(row_issue)
     b.lt 841f
     ccmp x12, x10, #2, eq
     b.lo 841f
+    NUMBER w13, UNREAD_AGO          // a stand-in: `br` hasn't read this one, or it ends with an error
+    ldr x11, [sp, #RI_CLOSED]
+    add x13, x13, x11
+    cbz x13, 85f
     ldr w11, [x19, #I_BITS]         // closed, and since when: both or neither
     ldr x12, [x19, #I_CLOSED_AT]
     tst w11, #IB_TERMINAL
@@ -1352,10 +1419,14 @@ rw_reads_config:
 #define SR_META 48
 #define SR_FILE (SR_META + M_SIZE)   // STR, 32 bytes, 64 bytes
 #define SR_DUP  (SR_FILE + 112)      // u64: 1 if config table had duplicate keys
+#define SR_BESIDE (SR_FILE + 120)    // u64: 1 if something is unsaved
 #define SR_FRAME (SR_FILE + 128)
+BSS_SYM(g_unsaved_same, 8, 3)       // 1: issues.jsonl says what was noted of it, and only the mark of a whole import is missing
+BSS_SYM(g_unsaved, 8, 3)            // 0 nothing. 1 something is unsaved and issues.jsonl has changed. 2 rw_db did then what br does. 3 it couldn't
 FN(store_ready)
     stp x29, x30, [sp, #-SR_FRAME]!
     mov x29, sp
+    str xzr, [sp, #SR_BESIDE]
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     mov x19, x0
@@ -1427,6 +1498,9 @@ FN(store_ready)
     b 9f
 121: bl rw_reads_config
     cbz x0, 13f                     // read-only command doesn't read config -> skip corrupt config page!
+    mov x0, #LW_LIMIT               // its note that there are more comes first
+    bl rw_list_way
+    cbnz x0, 9f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_CONFIG]
     mov x2, #0
@@ -1460,13 +1534,15 @@ FN(store_ready)
     cmp x0, #2                      // RF_DISP_READONLY: corrupt dirty_issues only matters if auto-import is needed
     b.ne 9f
     b 14f
-135: cbnz x0, 8f
+135: cbnz x0, 136f
 14: add x0, x21, #M_FLUSH
     ADDR x1, rw_true
     mov x2, #4
     bl rw_is
-    cbnz x0, 8f
-    ldr w9, [x20, #SU_HAS_JSONL]
+    cbz x0, 137f
+136: mov x9, #1
+    str x9, [sp, #SR_BESIDE]
+137: ldr w9, [x20, #SU_HAS_JSONL]
     cbz w9, 8f
     bl SYM(setup_no_auto_import)    // then br answers from the database as it is
     cbnz x0, 8f
@@ -1479,26 +1555,33 @@ FN(store_ready)
     ADDR x1, rw_true
     mov x2, #4
     bl rw_is
-    cbnz x0, 95f
+    cbnz x0, 94f
     add x0, x21, #M_RECEIPT
     ADDR x1, rw_one
     mov x2, #1
     bl rw_is
-    cbz x0, 95f
-    ldr x9, [x21, #(M_HASH + 8)]
+    cbnz x0, 139f
+94: ldr x9, [sp, #SR_BESIDE]
+    cbz x9, 95f
+    mov x9, #2
+    str x9, [sp, #SR_BESIDE]
+139: ldr x9, [x21, #(M_HASH + 8)]
     cmp x9, #64
     b.ne 95f
     mov x0, x21
     mov x1, x20
     bl rw_is_witnessed
-    cbnz x0, 8f
+    cbnz x0, 93f
     // The file's own hash
     ldr x0, [x20, #SU_JSONL]
     add x22, sp, #SR_FILE
     mov x1, x22
     bl SYM(file_map)
-    cbnz x0, 9f
-    ldp x0, x1, [x22]
+    cbz x0, 138f
+    ldr x9, [sp, #SR_BESIDE]
+    cbnz x9, 8f
+    b 9f
+138: ldp x0, x1, [x22]
     add x2, x22, #16
     bl SYM(jsonl_content_hash)
     add x0, x22, #16
@@ -1509,6 +1592,13 @@ FN(store_ready)
     mov x2, #64
     bl rw_is
     cbz x0, 95f
+93: ldr x9, [sp, #SR_BESIDE]
+    cmp x9, #2
+    b.ne 8f
+    ADDR x9, SYM(g_unsaved_same)
+    mov x10, #1
+    str x10, [x9]
+    b 95f
 8:  bl SYM(open_refused_disposition)
     cmp x0, #2                      // RF_DISP_READONLY
     b.eq 81f
@@ -1545,7 +1635,17 @@ FN(store_ready)
     cbnz x9, 9f                     // two keys for it, and which one `br` takes is chance. Else the command says it (config_refused)
 85: mov x0, #0
     b 10f
-95: bl SYM(file_is_shut)
+95: ldr x9, [sp, #SR_BESIDE]
+    cbz x9, 96f
+    ADDR x9, SYM(g_unsaved)
+    ldr x10, [x9]
+    cmp x10, #3
+    b.eq 9f
+    cbnz x10, 8b
+    mov x10, #1
+    str x10, [x9]
+    b 8b
+96: bl SYM(file_is_shut)
     cbnz x0, 9f                     // br writes into the database's own file, and the port puts a new one in its place
     mov x0, x20
     bl SYM(autosync_skips)
@@ -1676,7 +1776,7 @@ rw_db:
     mov x0, x21
     mov x1, x19
     bl SYM(store_ready)
-    cbz x0, 7f
+    cbz x0, 70f
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FAULT]
     cbnz x9, 8f
@@ -1803,6 +1903,34 @@ rw_db:
     ldr x10, [sp, #56]
     orr x9, x9, x10
     cbz x9, 7f
+70: ADDR x9, SYM(g_unsaved)          // unsaved changes beside a changed issues.jsonl
+    ldr x9, [x9]
+    cmp x9, #1
+    b.ne 7f
+    bl SYM(autosync_due)
+    cbz x0, 7f
+    mov x0, x19
+    bl SYM(autosync_skips)
+    cbnz x0, 7f                     // somebody else has .sync.lock
+    mov x0, #1
+    bl SYM(setup_config_fault)
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #0
+    mov x2, #IMPF_IS_AUTO
+    mov x3, #IMPO_DEFAULT
+    mov x4, #0
+    mov x5, #0
+    bl SYM(import_jsonl_to_db)
+    ADDR x9, SYM(g_unsaved)
+    cbnz x0, 71f
+    ldr x10, [x9]
+    cmp x10, #2
+    b.eq 7f
+    b 60b                           // somebody saved them in between, and it was an import
+71: mov x10, #3
+    str x10, [x9]
+    b 8f
 65: ADDR x9, SYM(rw_stop)
     mov x10, #1
     str x10, [x9]
@@ -2004,6 +2132,8 @@ rw_link:
     add x1, sp, #216
     bl rw_moment
     cbz x0, 22f
+    cmp x0, #3
+    b.eq 22f
     cmp x0, #1
     b.ne 9f
     add x0, sp, #216
@@ -2150,6 +2280,31 @@ rw_cstr_pfx:
 2:  mov x0, #1
     ret
 9:  mov x0, #0
+    ret
+
+// rw_list_way(x0 = LW_*) -> not 0 if this is `list`, and with that, or `search` with a label and it is LW_KEYED
+.p2align 2
+rw_list_way:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    bl SYM(line_cmd_id)
+    ADDR x9, SYM(g_list_way)
+    ldr x9, [x9]
+    ldr x10, [sp, #16]
+    and x10, x10, x9
+    cmp x0, #CMD_LIST
+    b.eq 8f
+    cmp x0, #CMD_SEARCH
+    mov x0, #0
+    b.ne 9f
+    mov x10, #0
+    tst x9, #LW_NAMES
+    b.eq 8f
+    ldr x10, [sp, #16]
+    and x10, x10, #LW_KEYED
+8:  mov x0, x10
+9:  ldp x29, x30, [sp], #32
     ret
 
 // rw_label_mode() -> read-only label strategy for rows_set:
@@ -2346,6 +2501,22 @@ rw_label_mode:
     tbnz x22, #0, .rlm_imm          // explicit --label / --label-any -> mode 3
     cmp x19, #CMD_LIST
     b.ne 3f
+    ADDR x9, SYM(g_list_way)
+    ldr x9, [x9]
+    tst x9, #LW_KNOWN
+    b.eq 5f
+    tst x9, #LW_PART
+    b.ne 5f
+    ADDR x10, SYM(g_ctx)
+    ldr x10, [x10, #CTX_FLAGS]
+    mov x11, #(F_JSON | F_TOON)
+    tst x10, x11
+    b.eq .rlm_skip                  // the text shows none
+    tst x9, #LW_FULL
+    b.ne .rlm_cover
+    mov x0, #2
+    b .rlm_ret
+5:
     tbz x22, #2, .rlm_cover         // unfiltered CMD_LIST -> mode 1 (covering index!)
 3:  tbz x22, #1, .rlm_skip          // plain text (no --json/--format/--long/--pretty/--tree) & no --label -> mode 0 (skip!)
     mov x0, #2                      // structured filtered list / ready / search -> mode 2 (index+seek, defer corrupt)
@@ -2630,6 +2801,9 @@ FN(rows_set)
     ADDR x2, rw_issue_row
     bl rw_walk
     cbz x0, 11f
+    mov x0, #LW_KEYED
+    bl rw_list_way
+    cbnz x0, 9f
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_ISSUES]
     mov x2, #0
@@ -3200,13 +3374,15 @@ rw_comment_date:
     add x2, x19, #C_CREATED_AT
     bl rw_moment
     mov x21, x1
+    cmp x0, #3
+    b.eq 0f
     cmp x0, #1
     b.hi 9f
     b.eq 2f
     ldr x9, [x20, #DV_TYPE]
     cmp x9, #DB_VAL_TEXT
     b.ne 1f
-    ldp x9, x10, [x20, #DV_PTR]
+0:  ldp x9, x10, [x20, #DV_PTR]
     stp x9, x10, [x19, #C_ORDER]
     b 8f
 1:  mov x0, #16                     // a byte before each digit, then what grows with the number
@@ -3774,9 +3950,9 @@ FN(row_one_unindexed)
     ret
 END(row_one_unindexed)
 
-// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the ASKED of a part, and a byte for each issue): 1 in the issue's if the comment has the part
+// rw_said_row(x0 = DB_ROW, x1 = the DB, a SET, the ASKED of a part, a byte for each issue, and said_new's set or 0): 1 in the issue's if the comment has the part
 rw_said_row:
-    stp x29, x30, [sp, #-176]!
+    stp x29, x30, [sp, #-192]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x20, x1
@@ -3796,9 +3972,13 @@ rw_said_row:
     cbnz x0, 9f
     ldr x0, [x20, #8]
     ldp x1, x2, [sp, #32]
+    stp x1, x2, [sp, #176]
     bl SYM(set_find)
-    tbnz x0, #63, 2f                // nobody's: its issue is gone
     mov x19, x0
+    tbz x19, #63, 11f
+    ldr x9, [x20, #32]              // nobody's, since its issue is gone. It is in the set all the same
+    cbz x9, 2f
+11:
     add x0, sp, #(48 + 3 * DV_SIZE)
     add x1, sp, #32
     bl rw_text
@@ -3807,18 +3987,24 @@ rw_said_row:
     ldr x2, [x20, #16]
     bl SYM(text_has)
     cbz x0, 2f
+    tbnz x19, #63, 12f
     ldr x9, [x20, #24]
     strb w0, [x9, x19]
+12: ldr x0, [x20, #32]
+    cbz x0, 10f
+    add x1, sp, #176
+    bl SYM(said_add)
+    b 10f
 2:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #176
+    ldp x29, x30, [sp], #192
     ret
 
 // int64_t rows_said(SETUP *, const SET *, const STR *part, uint8_t *marks): issue_said, from the database
 FN(rows_said)
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     str x19, [sp, #16]
     stp x1, x2, [sp, #40]           // behind the DB, what rw_said_row takes
@@ -3827,12 +4013,27 @@ FN(rows_said)
     cbz x0, 9f
     mov x19, x0
     str x19, [sp, #32]
-    mov x0, x19
+    str xzr, [sp, #64]
+    ldr x9, [sp, #48]
+    ldr x9, [x9, #16]               // letters outside ASCII: no SQL
+    cbnz x9, 11f
+    ldr x0, [x19, #DB_USABLE]
+    bl SYM(said_new)
+    str x0, [sp, #64]
+11: mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     ADDR x2, rw_said_row
     add x3, sp, #32
     bl SYM(tree_walk)
+    cbnz x0, 12f
+    ldr x0, [sp, #64]
     cbz x0, 10f
+    ldr x1, [sp, #40]
+    ldr x2, [sp, #56]
+    bl SYM(said_prune)
+    mov x0, #0
+    b 10f
+12:
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
     bl SYM(damage_is_zero_page)
@@ -3847,7 +4048,7 @@ FN(rows_said)
     bl SYM(damage_page_tree_err)
 9:  mov x0, #NOT_MINE
 10: ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 END(rows_said)
 

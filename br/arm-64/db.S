@@ -649,11 +649,27 @@ L_tree_cb:
     ldr x10, [x9, #HU_COUNT]
     add x11, x10, #1
     str x11, [x9, #HU_COUNT]
-    cbnz x10, 8f
+    cbz x10, 740f
+    cmp x10, #3
+    b.hi 8f
+    sub x10, x10, #1
+    mov x12, #HU_MORE_SIZE
+    madd x9, x10, x12, x9
+    add x9, x9, #HU_MORE
+    ldr x11, [sp, #160]
+    stp x20, x11, [x9]
+    ldp x10, x11, [sp, #(40 + 1 * DV_SIZE + DV_PTR)]
+    stp x10, x11, [x9, #16]
+    str xzr, [x9, #32]
+    add x9, x9, #32
+    b 741f
+740:
     ldr x11, [sp, #160]
     stp x20, x11, [x9, #HU_PAGE]
     ldp x10, x11, [sp, #(40 + 1 * DV_SIZE + DV_PTR)]
     stp x10, x11, [x9, #HU_NAME]
+    add x9, x9, #HU_PARTIAL
+741:
     ldr x10, [sp, #(40 + 4 * DV_SIZE + DV_TYPE)]
     cmp x10, #DB_VAL_TEXT
     b.ne 8f
@@ -668,7 +684,7 @@ L_tree_cb:
     sub x11, x11, #1
     b 71b
 72: mov x10, #1
-    str x10, [x9, #HU_PARTIAL]
+    str x10, [x9]
 8:  mov x0, #0
     b 10f
 9:  mov x0, #NOT_MINE

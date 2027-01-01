@@ -1019,6 +1019,8 @@ FN(export_line_extra)
 
     cbz x0, .Lel_fail
     mov x19, x0                     // const ISSUE *issue
+    bl SYM(unread_line)             // a date that `br` can't read
+    cbnz x0, .Lel_fail
 
     // Reject wisps (IB_WISP or "-wisp-" in id)
     ldr w9, [x19, #I_BITS]

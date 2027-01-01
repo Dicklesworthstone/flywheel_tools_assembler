@@ -275,6 +275,20 @@ he_anew:
 9:  ldp x29, x30, [sp], #16
     ret
 
+// int64_t run_anew(void): READ_AGAIN, and everything is as it was before the first run, with no lock held; or NOT_MINE if it has run often enough
+FN(run_anew)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl he_close_all
+    bl he_anew
+    mov x9, #NOT_MINE
+    cmp x0, #0
+    mov x0, #READ_AGAIN
+    csel x0, x9, x0, eq
+    ldp x29, x30, [sp], #16
+    ret
+END(run_anew)
+
 // he_back(): everything is as it was before the first run, but for what this module knows, what is taken of the arena, and which files are open
 .p2align 2
 he_back:

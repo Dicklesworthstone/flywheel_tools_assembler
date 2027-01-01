@@ -380,6 +380,7 @@ TEXT_LIT hs_e_ext_desc1,    "<external-path sha256="
 TEXT_LIT hs_e_ext_desc2,    ">"
 TEXT_LIT hs_e_ext_git,      " targets git internals; sync never accesses .git/"
 TEXT_LIT hs_e_ext_jsonl,    " must be a .jsonl file"
+TEXT_LIT hs_e_denied, "Permission denied (os error 13)"
 TEXT_LIT hs_e_ext_trav,     " contains traversal sequences"
 TEXT_LIT hs_e_ext_sym,      " must not be a symlink"
 TEXT_LIT hs_e_ext_reg,      " must be a regular file"
@@ -1294,7 +1295,7 @@ hs_stat_reg_follow:
     ret
 
 // hs_follow_redirect(const STR *dir, STR *out) -> 0 ok, NOT_MINE if redirect exists/complex
-// If <dir>/redirect exists (regular file or symlink), returns NOT_MINE so complex redirect chains are safe.
+// If <dir>/redirect exists (regular file or symlink), returns NOT_MINE so complex redirect chains are safe; 1 if the folder may not be entered.
 // Otherwise copies *dir into *out and returns 0.
 .p2align 2
 hs_check_no_redirect:
@@ -1312,7 +1313,11 @@ hs_check_no_redirect:
     ldr x1, [sp, #32]
     add x2, sp, #48
     bl SYM(sys_statat)
-    cmn x0, #E_NOENT
+    mov x9, x0
+    mov x0, #1
+    cmn x9, #E_ACCES
+    b.eq 9f
+    cmn x9, #E_NOENT
     b.ne 8f
     ldp x9, x10, [x19]
     stp x9, x10, [x20]
@@ -1461,6 +1466,8 @@ hs_discover:
     add x0, sp, #80
     add x1, x19, #(HX_SETUP + SU_DIR)
     bl hs_check_no_redirect
+    cmp x0, #1
+    b.eq .hd_shut
     cbnz x0, .hd_other
     // Canonicalize beads_dir into HX_CANON_DIR
     ldr x0, [x19, #(HX_SETUP + SU_DIR)]
@@ -1639,6 +1646,11 @@ hs_discover:
 
 .hd_ok:
     mov x0, #0
+    b .hd_ret
+.hd_shut:                           // nothing in it can be looked at
+    ADDR x0, hs_e_denied
+    mov x1, #hs_e_denied_len
+    bl SYM(error_io)
     b .hd_ret
 .hd_other:
     // Somebody names the tracker or its database: found as for every other command, which says nothing

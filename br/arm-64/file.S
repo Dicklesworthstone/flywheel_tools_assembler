@@ -211,6 +211,7 @@ TEXT_LIT f_msg_inspect_1, "Failed to inspect "
 TEXT_LIT f_msg_open_2,    " at "
 TEXT_LIT f_msg_colon_sp,  ": "
 TEXT_LIT f_msg_open_perm, ": Permission denied (os error 13)"
+TEXT_LIT f_msg_trav_par, "Could not securely traverse JSONL parent "
 TEXT_LIT f_msg_open_os,   ": os error "
 TEXT_LIT f_msg_open_rp,   ")"
 TEXT_LIT f_msg_wal_skip,  "WAL checkpoint skipped: another br process has the database open (FrankenSQLite checkpoints are only safe for a sole opener)"
@@ -3701,6 +3702,15 @@ f_hold_take_impl:
     bl f_canon_parent_and_base
     tbnz x0, #63, .Lht_drop_notmine
 .Lht_jl_folder:
+    add x0, sp, #144
+    add x1, sp, #160
+    add x2, sp, #80
+    bl f_folder_unlisted
+    cbz x0, .Lht_jl_pinned
+    ldp x0, x1, [sp, #80]
+    bl SYM(error_config)
+    b .Lht_fail
+.Lht_jl_pinned:
     mov x0, #1                      // jsonl-write tag
     add x1, sp, #144
     add x2, sp, #160
@@ -5416,6 +5426,22 @@ f_history_make:
     add x9, x9, #1
     sub x10, x23, x25
     sub x10, x10, #1
+.Lhk_rel_dot:                       // Path::strip_prefix leaves no "./" and no "/" in front of what it returns
+    cmp x10, #2
+    b.ls .Lhk_rel_named
+    ldrb w11, [x9]
+    CMP_SEP w11
+    b.eq .Lhk_rel_skip
+    cmp w11, #'.'
+    b.ne .Lhk_rel_named
+    ldrb w11, [x9, #1]
+    CMP_SEP w11
+    b.ne .Lhk_rel_named
+.Lhk_rel_skip:
+    add x9, x9, #1
+    sub x10, x10, #1
+    b .Lhk_rel_dot
+.Lhk_rel_named:
     stp x9, x10, [sp, #112]
     mov x9, #1
     str x9, [sp, #320]
@@ -6798,13 +6824,26 @@ f_db_clean_for_auto_import:
     ADDR x2, f_any_row_cb
     mov x3, #0
     bl SYM(tree_walk)
-    cbnz x0, 8f                     // dirty (1) or corrupt (-1)
+    cbnz x0, 1f                     // dirty (1) or corrupt (-1)
     mov x0, x20
     ldr w1, [x20, #DB_ROOT_METADATA]
     ADDR x2, f_meta_clean_cb
     mov x3, #0
     bl SYM(tree_walk)
-    cbnz x0, 8f                     // sync_merge_pending / needs_flush / corrupt
+    cbz x0, 2f                      // sync_merge_pending / needs_flush / corrupt
+1:  mov x0, x20                     // beside unsaved changes br needs the same locks, and then imports nothing
+    bl SYM(auto_dirty)
+    cmp x0, #1
+    b.ne 8f
+    mov x0, x20
+    mov x1, x19
+    bl SYM(store_ready)
+    ADDR x9, SYM(g_unsaved)
+    ldr x9, [x9]
+    cbz x9, 8f
+    mov x0, #1
+    b 9f
+2:
     mov x0, x20
     ldr w1, [x20, #DB_ROOT_CONFIG]
     ADDR x2, f_cfg_clean_cb
@@ -11682,6 +11721,61 @@ FN(file_make_jsonl_folder)
     ret
 END(file_make_jsonl_folder)
 
+// f_folder_unlisted(x0 = const STR * of the folder of issues.jsonl, x1 = const STR * of its name there, x2 = STR *out) -> 1 and what `br` says if this folder can't be opened to be
+// read, or 0. It holds on to that folder before it takes the file's lock; whoever may only go through it reads the file all the same
+f_folder_unlisted:
+#ifdef OS_WIN
+    mov x0, #0
+    ret
+#else
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: STR
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    ldr x0, [x19]
+    NUMBER w1, (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbz x0, #63, 1f
+    cmn x0, #E_ACCES
+    b.ne 2f
+    mov x0, x19
+    ldr x1, [x20]
+    add x2, sp, #48
+    bl f_join_c
+    ldp x0, x1, [sp, #48]
+    ADDR x2, f_desc_ext_path
+    add x3, sp, #48
+    bl f_path_descriptor
+    ldr x9, [sp, #56]
+    add x0, x9, #128
+    bl SYM(arena_alloc)
+    mov x19, x0
+    ADDR x1, f_msg_trav_par
+    mov x2, #f_msg_trav_par_len
+    bl f_copy_n
+    ldp x1, x2, [sp, #48]
+    bl f_copy_n
+    ADDR x1, f_msg_open_perm
+    mov x2, #f_msg_open_perm_len
+    bl f_copy_n
+    strb wzr, [x0]
+    sub x1, x0, x19
+    stp x19, x1, [x21]
+    mov x0, #1
+    b 3f
+1:  bl SYM(sys_close)
+2:  mov x0, #0
+3:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+#endif
+
 // int64_t file_check_jsonl_lock_err(const SETUP *setup, STR *out_msg):
 // Checks JSONL authority leaf (non-reg/symlink) then .br-jsonl-write-<hash>.lock without modifying disk.
 // Matches beads_rust v0.7.6 blocking_jsonl_family_write_lock_with_timeout (src/sync/mod.rs:1655).
@@ -11716,7 +11810,19 @@ FN(file_check_jsonl_lock_err)
     add x4, sp, #80
     bl f_canon_parent_and_base
     tbnz x0, #63, 8f
-    // 1. Check JSONL authority leaf first (lstat(SU_JSONL): symlink or non-regular file -> Refusing unsafe JSONL authority leaf ...)
+    // 0. Its folder has to be one that can be listed
+    add x0, sp, #64
+    add x1, sp, #80
+    add x2, sp, #128
+    bl f_folder_unlisted
+    cbz x0, 17f
+    ADDR x0, f_pfx_cfg_s
+    add x1, sp, #128
+    mov x2, x20
+    bl f_cat_pfx
+    mov x0, #1
+    b 9f
+17: // 1. Check JSONL authority leaf first (lstat(SU_JSONL): symlink or non-regular file -> Refusing unsafe JSONL authority leaf ...)
     mov x0, #AT_FDCWD
     ldr x1, [x19, #SU_JSONL]
     add x2, sp, #160

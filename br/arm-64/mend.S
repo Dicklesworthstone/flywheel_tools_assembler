@@ -88,6 +88,7 @@ md_rows:                            // the key, its length, what br puts there i
 BSS_SYM(g_mend, ML_SIZE, 3)
 // 1 while mend_settle writes: nothing but rows of `metadata`, so an index of somebody's on another table doesn't matter to tables.S
 BSS_SYM(g_mend_alone, 8, 3)
+BSS_SYM(g_mend_reads, 8, 3)         // 1: this command only reads, and br has opened the database to write
 TEXT
 
 // md_among(x0 = a number, x1 = bytes that 255 ends) -> 1 or 0
@@ -119,6 +120,9 @@ md_kind:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    ADDR x9, SYM(g_mend_reads)
+    ldr x9, [x9]
+    cbnz x9, 2f                     // and it looks at issues.jsonl
     bl SYM(part_is_abroad)
     cbnz x0, 2f                     // another tracker, which a route names, br always opens to write
     bl SYM(line_cmd_id)
@@ -467,6 +471,19 @@ FN(mend_look)
     ret
 END(mend_look)
 
+// void mend_reads(const DB *db, const SETUP *setup): mend_look for a command that only reads, where br opens the database to write in spite of it
+FN(mend_reads)
+    ADDR x9, SYM(g_mend)
+    ldr x10, [x9, #ML_SETUP]
+    cbnz x10, 1f                    // the command is one that has it looked at anyway
+    str xzr, [x9, #ML_ASKED]
+    mov x10, #1
+    ADDR x9, SYM(g_mend_reads)
+    str x10, [x9]
+    b SYM(mend_look)
+1:  ret
+END(mend_reads)
+
 // md_wrong(x0 = const MF_*, w1 = the schema's number, x2 = STR *: the witness as it has to be) -> 1 if a row is missing or the witness is
 // another one, else 0
 md_wrong:
@@ -652,7 +669,7 @@ FN(mend_settle)
     mov x0, x19
     mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY) // not that of issues.jsonl: br leaves none behind here
     add x2, sp, #MS_HOLD
-    bl SYM(hold_take)
+    bl SYM(unsaved_hold)
     cbnz x0, 8f
     ldr x0, [x19, #SU_DB]
     mov x1, x20

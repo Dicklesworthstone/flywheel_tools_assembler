@@ -101,6 +101,7 @@ int64_t yaml_is_usable_prefix(const uint8_t *p, uint64_t n);     /* 1 if br norm
 #define DB_PLACE_NAMED    1
 #define DB_PLACE_EXTERNAL 2
 int64_t setup_config_get(const char *key, STR *out);             /* canonical key lookup in merged 4-layer config; 1 if found, 0 else */
+uint64_t setup_file_odd(const SETUP *setup);                     /* 1 if br may say something about issues.jsonl itself when it takes the prefix from it */
 int64_t setup_no_db(void);                                       /* 1 if config/env/CLI enables no-db */
 uint64_t routes_elsewhere(const SETUP *setup);                    /* 1 if an id of the line leads to another tracker, or if that can't be told */
 uint64_t routes_first_elsewhere(const SETUP *setup);              /* the same for the first one */
@@ -442,6 +443,10 @@ int64_t store_waits(SETUP *setup, WAIT **out, uint64_t *count);  /* 1 if `br` wo
 int64_t issue_one(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* 0, 1 if there is none, NOT_MINE. Everything of it */
 int64_t issue_brief(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out);   /* as issue_one, perhaps without labels, links, comments */
 int64_t issue_all(SETUP *setup, SET *out);                       /* every issue that isn't a tombstone or is, with labels and dependencies */
+void *said_new(uint64_t usable);                                 /* saidset.S: the set of issues with the word in a comment, as br's engine builds it, with its mistake */
+int64_t said_add(void *said, const STR *id);                     /* one more such comment, in the order of their numbers. 0 or NOT_MINE */
+void said_prune(const void *said, const SET *set, uint8_t *marks);   /* no mark for the issues that br doesn't find */
+uint64_t *said_sort(uint64_t *pairs, uint64_t count, uint64_t *room);   /* pairs of a number and anything, by the number. In one of the two rooms */
 int64_t issue_said(SETUP *setup, const SET *set, const ASKED *part, uint8_t *marks);   /* marks each issue with the part in a comment */
 int64_t issue_dependents(SETUP *setup, const uint8_t *id, uint64_t n, DEP **out, uint64_t *count);   /* the DEPs whose target it is */
 
@@ -929,6 +934,7 @@ int64_t damage_btree_page_err(const DB *db, uint32_t page, uint64_t is_index);
 int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   /* walks the whole tree for the first fault */
 /* ixcheck.S: `br doctor`'s integrity checks. DDB is ddb.h's */
 int64_t rows_slot(void *dtbl);                                   /* DTBL of ddb.h: rows of `comments` and `events` without the slot of the row number get it. 0 or NOT_MINE */
+int64_t snapshot_opens(const void *ddb, const STR *witness);     /* opens.S: can br open its own copy of that database? 1 yes, 0 no, without a word, 2 not known, 3 no, for its step to schema 19. NOT_MINE */
 int64_t issues_known(const void *ddb, uint32_t version);         /* 1 if `issues` has no column but br's own, and since schema 13 in their order */
 int64_t null_count(void *ddb, const char *table, const char *column);   /* how many rows have a NULL there; 0 if there is no such column. NOT_MINE: the statement isn't understood */
 int64_t index_check(const void *ddb, STR *said);                /* 0 sound; 1 the engine finds a fault, in its words; 2 only sqlite3 may; or NOT_MINE */
@@ -938,6 +944,9 @@ int64_t damage_import_page_err_any(const DB *db);                /* like damage_
 int64_t rows_check_noted(const DB *db);                          /* db.S: rows_check, but for a table that is hurt */
 uint64_t hurt_not_here(const SETUP *setup);                     /* 1 if this is the line's own tracker and an id leads to another one */
 uint64_t hurt_keys(const SETUP *setup);                         /* 1 if metadata or its index is hurt in its database, or that can't be told */
+uint64_t hurt_hides_marks(void *db);                              /* 1 if br can't find out what is unsaved or deleted there, and so doesn't make that database anew */
+int64_t hurt_dry_run(const SETUP *setup);                        /* NOT_MINE beside a hurt tree that br comes to for --dry-run */
+extern uint64_t g_list_way;                                      /* cmd_list.S: LW_*: how br's `list` comes to labels and links for this line */
 int64_t hurt_found(void);                                        /* a command that only reads has found an issue that it shows as JSON. 0, or NOT_MINE and br's error is kept */
 uint64_t hurt_any(const SETUP *setup);                          /* 1 if a tree of its database is hurt, or that can't be told */
 uint64_t hurt_config_ends(const DB *db);                        /* 1 if table config begins with a page that br ends with an error at */
@@ -947,6 +956,7 @@ int64_t hurt_seen(SETUP *setup);                                 /* under the lo
 int64_t hurt_index_rows(const DB *db, uint32_t root, const uint8_t *key, uint64_t n, db_row_cb cb, void *ctx); /* index_seek for an index whose first page is hurt: of the table's rows, where `br` doesn't need the index */
 uint64_t hurt_index_table(const DB *db, uint32_t root);          /* not 0 if hurt_index_rows does that for this one */
 int64_t hurt_reads(SETUP *setup, DB *db, uint64_t waits);        /* rows.S, for a command that only reads: 0 if it goes on beside a hurt page, or NOT_MINE, perhaps with br's error; waits: 1 if an import is due, 2 before store_ready, for the tables that this reads */
+int64_t row_spoils(const void *row);                             /* damage.S: a row of the schema (type, name, table, sql: STRs) that isn't br's: 1 br can't work beside it, 0 it can, -1 br mends it, or has other words */
 uint64_t schema_short(const DB *db);                              /* lacking.S: 1 if the schema has fewer rows than br makes */
 int64_t schema_complete(SETUP *setup);                            /* makes the tables and indexes that are missing. 1 done: begin again; 0 not done, nothing written; NOT_MINE */
 const void *doc_index_spec(const char *name);                     /* doc_write.S: which columns and rows one of br's own indexes has. 0 if there is none */
@@ -961,6 +971,26 @@ int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B
 int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
 int64_t damage_comment_add_seek_miss_err(SETUP *setup, const uint8_t *id_p, uint64_t id_n, uint32_t root, int64_t rowid, uint64_t succ_pg);
 int64_t row_date_place(int64_t second, uint64_t behind, uint64_t t); /* rows.S: with g_dates_raw, where SQL has a text of this date among the others */
+int64_t unread_give(const DB_VAL *stored, DATE *out, STR *text);     /* unread.S: 3 and a stand-in for a date that `br` can't read, or 2 in a run without them */
+int64_t unread_waits(const DB_VAL *stored);                          /* the second from which on SQL takes such a defer_until for past */
+int64_t unread_write(void);                                          /* before a change is exported and written: 0, or NOT_MINE where `br` has read such a date (its error is kept) or nobody knows */
+int64_t unread_export(const ISSUES *changed, STR *err);              /* 0, 1 and what `br` says of the date that stops the export of these issues, or NOT_MINE */
+uint64_t unread_met(void);                                            /* not 0 if there is such a date in what was read so far */
+void unread_stopped(void);                                             /* the import before the command comes no further, perhaps for such a date */
+void unread_over(void);                                                /* the command has its answer: what goes to the disk from now on is the import before it */
+uint64_t unread_given(void);                                          /* how many stand-ins there are in this run */
+int64_t unread_line(const ISSUE *issue);                              /* 0, or NOT_MINE for an issue with a stand-in: no line can be made of it */
+void unread_commit(const PAGER *pager);                              /* the same as unread_write, and no stand-in is in the pages; else the program ends */
+int64_t unread_marked(SETUP *setup, const ISSUES *some, const STR_LIST *ids, uint64_t links, STR *err);   /* before an export: these issues, and those with one of the ids, which may be ephemeral ones. As unread_export */
+int64_t unread_all(SETUP *setup, STR *err);                            /* the same for all issues, as `sync --merge` reads them */
+uint64_t unread_is(const STR *text);                                  /* 1 if this is a stand-in */
+uint64_t unread_note(const STR *text, const STR *id, uint64_t kind, uint64_t place, const STR *target);   /* an import: `br` reads this date now. 1 if it can't. kind 0 of an issue, 1 of a link, 2 of a comment */
+uint64_t unread_dates(const ISSUE *issue);                            /* the same for all dates of an issue: how many it can't read */
+int64_t import_reconcile_reads(DB *, const void *lines, uint64_t count, uint64_t plan);   /* `sync --reconcile` with dates that `br` can't read: 0, or NOT_MINE and perhaps br's error */
+int64_t unread_noted(uint64_t how);                                   /* 0, or NOT_MINE and perhaps br's error for the first of those. how: 0 to 2 how they are ordered, 3 if that was all */
+int64_t unread_settle(int64_t status);                               /* main.S: the status, READ_AGAIN or NOT_MINE */
+int64_t run_anew(void);                                              /* held.S: READ_AGAIN, or NOT_MINE if it has run often enough */
+int64_t row_date_shown(const DB_VAL *, DATE *, STR *);               /* rows.S: the same as row_date_of, and as `br` prints it */
 int64_t row_date_of(const DB_VAL *, DATE *); /* rows.S: a column with a date. 0, or something else */
 int64_t row_date_usual(DB_VAL *, uint64_t needed); /* rows.S: a number or an empty text becomes the text, or NULL, that `br` makes of it. 0, or something else */
 int64_t row_one_unindexed(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *out, uint64_t is_brief);
@@ -990,7 +1020,10 @@ extern uint64_t g_rc_watched;                                    /* recover.S: 1
 int64_t heal_shm_short(const char *db_path, DB *db);             /* 1 where a -shm that isn't whole lies beside a -wal with a head: br's engine can't open it */
 int64_t heal_look_open(SETUP *setup, DB *db);                    /* where and info beside such a -shm: br warns, and reads a copy whose index its engine makes anew. 0, or NOT_MINE: open it as ever */
 int64_t heal_doctor_audit(SETUP *setup, void *info);
-int64_t heal_doctor_rebuild(void *heal, const STR *jsonl, const STR *dirty_ids, uint64_t n_dirty, const DATE *now);   /* 0, 1 try again: the tracker changed before the locks, NOT_MINE */
+int64_t heal_file_builds(void *heal);                            /* 0 if a database can be made of issues.jsonl alone, or NOT_MINE. Changes nothing */
+int64_t import_carry(PAGER *pager, DB *db, const DATE *now, ISSUE *const *issues, uint64_t n);   /* import.S: issues of an older database into this new one, as they are. 0 or NOT_MINE */
+int64_t change_carry(PAGER *pager, const DB *db, const DATE *now, void *rows, uint64_t n);   /* tables.S: the same, of IMPORT_ROWs */
+int64_t heal_doctor_rebuild(void *heal, const STR *jsonl, const STR *dirty_ids, uint64_t n_dirty, const DATE *now, ISSUE *const *issues);   /* 0, 1 try again: the tracker changed before the locks, NOT_MINE */
 int64_t heal_emit_pending_merge_ro(const DB *db);                /* 0 none, 1 emitted sync_merge_pending warning into g_notice, NOT_MINE */
 int64_t heal_emit_pm_unknown_for_db(const char *db_path);        /* 0 emitted sync_merge_pending_unknown warning into g_notice, NOT_MINE */
 int64_t projection_counts(const char *db_path, uint64_t out[8]);   /* doctordb.S: for info --projections. 0 or NOT_MINE */
@@ -998,6 +1031,13 @@ int64_t projection_counts(const char *db_path, uint64_t out[8]);   /* doctordb.S
 /* mend.S: rows of `metadata` that br puts right whenever it opens a database to write */
 uint64_t mend_opens(void);                                       /* 1 this command opens the database to write */
 void mend_look(const DB *db, const SETUP *setup);                /* store_ready: keeps what is wrong. It changes nothing */
+int64_t unsaved_hold(SETUP *setup, uint64_t kind, HOLD *hold);   /* import.S: hold_take, and beside unsaved changes and a changed issues.jsonl without .transition.lock */
+void mend_reads(const DB *db, const SETUP *setup);               /* the same for a command that only reads, where br opens it to write in spite of it */
+extern uint64_t g_unsaved_same;                                  /* rows.S: 1 with g_unsaved: the file is as noted, and only the mark of a whole import is missing */
+extern uint64_t g_unsaved;                                        /* rows.S: 1 unsaved changes beside a changed issues.jsonl. 2 done what br does then. 3 it couldn't */
+int64_t auto_dirty(const DB *db);                                /* import.S: 1 if something is unsaved, 0 if not, NOT_MINE in the middle of a merge */
+extern uint64_t g_autosync[3];                                   /* autosync.S: STR the folder, and what became of .sync.lock */
+extern uint64_t g_je_line;                                       /* errors.S: the number of the one line that error_jsonl is asked about, where br only wants the id. Else 0 */
 void mend_begin(void);                                           /* pager_open: a new pager, which nobody has looked after */
 int64_t mend_rows(CHANGE *change, const DB *view);               /* tables.S, before the first change in a pager. 0 or NOT_MINE */
 extern uint64_t g_mend_alone;                                    /* 1 while mend_settle writes rows of `metadata` and nothing else */
@@ -1076,6 +1116,8 @@ int64_t parts_ask(const SETUP *local, const char *const *words, uint64_t nwords,
 /* elsewhere.S: a command whose ids all lead to one other tracker runs there, as if it had been given in that folder */
 int64_t elsewhere_try(void);                                     /* main.S, behind a NOT_MINE: READ_AGAIN if the command has to run once more, for that tracker; a status; or NOT_MINE */
 uint64_t elsewhere_first(void);                                  /* for a command whose own tracker br leaves alone where its id leads elsewhere: 1 if it does */
+uint64_t elsewhere_unseen(const SETUP *setup);                   /* 1 if br never looks at the files of the line's own tracker: --no-db, and an id leads elsewhere */
+// uint64_t elsewhere_unopened(const SETUP *setup): 1 if br doesn't make the own tracker's database where there is none (elsewhere.S)
 uint64_t elsewhere_gated(void);                                  /* 1 if such a run neither imports nor exports */
 int64_t elsewhere_locks(const SETUP *setup);                     /* setup.S: br's locks there for a command that only looks, with --no-db. 0, a status, or NOT_MINE */
 void elsewhere_hush(void);                                       /* main.S: nothing of a pending merge is said of the other tracker */

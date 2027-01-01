@@ -1427,6 +1427,10 @@ c_commit:
     b.ne .Lpc_inval
     ldr w25, [x19, #PG_PAGE_COUNT]
     cbz w25, .Lpc_inval
+    mov x0, x19
+    bl SYM(unread_commit)
+    add x10, sp, #PC_ENGINE
+    ldr x3, [x10, #(PC_FILE - PC_ENGINE)]
 
     cbnz x3, 1f
     ADDR x9, SYM(g_ahead)

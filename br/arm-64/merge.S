@@ -175,6 +175,7 @@
 #define MC_WHOLE_IDS     904    // M_VEC of STR (24)
 #define MC_COLL_IDS      928    // M_VEC of STR (24)
 #define MC_EPH_REFS      952    // M_VEC of M_KV (24): of the ephemeral ones that have one, the ID and the external_ref
+#define MC_LEFT_BAD      976    // u64: the database has a date that `br` can't read
 #define MC_SIZE          1024
 
 // Schema-19 extra rootpages needed for direct pager writes (events, close_metadata, dirty_issues, deps, comments)
@@ -245,13 +246,6 @@
 #define RC_SIZE          512
 
 // R_ACT (64 bytes): one planned non-ephemeral JSONL row in sync --reconcile
-#define RA_REC           0      // M_REC *
-#define RA_DB_REC        8      // M_REC * (or 0)
-#define RA_TARGET_ID     16     // STR (16)
-#define RA_KIND          32     // u64: 0=Create, 1=Update, 2=SkipEqual, 3=SkipOlder, 4=SkipTombstone
-#define RA_CHASH         40     // STR (16)
-#define RA_LINE          56     // u64: the line's number in the file, from 1
-#define RA_SIZE          64
 
 // W_CHUNK (80 bytes): one chunk in JsonlMerkleWitness
 #define WC_INDEX         0      // u64
@@ -4347,14 +4341,18 @@ mg_hyd_dv_date:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..47]: DATE tmp
+    // [sp, #32..47]: DATE tmp, [sp, #48]: the DB_VAL
     mov x19, x1
     mov x20, x2
+    str x0, [sp, #48]
+    cmp x2, #0                      // those two have to be there
+    cset x1, ne
+    bl SYM(row_date_usual)
+    cbnz x0, 9f
+    ldr x0, [sp, #48]
     ldr x9, [x0, #DV_TYPE]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 8f
+    cbz x9, 8f
     ldp x0, x1, [x0, #DV_PTR]
-    cbz x1, 8f
     add x2, sp, #32
     bl mg_db_date_read
     cbnz x0, 9f
@@ -4523,9 +4521,6 @@ mg_hyd_issue_cb:
     orr w10, w10, #IB_MINUTES
     str w10, [x21, #I_BITS]
 302: // col 13: created_at (required), col 14: created_by
-    ldr x9, [sp, #(80 + 13 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
     add x0, sp, #(80 + 13 * DV_SIZE)
     add x1, x21, #I_CREATED_AT
     add x2, sp, #56
@@ -4541,9 +4536,6 @@ mg_hyd_issue_cb:
     add x1, x21, #I_CREATED_BY
     bl mg_hyd_dv_str
     // col 15: updated_at (required)
-    ldr x9, [sp, #(80 + 15 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
     add x0, sp, #(80 + 15 * DV_SIZE)
     add x1, x21, #I_UPDATED_AT
     add x2, sp, #56
@@ -4759,9 +4751,10 @@ mg_hyd_dep_cb:
     ldr x9, [sp, #(48 + 2 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
-    ldr x9, [sp, #(48 + 3 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
+    add x0, sp, #(48 + 3 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 9f
     add x0, x20, #HC_DEPS
     mov x1, #DEP_SIZE
     bl mg_vec_push
@@ -4844,9 +4837,10 @@ mg_hyd_cmt_cb:
     ldr x9, [sp, #(48 + 3 * DV_SIZE + DV_TYPE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
-    ldr x9, [sp, #(48 + 4 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 9f
+    add x0, sp, #(48 + 4 * DV_SIZE)
+    mov x1, #1
+    bl SYM(row_date_usual)
+    cbnz x0, 9f
     add x0, x20, #HC_CMTS
     mov x1, #COMMENT_SIZE
     bl mg_vec_push
@@ -5188,6 +5182,10 @@ mg_hydrate_db:
 7:  mov x0, x21
     bl mg_sort_recs
     mov x0, #0
+    ldr x9, [x23, #HC_KEEPS]        // that one looks itself at which dates `br` reads
+    cbnz x9, 10f
+    bl SYM(unread_given)            // nobody may go on with a stand-in for a date
+    cbnz x0, 9f
     b 10f
 9:  mov x0, #NOT_MINE
 10: ldp x27, x28, [sp, #80]
@@ -11720,8 +11718,12 @@ mg_run_merge:
     add x2, x19, #MC_LEFT
     add x3, x19, #MC_EPH_IDS
     bl mg_hydrate_db
-    cbnz x0, .Lmm_nm
-    b 45f
+    cbz x0, 45f
+    bl SYM(unread_given)
+    cbz x0, .Lmm_nm
+    mov x9, #1
+    str x9, [x19, #MC_LEFT_BAD]
+    b 5f                            // `br` reads the base first
 
 4:  // --no-db: hydrate MC_LEFT from issues.jsonl (normalized as SQLite import, skipping wisps)
     ldr x9, [x19, #MC_HAS_JSONL]
@@ -11815,7 +11817,19 @@ mg_run_merge:
     bl mg_parse_merge_side
     cbnz x0, .Lmm_nm
 
-55: // 11. Parse issues.jsonl (if exists) -> MC_RIGHT
+55: ldr x9, [x19, #MC_LEFT_BAD]
+    cbz x9, 56f
+    ldr x9, [x19, #MC_DB]
+    str x9, [x19, #(MC_SETUP + SU_OPENED)]
+    add x0, x19, #MC_SETUP
+    add x1, sp, #64
+    bl SYM(unread_all)
+    cmp x0, #1
+    b.ne .Lmm_nm
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_config)
+    b .Lmm_ret
+56: // 11. Parse issues.jsonl (if exists) -> MC_RIGHT
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 6f
     add x0, x19, #MC_SETUP
@@ -15323,6 +15337,17 @@ mg_run_reconcile:
     bl mg_strs_sort
 
 6:  // 9. Apply if !dry_run
+    ldr x9, [x20, #RC_FROM_FILE]
+    cbnz x9, .Lmrr_apply
+    bl SYM(unread_met)
+    cbz x0, .Lmrr_apply
+    ldr x0, [x19, #MC_DB]
+    ldr x1, [x20, #(RC_ACTIONS + MV_P)]
+    ldr x2, [x20, #(RC_ACTIONS + MV_N)]
+    ldr x3, [x20, #RC_DRY_RUN]
+    bl SYM(import_reconcile_reads)
+    cbnz x0, .Lmrr_nm
+.Lmrr_apply:
     ldr x9, [x20, #RC_DRY_RUN]
     cbnz x9, 7f
     ldr x9, [x20, #RC_FROM_FILE]
@@ -15360,6 +15385,8 @@ mg_run_reconcile:
     b .Lmrr_done
 
 .Lmrr_miss_jsonl:
+    mov x0, #3                      // it hasn't read anything by then
+    bl SYM(unread_noted)
     ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_rc_err_miss
@@ -15373,6 +15400,8 @@ mg_run_reconcile:
     b .Lmrr_ret
 
 .Lmrr_nonreg_jsonl:
+    mov x0, #3
+    bl SYM(unread_noted)
     ADDR x21, SYM(g_ctx)
     ldr x22, [x21, #CTX_OUT_LEN]
     MG_PUT mg_rc_err_nreg1
@@ -15387,6 +15416,8 @@ mg_run_reconcile:
     b .Lmrr_ret
 
 .Lmrr_jsonl_err:
+    mov x0, #3
+    bl SYM(unread_noted)
     add x0, x19, #MC_JSONL_RAW
     add x1, x20, #RC_ABS_JSONL
     ldr x2, [x20, #RC_IS_ALONE]

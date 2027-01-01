@@ -7236,6 +7236,14 @@ ddb_check_recoverable_anomalies:
     bl ddb_check_projection_parity
     tbz x0, #2, 7f
     mov x24, x0
+    tbz x24, #1, 60f
+    mov x0, x19                     // a schema before 18: br's question for what is ready fails, and that says nothing
+    ADDR x1, ddb_s_issues
+    ADDR x2, ddb_c_prereq
+    bl ddb_table_has_column
+    cbnz x0, 60f
+    and x24, x24, #~2
+60:
     tbz x24, #0, 61f
     add x0, sp, #96
     mov x1, #16
@@ -9213,54 +9221,6 @@ ddb_check_counts_db_vs_jsonl:
     add sp, sp, #CNT_FRAME
     ret
 
-// ddb_dep_indexes(const DDB *) -> what br's step to schema 19 says of the indexes that somebody made on `dependencies`: 0 all are its own;
-// 1 one is not, and it refuses; 2 one is from before br, which some of the steps before take away
-ddb_dep_indexes:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    ldp x19, x20, [x0, #DDB_SCHEMAS]
-    mov x23, #0
-1:  cbz x20, 9f
-    ldp x0, x1, [x19, #DS_TYPE_P]
-    ADDR x2, ddb_s_index
-    bl ddb_str_eq_c
-    cbz x0, 7f
-    ldp x0, x1, [x19, #DS_TBL_P]
-    ADDR x2, ddb_s_deps_tbl
-    bl ddb_str_eq_c
-    cbz x0, 7f
-    ldr x9, [x19, #DS_SQL_P]
-    cbz x9, 7f
-    ADDR x21, ddb_dep_own
-    mov x22, #0
-2:  ldrb w9, [x21]
-    cbz w9, 5f
-    ldp x0, x1, [x19, #DS_NAME_P]
-    mov x2, x21
-    bl ddb_str_eq_c
-    cbnz x0, 6f
-3:  ldrb w9, [x21], #1
-    cbnz w9, 3b
-    add x22, x22, #1
-    b 2b
-5:  mov x23, #1
-    b 9f
-6:  cmp x22, #6
-    b.lo 7f
-    mov x23, #2
-7:  add x19, x19, #DS_SIZE
-    sub x20, x20, #1
-    b 1b
-9:  mov x0, x23
-    ldr x23, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    ret
-
 // ddb_check_sync_metadata(x0=ddb, x1=const STR *jsonl_path_or_0, x2=const STR *computed_hash, x3=checks)
 #define SMET_FRAME (224 + STAT_STRUCT)
 ddb_check_sync_metadata:
@@ -9374,17 +9334,18 @@ ddb_check_sync_metadata:
     ldr w9, [x19, #DDB_EFF_UVER]
     cmp w9, #19
     b.hi 10f                        // > 19 -> fallback (false, dirty > 0)
-    b.eq 501f
     mov x0, x19
-    bl ddb_dep_indexes
-    cmp x0, #1
+    ADDR x1, ddb_k_witness
+    add x2, sp, #144
+    bl ddb_latest_metadata
+    mov x0, x19
+    add x1, sp, #144
+    bl SYM(snapshot_opens)
+    cmn x0, #1
+    b.eq 98f
+    cbz x0, 10f
+    cmp x0, #3
     b.ne 502f
-    mov x0, x19
-    ldr w1, [x19, #DDB_EFF_UVER]
-    bl SYM(issues_known)            // what comes before the step to 19 has to pass
-    mov x9, x0
-    mov x0, #NOT_MINE
-    cbz x9, 98f
     ADDR x9, SYM(g_ctx)
     ldr x23, [x9, #CTX_OUT_LEN]
     ADDR x0, ddb_smet_refused
@@ -9393,11 +9354,8 @@ ddb_check_sync_metadata:
     mov x0, x23
     bl SYM(out_as_note)
     b 10f
-502:
-    ldr w9, [x19, #DDB_EFF_UVER]
-    cmp w9, #13
-    cset x9, lo
-    orr x9, x9, x0
+502: cmp x0, #2
+    cset x9, eq
     str x9, [sp, #208]
 501:
     // needs_flush == "true"
@@ -11078,17 +11036,8 @@ ddb_chk_rec_anom:   .asciz "db.recoverable_anomalies"
 ddb_chk_null_def:   .asciz "db.null_defaults"
 TEXT_LIT ddb_smet_refused, "run_migrations failed: Config(\"schema migrate v19 refused: dependencies has unreviewed indexes\")\n"
 ddb_s_deps_tbl:     .asciz "dependencies"
-ddb_dep_own:                        // its own six, and then the three old ones
-    .asciz "idx_dependencies_issue"
-    .asciz "idx_dependencies_depends_on"
-    .asciz "idx_dependencies_type"
-    .asciz "idx_dependencies_depends_on_type"
-    .asciz "idx_dependencies_thread"
-    .asciz "idx_dependencies_blocking"
-    .asciz "idx_dependencies_issue_id"
-    .asciz "idx_dependencies_depends_on_id"
-    .asciz "idx_dependencies_composite"
-    .byte 0
+ddb_k_witness:      .asciz "runtime_schema_witness_v1"
+ddb_c_prereq:       .asciz "prerequisites"
 ddb_chk_sq_int:     .asciz "sqlite.integrity_check"
 ddb_chk_ehc:        .asciz "db.export_hash_cache"
 ddb_chk_bmpf:       .asciz "base_jsonl.missing_post_flush"

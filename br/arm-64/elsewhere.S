@@ -122,6 +122,58 @@ FN(elsewhere_first)
     ret
 END(elsewhere_first)
 
+// uint64_t elsewhere_unseen(const SETUP *setup): 1 if br never looks at the files of the own tracker: it runs without a database, or takes nothing in, and an id of the line leads to
+// another one
+//   x19 setup
+FN(elsewhere_unseen)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(setup_no_db)
+    cbnz x0, 1f
+    bl SYM(setup_no_auto_import)
+    cbz x0, 9f
+1:  ADDR x9, SYM(g_elsewhere)
+    ldr x9, [x9, #EL_DIR]
+    cbnz x9, 8f
+    bl SYM(part_now)
+    cbnz x0, 8f
+    bl el_how
+    tbnz x0, #6, 8f                 // EW_ALONE: this one has read the prefix
+    cbnz x0, 2f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SHOW               // with --no-db it has a way of its own
+    b.ne 8f
+    bl SYM(setup_no_db)
+    cbnz x0, 8f
+2:  mov x0, x19
+    bl SYM(routes_elsewhere)
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(elsewhere_unseen)
+
+// uint64_t elsewhere_unopened(const SETUP *setup): 1 if br doesn't make the own tracker's database where there is none: an id of the line leads to another one,
+// and nothing is taken in or put out here
+//   x19 setup
+FN(elsewhere_unopened)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(elsewhere_unseen)
+    cbz x0, 9f
+    bl el_how
+    cbz x0, 9f                      // `show`
+    bl el_unopened
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(elsewhere_unopened)
+
 // int64_t elsewhere_locks(const SETUP *setup): br has the other tracker's locks before it opens it, also for a command that only looks there with --no-db.
 // 0 if there is nothing to do, or if it got them: they are let go at once. Else the status of its error, or NOT_MINE
 //   x19 setup
@@ -292,6 +344,23 @@ el_nothing:
     mov x0, #0
     ret
 
+// el_unopened(uint64_t how) -> 1 if br doesn't open the own tracker's database at all: nothing is taken in there, and nothing put out behind a change
+.p2align 2
+el_unopened:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(setup_no_auto_import)
+    cbz x0, 9f
+    tbz x19, #4, 9f                 // EW_CHANGES
+    bl SYM(setup_no_auto_flush)
+9:  cmp x0, #0
+    cset x0, ne
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // el_rests(SETUP *own, uint64_t how) -> 0 if br would leave this tracker as it is, but for an import that is due (then g_pending has it). 1 if a command that
 // ends well exports something there, or may. Else NOT_MINE
 //   x19 own  x20 how, and then DB *
@@ -305,6 +374,9 @@ el_rests:
     mov x20, x1
     bl SYM(setup_no_db)
     cbnz x0, 7f
+    mov x0, x20
+    bl el_unopened
+    cbnz x0, 6f
     mov x0, x19
     bl SYM(write_makes_db)
     cbnz x0, 8f
@@ -566,6 +638,9 @@ FN(elsewhere_try)
     str x0, [sp, #112]
     bl SYM(setup_fell_back)
     cbnz x0, 6f
+    mov x0, x21
+    bl SYM(setup_file_odd)
+    cbnz x0, 6f
     add x0, sp, #(128 + L_SIZE)
     bl SYM(part_gated)
     ldr x9, [sp, #112]
@@ -668,7 +743,25 @@ FN(elsewhere_try)
     ldr x0, [sp, #120]
     bl SYM(run_from)
 11: mov x22, #0
-    tbz x20, #4, 1f                 // EW_CHANGES
+    tbnz x20, #4, 17f               // EW_CHANGES
+    tbnz x20, #6, 1f                // EW_ALONE has done it
+    bl SYM(setup_no_db)
+    cbnz x0, 1f
+    mov x0, x20
+    bl el_unopened
+    cbz x0, 1f
+    bl SYM(read_would_lock)         // br has these for the whole line, though it doesn't open what they are for
+    cbz x0, 1f
+    mov x0, #H_SIZE
+    bl SYM(arena_alloc)
+    mov x22, x0
+    mov x0, x21
+    mov x1, #HOLD_TWO
+    mov x2, x22
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    b 1f
+17:
     mov x0, #H_SIZE
     bl SYM(arena_alloc)
     mov x22, x0
@@ -707,6 +800,9 @@ FN(elsewhere_try)
     cbnz x9, 2f
     ldr x9, [sp, #112]
     cbnz x9, 2f
+    ldr x0, [sp, #104]
+    bl el_unopened
+    cbnz x0, 3f
     bl SYM(mend_due)
     cbz x0, 3f
 2:  bl SYM(run_state)

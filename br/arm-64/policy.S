@@ -6658,9 +6658,23 @@ p_policy_load_impl:
 
 // int64_t policy_load(const SETUP *setup, POLICY **out)
 FN(policy_load)
-    mov x2, x1
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    bl SYM(elsewhere_unseen)
+    mov x3, x0
+    ldp x0, x2, [sp, #16]
+    cbnz x3, 1f
     mov x1, #1
-    b p_policy_load_impl
+    bl p_policy_load_impl
+    b 9f
+1:  mov x1, #0                      // br hasn't looked at this one
+    bl p_policy_load_impl
+    cmp x0, #0
+    mov x9, #NOT_MINE
+    csel x0, x0, x9, eq
+9:  ldp x29, x30, [sp], #32
+    ret
 END(policy_load)
 
 // int64_t policy_load_quiet(const SETUP *setup, POLICY **out)

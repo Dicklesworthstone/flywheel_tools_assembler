@@ -62,6 +62,9 @@
 #define WHB_DUE    2     // the command says itself what these dates are
 #define WHB_DEFER  4
 #define WHB_CLOSED 8
+#define WHB_OWNER 32
+#define WHB_CONTEXT 64
+#define WHB_SAID   128             // a status, or --claim
 #define WHB_DELETED 16
 #define WH_SIZE    96
 #define CH_SIZE  64
@@ -3804,6 +3807,31 @@ tb_copy_col:
     str x11, [x5, #16]
     ret
 
+// tb_keep_null(x24 = DB_VAL new_vals[], x25 = const DB_VAL old_vals[], x2 = a column): where one of them is NULL and the other the empty text, the row keeps what it has. Leaf.
+tb_keep_null:
+    mov x3, #DV_SIZE
+    mul x3, x2, x3
+    add x4, x25, x3
+    add x5, x24, x3
+    ldp x9, x10, [x4]
+    ldr x11, [x4, #DV_LEN]
+    ldr x12, [x5, #DV_TYPE]
+    ldr x13, [x5, #DV_LEN]
+    cmp x12, #DB_VAL_NULL
+    b.eq 1f
+    cmp x12, #DB_VAL_TEXT
+    b.ne 3f
+    cbnz x13, 3f
+    cmp x9, #DB_VAL_NULL
+    b.eq 2f
+    ret
+1:  cmp x9, #DB_VAL_TEXT
+    b.ne 3f
+    cbnz x11, 3f
+2:  stp x9, x10, [x5]
+    str x11, [x5, #DV_LEN]
+3:  ret
+
 // tb_names_date(x19 = CHANGE *, w1 = WHB_*) -> not 0 if the command says itself what this date is. Leaf.
 tb_names_date:
     ldr x9, [x19, #CH_WISH]
@@ -3836,8 +3864,10 @@ tb_preserve_same_date:
     mov x0, x19
     add x1, sp, #32
     bl SYM(row_date_of)
+    cmp x0, #3                      // a stand-in
+    b.eq 11f
     cbnz x0, 9f
-    ldp x0, x1, [x20, #DV_PTR]
+11: ldp x0, x1, [x20, #DV_PTR]
     add x2, sp, #48
     bl tb_parse_date_any
     cbnz x0, 9f
@@ -7963,6 +7993,57 @@ mov x5, #0
     mov x2, #36
     bl tb_copy_col
 154:
+    // owner, agent_context: as they were, unless the line says what they are
+    mov w1, #WHB_OWNER
+    bl tb_names_date
+    cbnz x0, 1531f
+    mov x2, #11
+    bl tb_keep_null
+1531:
+    mov w1, #WHB_CONTEXT
+    bl tb_names_date
+    cbnz x0, 1532f
+    mov x2, #37
+    bl tb_keep_null
+1532:                               // original_type: `delete` puts a word there
+    mov x2, #27
+    bl tb_keep_null
+    // close_reason, closed_by_session: `reopen` empties them, and so does each other status than `closed`, if the line names it or if the issue was closed
+    mov w1, #WHB_CLOSED
+    bl tb_names_date
+    cbnz x0, 1535f
+    ldr x9, [x25, #(16 * DV_SIZE + DV_TYPE)]
+    cbz x9, 1533f
+    ldr x9, [x24, #(16 * DV_SIZE + DV_TYPE)]
+    cbz x9, 1535f
+1533:
+    mov w1, #WHB_SAID
+    bl tb_names_date
+    cbz x0, 1534f
+    add x0, x24, #(7 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_closed
+    mov x2, #6
+    bl tb_str_eq
+    cbz x0, 1535f
+1534:
+    mov x2, #17
+    bl tb_keep_null
+    mov x2, #18
+    bl tb_keep_null
+1535:                               // deleted_by, delete_reason: `reopen` empties them, and whatever makes a tombstone says both
+    mov w1, #WHB_DELETED
+    bl tb_names_date
+    cbnz x0, 1536f
+    add x0, x24, #(7 * DV_SIZE + DV_PTR)
+    ADDR x1, tb_s_tombstone
+    mov x2, #9
+    bl tb_str_eq
+    cbnz x0, 1536f
+    mov x2, #25
+    bl tb_keep_null
+    mov x2, #26
+    bl tb_keep_null
+1536:
     mov w1, #WHB_CLOSED
     bl tb_names_date
     cbnz x0, 1541f
@@ -9646,6 +9727,9 @@ FN(change_done)
     cbnz x0, .cd_fail
 
     // 5. Update core sync metadata keys
+    ADDR x9, SYM(tb_pending_unimported)
+    ldr x9, [x9]
+    tbnz x9, #2, 53f                // the file stays as it is
     mov x0, x20
     add x1, sp, #208
     bl SYM(hex32)
@@ -9662,7 +9746,7 @@ FN(change_done)
     ldp x3, x4, [x21, #TC_NOW_RFC]
     bl tb_meta_upsert
     cbnz x0, .cd_fail
-    mov x0, x21
+53: mov x0, x21
     ADDR x1, tb_mk_needs_flush
     mov x2, #11
     ADDR x3, tb_s_false
@@ -12658,7 +12742,8 @@ tb_end_leaving_exemptions:
     ret
 
 // void change_set_unimported(uint64_t mode)
-// Arms jsonl_unimported_source mode for the next change_done (bit 0 = "true", bit 1 = exact v0.7.6 incremental receipts).
+// Arms jsonl_unimported_source mode for the next change_done (bit 0 = "true", bit 1 = exact v0.7.6 incremental receipts, bit 2 = no line of the file
+// changes, so its hash and the time of the last export stay).
 FN(change_set_unimported)
     ADDR x9, SYM(tb_pending_unimported)
     str x0, [x9]
@@ -13881,6 +13966,66 @@ END(change_hashes)
 #define AAP_NMARKS     112
 #define AAP_MTIME      120
 #define AAP_SIZE       144
+
+// int64_t change_carry(PAGER *pager, const DB *db, const DATE *now, IMPORT_ROW *rows, uint64_t n) -> 0 or NOT_MINE. Each row in place of
+// the issue with its id, if there is one
+//   x19 tc  x20 rows  x21 left
+FN(change_carry)
+    stp x29, x30, [sp, #-160]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40]: TB_CTX *  [sp, #48]: rowid  [sp, #56]: how many  [sp, #64]: CHANGE
+    mov x20, x3
+    mov x21, x4
+    stp xzr, xzr, [sp, #64]
+    stp xzr, xzr, [sp, #80]
+    stp xzr, xzr, [sp, #96]
+    stp xzr, xzr, [sp, #112]
+    str x0, [sp, #(64 + CH_PAGER)]
+    str x1, [sp, #(64 + CH_DB)]
+    ldp x9, x10, [x2]
+    add x11, sp, #(64 + CH_NOW)
+    stp x9, x10, [x11]
+    add x0, sp, #64
+    add x1, sp, #40
+    bl tb_init_ctx
+    cbnz x0, 8f
+    ldr x19, [sp, #40]
+1:  cbz x21, 2f
+    mov x0, x19
+    bl tb_sync_view
+    mov x0, x19
+    ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
+    add x2, x20, #IW_ID
+    add x3, sp, #48
+    add x4, sp, #56
+    bl tb_find_one_text
+    cbnz x0, 8f
+    ldr x9, [sp, #56]
+    cmp x9, #1
+    b.hi 8f
+    mov w10, #IW_NEW
+    mov w11, #IW_IN_PLACE
+    csel w10, w11, w10, eq
+    str w10, [x20, #IW_KIND]
+    mov x0, x19
+    mov x1, x20
+    bl tb_import_row
+    cbnz x0, 8f
+    add x20, x20, #IW_SIZE
+    sub x21, x21, #1
+    b 1b
+2:  mov x0, x19
+    mov x1, #0
+    bl tb_blocked_cache_rebuild
+    cbz x0, 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+END(change_carry)
 
 // int64_t change_additive_apply(CHANGE *change, const ADD_APPLY_PLAN *ap) -> 0 or NOT_MINE
 FN(change_additive_apply)

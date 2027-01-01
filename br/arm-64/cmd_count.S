@@ -840,9 +840,17 @@ FN(cmd_stale)
     bl SYM(asked_line)
     cbnz x0, 99f
     mov x0, x19
-    bl st_days                      // before `br` looks for a tracker
+    bl st_days                      // before `br` looks for a tracker, but not before it takes over a file that has changed
     mov x20, x0
     tbz x0, #63, 1f
+    add x0, x19, #CN_SETUP
+    add x1, x19, #CN_SET
+    bl SYM(asked_set)
+    cmn x0, #1
+    b.eq 99f
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
     ADDR x0, cn_days
     ADDR x1, cn_wrong_days
     mov x2, #cn_wrong_days_len

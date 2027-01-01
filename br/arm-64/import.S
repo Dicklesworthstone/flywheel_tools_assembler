@@ -715,6 +715,46 @@ imp_notice_old:
     ldp x29, x30, [sp], #80
     ret
 
+// int64_t unsaved_hold(SETUP *setup, uint64_t kind, HOLD *hold): hold_take. Beside unsaved changes and a changed issues.jsonl br leaves no .transition.lock behind
+FN(unsaved_hold)
+    ADDR x9, SYM(g_unsaved)
+    ldr x9, [x9]
+    cbz x9, 1f
+    ADDR x9, SYM(g_unsaved_same)
+    ldr x9, [x9]
+    cbz x9, 2f
+1:  b SYM(hold_take)
+2:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x1, [sp, #32]
+    mov x19, x0
+    mov x20, x2
+    bic x1, x1, #HOLD_OPENERS_EX
+    bl SYM(hold_take)
+    cbnz x0, 9f
+    ldr x1, [sp, #32]
+    and x1, x1, #HOLD_OPENERS_EX
+    cbz x1, 8f
+    ldr x9, [x20, #H_FLAGS]
+    orr x9, x9, #HF_NO_TRANSITION
+    str x9, [x20, #H_FLAGS]
+    orr x1, x1, #HOLD_ADD
+    mov x0, x19
+    mov x2, x20
+    bl SYM(hold_take)
+    cbz x0, 9f
+    str x0, [sp, #32]
+    mov x0, x20
+    bl SYM(hold_drop)
+    ldr x0, [sp, #32]
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(unsaved_hold)
+
 // imp_sync_lock_ok(const SETUP *): 0 if .sync.lock, where it is there, can be opened for writing: `br` holds it for its automatic import, and
 // fails without it. Else NOT_MINE
 .p2align 2
@@ -7552,6 +7592,16 @@ imp_hyd_label_cb:
     add sp, sp, #112
     ret
 
+// imp_how_usual(x20 = HYD *) -> x1: what row_date_usual makes of a date that `br` can't read. In a new database it stays as it is; where the rows stay, it matters which ones `br` reads. Leaf.
+.p2align 2
+imp_how_usual:
+    ldr x9, [x20, #HY_IN_PLACE]
+    mov x1, #1
+    mov x10, #3
+    cmp x9, #0
+    csel x1, x10, x1, eq
+    ret
+
 // Hydrate one `dependencies` row into HY_ISS_DEPS[idx] (x0 = DB_ROW *, x1 = HYD *hy).
 .p2align 2
 imp_hyd_dep_cb:
@@ -7601,7 +7651,7 @@ imp_hyd_dep_cb:
     stp x9, x10, [x21, #DPR_TYPE]
     // col 3: created_at
     add x0, sp, #(48 + 3 * DV_SIZE)
-    mov x1, #1
+    bl imp_how_usual
     bl SYM(row_date_usual)
     cbnz x0, 9f
     ldp x9, x10, [sp, #(48 + 3 * DV_SIZE + DV_PTR)]
@@ -7669,7 +7719,7 @@ imp_hyd_cmt_cb:
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
     add x0, sp, #(48 + 4 * DV_SIZE)
-    mov x1, #1
+    bl imp_how_usual
     bl SYM(row_date_usual)
     cbnz x0, 9f
     // Track max comment id globally
@@ -9114,6 +9164,98 @@ imp_history_over:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// int64_t import_carry(PAGER *pager, DB *db, const DATE *now, ISSUE *const *issues, uint64_t n): issues of an older database, whose dates are texts by
+// now, into this new one. They have no hash, a date that is missing stays missing, and a comment keeps its number if that is free. 0 or NOT_MINE
+//   x19 pager  x20 db  x21 now  x22 issues  x23 n  x24 rows  x25 which  x26 the issue  x27 its row  x28 its columns
+FN(import_carry)
+    stp x29, x30, [sp, #-176]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    // [sp, #96]: STR a date  [sp, #112]: STR no hash  [sp, #128]: VEC links
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    mov x9, #IW_SIZE
+    mul x0, x23, x9
+    bl SYM(arena_alloc)
+    mov x24, x0
+    mov x25, #0
+    stp xzr, xzr, [sp, #112]
+1:  cmp x25, x23
+    b.hs 7f
+    ldr x26, [x22, x25, lsl #3]
+    mov x9, #IW_SIZE
+    madd x27, x25, x9, x24
+    ldp x9, x10, [x26, #I_ID]
+    stp x9, x10, [x27, #IW_ID]
+    mov x0, #(39 * DV_SIZE)
+    bl SYM(arena_alloc)
+    mov x28, x0
+    str x28, [x27, #IW_VALS]
+    mov x0, x26
+    add x1, sp, #112
+    mov x2, x28
+    bl imp_issue_build_vals
+    cbnz x0, 8f
+    add x0, x28, #(1 * DV_SIZE)
+    bl imp_set_null
+    ldr x9, [x26, #I_CLOSED_AT]
+    cbnz x9, 2f
+    add x0, x28, #(16 * DV_SIZE)
+    bl imp_set_null
+2:  ldr x9, [x26, #I_LABELS]
+    ldr w10, [x26, #I_NLABELS]
+    stp x9, x10, [x27, #IW_LABELS]
+    stp xzr, xzr, [sp, #128]
+    stp xzr, xzr, [sp, #144]
+    ldp x0, x1, [x26, #I_CREATED_AT]
+    add x2, sp, #96
+    bl imp_date_to_rfc_plus
+    cbnz x0, 8f
+    mov x0, x26
+    add x1, sp, #96
+    mov x2, #0                      // those to nothing, too
+    add x3, sp, #128
+    bl imp_add_issue_deps
+    ldp x9, x10, [sp, #(128 + V_P)]
+    ldr w11, [x26, #I_NDEPS]
+    cmp x10, x11
+    b.ne 8f                         // two that became one
+    stp x9, x10, [x27, #IW_LINKS]
+    mov x0, x26
+    add x1, x26, #I_ID
+    add x2, sp, #96
+    mov x3, #C_NUMBER
+    bl imp_line_comments
+    cbnz x0, 8f
+    ldr x9, [sp, #96]
+    ldr w10, [x26, #I_NCOMMENTS]
+    stp x9, x10, [x27, #IW_CMTS]
+    add x25, x25, #1
+    b 1b
+7:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x24
+    mov x4, x23
+    bl SYM(change_carry)
+    cbz x0, 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #176
+    ret
+END(import_carry)
 
 // int64_t import_build_kept(IMP_MERGE_ARGS *args): for `doctor --repair`. IMA_RES_OUT is an IMPORT_KEPT. 0 or NOT_MINE, and nothing is written in any case
 FN(import_build_kept)
@@ -10639,6 +10781,333 @@ imp_give_number:
 4:  str x9, [x2]
 5:  ret
 
+// imp_reads_first(x0 = MP *, x1 = the lines' issues, x2 = how many): with dates in the database that `br` can't read: it asks each issue for its updated_at, and reads those as a whole that
+// have another created_at in the file. 0, or NOT_MINE, perhaps with its error
+//   x19 HYD  x20 ISSUE  x21 how many are left  x22 the lines' issues  x23 how many
+.p2align 2
+imp_reads_first:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    ldr x19, [x0, #MP_HY]
+    mov x22, x1
+    mov x23, x2
+    bl SYM(unread_given)
+    cbz x0, 9f
+    ldp x20, x21, [x19, #(HY_ISSUES + V_P)]
+1:  cbz x21, 2f
+    add x0, x20, #I_UPDATED_AT
+    add x1, x20, #I_ID
+    mov x2, #0
+    mov x3, #1
+    mov x4, #0
+    bl SYM(unread_note)
+    cbnz x0, 2f                     // the first one ends it
+    add x20, x20, #ISSUE_SIZE
+    sub x21, x21, #1
+    b 1b
+2:  mov x0, #2
+    bl SYM(unread_noted)
+    cbnz x0, 9f
+3:  cbz x23, 5f
+    ldr x0, [x19, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x19, #HY_HT_TBL]
+    ldr x3, [x19, #HY_HT_MASK]
+    ldp x4, x5, [x22, #I_ID]
+    bl imp_ht_find
+    tbnz x0, #63, 4f
+    ldr x9, [x19, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x20, x0, x10, x9
+    bl imp_no_created
+    cbnz x0, 4f
+    ldr x0, [x20, #I_CREATED_SEC]
+    ldr w1, [x20, #I_CREATED_NS]
+    ldr x2, [x22, #I_CREATED_SEC]
+    ldr w3, [x22, #I_CREATED_NS]
+    bl imp_cmp_dates
+    cbz x0, 4f
+    mov x0, x20
+    bl SYM(unread_dates)
+4:  add x22, x22, #ISSUE_SIZE
+    sub x23, x23, #1
+    b 3b
+5:  mov x0, #2
+    bl SYM(unread_noted)
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// int64_t import_reconcile_reads(DB *, const void *lines, uint64_t count, uint64_t plan): `sync --reconcile` with dates in the database that `br` can't read: it asks each issue for its
+// updated_at. When it isn't only a plan, it also reads those as a whole that stay as they are though the file has them. lines: RA_SIZE bytes for each. 0, or NOT_MINE, perhaps with br's error
+//   x19 HYD  x20 HYD  x21 a line  x22 how many are left  x23 plan  x24 an issue's number here  x25 1 if all lines stay without effect
+FN(import_reconcile_reads)
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    str x25, [sp, #64]
+    // [sp, #80]: what imp_reads_first takes for its MP
+    mov x21, x1
+    mov x22, x2
+    mov x23, x3
+    add x1, sp, #80
+    mov x2, #1
+    bl imp_hydrate_old_db
+    cbnz x0, 9f
+    ldr x20, [sp, #80]
+    add x0, sp, #80
+    mov x1, #0
+    mov x2, #0
+    bl imp_reads_first
+    cbnz x0, 9f
+    cbnz x23, 6f
+    mov x25, #1
+1:  cbz x22, 5f
+    ldr x9, [x21, #RA_KIND]
+    cmp x9, #2
+    b.hs 2f
+    mov x25, #0
+    b 4f
+2:  ldr x0, [x20, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x20, #HY_HT_TBL]
+    ldr x3, [x20, #HY_HT_MASK]
+    ldp x4, x5, [x21, #RA_TARGET_ID]
+    bl imp_ht_find
+    tbnz x0, #63, 9f
+    mov x24, x0
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x0, x24, x10, x9
+    bl SYM(unread_dates)
+    bl imp_reads_links
+    bl imp_reads_comments
+4:  add x21, x21, #RA_SIZE
+    sub x22, x22, #1
+    b 1b
+5:  mov x9, #2
+    cmp x25, #0
+    csel x0, x9, xzr, ne
+    bl SYM(unread_noted)
+    cbnz x0, 9f
+6:  mov x0, #3
+    bl SYM(unread_noted)
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x25, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+END(import_reconcile_reads)
+
+// imp_no_created(x20 = const ISSUE * of the database) -> 1 if `br` can't read its created_at: then it doesn't compare that
+.p2align 2
+imp_no_created:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    add x0, x20, #I_CREATED_AT
+    bl SYM(unread_is)
+    ldp x29, x30, [sp], #16
+    ret
+
+// imp_no_date(x20 = HYD *, x26 = an issue's number here) -> the same
+.p2align 2
+imp_no_date:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x20, [sp, #16]
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x20, x26, x10, x9
+    bl imp_no_created
+    ldr x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// imp_reads_rows(x0 = MP *, x1 = the lines' issues, x2 = how many): what becomes of the lines is known. `br` reads the comments of those issues that it replaces, all of those that stay as
+// they are though the file has them, and the dates of those that a written line's link leads to. 0, or NOT_MINE, perhaps with its error
+//   x19 MP  x20 HYD  x21 ISSUE  x22 how many are left  x23 IA  x24 an issue's number here  x25 DPR, CMR or DEP  x26 how many are left  x27 1 if all lines stay without effect  x28 ISSUE here
+.p2align 2
+imp_reads_rows:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    stp x27, x28, [sp, #80]
+    stp x1, x2, [sp, #96]
+    mov x19, x0
+    ldr x20, [x19, #MP_HY]
+    bl SYM(unread_given)
+    cbz x0, .Lmr_end
+    // The comments of those that it replaces
+    ldr x22, [x20, #(HY_ISSUES + V_N)]
+    mov x24, #0
+1:  cmp x24, x22
+    b.hs 3f
+    ldr x9, [x19, #MP_SEEN]
+    ldrb w9, [x9, x24]
+    tbz w9, #1, 2f
+    bl imp_reads_comments
+2:  add x24, x24, #1
+    b 1b
+3:  mov x0, #1
+    bl SYM(unread_noted)
+    cbnz x0, .Lmr_end
+    // Those that stay as they are
+    ldp x21, x22, [sp, #96]
+    ldr x23, [x19, #MP_ACTIONS]
+    mov x27, #1
+4:  cbz x22, 7f
+    ldr w9, [x23, #IA_KIND]
+    cmp w9, #2
+    b.hs 41f
+    mov x27, #0
+    b 6f
+41: ldrsw x24, [x23, #IA_DB_IDX]
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x28, x24, x10, x9
+    ldr w9, [x21, #I_NCOMMENTS]     // it asks for its comments first if the line has some
+    cbz w9, 42f
+    bl imp_reads_comments
+    cbnz x0, 5f
+42: mov x0, x28
+    bl SYM(unread_dates)
+    mov x26, x0
+    bl imp_reads_links
+    add x26, x26, x0
+    ldr w9, [x21, #I_NCOMMENTS]
+    cbnz w9, 43f
+    bl imp_reads_comments
+    add x26, x26, x0
+43: mov x0, x26
+5:  cbz x0, 6f
+    ldr x9, [x19, #MP_SEEN]         // another line replaces it, and which comes first matters
+    ldrb w9, [x9, x24]
+    tbnz w9, #1, .Lmr_no
+6:  add x21, x21, #ISSUE_SIZE
+    add x23, x23, #IA_SIZE
+    sub x22, x22, #1
+    b 4b
+7:  mov x9, #2
+    cmp x27, #0
+    csel x0, x9, xzr, eq
+    bl SYM(unread_noted)
+    cbnz x0, .Lmr_end
+    // Is the other end of a link there? It asks for the whole issue
+    ldp x21, x22, [sp, #96]
+    ldr x23, [x19, #MP_ACTIONS]
+8:  cbz x22, 11f
+    ldr w9, [x23, #IA_KIND]
+    cmp w9, #2
+    b.hs 10f
+    ldr x25, [x21, #I_DEPS]
+    ldr w26, [x21, #I_NDEPS]
+9:  cbz x26, 10f
+    ldr x0, [x20, #(HY_ISSUES + V_P)]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [x20, #HY_HT_TBL]
+    ldr x3, [x20, #HY_HT_MASK]
+    ldp x4, x5, [x25, #D_TARGET]
+    bl imp_ht_find
+    tbnz x0, #63, 91f
+    ldr x9, [x19, #MP_SEEN]
+    ldrb w9, [x9, x0]
+    tbnz w9, #1, 91f
+    ldr x9, [x20, #(HY_ISSUES + V_P)]
+    mov x10, #ISSUE_SIZE
+    madd x0, x0, x10, x9
+    bl SYM(unread_dates)
+91: add x25, x25, #DEP_SIZE
+    sub x26, x26, #1
+    b 9b
+10: add x21, x21, #ISSUE_SIZE
+    add x23, x23, #IA_SIZE
+    sub x22, x22, #1
+    b 8b
+11: mov x0, #3
+    bl SYM(unread_noted)
+    b .Lmr_end
+.Lmr_no:
+    mov x0, #NOT_MINE
+.Lmr_end:
+    ldp x27, x28, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// imp_reads_comments(x20 = HYD *, x24 = the issue's number here) -> how many of its comments have a date that `br` can't read
+//   x21 CMR  x22 how many are left  x23 how many
+.p2align 2
+imp_reads_comments:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x21, x22, [sp, #16]
+    str x23, [sp, #32]
+    ldr x9, [x20, #HY_ISS_CMTS]
+    add x9, x9, x24, lsl #5
+    ldp x21, x22, [x9, #V_P]
+    mov x23, #0
+1:  cbz x22, 2f
+    add x0, x21, #CMR_CREATED
+    add x1, x21, #CMR_ISSUE
+    mov x2, #2
+    ldr x3, [x21, #CMR_ID]
+    mov x4, #0
+    bl SYM(unread_note)
+    add x23, x23, x0
+    add x21, x21, #CMR_SIZE
+    sub x22, x22, #1
+    b 1b
+2:  mov x0, x23
+    ldr x23, [sp, #32]
+    ldp x21, x22, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// imp_reads_links(x20 = HYD *, x24 = the issue's number here) -> how many of its links have a date that `br` can't read
+//   x21 DPR  x22 how many are left  x23 how many
+.p2align 2
+imp_reads_links:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x21, x22, [sp, #16]
+    str x23, [sp, #32]
+    ldr x9, [x20, #HY_ISS_DEPS]
+    add x9, x9, x24, lsl #5
+    ldp x21, x22, [x9, #V_P]
+    mov x23, #0
+1:  cbz x22, 2f
+    add x0, x21, #DPR_CREATED
+    add x1, x21, #DPR_ISSUE
+    mov x2, #1
+    mov x3, #0
+    add x4, x21, #DPR_TARGET
+    bl SYM(unread_note)
+    add x23, x23, x0
+    add x21, x21, #DPR_SIZE
+    sub x22, x22, #1
+    b 1b
+2:  mov x0, x23
+    ldr x23, [sp, #32]
+    ldp x21, x22, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // imp_merge_in_place(x0 = const IMP_MERGE_ARGS *): an import that keeps what is there, `sync --import-only` and what a command does before it
 // answers. IMA_PAGER_OUT has the changed pages. 0 or NOT_MINE. stream_import_actions_in_tx in br's sync/mod.rs.
 .p2align 2
@@ -10661,7 +11130,10 @@ imp_merge_in_place:
     add x1, x28, #MP_HY
     mov x2, #1
     bl imp_hydrate_old_db
-    cbnz x0, .Lmp_no
+    cbz x0, .Lmp_old
+    bl SYM(unread_stopped)
+    b .Lmp_no
+.Lmp_old:
     ldr x20, [x28, #MP_HY]
     ldr x0, [x19, #IMA_JSONL]
     add x1, x28, #MP_SET
@@ -10790,6 +11262,16 @@ imp_merge_in_place:
     add x0, x0, #16
     bl SYM(arena_alloc)
     str x0, [x28, #MP_ACTIONS]
+    bl SYM(unread_given)
+    cbz x0, 47f
+    ldr x9, [x22, #IR_SKIPPED]      // the wisps of the file aren't in the set, and `br` compares them, too
+    cbnz x9, .Lmp_no
+    mov x0, x28
+    mov x1, x21
+    mov x2, x27
+    bl imp_reads_first
+    cbnz x0, .Lmp_no
+47:
 
     // ---- What becomes of each line
     mov x23, #0
@@ -10820,6 +11302,8 @@ imp_merge_in_place:
     bl imp_ht_find
     mov x26, x0
     tbnz x26, #63, 2f
+    bl imp_no_date
+    cbnz x0, .Lmp_known
     ldr x9, [x20, #(HY_ISSUES + V_P)]
     mov x10, #ISSUE_SIZE
     madd x9, x26, x10, x9
@@ -10858,6 +11342,8 @@ imp_merge_in_place:
     bl imp_key_find
     mov x26, x0
     tbnz x26, #63, .Lmp_new
+    bl imp_no_date
+    cbnz x0, .Lmp_known
     ldr x9, [x20, #(HY_ISSUES + V_P)]   // unless the file has another issue under that id
     mov x10, #ISSUE_SIZE
     madd x9, x26, x10, x9
@@ -10950,6 +11436,14 @@ imp_merge_in_place:
 
     // ---- The links' ends, where an issue has another id here
 .Lmp_moved:
+    bl SYM(unread_given)
+    cbz x0, .Lmp_stuck
+    ldr x9, [x28, #MP_STUCK]        // which of these errors comes first isn't looked at here
+    cbnz x9, .Lmp_no
+    ADDR x9, SYM(imp_odd_links)
+    ldr x9, [x9]
+    cbnz x9, .Lmp_no
+.Lmp_stuck:
     ldr x0, [x28, #MP_STUCK]        // this comes behind the collisions of all lines
     cbz x0, 0f
     bl imp_say_stuck
@@ -11017,6 +11511,11 @@ imp_merge_in_place:
 
     // ---- The rows, and which lines say what the database will have
 .Lmp_rows:
+    mov x0, x28
+    mov x1, x21
+    mov x2, x27
+    bl imp_reads_rows
+    cbnz x0, .Lmp_no
     mov x23, #0
 .Lmp_row:
     cmp x23, x27
@@ -12818,6 +13317,11 @@ imp_keys_twice:
     ldp x29, x30, [sp], #48
     ret
 
+// auto_dirty(const DB *db): the same for other modules
+FN(auto_dirty)
+    b imp_auto_db_is_dirty
+END(auto_dirty)
+
 // imp_auto_db_is_dirty(x0 = DB *db) -> 1 if dirty_issues non-empty or needs_flush=='true', 0 if clean, NOT_MINE on pending/err.
 .p2align 2
 imp_auto_nf_cb:
@@ -13138,6 +13642,12 @@ FN(import_jsonl_to_db)
     b .Lijd_drop_ok
 
 2:  // Pre-validate issues.jsonl BEFORE locking anything (so invalid/unsupported JSONL leaves zero locks/files!)
+    ADDR x9, SYM(g_unsaved)
+    ldr x9, [x9]
+    cmp x9, #1
+    b.ne 20f
+    tbnz x21, #3, 22f               // IMPF_IS_AUTO beside unsaved changes: nobody reads it
+20:
     ldr x0, [x19, #SU_JSONL]
     add x1, sp, #IJD_JSONL
     bl imp_file_text
@@ -13201,9 +13711,12 @@ FN(import_jsonl_to_db)
     ADDR x9, SYM(g_ctx)
     ldr x26, [x9, #CTX_OUT_LEN]
     mov x2, x20
-    bl SYM(hold_take)
+    bl SYM(unsaved_hold)
     cbz x0, 32f
-    cmp x0, #0
+    tbz x21, #3, 33f
+    ADDR x9, SYM(g_autosync)        // it doesn't come as far as .sync.lock
+    str xzr, [x9, #16]
+33: cmp x0, #0
     b.le .Lijd_nm
     mov x1, x26
     bl SYM(fault_keep)
@@ -13267,8 +13780,28 @@ FN(import_jsonl_to_db)
     add x0, sp, #IJD_OLD_DB
     bl imp_auto_db_is_dirty
     tbnz x0, #63, .Lijd_drop_nm     // pending -> NOT_MINE
-    cbnz x0, .Lijd_drop_ok          // dirty -> don't overwrite!
+    cbz x0, 34f                     // dirty -> don't overwrite!
+    ADDR x9, SYM(g_unsaved)
+    ldr x10, [x9]
+    cmp x10, #1
+    b.ne .Lijd_drop_ok
+    ldr x0, [x19, #SU_DB]           // br opens it to write
+    NUMBER w1, (O_RDWR | O_NONBLOCK | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    tbz x0, #63, 35f
+    ADDR x9, SYM(g_autosync)
+    str xzr, [x9, #16]
+    b .Lijd_drop_nm
+35: bl SYM(sys_close)
+    ADDR x9, SYM(g_unsaved)
+    mov x10, #2
+    str x10, [x9]
     add x0, sp, #IJD_OLD_DB
+    mov x1, x19
+    bl SYM(mend_reads)
+    b .Lijd_drop_ok
+34: add x0, sp, #IJD_OLD_DB
     mov x1, x19
     bl SYM(store_ready)
     cbz x0, .Lijd_drop_ok           // already up to date!

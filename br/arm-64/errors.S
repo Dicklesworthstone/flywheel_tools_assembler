@@ -3654,6 +3654,7 @@ TEXT_LIT je_e_u64,       "u64"
 TEXT_LIT je_e_seq,       "a sequence"
 TEXT_LIT je_e_dt,        "an RFC 3339 formatted date and time string"
 TEXT_LIT je_e_issue,     "struct Issue"
+TEXT_LIT je_e_id,        "struct PartialId"
 TEXT_LIT je_e_dep,       "struct Dependency"
 TEXT_LIT je_e_cmt,       "struct Comment"
 TEXT_LIT je_e_metadata,  "struct Metadata"
@@ -7507,7 +7508,12 @@ jr_parse_issue_line:
     mov x0, x19
     ADDR x1, je_e_issue
     mov x2, #je_e_issue_len
-    bl jr_unexpected_type
+    ADDR x9, SYM(g_je_line)
+    ldr x9, [x9]
+    cbz x9, 14f
+    ADDR x1, je_e_id
+    mov x2, #je_e_id_len
+14: bl jr_unexpected_type
     b 99f
 2:  ldr x9, [x19, #JR_POS]
     add x9, x9, #1
@@ -7553,6 +7559,13 @@ jr_parse_issue_line:
     add x23, x23, #16
     b 10b
 11: // Found entry at x23: kind(u16 @8), bit(u16 @10), dst_off(u32 @12)
+    ADDR x9, SYM(g_je_line)         // only the id, which is the first
+    ldr x9, [x9]
+    cbz x9, 12f
+    ADDR x9, je_issue_fields
+    cmp x9, x23
+    b.ne 48f
+12:
     ldrh w24, [x23, #8]             // kind
     ldrh w25, [x23, #10]            // bit
     ldr w26, [x23, #12]             // dst_off
@@ -9401,6 +9414,8 @@ BSS_SYM(g_je_checked, 16, 3)
 // g_je_scanned: 1 if every line was an issue, and what is wrong was found behind that
 BSS_SYM(g_je_unread, 24, 3)
 BSS_SYM(g_je_scanned, 8, 3)
+// g_je_line: the number of the line where the file given is only this line, and br wants only its id. Else 0
+BSS_SYM(g_je_line, 8, 3)
 // g_je_only: a byte for each line of the file, from 1, or 0: links are only looked at in lines whose byte isn't 0, since the others aren't written.
 // g_je_each: 1 with that if comments are looked at only there, too, behind the line's links (--reconcile), and not in all lines before that.
 // g_je_unsure: 1 if nobody has asked yet which lines are written: NOT_MINE for a link that isn't stored
@@ -9822,7 +9837,12 @@ FN(error_jsonl)
     cbnz x0, 95f
     ldp x25, x26, [sp, #216]
     cbz x26, 39f                    // blank line
-    stp x25, x26, [sp, #152]
+    ADDR x9, SYM(g_je_line)
+    ldr x9, [x9]
+    cbz x9, 366f
+    ldr x10, [sp, #120]             // who only wants the id, counts what stands before
+    ldp x25, x26, [x10]
+366: stp x25, x26, [sp, #152]
     stp xzr, xzr, [sp, #168]
     stp xzr, xzr, [sp, #184]
     stp xzr, xzr, [sp, #200]
@@ -9845,6 +9865,10 @@ FN(error_jsonl)
     mov x1, #je_dir_inv1_len
     bl SYM(out_bytes)
     add x0, x24, #1
+    ADDR x9, SYM(g_je_line)
+    ldr x9, [x9]
+    cmp x9, #0
+    csel x0, x0, x9, eq
     bl SYM(out_u64)
     ADDR x0, e_m_colon_sp
     mov x1, #2

@@ -3324,6 +3324,8 @@ hl_cmts_cb:
     mov x22, x0                     // HRC *hrc
     ldp x9, x10, [x21, #DV_PTR]
     stp x9, x10, [x22, #(HRC_CMT + C_ISSUE_ID)]
+    ldr x9, [x19, #DR_ROWID]
+    str x9, [x22, #(HRC_CMT + C_NUMBER)]
 
     // Optional id column (integer; if present & non-NULL must be integer!)
     add x0, x20, #HL_CUR_COLS
@@ -3658,7 +3660,7 @@ hl_decode_one_issue:
     cbz x0, .Lhdi_unr
     b .Lhdi_next
 
-300: // 3. INT_FIELDS: priority (0..4), estimated_minutes (i32), compaction_level (i32), original_size (i32)
+300: // 3. INT_FIELDS: priority (i32), estimated_minutes (i32), compaction_level (i32), original_size (i32)
     mov x0, x27
     mov x1, x28
     ADDR x2, hl_c_priority
@@ -3672,10 +3674,9 @@ hl_decode_one_issue:
     cmp x0, #1
     b.ne .Lhdi_unr
     ldr x9, [sp, #112]
-    cmp x9, #0
-    b.lt .Lhdi_unr
-    cmp x9, #4
-    b.gt .Lhdi_unr
+    sxtw x10, w9
+    cmp x9, x10
+    b.ne .Lhdi_unr
     str w9, [x22, #I_PRIORITY]
     b .Lhdi_next
 301: mov x0, x27
@@ -10645,6 +10646,19 @@ hl_migrate:
     ldp x29, x30, [sp], #80
     ret
 
+// hl_said_first(): what g_notice says already, put out before the next words of it
+.p2align 2
+hl_said_first:
+    ADDR x9, SYM(g_notice)
+    ldp x0, x1, [x9]
+    cbnz x1, 1f
+    ret
+1:  stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(out_bytes)
+    ldp x29, x30, [sp], #16
+    ret
+
 // hl_observable(x0 = HL_CTX *) -> 0: the older schema opens for a command that only looks (`sync --status`, `sync --reconcile --dry-run`, lists that mustn't import); NOT_MINE: it
 // doesn't, with br's words if they are known
 .p2align 2
@@ -11079,7 +11093,7 @@ hl_v19_pm_cb:
     add sp, sp, #80
     ret
 
-// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if a schema-19 database has a key twice in `config` or `metadata`, and may be made anew of issues.jsonl, else 0.
+// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if a schema-19 database has a key twice in `config` or `metadata`, and may be made anew of issues.jsonl, 2 if br wouldn't, and says so, else 0.
 // Uses HL_DB (already mapped by hl_open_any_db) so db_open/wal_load globals (g_wal_opened_ok etc.) are never perturbed!
 .p2align 2
 hl_v19_dup_cfg_rebuild_ok:
@@ -11141,7 +11155,12 @@ hl_v19_dup_cfg_rebuild_ok:
     tbnz x0, #63, 9f
     ldr x9, [sp, #40]
     cbz x9, 9f
-1:  // Refuse silent rebuild if pending sync-merge marker exists in metadata
+1:  mov x0, x20
+    bl SYM(hurt_hides_marks)
+    mov x9, x0
+    mov x0, #2
+    cbnz x9, 10f
+    // Refuse silent rebuild if pending sync-merge marker exists in metadata
     ldr w1, [x20, #DB_ROOT_METADATA]
     cbz w1, 2f
     str xzr, [sp, #560]
@@ -11512,6 +11531,7 @@ FN(heal_startup)
     // HCF_RO_FAST: emit warning + fallback to --no-db!
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_OUT_LEN]
+    bl hl_said_first
     HL_PUT hl_warn_pfx
     HL_PUT hl_pr_db_pre
     ldp x0, x1, [sp, #48]
@@ -11565,6 +11585,7 @@ FN(heal_startup)
     tbz x22, #1, 42f
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_OUT_LEN]
+    bl hl_said_first
     HL_PUT hl_warn_pfx
     ldp x0, x1, [sp, #48]
     bl SYM(out_bytes)
@@ -11591,6 +11612,7 @@ FN(heal_startup)
     // RO_FAST command -> warning + fallback to --no-db!
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_OUT_LEN]
+    bl hl_said_first
     HL_PUT hl_warn_pfx
     HL_PUT hl_cfg_pre
     ldp x0, x1, [x21, #HL_AUDIT_ERR]
@@ -11643,6 +11665,8 @@ FN(heal_startup)
     str x10, [x21, #HL_HURT]
     mov x0, x21
     bl hl_v19_dup_cfg_rebuild_ok
+    cmp x0, #2
+    b.eq .Lhs_nm
     cbz x0, .Lhs_hurt_seen
     bl SYM(setup_jsonl_outside)
     cbnz x0, .Lhs_nm
@@ -12553,6 +12577,45 @@ hl_collect_exph_cb:
 // int64_t heal_doctor_rebuild(void *hl_ctx, const STR *combined_jsonl_or_0,
 //                             const STR *dirty_ids, uint64_t n_dirty, const DATE *now_or_0)
 // -> 0 ok, 1 retry (tracker changed before locks), NOT_MINE on error.
+FN(heal_file_builds)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: DATE now  [sp, #48]: STR prefix  [sp, #64]: PAGER *
+    mov x19, x0
+    ldr x20, [x19, #HL_SU]
+    ADDR x9, SYM(g_ctx)
+    ldp x10, x11, [x9, #CTX_NOW_SEC]
+    stp x10, x11, [sp, #32]
+    cbnz x10, 1f
+    add x0, sp, #32
+    bl SYM(sys_clock)
+1:  add x0, x20, #SU_PREFIX
+    ldr x1, [x20, #SU_DIR]
+    add x2, x19, #HL_JSONL_RAW
+    add x3, sp, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, 8f
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    str x0, [sp, #64]
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x5, x0
+    ldr x4, [sp, #64]
+    add x0, x19, #HL_JSONL_RAW
+    add x1, sp, #32
+    add x2, sp, #48
+    add x3, x20, #SU_JSONL
+    mov x6, #0
+    bl SYM(import_build_fresh)
+    cbz x0, 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(heal_file_builds)
+
 FN(heal_doctor_rebuild)
     sub sp, sp, #(480 + H_SIZE + DB_SIZE)
     stp x29, x30, [sp]
@@ -12580,6 +12643,7 @@ FN(heal_doctor_rebuild)
     mov x19, x0                     // hl
     stp x1, x2, [sp, #304]          // combined_or_0, dirty_ids
     stp x3, x4, [sp, #320]          // n_dirty, now_or_0
+    str x5, [sp, #336]              // issues
     ldr x20, [x19, #HL_SU]          // su
 
     // 1. Preconditions: issues.jsonl exists, hdr_ver < 19, eff_ver < 19, no loose ns sidecars
@@ -12638,11 +12702,10 @@ FN(heal_doctor_rebuild)
     bl SYM(import_build_fresh)
     cbnz x0, .Lhdr_nm
 
-    // 5. If n_dirty > 0: patch orig_jsonl metadata + export_hashes + insert dirty_issues (+ its 2 indexes)
+    // 5. If n_dirty > 0: that was a test. Of orig_jsonl alone, then, with the issues on top, and dirty_issues (+ its 2 indexes)
     ldr x9, [sp, #320]              // n_dirty
     cbz x9, 40f
 
-    // 5a. Build scratch in-memory DB from orig_jsonl to extract exact metadata & export_hashes
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     mov x23, x0                     // tmp_pager
@@ -12659,131 +12722,15 @@ FN(heal_doctor_rebuild)
     bl SYM(import_build_fresh)
     cbnz x0, .Lhdr_nm
 
-    // Build view of tmp_db+tmp_pager into [sp, #480+H_SIZE]
-    mov x0, x24
-    mov x1, x23
-    add x2, sp, #(480 + H_SIZE)
-    bl SYM(export_pager_view)
-
-    // Copy orig jsonl_content_hash, jsonl_fast_witness, jsonl_row_hashes into (pager, new_db)
-    stp x21, x22, [sp, #224]
-    add x0, sp, #(480 + H_SIZE)
-    ldr w1, [x24, #DB_ROOT_METADATA]
-    ADDR x2, hl_copy_meta_cb
-    add x3, sp, #224
-    bl SYM(tree_walk)
-    cbnz x0, .Lhdr_nm
-
-    // Collect orig export_hashes rows from tmp_view
-    str xzr, [sp, #216]
-    add x0, sp, #(480 + H_SIZE)
-    mov w1, #1
-    ADDR x2, hl_exph_roots_cb
-    add x3, sp, #216
-    bl SYM(tree_walk)
-    cbnz x0, .Lhdr_nm
-    stp xzr, xzr, [sp, #264]
-    str xzr, [sp, #280]
-    ldr w1, [sp, #216]
-    cbz w1, 20f
-    add x0, sp, #(480 + H_SIZE)
-    ADDR x2, hl_collect_exph_cb
-    add x3, sp, #264
-    bl SYM(tree_walk)
-    cbnz x0, .Lhdr_nm
-
-20: // Locate & replace export_hashes in (pager, new_db)
-    mov x0, x22
-    mov x1, x21
-    add x2, sp, #(480 + H_SIZE)
-    bl SYM(export_pager_view)
-    str xzr, [sp, #208]
-    add x0, sp, #(480 + H_SIZE)
-    mov w1, #1
-    ADDR x2, hl_exph_roots_cb
-    add x3, sp, #208
-    bl SYM(tree_walk)
-    cbnz x0, .Lhdr_nm
-    stp xzr, xzr, [sp, #240]
-    str xzr, [sp, #256]
-    ldr w1, [sp, #208]
-    cbz w1, 25f
-    add x0, sp, #(480 + H_SIZE)
-    ADDR x2, hl_collect_exph_cb
-    add x3, sp, #240
-    bl SYM(tree_walk)
-    cbnz x0, .Lhdr_nm
-
-    // Drop every old export_hashes row + autoindex entry
-    ldp x25, x26, [sp, #(240 + HV_P)]
-    mov x27, #0
-21: cmp x27, x26
-    b.hs 22f
-    mov x9, #40
-    madd x28, x27, x9, x25
+    mov x21, x23
+    mov x22, x24
     mov x0, x21
-    ldr w1, [sp, #208]
-    ldr x2, [x28, #0]
-    bl SYM(table_drop)
-    tbnz x0, #63, .Lhdr_nm
-    ldr w1, [sp, #212]
-    cbz w1, 215f
-    mov x9, #DB_VAL_TEXT
-    str x9, [sp, #(160 + 0*DV_SIZE + DV_TYPE)]
-    ldp x9, x10, [x28, #24]
-    stp x9, x10, [sp, #(160 + 0*DV_SIZE + DV_PTR)]
-    mov x9, #DB_VAL_INT
-    str x9, [sp, #(160 + 1*DV_SIZE + DV_TYPE)]
-    ldr x9, [x28, #0]
-    str x9, [sp, #(160 + 1*DV_SIZE + DV_INT)]
-    str xzr, [sp, #(160 + 1*DV_SIZE + DV_LEN)]
-    add x0, sp, #160
-    mov x1, #2
-    add x2, sp, #144
-    bl SYM(record_make)
-    mov x0, x21
-    ldr w1, [sp, #212]
-    add x2, sp, #144
-    bl SYM(index_drop)
-    tbnz x0, #63, .Lhdr_nm
-215: add x27, x27, #1
-    b 21b
-
-22: // Insert every orig export_hashes row + autoindex entry
-    ldp x25, x26, [sp, #(264 + HV_P)]
-    mov x27, #0
-23: cmp x27, x26
-    b.hs 25f
-    mov x9, #40
-    madd x28, x27, x9, x25
-    mov x0, x21
-    ldr w1, [sp, #208]
-    ldr x2, [x28, #0]
-    add x3, x28, #8
-    bl SYM(table_put)
+    mov x1, x22
+    add x2, sp, #96
+    ldr x3, [sp, #336]
+    ldr x4, [sp, #320]
+    bl SYM(import_carry)
     cbnz x0, .Lhdr_nm
-    ldr w1, [sp, #212]
-    cbz w1, 235f
-    mov x9, #DB_VAL_TEXT
-    str x9, [sp, #(160 + 0*DV_SIZE + DV_TYPE)]
-    ldp x9, x10, [x28, #24]
-    stp x9, x10, [sp, #(160 + 0*DV_SIZE + DV_PTR)]
-    mov x9, #DB_VAL_INT
-    str x9, [sp, #(160 + 1*DV_SIZE + DV_TYPE)]
-    ldr x9, [x28, #0]
-    str x9, [sp, #(160 + 1*DV_SIZE + DV_INT)]
-    str xzr, [sp, #(160 + 1*DV_SIZE + DV_LEN)]
-    add x0, sp, #160
-    mov x1, #2
-    add x2, sp, #144
-    bl SYM(record_make)
-    mov x0, x21
-    ldr w1, [sp, #212]
-    add x2, sp, #144
-    bl SYM(index_put)
-    cbnz x0, .Lhdr_nm
-235: add x27, x27, #1
-    b 23b
 
 25: // 5b. Insert dirty_ids[0..n_dirty) into dirty_issues + its 2 indexes!
     add x0, sp, #96                 // &now

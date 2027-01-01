@@ -76,8 +76,20 @@
 #define HU_FLUSHES     96  /* uint64_t: 1 if this command only exports what was unsaved before it */
 #define HU_SPARE       104 /* uint64_t: 1 if `br` never comes to the hurt page for this command that only reads: its rows count as none */
 #define HU_HITS             112     // u64: 1: only an issue that is found and shown leads to it (hurt_found)
+#define UNREAD_AGO 1033841917           // the stand-in for a date that `br` can't read lies so many seconds before 1970 (unread.S)
 #define HU_KIND        120 /* uint64_t: 1 where a tree's first page is of another kind of tree, or more is hurt than one: trees_check says NOT_MINE. 2 where one is of zeros, and that is all: NOT_MINE, too, and HU_PAGE, HU_INDEX and HU_NAME are its */
-#define HU_SIZE        128
+#define HU_MORE        128 /* the second to fourth one: HU_PAGE, HU_INDEX, HU_NAME, HU_PARTIAL of each */
+#define HU_MORE_SIZE   40
+#define HU_SIZE        256
+/* LW_*: g_list_way of cmd_list.S */
+#define LW_KNOWN    1
+#define LW_NAMES    2   /* --label or --label-any */
+#define LW_FULL     4   /* it reads all of them at once, whatever it found, and else only those of the issues that it shows */
+#define LW_PART     8   /* --fields or --exclude-label */
+#define LW_ANY      16  /* --label-any, or more than one --label */
+#define LW_KEYED    32  /* --label, --label-any or --assignee: br may never come to the issues, if none has it */
+#define LW_LIMIT    64  /* --limit */
+#define LW_OF       128 /* --assignee */
 
 /* ---- import_jsonl_to_db flags */
 #define IMPF_FORCE          1
@@ -266,4 +278,13 @@ int64_t import_jsonl_to_db(SETUP *setup, HOLD *hold_or_null, uint64_t flags, uin
 int64_t cmd_sync_import(void);
 
 #endif /* !__ASSEMBLER__ */
+/* a line of the file in `sync --reconcile` (merge.S, import.S) */
+#define RA_REC           0      /* M_REC * */
+#define RA_DB_REC        8      /* M_REC * (or 0) */
+#define RA_TARGET_ID     16     /* STR (16) */
+#define RA_KIND          32     /* u64: 0=Create, 1=Update, 2=SkipEqual, 3=SkipOlder, 4=SkipTombstone */
+#define RA_CHASH         40     /* STR (16) */
+#define RA_LINE          56     /* u64: the line's number in the file, from 1 */
+#define RA_SIZE          64
+
 #endif /* BR_PAGE_H */

@@ -173,6 +173,9 @@ TEXT_LIT msg_no_ids,      "no issue IDs provided and no last-touched issue"
 TEXT_LIT msg_missing_id,  "missing issue id"
 TEXT_LIT msg_div1,        "Database/JSONL divergence: issue "
 TEXT_LIT msg_div2,        " exists in JSONL but is not addressable in SQLite; refusing a false missing-issue result. Run `br doctor --repair` against a preserved workspace copy before trusting database-backed reads"
+TEXT_LIT msg_div3,        "Database/JSONL divergence: \""
+TEXT_LIT msg_div4,        "\" matches "
+TEXT_LIT msg_div5,        " issue IDs in JSONL but none are addressable in SQLite; refusing a false missing-issue result. Run `br doctor --repair` against a preserved workspace copy before trusting database-backed reads"
 
 hex_digits: .ascii "0123456789abcdef"
 
@@ -2141,6 +2144,9 @@ sh_json_tasks:
 // ---- The command
 
 // What `show` keeps, zeroed in the arena
+#define IDR_ID       0       // ID_RES, as ids.S has it
+#define IDR_NMATCHES 32
+#define IDR_SIZE     48
 #define SW_SETUP 0           // SETUP (128)
 #define SW_LINE 128          // LINE (32)
 #define SW_ALL 160           // SET (64), only for a part of an id
@@ -2170,11 +2176,9 @@ sh_json_tasks:
 #define IBK_CONTENT 48       // STR (16)
 #define IBK_SIZE    64
 
-// sh_jsonl_has_id(const uint8_t *file_p, uint64_t file_n, const uint8_t *low_id, uint64_t id_n):
-// Scans issues.jsonl lines for top-level `"id": "..."` matching low_id (ASCII case-insensitive).
-// Returns 1 if found, 0 if not found, NOT_MINE if non-ASCII id encountered.
+// sh_jsonl_ids(const uint8_t *file_p, uint64_t file_n, SET *out): the ids of all lines of issues.jsonl, those of wisps, too, and nothing else of them. *out is of zeros before
 .p2align 2
-sh_jsonl_has_id:
+sh_jsonl_ids:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -2183,8 +2187,20 @@ sh_jsonl_has_id:
     stp x25, x26, [sp, #64]
     mov x19, x0                     // cur
     add x20, x0, x1                 // end
-    mov x21, x2                     // low_id.p
-    mov x22, x3                     // low_id.n
+    mov x21, x2                     // out
+    mov x23, x19
+    mov x24, #1                     // at most so many
+01: cmp x23, x20
+    b.hs 02f
+    ldrb w9, [x23], #1
+    cmp w9, #10
+    b.ne 01b
+    add x24, x24, #1
+    b 01b
+02: mov x9, #ISSUE_SIZE
+    mul x0, x24, x9
+    bl SYM(arena_alloc)
+    str x0, [x21, #S_ISSUES]
 1:  cmp x19, x20
     b.hs 80f
     // Find line end
@@ -2313,34 +2329,32 @@ sh_jsonl_has_id:
     bl SYM(json_unescape)
     cbnz x0, 1b
     ldp x26, x10, [sp, #80]
-61: cmp x10, x22
-    b.ne 1b
-    mov x11, #0
-62: cmp x11, x10
-    b.hs 81f                        // MATCH!
-    ldrb w12, [x26, x11]
-    sub w13, w12, #'A'
-    cmp w13, #25
-    b.hi 63f
-    add w12, w12, #32
-63: ldrb w13, [x21, x11]
-    cmp w12, w13
-    b.ne 1b
-    add x11, x11, #1
-    b 62b
-80: mov x0, #0
-    b 99f
-81: mov x0, #1
-99: ldp x25, x26, [sp, #64]
+61: ldr x9, [x21, #S_COUNT]
+    ldr x11, [x21, #S_ISSUES]
+    mov x12, #ISSUE_SIZE
+    madd x11, x9, x12, x11
+    stp x26, x10, [x11, #I_ID]
+    add x9, x9, #1
+    str x9, [x21, #S_COUNT]
+    b 1b
+80: ldp x25, x26, [sp, #64]
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
 
-// sh_check_jsonl_divergence(SW *sw, const char **words, uint64_t nwords):
-// Checks conflict.rt::report_show_divergence: if !no_db and SU_HAS_JSONL and any word in words[0..nwords]
-// exists in issues.jsonl but is not in SW_ALL, emits SYNC_CONFLICT and returns 6 (or NOT_MINE). Else returns 0.
+// sh_append(x0 = to, x1 = text, x2 = n) -> x0 behind it
+sh_append:
+    cbz x2, 2f
+1:  ldrb w9, [x1], #1
+    strb w9, [x0], #1
+    subs x2, x2, #1
+    b.ne 1b
+2:  ret
+
+// sh_check_jsonl_divergence(SW *sw, const char *word): the database has no such issue. If issues.jsonl has one, or several that `word` is a part of, it emits SYNC_CONFLICT and returns 6, or
+// NOT_MINE. Else 0
 .p2align 2
 sh_check_jsonl_divergence:
     stp x29, x30, [sp, #-112]!
@@ -2349,9 +2363,9 @@ sh_check_jsonl_divergence:
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
+    // [sp, #80] = STR of the file
     mov x19, x0                     // sw
-    mov x20, x1                     // words
-    mov x21, x2                     // nwords
+    mov x20, x1                     // word
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB
@@ -2375,82 +2389,114 @@ sh_check_jsonl_divergence:
     cbnz x0, 80f
     ldr x9, [sp, #88]
     cbz x9, 80f
-    add x0, x19, #SW_SETUP          // for that br reads all of it
+    ADDR x9, SYM(g_unsaved)          // was the file looked at before? Then there is nothing wrong with it
+    ldr x9, [x9]
+    cbnz x9, 17f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 17f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 18f
+17: add x0, x19, #SW_SETUP
     add x1, sp, #80
     bl SYM(jsonl_ids_refused)
     cbnz x0, 99f
-    // Check each requested raw word
-    mov x22, #0
-2:  cmp x22, x21
-    b.hs 80f
-    ldr x23, [x20, x22, lsl #3]     // raw C string
-    mov x0, x23
-    bl sh_c_len
-    mov x24, x0                     // raw_len
-    cbz x24, 9f
-    stp x23, x24, [sp, #96]         // in small letters
-    add x0, sp, #96
-    add x1, sp, #96
-    bl SYM(text_lower)
-    ldp x25, x24, [sp, #96]
-4:  // Is low in disk_file?
+18: mov x0, #SET_SIZE
+    bl SYM(arena_alloc)
+    mov x25, x0
     ldp x0, x1, [sp, #80]
     mov x2, x25
+    bl sh_jsonl_ids
+    mov x0, #IDR_SIZE
+    bl SYM(arena_alloc)
+    mov x26, x0
+    mov x0, x20
+    bl sh_c_len
+    mov x24, x0
+    mov x0, x25
+    add x1, x19, #(SW_SETUP + SU_PREFIX)
+    mov x2, x20
     mov x3, x24
-    bl sh_jsonl_has_id
-    cbz x0, 9f
-    // Is low addressable via SQLite table_seek (issue_brief == 0)?
+    mov x4, x26
+    bl SYM(id_resolve)
+    cbz x0, 2f
+    cmp x0, #2
+    b.eq 5f
+    tbz x0, #63, 80f
+    b 99f
+2:  ldp x23, x24, [x26, #IDR_ID]
+    // Is it addressable via SQLite table_seek (issue_brief == 0)?
     mov x0, #ISSUE_SIZE
     bl SYM(arena_alloc)
     mov x3, x0
     add x0, x19, #SW_SETUP
-    mov x1, x25
+    mov x1, x23
     mov x2, x24
     bl SYM(issue_brief)
-    cbz x0, 9f                      // addressable in SQLite -> no divergence
+    cbz x0, 80f                     // addressable in SQLite -> no divergence
     cmn x0, #1
     b.eq 80f                        // corruption -> leave to error path
-    b 10f                           // exists in JSONL, unaddressable in SQLite -> SYNC_CONFLICT!
-9:  add x22, x22, #1
-    b 2b
-10: // Emit SYNC_CONFLICT: msg_div1 + raw_word + msg_div2
-    mov x16, #msg_div1_len
-    mov x17, #msg_div2_len
-    add x26, x16, x17
-    add x26, x26, x24
-    mov x0, x26
+    add x0, x24, #512
     bl SYM(arena_alloc)
     mov x25, x0
-    mov x16, #msg_div1_len
-    mov x17, #msg_div2_len
-    ADDR x9, msg_div1
-    mov x10, #0
-11: cmp x10, x16
-    b.hs 12f
-    ldrb w11, [x9, x10]
-    strb w11, [x25, x10]
-    add x10, x10, #1
-    b 11b
-12: add x12, x25, x16
-    mov x10, #0
-13: cmp x10, x24
-    b.hs 14f
-    ldrb w11, [x23, x10]
-    strb w11, [x12, x10]
-    add x10, x10, #1
-    b 13b
-14: add x12, x12, x24
-    ADDR x9, msg_div2
-    mov x10, #0
-15: cmp x10, x17
-    b.hs 16f
-    ldrb w11, [x9, x10]
-    strb w11, [x12, x10]
-    add x10, x10, #1
-    b 15b
-16: mov x0, x25
-    mov x1, x26
+    ADDR x1, msg_div1
+    mov x2, #msg_div1_len
+    bl sh_append
+    mov x1, x23
+    mov x2, x24
+    bl sh_append
+    ADDR x1, msg_div2
+    mov x2, #msg_div2_len
+    bl sh_append
+    b 7f
+5:  mov x9, #0                      // `br` writes the word as Rust's {:?} does
+51: cmp x9, x24
+    b.hs 52f
+    ldrb w10, [x20, x9]
+    add x9, x9, #1
+    cmp w10, #' '
+    b.lo 98f
+    cmp w10, #'~'
+    b.hi 98f
+    cmp w10, #'"'
+    b.eq 98f
+    cmp w10, #'\\'
+    b.eq 98f
+    b 51b
+52: add x0, x24, #512
+    bl SYM(arena_alloc)
+    mov x25, x0
+    ADDR x1, msg_div3
+    mov x2, #msg_div3_len
+    bl sh_append
+    mov x1, x20
+    mov x2, x24
+    bl sh_append
+    ADDR x1, msg_div4
+    mov x2, #msg_div4_len
+    bl sh_append
+    ldr x9, [x26, #IDR_NMATCHES]
+    mov x10, #10
+    mov x11, #1                     // its first digit's worth
+53: mul x12, x11, x10
+    cmp x12, x9
+    b.hi 54f
+    mov x11, x12
+    b 53b
+54: udiv x12, x9, x11
+    msub x9, x12, x11, x9
+    add w12, w12, #'0'
+    strb w12, [x0], #1
+    udiv x11, x11, x10
+    cbnz x11, 54b
+    ADDR x1, msg_div5
+    mov x2, #msg_div5_len
+    bl sh_append
+7:  sub x1, x0, x25
+    mov x0, x25
     bl SYM(error_sync_conflict)
+    b 99f
+98: mov x0, #NOT_MINE
     b 99f
 80: mov x0, #0
 99: ldp x25, x26, [sp, #64]
@@ -3674,7 +3720,8 @@ FN(cmd_show)
     cmp x22, #1
     b.ne 275f
     mov x0, x19
-    ldp x1, x2, [sp, #64]
+    sub x1, x21, #8                 // the word that it is about
+    ldr x1, [x1]
     bl sh_check_jsonl_divergence
     cbnz x0, 10f
 275: mov x0, x22
