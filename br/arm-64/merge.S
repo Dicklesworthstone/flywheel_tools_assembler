@@ -14460,6 +14460,12 @@ mg_run_reconcile:
     mov x1, #0
     bl SYM(wal_not_database)
     cbz x0, 116f
+    bl SYM(open_refused_disposition)
+    cmp x0, #2                      // --dry-run: br warns first that it can't ask for a pending merge
+    b.ne 1151f
+    add x0, x19, #MC_SETUP
+    bl SYM(wal_emit_empty_schema_warn)
+1151:
     add x0, x19, #MC_SETUP
     mov x1, #0
     bl SYM(wal_not_database_says)

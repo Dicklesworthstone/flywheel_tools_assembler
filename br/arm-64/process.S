@@ -12,6 +12,7 @@
 #define E_PIPE 32
 #endif
 #define CWD_CAP 4096
+BSS_SYM(g_panic, 16, 3)             // STR: br panics instead of an answer
 
 RODATA
 pr_null: .asciz "/dev/null"
@@ -25,7 +26,10 @@ TEXT_LIT pr_toon, "TOON"
 TEXT_LIT pr_output, " output: "
 TEXT_LIT pr_io, "Error: I/O error: "
 TEXT_LIT pr_thread, "\nthread 'main' ("
-TEXT_LIT pr_panicked, ") panicked at /rustc/90850177249efe0321573c569aec5d12b257f8d6/library/std/src/io/stdio.rs:1168:9:\nfailed printing to stdout: "
+TEXT_LIT pr_panicked, ") panicked at "
+TEXT_LIT pr_stdout, "/rustc/90850177249efe0321573c569aec5d12b257f8d6/library/std/src/io/stdio.rs:1168:9:\nfailed printing to stdout: "
+pr_trace: .asciz "RUST_BACKTRACE="
+.p2align 2
 TEXT_LIT pr_panic_end, "\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
 .p2align 2
 pr_names:                               // the variables that name a tracker
@@ -285,25 +289,9 @@ FN(answer_out)
     mov x1, #pr_io_len
     bl pr_say
     b 41b
-6:  ADDR x0, pr_thread
-    mov x1, #pr_thread_len
-    bl pr_say
-    bl SYM(sys_getpid)
-    add x9, sp, #112                // the number, from its end
-    mov x12, #10
-7:  udiv x10, x0, x12
-    msub x11, x10, x12, x0
-    add w11, w11, #'0'
-    sub x9, x9, #1
-    strb w11, [x9]
-    mov x0, x10
-    cbnz x0, 7b
-    add x1, sp, #112
-    sub x1, x1, x9
-    mov x0, x9
-    bl pr_say
-    ADDR x0, pr_panicked
-    mov x1, #pr_panicked_len
+6:  bl pr_thread_says
+    ADDR x0, pr_stdout
+    mov x1, #pr_stdout_len
     bl pr_say
     ldp x0, x1, [sp, #64]
     bl pr_say
@@ -318,6 +306,95 @@ FN(answer_out)
     ldp x29, x30, [sp], #128
     ret
 END(answer_out)
+
+// pr_thread_says(): how each panic begins
+.p2align 2
+pr_thread_says:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    ADDR x0, pr_thread
+    mov x1, #pr_thread_len
+    bl pr_say
+    bl SYM(sys_getpid)
+    add x9, sp, #48                 // the number, from its end
+    mov x12, #10
+7:  udiv x10, x0, x12
+    msub x11, x10, x12, x0
+    add w11, w11, #'0'
+    sub x9, x9, #1
+    strb w11, [x9]
+    mov x0, x10
+    cbnz x0, 7b
+    add x1, sp, #48
+    sub x1, x1, x9
+    mov x0, x9
+    bl pr_say
+    ADDR x0, pr_panicked
+    mov x1, #pr_panicked_len
+    bl pr_say
+    ldp x29, x30, [sp], #48
+    ret
+
+// int64_t panic_worded(void): 1 if the words of a panic are known: with RUST_BACKTRACE br adds where each of its functions was
+FN(panic_worded)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x0, pr_trace
+    bl SYM(env_find)
+    cbz x0, 7f
+    ldrb w9, [x0]
+    cmp w9, #'0'
+    b.ne 8f
+    ldrb w9, [x0, #1]
+    cbnz w9, 8f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+END(panic_worded)
+
+// void panic_out(const uint8_t *p, uint64_t n): br panics here, and ends. The text: the place in its source, a colon, and what it says
+FN(panic_out)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    bl pr_thread_says
+    ldp x0, x1, [sp, #16]
+    bl pr_say
+    ADDR x0, pr_panic_end
+    mov x1, #pr_panic_end_len
+    bl pr_say
+    bl SYM(run_abort)
+    ldp x29, x30, [sp], #32
+    ret
+END(panic_out)
+
+// int64_t panic_later(const uint8_t *p, uint64_t n): the same when everything is done that the command does before its answer. 0, or NOT_MINE
+FN(panic_later)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    bl SYM(panic_worded)
+    mov x9, x0
+    mov x0, #NOT_MINE
+    cbz x9, 9f
+    ldp x10, x11, [sp, #16]
+    ADDR x9, SYM(g_panic)
+    stp x10, x11, [x9]
+    mov x0, #0
+9:  ldp x29, x30, [sp], #32
+    ret
+END(panic_later)
+
+// void panic_due(void)
+FN(panic_due)
+    ADDR x9, SYM(g_panic)
+    ldp x0, x1, [x9]
+    cbz x1, 1f
+    b SYM(panic_out)
+1:  ret
+END(panic_due)
 
 // void usage_name(STR *text): clap's line "Usage: br .." has the name that the program was called by. It isn't always br: people link it as bd.
 // Without a name, or with one that isn't UTF-8, "Usage: br list" is "Usage: list", and "Usage: br [OPTIONS]" stays

@@ -1974,6 +1974,7 @@ rc_apply_env_layer:
     // [sp, #112..127]: STR val_tmp
     // [sp, #128..143]: STR trim_tmp
     mov x19, x0                     // layer
+    bl SYM(env_dies)                // br panics
     ADDR x9, SYM(g_ctx)
     ldr x20, [x9, #CTX_ENVP]
     cbz x20, 80f
@@ -3355,10 +3356,15 @@ FN(cmd_config_path)
     mov x0, x19
     bl rc_resolve_user_paths
 
-    // Discover optional .beads dir without touching DB (try setup_open_base first, then light fallback)
+    // Discover optional .beads dir without touching DB: `br` reads metadata.json on this way, and nothing else has to be right
+    add x0, x19, #RC_SETUP
+    mov x1, #0
+    bl SYM(setup_settings_of)
+    cbz x0, 05f
     add x0, x19, #RC_SETUP
     bl SYM(setup_open_base)
     cbnz x0, 1f
+05:
     mov w9, #1
     str w9, [x19, #RC_HAS_WS]
     add x9, x19, #RC_SETUP

@@ -236,6 +236,8 @@ TEXT_LIT dmg_s_smiss2,       " missed scan-visible rowid "
 TEXT_LIT dmg_s_smiss3,       " on successor page "
 TEXT_LIT dmg_s_car1,         "automatic database recovery failed after comment add write for issue '"
 TEXT_LIT dmg_s_car2,         "'; original write error: "
+TEXT_LIT dmg_s_lar1,         "automatic database recovery failed after label add write for issue '"
+TEXT_LIT dmg_s_dar,          "automatic database recovery failed after defer write; original write error: "
 TEXT_LIT dmg_s_art1,         "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the tombstone issue IDs could not be read before the rebuild ("
 TEXT_LIT dmg_s_ard1,         "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the dirty-issue markers could not be read before the rebuild ("
 TEXT_LIT dmg_s_art2,         "); preservation of unflushed local state could not be established\nThe database was not replaced. Keep the current database family at '"
@@ -1198,7 +1200,10 @@ dmg_setup_ddb:
     b.eq 10f
     add w9, w9, #1                  // 0x377f0683 (BE)
     cmp w0, w9
-    b.ne .dsd_defer
+    b.eq 101f
+    stp xzr, xzr, [x21, #DD_WAL]    // the engine reads the database without what is no WAL
+    b .dsd_finish_hdr
+101:
     mov w26, #1                     // big_endian
     b 11f
 10: mov w26, #0
@@ -1405,11 +1410,20 @@ dmg_setup_ddb:
     bl dmg_u32_be
     str w0, [x21, #DD_FREE_COUNT]
 
-    // Visible page count: WAL commit count if committed WAL frames exist, else in_file = main.len / page_size
-    // (never header offset 28, matching fsqlite / store.rt:5953).
+    // Visible page count: the WAL's last commit, or else the file's length in pages. Beside a WAL with a header and no commit
+    // it is the larger of that and the header's own count (offset 28; fsqlite-pager 0.4.10, refresh_committed_state_with_mode).
     cbnz x26, 32f
     ldr x9, [x21, #(DD_MAIN + 8)]
     udiv x26, x9, x23
+    ldr x9, [x21, #(DD_WAL + 8)]
+    cmp x9, #32
+    b.lo 32f
+    mov x0, x24
+    mov x1, #28
+    bl dmg_u32_be
+    mov w0, w0
+    cmp x0, x26
+    csel x26, x0, x26, hi
 32: str x26, [x21, #DD_VIS_PAGES]
     mov x0, #0
     b .dsd_ret
@@ -5693,6 +5707,10 @@ FN(damage_open_failed)
     mov x0, x19
     bl SYM(refused_elsewhere)
     cbnz x0, .dof_ret
+    mov x0, x19
+    mov x1, x20
+    bl SYM(copy_refused)
+    cbnz x0, .dof_ret
 
     // Stat main DB: must exist as regular file with nlink == 1
     ldp x22, x23, [x19, #SU_DB]     // db_p, db_n
@@ -6348,6 +6366,27 @@ dmg_check_triggers:
     add sp, sp, #(112 + H_SIZE)
     ret
 
+// uint64_t damage_pages_seen(const DB *db): how many pages the engine takes the database to have. Beside a WAL with a header and no commit
+// that is the larger of the file's length and its header's count, as in dmg_setup_ddb
+FN(damage_pages_seen)
+    ldr x1, [x0, #DB_PAGE_COUNT]
+    ldr x9, [x0, #DB_WAL_TABLE]
+    cbnz x9, 9f
+    ldr x9, [x0, #(DB_WAL + 8)]
+    cmp x9, #32
+    b.lo 9f
+    ldr w9, [x0, #DB_FLAGS]
+    tst w9, #DBF_IGNORED_WAL
+    b.ne 9f
+    ldr x9, [x0, #DB_MAIN]
+    ldr w9, [x9, #28]
+    rev w9, w9
+    cmp x9, x1
+    csel x1, x9, x1, hi
+9:  mov x0, x1
+    ret
+END(damage_pages_seen)
+
 // int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index):
 // Walks the table (is_index==0) or index (is_index==1) B-tree rooted at `root` in an already-opened DB
 // for a read-only command, diagnosing corrupt headers, cell pointer bounds/overlaps, cycles, or short reads.
@@ -6572,7 +6611,9 @@ dmg_page_tree_err_any:
     b .dpte_emit
 
 .dpte_short:
-    ldr x1, [x19, #DB_PAGE_COUNT]
+    mov x0, x19
+    bl SYM(damage_pages_seen)
+    mov x1, x0
     cmp x20, x1
     b.ls 4f
     mov x0, x20
@@ -7780,6 +7821,7 @@ END(damage_comment_add_seek_miss_err)
 #define HUF_NEW    2               // and so with a table
 #define HUF_PLAIN  16              // an index that has to change: the engine's error
 #define HUF_ANY    32              // writes no database
+#define HUF_FAILS  64              // an index that has to change: `br` begins to make the database anew, and can't, since it has it open twice
 
 RODATA
 .p2align 1
@@ -7788,13 +7830,13 @@ dmg_hurt_cmds:
     .hword CMD_UPDATE,        HUF_IDS | HUF_STALE | HUF_ANEW
     .hword CMD_CREATE,        HUF_NEW | HUF_ANEW
     .hword CMD_Q,             HUF_PLAIN
-    .hword CMD_COMMENTS_ADD,  HUF_IDS | HUF_STALE
-    .hword CMD_LABEL_ADD,     HUF_IDS | HUF_STALE
+    .hword CMD_COMMENTS_ADD,  HUF_IDS | HUF_STALE | HUF_FAILS
+    .hword CMD_LABEL_ADD,     HUF_IDS | HUF_STALE | HUF_FAILS
     .hword CMD_LABEL_REMOVE,  HUF_IDS | HUF_STALE
     .hword CMD_DEP_ADD,       HUF_IDS | HUF_STALE
     .hword CMD_DEP_REMOVE,    HUF_IDS | HUF_STALE
     .hword CMD_REOPEN,        HUF_IDS | HUF_STALE
-    .hword CMD_DEFER,         HUF_IDS | HUF_STALE
+    .hword CMD_DEFER,         HUF_IDS | HUF_STALE | HUF_FAILS
     .hword CMD_UNDEFER,       HUF_IDS | HUF_STALE
     .hword CMD_DELETE,        HUF_IDS
     .hword CMD_CONFIG_SET,    HUF_ANY
@@ -7886,7 +7928,7 @@ dmg_hurt_is:
 // dmg_hurt_flags() -> HUF_* of the command, or 0
 .p2align 2
 dmg_hurt_flags:
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
     bl SYM(line_cmd_id)
     ADDR x9, dmg_hurt_cmds
@@ -7895,10 +7937,17 @@ dmg_hurt_flags:
     cbz w10, 8f
     cmp x10, x0
     b.ne 1b
-    uxtw x0, w11
+    tst w11, #HUF_FAILS
+    b.eq 2f
+    str x11, [sp, #16]
+    bl SYM(opens_twice)
+    ldr x11, [sp, #16]
+    cbnz x0, 2f
+    orr w11, w11, #HUF_ANEW         // open only once, it can be made anew
+2:  uxtw x0, w11
     b 9f
 8:  mov x0, #0
-9:  ldp x29, x30, [sp], #16
+9:  ldp x29, x30, [sp], #32
     ret
 
 // dmg_hurt_says(x0 = const DB *, x1 = STR *out) -> 1 and the engine's words for the hurt page, with "Database error: ", or 0
@@ -8009,6 +8058,56 @@ FN(hurt_config_ends)
     ret
 END(hurt_config_ends)
 
+// dmg_word_is_id(x0 = DB *) -> 1 if the line's first word is the whole id of an issue, in small letters or capital ones, 0 if not, or NOT_MINE
+//   x19 DB  x20 the word  x21 its length  x22 CTX_FLAGS
+.p2align 2
+dmg_word_is_id:
+    stp x29, x30, [sp, #-(64 + L_SIZE)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR the word in small letters  [sp, #64]: LINE
+    mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x22, [x9, #CTX_FLAGS]
+    bl SYM(line_cmd_id)
+    add x1, sp, #64
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x22, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    ldr w9, [sp, #(64 + L_NWORDS)]
+    cbz w9, 8f
+    ldr x9, [sp, #(64 + L_WORDS)]
+    ldr x20, [x9]
+    mov x0, x20
+    bl SYM(c_length)
+    mov x21, x0
+    cbz x21, 8f
+    bl SYM(arena_alloc)
+    stp x0, x21, [sp, #48]
+    mov x9, #0
+1:  ldrb w10, [x20, x9]
+    tbnz w10, #7, 8f
+    sub w11, w10, #'A'
+    cmp w11, #25
+    b.hi 2f
+    add w10, w10, #32
+2:  strb w10, [x0, x9]
+    add x9, x9, #1
+    cmp x9, x21
+    b.lo 1b
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(issue_row_of)
+    cmp x0, #1                      // two of them: not known
+    b.ls 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(64 + L_SIZE)
+    ret
+
 // int64_t hurt_decide(SETUP *setup, DB *db): under the locks, behind trees_check(db, TREES_NOTE): 0 if the command goes on, or NOT_MINE, perhaps with br's error
 //   x19 g_hurt  x20 HUF_*  x21 DB
 FN(hurt_decide)
@@ -8091,7 +8190,15 @@ FN(hurt_decide)
     bl SYM(tree_walk)
     cbnz x0, 9f
 56: HURT_IS dmg_h_iss_auto
-    cbnz x0, 9f
+    cbz x0, 57f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_COMMENTS_ADD       // it writes all but the issue's own row, which it doesn't find
+    b.ne 9f
+    mov x0, x21
+    bl dmg_word_is_id
+    tbnz x0, #63, 9f
+    cbz x0, 4b                      // else `br` looks for it in that index
+57:
     HURT_IS dmg_h_meta_key
     cbnz x0, 9f
     tst x20, #HUF_STALE
@@ -9345,6 +9452,79 @@ FN(hurt_touched)
     ret
 END(hurt_touched)
 
+// uint64_t hurt_ids(void): 1 if the one hurt tree is the index of the issues' ids
+FN(hurt_ids)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_COUNT]
+    cmp x0, #1
+    b.ne 8f
+    HURT_IS dmg_h_iss_auto
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+END(hurt_ids)
+
+// uint64_t hurt_ends_write(STR *cause): behind a change that came to an end, under the locks: 1 if that is because the one hurt index has to change, and `br` can't make the
+// database anew for this command; then `cause` has the engine's words behind "Database error: ". 2 if it is the index that names the unsaved issues in their order. Else 0
+FN(hurt_ends_write)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR
+    mov x20, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+    ADDR x19, SYM(g_hurt)
+    ldr x9, [x19, #HU_COUNT]
+    cmp x9, #1
+    b.ne 8f
+    ldr x9, [x19, #HU_SETUP]
+    cbz x9, 8f
+    ldr x9, [x19, #HU_INDEX]
+    cbz x9, 8f
+    ldr x9, [x19, #HU_FLUSHES]
+    cbnz x9, 8f
+    ldr x9, [x19, #HU_PAGE]
+    ldr x10, [x19, #HU_TOUCHED]
+    cmp x9, x10
+    b.eq 1f
+    ldr x10, [x19, #HU_READ]
+    cmp x9, x10
+    b.ne 8f
+    HURT_IS dmg_h_occ_auto          // only a change asks these for a row
+    cbnz x0, 1f
+    HURT_IS dmg_h_dirty_auto
+    cbz x0, 8f
+1:  bl dmg_hurt_flags
+    tst x0, #HUF_FAILS
+    b.eq 8f
+    HURT_IS dmg_h_blocked_at        // `br` leaves rows alone there that this port writes anew
+    cbnz x0, 8f
+    ldr x0, [x19, #HU_DB]
+    add x1, sp, #32
+    bl dmg_hurt_says
+    cbz x0, 8f
+    ldp x9, x10, [sp, #32]
+    mov x11, #dmg_s_db_pfx_len
+    add x9, x9, x11
+    sub x10, x10, x11
+    stp x9, x10, [x20]
+    HURT_IS dmg_h_dirty_at
+    cbnz x0, 2f
+    bl SYM(opens_twice)             // else hurt_touched has it made anew
+    b 9f
+2:  mov x0, #2
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(hurt_ends_write)
+
 // int64_t hurt_left(void): behind a change of the tables: 0, or NOT_MINE where the hurt index would have to lose an entry
 FN(hurt_left)
     ADDR x9, SYM(g_hurt)
@@ -9518,16 +9698,28 @@ FN(damage_comment_add_dirty_marked_err)
     add x1, sp, #112
     bl SYM(out_taken)
 
-    // 2. wrap = dmg_s_car1 + issue_id + dmg_s_car2 + inner
+    // 2. wrap = dmg_s_car1 + issue_id + dmg_s_car2 + inner; for `defer`, which names none, without it
     ldr x24, [x23, #CTX_OUT_LEN]
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_DEFER
+    b.ne 11f
+    ADDR x0, dmg_s_dar
+    mov x1, #dmg_s_dar_len
+    bl SYM(out_bytes)
+    b 13f
+11: cmp x0, #CMD_LABEL_ADD
     ADDR x0, dmg_s_car1
     mov x1, #dmg_s_car1_len
-    bl SYM(out_bytes)
+    b.ne 12f
+    ADDR x0, dmg_s_lar1
+    mov x1, #dmg_s_lar1_len
+12: bl SYM(out_bytes)
     ldp x0, x1, [x20]
     bl SYM(out_bytes)
     ADDR x0, dmg_s_car2
     mov x1, #dmg_s_car2_len
     bl SYM(out_bytes)
+13:
     ldp x0, x1, [sp, #112]
     bl SYM(out_bytes)
     mov x0, x24
@@ -9581,5 +9773,369 @@ FN(damage_comment_add_dirty_marked_err)
     add sp, sp, #176
     ret
 END(damage_comment_add_dirty_marked_err)
+
+// ---- An index that lacks entries of its table: `br` reads some things through the index, and then it doesn't see these rows, and others from the table
+
+BSS_SYM(dmg_entry_pages, 8, 3)          // how many pages may still be looked at
+BSS_SYM(dmg_gap_last, 32, 3)            // what index_gap was asked last: the database, the index, and what it said
+BSS_SYM(dmg_gap_roots, 16, 3)
+BSS_SYM(dmg_gaps_seen, 8, 3)            // the database that indexes_ready looked at last
+
+// Where the two read differently: the command, a table, an index that has an entry for each of its rows
+RODATA
+.p2align 1
+dmg_gap_uses:
+    .hword CMD_SEARCH,              DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_STATUS
+    .hword CMD_CHANGELOG,           DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_STATUS
+    .hword CMD_SHOW,                DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_SHOW,                DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_TARGET
+    .hword CMD_SHOW,                DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_TARGET_TYPE
+    .hword CMD_GRAPH,               DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_AUTO
+    .hword CMD_DEP_TREE,            DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_ISSUE
+    .hword CMD_DEP_TREE,            DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_TARGET
+    .hword CMD_INFO,                DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_BLOCKED,             DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_EPIC_STATUS,         DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_EPIC_CLOSE_ELIGIBLE, DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_SYNC,                DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_CLOSE,               DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_CLOSE,               DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_ISSUE
+    .hword CMD_CLOSE,               DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_TARGET
+    .hword CMD_UPDATE,              DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_UPDATE,              DB_ROOT_LABELS, DB_ROOT_IDX_LABELS_ISSUE
+    .hword CMD_UPDATE,              DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_ISSUE
+    .hword CMD_DELETE,              DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_TARGET
+    .hword CMD_DEP_REMOVE,          DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_ISSUE
+    .hword CMD_SHOW,                DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_AUTO
+    .hword CMD_SHOW,                DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_ISSUE
+    .hword CMD_DEP_LIST,            DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_DEP_TREE,            DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_DEP_ADD,             DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_AUTO
+    .hword CMD_LABEL_REMOVE,        DB_ROOT_LABELS, DB_ROOT_IDX_LABELS_ISSUE
+    .hword CMD_UPDATE,              DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_TARGET
+    .hword CMD_DELETE,              DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+    .hword CMD_DELETE,              DB_ROOT_DEPS,   DB_ROOT_IDX_DEPS_ISSUE
+    .hword CMD_DELETE,              DB_ROOT_LABELS, DB_ROOT_IDX_LABELS_ISSUE
+    .hword CMD_DELETE,              DB_ROOT_COMMENTS, DB_ROOT_IDX_COMMENTS_ISSUE
+    .hword CMD_AUDIT_LOG,           DB_ROOT_ISSUES, DB_ROOT_IDX_ISSUES_ID
+dmg_gap_uses_end:
+// and the commands that don't ask the metadata, or tell what is wrong with them
+dmg_gap_free:
+    .hword CMD_DOCTOR, CMD_DOCTOR_CAPABILITIES, CMD_DOCTOR_ROBOT_DOCS, CMD_DOCTOR_HEALTH, CMD_DOCTOR_LS, CMD_DOCTOR_UNDO, CMD_DOCTOR_MIGRATE_SCHEMA, CMD_DOCTOR_EXPLAIN
+    .hword CMD_DOCTOR_MIGRATE_SCHEMA_RECOVER, CMD_DOCTOR_MIGRATE_SCHEMA_PLAN, CMD_DOCTOR_MIGRATE_SCHEMA_APPLY, CMD_DOCTOR_MIGRATE_SCHEMA_UNDO, CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
+    .hword CMD_INFO, CMD_WHERE, CMD_INIT, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_HISTORY, CMD_HISTORY_LIST, CMD_HISTORY_DIFF
+dmg_gap_free_end:
+TEXT_LIT dmg_gap_refs, "idx_issues_external_ref_unique"
+dmg_gap_index: .ascii "index"
+TEXT
+
+// int64_t tree_entries(const DB *db, uint32_t root): how many rows a table's tree has, or entries an index's; or NOT_MINE where a page isn't one of a tree
+FN(tree_entries)
+    ADDR x9, SYM(dmg_entry_pages)
+    ldr x10, [x0, #DB_PAGE_COUNT]
+    str x10, [x9]
+    mov x2, #0
+    b dmg_entries
+END(tree_entries)
+
+// dmg_entries(x0 = DB *, w1 = page, x2 = depth) -> how many below it, or NOT_MINE
+//   x19 DB  x20 the page  x21 i  x22 its cells  x23 the sum
+.p2align 2
+dmg_entries:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x2, [sp, #48]
+    mov x19, x0
+    cmp x2, #12
+    b.hi 9f
+    ADDR x9, SYM(dmg_entry_pages)
+    ldr x10, [x9]
+    cbz x10, 9f
+    sub x10, x10, #1
+    str x10, [x9]
+    uxtw x1, w1
+    bl SYM(db_page)
+    cbz x0, 9f
+    mov x20, x0
+    ldrb w9, [x20, #3]
+    ldrb w22, [x20, #4]
+    orr w22, w22, w9, lsl #8
+    ldr x9, [x19, #DB_PAGE_SIZE]
+    cmp x9, x22, lsl #1
+    b.ls 9f
+    mov x21, #0
+    mov x23, #0
+    ldrb w9, [x20]
+    cmp w9, #13
+    b.eq 7f
+    cmp w9, #10
+    b.eq 7f
+    cmp w9, #5
+    b.eq 1f
+    cmp w9, #2
+    b.ne 9f
+    mov x23, x22                    // an index has entries here, too
+1:  cmp x21, x22
+    b.hs 3f
+    add x9, x20, x21, lsl #1
+    ldrb w10, [x9, #12]
+    ldrb w11, [x9, #13]
+    orr w10, w11, w10, lsl #8
+    ldr x11, [x19, #DB_PAGE_SIZE]
+    sub x11, x11, #4
+    cmp x10, x11
+    b.hi 9f
+    add x21, x21, #1
+    ldr w1, [x20, x10]
+    b 4f
+3:  b.hi 6f
+    add x21, x21, #1
+    ldr w1, [x20, #8]
+4:  rev w1, w1
+    mov x0, x19
+    ldr x2, [sp, #56]
+    add x2, x2, #1
+    bl dmg_entries
+    tbnz x0, #63, 9f
+    add x23, x23, x0
+    b 1b
+6:  mov x0, x23
+    b 10f
+7:  mov x0, x22
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// uint64_t index_gap(const DB *db, uint64_t table, uint64_t index): 1 if this index has another number of entries than the table has rows, 0 if not, or if that can't be told
+//   x19 DB  x20 the index  x21 the rows
+FN(index_gap)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x2
+    ldr x10, [x19, #DB_MAIN]
+    ADDR x9, SYM(dmg_gap_last)
+    ldp x11, x12, [x9]
+    cmp x10, x11
+    ccmp x20, x12, #0, eq
+    b.ne 1f
+    ldr x0, [x9, #16]
+    b 9f
+1:  ldr w1, [x19, x1]
+    cbz w1, 8f
+    ldr w9, [x19, x20]
+    cbz w9, 8f
+    bl SYM(tree_entries)
+    tbnz x0, #63, 8f
+    mov x21, x0
+    mov x0, x19
+    ldr w1, [x19, x20]
+    bl SYM(tree_entries)
+    tbnz x0, #63, 8f
+    cmp x0, x21
+    cset x0, ne
+    b 2f
+8:  mov x0, #0
+2:  ADDR x9, SYM(dmg_gap_last)
+    ldr x10, [x19, #DB_MAIN]
+    stp x10, x20, [x9]
+    str x0, [x9, #16]
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+END(index_gap)
+
+// dmg_gap_hash_cb(x0 = a row of the schema, x1 = u64[2]): the first pages of export_hashes and of its index
+//   x19 the row  x20 the two
+.p2align 2
+dmg_gap_hash_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] DB_VAL
+    mov x19, x0
+    mov x20, x1
+    mov x1, #1
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldp x0, x2, [sp, #(32 + DV_PTR)]
+    mov x9, #dmg_h_hashes_len
+    cmp x2, x9
+    b.eq 1f
+    mov x9, #dmg_h_hash_auto_len
+    cmp x2, x9
+    b.ne 8f
+    add x20, x20, #8
+    ADDR x1, dmg_h_hash_auto
+    b 2f
+1:  ADDR x1, dmg_h_hashes
+2:  bl SYM(k_equal)
+    cbz x0, 8f
+    mov x0, x19
+    mov x1, #3
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr w9, [sp, #(32 + DV_INT)]
+    str x9, [x20]
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dmg_gap_ref_cb(x0 = a row of `issues`, x1 = the last look): counts those with an external reference
+#define ISSUES_EXTERNAL_REF 21
+.p2align 2
+dmg_gap_ref_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x1, [sp, #16]
+    // [sp, #32] DB_VAL
+    mov x1, #ISSUES_EXTERNAL_REF
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 9f
+    ldr x9, [sp, #(32 + DV_TYPE)]
+    cmp x9, #DB_VAL_NULL
+    b.eq 8f
+    ldr x10, [sp, #16]
+    ldr x9, [x10, #24]
+    add x9, x9, #1
+    str x9, [x10, #24]
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #64
+    ret
+
+// void indexes_ready(const DB *db): behind each opening of the tracker's own database: ends the command as not ported where an index lacks entries and `br` and this port would
+// then read different rows
+//   x19 DB  x20 the command  x21 the next entry
+FN(indexes_ready)
+    ADDR x9, SYM(dmg_gaps_seen)
+    ldr x10, [x0, #DB_MAIN]
+    ldr x11, [x9]
+    cmp x10, x11
+    b.ne 1f
+    ret
+1:  str x10, [x9]
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    mov x20, x0
+    ADDR x9, dmg_gap_free
+    ADDR x10, dmg_gap_free_end
+2:  ldrh w11, [x9], #2
+    cmp w11, w20
+    b.eq 3f
+    cmp x9, x10
+    b.lo 2b
+    mov x0, x19
+    bl SYM(db_meta_gap)
+    cmp x0, #1
+    b.eq 8f
+3:  bl SYM(open_refused_disposition)
+    cmp x0, #2                      // RF_DISP_READONLY
+    b.eq 35f
+    mov x0, x19                     // a change writes the issue out again, and the links that are missing here would be missing there
+    mov x1, #DB_ROOT_DEPS
+    mov x2, #DB_ROOT_IDX_DEPS_ISSUE
+    bl SYM(index_gap)
+    cbnz x0, 8f
+    mov x0, x19
+    mov x1, #DB_ROOT_DEPS
+    mov x2, #DB_ROOT_IDX_DEPS_TARGET
+    bl SYM(index_gap)
+    cbnz x0, 8f
+35: ADDR x21, dmg_gap_uses
+4:  ldrh w11, [x21], #6
+    cmp w11, w20
+    b.ne 5f
+    mov x0, x19
+    ldurh w1, [x21, #-4]
+    ldurh w2, [x21, #-2]
+    bl SYM(index_gap)
+    cbnz x0, 8f
+5:  ADDR x10, dmg_gap_uses_end
+    cmp x21, x10
+    b.lo 4b
+    cmp w20, #CMD_DELETE            // and the hashes of the last export, whose first page no DB_ROOT_* has: `br` stops behind an export that can't write them
+    b.eq 55f
+    cmp w20, #CMD_SYNC
+    b.ne 6f
+    mov w0, #OPT_FLUSH_ONLY
+    bl SYM(line_global)
+    cbz x0, 6f
+55:
+    ADDR x3, SYM(dmg_gap_roots)
+    stp xzr, xzr, [x3]
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, dmg_gap_hash_cb
+    bl SYM(tree_walk)
+    cbnz x0, 6f
+    ADDR x9, SYM(dmg_gap_roots)
+    ldp x1, x21, [x9]
+    cbz x1, 6f
+    cbz x21, 6f
+    mov x0, x19
+    bl SYM(tree_entries)
+    mov w1, w21
+    mov x21, x0
+    tbnz x0, #63, 6f
+    mov x0, x19
+    bl SYM(tree_entries)
+    tbnz x0, #63, 6f
+    cmp x0, x21
+    b.ne 8f
+6:  cmp w20, #CMD_CREATE            // `br` finds another issue with the same reference by their index
+    b.eq 7f
+    cmp w20, #CMD_UPDATE
+    b.ne 75f
+7:  mov w0, #OPT_EXTERNAL_REF
+    bl SYM(line_global)
+    cbz x0, 75f
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    cbz w1, 75f
+    mov x0, x19
+    ADDR x1, dmg_gap_index
+    mov x2, #5
+    ADDR x3, dmg_gap_refs
+    mov x4, #dmg_gap_refs_len
+    bl dmg_find_schema_root
+    mov w1, w0
+    cbz w1, 75f
+    mov x0, x19
+    bl SYM(tree_entries)
+    tbnz x0, #63, 75f
+    mov x21, x0
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_ISSUES]
+    ADDR x2, dmg_gap_ref_cb
+    ADDR x3, SYM(dmg_gap_last)
+    str xzr, [x3, #24]
+    bl SYM(tree_walk)
+    cbnz x0, 75f
+    ADDR x9, SYM(dmg_gap_last)
+    ldr x9, [x9, #24]
+    cmp x9, x21
+    b.ne 8f
+75: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+8:  bl SYM(command_ends)
+END(indexes_ready)
 
 NOTE_STACK

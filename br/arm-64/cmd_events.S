@@ -77,6 +77,7 @@
 
 RODATA
 TEXT_LIT ev_created, "created"
+TEXT_LIT sm_no_day, "src/cli/commands/audit.rs:246:18:\n`DateTime - TimeDelta` overflowed"
 TEXT_LIT ev_closed, "closed"
 TEXT_LIT ev_updated, "updated"
 TEXT_LIT ev_commented, "commented"
@@ -890,7 +891,14 @@ FN(cmd_audit_summary)
 1:  mov x0, x19
     bl sm_read
     cbnz x0, 9f
-2:  mov x0, x19
+2:  ldr x9, [x19, #SM_DAYS]
+    cmn x9, #1
+    b.ne 21f
+    ADDR x0, sm_no_day
+    mov x1, #sm_no_day_len
+    bl SYM(panic_later)
+    b 9f
+21: mov x0, x19
     bl sm_sort
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
@@ -928,7 +936,7 @@ sm_days:
     mov w1, #OPT_DAYS
     bl SYM(line_value)
     mov x9, #30
-    cbz x0, 3f
+    cbz x0, 4f
     ldrb w10, [x0]
     cmp w10, #'+'
     b.ne 1f
@@ -950,10 +958,16 @@ sm_days:
     cmp w10, #9
     b.hi 8f
     madd x9, x9, x11, x10
-    cmp x9, x12
-    b.ls 2b
+    lsr x10, x9, #32
+    cbz x10, 2b
     b 8f
-3:  str x9, [x19, #SM_DAYS]
+3:  cmp x9, x12
+    b.ls 4f
+    mov x9, #-1                     // chrono has no such day, and br asks for it when it has read the events
+    str x9, [x19, #SM_DAYS]
+    mov x0, #0
+    b 9f
+4:  str x9, [x19, #SM_DAYS]
     ADDR x10, SYM(g_ctx)
     ldp x10, x11, [x10, #CTX_NOW_SEC]
     NUMBER w12, DAY

@@ -7,6 +7,9 @@
 #include "line.h"
 #include "hold.h"
 #include "parts.h"
+#include "sysdef.h"
+#include "db.h"
+#include "page.h"
 
 // open_refused `how` bitflags (copy into api.h alongside the prototype):
 #define REFUSE_KIND_MASK     3      // bits 0..1: fallback error kind when `inner` lacks a Display prefix
@@ -823,5 +826,318 @@ FN(open_refused)
     add sp, sp, #(128 + H_SIZE)
     ret
 END(open_refused)
+
+#define RFC_IFMT  0170000
+#define RFC_IFREG 0100000
+#define DMG_LOCKED 1
+#define DMG_NO_DB 2
+#define JV_U64 2
+#define JV_STR 5
+#define JV_ARRAY 6
+#define JV_OBJECT 7
+#define CP_LINE_FRAMES 750              // from here on the engine may have checkpointed its repair, and from twice as many on it has
+RODATA
+rf_suf_marker: .asciz ".fsqlite-migration-state"
+rf_env_skip: .asciz "FRANKENSQLITE_SKIP_MIGRATION="
+rf_cp_copy: .asciz "/snapshot.db"
+rf_cp_wal: .asciz "-wal"
+rf_cp_line: .asciz "fsqlite: applied migration repairs (took 0.0s). Original DB preserved at "
+rf_cp_kept: .asciz "/snapshot.db.pre-migration-bak\n"
+rf_cp_changed: .asciz "Sync conflict: Private recovery changed database payload "
+.p2align 2
+TEXT_LIT rf_cp_failed, "Sync conflict: Private WAL snapshot failed integrity validation"
+TEXT_LIT rf_mk_version, "last_upgrade_version"
+TEXT_LIT rf_mk_run, "last_run_at"
+TEXT_LIT rf_mk_repairs, "repairs_applied"
+TEXT
+
+// rf_times(x0 = text, x1 = its length, x2 = word, x3 = its length) -> how often the word is in it
+//   x19 text  x20 how many places  x21 word  x22 its length  x23 how often  x24 place
+.p2align 2
+rf_times:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x21, x2
+    mov x22, x3
+    mov x23, #0
+    mov x24, #0
+    subs x20, x1, x3
+    b.lo 9f
+1:  add x0, x19, x24
+    mov x1, x21
+    mov x2, x22
+    bl SYM(k_equal)
+    add x23, x23, x0
+    add x24, x24, #1
+    cmp x24, x20
+    b.ls 1b
+9:  mov x0, x23
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// rf_looked_through(x0 = const STR *db) -> 1 if the engine has written down that it has looked this database through, 0 if not, or not as it reads that:
+// an object with the three of them. NOT_MINE if that isn't sure
+//   x19 the text  x20 its length  x21 the object  x22 what is left of a list
+.p2align 2
+rf_looked_through:
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] STR path  [sp, #64] STR text  [sp, #80] JSONV  [sp, #104] how large it is  [sp, #128] stat
+    ADDR x1, rf_suf_marker
+    add x2, sp, #48
+    bl SYM(doc_sidecar_path)
+    ADDR x0, rf_env_skip
+    bl SYM(env_find)
+    cbnz x0, 7f
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #48]
+    add x2, sp, #128
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    b.eq 8f
+    tbnz x0, #63, 7f
+    add x9, sp, #128
+#ifdef OS_MAC
+    ldrh w10, [x9, #STAT_MODE_OFF]
+#else
+    ldr w10, [x9, #STAT_MODE_OFF]
+#endif
+    and w10, w10, #RFC_IFMT
+    cmp w10, #RFC_IFREG
+    b.ne 7f
+    ldr x9, [sp, #(128 + STAT_SIZE_OFF)]
+    cbz x9, 8f
+    cmp x9, #1, lsl #12
+    b.hi 7f
+    ldr x0, [sp, #48]
+    add x1, sp, #64
+    bl SYM(file_map)
+    cbnz x0, 7f
+    ldp x19, x20, [sp, #64]
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, rf_mk_version
+    mov x3, #rf_mk_version_len
+    bl rf_times
+    cmp x0, #1
+    b.hi 7f                         // somebody else wrote it: serde takes no name twice
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, rf_mk_run
+    mov x3, #rf_mk_run_len
+    bl rf_times
+    cmp x0, #1
+    b.hi 7f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, rf_mk_repairs
+    mov x3, #rf_mk_repairs_len
+    bl rf_times
+    cmp x0, #1
+    b.hi 7f
+    mov x0, #32
+    bl SYM(arena_alloc)
+    mov x3, x0
+    mov x0, x19
+    mov x1, x20
+    add x2, sp, #80
+    bl SYM(jsonv_parse)
+    cbnz x0, 8f
+    add x21, sp, #80
+    ldr x9, [x21]
+    cmp x9, #JV_ARRAY
+    b.eq 7f                         // serde reads a struct from a list as well
+    cmp x9, #JV_OBJECT
+    b.ne 8f
+    mov x0, x21
+    ADDR x1, rf_mk_run
+    mov x2, #rf_mk_run_len
+    bl SYM(jsonv_get)
+    cbz x0, 8f
+    ldr x9, [x0]
+    cmp x9, #JV_U64
+    b.ne 8f
+    mov x0, x21
+    ADDR x1, rf_mk_repairs
+    mov x2, #rf_mk_repairs_len
+    bl SYM(jsonv_get)
+    cbz x0, 8f
+    ldp x9, x10, [x0]
+    ldr x22, [x0, #16]
+    cmp x9, #JV_ARRAY
+    b.ne 8f
+1:  cbz x22, 2f
+    ldr x9, [x10], #24
+    sub x22, x22, #1
+    cmp x9, #JV_STR
+    b.eq 1b
+    b 8f
+2:  mov x0, x21
+    ADDR x1, rf_mk_version
+    mov x2, #rf_mk_version_len
+    bl SYM(jsonv_get)
+    cbz x0, 8f
+    ldp x9, x10, [x0]
+    cmp x9, #JV_U64
+    b.ne 8f
+    lsr x9, x10, #32
+    cbnz x9, 8f
+    cmp x10, #0
+    cset x0, ne
+    b 9f
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
+    ret
+
+// rf_copied(x0 = STR *why, x1 = how: bit 0 the engine has repaired the copy, bit 1 and written that into the database itself, bit 2 it is another fault)
+// -> 0 or NOT_MINE: br makes one more copy, in a folder of its own; the engine says that it has repaired it; and why br doesn't take it
+//   x19 why  x20 how
+.p2align 2
+rf_copied:
+    stp x29, x30, [sp, #-112]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32] SBUF the folder  [sp, #56] SBUF the line  [sp, #80] SBUF why
+    mov x19, x0
+    mov x20, x1
+    tbz x20, #0, 2f
+    add x0, sp, #32
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #32
+    bl SYM(own_folder)
+    cbnz x0, 9f
+    add x0, sp, #56
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #56
+    ADDR x1, rf_cp_line
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #56
+    ldp x1, x2, [sp, #32]
+    bl SYM(doc_sb_put)
+    add x0, sp, #56
+    ADDR x1, rf_cp_kept
+    bl SYM(doc_sb_put_c)
+    ldp x0, x1, [sp, #56]
+    bl rf_append_notice
+    tbnz x20, #2, 2f
+    add x0, sp, #80
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #80
+    ADDR x1, rf_cp_changed
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #80
+    ldp x1, x2, [sp, #32]
+    bl SYM(doc_sb_put)
+    add x0, sp, #80
+    ADDR x1, rf_cp_copy
+    bl SYM(doc_sb_put_c)
+    tbnz x20, #1, 1f
+    add x0, sp, #80
+    ADDR x1, rf_cp_wal
+    bl SYM(doc_sb_put_c)
+1:  ldp x9, x10, [sp, #80]
+    stp x9, x10, [x19]
+    b 8f
+2:  ADDR x9, rf_cp_failed
+    mov x10, #rf_cp_failed_len
+    stp x9, x10, [x19]
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #112
+    ret
+
+// int64_t copy_refused(SETUP *setup, uint64_t flags): where the WAL has lost its index, br reads a private copy of the database, whose engine looks it through
+// once and repairs pages that nothing takes and the number of free ones, and br takes no copy that isn't as it was, or isn't sound (S40.9). db.S has found
+// that in g_copy_faults. flags: DMG_LOCKED, DMG_NO_DB. 0 if there is nothing like that. 1 if there is: with the fault kept, or as none of ours
+//   x19 setup  x20 how  x21 flags  x22 how often br looks once more
+FN(copy_refused)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] STR why
+    mov x19, x0
+    mov x21, x1
+    ADDR x9, SYM(g_copy_faults)
+    ldr x20, [x9]
+    mov x0, #0
+    cbz x20, 9f
+    add x0, x19, #SU_DB
+    bl rf_looked_through
+    tbnz x0, #63, 8f
+    mov x9, x20
+    mov x20, #0
+    cbnz x0, 2f                     // looked through before: nothing is repaired
+    mov x20, #(1 | 4)
+    tst x9, #(CPF_ORPHANED | CPF_ABOVE)
+    b.eq 2f
+    mov x20, #1
+    tbz x9, #0, 2f                  // CPF_ORPHANED
+    ADDR x9, SYM(g_copy_frames)
+    ldr x9, [x9]
+    cmp x9, #CP_LINE_FRAMES
+    b.lo 2f
+    cmp x9, #(2 * CP_LINE_FRAMES)
+    b.ls 8f
+    mov x20, #(1 | 2)
+2:  bl SYM(open_refused_disposition)
+    mov x22, x0
+    cbz x0, 8f
+    cmp x0, #RF_DISP_READONLY
+    b.eq 25f
+    tbz x21, #1, 8f                 // DMG_NO_DB: another write recovers the database itself, recover.S
+    b 3f
+25: bl SYM(setup_no_fast_open)
+    bl SYM(recover_looks)           // and so do those that don't read from a copy
+    cbz x0, 8f
+3:  add x0, sp, #48
+    mov x1, x20
+    bl rf_copied
+    cbnz x0, 8f
+    cmp x22, #RF_DISP_READONLY
+    b.ne 5f
+    mov x0, x19
+    mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_WARN_ONLY)
+    add x2, sp, #48
+    bl SYM(open_refused)
+    cbnz x0, 8f
+    mov x22, #4
+4:  add x0, sp, #48
+    mov x1, x20
+    bl rf_copied
+    cbnz x0, 8f
+    subs x22, x22, #1
+    b.ne 4b
+5:  mov x1, #(REFUSE_KIND_CONFLICT | REFUSE_FAULT)
+    mov x9, #(REFUSE_KIND_CONFLICT | REFUSE_FAULT | REFUSE_LOCKED)
+    tst x21, #1                     // DMG_LOCKED
+    csel x1, x9, x1, ne
+    mov x0, x19
+    add x2, sp, #48
+    bl SYM(open_refused)
+8:  mov x0, #1
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(copy_refused)
 
 NOTE_STACK

@@ -991,27 +991,8 @@ hl_parse_i64:
 // hl_wal_checksum(x0=data, x1=len, w2=big, w3=s0, w4=s1) -> w0=s0, w1=s1
 .p2align 2
 hl_wal_checksum:
-    mov w9, w3
-    mov w10, w4
-    mov x11, #0
-1:  add x12, x11, #8
-    cmp x12, x1
-    b.hi 3f
-    ldr w13, [x0, x11]
-    add x12, x11, #4
-    ldr w14, [x0, x12]
-    cbz w2, 2f
-    rev w13, w13
-    rev w14, w14
-2:  add w9, w9, w13
-    add w9, w9, w10
-    add w10, w10, w14
-    add w10, w10, w9
-    add x11, x11, #8
-    b 1b
-3:  mov w0, w9
-    mov w1, w10
-    ret
+    and x1, x1, #~7
+    b SYM(wal_checksum)
 
 // hl_open_reg(x0=path, w1=flags, x2=u16 *mode_out, x3=u32 *gid_out, x4=u64 *size_out) -> fd or -errno
 .p2align 2
@@ -2348,6 +2329,11 @@ hl_parse_ddl_cols:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #96
     ret
+
+// int64_t ddl_columns(const uint8_t *sql, uint64_t n, uint64_t out[3]): the names of a table's columns by its text: out is where they are (each a STR and its number), and how many. 0 or -1
+FN(ddl_columns)
+    b hl_parse_ddl_cols
+END(ddl_columns)
 
 // hl_col_find(x0=const HVEC *cols, x1=name_p, x2=name_n) -> col_idx or -1
 .p2align 2
@@ -6072,7 +6058,9 @@ hl_vsch_check_master_tree:
 
     // Short read fetching page pgno!
     cbz x22, .Lvmt_diag
-    ldr x24, [x19, #DB_PAGE_COUNT]
+    mov x0, x19
+    bl SYM(damage_pages_seen)
+    mov x24, x0
     cmp x20, x24
     b.ls 1f
     ADDR x9, SYM(g_ctx)
@@ -9045,13 +9033,21 @@ hl_emit_nodb_unindexed_fault:
     ldr x9, [x19, #(HL_DB + DB_WAL + 8)]
     cmp x9, #HL_WAL_HDR_SZ
     b.eq 12f
+    ldp x0, x1, [x20, #SU_DB]
+    bl SYM(wal_marked)
+    mov x1, x0
     mov x0, x19
-    mov x1, #1                      // --no-db asks nothing of the mark
     bl hl_lost_frames
     b 9f
 1:  ldp x0, x1, [x20, #SU_DB]
     bl SYM(recover_ours)
     cbz x0, 13f
+    ldp x0, x1, [x20, #SU_DB]
+    bl SYM(wal_marked)
+    mov x1, x0
+    mov x0, x19
+    bl hl_copy_mended
+    cbnz x0, 9f
     add x0, x19, #HL_DB             // the engine knows this database: it makes an index in memory, or says what is wrong with the WAL
     add x1, sp, #64
     bl SYM(wal_frames_refused)
@@ -10708,9 +10704,28 @@ hl_observable:
     ldp x29, x30, [sp], #32
     ret
 
+// hl_copy_mended(x0 = HL_CTX *, x1 = has the engine marked this database) -> 0 if its engine has nothing to repair in the copy of it that it looks through
+.p2align 2
+hl_copy_mended:
+    cbnz x1, 1f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ldr x19, [x0, #HL_SU]
+    ldr x0, [x19, #SU_DB]
+    bl SYM(recover_unsound)
+    cbnz x0, 9f
+    add x0, x19, #SU_DB
+    bl SYM(copy_index_fault)
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+1:  mov x0, #0
+    ret
+
 // hl_lost_frames(x0 = HL_CTX *, x1 = has the engine marked this database) -> nothing. An older schema, a WAL with frames, and no index for them, for a command that
 // only looks or writes with --no-db: br indexes a copy of the frames, says what is wrong with them or with the schema, and otherwise it is busy. Without the mark
-// the engine first repairs that copy, and says so: that is left out, and only what it says before it comes to that is answered.
+// the engine first looks that copy through, and says what it repairs: where there is something to repair, that is left out.
 .p2align 2
 hl_lost_frames:
     stp x29, x30, [sp, #-64]!
@@ -10732,8 +10747,10 @@ hl_lost_frames:
     b 9f
 1:  ldr x9, [x19, #HL_NO_DB]
     cbz x9, 2f
-    ldr x9, [sp, #48]
-    cbz x9, 9f
+    mov x0, x19
+    ldr x1, [sp, #48]
+    bl hl_copy_mended
+    cbnz x0, 9f
     ldr x0, [x19, #HL_SU]
     mov x1, #(4 | 32)               // REFUSE_BUSY | REFUSE_FAULT
     mov x2, #0
@@ -10748,8 +10765,10 @@ hl_lost_frames:
     mov x0, x19
     bl hl_emit_schema_diag_fault
     b 9f
-3:  ldr x9, [sp, #48]
-    cbz x9, 9f
+3:  mov x0, x19
+    ldr x1, [sp, #48]
+    bl hl_copy_mended
+    cbnz x0, 9f
     ldr x9, [x19, #HL_SU]
     ldr x0, [x9, #SU_DB]
     add x1, x19, #HL_DB
@@ -11293,6 +11312,17 @@ FN(heal_startup)
     bl SYM(open_refused)
     b .Lhs_nm
 105:
+    // `gate list` and `capacity exemptions` read an older schema as it is where its WAL has frames and nobody has asked for it before
+    ldr x9, [x21, #HL_WAL_SIZE]
+    cmp x9, #HL_WAL_HDR_SZ
+    b.ls 1051f
+    ldr x9, [x21, #HL_NO_DB]
+    cbnz x9, 1051f
+    str x0, [sp, #72]
+    bl SYM(recover_unasked)
+    cbnz x0, .Lhs_nm
+    ldr x0, [sp, #72]
+1051:
     // We have a non-19 schema! (HP_STALE or HP_NO_UPGRADE)
     // Must only emit errors if emit_fault != 0 (otherwise return NOT_MINE cleanly)
     cbz x20, .Lhs_nm

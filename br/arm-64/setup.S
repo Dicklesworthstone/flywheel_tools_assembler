@@ -157,6 +157,7 @@
 #define SK_MERGE     5
 #define SK_RECONCILE 6
 #define SK_PLAN      9              // --reconcile --dry-run
+#define SC_READ                 451     // u8: 1 once the four settings files and metadata.json are read
 #define SC_JSONL_REFUSED        450     // u8: a change is made though `br` then doesn't write issues.jsonl: 1 it's outside, 2 for its name
 #define SC_JSONL_EXT            449     // u8: why `sync` doesn't take a file outside the tracker's folder (XJ_*), 0 if it does
 #define XJ_GIT                  1
@@ -5382,7 +5383,7 @@ TEXT
 RODATA
 // `br` never reads issues.jsonl while these start
 s_never_reads:
-    .byte CMD_INFO, CMD_WHERE, CMD_CONFIG_PATH, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_CONFIG_SET, CMD_HISTORY_LIST, CMD_HISTORY_DIFF, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, 255
+    .byte CMD_INFO, CMD_WHERE, CMD_CONFIG_PATH, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_CONFIG_SET, CMD_CONFIG_EDIT, CMD_HISTORY_LIST, CMD_HISTORY_DIFF, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, 255
 // .. and for these a folder of that name is no file
 s_no_file:
     .byte CMD_AUDIT_SUMMARY, CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_DELETE, 255
@@ -5394,7 +5395,7 @@ s_no_db_read:
     .byte CMD_INFO, CMD_WHERE, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_AUDIT_SUMMARY, CMD_AUDIT_LOG, CMD_GATE_LIST, CMD_LABEL_LIST, CMD_ORPHANS, CMD_STATS, CMD_STATUS, 255
 // these open beads.db to write, with --no-db, too
 s_locks_to_change:
-    .byte CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_SET, CMD_CONFIG_DELETE, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, CMD_EPIC_CLOSE_ELIGIBLE
+    .byte CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_SET, CMD_CONFIG_EDIT, CMD_CONFIG_DELETE, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, CMD_EPIC_CLOSE_ELIGIBLE
     .byte CMD_GATE_REPORT, CMD_CAPACITY_EXEMPT, CMD_CAPACITY_RENEW, CMD_CAPACITY_REVOKE, 255
 // .. and these only without it, though they change nothing
 s_look_first: .byte CMD_WHERE, CMD_INFO, CMD_CONFIG_GET, CMD_CONFIG_LIST, 255
@@ -5410,7 +5411,7 @@ s_prefix_two_locks:
     .byte CMD_CAPACITY_EXEMPT, CMD_CAPACITY_RENEW, CMD_CAPACITY_REVOKE, 255
 // these change something without opening the tracker as the others do
 s_quiet_writes:
-    .byte CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_SET, CMD_CONFIG_DELETE, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, 255
+    .byte CMD_AUDIT_RECORD, CMD_AUDIT_LABEL, CMD_AUDIT_COORDINATION, CMD_CONFIG_SET, CMD_CONFIG_EDIT, CMD_CONFIG_DELETE, CMD_HISTORY_PRUNE, CMD_HISTORY_RESTORE, 255
 s_sync_modes:                       // in the order of the SK_ numbers
     .asciz "--status"
     .asciz "--witness"
@@ -7525,6 +7526,20 @@ FN(setup_db_folder_gone)
     ret
 END(setup_db_folder_gone)
 
+// uint64_t setup_unreadable(void), behind a setup_open_fault that failed: 1 if `br` can't read the tracker's settings, and the kept error says why
+FN(setup_unreadable)
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbz x9, 9f
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w0, [x9, #SC_FOUND]
+    ldrb w9, [x9, #SC_READ]
+    bic w0, w0, w9
+    ret
+9:  mov x0, #0
+    ret
+END(setup_unreadable)
+
 // uint64_t setup_says_why(void), behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it
 FN(setup_says_why)
     ADDR x9, SYM(g_setup_cfg)
@@ -7611,6 +7626,13 @@ FN(setup_open_abroad)
     ldp x29, x30, [sp], #32
     ret
 END(setup_open_abroad)
+
+// uint64_t setup_no_fast_open(void): 1 if BR_DISABLE_READ_ONLY_FAST_OPEN is set, as the settings have it
+FN(setup_no_fast_open)
+    ADDR x9, SYM(g_setup_cfg)
+    ldrb w0, [x9, #SC_FAST_OPEN_DISABLED]
+    ret
+END(setup_no_fast_open)
 
 // int64_t setup_settings(SETUP *out): only the tracker's folder and the settings, for a command that looks at no file by itself (cmd_vcs.S).
 // SU_DB and SU_JSONL are the two names as metadata.json has them, the second one 0 if it has none. -> 0; 1 if the folder is there, but the
@@ -7701,6 +7723,201 @@ FN(setup_db_name)
     ret
 END(setup_db_name)
 
+BSS_SYM(g_env_odd, 8, 3)            // the first variable of the environment that isn't UTF-8, or 0
+BSS_SYM(g_env_words, 8, 3)          // 1 if the words of br's panic over it are known
+RODATA
+s_env_key: .asciz "57:\n"
+s_env_value: .asciz "83:\n"
+.p2align 2
+TEXT_LIT s_env_place, "/rustc/90850177249efe0321573c569aec5d12b257f8d6/library/std/src/env.rs:168:"
+TEXT_LIT s_env_unwrap, "called `Result::unwrap()` on an `Err` value: "
+TEXT
+
+// s_names_db(x0 = an entry of the environment) -> 1 if it is one that names the database
+.p2align 2
+s_names_db:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, env_bd_db
+    bl s_starts
+    cbnz x0, 1f
+    mov x0, x19
+    ADDR x1, env_bd_database
+    bl s_starts
+    cbnz x0, 1f
+    mov x0, x19
+    ADDR x1, env_beads_db
+    bl s_starts
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// s_env_refused(): this port ends here, and nobody has written anything yet. Doesn't return
+.p2align 2
+s_env_refused:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
+    bl SYM(command_ends)
+    ldp x29, x30, [sp], #16
+    ret
+
+// void env_dies(void): br has read the settings of its files and asks for the whole environment: it panics over the first variable that isn't UTF-8.
+// If there is none (env_unread has looked), nothing
+//   x19 the entry  x20 what isn't UTF-8 in it  x21 its length  x22 which of the two it is
+FN(env_dies)
+    ADDR x9, SYM(g_env_odd)
+    ldr x9, [x9]
+    cbnz x9, 1f
+    ret
+1:  stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48] STR
+    mov x19, x9
+    ADDR x9, SYM(g_env_words)
+    ldr x9, [x9]
+    cbnz x9, 11f
+    bl s_env_refused
+11:
+    mov x21, #1                     // a name isn't empty
+2:  ldrb w9, [x19, x21]
+    cmp w9, #'='
+    b.eq 3f
+    add x21, x21, #1
+    b 2b
+3:  mov x20, x19
+    mov x0, x20
+    mov x1, x21
+    bl SYM(k_utf8)
+    ADDR x22, s_env_key
+    cbz x0, 4f
+    add x20, x19, x21
+    add x20, x20, #1
+    mov x0, x20
+    bl s_c_len
+    mov x21, x0
+    ADDR x22, s_env_value
+4:  ADDR x0, s_env_place
+    mov x1, #s_env_place_len
+    bl SYM(out_bytes)
+    mov x0, x22
+    mov x1, #4
+    bl SYM(out_bytes)
+    ADDR x0, s_env_unwrap
+    mov x1, #s_env_unwrap_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    mov x1, x21
+    add x2, sp, #48
+    bl SYM(err_debug_quote)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x9, SYM(g_ctx)
+    ldp x0, x1, [x9, #CTX_OUT_PTR]
+    bl SYM(panic_out)
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(env_dies)
+
+// void env_unread(void): before a command begins: looks for a variable that isn't UTF-8. If br finds a tracker, it panics over it before any command does
+// anything; only `sync` looks at its options first. Without a tracker it is as if the variable weren't there, and so it is taken away
+//   x19 the environment  x20 its next entry  x21 where the next one that stays goes  x22 1 if one of them names the database
+FN(env_unread)
+    sub sp, sp, #(48 + SU_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_ENVP]
+    cbz x19, 8f
+    ldr x20, [x19]
+    cbz x20, 8f
+    mov x21, x20
+    mov x10, x19                    // the entries lie one behind the other: all of them at once
+1:  ldr x9, [x10], #8
+    cbz x9, 2f
+    cmp x9, x21
+    b.lo 4f
+    mov x21, x9
+    b 1b
+2:  mov x11, #0
+    sub x12, x21, x20
+    lsr x13, x12, #24
+    cbnz x13, 4f
+3:  cmp x12, #8
+    b.lo 31f
+    ldr x9, [x20], #8
+    orr x11, x11, x9
+    sub x12, x12, #8
+    b 3b
+31: cmp x20, x21                    // the last bytes before the last one, and that to its end
+    b.hs 33f
+    ldrb w9, [x20], #1
+    orr x11, x11, x9
+    b 31b
+33: ldrb w9, [x20], #1
+    orr x11, x11, x9
+    cbnz w9, 33b
+    mov x9, #0x8080808080808080
+    tst x11, x9
+    b.eq 8f
+4:  bl SYM(panic_worded)            // something there isn't ASCII
+    ADDR x9, SYM(g_env_words)
+    str x0, [x9]
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_ENVP]
+    mov x21, x19
+    mov x22, #0
+41: ldr x20, [x19], #8
+    cbz x20, 6f
+    mov x0, x20
+    bl s_utf8_len
+    tbz x0, #63, 43f
+    ldrb w9, [x20]
+    cbz w9, 43f
+    mov x10, #1
+42: ldrb w9, [x20, x10]
+    cbz w9, 43f                     // no variable: nobody sees it
+    add x10, x10, #1
+    cmp w9, #'='
+    b.ne 42b
+    ADDR x9, SYM(g_env_odd)
+    ldr x10, [x9]
+    cbnz x10, 5f
+    str x20, [x9]
+5:  mov x0, x20
+    bl s_names_db
+    orr x22, x22, x0
+    b 41b                           // br doesn't see it: out with it
+43: str x20, [x21], #8
+    b 41b
+6:  ADDR x9, SYM(g_env_odd)
+    ldr x9, [x9]
+    cbz x9, 8f
+    str xzr, [x21]
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.eq 7f
+    add x0, sp, #48                 // it ends there, if there is a tracker whose settings can be read
+    mov x1, #0
+    bl SYM(setup_settings_of)
+7:  cbz x22, 8f                     // but where there is none, br names the database in its error
+    bl s_env_refused
+8:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(48 + SU_SIZE)
+    ret
+END(env_unread)
+
 #define SO_FRAME (448 + STAT_STRUCT)
 s_setup_open_impl:
     sub sp, sp, #SO_FRAME
@@ -7787,7 +8004,7 @@ s_setup_open_impl:
     cbz x22, .su_after_env
     mov x0, x22
     bl s_utf8_len
-    tbnz x0, #63, .su_fail          // non-UTF-8 env var -> NOT_MINE (br exits 7)
+    tbnz x0, #63, .su_env_loop      // no variable (env_unread)
     mov x23, x0                     // entry_len
 
     // Check FSQLITE_* (capture FSQLITE_TRUSTED_UNIX_DATABASE / _GID for file_setup_fault; reject any other)
@@ -8469,13 +8686,13 @@ s_setup_open_impl:
     cbnz w9, .su_fail
     ldr x9, [x20, #SC_ENV_BEADS_DIR]
     cbnz x9, .su_fail
-    ldr x9, [x20, #SC_ENV_BD_DB]
-    cbnz x9, .su_fail
-    ldr x9, [x20, #SC_ENV_BD_DATABASE]
-    cbnz x9, .su_fail
-    ldr x9, [x20, #SC_ENV_BEADS_DB]
-    cbnz x9, .su_fail
-    b .su_fault_not_init
+    mov x0, x20
+    bl s_env_db
+    cbz x0, .su_fault_not_init
+    mov x21, x0
+    bl s_c_len
+    mov x22, x0
+    b .su_fault_ext_no_ws
 
 .su_w_follow:
     ldp x0, x1, [sp, #112]
@@ -8563,6 +8780,7 @@ s_setup_open_impl:
     tbnz x0, #63, .su_maybe_io_fault
 
     // 5d. Env layer (BD_* + 4 BEADS_* aliases)
+    bl SYM(env_dies)
     bl s_load_env_layer
 
     // 5e. Parse <SU_DIR>/metadata.json: br reads it when it has all the settings, so an error in a config.yaml comes first
@@ -8604,6 +8822,8 @@ s_setup_open_impl:
     b .su_fail
 
 .su_meta_done:
+    mov w9, #1
+    strb w9, [x20, #SC_READ]
     // 5f. Resolve typed settings from g_setup_cfg
     // no_db
     mov x0, x20
@@ -9218,6 +9438,8 @@ s_setup_open_impl:
     cmp x0, #CMD_INFO
     b.eq 1f
     cmp x0, #CMD_CONFIG_SET         // these never look at it
+    b.eq 1f
+    cmp x0, #CMD_CONFIG_EDIT
     b.eq 1f
     cmp x0, #CMD_CONFIG_DELETE
     b.eq 1f
@@ -10456,6 +10678,8 @@ s_setup_open_impl:
     b.eq 1f
     cmp x21, #CMD_CONFIG_SET
     b.eq 1f
+    cmp x21, #CMD_CONFIG_EDIT
+    b.eq 1f
     cmp x21, #CMD_CONFIG_DELETE
     b.eq 1f
     cmp x21, #CMD_INFO
@@ -10811,7 +11035,9 @@ s_setup_open_impl:
 
 .su_fault_ext_no_ws:
     // External CLI --db PATH (no .beads component) and upward walk reached root without finding .beads:
-    // NOT_INITIALIZED (status 2) with wrapper_context (v0.7.6:src/config/mod.rs:614-620).
+    // NOT_INITIALIZED (status 2) with wrapper_context (v0.7.6:src/config/mod.rs:614-620). x21: the path that --db or a variable names, x22 its length
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     mov x0, x21
@@ -10925,6 +11151,8 @@ s_setup_open_impl:
     b.eq 5f
     cmp x21, #CMD_CONFIG_SET
     b.eq 5f
+    cmp x21, #CMD_CONFIG_EDIT
+    b.eq 5f
     cmp x21, #CMD_CONFIG_DELETE
     b.eq 5f
     cmp x21, #CMD_HISTORY_PRUNE
@@ -10993,6 +11221,8 @@ s_setup_open_impl:
     b .su_ok
 
 .su_fault_not_there:                // WHO not found or not a .beads directory: [sp, #112]
+    mov w9, #1
+    strb w9, [x20, #SC_SAYS_WHY]
     ldrb w9, [x20, #SC_EMIT_FAULT]
     cbz w9, .su_fail
     ldp x0, x1, [x20, #SC_WHO]
@@ -11885,6 +12115,26 @@ FN(setup_no_auto_flush)
     ldrb w0, [x1, #SC_NO_AUTO_FLUSH]
     ret
 END(setup_no_auto_flush)
+
+// uint64_t opens_twice(void): 1 if `br` has the line's database open twice while it writes: it opens it for the import before the command or the export behind it, and once
+// more for the command. Without both it is open only once, and then it can make it anew
+FN(opens_twice)
+    ADDR x1, SYM(g_setup_cfg)
+    ldrb w0, [x1, #SC_NO_AUTO_FLUSH]
+    cbz w0, 8f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 1f
+    bl SYM(setup_no_auto_import)
+1:  cmp x0, #0
+    cset x0, eq
+    ldp x29, x30, [sp], #16
+    ret
+8:  mov x0, #1
+    ret
+END(opens_twice)
 
 FN(setup_history_enabled)
     ADDR x1, SYM(g_setup_cfg)

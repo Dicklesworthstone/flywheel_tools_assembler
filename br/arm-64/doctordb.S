@@ -3231,8 +3231,8 @@ ddb_put_unable:
     ldp x29, x30, [sp], #48
     ret
 
-// ddb_put_own_folder(x0 = SBUF *) -> 0 or NOT_MINE: a folder that br makes for a copy, in the one that TMPDIR names: .tmp and six letters or digits by chance
-ddb_put_own_folder:
+// int64_t own_folder(SBUF *) -> 0 or NOT_MINE: a folder that br makes for a copy, in the one that TMPDIR names: .tmp and six letters or digits by chance
+FN(own_folder)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -3287,6 +3287,7 @@ ddb_put_own_folder:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
+END(own_folder)
 
 // ddb_copy_refused(x0 = const STR *db, x1 = DVEC *checks) -> 0 or NOT_MINE. db.open: br's copy lies in a folder of its own in the one for such files, .tmp and six
 // letters or digits by chance
@@ -3302,7 +3303,7 @@ ddb_copy_refused:
     mov x1, #512
     bl SYM(doc_sb_init)
     add x0, sp, #48
-    bl ddb_put_own_folder
+    bl SYM(own_folder)
     cbnz x0, 97f
     ldp x9, x10, [x19]              // the name behind the last /, and it
     mov x11, x10
@@ -4444,7 +4445,7 @@ FN(ddb_sync_merge_pending)
     ADDR x1, ddb_smp_changed
     bl SYM(doc_sb_put_c)
     add x0, sp, #64
-    bl ddb_put_own_folder
+    bl SYM(own_folder)
     cbnz x0, 99f
     add x0, sp, #64
     ADDR x1, ddb_snapshot_wal
@@ -5483,6 +5484,37 @@ ddb_copy_unsound:
 9:  ldp x29, x30, [sp], #32
     ret
 
+// int64_t copy_index_fault(const STR *db): 1 if the engine finds a fault in the rows and indexes of this database, whose WAL has lost its index: it looks for one before it
+// opens such a copy for the first time. 0 if it finds none, NOT_MINE if that can't be told here
+FN(copy_index_fault)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32]: the DDB  [sp, #48]: STR
+    ldr x0, [x0]
+    ADDR x9, SYM(g_ddb_lost_ok)
+    ldr x19, [x9]
+    mov x10, #1
+    str x10, [x9]
+    add x1, sp, #32
+    bl SYM(ddb_open_walk)
+    ADDR x9, SYM(g_ddb_lost_ok)
+    str x19, [x9]
+    cbnz x0, 8f
+    ldr x0, [sp, #32]
+    ldr x9, [x0, #(DDB_SAYS + 8)]
+    cbnz x9, 8f                     // it can't read the schema
+    add x1, sp, #48
+    bl SYM(index_check)
+    cmp x0, #2                      // only sqlite3 finds something
+    csel x0, xzr, x0, eq
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(copy_index_fault)
+
 // ddb_check_ro_open_obs(x0=db_path STR *, x1=live_inspectable, x2=ddb, x3=checks) -> 0 or NOT_MINE
 #define ROO_FRAME (144 + STAT_STRUCT)
 ddb_check_ro_open_obs:
@@ -5596,7 +5628,7 @@ ddb_check_ro_open_obs:
     ADDR x1, ddb_ro_changed
     bl SYM(doc_sb_put_c)
     add x0, sp, #72
-    bl ddb_put_own_folder
+    bl SYM(own_folder)
     cbnz x0, 99f
     add x0, sp, #72
     ADDR x1, ddb_snapshot_wal

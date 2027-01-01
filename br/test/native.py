@@ -11,7 +11,8 @@ native   the same status and standard output as br's
 missing  not ported yet: a gap, and work left to do
 touched  of the missing ones, those where the port gave up only after it had written, made or renamed something (locks aside). A bug, always.
          Counted where `find` is GNU's and ORACLE_WS is set, else null
-WRONG    it answered, and otherwise than br, or a signal ended it, whatever the golden says. A bug, always
+WRONG    it answered, and otherwise than br, or a signal ended it, whatever the golden says. A bug, always. Only where br panics the port has to
+         end by the same signal, with the same words: that is compared as any other error
 machine  the golden names the machine that it was recorded on (x86_64-unknown-linux-gnu), and the port, built for another one, names its own.
          But for that name, and the width of the blanks and lines around it, both are the same. Not compared with a br of that machine
 no_db    beads_rattle's oracle ran br with --no-db where `ready` or `blocked` is the first word, and the case doesn't say so. The port is asked
@@ -47,6 +48,8 @@ import termios
 import time
 import types
 from concurrent.futures import ProcessPoolExecutor
+
+_PANIC = re.compile(rb"\nthread 'main' \(\d+\) panicked at [/\w.-]+\.rs:\d+:\d+:\n.+\nnote: run with `RUST_BACKTRACE=1`[^\n]*\n\Z", re.S)
 
 
 def command_of(arguments):
@@ -225,7 +228,10 @@ def _init_worker(port_dir, skill_dir, program_str, runner_str, place_of_cases):
                 raise _CaseTimeout()
             run = subprocess.CompletedProcess(command, proc.returncode, out, err)
         rc = run.returncode
-        if rc < 0 or rc >= 126:
+        if rc == -signal.SIGABRT and _PANIC.match(run.stderr or b""):
+            # An error like any other: br panics there, too, or the golden says otherwise. No crash of this program says these words
+            run = subprocess.CompletedProcess(command, 7, run.stdout, run.stderr)
+        elif rc < 0 or rc >= 126:
             state["died"] = rc if rc >= 0 else 128 - rc
         elif rc == 97:
             snap_after = _snapshot(root) if root else None

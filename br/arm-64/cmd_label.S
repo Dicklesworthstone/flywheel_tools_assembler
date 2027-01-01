@@ -1320,6 +1320,23 @@ lbl_change_cb:
     mov x24, x0                     // WISH *wish (zeroed)
     str x24, [x19, #WC_CH_WISH]
 
+    ldr x25, [x20, #LC_STEPS]       // `br` changes one issue after the other, and names the one where that fails: the first
+    ldr x26, [x20, #LC_NSTEPS]
+    ADDR x28, SYM(g_write_issue)
+    stp xzr, xzr, [x28]
+455: cbz x26, 458f
+    ldr x9, [x25, #ST_CHANGED]
+    cbnz x9, 456f
+    add x25, x25, #ST_SIZE
+    sub x26, x26, #1
+    b 455b
+456: ldr x9, [x25, #ST_UNIQ_IDX]
+    mov x10, #UQ_SIZE
+    madd x9, x9, x10, x21
+    ldr x9, [x9, #UQ_AFTER]
+    ldp x10, x11, [x9, #I_ID]
+    stp x10, x11, [x28]
+458:
     mov x25, #0
 46: cmp x25, x22
     b.hs 48f

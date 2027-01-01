@@ -3824,7 +3824,7 @@ rw_load_rels:
     mov w2, #1
     bl SYM(root_check)
     cbz x0, 151f
-    stp xzr, xzr, [x22, #RO_LIST]
+137: stp xzr, xzr, [x22, #RO_LIST]
     str xzr, [x22, #(RO_LIST + V_CAP)]
     mov x0, x19
     ldr w1, [x19, #DB_ROOT_COMMENTS]
@@ -3850,7 +3850,22 @@ rw_load_rels:
     ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
     bl SYM(damage_openread_err)
     b 9f
-151: mov x0, x22
+151: mov x0, x19
+    mov x1, #DB_ROOT_COMMENTS
+    mov x2, #DB_ROOT_IDX_COMMENTS_ISSUE
+    bl SYM(index_gap)
+    cbz x0, 1515f
+    bl SYM(line_cmd_id)             // entries are missing. `br` reads the table, and only `show` first asks the index whether the issue has any
+    cmp x0, #CMD_SHOW
+    b.ne 137b
+    mov x0, x22
+    ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
+    ADDR x2, rw_has_row
+    bl rw_seek
+    cbz x0, 8f
+    tbz x0, #63, 137b
+    b 9f
+1515: mov x0, x22
     ldr w1, [x19, #DB_ROOT_IDX_COMMENTS_ISSUE]
     ADDR x2, rw_one_comment
     bl rw_seek

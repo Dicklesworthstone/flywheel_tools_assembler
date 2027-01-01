@@ -1718,6 +1718,26 @@ tb_scan_issue_id_cb:
     ldp x29, x30, [sp], #80
     ret
 
+// int64_t issue_row_of(const DB *db, const STR *id): how many rows of `issues` have this very id, without any index; or NOT_MINE
+FN(issue_row_of)
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    // [sp, #16]: what the callback wants
+    ldp x9, x10, [x1]
+    stp x9, x10, [sp, #16]
+    stp xzr, xzr, [sp, #32]
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    ADDR x2, tb_scan_issue_id_cb
+    add x3, sp, #16
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldr x0, [sp, #40]
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x29, x30, [sp], #48
+    ret
+END(issue_row_of)
+
 // Callback for tb_find_one_text: ctx = { int64_t rowid, uint64_t count, uint64_t ncols_expected }
 tb_find_one_cb:
     stp x29, x30, [sp, #-112]!
@@ -6923,7 +6943,9 @@ FN(change_comment)
 
     // Seek and decode existing issues row (pre-check mutable before any write)
     // If tree_seek returns 1 (NotFound on out-of-order leaf), br's ensure_issue_mutable sees None (not tombstone)
-    // and UPDATE issues SET updated_at=? updates 0 rows; return 1 to tell ca_apply to preserve updated_at.
+    // and UPDATE issues SET updated_at=? updates 0 rows; return 1 to tell ca_apply to preserve updated_at. The same where the index of the ids is hurt.
+    bl SYM(hurt_ids)
+    cbnz x0, 25f
     add x0, x23, #TC_VIEW
     ldr w1, [x23, #(TC_ROOTS + TR_ISSUES)]
     mov x2, x24

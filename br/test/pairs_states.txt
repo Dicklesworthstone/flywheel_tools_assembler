@@ -62,6 +62,22 @@
 @empty --put '.beads/redirect=  '
 @chain10 --put '.beads/redirect=../h1/.beads' --put 'h1/.beads/redirect=../../h2/.beads' --put 'h2/.beads/redirect=../../h3/.beads' --put 'h3/.beads/redirect=../../h4/.beads' --put 'h4/.beads/redirect=../../h5/.beads' --put 'h5/.beads/redirect=../../h6/.beads' --put 'h6/.beads/redirect=../../h7/.beads' --put 'h7/.beads/redirect=../../h8/.beads' --put 'h8/.beads/redirect=../../h9/.beads' --put 'h9/.beads/redirect=../../h10/.beads' --put 'h10/.beads/issues.jsonl='
 @chain11 --put '.beads/redirect=../h1/.beads' --put 'h1/.beads/redirect=../../h2/.beads' --put 'h2/.beads/redirect=../../h3/.beads' --put 'h3/.beads/redirect=../../h4/.beads' --put 'h4/.beads/redirect=../../h5/.beads' --put 'h5/.beads/redirect=../../h6/.beads' --put 'h6/.beads/redirect=../../h7/.beads' --put 'h7/.beads/redirect=../../h8/.beads' --put 'h8/.beads/redirect=../../h9/.beads' --put 'h9/.beads/redirect=../../h10/.beads' --put 'h10/.beads/redirect=../../h11/.beads' --put 'h11/.beads/issues.jsonl='
+@markgone --db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-gone','2026-01-02T03:04:05Z')"
+@marktwo --db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-gone','2026-01-02T03:04:05Z'),('zz-1','2026-01-02T03:04:05Z')"
+@markodd --db --sql "insert into dirty_issues(issue_id,marked_at) values('','2026-01-02T03:04:05Z')"
+@markwisp --db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-wisp-1','2026-01-02T03:04:05Z')"
+@markback --db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-gone','2026-01-02T03:04:05Z')" --later-add '{"id":"zz-gone","title":"Back again","created_at":"2025-03-01T10:00:00Z","updated_at":"2025-03-01T10:00:00Z"}'
+@markline --db --sql "delete from issues where id='zz-3'; delete from labels where issue_id='zz-3'; delete from dependencies where issue_id='zz-3' or depends_on_id='zz-3'; insert into dirty_issues(issue_id,marked_at) values('zz-3','2026-01-02T03:04:05Z')"
+@markneed --db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-gone','2026-01-02T03:04:05Z'); insert or replace into metadata(key,value) values('needs_flush','true')"
+@marksame --db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-1','2026-01-02T03:04:05Z')"
+@cutwritten --db --br "update zz-2 --title Second" --after --cut .beads/beads.db=4096
+@emptylog --db --lost "update issues set title='V'"
+@emptylogown --db --lost "update issues set title='V'" --index own
+@emptylognone --db --lost "update issues set title='V'" --index none
+@nodbnolog --put .beads/beads.db=nothing
+@nodbnamed --db --put .beads/e.db=nothing
+@nodbnolines --no-jsonl --put .beads/beads.db=nothing
+@nodblonger --put '.beads/beads.db=nothing nothing nothing nothing nothing nothing nothing nothing nothing nothing nothing nothing nothing nothing'
 
 # a database in an odd state, each with many commands
 @depcycle -- list
@@ -6668,18 +6684,18 @@
 --env BD_DB=other/x.db -- init --force
 --env BD_DB=other/x.db -- config list
 --env BD_DB=other/x.db -- config get issue_prefix
---db --env BD_DB=other/x.db -- init
---db --env BD_DB=other/x.db -- init --force
---db --env BD_DB=other/x.db -- config list
---db --env BD_DB=other/x.db -- config get issue_prefix
+--db --after --env BD_DB=other/x.db -- init
+--db --after --env BD_DB=other/x.db -- init --force
+--db --after --env BD_DB=other/x.db -- config list
+--db --after --env BD_DB=other/x.db -- config get issue_prefix
 --mode other=755 --env BD_DB=other/x.db -- init
 --mode other=755 --env BD_DB=other/x.db -- init --force
 --mode other=755 --env BD_DB=other/x.db -- config list
 --mode other=755 --env BD_DB=other/x.db -- config get issue_prefix
---db --mode other=755 --env BD_DB=other/x.db -- init
---db --mode other=755 --env BD_DB=other/x.db -- init --force
---db --mode other=755 --env BD_DB=other/x.db -- config list
---db --mode other=755 --env BD_DB=other/x.db -- config get issue_prefix
+--db --mode other=755 --after --env BD_DB=other/x.db -- init
+--db --mode other=755 --after --env BD_DB=other/x.db -- init --force
+--db --mode other=755 --after --env BD_DB=other/x.db -- config list
+--db --mode other=755 --after --env BD_DB=other/x.db -- config get issue_prefix
 --env BD_DATABASE=other/x.db -- init
 --env BD_DATABASE=other/x.db -- init --force
 --env BD_DATABASE=other/x.db -- config list
@@ -6700,18 +6716,18 @@
 --put '.beads/config.yaml=db: other/x.db' -- init --force
 --put '.beads/config.yaml=db: other/x.db' -- config list
 --put '.beads/config.yaml=db: other/x.db' -- config get issue_prefix
---db --put '.beads/config.yaml=db: other/x.db' -- init
---db --put '.beads/config.yaml=db: other/x.db' -- init --force
---db --put '.beads/config.yaml=db: other/x.db' -- config list
---db --put '.beads/config.yaml=db: other/x.db' -- config get issue_prefix
+--db --after --put '.beads/config.yaml=db: other/x.db' -- init
+--db --after --put '.beads/config.yaml=db: other/x.db' -- init --force
+--db --after --put '.beads/config.yaml=db: other/x.db' -- config list
+--db --after --put '.beads/config.yaml=db: other/x.db' -- config get issue_prefix
 --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- init
 --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- init --force
 --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- config list
 --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- config get issue_prefix
---db --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- init
---db --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- init --force
---db --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- config list
---db --mode other=755 --put '.beads/config.yaml=db: other/x.db' -- config get issue_prefix
+--db --mode other=755 --after --put '.beads/config.yaml=db: other/x.db' -- init
+--db --mode other=755 --after --put '.beads/config.yaml=db: other/x.db' -- init --force
+--db --mode other=755 --after --put '.beads/config.yaml=db: other/x.db' -- config list
+--db --mode other=755 --after --put '.beads/config.yaml=db: other/x.db' -- config get issue_prefix
 --put 'other/.beads/config.yaml=issue_prefix: oo' --env BEADS_DIR=HERE/other/.beads -- init
 --put 'other/.beads/config.yaml=issue_prefix: oo' --env BEADS_DIR=HERE/other/.beads -- init --force
 --put 'other/.beads/config.yaml=issue_prefix: oo' --env BEADS_DIR=HERE/other/.beads -- config list
@@ -6724,10 +6740,10 @@
 --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- init --force
 --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- config list
 --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- config get issue_prefix
---db --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- init
---db --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- init --force
---db --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- config list
---db --put 'other/.beads/config.yaml=issue_prefix: oo' --env BD_DB=other/.beads/x.db -- config get issue_prefix
+--db --put 'other/.beads/config.yaml=issue_prefix: oo' --after --env BD_DB=other/.beads/x.db -- init
+--db --put 'other/.beads/config.yaml=issue_prefix: oo' --after --env BD_DB=other/.beads/x.db -- init --force
+--db --put 'other/.beads/config.yaml=issue_prefix: oo' --after --env BD_DB=other/.beads/x.db -- config list
+--db --put 'other/.beads/config.yaml=issue_prefix: oo' --after --env BD_DB=other/.beads/x.db -- config get issue_prefix
 --put '.beads/metadata.json={"database":"alt.db"}' -- init
 --put '.beads/metadata.json={"database":"alt.db"}' -- init --force
 --put '.beads/metadata.json={"database":"alt.db"}' -- config list
@@ -9532,3 +9548,647 @@
 --db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- count
 --db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- update zz-1 --title New --no-auto-flush
 --db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"../a/b/c/y.jsonl"}\n' -- create New --no-db
+# a mark in dirty_issues whose issue is gone, or that changes nothing
+@markgone -- sync --flush-only
+@markgone -- sync --flush-only --json
+@markgone -- sync --flush-only --force
+@markgone -- sync --flush-only --force --json
+@markgone -- sync --flush-only --no-db
+@markgone -- sync --flush-only --quiet
+@markgone -- sync --status
+@markgone -- sync --status --json
+@markgone -- update zz-1 --title New
+@markgone -- update zz-1 --title New --json
+@markgone -- close zz-1
+@markgone -- create New
+@markgone -- label add zz-1 x
+@markgone -- comments add zz-1 hi
+@markgone -- delete zz-2 --force
+@markgone -- dep add zz-1 zz-3
+@markgone -- list
+@markgone -- stats
+@markgone -- sync --merge
+@markgone -- sync --import-only
+@markgone -- sync --import-only --force
+@markgone -- sync --rebuild
+@markgone -- sync --reconcile
+@markgone -- doctor
+@marktwo -- sync --flush-only
+@marktwo -- sync --flush-only --json
+@marktwo -- update zz-1 --title New
+@marktwo -- sync --merge
+@markodd -- sync --flush-only
+@markodd -- update zz-1 --title New
+@markwisp -- sync --flush-only
+@markwisp -- update zz-1 --title New
+@markgone -- sync --flush-only + sync --flush-only + update zz-1 --title New + sync --status --json
+@markback -- update zz-1 --title New
+@markback -- update zz-1 --title New --no-auto-import
+@markback -- sync --flush-only
+@markback -- sync --import-only
+@markback -- list
+@markline -- update zz-1 --title New
+@markline -- close zz-1
+@markline -- create New
+@markline -- sync --flush-only
+@markline -- sync --flush-only --force
+@markline -- list
+@markneed -- update zz-1 --title New
+@markneed -- create New
+@markneed -- close zz-1 --json
+@markneed -- sync --flush-only
+@markgone --no-jsonl -- update zz-1 --title New
+@markgone --no-jsonl -- sync --flush-only
+@markgone -- sync --flush-only --manifest
+@markgone -- sync --flush-only --robot
+@markgone -- update zz-1 --title 'First thing'
+@markgone -- update zz-9 --title New
+@markgone -- close zz-1 + close zz-2 + sync --status --json
+@markgone -- delete zz-2 --hard --force
+@markgone -- label remove zz-1 ui
+@markgone -- q New
+@markgone -- reopen zz-1
+@markgone -- defer zz-1 --until 2027-01-01
+@markgone -- update zz-1 --title New --no-auto-flush + sync --flush-only
+@markgone -- config set foo bar
+@markgone -- epic close-eligible
+@markgone -- create Eph --ephemeral
+--db --br "update zz-2 --title Waits --no-auto-flush" -- update zz-1 --title "First thing"
+--db --br "update zz-2 --title Waits --no-auto-flush" -- update zz-1 --priority 1
+--db --br "update zz-2 --title Waits --no-auto-flush" -- update zz-1 --status open --json
+--db --br "update zz-2 --title Waits --no-auto-flush" -- update zz-1 --add-label ui
+--db --br "update zz-1 --title Waits --no-auto-flush" -- update zz-1 --title Waits
+--db --br "create Waits --no-auto-flush" -- update zz-1 --title "First thing"
+--db --br "update zz-2 --title Waits --no-auto-flush" --br "update zz-2 --title 'Second thing' --no-auto-flush" -- update zz-1 --title "First thing"
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-2','2026-01-02T03:04:05Z')" -- update zz-1 --title "First thing"
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-2','2026-01-02T03:04:05Z')" -- update zz-1 --title New
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-1','2026-01-02T03:04:05Z')" -- update zz-1 --title "First thing"
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-2','2026-01-02T03:04:05Z')" -- label add zz-1 ui
+--db --sql "insert into dirty_issues(issue_id,marked_at) values('zz-2','2026-01-02T03:04:05Z')" -- close zz-3
+@marksame -- update zz-1 --status open
+@marksame -- update zz-1 --status open --json
+@marksame -- update zz-1 --title T
+@marksame -- update zz-1 --priority 2
+@marksame -- update zz-2 --status open
+@marksame -- list
+@marksame -- update zz-1 --status in_progress
+# a beads.db that is cut off
+--db --after --cut .beads/beads.db=4096 -- list --json
+--db --after --cut .beads/beads.db=4096 --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- list --json
+--db --after --cut .beads/beads.db=100 -- list --json
+--db --after --cut .beads/beads.db=6000 -- list --json
+--db --after --cut .beads/beads.db=163840 -- list --json
+--db --after --cut .beads/beads.db=4096 -- update zz-1 --title New --json
+--db --after --cut .beads/beads.db=163840 -- update zz-1 --title New --json
+--db --after --cut .beads/beads.db=4096 --gone .beads/beads.db-wal-cert -- list --json
+--db --after --cut .beads/beads.db=4096 --gone .beads/beads.db-wal --gone .beads/beads.db-shm --gone .beads/beads.db-wal-cert -- list --json
+--db --after --cut .beads/beads.db=4096 --gone .beads/beads.db-wal --gone .beads/beads.db-shm --gone .beads/beads.db-wal-cert --gone .beads/beads.db-fsqlite-ns-gate --gone .beads/beads.db-fsqlite-ns-use -- list --json
+--db --after --cut .beads/beads.db=4096 --gone .beads/beads.db.fsqlite-migration-state -- list --json
+--db --after --cut .beads/beads.db=4096 --gone .beads/beads.db-fsqlite-ns-gate --gone .beads/beads.db-fsqlite-ns-use -- list --json
+@cutwritten -- list --json
+@cutwritten --gone .beads/beads.db-wal-cert-head -- list --json
+@cutwritten --gone .beads/beads.db-wal-cert -- list --json
+@cutwritten --gone .beads/beads.db-wal-cert --gone .beads/beads.db-wal-cert-head -- list --json
+@cutwritten --gone .beads/beads.db-shm -- list --json
+@cutwritten --gone .beads/beads.db-wal -- list --json
+@cutwritten --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- list --json
+@cutwritten --gone .beads/beads.db-fsqlite-ns-use -- list --json
+@cutwritten --gone .beads/beads.db-fsqlite-ns-gate -- list --json
+@cutwritten --gone .beads/beads.db.fsqlite-migration-state -- list --json
+@cutwritten -- update zz-1 --title New --json
+@cutwritten -- comments add zz-1 hi --json
+@cutwritten --gone .beads/beads.db-wal-cert-head -- comments add zz-1 hi --json
+# init beside an emptied beads.db or a text, whose log still has what is committed
+@emptylog --after --put .beads/beads.db= -- init --force
+@emptylog --after --put .beads/beads.db= -- init --force --json
+@emptylog --after --put .beads/beads.db= -- init
+@emptylog --after --put '.beads/beads.db=no database\n' -- init --force
+@emptylog --after --put '.beads/beads.db=no database\n' -- init --force --json
+@emptylog --after --put '.beads/beads.db=no database\n' -- init
+@emptylogown --after --put .beads/beads.db= -- init --force
+@emptylogown --after --put .beads/beads.db= -- init --force --json
+@emptylogown --after --put .beads/beads.db= -- init
+@emptylogown --after --put '.beads/beads.db=no database\n' -- init --force
+@emptylogown --after --put '.beads/beads.db=no database\n' -- init --force --json
+@emptylogown --after --put '.beads/beads.db=no database\n' -- init
+@emptylognone --after --put .beads/beads.db= -- init --force
+@emptylognone --after --put .beads/beads.db= -- init --force --json
+@emptylognone --after --put .beads/beads.db= -- init
+@emptylognone --after --put '.beads/beads.db=no database\n' -- init --force
+@emptylognone --after --put '.beads/beads.db=no database\n' -- init --force --json
+@emptylognone --after --put '.beads/beads.db=no database\n' -- init
+# sync --reconcile beside a beads.db that is no database, without a log
+@nodbnolog -- sync --reconcile --dry-run --json
+@nodbnolog -- sync --reconcile --dry-run
+@nodbnolog -- sync --reconcile --dry-run --quiet
+@nodbnolog -- sync --reconcile --dry-run --no-db
+@nodbnolog -- sync --reconcile --json
+@nodbnolog -- sync --reconcile
+@nodbnolog -- sync --reconcile-additive --dry-run --json
+@nodbnolog -- sync --reconcile-additive --json
+@nodbnolog -- sync --merge --dry-run
+@nodbnolog -- sync --merge --json
+@nodbnolog -- sync --status
+@nodbnolog -- --lock-timeout 1 sync --reconcile --dry-run --json
+@nodbnamed -- --db .beads/e.db sync --reconcile --dry-run --json
+@nodbnamed -- --db .beads/e.db sync --reconcile --dry-run
+@nodbnamed -- --db .beads/e.db sync --reconcile --dry-run --quiet
+@nodbnamed -- --db .beads/e.db sync --reconcile
+@nodbnolines -- sync --reconcile --dry-run --json
+@nodbnolines -- sync --reconcile --dry-run
+@nodbnolines -- sync --reconcile --json
+@nodblonger -- sync --reconcile --dry-run --json
+@nodblonger -- sync --reconcile --dry-run
+@nodblonger -- sync --reconcile
+# the table issues without some of its columns, as an older br or another program leaves it
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- list --json
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- update zz-1 --title New
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- sync --status
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- sync --flush-only
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- create Another
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- comments add zz-1 hi
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- close zz-1 --reason done
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- show zz-1
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- ready --json
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- label add zz-1 x
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- stats
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- --no-auto-import list
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- sync --import-only
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- sync --reconcile
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- delete zz-2 --force
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- count
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- info
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- where
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- config list
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- list --no-db
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- doctor --quick
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- audit log zz-1
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- dep add zz-2 zz-1
+--db --sql 'drop index idx_issues_pinned; drop index idx_issues_ready; alter table issues drop column pinned' -- sync --import-only --force
+--db --sql 'alter table issues drop column sender' -- list --json
+--db --sql 'alter table issues drop column sender' -- update zz-1 --title New
+--db --sql 'alter table issues drop column sender' -- sync --status
+--db --sql 'alter table issues drop column sender' -- sync --flush-only
+--db --sql 'alter table issues drop column sender' -- create Another
+--db --sql 'alter table issues drop column sender' -- comments add zz-1 hi
+--db --sql 'alter table issues drop column agent_context; alter table issues drop column prerequisites' -- list --json
+--db --sql 'alter table issues drop column agent_context; alter table issues drop column prerequisites' -- update zz-1 --title New
+--db --sql 'alter table issues drop column agent_context; alter table issues drop column prerequisites' -- sync --status
+--db --sql 'alter table issues drop column agent_context; alter table issues drop column prerequisites' -- sync --flush-only
+--db --sql 'alter table issues drop column agent_context; alter table issues drop column prerequisites' -- create Another
+--db --sql 'alter table issues drop column agent_context; alter table issues drop column prerequisites' -- comments add zz-1 hi
+--db --sql 'drop index idx_issues_content_hash; alter table issues drop column content_hash' -- list --json
+--db --sql 'drop index idx_issues_content_hash; alter table issues drop column content_hash' -- update zz-1 --title New
+--db --sql 'drop index idx_issues_content_hash; alter table issues drop column content_hash' -- sync --status
+--db --sql 'drop index idx_issues_content_hash; alter table issues drop column content_hash' -- sync --flush-only
+--db --sql 'drop index idx_issues_content_hash; alter table issues drop column content_hash' -- create Another
+--db --sql 'drop index idx_issues_content_hash; alter table issues drop column content_hash' -- comments add zz-1 hi
+--db --sql 'alter table issues add column more text; update issues set more = id' -- list --json
+--db --sql 'alter table issues add column more text; update issues set more = id' -- update zz-1 --title New
+--db --sql 'alter table issues add column more text; update issues set more = id' -- sync --status
+--db --sql 'alter table issues add column more text; update issues set more = id' -- sync --flush-only
+--db --sql 'alter table issues add column more text; update issues set more = id' -- create Another
+--db --sql 'alter table issues add column more text; update issues set more = id' -- comments add zz-1 hi
+--db --sql 'alter table issues add column more text; update issues set more = id' -- close zz-1 --reason done
+--db --sql 'alter table issues add column more text; update issues set more = id' -- show zz-1
+--db --sql 'alter table issues add column more text; update issues set more = id' -- ready --json
+--db --sql 'alter table issues add column more text; update issues set more = id' -- label add zz-1 x
+--db --sql 'alter table issues add column more text; update issues set more = id' -- stats
+--db --sql 'alter table issues add column more text; update issues set more = id' -- --no-auto-import list
+--db --sql 'alter table issues add column more text; update issues set more = id' -- sync --import-only
+--db --sql 'alter table issues add column more text; update issues set more = id' -- sync --reconcile
+--db --sql 'alter table issues add column more text; update issues set more = id' -- delete zz-2 --force
+--db --sql 'alter table issues add column more text; update issues set more = id' -- count
+--db --sql 'alter table issues add column more text; update issues set more = id' -- info
+--db --sql 'alter table issues add column more text; update issues set more = id' -- where
+--db --sql 'alter table issues add column more text; update issues set more = id' -- config list
+--db --sql 'alter table issues add column more text; update issues set more = id' -- list --no-db
+--db --sql 'alter table issues add column more text; update issues set more = id' -- doctor --quick
+--db --sql 'alter table issues add column more text; update issues set more = id' -- audit log zz-1
+--db --sql 'alter table issues add column more text; update issues set more = id' -- dep add zz-2 zz-1
+--db --sql 'alter table issues add column more text; update issues set more = id' -- sync --import-only --force
+--db --sql 'alter table issues add column more text default '"'"'x'"'"'' -- list --json
+--db --sql 'alter table issues add column more text default '"'"'x'"'"'' -- update zz-1 --title New
+--db --sql 'alter table issues add column more text default '"'"'x'"'"'' -- sync --status
+--db --sql 'alter table issues add column more text default '"'"'x'"'"'' -- sync --flush-only
+--db --sql 'alter table issues add column more text default '"'"'x'"'"'' -- create Another
+--db --sql 'alter table issues add column more text default '"'"'x'"'"'' -- comments add zz-1 hi
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- list --json
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- update zz-1 --title New
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- sync --status
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- sync --flush-only
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- create Another
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- comments add zz-1 hi
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- close zz-1 --reason done
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- show zz-1
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- ready --json
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- label add zz-1 x
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- stats
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- --no-auto-import list
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- sync --import-only
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- sync --reconcile
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- delete zz-2 --force
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- count
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- info
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- where
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- config list
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- list --no-db
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- doctor --quick
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- audit log zz-1
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- dep add zz-2 zz-1
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'; update issues set owner = '"'"'bob'"'"'' -- sync --import-only --force
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'' -- list --json
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'' -- update zz-1 --title New
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'' -- sync --status
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'' -- sync --flush-only
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'' -- create Another
+--db --sql 'alter table issues drop column owner; alter table issues add column owner text default '"'"''"'"'' -- comments add zz-1 hi
+--db --sql 'update issues set compaction_level = null where id = '"'"'zz-1'"'"'; alter table issues drop column sender' -- list --json
+--db --sql 'update issues set compaction_level = null where id = '"'"'zz-1'"'"'; alter table issues drop column sender' -- update zz-1 --title New
+--db --sql 'update issues set compaction_level = null where id = '"'"'zz-1'"'"'; alter table issues drop column sender' -- sync --status
+--db --sql 'update issues set compaction_level = null where id = '"'"'zz-1'"'"'; alter table issues drop column sender' -- sync --flush-only
+--db --sql 'update issues set compaction_level = null where id = '"'"'zz-1'"'"'; alter table issues drop column sender' -- create Another
+--db --sql 'update issues set compaction_level = null where id = '"'"'zz-1'"'"'; alter table issues drop column sender' -- comments add zz-1 hi
+--db --sql 'update issues set external_ref = '"'"'e-'"'"' || id; alter table issues drop column sender' -- list --json
+--db --sql 'update issues set external_ref = '"'"'e-'"'"' || id; alter table issues drop column sender' -- update zz-1 --title New
+--db --sql 'update issues set external_ref = '"'"'e-'"'"' || id; alter table issues drop column sender' -- sync --status
+--db --sql 'update issues set external_ref = '"'"'e-'"'"' || id; alter table issues drop column sender' -- sync --flush-only
+--db --sql 'update issues set external_ref = '"'"'e-'"'"' || id; alter table issues drop column sender' -- create Another
+--db --sql 'update issues set external_ref = '"'"'e-'"'"' || id; alter table issues drop column sender' -- comments add zz-1 hi
+--db --sql 'alter table issues drop column sender; create index mine on issues(title)' -- list --json
+--db --sql 'alter table issues drop column sender; create index mine on issues(title)' -- update zz-1 --title New
+--db --sql 'alter table issues drop column sender; create index mine on issues(title)' -- sync --status
+--db --sql 'alter table issues drop column sender; create index mine on issues(title)' -- sync --flush-only
+--db --sql 'alter table issues drop column sender; create index mine on issues(title)' -- create Another
+--db --sql 'alter table issues drop column sender; create index mine on issues(title)' -- comments add zz-1 hi
+--db --sql 'alter table issues drop column created_by; alter table issues drop column sender' -- list --json
+--db --sql 'alter table issues drop column created_by; alter table issues drop column sender' -- update zz-1 --title New
+--db --sql 'alter table issues drop column created_by; alter table issues drop column sender' -- sync --status
+--db --sql 'alter table issues drop column created_by; alter table issues drop column sender' -- sync --flush-only
+--db --sql 'alter table issues drop column created_by; alter table issues drop column sender' -- create Another
+--db --sql 'alter table issues drop column created_by; alter table issues drop column sender' -- comments add zz-1 hi
+--db --sql 'alter table issues drop column sender; alter table issues add column big text as (upper(title))' -- list --json
+--db --sql 'alter table issues drop column sender; alter table issues add column big text as (upper(title))' -- update zz-1 --title New
+--db --sql 'alter table issues drop column sender; alter table issues add column big text as (upper(title))' -- sync --status
+--db --sql 'alter table issues drop column sender; alter table issues add column big text as (upper(title))' -- sync --flush-only
+--db --sql 'alter table issues drop column sender; alter table issues add column big text as (upper(title))' -- create Another
+--db --sql 'alter table issues drop column sender; alter table issues add column big text as (upper(title))' -- comments add zz-1 hi
+# --db in many spellings: what where, info and config path say of the two files
+--put 'sub/a=b' -- where --json --db x.db
+--put 'sub/a=b' -- where --db x.db
+--put 'sub/a=b' -- config path --db x.db
+--put 'sub/a=b' -- count --db x.db
+--put 'sub/a=b' -- where --json --db ./x.db
+--put 'sub/a=b' -- where --db ./x.db
+--put 'sub/a=b' -- config path --db ./x.db
+--put 'sub/a=b' -- count --db ./x.db
+--put 'sub/a=b' -- where --json --db sub/../x.db
+--put 'sub/a=b' -- where --db sub/../x.db
+--put 'sub/a=b' -- config path --db sub/../x.db
+--put 'sub/a=b' -- count --db sub/../x.db
+--put 'sub/a=b' -- where --json --db sub/./x.db
+--put 'sub/a=b' -- where --db sub/./x.db
+--put 'sub/a=b' -- config path --db sub/./x.db
+--put 'sub/a=b' -- count --db sub/./x.db
+--put 'sub/a=b' -- where --json --db sub//x.db
+--put 'sub/a=b' -- where --db sub//x.db
+--put 'sub/a=b' -- config path --db sub//x.db
+--put 'sub/a=b' -- count --db sub//x.db
+--put 'sub/a=b' -- where --json --db .beads/../.beads/beads.db
+--put 'sub/a=b' -- where --db .beads/../.beads/beads.db
+--put 'sub/a=b' -- config path --db .beads/../.beads/beads.db
+--put 'sub/a=b' -- count --db .beads/../.beads/beads.db
+--put 'sub/a=b' -- where --json --db none/x.db
+--put 'sub/a=b' -- where --db none/x.db
+--put 'sub/a=b' -- config path --db none/x.db
+--put 'sub/a=b' -- count --db none/x.db
+--put 'sub/a=b' -- where --json --db none/.beads/x.db
+--put 'sub/a=b' -- where --db none/.beads/x.db
+--put 'sub/a=b' -- config path --db none/.beads/x.db
+--put 'sub/a=b' -- count --db none/.beads/x.db
+--put 'sub/a=b' -- where --json --db HERE/x.db
+--put 'sub/a=b' -- where --db HERE/x.db
+--put 'sub/a=b' -- config path --db HERE/x.db
+--put 'sub/a=b' -- count --db HERE/x.db
+--put 'sub/a=b' -- where --json --db HERE/sub/../x.db
+--put 'sub/a=b' -- where --db HERE/sub/../x.db
+--put 'sub/a=b' -- config path --db HERE/sub/../x.db
+--put 'sub/a=b' -- count --db HERE/sub/../x.db
+--put 'sub/a=b' -- where --json --db .beads/beads.db
+--put 'sub/a=b' -- where --db .beads/beads.db
+--put 'sub/a=b' -- config path --db .beads/beads.db
+--put 'sub/a=b' -- count --db .beads/beads.db
+--put 'sub/a=b' -- where --json --db ''
+--put 'sub/a=b' -- where --db ''
+--put 'sub/a=b' -- config path --db ''
+--put 'sub/a=b' -- count --db ''
+# a --db or a variable that names a tracker that isn't there: nothing is written
+--env EDITOR=true -- config path --db none/.beads/x.db
+--env EDITOR=true -- config set a.b=c --db none/.beads/x.db
+--env EDITOR=true -- config delete a.b --db none/.beads/x.db
+--env EDITOR=true -- config get a.b --db none/.beads/x.db
+--env EDITOR=true -- config list --json --db none/.beads/x.db
+--env EDITOR=true -- config edit --db none/.beads/x.db
+--env EDITOR=true -- config path --db none/x.db
+--env EDITOR=true -- config set a.b=c --db none/x.db
+--env EDITOR=true -- config delete a.b --db none/x.db
+--env EDITOR=true -- config get a.b --db none/x.db
+--env EDITOR=true -- config list --json --db none/x.db
+--env EDITOR=true -- config edit --db none/x.db
+--env EDITOR=true -- config path --db other/.beads/beads.db
+--env EDITOR=true -- config set a.b=c --db other/.beads/beads.db
+--env EDITOR=true -- config delete a.b --db other/.beads/beads.db
+--env EDITOR=true -- config get a.b --db other/.beads/beads.db
+--env EDITOR=true -- config list --json --db other/.beads/beads.db
+--env EDITOR=true -- config edit --db other/.beads/beads.db
+--env BEADS_DIR=none/.beads -- config path
+--env BEADS_DIR=none/.beads -- config set a.b=c
+--env BEADS_DIR=none/.beads -- config delete a.b
+--env BEADS_DIR=none/.beads -- where
+--env BEADS_DIR=none/.beads -- info
+--env BD_DB=none/.beads/x.db -- config path
+--env BD_DB=none/.beads/x.db -- config set a.b=c
+--env BD_DB=none/.beads/x.db -- config delete a.b
+--env BD_DB=none/.beads/x.db -- where
+--env BD_DB=none/.beads/x.db -- info
+--env BEADS_DIR=HERE/none/.beads -- config path
+--env BEADS_DIR=HERE/none/.beads -- config set a.b=c
+--env BEADS_DIR=HERE/none/.beads -- config delete a.b
+--env BEADS_DIR=HERE/none/.beads -- where
+--env BEADS_DIR=HERE/none/.beads -- info
+# an index that lacks entries: SQLite's check says so, and br sees some rows then, and others not
+@lacks_labels_issue --db --sql "drop index idx_labels_issue; CREATE INDEX idx_labels_issue ON labels(issue_id) where issue_id<>'zz-1'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_labels_issue ON labels(issue_id)' where name='idx_labels_issue'"
+@lacks_labels_issue -- show zz-1
+@lacks_labels_issue -- show zz-2 --json
+@lacks_labels_issue -- label list zz-1
+@lacks_labels_issue -- dep list zz-2
+@lacks_labels_issue -- dep tree zz-2
+@lacks_labels_issue -- graph zz-1
+@lacks_labels_issue -- comments zz-2
+@lacks_labels_issue -- list --json
+@lacks_labels_issue -- list --status open
+@lacks_labels_issue -- search First
+@lacks_labels_issue -- count --by status
+@lacks_labels_issue -- stats
+@lacks_labels_issue -- sync --status
+@lacks_labels_issue -- label add zz-1 red
+@lacks_labels_issue -- dep add zz-3 zz-1
+@lacks_labels_issue -- dep remove zz-2 zz-1
+@lacks_labels_issue -- comments add zz-2 hi
+@lacks_labels_issue -- update zz-1 --title N
+@lacks_labels_issue -- update zz-2 --title N
+@lacks_labels_issue -- close zz-1 --force
+@lacks_labels_issue -- delete zz-1 --force
+@lacks_labels_issue -- defer zz-1
+@lacks_labels_issue -- reopen zz-3
+@lacks_labels_issue -- sync --flush-only
+@lacks_labels_label --db --sql "drop index idx_labels_label; CREATE INDEX idx_labels_label ON labels(label) where label<>'core'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_labels_label ON labels(label)' where name='idx_labels_label'"
+@lacks_labels_label -- show zz-1
+@lacks_labels_label -- show zz-2 --json
+@lacks_labels_label -- label list zz-1
+@lacks_labels_label -- dep list zz-2
+@lacks_labels_label -- dep tree zz-2
+@lacks_labels_label -- graph zz-1
+@lacks_labels_label -- comments zz-2
+@lacks_labels_label -- list --json
+@lacks_labels_label -- list --status open
+@lacks_labels_label -- search First
+@lacks_labels_label -- count --by status
+@lacks_labels_label -- stats
+@lacks_labels_label -- sync --status
+@lacks_labels_label -- label add zz-1 red
+@lacks_labels_label -- dep add zz-3 zz-1
+@lacks_labels_label -- dep remove zz-2 zz-1
+@lacks_labels_label -- comments add zz-2 hi
+@lacks_labels_label -- update zz-1 --title N
+@lacks_labels_label -- update zz-2 --title N
+@lacks_labels_label -- close zz-1 --force
+@lacks_labels_label -- delete zz-1 --force
+@lacks_labels_label -- defer zz-1
+@lacks_labels_label -- reopen zz-3
+@lacks_labels_label -- sync --flush-only
+@lacks_dependencies_issue --db --sql "drop index idx_dependencies_issue; CREATE INDEX idx_dependencies_issue ON dependencies(issue_id) where issue_id<>'zz-2'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_dependencies_issue ON dependencies(issue_id)' where name='idx_dependencies_issue'"
+@lacks_dependencies_issue -- show zz-1
+@lacks_dependencies_issue -- show zz-2 --json
+@lacks_dependencies_issue -- label list zz-1
+@lacks_dependencies_issue -- dep list zz-2
+@lacks_dependencies_issue -- dep tree zz-2
+@lacks_dependencies_issue -- graph zz-1
+@lacks_dependencies_issue -- comments zz-2
+@lacks_dependencies_issue -- list --json
+@lacks_dependencies_issue -- list --status open
+@lacks_dependencies_issue -- search First
+@lacks_dependencies_issue -- count --by status
+@lacks_dependencies_issue -- stats
+@lacks_dependencies_issue -- sync --status
+@lacks_dependencies_issue -- label add zz-1 red
+@lacks_dependencies_issue -- dep add zz-3 zz-1
+@lacks_dependencies_issue -- dep remove zz-2 zz-1
+@lacks_dependencies_issue -- comments add zz-2 hi
+@lacks_dependencies_issue -- update zz-1 --title N
+@lacks_dependencies_issue -- update zz-2 --title N
+@lacks_dependencies_issue -- close zz-1 --force
+@lacks_dependencies_issue -- delete zz-1 --force
+@lacks_dependencies_issue -- defer zz-1
+@lacks_dependencies_issue -- reopen zz-3
+@lacks_dependencies_issue -- sync --flush-only
+@lacks_dependencies_depends_on --db --sql "drop index idx_dependencies_depends_on; CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id) where depends_on_id<>'zz-1'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_dependencies_depends_on ON dependencies(depends_on_id)' where name='idx_dependencies_depends_on'"
+@lacks_dependencies_depends_on -- show zz-1
+@lacks_dependencies_depends_on -- show zz-2 --json
+@lacks_dependencies_depends_on -- label list zz-1
+@lacks_dependencies_depends_on -- dep list zz-2
+@lacks_dependencies_depends_on -- dep tree zz-2
+@lacks_dependencies_depends_on -- graph zz-1
+@lacks_dependencies_depends_on -- comments zz-2
+@lacks_dependencies_depends_on -- list --json
+@lacks_dependencies_depends_on -- list --status open
+@lacks_dependencies_depends_on -- search First
+@lacks_dependencies_depends_on -- count --by status
+@lacks_dependencies_depends_on -- stats
+@lacks_dependencies_depends_on -- sync --status
+@lacks_dependencies_depends_on -- label add zz-1 red
+@lacks_dependencies_depends_on -- dep add zz-3 zz-1
+@lacks_dependencies_depends_on -- dep remove zz-2 zz-1
+@lacks_dependencies_depends_on -- comments add zz-2 hi
+@lacks_dependencies_depends_on -- update zz-1 --title N
+@lacks_dependencies_depends_on -- update zz-2 --title N
+@lacks_dependencies_depends_on -- close zz-1 --force
+@lacks_dependencies_depends_on -- delete zz-1 --force
+@lacks_dependencies_depends_on -- defer zz-1
+@lacks_dependencies_depends_on -- reopen zz-3
+@lacks_dependencies_depends_on -- sync --flush-only
+@lacks_dependencies_depends_on_type --db --sql "drop index idx_dependencies_depends_on_type; CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type) where type<>'blocks'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_dependencies_depends_on_type ON dependencies(depends_on_id, type)' where name='idx_dependencies_depends_on_type'"
+@lacks_dependencies_depends_on_type -- show zz-1
+@lacks_dependencies_depends_on_type -- show zz-2 --json
+@lacks_dependencies_depends_on_type -- label list zz-1
+@lacks_dependencies_depends_on_type -- dep list zz-2
+@lacks_dependencies_depends_on_type -- dep tree zz-2
+@lacks_dependencies_depends_on_type -- graph zz-1
+@lacks_dependencies_depends_on_type -- comments zz-2
+@lacks_dependencies_depends_on_type -- list --json
+@lacks_dependencies_depends_on_type -- list --status open
+@lacks_dependencies_depends_on_type -- search First
+@lacks_dependencies_depends_on_type -- count --by status
+@lacks_dependencies_depends_on_type -- stats
+@lacks_dependencies_depends_on_type -- sync --status
+@lacks_dependencies_depends_on_type -- label add zz-1 red
+@lacks_dependencies_depends_on_type -- dep add zz-3 zz-1
+@lacks_dependencies_depends_on_type -- dep remove zz-2 zz-1
+@lacks_dependencies_depends_on_type -- comments add zz-2 hi
+@lacks_dependencies_depends_on_type -- update zz-1 --title N
+@lacks_dependencies_depends_on_type -- update zz-2 --title N
+@lacks_dependencies_depends_on_type -- close zz-1 --force
+@lacks_dependencies_depends_on_type -- delete zz-1 --force
+@lacks_dependencies_depends_on_type -- defer zz-1
+@lacks_dependencies_depends_on_type -- reopen zz-3
+@lacks_dependencies_depends_on_type -- sync --flush-only
+@lacks_dependencies_type --db --sql "drop index idx_dependencies_type; CREATE INDEX idx_dependencies_type ON dependencies(type) where type<>'blocks'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_dependencies_type ON dependencies(type)' where name='idx_dependencies_type'"
+@lacks_dependencies_type -- show zz-1
+@lacks_dependencies_type -- show zz-2 --json
+@lacks_dependencies_type -- label list zz-1
+@lacks_dependencies_type -- dep list zz-2
+@lacks_dependencies_type -- dep tree zz-2
+@lacks_dependencies_type -- graph zz-1
+@lacks_dependencies_type -- comments zz-2
+@lacks_dependencies_type -- list --json
+@lacks_dependencies_type -- list --status open
+@lacks_dependencies_type -- search First
+@lacks_dependencies_type -- count --by status
+@lacks_dependencies_type -- stats
+@lacks_dependencies_type -- sync --status
+@lacks_dependencies_type -- label add zz-1 red
+@lacks_dependencies_type -- dep add zz-3 zz-1
+@lacks_dependencies_type -- dep remove zz-2 zz-1
+@lacks_dependencies_type -- comments add zz-2 hi
+@lacks_dependencies_type -- update zz-1 --title N
+@lacks_dependencies_type -- update zz-2 --title N
+@lacks_dependencies_type -- close zz-1 --force
+@lacks_dependencies_type -- delete zz-1 --force
+@lacks_dependencies_type -- defer zz-1
+@lacks_dependencies_type -- reopen zz-3
+@lacks_dependencies_type -- sync --flush-only
+@lacks_comments_issue --db --sql "drop index idx_comments_issue; CREATE INDEX idx_comments_issue ON comments(issue_id) where issue_id<>'zz-2'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_comments_issue ON comments(issue_id)' where name='idx_comments_issue'"
+@lacks_comments_issue -- show zz-1
+@lacks_comments_issue -- show zz-2 --json
+@lacks_comments_issue -- label list zz-1
+@lacks_comments_issue -- dep list zz-2
+@lacks_comments_issue -- dep tree zz-2
+@lacks_comments_issue -- graph zz-1
+@lacks_comments_issue -- comments zz-2
+@lacks_comments_issue -- list --json
+@lacks_comments_issue -- list --status open
+@lacks_comments_issue -- search First
+@lacks_comments_issue -- count --by status
+@lacks_comments_issue -- stats
+@lacks_comments_issue -- sync --status
+@lacks_comments_issue -- label add zz-1 red
+@lacks_comments_issue -- dep add zz-3 zz-1
+@lacks_comments_issue -- dep remove zz-2 zz-1
+@lacks_comments_issue -- comments add zz-2 hi
+@lacks_comments_issue -- update zz-1 --title N
+@lacks_comments_issue -- update zz-2 --title N
+@lacks_comments_issue -- close zz-1 --force
+@lacks_comments_issue -- delete zz-1 --force
+@lacks_comments_issue -- defer zz-1
+@lacks_comments_issue -- reopen zz-3
+@lacks_comments_issue -- sync --flush-only
+@lacks_issues_status --db --sql "drop index idx_issues_status; CREATE INDEX idx_issues_status ON issues(status) where status<>'open'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_issues_status ON issues(status)' where name='idx_issues_status'"
+@lacks_issues_status -- show zz-1
+@lacks_issues_status -- show zz-2 --json
+@lacks_issues_status -- label list zz-1
+@lacks_issues_status -- dep list zz-2
+@lacks_issues_status -- dep tree zz-2
+@lacks_issues_status -- graph zz-1
+@lacks_issues_status -- comments zz-2
+@lacks_issues_status -- list --json
+@lacks_issues_status -- list --status open
+@lacks_issues_status -- search First
+@lacks_issues_status -- count --by status
+@lacks_issues_status -- stats
+@lacks_issues_status -- sync --status
+@lacks_issues_status -- label add zz-1 red
+@lacks_issues_status -- dep add zz-3 zz-1
+@lacks_issues_status -- dep remove zz-2 zz-1
+@lacks_issues_status -- comments add zz-2 hi
+@lacks_issues_status -- update zz-1 --title N
+@lacks_issues_status -- update zz-2 --title N
+@lacks_issues_status -- close zz-1 --force
+@lacks_issues_status -- delete zz-1 --force
+@lacks_issues_status -- defer zz-1
+@lacks_issues_status -- reopen zz-3
+@lacks_issues_status -- sync --flush-only
+@lacks_issues_updated_at --db --sql "drop index idx_issues_updated_at; CREATE INDEX idx_issues_updated_at ON issues(updated_at) where updated_at<'2025-03-03'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_issues_updated_at ON issues(updated_at)' where name='idx_issues_updated_at'"
+@lacks_issues_updated_at -- show zz-1
+@lacks_issues_updated_at -- show zz-2 --json
+@lacks_issues_updated_at -- label list zz-1
+@lacks_issues_updated_at -- dep list zz-2
+@lacks_issues_updated_at -- dep tree zz-2
+@lacks_issues_updated_at -- graph zz-1
+@lacks_issues_updated_at -- comments zz-2
+@lacks_issues_updated_at -- list --json
+@lacks_issues_updated_at -- list --status open
+@lacks_issues_updated_at -- search First
+@lacks_issues_updated_at -- count --by status
+@lacks_issues_updated_at -- stats
+@lacks_issues_updated_at -- sync --status
+@lacks_issues_updated_at -- label add zz-1 red
+@lacks_issues_updated_at -- dep add zz-3 zz-1
+@lacks_issues_updated_at -- dep remove zz-2 zz-1
+@lacks_issues_updated_at -- comments add zz-2 hi
+@lacks_issues_updated_at -- update zz-1 --title N
+@lacks_issues_updated_at -- update zz-2 --title N
+@lacks_issues_updated_at -- close zz-1 --force
+@lacks_issues_updated_at -- delete zz-1 --force
+@lacks_issues_updated_at -- defer zz-1
+@lacks_issues_updated_at -- reopen zz-3
+@lacks_issues_updated_at -- sync --flush-only
+@lacks_metadata_key --db --sql "drop index idx_metadata_key; CREATE INDEX idx_metadata_key ON metadata(key) where key<>'jsonl_content_hash'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_metadata_key ON metadata(key)' where name='idx_metadata_key'"
+@lacks_metadata_key -- show zz-1
+@lacks_metadata_key -- show zz-2 --json
+@lacks_metadata_key -- label list zz-1
+@lacks_metadata_key -- dep list zz-2
+@lacks_metadata_key -- dep tree zz-2
+@lacks_metadata_key -- graph zz-1
+@lacks_metadata_key -- comments zz-2
+@lacks_metadata_key -- list --json
+@lacks_metadata_key -- list --status open
+@lacks_metadata_key -- search First
+@lacks_metadata_key -- count --by status
+@lacks_metadata_key -- stats
+@lacks_metadata_key -- sync --status
+@lacks_metadata_key -- label add zz-1 red
+@lacks_metadata_key -- dep add zz-3 zz-1
+@lacks_metadata_key -- dep remove zz-2 zz-1
+@lacks_metadata_key -- comments add zz-2 hi
+@lacks_metadata_key -- update zz-1 --title N
+@lacks_metadata_key -- update zz-2 --title N
+@lacks_metadata_key -- close zz-1 --force
+@lacks_metadata_key -- delete zz-1 --force
+@lacks_metadata_key -- defer zz-1
+@lacks_metadata_key -- reopen zz-3
+@lacks_metadata_key -- sync --flush-only
+@lacks_config_key --db --sql "drop index idx_config_key; CREATE INDEX idx_config_key ON config(key) where key<>'issue_prefix'; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX idx_config_key ON config(key)' where name='idx_config_key'"
+@lacks_config_key -- show zz-1
+@lacks_config_key -- show zz-2 --json
+@lacks_config_key -- label list zz-1
+@lacks_config_key -- dep list zz-2
+@lacks_config_key -- dep tree zz-2
+@lacks_config_key -- graph zz-1
+@lacks_config_key -- comments zz-2
+@lacks_config_key -- list --json
+@lacks_config_key -- list --status open
+@lacks_config_key -- search First
+@lacks_config_key -- count --by status
+@lacks_config_key -- stats
+@lacks_config_key -- sync --status
+@lacks_config_key -- label add zz-1 red
+@lacks_config_key -- dep add zz-3 zz-1
+@lacks_config_key -- dep remove zz-2 zz-1
+@lacks_config_key -- comments add zz-2 hi
+@lacks_config_key -- update zz-1 --title N
+@lacks_config_key -- update zz-2 --title N
+@lacks_config_key -- close zz-1 --force
+@lacks_config_key -- delete zz-1 --force
+@lacks_config_key -- defer zz-1
+@lacks_config_key -- reopen zz-3
+@lacks_config_key -- sync --flush-only

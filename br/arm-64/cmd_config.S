@@ -127,6 +127,109 @@ TEXT_LIT cf_e_pfx1,      "issue_prefix "
 TEXT_LIT cf_e_pfx2,      " contains no usable ASCII letters, digits, or separators"
 TEXT_LIT cf_e_sym,       "Refusing to edit config through symbolic link: "
 TEXT_LIT cf_e_nonreg,    "Config path is not a regular file: "
+TEXT_LIT cf_e_home,      "HOME environment variable not set"
+TEXT_LIT cf_e_quote,     "Invalid EDITOR/VISUAL command: missing closing quote"
+TEXT_LIT cf_e_no_ed,     "EDITOR/VISUAL command cannot be empty"
+TEXT_LIT cf_e_ed1,       "Unsupported editor '"
+TEXT_LIT cf_e_ed2,       "'. Set EDITOR or VISUAL to one of: code, code-insiders, codium, cursor, cursor-insiders, emacs, emacsclient, helix, hx, neovide, nvim, mate, micro, nano, notepad, notepad++, pico, subl, true, vi, vim, vscodium, zed"
+#ifdef OS_WIN
+TEXT_LIT cf_t_ed_ended,  "Editor exited with status: exit code: "
+#else
+TEXT_LIT cf_t_ed_ended,  "Editor exited with status: exit status: "
+#endif
+TEXT_LIT cf_t_ed_sig,    "Editor exited with status: signal: "
+TEXT_LIT cf_t_ed_open,   " ("
+TEXT_LIT cf_t_ed_close,  ")"
+TEXT_LIT cf_t_ed_core,   " (core dumped)"
+TEXT_LIT cf_y_default,   "# br configuration\n# See `br config list` for available options\n\n# Issue ID prefix\n# issue_prefix: br\n\n# Default priority for new issues (0-4)\n# default_priority: 2\n\n# Default issue type\n# default_type: task\n"
+cf_env_editor:    .asciz "EDITOR="
+cf_env_visual:    .asciz "VISUAL="
+cf_ed_vi:         .asciz "vi"
+cf_editors:                         // the only programs that `br` takes for an editor. One behind the other, and an empty one
+    .asciz "code"
+    .asciz "code-insiders"
+    .asciz "codium"
+    .asciz "cursor"
+    .asciz "cursor-insiders"
+    .asciz "emacs"
+    .asciz "emacsclient"
+    .asciz "helix"
+    .asciz "hx"
+    .asciz "nvim"
+    .asciz "neovide"
+    .asciz "mate"
+    .asciz "micro"
+    .asciz "nano"
+    .asciz "notepad"
+    .asciz "notepad++"
+    .asciz "pico"
+    .asciz "subl"
+    .asciz "true"
+    .asciz "vi"
+    .asciz "vim"
+    .asciz "vscodium"
+    .asciz "zed"
+    .byte 0
+cf_signals:                         // their names, from 1 to 31
+    .asciz "SIGHUP"
+    .asciz "SIGINT"
+    .asciz "SIGQUIT"
+    .asciz "SIGILL"
+    .asciz "SIGTRAP"
+    .asciz "SIGABRT"
+#ifdef OS_MAC
+    .asciz "SIGEMT"
+    .asciz "SIGFPE"
+    .asciz "SIGKILL"
+    .asciz "SIGBUS"
+    .asciz "SIGSEGV"
+    .asciz "SIGSYS"
+    .asciz "SIGPIPE"
+    .asciz "SIGALRM"
+    .asciz "SIGTERM"
+    .asciz "SIGURG"
+    .asciz "SIGSTOP"
+    .asciz "SIGTSTP"
+    .asciz "SIGCONT"
+    .asciz "SIGCHLD"
+    .asciz "SIGTTIN"
+    .asciz "SIGTTOU"
+    .asciz "SIGIO"
+    .asciz "SIGXCPU"
+    .asciz "SIGXFSZ"
+    .asciz "SIGVTALRM"
+    .asciz "SIGPROF"
+    .asciz "SIGWINCH"
+    .asciz "SIGINFO"
+    .asciz "SIGUSR1"
+    .asciz "SIGUSR2"
+#else
+    .asciz "SIGBUS"
+    .asciz "SIGFPE"
+    .asciz "SIGKILL"
+    .asciz "SIGUSR1"
+    .asciz "SIGSEGV"
+    .asciz "SIGUSR2"
+    .asciz "SIGPIPE"
+    .asciz "SIGALRM"
+    .asciz "SIGTERM"
+    .asciz "SIGSTKFLT"
+    .asciz "SIGCHLD"
+    .asciz "SIGCONT"
+    .asciz "SIGSTOP"
+    .asciz "SIGTSTP"
+    .asciz "SIGTTIN"
+    .asciz "SIGTTOU"
+    .asciz "SIGURG"
+    .asciz "SIGXCPU"
+    .asciz "SIGXFSZ"
+    .asciz "SIGVTALRM"
+    .asciz "SIGPROF"
+    .asciz "SIGWINCH"
+    .asciz "SIGIO"
+    .asciz "SIGPWR"
+    .asciz "SIGSYS"
+#endif
 
 TEXT_LIT cf_w_pre,       "warning: "
 TEXT_LIT cf_w_uk1,       "unknown config key '"
@@ -3045,7 +3148,8 @@ cf_stat_mode:
 #endif
     ret
 
-// uint64_t tracker_missing(void): 1 if there is no tracker for sure: no .beads, _beads or .git file here or above, and none named by the environment. Else 0
+// uint64_t tracker_missing(void): 1 if there is no tracker for sure: no .beads, _beads or .git file here or above, and none named by --db or the
+// environment. Else 0
 .p2align 2
 FN(tracker_missing)
     sub sp, sp, #(80 + STAT_STRUCT)
@@ -3056,6 +3160,9 @@ FN(tracker_missing)
     // [sp, #48..63] = cand STR
     // [sp, #80..]   = STAT_STRUCT
 
+    mov w0, #OPT_DB
+    bl SYM(line_global)
+    cbnz x0, .cdnt_no
     // If any env override is set and non-empty, setup_open_base failed for a real reason -> 0
     ADDR x0, cf_env_beads_dir
     bl SYM(env_find)
@@ -3338,44 +3445,17 @@ cf_emit_target_err:
     ldp x29, x30, [sp], #80
     ret
 
-// cf_ensure_user_dirs(): creates $HOME/.config and $HOME/.config/beads (0755) if missing.
+// cf_io_error(x0 = -errno) -> the status, with br's "I/O error"; or NOT_MINE
 .p2align 2
-cf_ensure_user_dirs:
-    stp x29, x30, [sp, #-64]!
+cf_io_error:
+    stp x29, x30, [sp, #-32]!
     mov x29, sp
-    stp x19, x20, [sp, #16]
-    // [sp, #32..47] = STR path
-    ADDR x0, cf_env_home
-    bl SYM(env_find)
-    cbz x0, 9f
-    mov x19, x0
-    bl cf_c_len
-    mov x20, x0
-    cbz x20, 9f
-    // Create $HOME itself if missing (mirrors Rust fs::create_dir_all(parent))
-    mov x0, x19
-    mov x1, #0755
-    bl SYM(sys_mkdir)
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, cf_s_dot_cfg
-    mov x3, #7
-    add x4, sp, #32
-    bl cf_path_join
-    ldr x0, [sp, #32]
-    mov x1, #0755
-    bl SYM(sys_mkdir)
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, cf_s_cfg_beads
-    mov x3, #13
-    add x4, sp, #32
-    bl cf_path_join
-    ldr x0, [sp, #32]
-    mov x1, #0755
-    bl SYM(sys_mkdir)
-9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    add x1, sp, #16
+    bl SYM(error_os)
+    cbnz x0, 9f
+    ldp x0, x1, [sp, #16]
+    bl SYM(error_io)
+9:  ldp x29, x30, [sp], #32
     ret
 
 // cf_detect_rich(x0 = is_json, x1 = is_quiet) -> 0 plain, 1 rich panel, NOT_MINE unsure. display.color has no say here, as in br.
@@ -4512,7 +4592,11 @@ FN(cmd_config_set)
     // Create parent dirs if writing user config
     ldr x9, [sp, #CS_HAS_TRK]
     cbnz x9, 54f
-    bl cf_ensure_user_dirs
+    ldr x0, [sp, #CS_TPATH]
+    bl SYM(file_folders)
+    cbz x0, 54f
+    bl cf_io_error
+    b .ccs_drop_ret
 54: // Write config file atomically (mode 0 = umask 0666 -> 0644 for new file, else existing mode)
     ldr x0, [sp, #CS_TPATH]
     ldp x1, x2, [sp, #CS_FILE]
@@ -5521,44 +5605,547 @@ FN(cmd_config_delete)
 END(cmd_config_delete)
 
 // ============================================================================
-// Command: `br config edit` (symlink / non-regular target refusal before $EDITOR)
+// Command: `br config edit`: the user's settings in an editor
 // ============================================================================
+
+// cf_words(x0 = const char *said, x1 = char ***words) -> how many words are in there, as the library shell-words splits them; -1 where a quote isn't
+// closed. In *words they are C strings, with room for two more behind them
+//   x19 said  x20 its length  x21 their bytes  x22 words  x9 where the next byte goes  x10 where this word began
+.macro CF_WORD                      // a word ends here
+    strb wzr, [x9], #1
+    str x10, [x1, x0, lsl #3]
+    add x0, x0, #1
+    mov x10, x9
+.endm
 .p2align 2
-cmd_config_edit:
-    stp x29, x30, [sp, #-112]!
+cf_words:
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    // [sp, #32..63]  = LINE (32)
-    // [sp, #64..79]  = STR path
-    // [sp, #80..87]  = exists
-    // [sp, #88..95]  = mode
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x22, x1
+    bl cf_c_len
+    mov x20, x0
+    lsl x0, x20, #1
+    add x0, x0, #2
+    bl SYM(arena_alloc)
+    mov x21, x0
+    add x0, x20, #3
+    lsl x0, x0, #3
+    bl SYM(arena_alloc)
+    str x0, [x22]
+    mov x1, x0
+    mov x0, #0
+    mov x9, x21
+    mov x10, x21
+1:  ldrb w2, [x19], #1              // between two words
+    cbz w2, 9f
+    cmp w2, #39                     // '
+    b.eq 5f
+    cmp w2, #34                     // "
+    b.eq 6f
+    cmp w2, #92                     // a backslash
+    b.eq 2f
+    cmp w2, #32
+    b.eq 1b
+    cmp w2, #9
+    b.eq 1b
+    cmp w2, #10
+    b.eq 1b
+    cmp w2, #35                     // #
+    b.eq 8f
+    strb w2, [x9], #1
+    b 3f
+2:  ldrb w2, [x19], #1              // a backslash before a word
+    cbz w2, 41f
+    cmp w2, #10
+    b.eq 1b
+    strb w2, [x9], #1
+3:  ldrb w2, [x19], #1              // in a word
+    cbz w2, 42f
+    cmp w2, #39
+    b.eq 5f
+    cmp w2, #34
+    b.eq 6f
+    cmp w2, #92
+    b.eq 4f
+    cmp w2, #32
+    b.eq 31f
+    cmp w2, #9
+    b.eq 31f
+    cmp w2, #10
+    b.eq 31f
+    strb w2, [x9], #1
+    b 3b
+31: CF_WORD
+    b 1b
+4:  ldrb w2, [x19], #1              // a backslash in a word
+    cbz w2, 41f
+    cmp w2, #10
+    b.eq 3b
+    strb w2, [x9], #1
+    b 3b
+41: mov w2, #92                     // one at the end stands for itself
+    strb w2, [x9], #1
+42: CF_WORD
+    b 9f
+5:  ldrb w2, [x19], #1              // between '
+    cbz w2, 89f
+    cmp w2, #39
+    b.eq 3b
+    strb w2, [x9], #1
+    b 5b
+6:  ldrb w2, [x19], #1              // between "
+    cbz w2, 89f
+    cmp w2, #34
+    b.eq 3b
+    cmp w2, #92
+    b.eq 7f
+    strb w2, [x9], #1
+    b 6b
+7:  ldrb w2, [x19], #1              // a backslash there
+    cbz w2, 89f
+    cmp w2, #10
+    b.eq 6b
+    cmp w2, #36                     // $
+    b.eq 71f
+    cmp w2, #96                     // `
+    b.eq 71f
+    cmp w2, #34
+    b.eq 71f
+    cmp w2, #92
+    b.eq 71f
+    mov w3, #92
+    strb w3, [x9], #1
+71: strb w2, [x9], #1
+    b 6b
+8:  ldrb w2, [x19], #1              // a comment
+    cbz w2, 9f
+    cmp w2, #10
+    b.eq 1b
+    b 8b
+89: mov x0, #-1
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// cf_editor_of(x0 = const char *program) -> its name in cf_editors, or 0 if `br` doesn't take it for an editor
+//   x19 the name's bytes  x20 how many
+.p2align 2
+cf_editor_of:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32]: STR
+    mov x19, x0
+    bl cf_c_len
+    mov x20, x0
+1:  cbz x20, 3f                     // Path::file_name: without separators at the end, and without "." behind one
+    sub x9, x20, #1
+    ldrb w10, [x19, x9]
+    CMP_SEP w10
+    b.ne 2f
+    mov x20, x9
+    b 1b
+2:  cmp w10, #'.'
+    b.ne 3f
+    cbz x9, 3f
+    sub x10, x9, #1
+    ldrb w10, [x19, x10]
+    CMP_SEP w10
+    b.ne 3f
+    mov x20, x9
+    b 1b
+3:  mov x9, x20
+31: cbz x9, 4f
+    sub x9, x9, #1
+    ldrb w10, [x19, x9]
+    CMP_SEP w10
+    b.ne 31b
+    add x9, x9, #1
+    add x19, x19, x9
+    sub x20, x20, x9
+4:  stp x19, x20, [sp, #32]
+    add x0, sp, #32
+    bl SYM(text_trim)
+    ldp x19, x20, [sp, #32]
+    mov x9, x20
+41: cbz x9, 5f                      // `br` takes a backslash for a separator on every system
+    sub x9, x9, #1
+    ldrb w10, [x19, x9]
+    cmp w10, #92
+    b.ne 41b
+    add x9, x9, #1
+    add x19, x19, x9
+    sub x20, x20, x9
+5:  stp x19, x20, [sp, #32]
+    add x0, sp, #32
+    bl SYM(text_trim)
+    ldp x19, x20, [sp, #32]
+    cmp x20, #4
+    b.lo 6f
+    sub x9, x20, #4
+    add x10, x19, x9
+    ldrb w2, [x10]
+    cmp w2, #'.'
+    b.ne 6f
+    ldrb w2, [x10, #1]
+    orr w2, w2, #0x20
+    cmp w2, #'e'
+    b.ne 6f
+    ldrb w2, [x10, #2]
+    orr w2, w2, #0x20
+    cmp w2, #'x'
+    b.ne 6f
+    ldrb w2, [x10, #3]
+    orr w2, w2, #0x20
+    cmp w2, #'e'
+    b.ne 6f
+    mov x20, x9
+6:  ADDR x0, cf_editors
+7:  ldrb w2, [x0]
+    cbz w2, 8f
+    mov x9, #0
+71: ldrb w2, [x0, x9]
+    cmp x9, x20
+    b.hs 73f
+    ldrb w3, [x19, x9]
+    cmp w2, w3
+    b.ne 74f
+    add x9, x9, #1
+    b 71b
+73: cbz w2, 9f                      // all of both
+74: ldrb w2, [x0], #1               // the next one
+    cbnz w2, 74b
+    b 7b
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// cf_default_file(x0 = char *path, x1 = its length) -> 0 or -errno: a new file with the settings' names, nothing set, down to the disk
+//   x19 path  x20 the file  x21 what went wrong  x22 the length of its folder's path
+.p2align 2
+cf_default_file:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x22, x1
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC)
+    mov x2, #0666
+    bl SYM(sys_open)
+    tbnz x0, #63, 9f
+    mov x20, x0
+    ADDR x1, cf_y_default
+    mov x2, #cf_y_default_len
+    bl SYM(write_all)
+    mov x21, x0
+    tbnz x0, #63, 1f
+    mov x0, x20
+    bl SYM(sys_fsync)
+    mov x21, x0
+1:  mov x0, x20
+    bl SYM(sys_close)
+    mov x0, x21
+    tbnz x0, #63, 9f
+#ifndef OS_WIN
+2:  sub x22, x22, #1                // and its folder
+    ldrb w9, [x19, x22]
+    CMP_SEP w9
+    b.ne 2b
+    strb wzr, [x19, x22]
+    mov x0, x19
+    NUMBER w1, (O_RDONLY | O_CLOEXEC)
+    mov x2, #0
+    bl SYM(sys_open)
+    mov w9, #SEP
+    strb w9, [x19, x22]
+    tbnz x0, #63, 9f
+    mov x20, x0
+    bl SYM(sys_fsync)
+    mov x21, x0
+    mov x0, x20
+    bl SYM(sys_close)
+    mov x0, x21
+    tbnz x0, #63, 9f
+#endif
+    mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// cf_editor_ended(x0 = RUN *): on standard error how the editor ended, if not well
+//   x19 run  x20 the length of the answer
+.p2align 2
+cf_editor_ended:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #RUN_STATUS]
+    cbz x9, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ldr x9, [x19, #RUN_STATUS]
+    tbnz x9, #63, 1f
+    ADDR x0, cf_t_ed_ended
+    mov x1, #cf_t_ed_ended_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #RUN_STATUS]
+    bl SYM(out_u64)
+    b 8f
+1:  ADDR x0, cf_t_ed_sig
+    mov x1, #cf_t_ed_sig_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #RUN_STATUS]
+    neg x0, x0
+    bl SYM(out_u64)
+    ldr x9, [x19, #RUN_STATUS]
+    neg x9, x9
+    cmp x9, #31
+    b.hi 4f
+    ADDR x0, cf_signals
+2:  sub x9, x9, #1
+    cbz x9, 3f
+21: ldrb w10, [x0], #1
+    cbnz w10, 21b
+    b 2b
+3:  str x0, [x19, #RUN_SAID]
+    ADDR x0, cf_t_ed_open
+    mov x1, #cf_t_ed_open_len
+    bl SYM(out_bytes)
+    ldr x0, [x19, #RUN_SAID]
+    bl cf_c_len
+    mov x1, x0
+    ldr x0, [x19, #RUN_SAID]
+    bl SYM(out_bytes)
+    ADDR x0, cf_t_ed_close
+    mov x1, #cf_t_ed_close_len
+    bl SYM(out_bytes)
+4:  ldr x9, [x19, #RUN_WHY]
+    cbz x9, 8f
+    ADDR x0, cf_t_ed_core
+    mov x1, #cf_t_ed_core_len
+    bl SYM(out_bytes)
+8:  ADDR x0, cf_t_nl
+    mov x1, #1
+    bl SYM(out_bytes)
+    mov x0, x20
+    bl SYM(out_as_note_first)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// cf_env_text(x0 = const char *name with its "=") -> the variable's value, or 0 if it isn't there or no text
+.p2align 2
+cf_env_text:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    bl SYM(env_find)
+    cbz x0, 9f
+    mov x19, x0
+    bl cf_c_len
+    cbz x0, 1f
+    mov x1, x0
+    mov x0, x19
+    bl SYM(k_utf8)
+    cmp x0, #0
+    csel x19, xzr, x19, eq
+1:  mov x0, x19
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+#define CE_PATH 32              // STR
+#define CE_THERE 48             // u64
+#define CE_MODE 56              // u64
+#define CE_WORDS 64             // char **
+#define CE_BUF 80               // CF_BUF
+#define CE_LINE 112             // LINE
+#define CE_HELD 144             // u64
+#define CE_SETUP 160            // SETUP
+#define CE_HOLD (CE_SETUP + SU_SIZE)
+#define CE_FRAME (CE_HOLD + H_SIZE)
+// The user's settings file is made if there is none. Then the editor of EDITOR or VISUAL gets it, as the last of its words, and our first three files.
+// Inside a tracker `br` has its two locks until the editor is done, with --no-db, too; where it can't read the tracker's settings, none
+//   x19 a RUN, or a status  x20 the editor's name
+.p2align 2
+cmd_config_edit:
+    sub sp, sp, #CE_FRAME
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str xzr, [sp, #CE_HELD]
     ADDR x0, cf_env_rust_log
     bl SYM(env_find)
     cbz x0, 1f
     ldrb w9, [x0]
     cbnz w9, .cce_not_mine
 1:  mov x0, #CMD_CONFIG_EDIT
-    add x1, sp, #32
+    add x1, sp, #CE_LINE
     bl SYM(line_command)
     cbnz x0, .cce_not_mine
-    ldr w9, [sp, #(32 + L_NWORDS)]
+    ldr w9, [sp, #(CE_LINE + L_NWORDS)]
     cbnz w9, .cce_not_mine
-    add x0, sp, #32
+    add x0, sp, #CE_LINE
     mov w1, #OPT_PORT_JSONL
     bl SYM(line_value)
     cbnz x0, .cce_not_mine
 
-    add x0, sp, #64
-    bl cf_user_config_path
+    add x0, sp, #CE_SETUP
+    ADDR x9, SYM(g_heal_left)
+    str xzr, [x9]
+    bl SYM(setup_open_base)
+    cbnz x0, 11f
+    add x0, sp, #CE_SETUP
+    bl SYM(db_lockable)
+    cbnz x0, .cce_not_mine
+    add x0, sp, #CE_SETUP
+    ldr w10, [sp, #(CE_SETUP + SU_HAS_DB)]
+    mov x11, #HOLD_TWO
+    mov x12, #(HOLD_TWO | HOLD_OPENERS_SH)
+    cmp w10, #0
+    csel x1, x12, x11, ne
+    add x2, sp, #CE_HOLD
+    bl SYM(hold_take)
+    cbnz x0, .cce_ret
+    mov x9, #1
+    str x9, [sp, #CE_HELD]
+    b 15f
+11: ADDR x9, SYM(g_heal_left)       // a database of an older schema
+    ldr x9, [x9]
+    cbnz x9, .cce_not_mine
+    add x0, sp, #CE_SETUP           // the same again, for br's words, to be sure that it can't read the settings either
+    bl SYM(setup_open_fault)
     cbz x0, .cce_not_mine
-    ldr x0, [sp, #64]
-    add x1, sp, #80
-    add x2, sp, #88
+    bl SYM(setup_unreadable)
+    cbnz x0, 13f
+    bl SYM(setup_says_why)
+    cbz x0, 12f
+    ldr x9, [sp, #(CE_SETUP + SU_DB)]
+    cbnz x9, .cce_not_mine          // with these words
+13: ADDR x9, SYM(g_ctx)             // it hasn't come as far as the database: nothing of this matters
+    str xzr, [x9, #CTX_FAULT]
+    b 15f
+12: ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_FAULT]
+    bl SYM(tracker_missing)
+    cbnz x0, 15f
+    add x0, sp, #CE_SETUP
+    bl SYM(file_change_refused)
+    b .cce_ret
+
+15: add x0, sp, #CE_PATH
+    bl cf_user_config_path
+    cbnz x0, 2f
+    ADDR x0, cf_env_home
+    bl cf_env_text
+    cbnz x0, .cce_not_mine          // empty: the file is somewhere below this folder then
+    ADDR x0, cf_e_home
+    mov x1, #cf_e_home_len
+    bl SYM(error_config)
+    b .cce_said
+2:  ldr x0, [sp, #CE_PATH]
+    bl SYM(file_folders)
+    cbnz x0, .cce_io
+    ldr x0, [sp, #CE_PATH]
+    add x1, sp, #CE_THERE
+    add x2, sp, #CE_MODE
     bl cf_validate_target
     tbnz x0, #63, .cce_not_mine
-    cbz x0, .cce_not_mine           // missing or regular file -> needs $EDITOR (NOT_MINE)
-    ldp x1, x2, [sp, #64]
+    cbz x0, 3f
+21: ldp x1, x2, [sp, #CE_PATH]
     bl cf_emit_target_err
+    b .cce_said
+3:  ldr x9, [sp, #CE_THERE]
+    cbnz x9, 4f
+    ldp x0, x1, [sp, #CE_PATH]
+    bl cf_default_file
+    cbz x0, 4f
+    cmn x0, #E_EXIST                // somebody else was faster
+    b.ne .cce_io
+    ldr x0, [sp, #CE_PATH]
+    add x1, sp, #CE_THERE
+    add x2, sp, #CE_MODE
+    bl cf_validate_target
+    tbnz x0, #63, .cce_not_mine
+    cbnz x0, 21b
+
+4:  ADDR x0, cf_env_editor
+    bl cf_env_text
+    cbnz x0, 41f
+    ADDR x0, cf_env_visual
+    bl cf_env_text
+    cbnz x0, 41f
+    ADDR x0, cf_ed_vi
+41: add x1, sp, #CE_WORDS
+    bl cf_words
+    tbz x0, #63, 42f
+    ADDR x0, cf_e_quote
+    mov x1, #cf_e_quote_len
+    bl SYM(error_config)
+    b .cce_said
+42: cbnz x0, 43f
+    ADDR x0, cf_e_no_ed
+    mov x1, #cf_e_no_ed_len
+    bl SYM(error_config)
+    b .cce_said
+43: ldr x9, [sp, #CE_WORDS]
+    ldr x10, [sp, #CE_PATH]
+    str x10, [x9, x0, lsl #3]       // a 0 is behind it
+    ldr x0, [x9]
+    bl cf_editor_of
+    mov x20, x0
+    cbnz x0, 5f
+    add x0, sp, #CE_BUF
+    mov x1, #512
+    bl cf_buf_init
+    add x0, sp, #CE_BUF
+    ADDR x1, cf_e_ed1
+    mov x2, #cf_e_ed1_len
+    bl cf_buf_push
+    ldr x9, [sp, #CE_WORDS]
+    ldr x0, [x9]
+    bl cf_c_len
+    mov x2, x0
+    ldr x9, [sp, #CE_WORDS]
+    ldr x1, [x9]
+    add x0, sp, #CE_BUF
+    bl cf_buf_push
+    add x0, sp, #CE_BUF
+    ADDR x1, cf_e_ed2
+    mov x2, #cf_e_ed2_len
+    bl cf_buf_push
+    ldp x0, x1, [sp, #CE_BUF]
+    bl SYM(error_config)
+    b .cce_said
+
+5:  ldr x9, [sp, #CE_WORDS]         // by its name alone, wherever EDITOR says that it is
+    str x20, [x9]
+    mov x0, #RUN_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    str x20, [x19, #RUN_NAME]
+    ldr x9, [sp, #CE_WORDS]
+    str x9, [x19, #RUN_ARGV]
+    bl SYM(run_program)
+    tbnz x0, #63, .cce_not_mine
+    cbz x0, 6f
+    ldr x0, [x19, #RUN_WHY]
+    b .cce_io
+6:  mov x0, x19
+    bl cf_editor_ended
+    mov x0, #0
+    b .cce_ret
+.cce_io:
+    bl cf_io_error
+.cce_said:
     mov x19, x0
     bl cf_clear_toon
     mov x0, x19
@@ -5566,8 +6153,15 @@ cmd_config_edit:
 .cce_not_mine:
     mov x0, #NOT_MINE
 .cce_ret:
+    mov x19, x0
+    ldr x9, [sp, #CE_HELD]
+    cbz x9, 1f
+    add x0, sp, #CE_HOLD
+    bl SYM(hold_drop)
+1:  mov x0, x19
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
+    ldp x29, x30, [sp]
+    add sp, sp, #CE_FRAME
     ret
 
 // ============================================================================

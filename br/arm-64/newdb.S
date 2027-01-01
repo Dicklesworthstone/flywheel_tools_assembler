@@ -3293,6 +3293,12 @@ FN(newdb_master_table)
     ret
 END(newdb_master_table)
 
+// const STR *newdb_issues_text(void): the text of `issues` in that table
+FN(newdb_issues_text)
+    ADDR x0, nd_issues_str
+    ret
+END(newdb_issues_text)
+
 // const void *newdb_own_row(const uint8_t *name, uint64_t len, int64_t kind): the line of that table with br's own object of this name.
 // kind 0 a table, 1 an index, -1 either. 0 if br has none
 //   x19 the line  x20 name  x21 len  x22 kind  x23 lines left
@@ -3502,6 +3508,7 @@ nd_init_meta_table:
     .quad nd_im_k5, nd_im_k5_len, nd_empty_str, 0
     .quad nd_im_k6, nd_im_k6_len, nd_empty_str, 0
     .quad 0, 0, 0, 0
+nd_issues_str: .quad nd_m_sq_0, nd_issues_text
 // Auto-extracted verbatim MASTER_19 schema (73 entries, br 0.7.6)
 RODATA
 nd_m_nm_0: .asciz "issues"
@@ -3529,6 +3536,7 @@ nd_m_sq_0:
     .ascii "       -- emission for descendants silently skips ancestors with NULL.\n        agent_context TEXT,\n        prerequisites"
     .ascii " TEXT NOT NULL DEFAULT '',\n        CHECK (\n            (status = 'closed' AND closed_at IS NOT NULL) OR\n            (sta"
     .ascii "tus = 'tombstone') OR\n            (status NOT IN ('closed', 'tombstone') AND closed_at IS NULL)\n        )\n    )"
+.equ nd_issues_text, . - nd_m_sq_0
     .byte 0
 nd_m_nm_1: .asciz "sqlite_autoindex_issues_1"
 nd_m_tb_1: .asciz "issues"

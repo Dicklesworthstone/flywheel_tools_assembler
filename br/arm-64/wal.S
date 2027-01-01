@@ -28,7 +28,6 @@
 #define W_E_INTR       4
 
 // Extra DB_FLAGS bits (bit 0 is DBF_HAS_WAL in db.h)
-#define DBF_IGNORED_WAL       2
 #define DBF_PRIVATE_WAL       4
 #define DBF_EMPTY_DONE_BEYOND 8
 
@@ -83,6 +82,7 @@
 #define WMEND_MODES    32           // u64 (gate_mode lo32 | use_mode hi32)
 #define WMEND_SIZE     48
 
+BSS_SYM(g_copy_frames, 8, 3)        // how many frames the WAL of br's private copy has
 BSS_SYM(g_wal_ro_lenient, 8, 3)     // 1 once a read-only open relied on ignored_wal / private_wal / empty_done_beyond
 BSS_SYM(g_wal_opened_ok, 8, 3)      // 1 once wal_load succeeded in this process (later opens may hold HOLD_TWO)
 BSS_SYM(g_wal_import_probe, 8, 3)   // 1 if direct db_open_image() probe (import_locks) ran before commit open
@@ -289,7 +289,7 @@ w_mem_eq:
     ret
 
 // w_wal_checksum(x0=data, x1=len_mult8, w2=big, w3=s0, w4=s1) -> (w0=s0, w1=s1). Clobbers x0-x6.
-.p2align 2
+FN(wal_checksum)
 w_wal_checksum:
     cbz x1, 3f
     cbnz w2, 2f
@@ -313,6 +313,7 @@ w_wal_checksum:
 3:  mov w0, w3
     mov w1, w4
     ret
+END(wal_checksum)
 
 // w_is_header_of(x0=shm_hdr, x1=wal_hdr, x2=wal_ps, w3=big) -> x0 (1 if shm header matches wal, else 0). Leaf.
 .p2align 2
@@ -739,6 +740,8 @@ w_check_not_loose:
 // ============================================================================
 .p2align 2
 w_private_frames:
+    ADDR x9, SYM(g_copy_frames)
+    str xzr, [x9]
     stp x29, x30, [sp, #-112]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -761,6 +764,8 @@ w_private_frames:
     msub x11, x25, x10, x9          // rem % frame_bytes
     cbnz x11, 90f                   // trailing partial frame -> NOT_MINE
     str x25, [sp, #104]
+    ADDR x9, SYM(g_copy_frames)
+    str x25, [x9]
 
     // Allocate temporary array of (pgno u64, data_ptr u64) pairs: count_frames * 16
     lsl x0, x25, #4
@@ -1442,6 +1447,43 @@ FN(wal_marked)
     ldp x29, x30, [sp], #(48 + STAT_STRUCT)
     ret
 END(wal_marked)
+
+// w_copy_sound(x0 = pbuf, x1 = plen) -> 1 if the engine has looked through this database before, or would find nothing in a copy of it, else 0. To look, it opens the database
+// as well, and that one comes here once more: 0, and it says nothing
+BSS_SYM(g_copy_looking, 8, 3)
+.p2align 2
+w_copy_sound:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    strb wzr, [x19, x20]
+    stp x19, x20, [sp, #32]
+    ADDR x9, SYM(g_copy_looking)
+    ldr x10, [x9]
+    cbnz x10, 8f
+    bl SYM(wal_marked)
+    cbnz x0, 7f
+    ADDR x9, SYM(g_copy_looking)
+    mov x10, #1
+    str x10, [x9]
+    mov x0, x19
+    bl SYM(recover_unsound)
+    cbnz x0, 81f
+    add x0, sp, #32
+    bl SYM(copy_index_fault)
+    cbnz x0, 81f
+    ADDR x9, SYM(g_copy_looking)
+    str xzr, [x9]
+7:  mov x0, #1
+    b 9f
+81: ADDR x9, SYM(g_copy_looking)
+    str xzr, [x9]
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 
 // w_emit_busy_for_db(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode) -> NOT_MINE
 // Schema 19: open_refused(REFUSE_BUSY | REFUSE_FAULT).
@@ -5388,6 +5430,18 @@ FN(wal_load)
     cmp w10, #2
     b.ne .Lwl_nm
 6025:
+    ldr w10, [x9, #28]              // br asks for a pending merge before, without this WAL. In a file that is cut off it can't: damage.S
+    rev w10, w10
+    ldr x11, [x19, #DB_MAIN_PAGES]
+    cmp x10, x11
+    b.hi .Lwl_nm
+    ldr x10, [sp, #120]             // WM_ALREADY_LOCKED: sync --import-only makes a database of an older schema anew, and looks at no WAL of it
+    tbz x10, #5, 6026f
+    ldr w10, [x9, #60]
+    rev w10, w10
+    cmp w10, #19
+    b.ne .Lwl_nm
+6026:
     add x2, sp, #152
     bl w_format_preflight
     ldr x0, [sp, #136]
@@ -5838,15 +5892,7 @@ FN(wal_load)
     cmp x28, x1
     b.ne .Lwl_ref_busy
     cmp x1, x24
-    b.ls 632f
-    ldr x9, [x19, #DB_MAIN]         // the file is shorter than its own head says: damage.S finds the page that br can't read
-    ldr w10, [x9, #28]
-    rev w10, w10
-    ldr x11, [x19, #DB_MAIN_PAGES]
-    cmp x10, x11
-    b.hi .Lwl_nm
-    b .Lwl_ref_busy
-632:
+    b.hi .Lwl_nm                    // the file is shorter than the last commit says: damage.S finds the page that br can't read
     ldr w2, [x27, #24]
     ldr w3, [x27, #28]
     ubfx x0, x22, #0, #32
@@ -5899,6 +5945,11 @@ FN(wal_load)
 .Lwl_ref_busy:
     // Corrupt SHM (short/0-byte/copies/sum/ver/isInit>1/done>last/frame-err): br fails BEFORE reading user_version,
     // so open_refused(REFUSE_BUSY) applies even on aged schemas!
+    // But where the engine hasn't looked through this database yet, it first does that in a copy, and says other things if it finds something.
+    ldr x0, [sp, #136]
+    ldr x1, [sp, #144]
+    bl w_copy_sound
+    cbz x0, .Lwl_nm
     ldr x0, [sp, #136]
     ldr x1, [sp, #144]
     ldr x2, [sp, #120]
@@ -5927,157 +5978,5 @@ FN(wal_load)
     ldp x29, x30, [sp], #(192 + STAT_STRUCT)
     ret
 END(wal_load)
-
-// int64_t wal_diagnose_cert_commit(const char *db_path, uint64_t db_len, STR *out_body):
-// Returns 1 if -wal-cert or -wal-cert-head has a commit-time error (written to *out_body without "Database error: "), else 0.
-FN(wal_diagnose_cert_commit)
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x19, x0                     // db_path
-    mov x20, x1                     // db_len
-    mov x21, x2                     // out_body
-    mov x0, #0
-    cbz x19, 9f
-    cbz x20, 9f
-    add x0, x20, #32
-    bl SYM(arena_alloc)
-    mov x22, x0                     // pbuf
-    mov x1, x19
-    mov x2, x20
-    bl w_memcpy
-    strb wzr, [x22, x20]
-    mov x0, x22
-    mov x1, x20
-    mov x2, x21
-    bl w_diagnose_cert_commit
-9:  ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-END(wal_diagnose_cert_commit)
-
-// int64_t wal_build_of_pages(const uint8_t *db_bytes, uint64_t db_len, uint32_t salt1, uint32_t salt2, STR *out_wal):
-// Exact port of beads_rattle conflict.rt::wal_of_pages (little-endian magic 0x377f0682, ckpt_seq=1, all pages committed).
-// Returns 0 on success (writes {ptr, len} into *out_wal), or -1 on invalid DB bytes.
-FN(wal_build_of_pages)
-    stp x29, x30, [sp, #-112]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80] = out_wal, [sp, #88] = wal_len, [sp, #96] = wbuf, [sp, #104] = s1 (u32), [sp, #108] = s2 (u32)
-    mov x19, x0                     // src = db_bytes
-    mov x20, x1                     // db_len
-    mov w21, w2                     // salt1
-    mov w22, w3                     // salt2
-    str x4, [sp, #80]               // out_wal
-    cmp x20, #100
-    b.lo 9f
-    ldrh w9, [x19, #16]
-    rev16 w9, w9
-    uxth w24, w9
-    cmp w24, #1
-    b.ne 1f
-    movz x24, #1, lsl #16           // 65536
-1:  cmp x24, #512
-    b.lo 9f
-    udiv x25, x20, x24              // pages
-    msub x9, x25, x24, x20
-    cbnz x9, 9f
-    cbz x25, 9f
-    add x9, x24, #24
-    mul x9, x25, x9
-    add x9, x9, #32                 // wal_len
-    str x9, [sp, #88]
-    mov x0, x9
-    bl SYM(arena_alloc)
-    str x0, [sp, #96]               // wbuf
-    mov x23, x0                     // hdr / dst
-    NUMBER w9, 0x377f0682
-    rev w9, w9
-    str w9, [x23, #0]
-    NUMBER w9, 3007000
-    rev w9, w9
-    str w9, [x23, #4]
-    rev w9, w24
-    str w9, [x23, #8]
-    mov w9, #1
-    rev w9, w9
-    str w9, [x23, #12]
-    rev w9, w21
-    str w9, [x23, #16]
-    rev w9, w22
-    str w9, [x23, #20]
-    mov x0, x23
-    mov x1, #24
-    mov w2, #0                      // little-endian checksum
-    mov w3, #0
-    mov w4, #0
-    bl w_wal_checksum
-    str w0, [sp, #104]              // s1
-    str w1, [sp, #108]              // s2
-    rev w9, w0
-    rev w10, w1
-    str w9, [x23, #24]
-    str w10, [x23, #28]
-    add x20, x23, #32               // dst = wbuf + 32
-    mov x26, #1                     // num = 1..pages
-2:  cmp x26, x25
-    b.hi 8f
-    mov w9, #0
-    cmp x26, x25
-    csel w9, w25, w9, eq            // commit = (num == pages ? pages : 0)
-    rev w10, w26
-    rev w9, w9
-    str w10, [x20, #0]
-    str w9, [x20, #4]
-    rev w9, w21
-    rev w10, w22
-    str w9, [x20, #8]
-    str w10, [x20, #12]
-    mov x0, x20
-    mov x1, #8
-    mov w2, #0
-    ldr w3, [sp, #104]
-    ldr w4, [sp, #108]
-    bl w_wal_checksum
-    mov w3, w0
-    mov w4, w1
-    mov x0, x19
-    mov x1, x24
-    mov w2, #0
-    bl w_wal_checksum
-    str w0, [sp, #104]
-    str w1, [sp, #108]
-    rev w9, w0
-    rev w10, w1
-    str w9, [x20, #16]
-    str w10, [x20, #20]
-    add x0, x20, #24
-    mov x1, x19
-    mov x2, x24
-    bl w_memcpy
-    add x19, x19, x24
-    add x20, x20, #24
-    add x20, x20, x24
-    add x26, x26, #1
-    b 2b
-8:  ldr x9, [sp, #80]
-    ldr x10, [sp, #96]
-    ldr x11, [sp, #88]
-    stp x10, x11, [x9]
-    mov x0, #0
-    b 10f
-9:  mov x0, #-1
-10: ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #112
-    ret
-END(wal_build_of_pages)
 
 NOTE_STACK

@@ -205,6 +205,25 @@ rc_line:
     ldp x29, x30, [sp], #32
     ret
 
+// uint64_t recover_unasked(void): 1 if the command is one of the two that take the import with them, and there is none to come: br opens the database for them without
+// having asked about a merge, and so without having looked at its version
+FN(recover_unasked)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(line_cmd_id)
+    ADDR x1, rc_takes
+    bl rc_among
+    cbz x0, 9f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbnz x0, 8f
+    bl SYM(setup_no_auto_import)
+    cbz x0, 9f
+8:  mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+END(recover_unasked)
+
 // rc_asks(x0 = 1 if the environment takes the quick way of reading away) -> 1 if br asks for the index before this command
 rc_asks:
     stp x29, x30, [sp, #-64]!
@@ -224,17 +243,12 @@ rc_asks:
     ADDR x1, rc_never
     bl rc_among
     cbnz x0, 8f
+    bl SYM(recover_unasked)
+    cbnz x0, 8f
     mov x0, x19
     ADDR x1, rc_takes
     bl rc_among
-    cbz x0, 0f
-    mov w0, #OPT_ALLOW_STALE
-    bl SYM(line_global)
-    cbnz x0, 8f
-    bl SYM(setup_no_auto_import)
-    cbnz x0, 8f
-    b 7f
-0:
+    cbnz x0, 7f
     cbnz x20, 7f
     mov x0, x19
     ADDR x1, rc_reads
@@ -1852,12 +1866,14 @@ FN(recover_unsound)
 END(recover_unsound)
 
 // rc_unsound(RC *) -> 1 if a recovery of these files fails for a reason that the port can't word yet: rows in an index that its condition leaves
-// out, or pages that nothing uses, which br's engine takes for damage (and frees, and so changes the WAL that it had to leave alone)
+// out, or pages that nothing uses, or another number of free pages in the header than in their list: br's engine takes that for damage (and repairs it, and
+// so changes the WAL that it had to leave alone)
 rc_unsound:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    str xzr, [sp, #48]              // how many of them are in the list
     mov x19, x0
     ldr x0, [x19, #(RC_PARTS + FP_PATH)]
     add x1, x19, #RC_DBX
@@ -1901,6 +1917,10 @@ rc_unsound:
     sub x9, x9, #2
     cmp x20, x9
     b.hi 8f
+    ldr x9, [sp, #48]
+    add x9, x9, x20
+    add x9, x9, #1
+    str x9, [sp, #48]
     add x22, x22, #8
 2:  cbz x20, 1b
     ldr w1, [x22], #4
@@ -1913,6 +1933,11 @@ rc_unsound:
 3:  ldr x9, [x19, #RC_BAD]          // that has words of its own (heal.S, wal.S)
     cbnz x9, 8f
     ldr x20, [x19, #(RC_DBX + DB_MAIN)]
+    ldr w9, [x20, #36]              // .. and as many as the header says
+    rev w9, w9
+    ldr x10, [sp, #48]
+    cmp x9, x10
+    b.ne 7f
     ldr w9, [x20, #28]              // the header says how many pages there are, if it isn't an older program's
     rev w9, w9
     ldr x10, [x19, #(RC_DBX + DB_MAIN_PAGES)]
@@ -1938,7 +1963,7 @@ rc_unsound:
 8:  mov x0, #0
 9:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // rc_looks(x0 = 1 if the environment takes the quick way of reading away) -> 1 for a command that only looks: br mends nothing before it
@@ -2837,7 +2862,16 @@ FN(recover_startup)
     str x10, [x9]
     mov x0, x19
     bl rc_unsound
+    cbnz x0, 8f
+    ldr x0, [x19, #RC_SU]           // a fault in its indexes, too
+    add x0, x0, #SU_DB
+    bl SYM(copy_index_fault)
     cbz x0, 9f
+    cmp x0, #1
+    b.eq 8f
+    ldr w9, [x19, #(RC_DBX + DB_USER_VERSION)]
+    cmp w9, #19                     // what an older one looks like isn't known there
+    b.ne 9f
 8:  bl SYM(command_ends)
 12: mov x0, x19
     bl rc_locks

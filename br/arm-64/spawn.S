@@ -225,7 +225,7 @@ sp_take:
     ret
 
 // int64_t run_program(RUN *run): 0 it ran, and RUN_STATUS says how it ended; 1 it couldn't be started, and RUN_WHY has the errno; 2 it was
-// killed at the limit; or NOT_MINE. RUN_SAID and RUN_COMPLAINED are whole after 0
+// killed at the limit; or NOT_MINE. RUN_SAID and RUN_COMPLAINED are whole after 0, and RUN_WHY is 1 then if it left a core dump
 //   x19 run  x20 the pid
 #define RP_FDS 32          /* i32[3]: its first three files */
 #define RP_STATUS 44       /* i32 */
@@ -370,6 +370,9 @@ FN(run_program)
     neg x11, x9
     csel x10, x10, x11, eq
     str x10, [x19, #RUN_STATUS]
+    ldr w9, [sp, #RP_STATUS]        // did it leave a core dump?
+    ubfx x9, x9, #7, #1
+    str x9, [x19, #RUN_WHY]
     mov x0, #0
     b 99f
 80: mov x0, x20                     // too late. Only this one, and it is waited for

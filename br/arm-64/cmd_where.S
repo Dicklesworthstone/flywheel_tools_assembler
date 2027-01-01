@@ -702,8 +702,7 @@ wh_database:
     b.eq 55f
 4:  mov x0, #NOT_MINE
     b 9f
-5:  ldr w9, [x19, #(WH_SETUP + SU_HAS_JSONL)]
-    cbz w9, 4b                      // `--db new.db`: how the other path is spelled then depends on more
+5:                                  // `--db new.db`: `br` makes no folder's path whole where the name has none
 55: stp x20, x21, [x19, #WH_DB]
     mov x0, #0
 9:  ldp x21, x22, [sp, #32]
@@ -772,7 +771,15 @@ wh_jsonl:
     add x4, x19, #WH_JSONL
     bl wh_join
     b 8f
-4:  mov x0, x20
+4:  bl SYM(setup_jsonl_by_db)
+    cbz x0, 41f
+    ldr x0, [x19, #WH_DB]           // the file beside --db: in its folder as `br` has made it whole, or as the database is spelled
+    ldrb w9, [x0]
+    CMP_ABS x0, w9
+    b.eq 5f
+    stp x20, x21, [x19, #WH_JSONL]
+    b 8f
+41: mov x0, x20
     mov x1, x21
     bl SYM(path_climbs)             // metadata.json's name with ".." in it: as it's spelled
     cbz x0, 5f

@@ -29,6 +29,7 @@
 
 /* ---- DB flags */
 #define DBF_HAS_WAL            1
+#define DBF_IGNORED_WAL        2    /* the -wal is no WAL, and the engine reads without it */
 #define DBF_ADDED_IDX          16   /* schema has >= 1 user-added index (store.rt::is_added_index) */
 #define DBF_LABELS_ALIAS       32   /* labels.rootpage aliases a non-root sqlite_master page */
 #define DBF_ADDED_FLUSH_UNSAFE 64   /* added index touches metadata/dirty_issues/export_hashes */

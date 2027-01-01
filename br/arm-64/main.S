@@ -152,6 +152,7 @@ FN(br_main)
     add x20, x20, #16
     b 1b
 4:  mov x21, x20
+    bl SYM(env_unread)
     bl quiet_log
     mov x0, #0
     bl SYM(folder_gone)
@@ -228,7 +229,8 @@ FN(br_main)
     stp xzr, xzr, [x19, #CTX_NOTE]
     mov x0, #2
     bl SYM(write_all)
-6:  ldp x0, x1, [x19, #CTX_OUT_PTR]
+6:  bl SYM(panic_due)
+    ldp x0, x1, [x19, #CTX_OUT_PTR]
     mov x2, x20
     cmp x21, #1
     cset x3, eq

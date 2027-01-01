@@ -57,6 +57,12 @@
 #define IR_FLAGS       72  /* uint64_t: bit 0 = current shortcut, bit 1 = missing jsonl, bit 2 = recovery format */
 #define IR_SIZE        80
 
+/* ---- g_copy_faults */
+#define CPF_ORPHANED   1        /* pages that are in no tree and not on the list of free ones */
+#define CPF_ABOVE      2        /* the head counts more free pages than the list has */
+#define CPF_BELOW      4        /* .. or fewer */
+#define CPF_ROWS       8        /* an index and its table don't have the same rows */
+
 #define IRF_CURRENT    1
 #define IRF_MISSING    2
 #define IRF_RECOVERY   4
@@ -260,7 +266,11 @@ int64_t newdb_schema_version(const char *db_path, uint32_t *ver_out);
 int64_t newdb_merge_waits(const DB *db);                         /* 1 if a `sync --merge` was interrupted, 0, or -1 */
 int64_t newdb_seen_prefix(const STR *jsonl, STR *out);           /* the prefix of the first usable id in the file: 1, 0 if there is none, or NOT_MINE */
 int64_t newdb_bootstrap_prefix(const char *beads_dir, const STR *disk_jsonl, STR *out);
+extern uint64_t g_copy_faults;                                  /* db.S: CPF_*: what pages_all_taken found, if that is all that is wrong */
+extern uint64_t g_copy_frames;                                  /* wal.S: how many frames the WAL of that copy has */
+int64_t copy_refused(SETUP *setup, uint64_t flags);             /* refuse.S: br's words where its private copy isn't sound. 1 if it is so, 0 if nothing was found */
 const void *newdb_master_table(void);
+const STR *newdb_issues_text(void);                             /* the text of `issues` there */
 const void *newdb_own_row(const uint8_t *name, uint64_t len, int64_t kind);   /* its line for br's own object of this name. kind 0 table, 1 index, -1 either. 0 if none */
 int64_t cmd_init(void);
 

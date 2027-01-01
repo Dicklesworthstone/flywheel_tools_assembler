@@ -259,6 +259,7 @@ TEXT_LIT sy_t_anchor_cfg, ": Configuration error: "
 TEXT_LIT sy_t_anchor_io, ": I/O error: "
 sy_ec_config: .asciz "CONFIG_ERROR"
 sy_ec_io: .asciz "IO_ERROR"
+sy_ec_conflict: .asciz "SYNC_CONFLICT"
 sy_s_wrapper: .asciz "wrapper_context"
 TEXT_LIT sy_base_err_perm, "Permission denied (os error 13)"
 TEXT_LIT sy_ef_bom_1,      "Invalid JSON at line 1: expected value at line 1 column 1"
@@ -406,6 +407,9 @@ TEXT_LIT sy_mk_close,       ")\n"
 TEXT_LIT sy_c_comma_sp,     ", "
 
 // Flush output fragments
+TEXT_LIT sy_left_msg, "flush JSONL export finalization committed, but database authority changed before it could be witnessed; reconcile committed state before retrying: Sync conflict: Full-export finalization left dirty rows after exact reconciliation"
+TEXT_LIT sy_left_hint, "Do not retry automatically. Reconcile the committed database state and authority first."
+TEXT_LIT sy_left_ctx, "{\"operation\":\"flush JSONL export finalization\",\"primary_commit_state\":\"committed_unwitnessed\",\"primary_committed\":true,\"primary_witnessed\":false,\"retryable\":false,\"requires_reconciliation\":true,\"source_context\":{\"message\":\"Full-export finalization left dirty rows after exact reconciliation\"}}"
 TEXT_LIT sy_fo_noop_txt,    "Nothing to export (no dirty issues)\n"
 TEXT_LIT sy_fo_noop_j1,     "{\"exported_issues\":0,\"exported_dependencies\":0,\"exported_labels\":0,\"exported_comments\":0,\"content_hash\":\"\",\"cleared_dirty\":0,\"policy\":"
 TEXT_LIT sy_fo_noop_j2,     ",\"success_rate\":1.0,\"errors\":[]}\n"
@@ -4196,6 +4200,50 @@ sy_issue_is_exportable:
 7:  mov x0, #0
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// sy_left_dirty(x0 = SYNC_CTX *sc, x1 = const SY_META_REC *m) -> 1 if a row of dirty_issues names an issue that the database hasn't, else 0
+sy_left_dirty:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldr x19, [x0, #SY_SET]
+    ldp x20, x21, [x1, #SM_DIRTY_CNT]   // how many, the ids
+1:  cbz x20, 8f
+    mov x0, x19
+    ldp x1, x2, [x21], #16
+    bl SYM(set_find)
+    sub x20, x20, #1
+    tbz x0, #63, 1b
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// sy_emit_left_dirty() -> what br says of such a row at the end of a flush
+sy_emit_left_dirty:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    ADDR x9, sy_left_msg
+    mov x10, #sy_left_msg_len
+    stp x9, x10, [sp, #16]
+    ADDR x9, sy_left_hint
+    mov x10, #sy_left_hint_len
+    stp x9, x10, [sp, #32]
+    ADDR x9, sy_left_ctx
+    mov x10, #sy_left_ctx_len
+    stp x9, x10, [sp, #48]
+    ADDR x0, sy_ec_conflict
+    add x1, sp, #16
+    mov x2, #1
+    add x3, sp, #32
+    add x4, sp, #48
+    bl SYM(error_put)
     ldp x29, x30, [sp], #64
     ret
 
@@ -8745,6 +8793,12 @@ sy_run_flush_only:
     bl sy_report_base_err
     b .Lf_ret
 62: mov x0, x19
+    mov x1, x20
+    bl sy_left_dirty
+    cbz x0, 625f
+    bl sy_emit_left_dirty           // the files are written by now, and the database stays as it was: so it is with br
+    b .Lf_ret
+625: mov x0, x19
     mov x1, x20
     bl sy_file_rows
     ldr x0, [x19, #SY_PAGER]

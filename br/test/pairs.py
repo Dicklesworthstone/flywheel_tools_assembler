@@ -28,7 +28,7 @@ A FILE (pairs.txt) has one such line each, as a shell would split it. Settings, 
                        tracker's folder.
   --copied             the tracker's folder is a copy (--db): what br's engine notes beside the database names another file
   --after              what stands behind it of these seven is put there last, when br has made the database, and in the place of what is there;
-                       --mode then changes a file, too
+                       --mode then changes a file, too. An --env behind it is set only for the commands that are compared
                        In TEXT \n, \r, \t and \\ stand for a newline, a return, a tab and a backslash
   --git 'DATE WORDS'   runs git with these words in the tracker's folder, as somebody at this date
   @NAME                the settings that a line `@NAME SETTING ..` further up in the file gives this name
@@ -165,9 +165,14 @@ def tables_of(file, mask):
         con.execute("select count(*) from sqlite_master").fetchall()
     except sqlite3.OperationalError as error:                                   # a dead link beside it, say: read the file alone, and tell of it
         wal = file.with_name(file.name + "-wal")
-        if "unable to open" not in str(error) or not os.access(file, os.R_OK) or wal.is_file() and wal.stat().st_size > 32:
+        if "unable to open" not in str(error) or not os.access(file, os.R_OK):
             raise
         con.close()
+        if wal.is_file() and wal.stat().st_size > 32:                           # its rows are in the WAL: read a copy of the two
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as aside:
+                for one in (file, wal):
+                    shutil.copyfile(one, pathlib.Path(aside) / one.name)
+                return tables_of(pathlib.Path(aside) / file.name, mask) | {"(opened)": ["alone"]}
         con, alone = sqlite3.connect(f"{file.resolve().as_uri()}?immutable=1", uri=True), {"(opened)": ["alone"]}
         sound = [r[0] for r in con.execute("pragma integrity_check").fetchall()[:3]]
     except sqlite3.DatabaseError as error:                                      # its schema is damaged, so that SQLite can't read its tables either
@@ -245,7 +250,7 @@ def compare(port, words, base):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BR_", "BD_", "BEADS_", "RUST_LOG"))}
     env |= {"BD_ACTOR": "ann", "HOME": "HERE/../home"}
     place_it, place_after, later, sql, has_db, has_file, at, first_before = [], [], None, [], False, True, 0, []
-    lost, first, copied, kind, hurt, columns = None, [], False, None, [], 0
+    lost, first, copied, kind, hurt, columns, env_after = None, [], False, None, [], 0, {}
     where = place_it
     while at < len(head):
         word = head[at]
@@ -290,7 +295,7 @@ def compare(port, words, base):
         elif word == "--env" and "=" not in value:
             env.pop(value, None)
         elif word == "--env":
-            env[value.partition("=")[0]] = value.partition("=")[2]
+            (env if where is place_it else env_after)[value.partition("=")[0]] = value.partition("=")[2]
         elif word == "--git":
             where.append((word, *value.partition(" ")[::2]))
         elif word in WITH_VALUE:
@@ -395,6 +400,7 @@ def compare(port, words, base):
             subprocess.run([shutil.which("br"), *words_first], cwd=place, env=here, capture_output=True, timeout=60)
         for one, _, tree in (tree.partition("=") for tree in hurt if "=" in tree):
             spoil(place / one, tree)
+        here |= {k: v.replace("HERE", str(place)) for k, v in env_after.items()}
         said[side], plan = [], "PLAN"
         lonely = [] if (place / ".beads/beads.db").exists() else [p.name for p in (place / ".beads").glob("beads.db*")]
         own.clear()

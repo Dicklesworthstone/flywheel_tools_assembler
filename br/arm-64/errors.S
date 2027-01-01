@@ -1060,7 +1060,33 @@ e_write_u_esc:
     sub x0, x3, x1
     ret
 
-// void err_debug_quote(const uint8_t *p, uint64_t n, STR *out): Rust {:?}-quoted string in arena
+// e_char_there(x0 = p, x1 = how many bytes are left, one at least) -> how many of them are one character of UTF-8 that isn't ASCII, or 0
+.p2align 2
+e_char_there:
+    ldrb w9, [x0]
+    mov x10, #2
+    cmp w9, #0xe0
+    b.lo 1f
+    mov x10, #3
+    cmp w9, #0xf0
+    b.lo 1f
+    mov x10, #4
+1:  cmp x10, x1
+    b.hi 9f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x10, [sp, #16]
+    mov x1, x10
+    bl SYM(k_utf8)
+    ldr x10, [sp, #16]
+    ldp x29, x30, [sp], #32
+    cmp x0, #0
+    csel x0, x10, xzr, ne
+    ret
+9:  mov x0, #0
+    ret
+
+// void err_debug_quote(const uint8_t *p, uint64_t n, STR *out): Rust {:?}-quoted string in arena, or an OsStr that way
 FN(err_debug_quote)
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -1098,6 +1124,10 @@ FN(err_debug_quote)
     cmp w9, #0x7f
     b.eq 15f
     tbz w9, #7, 30f
+    add x0, x19, x24
+    sub x1, x20, x24
+    bl e_char_there
+    cbz x0, 16f
     add x0, x19, x24                // any other: as it is, if Rust prints it
     bl SYM(uni_char)
     str x0, [sp, #64]
@@ -1146,6 +1176,27 @@ FN(err_debug_quote)
     bl e_write_u_esc
     add x23, x23, x0
     add x24, x24, #1
+    b 1b
+16: ldrb w9, [x19, x24]             // a byte that isn't UTF-8, as OsStr shows it
+    add x24, x24, #1
+    add x10, x22, x23
+    mov w11, #'\\'
+    strb w11, [x10]
+    mov w11, #'x'
+    strb w11, [x10, #1]
+    lsr w11, w9, #4
+    and w12, w9, #15
+    add w13, w11, #('A' - 10)
+    add w14, w11, #'0'
+    cmp w11, #10
+    csel w11, w13, w14, hs
+    strb w11, [x10, #2]
+    add w13, w12, #('A' - 10)
+    add w14, w12, #'0'
+    cmp w12, #10
+    csel w12, w13, w14, hs
+    strb w12, [x10, #3]
+    add x23, x23, #4
     b 1b
 30: strb w9, [x22, x23]
     add x23, x23, #1

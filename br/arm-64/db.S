@@ -3148,7 +3148,11 @@ FN(db_open)
     bl SYM(db_open_image)
     ADDR x9, SYM(g_in_db_open)
     str xzr, [x9]
-    ldr x21, [sp, #32]
+    cbnz x0, 3f
+    mov x0, x20
+    bl SYM(indexes_ready)
+    mov x0, #0
+3:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #(48 + LOOK_SIZE)
     ret
@@ -3340,6 +3344,21 @@ FN(db_open_image)
     mov x0, x20
     bl SYM(pages_all_taken)
     cbz x0, 9f
+    ldr w0, [x21, #60]
+    rev w0, w0
+    cmp w0, #SCHEMA_VER
+    b.ne 600f
+    stp x19, xzr, [sp, #-16]!       // STR
+    mov x0, sp
+    bl SYM(copy_index_fault)
+    add sp, sp, #16
+    cbz x0, 600f
+    cmp x0, #1
+    b.ne 9f
+    ADDR x9, SYM(g_copy_faults)
+    mov x10, #CPF_ROWS
+    str x10, [x9]
+    b 9f
 600:
     // user_version at offset 60 MUST be 19 (except `br info --no-db` which displays non-zero schema versions)
     ldr w0, [x21, #60]
@@ -3998,6 +4017,221 @@ FN(db_meta_index_bad)
     ret
 END(db_meta_index_bad)
 
+// L_meta_gap_cb(const DB_ROW *row, const DB *db) -> 1 if the index hasn't this key. Without the witness of the file's times `br` only looks at the file itself
+.p2align 2
+L_meta_gap_cb:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32] DB_VAL
+    mov x19, x0
+    bl L_meta_row_cb
+    cbz x0, 9f
+    mov x0, x19
+    mov x1, #0
+    add x2, sp, #32
+    bl SYM(record_column)
+    cbnz x0, 8f
+    ldp x0, x2, [sp, #(32 + DV_PTR)]
+    cmp x2, #18
+    b.ne 8f
+    ADDR x1, L_s_fast_witness
+    bl SYM(k_equal)
+    eor x0, x0, #1
+    b 9f
+8:  mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// L_meta_in_line(x0 = DB *) -> 1 if each of the two trees of metadata is one page, and they name the same keys with the same rowids, as in every healthy database; else 0, and then
+// the long way has to tell. It reads the cells themselves: the record of each row begins with its key
+#define ML_MOST 64
+//   x19 DB  x20 the page  x21 its end  x22 where its cells are  x23 i  x24 how many  [sp, #64]: STR[ML_MOST]: the keys  [sp, #(64 + 16 * ML_MOST)]: u64[ML_MOST]: their rowids
+.p2align 2
+L_meta_in_line:
+    sub sp, sp, #(64 + 24 * ML_MOST)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    bl SYM(db_page)
+    cbz x0, 8f
+    mov x20, x0
+    ldrb w9, [x20]
+    cmp w9, #13
+    b.ne 8f
+    ldrb w9, [x20, #3]
+    ldrb w24, [x20, #4]
+    orr w24, w24, w9, lsl #8
+    cmp w24, #ML_MOST
+    b.hs 8f
+    ldr x9, [x19, #DB_PAGE_SIZE]
+    add x21, x20, x9
+    mov x23, #0
+2:  cmp x23, x24
+    b.hs 4f
+    add x9, x20, x23, lsl #1
+    ldrb w10, [x9, #8]
+    ldrb w11, [x9, #9]
+    orr w10, w11, w10, lsl #8
+    add x9, x20, x10
+    add x10, x9, #16
+    cmp x10, x21
+    b.hs 8f
+3:  ldrb w10, [x9], #1              // how long the record is
+    tbnz w10, #7, 3b
+    cmp x9, x21
+    b.hs 8f
+    mov x11, #0                     // the rowid
+35: ldrb w10, [x9], #1
+    and x12, x10, #0x7f
+    orr x11, x12, x11, lsl #7
+    tbnz w10, #7, 35b
+    cmp x9, x21
+    b.hs 8f
+    ldrb w12, [x9]                  // the length of its header, and the kind of its key
+    ldrb w13, [x9, #1]
+    orr w10, w12, w13
+    tbnz w10, #7, 8f
+    cmp w13, #13
+    b.lo 8f
+    tbz w13, #0, 8f
+    sub w13, w13, #13
+    lsr w13, w13, #1
+    add x9, x9, x12
+    add x10, x9, x13
+    cmp x10, x21
+    b.hi 8f
+    add x10, sp, #64
+    add x10, x10, x23, lsl #4
+    stp x9, x13, [x10]
+    add x10, sp, #(64 + 16 * ML_MOST)
+    str x11, [x10, x23, lsl #3]
+    add x23, x23, #1
+    b 2b
+4:  mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    bl SYM(db_page)
+    cbz x0, 8f
+    mov x20, x0
+    ldrb w9, [x20]
+    cmp w9, #10
+    b.ne 8f
+    ldrb w9, [x20, #3]
+    ldrb w10, [x20, #4]
+    orr w10, w10, w9, lsl #8
+    cmp w10, w24
+    b.ne 8f
+    ldr x9, [x19, #DB_PAGE_SIZE]
+    add x21, x20, x9
+    mov x23, #0
+5:  cmp x23, x24
+    b.hs 7f
+    add x9, x20, x23, lsl #1
+    ldrb w10, [x9, #8]
+    ldrb w11, [x9, #9]
+    orr w10, w11, w10, lsl #8
+    add x9, x20, x10
+    add x10, x9, #4
+    cmp x10, x21
+    b.hs 8f
+    ldrb w10, [x9]                  // its length, one byte, and a header of three: the key and the rowid
+    tbnz w10, #7, 8f
+    ldrb w11, [x9, #1]
+    cmp w11, #3
+    b.ne 8f
+    ldrb w13, [x9, #2]
+    tbnz w13, #7, 8f
+    cmp w13, #13
+    b.lo 8f
+    sub w13, w13, #13
+    lsr w13, w13, #1
+    ldrb w12, [x9, #3]
+    add x0, x9, #4
+    add x10, x0, x13
+    cmp x10, x21
+    b.hi 8f
+    mov x11, #1                     // kind 9 is the number 1
+    cmp w12, #9
+    b.eq 6f
+    cmp w12, #4                     // and 1 to 4 are one of so many bytes
+    b.hi 8f
+    cbz w12, 8f
+    add x9, x10, x12
+    cmp x9, x21
+    b.hi 8f
+    ldrsb x11, [x10], #1
+55: subs w12, w12, #1
+    b.eq 6f
+    ldrb w9, [x10], #1
+    orr x11, x9, x11, lsl #8
+    b 55b
+6:  add x10, sp, #(64 + 16 * ML_MOST)
+    mov x9, #0
+65: cmp x9, x24
+    b.hs 8f
+    ldr x12, [x10, x9, lsl #3]
+    cmp x12, x11
+    b.eq 66f
+    add x9, x9, #1
+    b 65b
+66: add x10, sp, #64
+    add x10, x10, x9, lsl #4
+    ldp x1, x2, [x10]
+    cbz x1, 8f
+    cmp x2, x13
+    b.ne 8f
+    str xzr, [x10]                  // once
+    bl SYM(k_equal)
+    cbz x0, 8f
+    add x23, x23, #1
+    b 5b
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + 24 * ML_MOST)
+    ret
+
+// int64_t db_meta_gap(const DB *db): 1 if the index of metadata's keys lacks one that `br` asks it for, 0 if not, or if one of the two first pages is damaged, or NOT_MINE
+FN(db_meta_gap)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    cbz w1, 8f
+    mov w2, #0
+    bl SYM(root_check)
+    cbnz x0, 8f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    cbz w1, 8f
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 8f
+    mov x0, x19
+    bl L_meta_in_line
+    cbnz x0, 8f
+    mov x0, x19
+    ldr w1, [x19, #DB_ROOT_METADATA]
+    ADDR x2, L_meta_gap_cb
+    mov x3, x19
+    bl SYM(tree_walk)
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(db_meta_gap)
+
 // int64_t db_old_schema(DB *db): 0 if each row of this older database's schema is one that some `br` or `bd` has written, with a name and a
 // first page of its own, and they fit each other, else NOT_MINE. `br`'s engine reads all of the schema before anything else, and fails at a
 // row that it can't read
@@ -4105,7 +4339,22 @@ L_pt_take:
 // twice, and the head counts as many free pages as that list has
 //   x19 db  x20 pages  x21 bitmap  x22 the pages of trees still to be read (u32)  x23 how many  x24 taken  x25 page  x26 its cells left
 //   x27 the next cell's pointer  x28 kind
+BSS_SYM(g_copy_faults, 8, 3)            // CPF_*: what is wrong with the pages of the last database that it looked through
 FN(pages_all_taken)
+    ADDR x9, SYM(g_copy_faults)
+    str xzr, [x9]
+    mov w1, #0
+    b L_pages
+END(pages_all_taken)
+
+// const uint8_t *pages_of_tree(const DB *db, uint32_t root): a bit for each page of this tree, with its overflow pages. 0 if it can't be read
+FN(pages_of_tree)
+    b L_pages
+END(pages_of_tree)
+
+// L_pages(x0 = DB *, w1 = one root, or 0 for all of the schema, and the free ones)
+.p2align 2
+L_pages:
     sub sp, sp, #160
     stp x29, x30, [sp]
     mov x29, sp
@@ -4114,8 +4363,10 @@ FN(pages_all_taken)
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
     stp x27, x28, [sp, #80]
-    // [sp, #96..127] = more[4] of L_pt_root, [sp, #128] = free pages, [sp, #136] = the end of the page, [sp, #144] = overflow pages a cell needs
+    // [sp, #96..127] = more[4] of L_pt_root, [sp, #128] = free pages, [sp, #136] = the end of the page, [sp, #144] = overflow pages a cell needs, [sp, #152] = the one root
     mov x19, x0
+    mov w9, w1
+    str x9, [sp, #152]
     ldr x20, [x19, #DB_PAGE_COUNT]
     lsr x0, x20, #3
     add x0, x0, #8
@@ -4132,7 +4383,14 @@ FN(pages_all_taken)
     stp x19, x0, [sp, #96]
     stp xzr, x9, [sp, #112]
     mov x24, #0
-    mov x0, x19
+    ldr x0, [sp, #152]
+    cbz x0, 2f
+    str w0, [x22]
+    mov x23, #1
+    bl L_pt_take
+    cbz x0, 90f
+    b 10f
+2:  mov x0, x19
     mov w1, #1
     ADDR x2, L_pt_root
     add x3, sp, #96
@@ -4283,7 +4541,12 @@ FN(pages_all_taken)
 26: cbnz x9, 90f
     b 20b
 
-50: mov x0, x19                     // the free ones
+50: ldr x9, [sp, #152]
+    cbz x9, 501f
+    mov x0, x21
+    b 98f
+501:
+    mov x0, x19                     // the free ones
     mov x1, #1
     bl SYM(db_page)
     cbz x0, 90f
@@ -4320,8 +4583,11 @@ FN(pages_all_taken)
     b 52b
 55: sub x23, x24, x23
     ldr x9, [sp, #128]
-    cmp x23, x9
-    b.ne 90f
+    mov x26, #CPF_ABOVE
+    mov x10, #CPF_BELOW
+    cmp x9, x23
+    csel x26, x10, x26, lo
+    csel x26, xzr, x26, eq
     ldr x9, [x19, #DB_PAGE_SIZE]    // the page with the bytes that are only locked is in nothing
     mov x0, #0x40000000
     udiv x0, x0, x9
@@ -4330,10 +4596,21 @@ FN(pages_all_taken)
     b.hi 56f
     bl L_pt_take
     cbz x0, 90f
-56: cmp x24, x20
-    b.ne 90f
+56: orr x9, x26, #CPF_ORPHANED
+    cmp x24, x20
+    csel x26, x26, x9, eq
     mov x0, #1
-    b 98f
+    cbz x26, 98f
+    mov x0, x19                     // what the head says about its length has to be true, too
+    mov x1, #1
+    bl SYM(db_page)
+    cbz x0, 90f
+    ldr w9, [x0, #28]
+    rev w9, w9
+    cmp x9, x20
+    b.ne 90f
+    ADDR x9, SYM(g_copy_faults)
+    str x26, [x9]
 90: mov x0, #0
 98: ldp x27, x28, [sp, #80]
     ldp x25, x26, [sp, #64]
@@ -4343,7 +4620,6 @@ FN(pages_all_taken)
     ldp x29, x30, [sp]
     add sp, sp, #160
     ret
-END(pages_all_taken)
 
 // ============================================================================
 // User-added index validation (store.rt::is_added_index, WITNESS) and alias helpers
@@ -4830,6 +5106,7 @@ L_s_create_idx: .ascii "CREATE INDEX "
 L_s_on_up:   .ascii " ON "
 L_s_on_lo:   .ascii " on "
 L_s_export_hashes: .ascii "export_hashes"
+L_s_fast_witness: .ascii "jsonl_fast_witness"
 L_s_updated_at: .ascii "updated_at"
 L_s_witness_key: .ascii "runtime_schema_witness_v1"
 TEXT_LIT L_s_witness_pfx, "schema-19.contract-v19-typed-dependencies-exact-ddl-version-domain-cookie-fenced.cookie-"

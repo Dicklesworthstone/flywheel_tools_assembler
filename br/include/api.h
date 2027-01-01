@@ -53,6 +53,12 @@ int64_t setup_open_base(SETUP *out);                             /* same as setu
 int64_t setup_open_fault(SETUP *out);                            /* same as setup_open with fault emission, without policy_setup_compat (for route-aware commands) */
 int64_t setup_open_abroad(SETUP *out, const char *beads_dir_z);  /* the same, with br's error kept where it says NOT_MINE. SU_DB is 0 then if its settings can't be read */
 int64_t setup_open_dir(SETUP *out, const char *beads_dir_z);     /* opens an explicit routed .beads directory (clears CLI/env db overrides, no policy_setup_compat) */
+void env_unread(void);                                           /* setup.S: before a command begins: br panics over a variable that isn't UTF-8 */
+void env_dies(void);
+int64_t panic_later(const uint8_t *p, uint64_t n);               /* process.S: br panics instead of its answer. 0, or NOT_MINE */
+int64_t panic_worded(void);                                      /* process.S: 1 if the words of a panic are known */
+void panic_out(const uint8_t *p, uint64_t n);                    /* process.S: br panics, and ends */
+uint64_t setup_no_fast_open(void);                               /* setup.S: 1 if BR_DISABLE_READ_ONLY_FAST_OPEN is set */
 int64_t setup_settings(SETUP *out);                              /* only the folder and the settings, for cmd_vcs.S. SU_DB, SU_JSONL: the names in metadata.json. 0; 1 if the settings can't be read, or NOT_MINE, with br's error kept */
 int64_t setup_settings_of(SETUP *out, const char *beads_dir);    /* the same for a folder that is known, quietly: 1: error_words says why */
 uint64_t setup_dir_of_db(const char *path, STR *out);            /* the tracker's folder that a database's path names: 1, or 0 if it names none */
@@ -60,6 +66,7 @@ uint64_t setup_db_setting(STR *out);                             /* the database
 void setup_opened_says(const STR *path, STR *out); /* "Opened fd for <external-path sha256=..> is not a regular file ..": br's words for a folder that it reads as a file */
 uint64_t setup_jsonl_refused(void);         // setup.S: 1 if `sync` may not have the file outside the tracker's folder that is named
 uint64_t setup_dir_shut(void);              // setup.S: 1 if the tracker's folder may not be searched
+uint64_t setup_unreadable(void);                                  /* setup.S: behind a setup_open_fault that failed: 1 if br can't read the settings */
 uint64_t setup_says_why(void); /* behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it */
 uint64_t setup_db_folder_gone(void); /* 1 if the folder of the opened tracker's database isn't there */
 uint64_t setup_db_folder_named(void);
@@ -699,6 +706,8 @@ int64_t jsonl_check(const STR *file, void *salvage, uint64_t how); /* the same w
 extern STR g_je_checked;                                         /* what error_jsonl's check before an import said last */
 extern struct { uint64_t n; STR first; } g_je_unread;            /* .. and how many lines weren't an issue, with "line N: .." of the first */
 extern uint64_t g_heal_left;                                     /* heal.S: 1 a database of an older schema is as it was, and br's words aren't ported */
+uint64_t recover_unasked(void);                                  /* recover.S: 1 if the command is `gate list` or `capacity exemptions`, and br opens the database for it without having asked about a merge */
+int64_t copy_index_fault(const STR *db);                         /* doctordb.S: 1 if the engine finds a fault in the rows or indexes of this database, whose WAL has lost its index; 0; or NOT_MINE */
 int64_t recover_ours(const char *db, size_t n);                  /* recover.S: 0 if the engine's two files beside this database name another one */
 int64_t recover_unable(const char *db, size_t n, STR *said);      /* recover.S: 1 if br can't open this database because of its other names */
 int64_t wal_loose(const STR *db, STR *words);                    /* wal.S: 1 and br's words if a namespace sidecar may be read by more people than the database */
@@ -957,7 +966,9 @@ int64_t hurt_index_rows(const DB *db, uint32_t root, const uint8_t *key, uint64_
 uint64_t hurt_index_table(const DB *db, uint32_t root);          /* not 0 if hurt_index_rows does that for this one */
 int64_t hurt_reads(SETUP *setup, DB *db, uint64_t waits);        /* rows.S, for a command that only reads: 0 if it goes on beside a hurt page, or NOT_MINE, perhaps with br's error; waits: 1 if an import is due, 2 before store_ready, for the tables that this reads */
 int64_t row_spoils(const void *row);                             /* damage.S: a row of the schema (type, name, table, sql: STRs) that isn't br's: 1 br can't work beside it, 0 it can, -1 br mends it, or has other words */
-uint64_t schema_short(const DB *db);                              /* lacking.S: 1 if the schema has fewer rows than br makes */
+uint64_t schema_short(const DB *db);                              /* lacking.S: 1 if the schema lacks one of br's tables or indexes, or its `issues` has other columns */
+const uint8_t *pages_of_tree(const DB *db, uint32_t root);        /* db.S: a bit for each page of a tree, overflow pages too. 0 if it can't be read */
+int64_t ddl_columns(const uint8_t *sql, uint64_t n, uint64_t out[3]);    /* heal.S: a table's columns by its text: where (STR, u64 each) and how many. 0 or -1 */
 int64_t schema_complete(SETUP *setup);                            /* makes the tables and indexes that are missing. 1 done: begin again; 0 not done, nothing written; NOT_MINE */
 const void *doc_index_spec(const char *name);                     /* doc_write.S: which columns and rows one of br's own indexes has. 0 if there is none */
 uint64_t doc_index_takes(uint64_t which, const DB_VAL *row, uint64_t columns, uint64_t first);
@@ -965,6 +976,14 @@ uint64_t hurt_hides_none(void);                                 /* 1 if the inde
 uint64_t hurt_spares(uint32_t root);                             /* 1 if this tree is hurt, and HU_SPARE */
 int64_t hurt_key_seen(const DB *db); // damage.S: NOT_MINE where `br` can't tell whether a merge waits, by the first page of idx_metadata_key
 int64_t hurt_none_unsaved(const DB *db);                         /* 1 if the index of the unsaved issues has no entry */
+uint64_t opens_twice(void);                                      /* setup.S: 1 if `br` has the database open once for its import or export and once more for the command: it can't make it anew then */
+extern STR g_write_issue;                                        /* write.S: the issue that `label add` changes first */
+int64_t issue_row_of(const DB *db, const STR *id);               /* tables.S: how many rows of `issues` have this very id, without any index; or NOT_MINE */
+uint64_t hurt_ids(void);                                         /* 1 if the one hurt tree is the index of the issues' ids: `br`'s statements with `WHERE id = ?` find no row then */
+uint64_t index_gap(const DB *db, uint64_t table, uint64_t index); /* 1 if this index (both are DB_ROOT_*) has another number of entries than the table has rows, else 0 */
+void indexes_ready(const DB *db);                                /* ends the command as not ported where an index lacks entries and `br` and the port then read different rows */
+int64_t db_meta_gap(const DB *db);                               /* db.S: 1 if the index of metadata's keys lacks one that `br` asks it for, 0 if not, or NOT_MINE */
+uint64_t hurt_ends_write(STR *cause);                            /* behind a change that came to an end: 1 if the one hurt index has to change, and `br` can't make the database anew for this command; 2 if that index is idx_dirty_issues_marked_at; else 0. cause: the engine's words */
 int64_t hurt_left(void);                                         /* behind a change: 0, or NOT_MINE where the hurt index would have to lose an entry */
 int64_t hurt_export(const DB *view, STR *said);                  /* 0, 1 if `br` can't export for a hurt index, and says this, or NOT_MINE */
 int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B-tree page error under HOLD_TWO (non-LATE roots + CMD_Q) */
@@ -997,6 +1016,7 @@ int64_t row_one_unindexed(SETUP *setup, const uint8_t *id, uint64_t n, ISSUE *ou
 int64_t merge_warn_pending_ro(const DB *db);                     /* emit sync_merge_pending warning once for read-only command; 0 or NOT_MINE */
 int64_t damage_is_phantom_empty(const DB *db, uint32_t root);    /* 1 if the engine takes this page's kind for an empty table */
 int64_t damage_is_zero_page(const DB *db, uint32_t root);
+uint64_t damage_pages_seen(const DB *db);          // how many pages the engine takes the database to have
 int64_t damage_openread_err(const DB *db, uint32_t root);
 int64_t damage_seq_full_err(void);
 int64_t open_refused(SETUP *setup, uint64_t how, const STR *inner);   /* the engine's words `inner`, in br's error or its warning for a read */
