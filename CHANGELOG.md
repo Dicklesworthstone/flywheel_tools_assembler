@@ -13,7 +13,7 @@ This changelog is organized by capability rather than diff order. Each version s
 - **Native** = a captured case of `br` that the port answers with the same status and standard output. From 4a9bb05 on, standard error is compared too, on x86-64. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
 - Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
 
-**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018), 2027-01-01.
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516), 2027-01-01.
 
 ## Version Timeline
 
@@ -21,7 +21,7 @@ There are no releases or tags yet. The first release waits until the port can st
 
 | Version | Date | Kind | Headline |
 |---|---|---|---|
-| [Unreleased](#unreleased) | 2027-01-01 | None | 32,036 of 32,109 captured cases native on x86-64 Linux, 53 missing, none otherwise. On Windows a write can still lose data if another SQLite program has the database open. No release for Windows |
+| [Unreleased](#unreleased) | 2027-01-01 | None | 32,013 of 32,109 captured cases native on x86-64 Linux, 76 missing, none otherwise. On Windows a write can still lose data if another SQLite program has the database open. No release for Windows |
 
 How the count grew. The first rows cover only the commands that were being ported, so their totals differ:
 
@@ -56,6 +56,9 @@ How the count grew. The first rows cover only the commands that were being porte
 | [1afbc3c](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1afbc3c) | The same: dates that `br` can't read, tables that lack a column | 31,876 | 0 |
 | [724d44a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a) | The same: indexes that lack entries, `config edit`, paths behind `--db`. 31 cases that had counted with made-up sums are missing now | 31,899 | 0 |
 | [9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018) | The same: a safety check that was missing with `--no-db`, `sync --merge` in memory, dates that `br` can't read in every export and import | 32,036 | 0 |
+| [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516) | The same: `doctor` and its repairs beside damaged databases, another database or a folder behind `--db`. 23 cases that had counted with a copy that was never made are missing now | 32,013 | 0 |
+
+From e18bb7d to cf94a83 up to 23 cases counted as native and were wrong: see [Wrong answers on healthy trackers](#wrong-answers-on-healthy-trackers).
 
 From c6d226a on, 15 to 18 cases of `ready` and `blocked` are counted apart: the harness asked `br` with `--no-db`, and the case doesn't say so. The 4 or 5 in some of the last rows are tables of `history list` with the path of the folder in them where the cases were recorded.
 
@@ -68,6 +71,7 @@ Up to 803773e the counts say nothing about standard error. Three of those 1,473 
 
 The commits to read first:
 
+- [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516) -- the end of recovery copies that were named and never made, `doctor` and its repairs beside a damaged table or index, `--db` with a folder or another database, and what was wrong in every commit before it on healthy trackers. Its message lists it.
 - [9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018) -- the check for an interrupted merge, which every commit before it lacks with `--no-db`, and what `sync --merge` did wrong on healthy trackers. Its message lists it.
 - [1afbc3c](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1afbc3c) -- dates that `br` can't read either, tables that lack a column, and the answers of `search` and `doctor` that were wrong on healthy trackers. Its message lists them.
 - [724d44a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a) -- indexes that lack entries, a table `issues` that lacks columns, damaged copies and older databases beside a log, `config edit`, and the end of two made-up sums. Its message lists what was wrong before.
@@ -97,7 +101,7 @@ The commits to read first:
 
 ## Unreleased
 
-Everything so far, from six days of work from 2026-12-26 to 2026-12-31. It began in [beads\_rattle](https://github.com/Dicklesworthstone/beads_rattle), the port of `br` to Rattle, as the question whether that project's spec, proofs and 26,130 captured cases could carry a much smaller and faster port in machine code.
+Everything so far, from a week of work from 2026-12-26 to 2027-01-01. It began in [beads\_rattle](https://github.com/Dicklesworthstone/beads_rattle), the port of `br` to Rattle, as the question whether that project's spec, proofs and 26,130 captured cases could carry a much smaller and faster port in machine code.
 
 ### One binary, and an honest gap
 
@@ -110,6 +114,9 @@ Everything so far, from six days of work from 2026-12-26 to 2026-12-31. It began
 Wrong answers of earlier commits that touched data, or could have:
 
 - **With `--no-db`, `sync --merge` and `sync --reconcile` went ahead beside an interrupted merge** ([9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018)). `br` refuses there until `sync --merge` has finished it. The port didn't look at the database, and with `--force-db` it wrote `issues.jsonl` anew. The same look was missing with `--no-db` in `sync --import-only --rebuild`, `init`, `orphans --fix`, `query save` and `delete`, `history prune` and `restore` and `doctor --repair`, and with a database in `init --force`, in `sync --migrate-source-repo-path`, and in `sync --import-only` beside a damaged index of the table `metadata`.
+- **`doctor --repair` deleted links to other projects that are written in capitals**, such as `EXTERNAL:a:b`, as links to an issue that isn't there ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)). `br` keeps them. 9fbb018 had repaired this for imports and exports only.
+- **The wrong file was taken for `issues.jsonl`** ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)) where `metadata.json` names one that `br` never takes. `br` passes over six names there, such as `deletions.jsonl`, also with a folder before them. This port knew another list: it read and wrote `sync_base.jsonl` and any of the six with a folder before it, and passed over `routes.jsonl`, which `br` takes.
+- **`doctor --repair` changed files where `br` refuses to** ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)): in a tracker whose folder is called `_beads`, which `BEADS_DIR` allows. `br` repairs nothing outside of `.beads` and `.doctor`. The port ends with 97 there now.
 - **Imports and exports deleted links to other projects that are written in capitals**, such as `EXTERNAL:a:b` ([9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018)). `br`'s SQL takes them for what they are and keeps them.
 - **Every write lost data if another SQLite connection had the database open** ([9f5eceb](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9f5eceb)). The port put a new file in the place of `beads.db`, so the other program went on in the old one, and its change or the port's was gone. On Linux and macOS a write now goes into the same file, under SQLite's own locks. On Apple silicon `br/test/beside.py` passes too, with [4e9667c](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4e9667c): a0f6d2e, which changed this part again, didn't link for macOS. On Windows nothing has changed. The captured cases couldn't show this: none of them has a second program. `br/test/beside.py` does.
 - **`sync --reconcile` and `sync --merge` could write an issue twice** ([a0f6d2e](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a0f6d2e)). `--reconcile` did it where the database had the issue as an ephemeral one only, and `--merge` with `--force-db` or `--force-jsonl` could give two rows the same `external_ref`.
@@ -141,6 +148,14 @@ Up to 7638b06, repaired in [9fbb018](https://github.com/Dicklesworthstone/flywhe
 - `sync --import-only --force --rename-prefix` counted deleted issues by their new ids, and some of its errors named the old id or had other words.
 - `doctor` beside the receipt of an interrupted merge printed a sentence that `br` doesn't have. It ends with 97 now.
 
+Up to cf94a83, repaired in [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516):
+
+- **Recovery copies were named that were never made.** In some states `br` copies the whole database into `.beads/.br_recovery/` before it ends with an error that says so. The port printed the same sentence and made no copy: `doctor migrate-schema recover` on a healthy database without a log, and `list`, `comments add`, `sync` and others beside a log that is nothing but a header. 23 captured cases counted as native with it, because the comparison leaves out the folder's name, which changes from run to run. They end with 97 now. The README has a section about it.
+- **`doctor --repair-indexes`** on a database that `br` packs again left the schema's number in the file as it was. `br` counts it up.
+- `doctor migrate-schema plan`, `apply` and `heal` had other words than `br` beside an empty database, and with `--no-db` beside one that is cut off.
+- `gate list ID` and `capacity exemptions` with `--no-auto-import` or `--allow-stale` gave another error than `br` beside a folder or a link behind `--db`.
+- Reading commands with a folder behind `--db`, `doctor --no-db` with a database that isn't there, and `doctor health --json` beside a link. These four stood in the README's list of known wrong answers.
+
 Up to 606a463, repaired in [724d44a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a):
 
 - **Two SHA-256 sums were made up.** `comments add`, `label add` and `defer` beside a damaged certificate of the log end in `br` with an error that names the sums of a recovery copy. The port printed this error without making such a copy, with the sums of other files. 31 captured cases counted as native with it, because the comparison leaves out what changes from run to run. They end with 97 now.
@@ -160,6 +175,8 @@ Up to 606a463, repaired in [724d44a](https://github.com/Dicklesworthstone/flywhe
 - **`config edit`** ([724d44a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a)), which was missing altogether, though no captured case shows it: `$EDITOR`, `$VISUAL` or `vi`, only if it is one of the 23 editors that `br` allows, with `br`'s locks held while it runs. `br/test/editors.py` compares it in 212 situations. 6 of them, with an empty `HOME`, end with 97.
 - **Indexes that lack entries**, a table `issues` that lacks some of its columns, damaged copies of a database, older databases beside a log, and variables that aren't UTF-8 ([724d44a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a)): answered as `br` does, or refused before anything is touched.
 - **All exports and imports beside dates that `br` can't read** ([9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018)): which of several bad dates `br` names depends on the order in which it reads issues, links and comments. The port reads in the same order now, and refuses where `br`'s order is chance.
+- **`doctor` beside a damaged first page** of a table or index ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)), which ended with 97 before: the report, `--repair --dry-run`, `--repair-indexes` and `--repair`, as text and as JSON, where no `sqlite3` is in `PATH`. `br/test/doctor_random.py` makes random trackers, damages one page and compares the answers, the rows, the row numbers and the kept copy with `br`'s.
+- **`doctor` with another database or a folder behind `--db`** ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)), and a folder behind `--db` for the other commands. A text or an empty file there still ends with 97.
 - An answer that can't be written ends as `br` ends it: status 8 for JSON and TOON, an abort for text, the signal for a closed pipe. Usage lines have the name that the program was called by ([3bb8bbd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3bb8bbd)).
 
 What the first commits brought:
@@ -218,7 +235,7 @@ The parts behind every write:
 
 ### Known gaps
 
-- 53 of the captured cases end with 97, 47 of them where `br` names two sums of a recovery copy, and most of the others beside a damaged database.
+- 76 of the captured cases end with 97, 47 of them where `br` names two sums of a recovery copy, 23 where it makes a whole copy first, and most of the others beside a damaged database.
 - Some answers are known to be wrong, a few of them where data is at stake: the README lists them under Known Wrong Answers.
 - `br`'s log to standard error (`-v`, `RUST_LOG=info` or `debug`) isn't printed.
 - The Windows build was tried on small invented trackers only, and the Intel Mac build has never been run. On Apple silicon only samples of the cases were run.

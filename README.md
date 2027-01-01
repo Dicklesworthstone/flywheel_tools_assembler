@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT%2BOpenAI%2FAnthropic%20Rider-blue.svg)](./LICENSE)
 [![Assembly](https://img.shields.io/badge/assembly-arm64%20%7C%20x86--64-orange.svg)](br/)
-[![Native cases](https://img.shields.io/badge/native%20cases-32%2C036%20of%2032%2C109-yellowgreen.svg)](#commands)
+[![Native cases](https://img.shields.io/badge/native%20cases-32%2C013%20of%2032%2C109-yellowgreen.svg)](#commands)
 [![Missing](https://img.shields.io/badge/missing-53-orange.svg)](#limitations)
 
 </div>
@@ -15,8 +15,8 @@ thousands of times a month.
 
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
-> **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 32,036 of 32,109 captured cases of `br` as `br`
-> does (99.8 %), ends with status 97 in 53, and answers none otherwise. **These numbers flatter it**, because the port was written against
+> **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 32,013 of 32,109 captured cases of `br` as `br`
+> does (99.7 %), ends with status 97 in 76, and answers none otherwise. **These numbers flatter it**, because the port was written against
 > these cases. When 4,592 new ones were played for the first time, it answered 3,083 (67.1 %), and of the newest 788 it answered 336 (42.6 %).
 >
 > **On Windows it can lose data if another program has the same database open.** While this port writes there, no `sqlite3` shell, viewer
@@ -67,20 +67,20 @@ Coverage is counted and never estimated. Each of the 32,109 cases is `native` (t
 
 | | x86-64 Linux | arm64 Linux, under qemu |
 |---|---|---|
-| Cases answered as `br` does | **32,036** of 32,109 | **31,975** of 32,109 |
-| Ends with status 97 | 53 | 53 |
+| Cases answered as `br` does | **32,013** of 32,109 | **31,952** of 32,109 |
+| Ends with status 97 | 76 | 76 |
 | Answered otherwise | 0 | 0 |
 | Can't be compared as recorded | 20 | 81 |
 
-Both were counted at [`9fbb018`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018). The cases came in four lots, all from the same `br` 0.7.6:
+Both were counted at [`4da9516`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516). The cases came in four lots, all from the same `br` 0.7.6:
 
 | Lot | Cases | As `br` does | Ends with 97 | Otherwise | Not comparable |
 |---|---|---|---|---|---|
-| Those that the port was begun with | 26,128 | 26,060 | 52 | 0 | 16 |
+| Those that the port was begun with | 26,128 | 26,037 | 75 | 0 | 16 |
 | Captured later | 4,592 | 4,588 | 0 | 0 | 4 |
 | Captured after that | 601 | 601 | 0 | 0 | 0 |
 | Captured last | 788 | 787 | 1 | 0 | 0 |
-| **All** | 32,109 | 32,036 | 53 | 0 | 20 |
+| **All** | 32,109 | 32,013 | 76 | 0 | 20 |
 
 A lot that is played for the first time shows what the port does where nobody has fitted it. For the second lot that was on 2026-12-30, against
 [`16971e2`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/16971e2): 3,083 as `br` does, 1,277 with status 97, and 228 wrong.
@@ -95,9 +95,10 @@ Cases that can't be compared hold something of the place where they were recorde
   cases have 0. One more gives `git` only 25 ms, which is over before the emulator has begun. In 5 cases `br` itself aborts, and the emulator prints a
   line of its own about that.
 
-A second gate compares standard error. Of the 10,186 captured error texts of answered cases 10,163 are the same. The other 23 are answers of
-`upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,633 cases.
-Numbers that change from run to run are left out of both comparisons, and this has hidden a fault once: see [Two Made-Up Sums](#two-made-up-sums). On the Mac
+A second gate compares standard error. Of the 10,165 captured error texts of answered cases 10,142 are the same. The other 23 are answers of
+`upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,646 cases.
+Numbers that change from run to run are left out of both comparisons, and this has hidden a fault twice: see [Two Made-Up Sums](#two-made-up-sums)
+and [Copies That Were Never Made](#copies-that-were-never-made). On the Mac
 only samples of all this were run: see [How It Is Checked](#how-it-is-checked).
 
 ---
@@ -165,7 +166,7 @@ comment above each global function that says what it takes and returns.
 |---|---|---|---|
 | Written in | Rust | Rattle, with proofs in AnTT | Assembly |
 | Works today as your `br` | **Yes** | Partly (Linux, with named differences) | **Not yet** |
-| Coverage of the 32,109 cases | The reference | Not counted | 32,036 on x86-64 |
+| Coverage of the 32,109 cases | The reference | Not counted | 32,013 on x86-64 |
 | Writes | Yes | Yes | Yes, and it refuses where it isn't sure |
 | Correctness rests on | Tests | Proofs of a spec, and tests of that spec against `br` | Tests against both, and a proof for one kernel so far |
 | Platforms | Linux, macOS, Windows | x86-64 Linux | Linux, and macOS on Apple silicon |
@@ -440,8 +441,9 @@ The tests:
 
 | Test | What it does |
 |---|---|
-| `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error |
-| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 9,400 more: odd files, settings, locks, permissions, older databases |
+| `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error. An answer that says it kept a copy is `WRONG` if there is none |
+| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 10,600 more: odd files, settings, locks, permissions, older databases. It tells when only the port names a file that isn't there |
+| `br/test/doctor_random.py` | Makes random trackers, damages one page of the database, and compares what `doctor` and its repairs say and leave with `br`: the rows, their numbers, and the sums of the kept files |
 | `br/test/beside.py` | Runs commands that write while another SQLite connection has the database open: both changes have to be there. `--kill` stops the port at each system call that changes something, and `--power` leaves out parts of what wasn't synced |
 | `br/test/editors.py` | `config edit` in many trackers and environments, beside `br`: which editor is started, with what, and what is locked meanwhile |
 | `md_fuzz.py`, `yaml_fuzz.py`, `regex_fuzz.py`, `fuzz_reader.py`, `accept_fuzz.py` in `br/test/` | Random Markdown, YAML, patterns and lines of `issues.jsonl`, against `br` |
@@ -499,9 +501,9 @@ both outputs, and a tracker that shows it, if you can make one without private d
 
 | Missing today | Notes |
 |---|---|
-| **Damaged databases** | Many answers of `br` beside a damaged page are ported by now, and many end with 97. So does every command where `br` rebuilds the database and then ends with an error that names two SHA-256 sums of its recovery copy: 47 of the 53 missing cases |
+| **Damaged databases** | Many answers of `br` beside a damaged page are ported by now, and many end with 97. So does every command where `br` rebuilds the database and then ends with an error that names two SHA-256 sums of its recovery copy: 47 of the 76 missing cases. 23 more are states in which `br` keeps a whole copy first and then ends with an error: see [Copies That Were Never Made](#copies-that-were-never-made) |
+| **`doctor` beside a damaged database where `sqlite3` is installed** | `br` asks the `sqlite3` that it finds in `PATH` for a second opinion. This port doesn't start it, and ends with 97. macOS comes with one. Without one in `PATH`, `doctor` and its repairs answer beside a damaged first page of a table or index, unless something else is wrong, too |
 | **Rows that `br` can't read** | Most of them are answered by now. What is left are links and comments of issues that are gone, and states where `br`'s own order changes from run to run |
-| **`doctor` with another database** | With `--db FILE`, where FILE isn't the tracker's own `beads.db`, `doctor` and most of its subcommands end with 97 |
 | **States of real trackers** | Older schemas are brought up to date as `br` does it, and a table that lacks a column is made whole. A database that lacks one of `br`'s indexes ends with 97 in most commands |
 | **`doctor` in full** | At `16971e2`, of 376 answers of `doctor` on copies of the same 94 trackers 82 ended with 97, and 28 lacked a line that `br`'s database engine prints to standard error |
 | **Other projects' trackers** | Some commands with ids that `routes.jsonl` sends elsewhere, and `create` with links to other projects |
@@ -518,11 +520,9 @@ These stand in the source now. Those that can touch your data come first.
 |---|---|---|
 | On Windows, any write while another SQLite program has `beads.db` open, even without doing anything | Writes into the same file under SQLite's own locks. Both changes are there afterwards | Puts a new file in its place. The other program goes on in the old one: its next change can take the port's away, or is lost itself, and an index can be left wrong |
 | Any command beside a tracker that has lost the engine's file `beads.db.fsqlite-migration-state`, and whose database has a fault | Repairs the database first, keeps the old one, and says so on standard error | Goes on without the repair |
-| Reading commands with `--no-db` and a folder behind `--db`, such as `list --no-db --db .` | Answers as beside an empty tracker | Ends with an error about the file beside that folder, and status 7 |
-| Reading commands with `--no-auto-import`, `--no-auto-flush` and a folder behind `--db` | A warning, then an error with status 7 | Another error, with status 1 |
-| `doctor --no-db --db FILE`, where FILE isn't there | Calls the workspace "unsafe" | Calls it "recoverable" |
+| `sync --import-only --rebuild` with a deleted issue in the database, or an unsaved one that `issues.jsonl` doesn't have | Takes it along. An `original_size` that is NULL becomes 0, an empty `assignee` becomes NULL, `content_hash` stays NULL if it was, and an empty `external_ref` stays | Takes it along. An `original_size` that is NULL becomes -9223372036854775808, an empty `assignee` stays, a `content_hash` that is NULL is computed, and an empty `external_ref` becomes NULL |
+| `doctor --repair` where a table is missing, and an issue is deleted in the database only or has a link that leads to nothing | Adds the table, and takes such a link out | Makes the whole database anew from `issues.jsonl` and what was unsaved, or leaves the link |
 | Most commands beside a database of an older `br` whose index for a primary key or UNIQUE has a name that SQLite wouldn't give it | The error says that the index `does not have a canonical autoindex name` | The same error and status, but it says that the index is missing |
-| `doctor health --json` beside a `beads.db` that is a link | `"schema_user_version": null` | The version of the file behind the link |
 
 ### A Safety Check That Was Missing
 
@@ -530,6 +530,14 @@ Every commit before [`9fbb018`](https://github.com/Dicklesworthstone/flywheel_to
 database, and `br` refuses to change `issues.jsonl` until `br sync --merge` has finished that merge. With `--no-db` this port didn't look. So
 `--no-db sync --merge` and `--no-db sync --reconcile` went ahead, and with `--force-db` the merge wrote `issues.jsonl` anew. If you used one of
 these beside an interrupted merge, compare `issues.jsonl` with its last commit in git. The port refuses there now.
+
+### Copies That Were Never Made
+
+From [`e18bb7d`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/e18bb7d) to [`cf94a83`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/cf94a83), this port said in some errors that it had kept your database, and it hadn't. In some states `br` copies the
+database and the files beside it into `.beads/.br_recovery/`, fails, and ends with `complete pre-state retained at PATH`. The port printed this sentence with a path that looks
+right, and made no copy. That was so for `doctor migrate-schema recover` on a healthy database without a log, and for `list`, `comments add`, `sync` and others beside a log that is nothing but a
+header. Nothing else was changed in these cases, so no data was lost by it. But if you went on because you trusted that copy, it isn't there. 23 captured cases counted as
+answered with it, because the comparison leaves out the name of the folder. They end with 97 now, and `native.py` and `pairs.py` look whether such a copy exists.
 
 ### Two Made-Up Sums
 
@@ -545,6 +553,7 @@ Everywhere else, what isn't ported ends with 97. In these places the port answer
 |---|---|---|
 | `-v`, `RUST_LOG=info`, `RUST_LOG=debug` | Prints its log to standard error | Prints nothing there |
 | A write, beside the database | Leaves the side files and receipts of its database engine | Leaves none of them. `br` makes what it needs when it opens the database |
+| `doctor --repair` where the database is made anew | Keeps the old database, and also copies and receipts of its database engine, and prints a line of that engine to standard error | Keeps the old database with its log. The lists of kept files in its report are shorter. Every size and sum in them is that of the file |
 | A write whose text can't be printed, such as into a closed pipe | Has changed the database, and exports the change with the next command | Has exported it already |
 | `issue_prefix` and `prefix` both in one settings file | Takes one of them by chance | Takes `issue_prefix` |
 | An id that `routes.jsonl` sends to a folder that is gone | Names the folder in the error with its `..` | Names it without |
