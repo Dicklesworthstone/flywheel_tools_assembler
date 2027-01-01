@@ -16,7 +16,8 @@ thousands of times a month.
 [Quick Start](#quick-start) | [Commands](#commands) | [How It Is Checked](#how-it-is-checked) | [Limitations](#limitations) | [FAQ](#faq)
 
 > **This is a work in progress, and not a replacement for `br` yet.** On x86-64 it answers 31,876 of 32,109 captured cases of `br` as `br`
-> does (99.3 %), ends with status 97 in 213, and answers none otherwise. **These numbers flatter it**, because the port was written against
+> does (99.3 %), ends with status 97 in 213, and answers none otherwise. In 31 of these 31,876 it prints [two sums that are made up](#known-wrong-answers),
+> which the cases can't show. **These numbers flatter it**, because the port was written against
 > these cases. When 4,592 new ones were played for the first time, it answered 3,083 (67.1 %), and of the newest 788 it answered 336 (42.6 %).
 >
 > **On Windows it can lose data if another program has the same database open.** While this port writes there, no `sqlite3` shell, viewer
@@ -515,6 +516,7 @@ These stand in the source now. Those that can touch your data come first.
 |---|---|---|
 | On Windows, any write while another SQLite program has `beads.db` open, even without doing anything | Writes into the same file under SQLite's own locks. Both changes are there afterwards | Puts a new file in its place. The other program goes on in the old one: its next change can take the port's away, or is lost itself, and an index can be left wrong |
 | Any command beside a `beads.db` that is cut off, while its `-wal` is there and holds nothing, as after each write of `br` | "short read fetching page 75", with status 2 or 6 | "database is busy (snapshot conflict on pages..", with the same status |
+| `comments add`, `label add` and `defer` beside a damaged certificate of the log (`beads.db-wal-cert`, `beads.db-wal-cert-head`) | Rebuilds the database, then ends with an error that names two SHA-256 sums of a recovery copy | Does and says the same, but makes no such copy: the two sums are of other files. The cases hold no text for these errors, so 31 of them count as answered. They should end with 97 |
 | Any command beside a tracker that has lost the engine's file `beads.db.fsqlite-migration-state`, and whose database has a fault | Repairs the database first, keeps the old one, and says so on standard error | Goes on without the repair |
 | `sync --flush-only` and other exports, where two or more unsaved issues have dates that `br` can't read | Names the one that it reads first | May name another one of them |
 | `sync --import-only` with `--force` or `--rebuild`, where a link or a comment of a deleted or unsaved issue has a date in an odd form, or the prefix is renamed, too | Writes the date in its own form, leaves out or refuses one that it can't read, and counts deleted issues by the ids in the file | Keeps the date as it stands, and counts by the new ids |
