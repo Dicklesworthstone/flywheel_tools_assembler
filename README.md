@@ -67,12 +67,12 @@ Coverage is counted and never estimated. Each of the 32,109 cases is `native` (t
 
 | | x86-64 Linux | arm64 Linux, under qemu |
 |---|---|---|
-| Cases answered as `br` does | **31,899** of 32,109 | **31,817** of 32,109 |
-| Ends with status 97 | 201 | 213 |
+| Cases answered as `br` does | **31,899** of 32,109 | **31,844** of 32,109 |
+| Ends with status 97 | 201 | 201 |
 | Answered otherwise | 0 | 0 |
-| Can't be compared as recorded | 9 | 79 |
+| Can't be compared as recorded | 9 | 64 |
 
-x86-64 was counted at the commit after [`606a463`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/606a463), arm64 at [`1afbc3c`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1afbc3c), the code commit before it. The cases came in four lots, all from the same `br` 0.7.6:
+Both were counted at [`724d44a`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a). The cases came in four lots, all from the same `br` 0.7.6:
 
 | Lot | Cases | As `br` does | Ends with 97 | Otherwise | Not comparable |
 |---|---|---|---|---|---|
@@ -91,8 +91,8 @@ been worked against.
 Cases that can't be compared hold something of the place where they were recorded:
 
 - For 9 cases the harness asked `br` with `--no-db`, and the case doesn't say so. With that option the port gives the same answer.
-- On arm64, 40 answers name the processor, x86_64, and 15 of `vcs-status` have a duration or a time limit that qemu is too slow for. 4 tables of
-  `history list` show the folder of the recording. They are right when they are played there, which was done on x86-64.
+- On arm64, 40 answers name the processor, x86_64, and 15 of `vcs-status` have a duration that the emulator is too slow for: 4 to 6 ms, where the
+  cases have 0.
 
 A second gate compares standard error. Of the 10,099 captured error texts of answered cases 10,076 are the same. The other 23 are answers of
 `upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,586 cases.
