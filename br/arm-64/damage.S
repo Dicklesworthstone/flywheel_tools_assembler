@@ -229,6 +229,8 @@ TEXT_LIT dmg_s_rec_dir,      SEP_S ".br_recovery"
 TEXT_LIT dmg_s_rec_rel,      ".br_recovery"
 TEXT_LIT dmg_s_ar1,          "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the original database could not be opened ("
 TEXT_LIT dmg_s_ar2,          "); unflushed tombstones, dirty issues, and their relationships could not be read\nThe database was not replaced. Keep the current database family at '"
+TEXT_LIT dmg_s_keep1,        "Automatic database recovery refused because unflushed-state preservation could not be established:"
+TEXT_LIT dmg_s_keep2,        "\nThe database was not replaced. Keep the current database family at '"
 TEXT_LIT dmg_s_ar3,          "' and any previously retained recovery files in '"
 TEXT_LIT dmg_s_ar4,          "'. Run `br doctor` to inspect the damage, then use `br doctor --repair` for explicit best-effort repair and review its preservation warnings. A repair can only preserve state it can read; retained files are not proof that unreadable changes can be recovered."
 TEXT_LIT dmg_s_smiss1,       "Database error: database disk image is malformed: table rowid seek on root "
@@ -7810,6 +7812,64 @@ FN(damage_comment_add_seek_miss_err)
     ret
 END(damage_comment_add_seek_miss_err)
 
+// int64_t damage_unkept(const SETUP *setup, const STR *what): `br` won't make the database anew, as it can't read all that would have to come along. what: a line for each of these, with
+// "\n- " in front. The status of that error, or NOT_MINE
+//   x19 STR *what  x20 where the text begins  [sp, #32] the folder, [sp, #48] the database, [sp, #64] the text
+FN(damage_unkept)
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1
+    str x0, [sp, #64]
+    ADDR x0, dmg_env_rust_log       // it logs each of them, too
+    bl SYM(env_find)
+    cbz x0, 1f
+    ldrb w9, [x0]
+    cbnz w9, 8f
+1:  ldr x0, [sp, #64]
+    add x1, sp, #32
+    add x2, sp, #48
+    bl dmg_canon_db_path
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ADDR x0, dmg_s_keep1
+    mov x1, #dmg_s_keep1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x19]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_keep2
+    mov x1, #dmg_s_keep2_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #48]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_ar3
+    mov x1, #dmg_s_ar3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [sp, #32]
+    cbz x1, 2f
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_rec_dir
+    mov x1, #dmg_s_rec_dir_len
+    bl SYM(out_bytes)
+    b 3f
+2:  ADDR x0, dmg_s_rec_rel
+    mov x1, #dmg_s_rec_rel_len
+    bl SYM(out_bytes)
+3:  ADDR x0, dmg_s_ar4
+    mov x1, #dmg_s_ar4_len
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #64
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #64]
+    bl SYM(error_sync_conflict)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+END(damage_unkept)
+
 // ---- One table or index whose first page is no page of a tree (g_hurt), and a command that writes ----
 //
 // A write leaves an index alone that it has nothing to say to: `br` doesn't notice then. It comes to one that has to change, and its engine ends the
@@ -9656,6 +9716,29 @@ FN(hurt_export)
     ldp x29, x30, [sp], #32
     ret
 END(hurt_export)
+
+// int64_t hurt_unsaved(STR *said): behind a command that changed nothing: 0, or 1 if `br` can't tell for a hurt index whether anything is unsaved, and says this
+FN(hurt_unsaved)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x9, SYM(g_hurt)
+    ldr x9, [x9, #HU_COUNT]
+    cmp x9, #1
+    b.ne 8f
+    HURT_IS dmg_h_dirty_auto
+    cbz x0, 8f
+    ADDR x9, SYM(g_hurt)
+    ldr x0, [x9, #HU_DB]
+    mov x1, x19
+    bl dmg_hurt_says
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(hurt_unsaved)
 
 // int64_t damage_comment_add_dirty_marked_err(SETUP *setup, const STR *issue_id, const STR *cause_body):
 // Emits br's wrapped SYNC_CONFLICT when comments add tries JSONL recovery and idx_dirty_issues_marked_at is unreadable.

@@ -835,7 +835,16 @@ wh_open:
     mov x0, #NOT_MINE
     b 9f
 1:
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 2f                  // with --no-db it asks for the prefix, and not whether a merge waits
     add x0, x19, #WH_DATABASE
+    ldr w1, [x0, #DB_ROOT_SEQUENCE]
+    cbz w1, 8f
+    mov w2, #0
+    bl SYM(root_check)
+    b 9f
+2:  add x0, x19, #WH_DATABASE
     bl SYM(db_unmerged)
     b 9f
 8:  mov x0, #0

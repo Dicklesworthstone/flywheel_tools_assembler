@@ -2314,13 +2314,17 @@ nd_db_is_set:
     add sp, sp, #(48 + SU_SIZE)
     ret
 
-// int64_t newdb_merge_waits(const DB *db): 1 if its metadata has a row of an interrupted `sync --merge`, 0 if not, -1 if that can't be read
+// int64_t newdb_merge_waits(const DB *db): 1 if its metadata has a row of an interrupted `sync --merge`, 0 if not, -1 if that can't be read: `br` asks by the index of its keys
 //   x19 db  x20 pager
 FN(newdb_merge_waits)
     stp x29, x30, [sp, #-32]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
+    ldr w1, [x19, #DB_ROOT_IDX_METADATA_KEY]
+    mov w2, #1
+    bl SYM(root_check)
+    cbnz x0, 8f
     mov x0, #PG_SIZE
     bl SYM(arena_alloc)
     mov x20, x0

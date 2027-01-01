@@ -1117,7 +1117,11 @@ FN(cmd_query)
     ubfx x10, x10, #1, #1           // F_NO_DB
     orr x22, x22, x10
     str x22, [x19, #CQ_IS_NO_DB]
-
+    cbz x22, 65f
+    add x0, x19, #CQ_SETUP          // before it says that this needs the database: may anything be changed?
+    bl SYM(nodb_merge_waits)
+    cbnz x0, .cq_not_mine
+65:
     // Acquire write locks: HOLD_TWO for --no-db, HOLD_TWO | HOLD_OPENERS_SH for DB
     add x0, x19, #CQ_SETUP
     mov x9, #HOLD_TWO

@@ -11112,7 +11112,8 @@ hl_v19_pm_cb:
     add sp, sp, #80
     ret
 
-// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if a schema-19 database has a key twice in `config` or `metadata`, and may be made anew of issues.jsonl, 2 if br wouldn't, and says so, else 0.
+// hl_v19_dup_cfg_rebuild_ok(x0 = HL_CTX *hl) -> 1 if a schema-19 database has a key twice in `config` or `metadata`, and may be made anew of issues.jsonl, 2 if br wouldn't, and says so,
+// 3 if it would and there is no issues.jsonl, else 0.
 // Uses HL_DB (already mapped by hl_open_any_db) so db_open/wal_load globals (g_wal_opened_ok etc.) are never perturbed!
 .p2align 2
 hl_v19_dup_cfg_rebuild_ok:
@@ -11192,6 +11193,15 @@ hl_v19_dup_cfg_rebuild_ok:
     cbnz x9, 9f
 2:  // Map SU_JSONL into HL_JSONL_RAW
     ldr x9, [x19, #HL_SU]
+    ldr w10, [x9, #SU_HAS_JSONL]
+    cbnz w10, 3f
+    ldr x10, [x19, #HL_HURT]
+    cbnz x10, 9f
+    ldr x10, [sp, #40]              // not for a hurt page: a key that stands there twice
+    cbz x10, 9f
+    mov x0, #3
+    b 10f
+3:
     ldr x0, [x9, #SU_JSONL]
     add x1, x19, #HL_JSONL_RAW
     bl SYM(file_map)
@@ -11202,6 +11212,35 @@ hl_v19_dup_cfg_rebuild_ok:
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #576
+    ret
+
+// hl_line_renames() -> 1 if the line has --rename-prefix, else 0
+.p2align 2
+hl_line_renames:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    // [sp, #32..63]: LINE
+    str x19, [sp, #16]
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_SYNC
+    b.ne 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_FLAGS]
+    mov x0, #CMD_SYNC
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x19, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_RENAME_PREFIX
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x0, ne
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // int64_t heal_startup(SETUP *su, int64_t emit_fault)
@@ -11677,8 +11716,6 @@ FN(heal_startup)
     mov x0, x22
     bl hl_opens_to_write
     cbz x0, .Lhs_ok
-    ldr w9, [x19, #SU_HAS_JSONL]
-    cbz w9, .Lhs_ok
     ldr x9, [x21, #HL_LOOSE_NS]
     cbnz x9, .Lhs_ok
     ldr x9, [x21, #HL_HAS_TORN_WAL]
@@ -11693,10 +11730,16 @@ FN(heal_startup)
     ldr x10, [x9]
     and x10, x10, #1
     str x10, [x21, #HL_HURT]
+    ldr w9, [x19, #SU_HAS_JSONL]
+    cbnz w9, 106f
+    cbnz x10, .Lhs_ok
+106:
     mov x0, x21
     bl hl_v19_dup_cfg_rebuild_ok
     cmp x0, #2
     b.eq .Lhs_nm
+    cmp x0, #3
+    b.eq .Lhs_v19_gone
     cbz x0, .Lhs_hurt_seen
     bl SYM(setup_jsonl_outside)
     cbnz x0, .Lhs_nm
@@ -11712,6 +11755,26 @@ FN(heal_startup)
     str x9, [sp, #64]
     ldr x20, [x21, #HL_EMIT_FAULT]
     b .Lhs_begin
+
+.Lhs_v19_gone:
+    bl SYM(setup_jsonl_outside)
+    cbnz x0, .Lhs_nm
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(jsonl_full_path)
+    cbnz x0, .Lhs_nm
+    bl hl_line_renames              // there it begins with an empty database
+    cbnz x0, .Lhs_nm
+    add x0, sp, #48
+    add x1, sp, #72
+    bl SYM(setup_gone_says)
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ldp x0, x1, [sp, #72]
+    bl SYM(error_config)
+    mov x1, x20
+    bl SYM(fault_keep)
+    b .Lhs_nm
 
 .Lhs_hurt_seen:
     ldr x9, [x21, #HL_HURT]

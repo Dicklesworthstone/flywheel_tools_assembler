@@ -2801,6 +2801,60 @@ L_is_own_spelt:
     ldp x29, x30, [sp], #128
     ret
 
+// L_is_own_table(x0 = DB_VAL vals[5]: a row of the schema) -> 1 if it is a table that has the name of one of br's own, but not `metadata`, and the command isn't one that shows
+// what is in the database, with --no-db, too
+//   x19 vals  x20 a line of newdb_master_table  x21 how many are left
+#define OT_LINES    73
+#define OT_LINE     40                  // the kind (0: a table), and behind it the name
+.p2align 2
+L_is_own_table:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_INFO
+    b.eq 8f
+    ldr x9, [x19, #(0*DV_SIZE + DV_PTR)]
+    ldrb w9, [x9]
+    cmp w9, #'t'                    // "table", or "trigger", which has no page and came by before
+    b.ne 8f
+    ldr x9, [x19, #(4*DV_SIZE + DV_LEN)]
+    cbz x9, 8f
+    bl SYM(newdb_master_table)
+    mov x20, x0
+    mov x21, #OT_LINES
+1:  ldr x9, [x20]
+    cbnz x9, 2f
+    ldr x0, [x20, #8]
+    bl SYM(c_length)
+    ldr x9, [x19, #(1*DV_SIZE + DV_LEN)]
+    cmp x0, x9
+    b.ne 2f
+    mov x2, x0
+    ldr x0, [x20, #8]
+    ldr x1, [x19, #(1*DV_SIZE + DV_PTR)]
+    bl L_mem_eq
+    cbnz x0, 3f
+2:  add x20, x20, #OT_LINE
+    sub x21, x21, #1
+    cbnz x21, 1b
+8:  mov x0, #0
+    b 9f
+3:  ldr x9, [x19, #(1*DV_SIZE + DV_LEN)]    // metadata
+    cmp x9, #8
+    b.ne 4f
+    ldr x9, [x19, #(1*DV_SIZE + DV_PTR)]
+    ldrb w9, [x9]
+    cmp w9, #'m'
+    b.eq 8b
+4:  mov x0, #1
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // ============================================================================
 // Internal callback: L_schema_cb(const DB_ROW *row, void *sctx) -> 0 or NOT_MINE
 // Verifies each row of sqlite_master against OWN_ROWS (via sha256), distinct names,
@@ -3031,6 +3085,13 @@ L_schema_cb:
     str x9, [x19, #SC_FOREIGN]
     b 7f
 6106:
+    ldr x9, [x19, #SC_OLD]
+    cmp x9, #2
+    b.ne 6107f
+    mov x0, x21                     // one of br's own tables with other columns: it asks `metadata` whether a merge waits, and none of the others
+    bl L_is_own_table
+    cbnz x0, 609b
+6107:
     // SC_OLD == 2 (--no-db) or 3 (normal v19): permit plain user-added indexes (store.rt::is_added_index)
     mov x0, x21
     bl L_is_added_index

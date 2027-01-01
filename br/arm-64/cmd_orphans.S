@@ -1316,7 +1316,12 @@ or_locks:
     str x20, [sp, #24]
     mov x20, #HOLD_NO_DB
     bl SYM(setup_no_db)
-    cbnz x0, 1f
+    cbz x0, 5f
+    add x0, x19, #OR_SETUP
+    bl SYM(nodb_merge_waits)
+    cbnz x0, 9f
+    b 1f
+5:
     ldr w9, [x19, #(OR_SETUP + SU_HAS_DB)]
     cbnz w9, 7f
     bl SYM(setup_config_stops)      // no database has been made, then

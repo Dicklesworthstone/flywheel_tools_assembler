@@ -362,7 +362,6 @@ mg_s_blocks:          .ascii "blocks"
 mg_s_tombstone:       .ascii "tombstone"
 mg_s_closed:          .ascii "closed"
 mg_s_wisp:            .ascii "-wisp-"
-mg_s_external_pfx:    .ascii "external:"
 mg_s_pinned:          .ascii "pinned"
 mg_s_template:        .ascii "template"
 mg_s_prereq:          .ascii "prerequisites"
@@ -1636,18 +1635,6 @@ mg_is_terminal_str:
     bl mg_str_eq
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #32
-    ret
-
-// mg_starts_external(x0=p, x1=n) -> 1 if starts with "external:"
-.p2align 2
-mg_starts_external:
-    cmp x1, #9
-    b.lo 9f
-    mov x1, #9
-    ADDR x2, mg_s_external_pfx
-    mov x3, #9
-    b mg_str_eq
-9:  mov x0, #0
     ret
 
 // mg_date_cmp(x0=sec1, w1=ns1, x2=sec2, w3=ns2) -> -1, 0, 1
@@ -4137,7 +4124,7 @@ mg_parse_merge_side:
     ldp x29, x30, [sp], #96
     ret
 
-// mg_file_dangles(x0=const SETUP *) -> 1 if an issue of issues.jsonl depends on one that isn't there (and isn't external:..), else 0, also for a
+// mg_file_dangles(x0=const SETUP *) -> 1 if an issue of issues.jsonl depends on one that isn't there (and isn't external:..) or that no import takes, a wisp, else 0, also for a
 // file that can't be read: others say what is wrong with that
 .p2align 2
 mg_file_dangles:
@@ -4172,13 +4159,19 @@ mg_file_dangles:
     add x24, x22, #D_TARGET
     add x22, x22, #DEP_SIZE
     ldp x0, x1, [x24]
-    bl mg_starts_external
+    bl SYM(id_like_external)
     cbnz x0, 2b
     add x0, sp, #80
     mov x1, x24
     bl mg_find_rec
-    cbnz x0, 2b
-    mov x0, #1
+    cbz x0, 3f
+    ldr w9, [x0, #I_BITS]
+    tst w9, #IB_WISP
+    b.ne 3f
+    ldp x0, x1, [x0, #I_ID]
+    bl mg_has_wisp
+    cbz x0, 2b
+3:  mov x0, #1
     b 9f
 8:  mov x0, #0
 9:  ldp x23, x24, [sp, #48]
@@ -4195,7 +4188,7 @@ mg_clear_empty_opt:
     stp xzr, xzr, [x0]
 1:  ret
 
-// mg_clear_empty_fields(x0=M_REC *rec): turns "" into NULL on all optional text fields (matching SQLite row_to_issue)
+// mg_clear_empty_fields(x0=M_REC *rec): turns "" into NULL as br's issue_from_row does: on all optional text fields but external_ref and compacted_at_commit
 .p2align 2
 mg_clear_empty_fields:
     stp x29, x30, [sp, #-32]!
@@ -4222,8 +4215,6 @@ mg_clear_empty_fields:
     bl mg_clear_empty_opt
     add x0, x19, #I_CLOSED_BY_SESSION
     bl mg_clear_empty_opt
-    add x0, x19, #I_EXTERNAL_REF
-    bl mg_clear_empty_opt
     add x0, x19, #I_SOURCE_SYSTEM
     bl mg_clear_empty_opt
     add x0, x19, #I_SOURCE_REPO
@@ -4237,8 +4228,6 @@ mg_clear_empty_fields:
     add x0, x19, #I_DELETE_REASON
     bl mg_clear_empty_opt
     add x0, x19, #I_ORIGINAL_TYPE
-    bl mg_clear_empty_opt
-    add x0, x19, #I_COMPACTED_AT_COMMIT
     bl mg_clear_empty_opt
     add x0, x19, #I_SENDER
     bl mg_clear_empty_opt
@@ -5087,6 +5076,55 @@ mg_join:
     ldp x29, x30, [sp], #80
     ret
 
+// mg_links_by_target(x0=DEP *links, x1=how many): sorted by the id that they lead to; those of one target stay in their order
+.p2align 2
+mg_links_by_target:
+    cmp x1, #2
+    b.hs 1f
+    ret
+1:  sub sp, sp, #(80 + DEP_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, #1
+2:  cmp x21, x20
+    b.hs 9f
+    mov x9, #DEP_SIZE
+    madd x23, x21, x9, x19          // this one goes where it belongs
+    add x0, sp, #80
+    mov x1, x23
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+    mov x22, x21
+3:  cbz x22, 4f
+    add x0, sp, #(80 + D_TARGET)
+    sub x1, x23, #(DEP_SIZE - D_TARGET)
+    bl mg_str_cmp
+    tbz x0, #63, 4f
+    mov x0, x23
+    sub x1, x23, #DEP_SIZE
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+    sub x23, x23, #DEP_SIZE
+    sub x22, x22, #1
+    b 3b
+4:  mov x0, x23
+    add x1, sp, #80
+    mov x2, #DEP_SIZE
+    bl mg_memcpy
+    add x21, x21, #1
+    b 2b
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + DEP_SIZE)
+    ret
+
 // mg_hydrate_db(x0=M_CTX *mc, x1=DB *db, x2=M_VEC *left_out, x3=M_VEC *eph_out) -> 0 or NOT_MINE
 // x3 = 0: the ephemeral ones among the others. 1: the same, and one with a date that can't be read is there with MR_UNREAD: br reads it only if a line means it
 .p2align 2
@@ -5175,8 +5213,13 @@ mg_hydrate_db:
     ldr x0, [x9, #I_LABELS]
     ldr w1, [x9, #I_NLABELS]
     cmp w1, #2
-    b.lo 2b
+    b.lo 21f
     bl mg_strs_sort
+21: sub x9, x26, #1                 // br asks for the links in the order of their targets
+    ldr x9, [x24, x9, lsl #3]
+    ldr x0, [x9, #I_DEPS]
+    ldr w1, [x9, #I_NDEPS]
+    bl mg_links_by_target
     b 2b
 
 7:  mov x0, x21
@@ -8815,140 +8858,6 @@ mg_drop_close_meta:
     add sp, sp, #432
     ret
 
-// mg_reinsert_dep(x0=M_CTX *mc, x1=uint32_t *eroots, x2=const STR cols[7]) -> 0 or NOT_MINE
-// Re-inserts a dangling non-external dependency pruned by change_import's tb_links_prune.
-.p2align 2
-mg_reinsert_dep:
-    sub sp, sp, #272
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    // [sp, #48..215]: DB_VAL[7] (168), [sp, #224..239]: STR rec, [sp, #240]: rowid
-    mov x19, x0                     // mc
-    mov x20, x1                     // eroots
-    mov x21, x2                     // STR[7]
-    mov x22, #0
-1:  cmp x22, #7
-    b.hs 2f
-    mov x9, #DV_SIZE
-    add x10, sp, #48
-    madd x0, x22, x9, x10
-    add x9, x21, x22, lsl #4
-    ldp x1, x2, [x9]
-    bl mg_dv_text
-    add x22, x22, #1
-    b 1b
-2:  add x0, sp, #48
-    mov x1, #7
-    add x2, sp, #224
-    bl SYM(record_make)
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_DEPS]
-    add x2, sp, #240
-    bl SYM(table_last)
-    cbnz x0, 9f
-    ldr x22, [sp, #240]
-    add x22, x22, #1
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_DEPS]
-    mov x2, x22
-    add x3, sp, #224
-    bl SYM(table_put)
-    cbnz x0, 9f
-    // 7 indexes on dependencies:
-    // 1. sqlite_autoindex_dependencies_1 (schema 19: issue_id, depends_on_id, type, rowid)
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_IDX_DEPS_AUTO]
-    add x2, sp, #48
-    mov x3, x22
-    mov x4, #1
-    bl mg_idx3
-    cbnz x0, 9f
-    // 2. idx_dependencies_issue
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_IDX_DEPS_ISSUE]
-    add x2, sp, #(48 + 0 * DV_SIZE)
-    mov x3, x22
-    mov x4, #1
-    bl mg_idx1
-    cbnz x0, 9f
-    // 3. idx_dependencies_depends_on
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_IDX_DEPS_TARGET]
-    add x2, sp, #(48 + 1 * DV_SIZE)
-    mov x3, x22
-    mov x4, #1
-    bl mg_idx1
-    cbnz x0, 9f
-    // 4. idx_dependencies_type
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_IDX_DEPS_TYPE]
-    add x2, sp, #(48 + 2 * DV_SIZE)
-    mov x3, x22
-    mov x4, #1
-    bl mg_idx1
-    cbnz x0, 9f
-    // 5. idx_dependencies_depends_on_type
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_IDX_DEPS_TARGET_TYPE]
-    add x2, sp, #(48 + 1 * DV_SIZE)
-    add x3, sp, #(48 + 2 * DV_SIZE)
-    mov x4, x22
-    mov x5, #1
-    bl mg_idx2
-    cbnz x0, 9f
-    // 6. idx_dependencies_thread WHERE thread_id != ''
-    ldr x9, [sp, #(48 + 6 * DV_SIZE + DV_LEN)]
-    cbz x9, 3f
-    ldr x0, [x19, #MC_PAGER]
-    ldr w1, [x20, #MR_D_THREAD]
-    add x2, sp, #(48 + 6 * DV_SIZE)
-    mov x3, x22
-    mov x4, #1
-    bl mg_idx1
-    cbnz x0, 9f
-3:  // 7. idx_dependencies_blocking WHERE type in blocking types
-    ldp x0, x1, [sp, #(48 + 2 * DV_SIZE + DV_PTR)]
-    bl SYM(link_kind)
-    cbz x0, 8f
-    ldr x0, [x19, #MC_PAGER]
-    ldr x9, [x19, #MC_DB]
-    ldr w1, [x9, #DB_ROOT_IDX_DEPS_BLOCKING]
-    add x2, sp, #(48 + 1 * DV_SIZE)
-    add x3, sp, #(48 + 0 * DV_SIZE)
-    mov x4, x22
-    mov x5, #1
-    bl mg_idx2
-    cbnz x0, 9f
-    // If type == "blocks", add "<depends_on_id>:unknown" to blocked_issues_cache (if issue active & non-template)!
-    ldp x0, x1, [x21, #32]
-    ADDR x2, mg_s_blocks
-    mov x3, #6
-    bl mg_str_eq
-    cbz x0, 8f
-    mov x0, x19
-    add x1, x21, #0                 // issue_id STR*
-    add x2, x21, #16                // depends_on_id STR*
-    bl mg_blocked_add_dangling
-    cbnz x0, 9f
-8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #272
-    ret
-
-// ---- Helpers for dangling blocks -> blocked_issues_cache & exact br merge comment IDs ----
 
 // mg_find_bat_cb(x0=DB_ROW*, x1=uint32_t *out_root): finds idx_blocked_issues_cache_blocked_at
 .p2align 2
@@ -10174,11 +10083,7 @@ mg_apply_and_commit:
     bl SYM(history_failed)
     b .Lmac_ret
 
-4:  // 4. Branch: --no-db vs DB mode
-    ldr x9, [x19, #MC_NO_DB]
-    cbnz x9, .Lmac_nodb
-
-    // ---- DB mode: build IMPORT_PLAN and apply to PAGER ----
+4:  // 4. Build IMPORT_PLAN and apply to PAGER (with --no-db to that of the database in memory)
     // 4a. Scan sqlite_master for extra index roots
     ldr x0, [x19, #MC_DB]
     mov w1, #1
@@ -10253,7 +10158,7 @@ mg_apply_and_commit:
     bl mg_build_issue_vals
     cbnz x0, .Lmac_nm
 
-    // Labels (deduped sorted copy so PRIMARY KEY (issue_id, label) never collides)
+    // Labels: in their order, each once (the key is (issue_id, label))
     ldr w25, [x23, #I_NLABELS]
     cbz w25, 43f
     lsl x0, x25, #4
@@ -10262,19 +10167,23 @@ mg_apply_and_commit:
     ldr x1, [x23, #I_LABELS]
     lsl x2, x25, #4
     bl mg_memcpy
-    mov x0, x26
-    mov x1, x25
-    bl mg_strs_sort
     mov x27, #1
     mov x28, #1
 421: cmp x28, x25
     b.hs 425f
-    sub x9, x27, #1
+    str xzr, [sp, #800]
+4211: ldr x9, [sp, #800]
+    cmp x9, x27
+    b.hs 4212f
     add x0, x26, x9, lsl #4
     add x1, x26, x28, lsl #4
     bl mg_str_eq_s
     cbnz x0, 422f
-    add x9, x26, x28, lsl #4
+    ldr x9, [sp, #800]
+    add x9, x9, #1
+    str x9, [sp, #800]
+    b 4211b
+4212: add x9, x26, x28, lsl #4
     ldp x10, x11, [x9]
     add x9, x26, x27, lsl #4
     stp x10, x11, [x9]
@@ -10491,6 +10400,8 @@ mg_apply_and_commit:
     stp x9, x10, [x24, #IP_COUNTERS]
     str xzr, [x24, #IP_ONLY_SKIPS]  // always rewrite export_hashes to exact MC_CERTS!
     str xzr, [x24, #IP_PACKED]      // sync --merge does NOT compact/bump schema cookie!
+    mov x9, #1
+    str x9, [x24, #IP_KEEPS]        // and no link goes
 
     add x25, sp, #208               // CHANGE
     ldr x9, [x19, #MC_PAGER]
@@ -10508,43 +10419,6 @@ mg_apply_and_commit:
     mov x1, x24
     bl SYM(change_import)
     cbnz x0, .Lmac_nm
-
-    // 4h. If change_import pruned dangling deps (IP_PRUNED > 0), re-insert them (merge keeps dangling deps!)
-    ldr x9, [sp, #(96 + IP_PRUNED)]
-    cbz x9, 5f
-    ldp x20, x21, [sp, #(304 + MV_P)]   // IMPORT_ROW *, count
-    mov x22, #0
-481: cmp x22, x21
-    b.hs 5f
-    mov x9, #IW_SIZE
-    madd x23, x22, x9, x20
-    ldp x24, x25, [x23, #IW_LINKS]
-    mov x26, #0
-482: cmp x26, x25
-    b.hs 489f
-    mov x9, #IWL_SIZE
-    madd x27, x26, x9, x24          // STR[7] link
-    ldp x0, x1, [x27, #16]          // target
-    bl mg_starts_external
-    cbnz x0, 488f
-    add x0, x19, #MC_FINAL_ROWS
-    add x1, x27, #16
-    bl mg_find_rec
-    cbnz x0, 488f
-    add x0, x19, #MC_EPH_IDS
-    add x1, x27, #16
-    bl mg_strvec_has
-    cbnz x0, 488f
-    // Was pruned -> re-insert!
-    mov x0, x19
-    add x1, sp, #272
-    mov x2, x27
-    bl mg_reinsert_dep
-    cbnz x0, .Lmac_nm
-488: add x26, x26, #1
-    b 482b
-489: add x22, x22, #1
-    b 481b
 
 5:  // 4i. Clear dirty_issues
     mov x0, x19
@@ -10650,6 +10524,8 @@ mg_apply_and_commit:
     add x3, x19, #MC_ROW_HASHES
     bl mg_export_rows_to_jsonl
     cbnz x0, .Lmac_nm
+    ldr x9, [x19, #MC_NO_DB]
+    cbnz x9, .Lmac_nodb
 
     // 4n. Compute jsonl_content_hash & upsert jsonl_content_hash + jsonl_row_hashes into metadata
     ldr x0, [x19, #MC_FINAL_JSONL]
@@ -10696,93 +10572,7 @@ mg_apply_and_commit:
     mov x0, #0
     b .Lmac_ret
 
-.Lmac_nodb:
-    // ---- --no-db mode: assign comment IDs, append br-sync notes, normalize & export JSONL + base ----
-    // Normalize each row (source_repo=".", original_size=0, dep defaults) and assign sequential comment IDs
-    mov x25, #1                     // next_cid
-    // First pass: preserve unique positive comment IDs
-    // (In --no-db there are usually few comments; assign sequential IDs cleanly)
-    ldr x20, [x19, #(MC_FINAL_ROWS + MV_P)]
-    ldr x21, [x19, #((MC_FINAL_ROWS + MV_P) + 8)]
-    mov x22, #0
-81: cmp x22, x21
-    b.hs 85f
-    ldr x23, [x20, x22, lsl #3]
-    mov x0, x23
-    bl mg_normalize_for_nodb
-    // If MF_HAS_NOTE, append br-sync note comment and bump updated_at = max(updated_at, now)
-    ldr x9, [x23, #MR_FLAGS]
-    tst x9, #MF_HAS_NOTE
-    b.eq 82f
-    ldr x0, [x23, #I_UPDATED_SEC]
-    ldr w1, [x23, #I_UPDATED_NS]
-    ldr x2, [x19, #MC_NOW]
-    ldr w3, [x19, #(MC_NOW + 8)]
-    bl mg_date_cmp
-    tbz x0, #63, 815f
-    ldr x9, [x19, #MC_NOW]
-    ldr w10, [x19, #(MC_NOW + 8)]
-    str x9, [x23, #I_UPDATED_SEC]
-    str w10, [x23, #I_UPDATED_NS]
-    ldp x9, x10, [x19, #MC_NOW_Z]
-    stp x9, x10, [x23, #I_UPDATED_AT]
-815: // Append note comment to I_COMMENTS
-    ldr w24, [x23, #I_NCOMMENTS]
-    add x26, x24, #1
-    mov x9, #COMMENT_SIZE
-    mul x0, x26, x9
-    bl SYM(arena_alloc)
-    mov x27, x0
-    cbz w24, 816f
-    ldr x1, [x23, #I_COMMENTS]
-    mov x9, #COMMENT_SIZE
-    mul x2, x24, x9
-    bl mg_memcpy
-816: mov x9, #COMMENT_SIZE
-    madd x28, x24, x9, x27
-    str xzr, [x28, #C_NUMBER]
-    str xzr, [x28, #C_GIVEN]
-    ldp x9, x10, [x23, #I_ID]
-    stp x9, x10, [x28, #C_ISSUE_ID]
-    ADDR x9, mg_s_br_sync
-    mov x10, #7
-    stp x9, x10, [x28, #C_AUTHOR]
-    ldr x9, [x23, #MR_NOTE]
-    ldr x10, [x23, #(MR_NOTE + 8)]
-    stp x9, x10, [x28, #C_TEXT]
-    ldp x9, x10, [x19, #MC_NOW_Z]
-    stp x9, x10, [x28, #C_CREATED_AT]
-    str x27, [x23, #I_COMMENTS]
-    str w26, [x23, #I_NCOMMENTS]
-82: // Assign positive comment IDs
-    ldr x24, [x23, #I_COMMENTS]
-    ldr w26, [x23, #I_NCOMMENTS]
-    mov x27, #0
-83: cmp x27, x26
-    b.hs 84f
-    mov x9, #COMMENT_SIZE
-    madd x28, x27, x9, x24
-    ldr x10, [x28, #C_GIVEN]
-    cmp x10, #0
-    b.le 831f
-    cmp x10, x25
-    b.lt 832f
-    add x25, x10, #1
-    b 832f
-831: str x25, [x28, #C_NUMBER]
-    str x25, [x28, #C_GIVEN]
-    add x25, x25, #1
-832: add x27, x27, #1
-    b 83b
-84: add x22, x22, #1
-    b 81b
-
-85: mov x0, x19
-    add x1, x19, #MC_FINAL_ROWS
-    add x2, x19, #MC_FINAL_JSONL
-    mov x3, #0
-    bl mg_export_rows_to_jsonl
-    cbnz x0, .Lmac_nm
+.Lmac_nodb:                         // --no-db: only the two files are written
     ldr x9, [x19, #MC_HAS_JSONL]
     cbz x9, 86f
     add x0, x19, #MC_SETUP
@@ -11400,6 +11190,9 @@ mg_run_merge:
     mov x1, #1
     bl SYM(setup_db_folder_error)
     cbnz x0, .Lmm_ret
+    add x0, x19, #MC_SETUP
+    bl SYM(nodb_may_write)
+    cbnz x0, .Lmm_nm
 21: add x0, x19, #MC_RET_DAYS
     bl SYM(setup_retention_days)
     str x0, [x19, #MC_HAS_RET]
@@ -11725,9 +11518,15 @@ mg_run_merge:
     str x9, [x19, #MC_LEFT_BAD]
     b 5f                            // `br` reads the base first
 
-4:  // --no-db: hydrate MC_LEFT from issues.jsonl (normalized as SQLite import, skipping wisps)
+4:  // --no-db: the same database as where there is none yet, but it stays in memory
+    mov x0, #PG_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0                     // PAGER *
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0                     // DB *
     ldr x9, [x19, #MC_HAS_JSONL]
-    cbz x9, 45f
+    cbz x9, 41f
     add x0, x19, #MC_SETUP
     add x1, sp, #64
     bl SYM(jsonl_full_path)
@@ -11740,40 +11539,45 @@ mg_run_merge:
     cbnz x0, .Lmm_ret
     add x0, x19, #MC_JSONL_RAW
     bl SYM(bars_read)
-    add x0, x19, #MC_JSONL_RAW
-    add x1, x19, #MC_LEFT
-    bl mg_parse_merge_side
+    add x0, x19, #(MC_SETUP + SU_PREFIX)
+    ldr x1, [x19, #(MC_SETUP + SU_DIR)]
+    add x2, x19, #MC_JSONL_RAW
+    add x3, sp, #64
+    bl SYM(newdb_bootstrap_prefix)
     cbnz x0, .Lmm_nm
-41: // Filter out ephemeral issues and normalize remaining left records
-    stp xzr, xzr, [sp, #64]         // tmp M_VEC? Allocate in arena
-    mov x0, #MV_SIZE
+    add x0, x19, #MC_JSONL_RAW
+    add x1, x19, #MC_NOW
+    add x2, sp, #64
+    add x3, x19, #(MC_SETUP + SU_JSONL)
+    mov x4, x20
+    mov x5, x21
+    mov x6, #0
+    bl SYM(import_build_fresh)
+    cbnz x0, .Lmm_nm
+    b 42f
+41: mov x0, x20
+    mov x1, x21
+    bl SYM(newdb_fresh)
+    cbnz x0, .Lmm_nm
+42: mov x0, x20
+    add x1, sp, #64
+    bl SYM(newdb_serialize)
+    cbnz x0, .Lmm_nm
+    mov x0, #DB_SIZE
     bl SYM(arena_alloc)
-    mov x20, x0
-    ldr x21, [x19, #(MC_LEFT + MV_P)]
-    ldr x22, [x19, #((MC_LEFT + MV_P) + 8)]
-    mov x23, #0
-42: cmp x23, x22
-    b.hs 44f
-    ldr x24, [x21, x23, lsl #3]
-    ldr w9, [x24, #I_BITS]
-    tst w9, #IB_WISP
-    b.ne 43f
-    ldp x0, x1, [x24, #I_ID]
-    bl mg_has_wisp
-    cbnz x0, 43f
-    mov x0, x24
-    bl mg_normalize_for_nodb
-    mov x0, x20
-    mov x1, #8
-    bl mg_vec_push
-    str x24, [x0]
-43: add x23, x23, #1
-    b 42b
-44: ldp x9, x10, [x20, #MV_P]
-    ldr x11, [x20, #MV_CAP]
-    str x9, [x19, #(MC_LEFT + MV_P)]
-    str x10, [x19, #((MC_LEFT + MV_P) + 8)]
-    str x11, [x19, #(MC_LEFT + MV_CAP)]
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    cbz x0, .Lmm_nm
+    add x2, sp, #64
+    bl SYM(db_open_image)
+    cbnz x0, .Lmm_nm
+    mov x0, x19
+    ldr x1, [x19, #MC_DB]
+    add x2, x19, #MC_LEFT
+    add x3, x19, #MC_EPH_IDS
+    bl mg_hydrate_db
+    cbnz x0, .Lmm_nm
 
 45: // Snapshot MC_ORIG_LEFT = shallow copy of MC_LEFT pointers (before any collision rekeying!)
     ldr x20, [x19, #(MC_LEFT + MV_P)]
@@ -11823,6 +11627,7 @@ mg_run_merge:
     str x9, [x19, #(MC_SETUP + SU_OPENED)]
     add x0, x19, #MC_SETUP
     add x1, sp, #64
+    mov x2, #0
     bl SYM(unread_all)
     cmp x0, #1
     b.ne .Lmm_nm
@@ -13941,76 +13746,12 @@ mg_rec_apply_to_db:
 54: ldp x21, x22, [sp, #(432 + MV_P)]
     mov x23, #0
 55: cmp x23, x22
-    b.hs 56f
+    b.hs 57f
     add x0, sp, #504
     add x1, x21, x23, lsl #4
     bl mg_strvec_add_uniq
     add x23, x23, #1
     b 55b
-
-56: // Record any pre-existing dangling deps on NON-applied DB issues so we can restore them if tb_links_prune drops them!
-    ldr x21, [x20, #(MC_LEFT + MV_P)]
-    ldr x22, [x20, #((MC_LEFT + MV_P) + 8)]
-    mov x23, #0
-561: cmp x23, x22
-    b.hs 57f
-    ldr x24, [x21, x23, lsl #3]     // db M_REC *
-    add x0, sp, #432
-    mov x1, x24
-    bl mg_strvec_has
-    cbnz x0, 569f                   // applied issue -> its orphans SHOULD be pruned
-    ldr w25, [x24, #I_NDEPS]
-    mov x26, #0
-562: cmp x26, x25
-    b.hs 569f
-    ldr x9, [x24, #I_DEPS]
-    mov x10, #DEP_SIZE
-    madd x27, x26, x10, x9
-    ldp x0, x1, [x27, #D_TARGET]
-    bl mg_starts_external
-    cbnz x0, 568f
-    add x0, sp, #504
-    add x1, x27, #D_TARGET
-    bl mg_strvec_has
-    cbnz x0, 568f
-    // Non-applied dangling dep! Save as IWL_SIZE in pre_nonapp_dangling
-    add x0, sp, #480
-    mov x1, #IWL_SIZE
-    bl mg_vec_push
-    mov x28, x0
-    ldp x0, x1, [x27, #D_ISSUE_ID]
-    stp x0, x1, [x28, #0]
-    ldp x0, x1, [x27, #D_TARGET]
-    stp x0, x1, [x28, #16]
-    ldp x0, x1, [x27, #D_TYPE]
-    stp x0, x1, [x28, #32]
-    ldr x0, [x27, #D_CREATED_SEC]
-    ldr w1, [x27, #D_CREATED_NS]
-    str x0, [sp, #800]
-    str w1, [sp, #808]
-    str wzr, [sp, #812]
-    add x0, sp, #800
-    add x1, x28, #48
-    bl mg_fmt_rfc_plus
-    ldp x0, x1, [x27, #D_CREATED_BY]
-    cbnz x0, 563f
-    ADDR x0, mg_s_import
-    mov x1, #6
-563: stp x0, x1, [x28, #64]
-    ldp x0, x1, [x27, #D_METADATA]
-    cbnz x0, 564f
-    ADDR x0, mg_s_empty_obj
-    mov x1, #2
-564: stp x0, x1, [x28, #80]
-    ldp x0, x1, [x27, #D_THREAD]
-    cbnz x0, 565f
-    ADDR x0, mg_s_dot
-    mov x1, #0
-565: stp x0, x1, [x28, #96]
-568: add x26, x26, #1
-    b 562b
-569: add x23, x23, #1
-    b 561b
 
 57: // Build child counters from all_post_ids (pass empty final_rows + all_post_ids as eph_ids!)
     str xzr, [sp, #832]
@@ -14072,28 +13813,15 @@ mg_rec_apply_to_db:
     mov x9, #1
     str x9, [x24, #IP_ONLY_SKIPS]   // preserve DB-only export_hashes timestamps & drop only uncertified!
     str xzr, [x24, #IP_PACKED]
+    mov x9, #2
+    str x9, [x24, #IP_KEEPS]
 
     add x0, sp, #208
     mov x1, x24
     bl SYM(change_import)
     cbnz x0, .Lrad_nm
 
-    // Adjust orphan_dependencies_cleaned: restore any non-applied dangling deps pruned by tb_links_prune!
     ldr x21, [sp, #(96 + IP_PRUNED)]
-    ldp x22, x23, [sp, #(480 + MV_P)]
-    mov x24, #0
-61: cmp x24, x23
-    b.hs 62f
-    mov x9, #IWL_SIZE
-    madd x2, x24, x9, x22
-    mov x0, x20
-    add x1, sp, #272
-    bl mg_reinsert_dep
-    cbnz x0, .Lrad_nm
-    cbz x21, 615f
-    sub x21, x21, #1
-615: add x24, x24, #1
-    b 61b
 62: str x21, [x19, #RC_ORPHANS]
 
     // Count blocked_issues_cache and child_counters entries on post-apply pager view!
@@ -14450,6 +14178,11 @@ mg_run_reconcile:
     mov x1, #1
     bl SYM(setup_db_folder_error)
     cbnz x0, .Lmrr_ret
+    ldr x9, [x20, #RC_DRY_RUN]
+    cbnz x9, 11f
+    add x0, x19, #MC_SETUP
+    bl SYM(nodb_may_write)
+    cbnz x0, .Lmrr_nm
 11: add x0, x19, #MC_RET_DAYS
     bl SYM(setup_retention_days)
     str x0, [x19, #MC_HAS_RET]
@@ -14603,10 +14336,9 @@ mg_run_reconcile:
     ldr x21, [x20, #RC_DRY_RUN]
     ldr x22, [x19, #MC_NO_DB]
     ldr x23, [x20, #RC_IS_ALONE]
-    // The first import drops a dependency on an issue that isn't there, and br then doesn't certify that row: not done here
+    // The first import drops a dependency on an issue that isn't there, and br then doesn't certify that row: with --no-db not done here
     cbnz x21, 141f
-    orr x9, x22, x23
-    cbz x9, 141f
+    cbz x22, 141f
     add x0, x19, #MC_SETUP
     bl mg_file_dangles
     cbnz x0, .Lmrr_nm
@@ -14749,7 +14481,19 @@ mg_run_reconcile:
     add x2, x19, #MC_HOLD
     bl SYM(pager_commit)
     tbnz x0, #63, .Lmrr_io
-    mov x9, #1
+    cbnz x21, 256f
+    add x0, x19, #MC_SETUP
+    bl mg_file_dangles
+    cbz x0, 256f
+    mov x0, #DB_SIZE                // not all lines are as they are in the database: it is compared like any other
+    bl SYM(arena_alloc)
+    str x0, [x19, #MC_DB]
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbnz x0, .Lmrr_nm
+    b 3f
+256: mov x9, #1
     str x9, [x20, #RC_FROM_FILE]
     b 36f
 
@@ -17510,6 +17254,8 @@ mg_mig_apply_mutation:
     stp x9, x10, [x24, #IP_COUNTERS]
     str xzr, [x24, #IP_ONLY_SKIPS]
     str xzr, [x24, #IP_PACKED]
+    mov x9, #1
+    str x9, [x24, #IP_KEEPS]
 
     add x25, sp, #208
     ldr x9, [x20, #MC_PAGER]
@@ -17527,42 +17273,6 @@ mg_mig_apply_mutation:
     mov x1, x24
     bl SYM(change_import)
     cbnz x0, .Lmam_nm
-
-    // If change_import pruned dangling deps, re-insert them (apply_sync_merge_atomically keeps them!)
-    ldr x9, [sp, #(96 + IP_PRUNED)]
-    cbz x9, 49f
-    ldp x21, x22, [sp, #(304 + MV_P)]
-    mov x23, #0
-481: cmp x23, x22
-    b.hs 49f
-    mov x9, #IW_SIZE
-    madd x24, x23, x9, x21
-    ldp x25, x26, [x24, #IW_LINKS]
-    mov x27, #0
-482: cmp x27, x26
-    b.hs 489f
-    mov x9, #IWL_SIZE
-    madd x28, x27, x9, x25
-    ldp x0, x1, [x28, #16]
-    bl mg_starts_external
-    cbnz x0, 488f
-    add x0, x20, #MC_FINAL_ROWS
-    add x1, x28, #16
-    bl mg_find_rec
-    cbnz x0, 488f
-    add x0, x20, #MC_EPH_IDS
-    add x1, x28, #16
-    bl mg_strvec_has
-    cbnz x0, 488f
-    mov x0, x20
-    add x1, sp, #272
-    mov x2, x28
-    bl mg_reinsert_dep
-    cbnz x0, .Lmam_nm
-488: add x27, x27, #1
-    b 482b
-489: add x23, x23, #1
-    b 481b
 
 49: // Overwrite col 36 (source_repo_path) to target_path for all MG_CHANGED_IDS!
     ldr x0, [x20, #MC_DB]
@@ -19646,6 +19356,21 @@ mg_run_migrate:
     bl mg_c_len
     stp x21, x0, [x19, #MC_BASE_PATH]
 
+    ldr x9, [x19, #MC_NO_DB]        // a merge that waits: `br` refuses this, too, and says what state it is in
+    cbnz x9, 12f
+    ldr w9, [x19, #(MC_SETUP + SU_HAS_DB)]
+    cbz w9, 12f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x21, x0
+    mov x1, x0
+    ldr x0, [x19, #(MC_SETUP + SU_DB)]
+    bl SYM(db_open)
+    cbnz x0, 12f                    // that is judged below
+    mov x0, x21
+    bl SYM(newdb_merge_waits)
+    cbnz x0, .Lmrg_nm
+12:
     // Acquire locks: --no-db takes HOLD_JSONL ONLY; DB mode takes HOLD_ALL_WRITE!
     ldr x9, [x19, #MC_NO_DB]
     mov x1, #(HOLD_ALL_WRITE | HOLD_OPENERS_TRY)
@@ -19843,6 +19568,8 @@ mg_run_migrate:
     mov x0, x24
     bl mg_clone_rec
     mov x24, x0
+    bl mg_normalize_for_reconcile
+    mov x0, x24
     bl mg_normalize_for_nodb
     add x0, x19, #MC_LEFT
     mov x1, #8

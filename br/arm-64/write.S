@@ -2051,6 +2051,51 @@ w_check_nodb_db:
     add sp, sp, #(128 + STAT_STRUCT)
     ret
 
+// int64_t nodb_may_write(SETUP *setup): before a command with --no-db writes issues.jsonl in its own way: 0 if the database beside it has no merge that waits, or there is none,
+// else NOT_MINE, mostly with br's words
+BSS_SYM(g_gate_nodb, 8, 3)          // 1 while it looks: open_refused_disposition
+TEXT
+FN(nodb_may_write)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_gate_nodb)
+    mov x10, #1
+    str x10, [x9]
+    mov x1, #0
+    bl w_check_nodb_db
+    ADDR x9, SYM(g_gate_nodb)
+    str xzr, [x9]
+    ldp x29, x30, [sp], #16
+    ret
+END(nodb_may_write)
+
+// int64_t nodb_merge_waits(SETUP *setup): the same for a command that writes nothing itself: 0 also where the database can't be opened, which is told elsewhere
+//   x19 setup  x20 DB
+FN(nodb_merge_waits)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x1, x0
+    ldr x0, [x19, #SU_DB]
+    cbz x0, 8f
+    bl SYM(db_open)
+    cbnz x0, 8f
+    mov x0, x20
+    bl SYM(newdb_merge_waits)
+    cbz x0, 8f
+    mov x0, x19
+    bl SYM(nodb_may_write)
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(nodb_merge_waits)
+
 // w_filter_deps(x0 = const SET *set, x1 = ISSUE *iss):
 // S12.8.1: keeps only deps whose target is in `set` (non-wisp issue, including tombstones) or starts with "external:".
 .p2align 2
@@ -4343,7 +4388,15 @@ w_db_export:
     ldr x9, [x9, #8]
     cbnz x9, 16f
     bl SYM(change_is_anew)
+    cbnz x0, 16f
+    add x0, sp, #352
+    bl SYM(hurt_unsaved)
     cbz x0, .wde_ok                 // pure no-op: wx->out = 0
+    mov x0, x19
+    add x1, sp, #352
+    mov x2, #0
+    bl w_af_fail
+    b .wde_ret
 16: mov x0, x20
     mov x1, #0
     bl SYM(change_done)

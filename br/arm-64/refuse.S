@@ -151,6 +151,9 @@ FN(open_refused_disposition)
     mov x29, sp
     stp x19, x20, [sp, #16]
     // [sp, #32..63] = LINE (32 bytes)
+    ADDR x9, SYM(g_gate_nodb)
+    ldr x9, [x9]
+    cbnz x9, .rd_refuse             // who asks with --no-db has decided that already
     bl SYM(line_cmd_id)
     tbnz x0, #63, .rd_skip
     mov x19, x0

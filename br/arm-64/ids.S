@@ -342,6 +342,30 @@ FN(id_is_external)
     ret
 END(id_is_external)
 
+// uint64_t id_like_external(const uint8_t *p, uint64_t n): 1 iff SQL says so: LIKE 'external:%', where capitals are the same. br asks that way before it
+// deletes links that lead to nothing
+FN(id_like_external)
+    cmp x1, #9
+    b.lo 9f
+    cbz x0, 9f
+    ADDR x1, id_lit_ext
+    mov x2, #0
+1:  ldrb w3, [x0, x2]
+    ldrb w4, [x1, x2]
+    cmp x2, #8
+    b.hs 2f
+    orr w3, w3, #0x20
+2:  cmp w3, w4
+    b.ne 9f
+    add x2, x2, #1
+    cmp x2, #9
+    b.lo 1b
+    mov x0, #1
+    ret
+9:  mov x0, #0
+    ret
+END(id_like_external)
+
 // uint64_t id_is_wisp(const uint8_t *p, uint64_t n): 1 iff contains exact "-wisp-" (S2.14).
 FN(id_is_wisp)
     cmp x1, #6

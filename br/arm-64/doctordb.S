@@ -4601,6 +4601,16 @@ FN(ddb_sync_merge_pending)
     b 98f
 
 30: // Canonical v19: inspect metadata keys sync_merge_pending_v2 & sync_merge_pending_v1
+    mov x0, x21                     // br asks by the names of the columns, and says so where one isn't there
+    ADDR x1, ddb_s_metadata
+    ADDR x2, ddb_s_key
+    bl ddb_table_has_column
+    cbz x0, 99f
+    mov x0, x21
+    ADDR x1, ddb_s_metadata
+    ADDR x2, ddb_s_value
+    bl ddb_table_has_column
+    cbz x0, 99f
     mov x0, x21
     ADDR x1, ddb_k_smp_v2
     add x2, sp, #160
@@ -11017,6 +11027,8 @@ ddb_s_open:         .asciz "open"
 ddb_s_table:        .asciz "table"
 ddb_s_index:        .asciz "index"
 ddb_s_metadata:     .asciz "metadata"
+ddb_s_key:          .asciz "key"
+ddb_s_value:        .asciz "value"
 ddb_s_issues:       .asciz "issues"
 ddb_s_dependencies: .asciz "dependencies"
 ddb_s_blocked_cache:.asciz "blocked_issues_cache"

@@ -6646,6 +6646,35 @@ FN(setup_opened_says)
     ret
 END(setup_opened_says)
 
+// void setup_gone_says(const STR *path, STR *out): what br says of an issues.jsonl that it needs and that isn't there
+FN(setup_gone_says)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    // [sp, #32], [sp, #48]: STR
+    mov x19, x1
+    ldp x0, x1, [x0]
+    ADDR x2, s_role_ext_path
+    add x3, sp, #32
+    bl s_desc_path
+    ADDR x0, err_gone_pre
+    mov x1, #err_gone_pre_len
+    ldp x2, x3, [sp, #32]
+    add x4, sp, #48
+    bl s_cat2
+    ldp x0, x1, [sp, #48]
+    ADDR x2, err_gone_end
+    mov x3, #err_gone_end_len
+    mov x4, x19
+    bl s_cat2
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(setup_gone_says)
+
+TEXT_LIT err_gone_pre, "JSONL source "
+TEXT_LIT err_gone_end, " does not exist"
+
 // s_desc_path(x0 = p, x1 = n, x2 = role_cstr, x3 = STR *out): formats "<role sha256=HEX64>" into arena.
 s_desc_path:
     stp x29, x30, [sp, #-144]!

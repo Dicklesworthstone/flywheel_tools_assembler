@@ -770,16 +770,6 @@ tb_is_blocking_type:
     mov x2, #12
     b SYM(k_equal)
 
-// tb_starts_external(x0 = p, x1 = n) -> x0 (1 if starts with "external:")
-tb_starts_external:
-    cmp x1, #9
-    b.lo 1f
-    ADDR x1, tb_s_external
-    mov x2, #9
-    b SYM(k_equal)
-1:  mov x0, #0
-    ret
-
 // tb_check_one_env(x0 = const char *name) -> x0 (0 if unset/blank, NOT_MINE if set & non-blank)
 tb_check_one_env:
     stp x29, x30, [sp, #-32]!
@@ -7215,7 +7205,7 @@ cbz x0, 9f
     cbnz x0, 9f
 3:  // Unless external:, verify target exists in issues
     ldp x0, x1, [x24, #D_TARGET]
-    bl tb_starts_external
+    bl SYM(id_like_external)
     cbnz x0, 4f
     mov x0, x19
     ldr w1, [x19, #(TC_ROOTS + TR_I_ID)]
@@ -10667,7 +10657,7 @@ tb_link_end_cb:
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
     ldp x0, x1, [sp, #(32 + DV_SIZE + DV_PTR)]
-    bl tb_starts_external
+    bl SYM(id_like_external)
     cbnz x0, 8f
     mov x0, x20
     mov x1, #KR_SIZE
@@ -10685,14 +10675,37 @@ tb_link_end_cb:
     ldp x29, x30, [sp], #112
     ret
 
-// tb_links_prune(x0 = TB_CTX *tc, x1 = uint64_t *how_many): the links to what isn't an issue here go. 0 or NOT_MINE
+// tb_plan_writes(x0 = const IMPORT_PLAN *, x1 = const STR *id) -> 1 where that issue is in IP_ROWS
+tb_plan_writes:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x21, x1
+    ldp x19, x20, [x0, #IP_ROWS]
+    mov x0, #0
+1:  cbz x20, 9f
+    add x0, x19, #IW_ID
+    mov x1, x21
+    bl tb_str_eq_str
+    cbnz x0, 9f
+    add x19, x19, #IW_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// tb_links_prune(x0 = TB_CTX *tc, x1 = uint64_t *how_many, x2 = const IMPORT_PLAN *): the links to what isn't an issue here go. 0 or NOT_MINE
 tb_links_prune:
     sub sp, sp, #288
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..79] = VEC of KR_*, [sp, #80] = how many, [sp, #88..111] = DB_ROW, [sp, #112..279] = DB_VAL[7]
+    // [sp, #48..79] = VEC of KR_*, [sp, #80] = how many, [sp, #88..111] = DB_ROW, [sp, #112..279] = DB_VAL[7], [sp, #280] = the plan
+    str x2, [sp, #280]
     mov x19, x0
     mov x22, x1
     str xzr, [x22]
@@ -10733,7 +10746,13 @@ tb_links_prune:
     add x0, sp, #112
     mov x1, #7
     bl tb_dup_vals
-    mov x0, x19
+    ldr x0, [sp, #280]
+    ldr x9, [x0, #IP_KEEPS]
+    cbz x9, 3f
+    add x1, sp, #(112 + DV_PTR)
+    bl tb_plan_writes
+    cbz x0, 2f
+3:  mov x0, x19
     ldr x1, [x20, #KR_ROWID]
     add x2, sp, #112
     bl tb_dep_drop
@@ -11011,12 +11030,17 @@ FN(change_import)
     ldp x1, x2, [x20, #IP_BEFORE]
     bl tb_meta_pairs
     cbnz x0, 9f
+    str xzr, [x20, #IP_PRUNED]
+    ldr x9, [x20, #IP_KEEPS]
+    cmp x9, #1
+    b.eq 6f
     mov x0, x19
     add x1, x20, #IP_PRUNED
+    mov x2, x20
     bl tb_links_prune
     cbnz x0, 9f
 
-    mov x0, x19
+6:  mov x0, x19
     mov x1, #0
     bl tb_blocked_cache_rebuild
     cbnz x0, 9f

@@ -3948,7 +3948,15 @@ FN(db_precheck)
     add x1, sp, #32
     bl SYM(db_open)
     cbnz x0, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 2f                  // F_NO_DB: what follows has the words for a command that opens it
     add x0, sp, #32
+    ldr w1, [x0, #DB_ROOT_METADATA]
+    mov w2, #0
+    bl SYM(root_check)
+    cbnz x0, 9f
+2:  add x0, sp, #32
     mov x1, x19
     bl SYM(store_ready)
     cbnz x0, 9f

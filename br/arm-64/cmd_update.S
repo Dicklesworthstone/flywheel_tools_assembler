@@ -446,6 +446,7 @@ TEXT_LIT u_e_claim_def1,    "cannot claim deferred issue "
 TEXT_LIT u_e_claim_def2,    ": `--claim` does not cancel deferral. Run `br undefer "
 TEXT_LIT u_e_claim_def3,    "` first, then claim it"
 TEXT_LIT u_e_claim_blk,     "cannot claim blocked issue: "
+TEXT_LIT u_s_colon,         ":"
 TEXT_LIT u_e_claim_asgn1,   "issue "
 TEXT_LIT u_e_claim_asgn2,   " already assigned to "
 TEXT_LIT u_e_shrink1,       ": refusing to overwrite non-empty '"
@@ -5597,12 +5598,11 @@ u_collect_blockers_cached:
     sub x1, x1, #1
     bl u_is_family_status
     cbnz x0, 5f
-    cbz x21, 5f
-    mov x0, x24
-    mov x1, x23
-    mov x2, x19
-    mov x3, x21
-    bl u_str_insert_sorted
+    ldr x9, [x23]                   // in the order in which they stand there
+    add x10, x24, x9, lsl #4
+    stp x19, x20, [x10]
+    add x9, x9, #1
+    str x9, [x23]
 5:  add x26, x26, #1
     b 3b
 
@@ -5623,13 +5623,13 @@ u_collect_blockers_cached:
 // u_collect_blockers(x0 = U_CTX *ctx, x1 = const ISSUE *iss, x2 = STR **out_arr, x3 = uint64_t *out_cnt) -> 0 ok, NOT_MINE.
 .p2align 2
 u_collect_blockers:
-    stp x29, x30, [sp, #-96]!
+    stp x29, x30, [sp, #-160]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..95] = STR status
+    // [sp, #80..95] = STR status, [sp, #96] STR[3], [sp, #144] STR: id and status
     mov x19, x0                     // ctx
     mov x20, x1                     // iss
     mov x21, x2                     // out_arr ptr
@@ -5645,6 +5645,7 @@ u_collect_blockers:
     mov x3, x21
     mov x4, x22
     bl u_collect_blockers_cached
+    cbz x0, .ucb_ok
     b .ucb_ret
 
 10: // Live graph blockers (S14.6): deps with link_kind == 1 pointing to non-terminal, non-template, non-family-word issue
@@ -5698,15 +5699,42 @@ u_collect_blockers:
     ldr x10, [x9, #S_ISSUES]
     mov x11, #ISSUE_SIZE
     madd x10, x0, x11, x10
+    ldp x11, x12, [x10, #I_ID]      // br sorts them with the status behind: "zz-1.10:open" comes before "zz-1.1:open"
+    stp x11, x12, [sp, #96]
+    ADDR x11, u_s_colon
+    mov x12, #1
+    stp x11, x12, [sp, #112]
+    ldp x11, x12, [sp, #80]
+    stp x11, x12, [sp, #128]
+    add x0, sp, #96
+    mov x1, #3
+    add x2, sp, #144
+    bl u_cat
+    ldp x2, x3, [sp, #144]
     mov x0, x24
     mov x1, x22
-    ldp x2, x3, [x10, #I_ID]
     bl u_str_insert_sorted
 5:  add x26, x26, #1
     b 1b
 
 .ucb_ok:
-    mov x0, #0
+    ldr x9, [x21]                   // only the ids: what stands before the first colon
+    ldr x10, [x22]
+11: cbz x10, 14f
+    ldp x11, x12, [x9]
+    mov x13, #0
+12: cmp x13, x12
+    b.hs 13f
+    ldrb w14, [x11, x13]
+    add x13, x13, #1
+    cmp w14, #':'
+    b.ne 12b
+    sub x13, x13, #1
+13: str x13, [x9, #8]
+    add x9, x9, #16
+    sub x10, x10, #1
+    b 11b
+14: mov x0, #0
     b .ucb_ret
 .ucb_not_mine:
     mov x0, #NOT_MINE
@@ -5715,7 +5743,7 @@ u_collect_blockers:
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #96
+    ldp x29, x30, [sp], #160
     ret
 
 // ============================================================================
@@ -6143,6 +6171,8 @@ u_validate_and_plan:
     cbz x0, 25f
     ldr x9, [sp, #384]
     cbz x9, .uv_probe_err
+    bl SYM(unread_write)            // it has read all of that issue by then
+    cbnz x0, .uv_not_mine
     ADDR x9, u_e_tomb_upd
     mov x10, #u_e_tomb_upd_len
     stp x9, x10, [sp, #192]

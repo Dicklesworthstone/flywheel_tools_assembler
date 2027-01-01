@@ -230,7 +230,6 @@ sy_suf_olock_pfx:      .ascii SEP_S ".br-db-openers-\0"
 sy_suf_lock_ext:       .asciz ".lock"
 sy_auth_jsonl_v1:      .ascii "beads-rust-jsonl-write-authority-v1\0"
 sy_auth_openers_v1:    .ascii "beads-rust-database-openers-v1\0"
-sy_s_external_pfx:     .ascii "external:"
 
 // Metadata keys
 TEXT_LIT sy_mk_last_exp,   "last_export_time"
@@ -6399,15 +6398,9 @@ sy_filter_nodb_deps:
     mov x9, #DEP_SIZE
     madd x26, x25, x9, x21          // &deps[i]
     ldp x0, x1, [x26, #D_TARGET]
-    // Keep if starts with exact "external:" (len >= 9)
-    cmp x1, #9
-    b.lo 2f
-    mov x1, #9
-    ADDR x2, sy_s_external_pfx
-    mov x3, #9
-    bl sy_str_eq
+    bl SYM(id_like_external)
     cbnz x0, 3f
-2:  // Else keep only if target is in SET
+    // Else keep only if target is in SET
     mov x0, x20
     ldp x1, x2, [x26, #D_TARGET]
     bl SYM(set_find)
@@ -7428,7 +7421,7 @@ sy_certify_clean_retention:
 // sy_run_flush_only(x0=SYNC_CTX *sc) -> exit status or NOT_MINE
 // ============================================================================
 sy_run_flush_only:
-    sub sp, sp, #608
+    sub sp, sp, #624
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -7451,6 +7444,7 @@ sy_run_flush_only:
     // [sp, #504..511]: not 0 where the lines couldn't be made
     // [sp, #512..591]: IMPORT_RESULT (80 bytes)
     // [sp, #592..607]: STR: what is said of a date of a marked issue that can't be read, or 0
+    // [sp, #608..623]: STR: and of the first one of all issues
     mov x19, x0                     // sc
     ldr x20, [x19, #SY_META]        // m
     mov x28, #0                     // hold_active flag (1 once hold_take succeeded)
@@ -8447,8 +8441,27 @@ sy_run_flush_only:
     add x4, sp, #592
     bl SYM(unread_marked)
     tbnz x0, #63, .Lf_notmine
-    cbnz x0, 499f
-    ldr x9, [sp, #504]              // `br` reads the marked ones, and only then the others
+    str xzr, [sp, #608]
+    str xzr, [sp, #616]
+    bl SYM(unread_given)            // `br` reads the marked ones, and only then the others
+    cbz x0, 499f
+    add x0, x19, #SY_SETUP
+    add x1, sp, #608
+    mov x2, #1
+    bl SYM(unread_all)
+    tbnz x0, #63, .Lf_notmine
+    ldr x9, [sp, #504]
+    cbz x0, 498f
+    ldr x21, [x19, #SY_OPTS]
+    tbnz x21, #SO_B_HAS_EPOL, .Lf_notmine       // it may go on without links and comments
+    ldr x9, [x19, #SY_SET]
+    ldr x9, [x9, #S_COUNT]
+    NUMBER w10, 20000               // EXPORT_FULL_SCAN_ISSUE_THRESHOLD: more of them it reads in parts
+    cmp x9, x10
+    b.hi .Lf_notmine
+    b 499f
+498: str xzr, [sp, #608]
+    str xzr, [sp, #616]
     cbnz x9, .Lf_notmine
 499:
     ldr x21, [x19, #SY_OPTS]
@@ -8481,6 +8494,8 @@ sy_run_flush_only:
     bl sy_str_eq
     mov x24, x0
 502: cbnz x24, 52f
+    ldr x9, [sp, #608]              // it makes all lines to compare them
+    cbnz x9, .Lf_unread
     add x0, x20, #SM_EXP_HASH_HEX
     mov x1, #64
     add x2, x20, #SM_OBS_HASH_HEX
@@ -8566,6 +8581,8 @@ sy_run_flush_only:
     b 524f
 523: mov x25, #1
 524: cbz x25, .Lf_do_export
+    ldr x9, [sp, #608]
+    cbnz x9, .Lf_unread
     add x0, x20, #SM_EXP_HASH_HEX
     mov x1, #64
     add x2, x20, #SM_OBS_HASH_HEX
@@ -8591,6 +8608,8 @@ sy_run_flush_only:
     tbnz x21, #SO_B_HAS_JSONL, 54f
     b 546f
 5051:
+    ldr x9, [sp, #608]              // and here with the checks behind the copy of the old file
+    cbnz x9, 536f
 
     // 2. Build entire updated DB in memory via PAGER (pager_open + meta_delete + change_done + row_hashes)
     mov x0, #PG_SIZE
@@ -8774,7 +8793,22 @@ sy_run_flush_only:
     bl sy_emit_stale_err
     b .Lf_ret
 
+.Lf_unread:
+    ldr x0, [sp, #608]
+    ldr x1, [sp, #616]
+    bl SYM(error_config)
+    b .Lf_ret
+
+601: str xzr, [sp, #96]             // the new file is open by then, and stays there without a line
+    str xzr, [sp, #104]
+    add x0, x19, #SY_SETUP
+    add x1, sp, #96
+    bl SYM(import_leaves_copy)
+    b .Lf_unread
+
 60: // Write issues.jsonl, beads.base.jsonl, and commit beads.db! (ZERO NOT_MINE!)
+    ldr x9, [sp, #608]
+    cbnz x9, 601b
     ldr x0, [x19, #(SY_SETUP + SU_JSONL)]
     ldp x1, x2, [x19, #SY_NEW_JSONL]
     bl SYM(file_put)
@@ -8846,7 +8880,7 @@ sy_run_flush_only:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #608
+    add sp, sp, #624
     ret
 
 // ============================================================================

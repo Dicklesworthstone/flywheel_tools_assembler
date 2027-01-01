@@ -1014,7 +1014,18 @@ dw_prepare_migrate_plan:
 94: add x0, x20, #(DWP_SU + SU_DIR)
     bl dw_settings_said
     b 99f
-95: mov x0, #0                      // heal and undo don't open this database
+95: ldr x9, [x20, #DWP_DB_EXISTS]   // heal and undo don't open this database
+    cbz x9, 955f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    ubfx x9, x9, #1, #1             // F_NO_DB: `br` looks for a merge that waits before doctor begins
+    ldr x10, [sp, #192]
+    orr x9, x9, x10
+    cbz x9, 955f
+    add x0, x20, #DWP_SU
+    bl SYM(nodb_merge_waits)
+    cbnz x0, 97f
+955: mov x0, #0
     b 99f
 98: cmp x21, #2
     b.eq 96f
@@ -6559,10 +6570,8 @@ dw_mutation_merge_pending:
     mov x10, #dw_s_mp_cur_eobj_len
     stp x9, x10, [sp, #208]
     b 70f
-57: ADDR x9, dw_s_mp_cur_other
-    mov x10, #dw_s_mp_cur_other_len
-    stp x9, x10, [sp, #208]
-    b 70f
+57: mov x0, #NOT_MINE               // a receipt: `br` says which one it is and how far that merge came, or what is wrong with it
+    b 99f
 58: ADDR x9, dw_s_mp_cur_empty
     mov x10, #dw_s_mp_cur_empty_len
     stp x9, x10, [sp, #208]
@@ -6835,7 +6844,12 @@ dw_check_refuse_gates:
     bl dw_mutation_merge_pending
     tbnz x0, #63, 97f
     cbz x0, 80f
-
+    bl SYM(setup_no_db)             // that is said before doctor begins
+    cbz x0, 22f
+    add x0, x19, #DWP_SU
+    bl SYM(nodb_may_write)
+    cbnz x0, 97f
+22:
     // Refused by Gate 3: it has looked into the database
     add x0, x19, #DWP_SU
     mov x1, #(HOLD_TWO | HOLD_OPENERS_SH)
@@ -10031,7 +10045,13 @@ FN(doc_run_undo)
     bl dw_mutation_merge_pending
     tbnz x0, #63, 97f
     cbz x0, 3f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    tbz x9, #1, 1f                  // F_NO_DB: that is said before doctor begins
     add x0, sp, #(96 + DWP_SU)
+    bl SYM(nodb_may_write)
+    cbnz x0, 97f
+1:  add x0, sp, #(96 + DWP_SU)
     ldr x1, [sp, #472]
     bl dw_undo_locks
     ldr x9, [sp, #464]
@@ -25483,7 +25503,6 @@ TEXT_LIT dw_s_mp_leg_empty, "Legacy pending sync-merge metadata is NULL or empty
 TEXT_LIT dw_s_mp_leg_ok,    "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation (1 metadata row(s))"
 TEXT_LIT dw_s_mp_cur_empty, "Current pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
 TEXT_LIT dw_s_mp_cur_eobj,  "Current pending sync-merge receipt is not valid JSON for schema v2: missing field `schema_version` at line 1 column 2"
-TEXT_LIT dw_s_mp_cur_other, "Current pending sync-merge receipt requires explicit `br sync --merge` reconciliation"
 dw_s_mp_pend_tail:          .asciz "; only `br sync --merge` may reconcile this state before generic doctor mutation"
 dw_s_mp_ev_p1:              .asciz "\"gate\":\"sync.merge_pending\",\"finding\":\"sync.merge_pending\",\"pending\":true,\"state\":{\"condition\":"
 dw_s_mp_ev_p2:              .asciz ",\"metadata_key\":"

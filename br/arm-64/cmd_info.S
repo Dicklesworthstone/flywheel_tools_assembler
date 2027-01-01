@@ -518,7 +518,7 @@ in_open:
     ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tst x9, #F_NO_DB
-    b.ne 1f
+    b.ne 3f
     add x0, x19, #IN_DATABASE       // `br` warns of a merge that is half done, and then goes on
     bl SYM(db_unmerged)
     cbnz x0, 9f
@@ -532,7 +532,19 @@ in_open:
     add x0, x19, #IN_DATABASE
     add x1, x19, #IN_SETUP
     bl SYM(config_sure)
+    b 9f
+3:  add x0, x19, #IN_DATABASE       // with --no-db it asks no more than it needs: without the first of these it opens nothing, and the other one is what it counts by
+    ldr w1, [x19, #(IN_DATABASE + DB_ROOT_SEQUENCE)]
+    cbz w1, 4f
+    mov w2, #0
+    bl SYM(root_check)
     cbnz x0, 9f
+4:  add x0, x19, #IN_DATABASE
+    ldr w1, [x19, #(IN_DATABASE + DB_ROOT_IDX_ISSUES_ID)]
+    cbz w1, 1f
+    mov w2, #1
+    bl SYM(root_check)
+    b 9f
 1:  mov x0, #0
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32

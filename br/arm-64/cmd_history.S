@@ -6439,6 +6439,14 @@ hs_take_write_locks:
     bl SYM(root_check)
     cbnz x0, .htwl_not_mine
     str xzr, [sp, #48]
+    mov x0, x21                     // zeros in the place of those keys: `br` can't tell whether a merge waits
+    ldr w1, [x21, #DB_ROOT_IDX_METADATA_KEY]
+    bl SYM(damage_is_zero_page)
+    cbnz x0, .htwl_says
+    mov x0, x21
+    ldr w1, [x21, #DB_ROOT_METADATA]
+    bl SYM(damage_is_zero_page)
+    cbnz x0, .htwl_says
     mov x0, x21
     ldr w1, [x21, #DB_ROOT_METADATA]
     ADDR x2, hs_meta_pend_cb
@@ -6484,6 +6492,11 @@ hs_take_write_locks:
     bl SYM(error_config)
     b .htwl_ret
 
+.htwl_says:
+    bl SYM(setup_no_db)
+    lsl x1, x0, #1                  // DMG_NO_DB
+    add x0, x19, #HX_SETUP
+    bl SYM(damage_open_failed)
 .htwl_not_mine:
     mov x0, #NOT_MINE
 .htwl_ret:

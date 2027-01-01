@@ -546,6 +546,7 @@ uint64_t setup_jsonl_usual(void);                                         /* set
 int64_t setup_name_end(const uint8_t *path, uint64_t n, STR *extension);  /* setup.S: 0 if `sync` lets a file have such a name, 1 if not, and its extension */
 int64_t setup_name_words(const uint8_t *path, uint64_t n, STR *out);       /* br's words for that */
 uint64_t setup_path_in_git(const uint8_t *path, uint64_t n);              /* 1 if a component is ".git" */
+void setup_gone_says(const STR *path, STR *out);                          /* what br says of an issues.jsonl that it needs and that isn't there */
 void setup_external_path(const uint8_t *path, uint64_t n, STR *out);      /* br's name for a file outside of a tracker's folder */
 int64_t setup_jsonl_gone(const SETUP *setup, const STR *folder);  /* setup.S: the error of `sync` where the folder of issues.jsonl isn't there */
 uint64_t file_jsonl_homeless(const SETUP *setup);            /* file.S: 1 if the folder of issues.jsonl isn't there */
@@ -632,6 +633,9 @@ int64_t export_file(const STR *old, const ISSUE *const *changed, uint64_t count,
 int64_t write_actor(SETUP *setup, const LINE *line, STR *out);   /* --actor, BR_ACTOR .. as br finds who it is */
 int64_t config_sure(const DB *db, SETUP *setup);                 /* rows.S: 0, or NOT_MINE where a key is twice in `config` or the prefix has two keys. For those that open the database without store_ready */
 int64_t config_once(const DB *db, SETUP *setup); /* 0, or NOT_MINE where a key stands in `config` twice: for who has no use for the prefix */
+extern uint64_t g_gate_nodb;                                     /* write.S: 1 while nodb_may_write looks */
+int64_t nodb_may_write(SETUP *setup);                            /* write.S: with --no-db: 0 if no merge waits in the database beside it, else NOT_MINE, mostly with br's words */
+int64_t nodb_merge_waits(SETUP *setup);                          /* write.S: the same for a command that writes nothing itself: 0 also where the database can't be opened */
 int64_t write_ready(SETUP *setup, const DB *db);                 /* under the locks, behind store_ready: 0 if a write may change the database (side files, trees, free pages), or NOT_MINE */
 int64_t write_ready_rows(SETUP *setup, const DB *db);            /* the same for rows of `metadata` alone. 0, -2 damaged certificate, else no */
 int64_t write_ready_settled(SETUP *setup, const DB *db, HOLD *hold); /* like write_ready, plus settled-DB corrupt-cert KEEP_REBUILT recovery for update */
@@ -938,6 +942,7 @@ int64_t line_never_opens(void);                                  /* refuse.S: 1 
 void    refused_of(const SETUP *setup);                          /* refuse.S: the tracker that refused_why looks at, for a command that opens it by itself */
 void    refused_why(void);                                       /* refuse.S: behind a changing command that gave up without an error: keeps br's, if the database is why */
 int64_t hold_own(void);                                          /* file.S: 1 if this process holds .write.lock through a HOLD */
+int64_t damage_unkept(const SETUP *setup, const STR *what);          /* br's error for what it can't take along into a new database: its status, or NOT_MINE */
 int64_t damage_open_failed(SETUP *setup, uint64_t flags);        /* behind a db_open or store_ready that failed: finds out why */
 int64_t damage_btree_page_err(const DB *db, uint32_t page, uint64_t is_index);
 int64_t damage_page_tree_err(const DB *db, uint32_t root, uint64_t is_index);   /* walks the whole tree for the first fault */
@@ -985,6 +990,7 @@ void indexes_ready(const DB *db);                                /* ends the com
 int64_t db_meta_gap(const DB *db);                               /* db.S: 1 if the index of metadata's keys lacks one that `br` asks it for, 0 if not, or NOT_MINE */
 uint64_t hurt_ends_write(STR *cause);                            /* behind a change that came to an end: 1 if the one hurt index has to change, and `br` can't make the database anew for this command; 2 if that index is idx_dirty_issues_marked_at; else 0. cause: the engine's words */
 int64_t hurt_left(void);                                         /* behind a change: 0, or NOT_MINE where the hurt index would have to lose an entry */
+int64_t hurt_unsaved(STR *said);                                 /* behind a command that changed nothing: 1 if `br` can't tell for a hurt index whether anything is unsaved, and says this, else 0 */
 int64_t hurt_export(const DB *view, STR *said);                  /* 0, 1 if `br` can't export for a hurt index, and says this, or NOT_MINE */
 int64_t damage_write_page_err(const DB *db, int64_t cmd_id);     /* write-time B-tree page error under HOLD_TWO (non-LATE roots + CMD_Q) */
 int64_t damage_add_precheck_err(SETUP *setup);                   /* comments add pre-lock comments/deps table corruption under HOLD_TWO */
@@ -1001,12 +1007,16 @@ uint64_t unread_given(void);                                          /* how man
 int64_t unread_line(const ISSUE *issue);                              /* 0, or NOT_MINE for an issue with a stand-in: no line can be made of it */
 void unread_commit(const PAGER *pager);                              /* the same as unread_write, and no stand-in is in the pages; else the program ends */
 int64_t unread_marked(SETUP *setup, const ISSUES *some, const STR_LIST *ids, uint64_t links, STR *err);   /* before an export: these issues, and those with one of the ids, which may be ephemeral ones. As unread_export */
-int64_t unread_all(SETUP *setup, STR *err);                            /* the same for all issues, as `sync --merge` reads them */
+void import_leaves_copy(const SETUP *setup, const STR *lines);           /* import.S: issues.jsonl.PID.tmp with these lines, where `br` leaves it */
+int64_t unread_all(SETUP *setup, STR *err, uint64_t lines);            /* the same for all issues, as `sync --merge` reads them, or with lines as an export does that writes them all */
 uint64_t unread_is(const STR *text);                                  /* 1 if this is a stand-in */
 uint64_t unread_note(const STR *text, const STR *id, uint64_t kind, uint64_t place, const STR *target);   /* an import: `br` reads this date now. 1 if it can't. kind 0 of an issue, 1 of a link, 2 of a comment */
 uint64_t unread_dates(const ISSUE *issue);                            /* the same for all dates of an issue: how many it can't read */
 int64_t import_reconcile_reads(DB *, const void *lines, uint64_t count, uint64_t plan);   /* `sync --reconcile` with dates that `br` can't read: 0, or NOT_MINE and perhaps br's error */
-int64_t unread_noted(uint64_t how);                                   /* 0, or NOT_MINE and perhaps br's error for the first of those. how: 0 to 2 how they are ordered, 3 if that was all */
+int64_t unread_noted(uint64_t how);                                   /* 0, or NOT_MINE and perhaps br's error for the first of those. how: 0 to 2 and 4 how they are ordered, 3 if that was all */
+void unread_forget(void);                                            /* what was noted so far ends nothing */
+int64_t unread_first(STR *err);                                      /* of the dates noted so far, of one kind and one issue, the first one that `br` comes to: 1 and its words, 0 if there is none. None is noted then */
+int64_t unread_unkept(const SETUP *setup, const STR *what);          /* `br` refuses to make the database anew for these: NOT_MINE, and its error is kept */
 int64_t unread_settle(int64_t status);                               /* main.S: the status, READ_AGAIN or NOT_MINE */
 int64_t run_anew(void);                                              /* held.S: READ_AGAIN, or NOT_MINE if it has run often enough */
 int64_t row_date_shown(const DB_VAL *, DATE *, STR *);               /* rows.S: the same as row_date_of, and as `br` prints it */

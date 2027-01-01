@@ -53,6 +53,7 @@ BSS_SYM(g_unread, UR_SIZE, 4)
 #define UB_NUMBER   32                  // a comment's
 #define UB_ID       40                  // const STR *: its issue
 #define UB_TARGET   48                  // const STR *: what a link leads to
+#define UB_ROW      56                  // of an issue that is asked for by its id: 1 and which row it is, or 0
 #define UB_SIZE     64
 
 // a comment
@@ -134,8 +135,8 @@ ur_reads:
     READS CMD_BLOCKED, W_HELD, C_BOTH, (B_ALONE | B_TEMPLATES), OPT_LIMIT, 0
     READS CMD_COORDINATION, W_OPEN, C_ALL, (B_ALONE | B_CLAIMED), 0
     READS CMD_COORDINATION_STATUS, W_OPEN, C_ALL, (B_ALONE | B_CLAIMED), 0
-    READS CMD_COUNT, W_NONE, C_ALL, (B_ALONE), OPT_STATUS, OPT_TYPE, OPT_PRIORITY, OPT_ASSIGNEE, OPT_UNASSIGNED, OPT_INCLUDE_CLOSED, 0
-    READS CMD_COUNT, W_EVERY, C_COUNT, (B_ALONE | B_TEMPLATES), OPT_BY, OPT_BY_STATUS, OPT_BY_PRIORITY, OPT_BY_TYPE, OPT_BY_ASSIGNEE, OPT_INCLUDE_CLOSED, 0
+    READS CMD_COUNT, W_NONE, C_ALL, (B_ALONE), OPT_STATUS, OPT_TYPE, OPT_PRIORITY, OPT_ASSIGNEE, OPT_UNASSIGNED, OPT_INCLUDE_CLOSED, OPT_INCLUDE_TEMPLATES, 0
+    READS CMD_COUNT, W_EVERY, C_COUNT, (B_ALONE | B_TEMPLATES), OPT_BY, OPT_BY_STATUS, OPT_BY_PRIORITY, OPT_BY_TYPE, OPT_BY_ASSIGNEE, OPT_BY_LABEL, OPT_INCLUDE_CLOSED, OPT_INCLUDE_TEMPLATES, 0
     READS CMD_STATS, W_EVERY, C_COUNT, (B_ALONE | B_TEMPLATES), OPT_NO_ACTIVITY, OPT_BY_TYPE, OPT_BY_PRIORITY, OPT_BY_ASSIGNEE, OPT_BY_LABEL, 0
     READS CMD_STATUS, W_EVERY, C_COUNT, (B_ALONE | B_TEMPLATES), OPT_NO_ACTIVITY, OPT_BY_TYPE, OPT_BY_PRIORITY, OPT_BY_ASSIGNEE, OPT_BY_LABEL, 0
     READS CMD_STALE, W_NONE, C_ALL, (B_ALONE), OPT_DAYS, LESS, OPT_STATUS, 0
@@ -169,7 +170,7 @@ ur_reads:
     READS CMD_LABEL_ADD, W_NAMED, C_ALL, (B_NAMED | B_TEMPLATES | B_WRITES | B_LAST), 0
     READS CMD_LABEL_REMOVE, W_NAMED, C_ALL, (B_NAMED | B_TEMPLATES | B_WRITES | B_LAST), 0
     READS CMD_LABEL_RENAME, W_NONE, C_ALL, (B_NAMED | B_WRITES), 0
-    READS CMD_SYNC, W_NONE, C_ALL, (B_ALONE), OPT_IMPORT_ONLY, OPT_FORCE, OPT_FLUSH_ONLY, OPT_RENAME_PREFIX, OPT_RECONCILE, OPT_DRY_RUN, 0        // what a flush writes is looked at where the lines are made
+    READS CMD_SYNC, W_NONE, C_ALL, (B_ALONE), OPT_IMPORT_ONLY, OPT_FORCE, OPT_FLUSH_ONLY, OPT_RENAME_PREFIX, OPT_RECONCILE, OPT_DRY_RUN, OPT_REBUILD, 0        // what a flush writes is looked at where the lines are made
     .byte 0
 ur_states:                              // the lengths in front. The bits, from the first: ..
     .byte 4
@@ -214,6 +215,8 @@ ur_own:                                 // filters of `list` that `br` applies t
 #define ST_CLOSED   64
 #define ST_DELETED  128
 #define ST_OTHER    256
+#define ST_SHOWN    (ST_OPEN | ST_WORKING | 4 | 16 | ST_PINNED | ST_OTHER)      // what `count` counts without an option: not the deferred ones either
+#define COUNT_FEW   64                  // COUNT_SMALL_RESULT_THRESHOLD
 TEXT_LIT ur_wisp,    "-wisp-"
 TEXT_LIT ur_epic,    "epic"
 TEXT_LIT ur_policy,  SEP_S "policy.yaml"
@@ -225,6 +228,8 @@ TEXT_LIT ur_config,  "Configuration error: "
 TEXT_LIT ur_note1,   "invalid comment timestamp for "
 TEXT_LIT ur_note2,   ": "
 TEXT_LIT ur_no_zone, "+00:00"
+TEXT_LIT ur_exp_link, "Export error: Dependency export: "
+TEXT_LIT ur_exp_note, "Export error: Comment export: "
 TEXT_LIT ur_external, "external:"
 ur_w_all:       .asciz "all"
 ur_w_up:        .asciz "up"
@@ -1083,6 +1088,84 @@ ur_policed:
     add sp, sp, #(48 + STAT_STRUCT)
     ret
 
+// ur_counts(x0 = UR *): `count` by groups. It reads what the statistics read, of all issues; or, with some options, whole issues, if not more than 64 are asked for. By labels it reads
+// whole issues or none
+//   x19 UR  x20 1 by labels  x21 --include-closed  x22 --include-templates, then how many
+.p2align 2
+ur_counts:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    add x0, x19, #UR_LINE
+    mov w1, #OPT_BY_LABEL
+    bl SYM(line_flag)
+    mov x20, x0
+    cbnz x0, 1f
+    add x0, x19, #UR_LINE
+    mov w1, #OPT_BY
+    bl SYM(line_value)
+    cbz x0, 1f
+    ADDR x1, ur_w_label
+    bl SYM(c_equal)
+    mov x20, x0
+1:  add x0, x19, #UR_LINE
+    mov w1, #OPT_INCLUDE_CLOSED
+    bl SYM(line_flag)
+    mov x21, x0
+    add x0, x19, #UR_LINE
+    mov w1, #OPT_INCLUDE_TEMPLATES
+    bl SYM(line_flag)
+    mov x22, x0
+    orr x9, x21, x22
+    cbnz x9, 2f
+    cbz x20, 9f
+    b 7f
+2:  cbnz x20, 3f
+    cbnz x21, 9f
+3:  mov x9, #W_LIVING
+    cbnz x21, 4f
+    mov x9, #ST_SHOWN
+    str x9, [x19, #UR_STATES]
+    mov x9, #W_STATE
+4:  str x9, [x19, #UR_WHOSE]
+    mov x9, #C_ALL
+    str x9, [x19, #UR_COLS]
+    cbnz x22, 5f
+    mov x9, #B_ALONE
+    str x9, [x19, #UR_BITS]
+5:  mov x22, #0
+    mov x23, #0
+6:  ldr x9, [x19, #UR_SET]
+    ldr x9, [x9, #S_COUNT]
+    cmp x23, x9
+    b.hs 61f
+    mov x0, x19
+    mov x1, x23
+    bl ur_is_of
+    add x22, x22, x0
+    add x23, x23, #1
+    b 6b
+61: cmp x22, #COUNT_FEW
+    b.ls 9f
+    cbnz x20, 7f
+    mov x9, #W_EVERY
+    str x9, [x19, #UR_WHOSE]
+    mov x9, #C_COUNT
+    str x9, [x19, #UR_COLS]
+    mov x9, #(B_ALONE | B_TEMPLATES)
+    str x9, [x19, #UR_BITS]
+    b 9f
+7:  mov x9, #W_NONE
+    str x9, [x19, #UR_WHOSE]
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ur_reading(x0 = UR *) -> 0, and UR_WHOSE and what follows says what `br` reads for this line; or NOT_MINE
 //   x19 UR  x20 the line of ur_reads  x21 a value  [sp, #48] STR: what is left  [sp, #64] STR: a part
 .p2align 2
@@ -1369,13 +1452,11 @@ ur_reading:
 52: ldr x9, [x19, #UR_CMD]
     cmp x9, #CMD_COUNT
     b.ne 53f
-    add x0, x19, #UR_LINE           // by labels it reads whole issues, or none
-    mov w1, #OPT_BY
-    bl SYM(line_value)
-    cbz x0, 80f
-    ADDR x1, ur_w_label
-    bl SYM(c_equal)
-    cbnz x0, 9f
+    ldr x9, [x19, #UR_WHOSE]
+    cmp x9, #W_NONE
+    b.eq 80f                        // one number
+    mov x0, x19
+    bl ur_counts
     b 80f
 53: cmp x9, #CMD_SYNC
     b.ne 54f
@@ -1414,8 +1495,10 @@ ur_reading:
     bl SYM(line_flag)
     cbz x0, 9f
     b 80f
-531: cbnz x21, 9f                   // all is written, whatever changed
-    b 80f
+531: cbz x21, 80f
+    ldr x9, [x19, #UR_TAKEN]        // all is written, whatever changed: it has looked at all
+    cbnz x9, 80f
+    b 9f
 54: cmp x9, #CMD_CLOSE
     b.ne 55f
     add x0, x19, #UR_LINE
@@ -1484,7 +1567,8 @@ ur_reading:
     add x0, x19, #UR_LINE
     mov w1, #OPT_ALL
     bl SYM(line_flag)
-    cbz x0, 9f
+    cbnz x0, 80f
+    str xzr, [x19, #UR_WHOSE]       // W_NONE: it only says that it wants an id
 
 80: ldr x9, [x19, #UR_WHOSE]
     cmp x9, #W_READY
@@ -1928,6 +2012,149 @@ ur_is_read:
     ldp x29, x30, [sp], #48
     ret
 
+// ur_newer(x0 = const ISSUE *, x1 = const ISSUE *) -> 1 if the first one comes before the other by `created_at DESC`, as SQL compares what stands there, 0 if they are equal, 2 if behind it;
+// or NOT_MINE
+//   x19 ISSUE  x20 ISSUE  x21 what stands there instead of a date  x22 of the other
+.p2align 2
+ur_newer:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    add x0, x19, #I_CREATED_AT
+    bl ur_stored
+    mov x21, x0
+    add x0, x20, #I_CREATED_AT
+    bl ur_stored
+    mov x22, x0
+    cbz x21, 2f
+    cbz x22, 1f
+    ldr x9, [x21, #DV_TYPE]         // a BLOB is above all texts
+    ldr x10, [x22, #DV_TYPE]
+    cmp x9, x10
+    b.hi 6f
+    b.lo 7f
+    add x0, x21, #DV_PTR
+    add x1, x22, #DV_PTR
+    bl SYM(k_compare)
+    cmp x0, #0
+    b.gt 6f
+    b.lt 7f
+    b 5f
+1:  mov x0, x21
+    bl ur_above_dates
+    cbnz x0, 6f
+    b 8f
+2:  cbz x22, 3f
+    mov x0, x22
+    bl ur_above_dates
+    cbnz x0, 7f
+    b 8f
+3:  ISSUE_ORDER x9, x19, I_CREATED_SEC, I_CREATED_ORDER, x11
+    ISSUE_ORDER x10, x20, I_CREATED_SEC, I_CREATED_ORDER, x11
+    cmp x9, x10
+    b.gt 6f
+    b.lt 7f
+    ldr w9, [x19, #I_CREATED_NS]
+    ldr w10, [x20, #I_CREATED_NS]
+    cmp w9, w10
+    b.hi 6f
+    b.lo 7f
+5:  mov x0, #0
+    b 9f
+6:  mov x0, #1
+    b 9f
+7:  mov x0, #2
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ur_above_dates(x0 = const DB_VAL *) -> 1 if SQL has it above every date: a BLOB, or a text whose first byte is behind the digits
+.p2align 2
+ur_above_dates:
+    mov x9, x0
+    mov x0, #1
+    ldr x10, [x9, #DV_TYPE]
+    cmp x10, #DB_VAL_BLOB
+    b.eq 1f
+    cmp x10, #DB_VAL_TEXT
+    b.ne 2f
+    ldr x10, [x9, #DV_LEN]
+    cbz x10, 2f
+    ldr x10, [x9, #DV_PTR]
+    ldrb w10, [x10]
+    cmp w10, #'9'
+    b.hi 1f
+2:  mov x0, #0
+1:  ret
+
+// ur_asked(x0 = UR *, x1 = const UB *: a date of an issue that the search finds) -> 1 if it is among the rows that `br` asks for: one more than the limit, by priority, the newest first, and
+// by id; 0 if not, or NOT_MINE
+//   x19 UR  x20 its ISSUE  x21 how many come before it  x22 another one's number  x23 that ISSUE
+.p2align 2
+ur_asked:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    ldr x10, [x1, #UB_ISSUE]
+    tbnz x10, #63, 8f
+    ldr x9, [x19, #UR_SET]
+    ldr x9, [x9, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x20, x10, x11, x9
+    mov x21, #0
+    mov x22, #0
+1:  ldr x9, [x19, #UR_SET]
+    ldr x10, [x9, #S_COUNT]
+    cmp x22, x10
+    b.hs 5f
+    ldr x9, [x9, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x23, x22, x11, x9
+    mov x1, x22
+    add x22, x22, #1
+    cmp x23, x20
+    b.eq 1b
+    mov x0, x19
+    bl ur_is_of
+    cbz x0, 1b
+    ldr w9, [x23, #I_PRIORITY]
+    ldr w10, [x20, #I_PRIORITY]
+    cmp w9, w10
+    b.hi 1b
+    b.lo 2f
+    mov x0, x23
+    mov x1, x20
+    bl ur_newer
+    tbnz x0, #63, 8f
+    cmp x0, #1
+    b.eq 2f
+    b.hi 1b
+    add x0, x23, #I_ID
+    add x1, x20, #I_ID
+    bl SYM(k_compare)
+    tbz x0, #63, 1b
+2:  add x21, x21, #1
+    b 1b
+5:  ldr x9, [x19, #UR_LIMIT]
+    cmp x21, x9
+    cset x0, ls
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ur_say(x0 = const DB_VAL *: what stands there, x1 = 1 of a comment, x2 = its number, x3 = STR *, x4 = 1 with the kind of error in front): what `br` says of it
 //   x19 DB_VAL  x20 STR  x21 where it begins  x22 the number
 .p2align 2
@@ -1976,7 +2203,7 @@ ur_say:
     ldp x29, x30, [sp], #64
     ret
 
-// ur_first(x0 = UB *, x1 = UB *, x2 = 1 in an export: the dates of all issues, then those of all links, then those of all comments) -> 1 if `br` comes to the first one before the other,
+// ur_first(x0 = UB *, x1 = UB *, x2 = 1 in an export: the dates of all issues, then those of all links, then those of all comments. 2: so, and it asks for the issues by their ids. 3: it reads the whole tables. 4: all links behind the issues, whose order isn't known. 5: it asks for all by the numbers of the rows) -> 1 if `br` comes to the first one before the other,
 // 0 if after it, NOT_MINE if that isn't known here
 //   x19 UB  x20 UB  x21 how the ids compare  x22 the kind
 .p2align 2
@@ -2004,19 +2231,46 @@ ur_first:
 1:  cmp x9, #1
     b.hi 3f
     b.eq 2f
-    cbnz x21, 9f                    // two dates of issues: the columns stand in this order
-    ldr x9, [x19, #UB_COLUMN]
+    cbz x21, 12f                    // two dates of issues
+    mov x0, x21                     // ORDER BY id
+    cmp x22, #3
+    b.eq 8f
+    ldr x9, [x19, #UB_ROW]          // `WHERE id IN (..)` gives them as they stand in the table
+    ldr x10, [x20, #UB_ROW]
+    cbz x9, 9f
+    cbz x10, 9f
+    cmp x9, x10
+    cset x0, lo
+    b 10f
+12: ldr x9, [x19, #UB_COLUMN]       // the columns stand in this order
     ldr x10, [x20, #UB_COLUMN]
     cmp x9, x10
     cset x0, lo
     b 10f
-2:  cbnz x21, 9f                    // links: ORDER BY depends_on_id
-    ldr x0, [x19, #UB_TARGET]
+2:  cmp x22, #2                     // links: ORDER BY depends_on_id, also those of several issues
+    b.eq 21f
+    cmp x22, #5
+    b.eq 25f
+    cmp x22, #3                     // ORDER BY issue_id, depends_on_id
+    b.hs 22f
+    cbnz x21, 9f
+    b 21f
+22: cbz x21, 21f
+    mov x0, x21
+    b 8f
+21: ldr x0, [x19, #UB_TARGET]
     ldr x1, [x20, #UB_TARGET]
     bl SYM(k_compare)
     cbz x0, 9f
     b 8f
-3:  mov x0, x21                     // comments: ORDER BY issue_id, created_at, id
+25: ldr x9, [x19, #UB_NUMBER]
+    ldr x10, [x20, #UB_NUMBER]
+    cmp x9, x10
+    cset x0, lt
+    b 10f
+3:  cmp x22, #5
+    b.eq 25b
+    mov x0, x21                     // comments: ORDER BY issue_id, created_at, id
     cbnz x22, 31f
     cbnz x21, 9f
 31: cbnz x0, 8f
@@ -2046,7 +2300,7 @@ ur_first:
     ldp x29, x30, [sp], #48
     ret
 
-// ur_choose(x0 = UB *: the first one so far, or 0, x1 = UB *: another, x2 = 1 in an export, x3 = STR *: what `br` says of the first one) -> UB *: the first one now, or NOT_MINE
+// ur_choose(x0 = UB *: the first one so far, or 0, x1 = UB *: another, x2 = 1 or 2 in an export (ur_first), x3 = STR *: what `br` says of the first one) -> UB *: the first one now, or NOT_MINE
 //   x19 UB  x20 UB  x21 STR  x22 1 in an export  [sp, #48] STR
 .p2align 2
 ur_choose:
@@ -2064,7 +2318,8 @@ ur_choose:
     cmp x9, #2
     cset x1, eq
     add x3, sp, #48
-    mov x4, x22
+    cmp x22, #4
+    csel x4, xzr, x22, eq
     bl ur_say
     cbz x19, 1f
     mov x0, x20
@@ -2108,8 +2363,12 @@ ur_judge:
     cbnz x9, 12f
     ADDR x9, SYM(g_autosync)        // the file is newer: `br` reads it first
     ldr x9, [x9, #16]
-    cbnz x9, 9f
-    ADDR x9, SYM(g_pending)
+    cbz x9, 13f
+    ADDR x9, SYM(g_unsaved)         // but not while a change waits for its export
+    ldr x9, [x9]
+    cmp x9, #2
+    b.ne 9f
+13: ADDR x9, SYM(g_pending)
     ldr x9, [x9, #PN_IMAGE]
     cbnz x9, 9f
 12:
@@ -2149,10 +2408,23 @@ ur_judge:
     bl ur_is_read
     tbnz x0, #63, 9f
     cbz x0, 4f
-    add x22, x22, #1
+    ldr x9, [x19, #UR_CMD]
+    cmp x9, #CMD_SEARCH
+    b.ne 3f
+    ldr x9, [x19, #UR_LIMIT]
+    cbz x9, 3f
+    mov x0, x19
+    mov x1, x20
+    bl ur_asked
+    tbnz x0, #63, 9f
+    cbz x0, 4f
+3:  add x22, x22, #1
     mov x0, x23
     mov x1, x20
-    mov x2, #0
+    ldr x9, [x19, #UR_BITS]
+    tst x9, #B_LINKS
+    mov x9, #4
+    csel x2, x9, xzr, ne
     add x3, x19, #UR_SAID
     bl ur_choose
     tbnz x0, #63, 9f
@@ -2166,6 +2438,9 @@ ur_judge:
     cbnz x9, 9f
     ldr x9, [x19, #UR_LIMIT]
     cbz x9, 7f
+    ldr x9, [x19, #UR_CMD]
+    cmp x9, #CMD_SEARCH
+    b.eq 7f
     mov x20, #0                     // are there more than it asks for?
     mov x21, #0
 6:  ldr x9, [x19, #UR_SET]
@@ -2486,7 +2761,7 @@ FN(unread_marked)
     cbnz x9, 1f
     mov x0, #0
     ret
-1:  sub sp, sp, #(128 + ISSUE_SIZE)
+1:  sub sp, sp, #128
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -2501,22 +2776,22 @@ FN(unread_marked)
     cbz x2, 11f
     ldp x9, x10, [x2]
     stp x9, x10, [sp, #96]
-11: cbz x1, 3f
-    ldp x20, x21, [x1]
+11: mov x20, x1
+    mov x0, x19
+    bl SYM(rows_set)
+    cbz x0, 8f
+    str x0, [sp, #112]
+    cbz x20, 3f
+    ldp x20, x21, [x20]
 2:  cbz x21, 3f
     ldr x0, [x20], #8
     sub x21, x21, #1
     add x1, sp, #64
     mov x2, x22
-    add x3, sp, #128
+    ldr x3, [sp, #112]
     bl ur_marked
     b 2b
 3:  ldp x20, x21, [sp, #96]
-    cbz x21, 5f
-    mov x0, x19
-    bl SYM(rows_set)
-    cbz x0, 8f
-    str x0, [sp, #112]
 4:  cbz x21, 5f
     ldp x1, x2, [x20], #16
     sub x21, x21, #1
@@ -2529,7 +2804,7 @@ FN(unread_marked)
     madd x0, x0, x10, x9
     add x1, sp, #64
     mov x2, x22
-    add x3, sp, #128
+    ldr x3, [sp, #112]
     bl ur_marked
     b 4b
 5:  ldp x20, x21, [sp, #64]
@@ -2537,7 +2812,7 @@ FN(unread_marked)
 6:  cbz x21, 7f
     mov x0, x24
     mov x1, x20
-    mov x2, #1
+    mov x2, #2
     mov x3, x23
     bl ur_choose
     tbnz x0, #63, 9f
@@ -2558,35 +2833,67 @@ FN(unread_marked)
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(128 + ISSUE_SIZE)
+    add sp, sp, #128
     ret
 END(unread_marked)
 
-// ur_marked(x0 = const ISSUE *, x1 = the list, x2 = 0 without its links and comments, x3 = room for an ISSUE)
+// ur_marked(x0 = const ISSUE *, x1 = the list, x2 = 0 without its links and comments, x3 = SET *)
+//   x19 ISSUE  x20 the list  x21 how many it had  x22 1 and the number of its row, or 0
 .p2align 2
 ur_marked:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x2, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x20, #8]
+    mov x0, x3
+    ldp x1, x2, [x19, #I_ID]
+    bl SYM(set_find)
+    add x22, x0, #1
+    ldr x2, [sp, #48]
     cbnz x2, 2f
+    mov x0, #ISSUE_SIZE             // the list says by the place of an issue which one it is
+    bl SYM(arena_alloc)
     mov x9, #0
-1:  ldr x10, [x0, x9]
-    str x10, [x3, x9]
+1:  ldr x10, [x19, x9]
+    str x10, [x0, x9]
     add x9, x9, #8
     cmp x9, #ISSUE_SIZE
     b.lo 1b
-    str wzr, [x3, #I_NDEPS]
-    str wzr, [x3, #I_NCOMMENTS]
-    mov x0, x3
-2:  b ur_issue
+    str wzr, [x0, #I_NDEPS]
+    str wzr, [x0, #I_NCOMMENTS]
+    mov x19, x0
+2:  mov x0, x19
+    mov x1, x20
+    bl ur_issue
+    ldp x9, x10, [x20]
+    add x9, x9, x21, lsl #6         // UB_SIZE
+3:  cmp x21, x10
+    b.hs 4f
+    str x22, [x9, #UB_ROW]
+    add x9, x9, #UB_SIZE
+    add x21, x21, #1
+    b 3b
+4:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
 
-// int64_t unread_all(SETUP *setup, STR *err): with its database open: all issues are read, as an export reads them. 0, 1 and what `br` says of the date that stops it there, or NOT_MINE
-//   x19 UR  x20 UB, before that the SETUP  x21 how many are left  x22 the first one  x23 STR
+// int64_t unread_all(SETUP *setup, STR *err, uint64_t lines): with its database open: all issues are read, as a merge reads them, or an export that makes lines of them: the ephemeral ones
+// have none. 0, 1 and what `br` says of the date that stops it there, for error_config, or NOT_MINE
+//   x19 UR  x20 UB, before that the SETUP  x21 how many are left  x22 the first one  x23 STR  x24 lines
 FN(unread_all)
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
+    stp x23, x24, [sp, #48]
     mov x20, x0
     mov x23, x1
+    mov x24, x2
     ADDR x19, SYM(g_unread)
     ldr x9, [x19, #UR_MODE]
     cbz x9, 9f
@@ -2602,18 +2909,23 @@ FN(unread_all)
     mov x22, #0
 1:  cbz x21, 4f
     ldr x9, [x20, #UB_KIND]
-    cbnz x9, 2f                     // the links and comments of all of them
-    ldr x9, [x20, #UB_ID]
-    ldp x0, x1, [x9]
+    cbz x9, 11f
+    cbz x24, 2f                     // a merge reads the links and comments of all of them
+11: ldr x10, [x20, #UB_ISSUE]
+    tbnz x10, #63, 3f               // a comment whose issue is gone
+    ldr x9, [x19, #UR_SET]
+    ldr x9, [x9, #S_ISSUES]
+    mov x11, #ISSUE_SIZE
+    madd x9, x10, x11, x9
+    ldr w10, [x9, #I_BITS]
+    tst w10, #IB_WISP
+    b.ne 3f
+    ldp x0, x1, [x9, #I_ID]
     bl SYM(id_is_wisp)
     cbnz x0, 3f
-    ldr x9, [x20, #UB_ID]
-    ldr w9, [x9, #(I_BITS - I_ID)]
-    tst w9, #IB_WISP
-    b.ne 3f
 2:  mov x0, x22
     mov x1, x20
-    mov x2, #1
+    mov x2, #3
     mov x3, x23
     bl ur_choose
     tbnz x0, #63, 9f
@@ -2623,8 +2935,26 @@ FN(unread_all)
     b 1b
 4:  mov x9, #1                      // that is all that it reads
     str x9, [x19, #UR_STATE]
-    ldp x10, x11, [x23]             // error_config says that
     cbz x22, 41f
+    cbz x24, 40f
+    ldr x21, [x22, #UB_KIND]
+    cbz x21, 40f
+    ADDR x9, SYM(g_ctx)             // the exporter's words for a link or a comment
+    ldr x20, [x9, #CTX_OUT_LEN]
+    ADDR x0, ur_exp_link
+    mov x1, #ur_exp_link_len
+    cmp x21, #1
+    b.eq 401f
+    ADDR x0, ur_exp_note
+    mov x1, #ur_exp_note_len
+401: bl SYM(out_bytes)
+    ldp x0, x1, [x23]
+    bl SYM(out_bytes)
+    mov x0, x20
+    mov x1, x23
+    bl SYM(out_taken)
+    b 41f
+40: ldp x10, x11, [x23]             // error_config says that
     add x10, x10, #SAID_FIRST
     sub x11, x11, #SAID_FIRST
     stp x10, x11, [x23]
@@ -2632,7 +2962,7 @@ FN(unread_all)
     cset x0, ne
     b 10f
 9:  mov x0, #NOT_MINE
-10: ldr x23, [sp, #48]
+10: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
@@ -2690,7 +3020,8 @@ FN(unread_dates)
 END(unread_dates)
 
 // int64_t unread_noted(uint64_t how): 0 if it could read all of those, or NOT_MINE, with br's error if it is known which one comes first. how: 0 links and comments come in an order that
-// isn't known here, 1 all are comments, of several issues, 2 links and comments of one issue come by their ends and dates. 3: that was all, the import reads no others
+// isn't known here, 1 all are comments, of several issues, 2 links and comments of one issue come by their ends and dates. 3: that was all, the import reads no others. 4: it asks for these
+// issues by their ids. 5: and for their links and comments, too, by the numbers of the rows
 //   x19 UR  x20 UB  x21 how many are left  x22 the first one  x23 how
 FN(unread_noted)
     stp x29, x30, [sp, #-64]!
@@ -2702,6 +3033,16 @@ FN(unread_noted)
     ADDR x19, SYM(g_unread)
     ldp x20, x21, [x19, #UR_ROWS]
     mov x22, #0
+    cmp x23, #4
+    b.lo 1f
+    mov x9, x20
+    mov x10, x21
+0:  cbz x10, 1f
+    ldr x11, [x9, #UB_ID]           // they stand in the list as in the table
+    str x11, [x9, #UB_ROW]
+    add x9, x9, #UB_SIZE
+    sub x10, x10, #1
+    b 0b
 1:  cbz x21, 4f
     cbz x22, 2f
     cbnz x23, 2f
@@ -2714,6 +3055,11 @@ FN(unread_noted)
     mov x1, x20
     cmp x23, #1
     cset x2, eq
+    mov x9, #2
+    cmp x23, #4
+    csel x2, x9, x2, eq
+    cmp x23, #5
+    csel x2, x23, x2, eq
     add x3, x19, #UR_SAID
     bl ur_choose
     tbnz x0, #63, 8f
@@ -2722,9 +3068,11 @@ FN(unread_noted)
     sub x21, x21, #1
     b 1b
 4:  cbz x22, 6f
+    cmp x23, #4
+    b.hs 41f
     cmp x23, #1
     b.ne 5f
-    ldp x9, x10, [x19, #UR_SAID]    // error_config says that
+41: ldp x9, x10, [x19, #UR_SAID]    // error_config says that
     add x9, x9, #SAID_FIRST
     sub x10, x10, #SAID_FIRST
     stp x9, x10, [x19, #UR_SAID]
@@ -2746,6 +3094,81 @@ FN(unread_noted)
     ldp x29, x30, [sp], #64
     ret
 END(unread_noted)
+
+// void unread_forget(void): what was noted so far ends nothing
+FN(unread_forget)
+    ADDR x9, SYM(g_unread)
+    add x9, x9, #UR_ROWS
+    stp xzr, xzr, [x9]              // with its room: a new place in it has to be empty
+    str xzr, [x9, #16]
+    ret
+END(unread_forget)
+
+// int64_t unread_first(STR *err): of the dates noted so far, all of one kind and one issue, the one that `br` comes to first. None is noted then. 0 if there was none, 1 and what `br` says of it,
+// with the kind of error in front; or NOT_MINE
+//   x19 UR  x20 UB  x21 how many are left  x22 the first one  x23 STR
+FN(unread_first)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x23, x0
+    ADDR x19, SYM(g_unread)
+    ldp x20, x21, [x19, #UR_ROWS]
+    mov x22, #0
+1:  cbz x21, 2f
+    mov x0, x22
+    mov x1, x20
+    mov x2, #0
+    mov x3, x23
+    bl ur_choose
+    tbnz x0, #63, 9f
+    mov x22, x0
+    add x20, x20, #UB_SIZE
+    sub x21, x21, #1
+    b 1b
+2:  mov x0, #0
+    cbz x22, 9f
+    ldr x0, [x22, #UB_STORED]
+    ldr x9, [x22, #UB_KIND]
+    cmp x9, #2
+    cset x1, eq
+    ldr x2, [x22, #UB_NUMBER]
+    mov x3, x23
+    mov x4, #1
+    bl ur_say
+    mov x0, #1
+9:  add x9, x19, #UR_ROWS
+    stp xzr, xzr, [x9]              // with its room: a new place in it has to be empty
+    str xzr, [x9, #16]
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(unread_first)
+
+// int64_t unread_unkept(const SETUP *setup, const STR *what): `br` doesn't make the database anew, as it can't read what would have to come along: what it says of that, with these lines,
+// is what the command ends with. NOT_MINE
+FN(unread_unkept)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_ctx)
+    str xzr, [x9, #CTX_OUT_LEN]
+    stp xzr, xzr, [x9, #CTX_NOTE]
+    bl SYM(damage_unkept)
+    cmp x0, #0
+    b.lt 1f
+    mov x1, #0
+    bl SYM(fault_keep)
+    ADDR x9, SYM(g_unread)
+    mov x10, #2
+    str x10, [x9, #UR_STATE]
+1:  mov x0, #NOT_MINE
+    ldp x29, x30, [sp], #16
+    ret
+END(unread_unkept)
 
 // int64_t unread_settle(int64_t status): main.S, behind the command. What it returned, or READ_AGAIN: the command runs once more with stand-ins, as there is a date that `br` can't read;
 // or NOT_MINE, perhaps with br's error
@@ -2800,7 +3223,12 @@ FN(unread_settle)
     cmp x0, #2
     b.ne 7f
     cbz x19, 22f                    // it ends with another error, and which of them comes first isn't known here
-    cmp x19, #3                     // but for this one: the issue is there, and `br` has read it before it asks what it waits for
+    ldr x9, [x20, #UR_CMD]
+    cmp x9, #CMD_LINT
+    b.ne 211f
+    cmp x19, #1                     // `lint` has warnings, once it has read all
+    b.eq 22f
+211: cmp x19, #3                     // but for this one: the issue is there, and `br` has read it before it asks what it waits for
     b.ne 7f
     ldr x9, [x20, #UR_CMD]
     cmp x9, #CMD_CLOSE
