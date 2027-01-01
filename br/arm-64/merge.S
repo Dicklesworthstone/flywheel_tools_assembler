@@ -1846,7 +1846,7 @@ mg_content_hash:
     // [sp, #88..119]: raw sha256 (32)
     mov x19, x0                     // iss
     mov x20, x1                     // hex_out
-    ADDR x21, mg_hash_buf           // the same room for each issue
+    ADDR x21, SYM(mg_hash_buf)      // the same room for each issue
     str xzr, [x21, #MB_N]
 
     // 1. title, description, design, acceptance_criteria, notes, status
