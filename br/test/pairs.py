@@ -308,7 +308,7 @@ def compare(port, words, base):
             runs.append([])
         else:
             runs[-1].append(word)
-    said, left, own = {}, {}, set()
+    said, left, unmade, own = {}, {}, {}, set()
 
     def mask(value):
         out = str(value)
@@ -401,7 +401,7 @@ def compare(port, words, base):
         for one, _, tree in (tree.partition("=") for tree in hurt if "=" in tree):
             spoil(place / one, tree)
         here |= {k: v.replace("HERE", str(place)) for k, v in env_after.items()}
-        said[side], plan = [], "PLAN"
+        said[side], plan, loud = [], "PLAN", []
         lonely = [] if (place / ".beads/beads.db").exists() else [p.name for p in (place / ".beads").glob("beads.db*")]
         own.clear()
         for run in runs:
@@ -409,6 +409,7 @@ def compare(port, words, base):
             done = bounded([program, *(plan if word == "PLAN" else word for word in run)], place, here, columns)
             identities()
             plan = found[1] if (found := PLAN.search(done.stdout)) else plan
+            loud += [done.stdout, done.stderr]
             shown = WRITTEN.sub(r"\1HASH", mask(done.stdout)) if said[side] else mask(done.stdout)
             if {"--repair", "--fix"} & set(run):                                # and the port's has none, and doctor says so
                 shown = BESIDE.sub(lambda m: m[1] or m[2] or m[3], shown)
@@ -417,6 +418,8 @@ def compare(port, words, base):
             said[side].append((done.returncode, shown, LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))
         for lock in held:
             lock.close()
+        named = {path.rstrip(":.,;)") for path in re.findall(re.escape(str(place)) + r"/[^\s'\"`\\,;)]+", "\n".join(loud))}
+        unmade[side] = {STAMP.sub("STAMP", path.removeprefix(str(place))) for path in named if not os.path.lexists(path)}      # asked before the masks, which hide such a name
         beads = place / ".beads"
         read = lambda f: text_of(beads / f, mask)
         aside = sorted(n for p in beads.glob(".br_recovery/*") if (n := STAMP.sub("PID", p.name)).split(".PID")[0] in lonely)     # what a database that is gone left behind
@@ -433,7 +436,7 @@ def compare(port, words, base):
             name = str(p.relative_to(place))
             if ".git/" in name or p.parent == beads and p.suffix != ".db" or name == ".beads/beads.db" or ENGINE.search(name) or not p.is_file():
                 continue
-            content = tables_of(p, mask) if p.suffix == ".db" else mask(p.read_bytes().decode(errors="replace"))
+            content = tables_of(p, mask) if p.name.endswith((".db", ".db.pre-repair-indexes")) else mask(p.read_bytes().decode(errors="replace"))
             if p.name == "actions.jsonl":                                       # when each step of a repair began and ended
                 content = DB_HASH.sub(r"\1HASH\2HASH", STEP.sub(r"\1N", re.sub(r'.*"path":"[^"]*\.db-(?:wal|shm)".*\n', "", content)))
             others.setdefault(STAMP.sub("PID", name), []).append(content)
@@ -451,7 +454,7 @@ def compare(port, words, base):
             for db in (left[side]["db"] or {}, *(v for v in left[side]["more"].values() if isinstance(v, dict))):
                 db |= {name: sorted(db[name]) for name in (*UNORDERED, "export_hashes") if name in db}
             left[side]["more"] = {name: "\n".join(sorted(v.splitlines())) if name.endswith("issues.jsonl") else v for name, v in left[side]["more"].items()}
-    out = []
+    out = [f"only the port names {path}, and there is no such file" for path in sorted(unmade["port"] - unmade["br"])]
     for run, a, b in zip(runs, said["br"], said["port"]):
         if a != b and not a_minute_later(a, b):
             out += [f"answer of {shlex.join(run)}", *apart(a, b)]

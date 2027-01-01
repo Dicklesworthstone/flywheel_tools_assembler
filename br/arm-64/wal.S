@@ -110,21 +110,7 @@ TEXT_LIT w_suf_wlock,   SEP_S ".write.lock\0"
 w_str_dot:       .asciz "."
 w_str_slash:     .asciz "/"
 w_cert_magic:    .ascii "FSQLCERT\004\000"
-w_ec_sync_conf:  .asciz "SYNC_CONFLICT"
-w_ec_db_err:     .asciz "DATABASE_ERROR"
 
-TEXT_LIT w_s_priv_ctx1,   "engine recovery failed at private-recovery; complete pre-state retained at "
-TEXT_LIT w_s_priv_ctx2,   SEP_S ".br_recovery" SEP_S "schema-migrations" SEP_S
-TEXT_LIT w_s_priv_ctx3,   SEP_S "recovery-before"
-TEXT_LIT w_s_priv_mid,    ": Sync conflict: "
-TEXT_LIT w_s_priv_inner,  "WAL page size disagrees with the database during index recovery"
-TEXT_LIT w_s_priv_j1,     "{\"message\":\"WAL page size disagrees with the database during index recovery\",\"wrapper_context\":"
-TEXT_LIT w_s_priv_j2,     "}"
-TEXT_LIT w_s_priv_bmid,   ": Database error: database is busy (recovery in progress)"
-TEXT_LIT w_s_priv_bj1,    "{\"wrapper_context\":"
-TEXT_LIT w_s_priv_bhint,  "The WAL index (.beads/beads.db-shm) must be rebuilt before br can read the database. Run `br doctor migrate-schema recover`: it rebuilds the index, keeps the pre-recovery files under .beads/.br_recovery, and does not change issue data. If another br process is recovering the database right now, retry after it finishes."
-TEXT_LIT w_s_z_dash,      "Z-"
-TEXT_LIT w_s_dash0,       "-0"
 
 TEXT_LIT w_s_ar1,         "Automatic database recovery refused because unflushed-state preservation could not be established:\n- the original database could not be opened ("
 TEXT_LIT w_s_ar2,         "); unflushed tombstones, dirty issues, and their relationships could not be read\nThe database was not replaced. Keep the current database family at '"
@@ -3558,202 +3544,6 @@ w_emit_auto_rec_open_err:
     ldp x29, x30, [sp], #112
     ret
 
-// w_emit_priv_rec_ps(x0 = pbuf, x1 = plen, x2 = call_mode) -> NOT_MINE
-// Exact port of conflict.rt::private_recovery_wal_ps_err (14 PRIV_REC_PS cases).
-.p2align 2
-w_emit_priv_rec_ps:
-    mov x3, #0
-    b w_emit_priv_rec
-
-// w_emit_priv_rec_busy(x0 = pbuf, x1 = plen, x2 = call_mode) -> NOT_MINE
-// Exact port of doctordb.rt::classify_private_recovery_failure for BusyRecovery
-// (wal.n == 32, stale non-poisoned -shm with nBackfill > mxFrame).
-.p2align 2
-w_emit_priv_rec_busy:
-    mov x3, #1
-
-// w_emit_priv_rec(x0 = pbuf, x1 = plen, x2 = call_mode, x3 = is_busy) -> NOT_MINE
-.p2align 2
-w_emit_priv_rec:
-    stp x29, x30, [sp, #-224]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    stp x23, x24, [sp, #48]
-    stp x25, x26, [sp, #64]
-    // [sp, #80..95]   = STR canon_parent
-    // [sp, #96..111]  = DATE now
-    // [sp, #112..143] = uint8_t stamp[25]
-    // [sp, #144..159] = STR ctx_str
-    // [sp, #160..175] = STR msg_str
-    // [sp, #176..191] = STR ctx_json
-    // [sp, #192..207] = STR hint_str
-    mov x19, x0                     // pbuf
-    mov x20, x1                     // plen
-    mov x21, x2                     // call_mode
-    mov x25, x3                     // is_busy (0=WAL page size, 1=BusyRecovery)
-
-    bl w_can_fault
-    cbz x0, 9f
-    mov x0, x19
-    mov x1, x20
-    mov x2, #0
-    bl w_make_tmp_setup
-    cbz x0, 9f
-    ldr x0, [x0, #SU_DIR]
-    add x1, sp, #80
-    bl SYM(file_canon_dir)
-    tbnz x0, #63, 9f
-
-    // Acquire & drop HOLD_TWO unless already locked
-    ADDR x9, SYM(g_ctx)
-    ldr x22, [x9, #CTX_OUT_LEN]     // saved out_len_before
-    mov x0, x19
-    mov x1, x20
-    mov x2, x21
-    mov x3, x22
-    bl w_touch_hold_two
-    cbnz x0, 9f
-
-    // Format UTC timestamp via stamp_text ("YYYYMMDD_HHMMSS_NNNNNNNNN")
-    ADDR x9, SYM(g_ctx)
-    ldp x10, x11, [x9, #CTX_NOW_SEC]
-    str x10, [sp, #96]
-    str w11, [sp, #104]
-    str wzr, [sp, #108]
-    cbnz x10, 1f
-    add x0, sp, #96
-    bl SYM(sys_clock)
-1:  add x0, sp, #96
-    add x1, sp, #112
-    bl SYM(stamp_text)
-    // Convert stamp[8] = 'T', stamp[15] = '.' -> "YYYYMMDDTHHMMSS.UUUUUU" is first 22 bytes!
-    mov w9, #'T'
-    strb w9, [sp, #(112 + 8)]
-    mov w9, #'.'
-    strb w9, [sp, #(112 + 15)]
-
-    bl SYM(sys_getpid)
-    mov x23, x0                     // pid
-
-    // Build ctx_str
-    ADDR x9, SYM(g_ctx)
-    ldr x24, [x9, #CTX_OUT_LEN]
-    ADDR x0, w_s_priv_ctx1
-    mov x1, #w_s_priv_ctx1_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #80]           // canon_parent
-    bl SYM(out_bytes)
-    ADDR x0, w_s_priv_ctx2
-    mov x1, #w_s_priv_ctx2_len
-    bl SYM(out_bytes)
-    add x0, sp, #112                // "YYYYMMDDTHHMMSS.UUUUUU" (22 bytes)
-    mov x1, #22
-    bl SYM(out_bytes)
-    ADDR x0, w_s_z_dash
-    mov x1, #w_s_z_dash_len
-    bl SYM(out_bytes)
-    mov x0, x23
-    bl SYM(out_u64)
-    ADDR x0, w_s_dash0
-    mov x1, #w_s_dash0_len
-    bl SYM(out_bytes)
-    ADDR x0, w_s_priv_ctx3
-    mov x1, #w_s_priv_ctx3_len
-    bl SYM(out_bytes)
-    mov x0, x24
-    add x1, sp, #144                // ctx_str
-    bl SYM(out_taken)
-
-    cbnz x25, 2f
-
-    // ---- Variant 0: WAL page size conflict (SYNC_CONFLICT, no hint) ----
-    ADDR x0, SYM(g_ctx)
-    ldr x24, [x0, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #144]
-    bl SYM(out_bytes)
-    ADDR x0, w_s_priv_mid
-    mov x1, #w_s_priv_mid_len
-    bl SYM(out_bytes)
-    ADDR x0, w_s_priv_inner
-    mov x1, #w_s_priv_inner_len
-    bl SYM(out_bytes)
-    mov x0, x24
-    add x1, sp, #160                // msg_str
-    bl SYM(out_taken)
-
-    ADDR x0, SYM(g_ctx)
-    ldr x24, [x0, #CTX_OUT_LEN]
-    ADDR x0, w_s_priv_j1
-    mov x1, #w_s_priv_j1_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #144]
-    bl SYM(out_quoted)
-    ADDR x0, w_s_priv_j2
-    mov x1, #w_s_priv_j2_len
-    bl SYM(out_bytes)
-    mov x0, x24
-    add x1, sp, #176                // ctx_json
-    bl SYM(out_taken)
-
-    ADDR x0, w_ec_sync_conf
-    add x1, sp, #160
-    mov x2, #0                      // hint = null
-    add x3, sp, #176
-    mov x4, #-1                     // default retryable (false)
-    bl SYM(error_put_retry)
-    b 3f
-
-2:  // ---- Variant 1: BusyRecovery (DATABASE_ERROR, hint = WAL_RECOVERY_REMEDIATION) ----
-    ADDR x0, SYM(g_ctx)
-    ldr x24, [x0, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #144]
-    bl SYM(out_bytes)
-    ADDR x0, w_s_priv_bmid
-    mov x1, #w_s_priv_bmid_len
-    bl SYM(out_bytes)
-    mov x0, x24
-    add x1, sp, #160                // msg_str
-    bl SYM(out_taken)
-
-    ADDR x0, SYM(g_ctx)
-    ldr x24, [x0, #CTX_OUT_LEN]
-    ADDR x0, w_s_priv_bj1
-    mov x1, #w_s_priv_bj1_len
-    bl SYM(out_bytes)
-    ldp x0, x1, [sp, #144]
-    bl SYM(out_quoted)
-    ADDR x0, w_s_priv_j2
-    mov x1, #w_s_priv_j2_len
-    bl SYM(out_bytes)
-    mov x0, x24
-    add x1, sp, #176                // ctx_json
-    bl SYM(out_taken)
-
-    ADDR x9, w_s_priv_bhint
-    mov x10, #w_s_priv_bhint_len
-    stp x9, x10, [sp, #192]
-
-    ADDR x0, w_ec_db_err
-    add x1, sp, #160
-    add x2, sp, #192                // hint = WAL_RECOVERY_REMEDIATION
-    add x3, sp, #176
-    mov x4, #-1                     // default retryable (false)
-    bl SYM(error_put_retry)
-
-3:  cmn x0, #1
-    b.eq 9f
-    mov x1, x22
-    bl SYM(fault_keep)
-
-9:  mov x0, #NOT_MINE
-    ldp x25, x26, [sp, #64]
-    ldp x23, x24, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #224
-    ret
-
 // w_check_certs_on_ok(x0 = DB *db, x1 = pbuf, x2 = plen, x3 = call_mode) -> 0 ok, NOT_MINE if cert refused
 .p2align 2
 w_check_certs_on_ok:
@@ -5479,12 +5269,7 @@ FN(wal_load)
     b.ne 605f                       // --no-db / sync --status / fixed read-only -> WAL page size mismatch!
     cmp x26, #W_WAL_HDR_SZ
     b.ne 6045f
-    // wal_len == 32 -> private-recovery WAL page size conflict (14 PRIV_REC_PS cases)
-    ldr x0, [sp, #136]
-    ldr x1, [sp, #144]
-    ldr x2, [sp, #120]
-    bl w_emit_priv_rec_ps
-    b .Lwl_nm
+    b .Lwl_nm                       // wal_len == 32: br copies the whole family into .br_recovery, tries a recovery there, and names the copy in its error. Not ported
 6045:
     // wal_len > 32 -> ENGINE_RECOVERY_REFUSED_MSG!
     ldr x0, [sp, #136]
@@ -5695,11 +5480,7 @@ FN(wal_load)
     ldr w1, [x27, #96]              // nBackfill (done)
     cmp w0, w1
     b.hs .Lwl_std_shm
-    ldr x0, [sp, #136]
-    ldr x1, [sp, #144]
-    ldr x2, [sp, #120]
-    bl w_emit_priv_rec_busy
-    b .Lwl_nm
+    b .Lwl_nm                       // the same copy and recovery in br: not ported
 .Lwl_stale_eng_refused:
     ldr x0, [sp, #136]
     ldr x1, [sp, #144]

@@ -7247,6 +7247,10 @@ imp_hyd_walk:
     add x9, x0, #HY_ROOTS
     ldr w1, [x9, x1, lsl #2]
     cbz w1, 1f
+    ADDR x9, SYM(g_unread_root)
+    ldr x9, [x9]
+    cmp x9, x1
+    b.eq 3f
     ldr x9, [x0, #HY_HURT]
     cbnz x9, imp_hyd_walk_hurt
     ldr x0, [x0, #HY_DB]
@@ -7256,6 +7260,46 @@ imp_hyd_walk:
     cbnz x9, 2f
     mov x0, #NOT_MINE
 2:  ret
+3:  mov x0, #0
+    ret
+
+// The damaged table of the old database in a repair (doc_write.S): its first page, or 0, and the DDB *
+BSS_SYM(g_unread_root, 8, 3)
+BSS_SYM(g_unread_ddb, 8, 3)
+
+// imp_rows_drop_read(x0 = HYD *, x1 = the table's place in HY_ROOTS, x2 = VEC *, x3 = a row's size, x4 = const STR *id, x5 = where a row has it): the file's rows of this issue
+// go, if the old database could be asked for its own
+.p2align 2
+imp_rows_drop_read:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x2
+    mov x20, x3
+    mov x21, x4
+    mov x22, x5
+    add x9, x0, #HY_ROOTS
+    ldr w10, [x9, x1, lsl #2]
+    ADDR x9, SYM(g_unread_root)
+    ldr x9, [x9]
+    cbz x9, 1f
+    cmp x9, x10
+    b.ne 1f
+    ADDR x9, SYM(g_unread_ddb)
+    ldr x0, [x9]
+    mov x1, x21
+    bl SYM(ddb_unread)
+    cbnz x0, 2f
+1:  mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    bl imp_rows_drop
+2:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
 
 // imp_hyd_walk_hurt(the same, w1 = the first page): the database is made anew for a tree whose first page is no page of one. If it is this table, then it
 // has nothing to give: that doesn't matter to its history, which stays behind, and to the rest only if there is something that has to come along
@@ -8103,6 +8147,10 @@ imp_hydrate_old_db:
     add x9, x21, #HY_ROOTS
     ldr w1, [x9, x22, lsl #2]
     cbz w1, 11f
+    ADDR x9, SYM(g_unread_root)
+    ldr x9, [x9]
+    cmp x9, x1
+    b.eq 11f
     mov x0, x19
     ADDR x2, imp_has_row_cb
     mov x3, #0
@@ -8199,11 +8247,16 @@ imp_hydrate_old_db:
 35: // Walk issues (slot 0)
     ldr w1, [x21, #(HY_ROOTS + 0 * 4)]
     cbz w1, .Lhy_err
+    ADDR x9, SYM(g_unread_root)
+    ldr x9, [x9]
+    cmp x9, x1
+    b.eq 351f
     mov x0, x19
     ADDR x2, imp_hyd_issue_cb
     mov x3, x21
     bl SYM(tree_walk)
     cbnz x0, .Lhy_err
+351:
 
     // Build hash table over HY_ISSUES & allocate per-issue VEC arrays (labels, deps, comments)
     ldp x22, x23, [x21, #(HY_ISSUES + V_P)]
@@ -9280,6 +9333,62 @@ imp_history_table:
     add sp, sp, #400
     ret
 
+// imp_repair_links(x0 = IMPORT_RESULT *, x1 = IMP_MAT *): the last thing that `doctor --repair` does to the new database: links that lead to nothing go, also those of an issue that was
+// taken along, and IR_ORPHANS counts them (cleanup_repair_missing_issue_references in br's cli/commands/doctor.rs). `sync` leaves these. The others keep their numbers
+//   x19 IMPORT_RESULT *  x20 IMP_MAT *  x21 DPR *, this link  x22 how many are left  x23 where the next one that stays goes  x24 how many stay
+//   [sp, #64] the issues  [sp, #72] their table  [sp, #80] its mask
+.p2align 2
+imp_repair_links:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    str xzr, [x19, #IR_ORPHANS]
+    ldp x21, x22, [x20, #(IM_DEPS + V_P)]
+    cbz x22, 9f
+    ldp x0, x2, [x20, #(IM_ISSUES + V_P)]
+    str x0, [sp, #64]
+    mov x1, #ISSUE_SIZE
+    add x3, sp, #72
+    add x4, sp, #80
+    bl imp_ht_build
+    mov x23, x21
+    mov x24, #0
+1:  cbz x22, 5f
+    ldp x0, x1, [x21, #DPR_TARGET]
+    bl SYM(id_like_external)
+    cbnz x0, 2f
+    ldr x0, [sp, #64]
+    mov x1, #ISSUE_SIZE
+    ldr x2, [sp, #72]
+    ldr x3, [sp, #80]
+    ldp x4, x5, [x21, #DPR_TARGET]
+    bl imp_ht_find
+    tbnz x0, #63, 4f
+2:  cmp x23, x21
+    b.eq 3f
+    mov x0, x23
+    mov x1, x21
+    mov x2, #DPR_SIZE
+    bl imp_memcpy
+3:  add x23, x23, #DPR_SIZE
+    add x24, x24, #1
+4:  add x21, x21, #DPR_SIZE
+    sub x22, x22, #1
+    b 1b
+5:  ldr x9, [x20, #(IM_DEPS + V_N)]
+    sub x9, x9, x24
+    str x9, [x19, #IR_ORPHANS]
+    str x24, [x20, #(IM_DEPS + V_N)]
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
 // imp_history_over(x0 = IMPORT_KEPT *, x1 = const HYD *, x2 = IMP_MAT *) -> 0 or NOT_MINE: the rows of the history whose issue is still there. In a table with
 // numbers of its own they keep them. restore_auxiliary_history_tables in br's storage/sqlite.rs; gates and exemptions were refused above
 .p2align 2
@@ -10195,29 +10304,35 @@ imp_merge_into_db:
     bl SYM(set_find)
     tbnz x0, #63, 1f
     str x0, [sp, #-16]!             // the line's row is its row now, and what hangs on it goes
-    add x0, x21, #IM_LABELS
-    mov x1, #LBR_SIZE
-    add x2, x25, #I_ID
-    mov x3, #LBR_ISSUE
-    bl imp_rows_drop
+    mov x0, x20
+    mov x1, #2
+    add x2, x21, #IM_LABELS
+    mov x3, #LBR_SIZE
+    add x4, x25, #I_ID
+    mov x5, #LBR_ISSUE
+    bl imp_rows_drop_read
     ldr x9, [x20, #HY_ISS_DEPS]
     add x9, x9, x23, lsl #5
     ldr x9, [x9, #V_LEFT]
     cbnz x9, 11f                    // but for what `br` couldn't read in the database
-    add x0, x21, #IM_DEPS
-    mov x1, #DPR_SIZE
-    add x2, x25, #I_ID
-    mov x3, #DPR_ISSUE
-    bl imp_rows_drop
+    mov x0, x20
+    mov x1, #1
+    add x2, x21, #IM_DEPS
+    mov x3, #DPR_SIZE
+    add x4, x25, #I_ID
+    mov x5, #DPR_ISSUE
+    bl imp_rows_drop_read
 11: ldr x9, [x20, #HY_ISS_CMTS]
     add x9, x9, x23, lsl #5
     ldr x9, [x9, #V_LEFT]
     cbnz x9, 2f
-    add x0, x21, #IM_COMMENTS
-    mov x1, #CMR_SIZE
-    add x2, x25, #I_ID
-    mov x3, #CMR_ISSUE
-    bl imp_rows_drop
+    mov x0, x20
+    mov x1, #3
+    add x2, x21, #IM_COMMENTS
+    mov x3, #CMR_SIZE
+    add x4, x25, #I_ID
+    mov x5, #CMR_ISSUE
+    bl imp_rows_drop_read
     b 2f
 1:  add x0, x21, #IM_ISSUES
     mov x1, #ISSUE_SIZE
@@ -10278,23 +10393,31 @@ imp_merge_into_db:
     add x10, x10, x23, lsl #5
     ldp x11, x13, [x10, #V_P]
 70: cbz x13, 71f
-    stp x11, x13, [sp, #-16]!
+    stp x11, x13, [sp, #-32]!
     mov x0, x11
     add x1, x21, #IM_COMMENTS
-    add x2, sp, #(32 + 16)
+    add x2, sp, #(32 + 32)
     bl imp_give_number
     add x0, x21, #IM_COMMENTS
     mov x1, #CMR_SIZE
     bl imp_vec_push
+    str x0, [sp, #16]
     ldr x1, [sp]
     mov x2, #CMR_SIZE
     bl imp_memcpy
-    ldp x11, x13, [sp], #16
+    ldr x9, [sp, #16]               // br reads them, and writes the dates in its own way
+    ldp x0, x1, [x9, #CMR_CREATED]
+    add x2, x9, #CMR_CREATED
+    bl imp_date_to_rfc_plus
+    ldp x11, x13, [sp], #32
+    cbnz x0, 72f
     add x11, x11, #CMR_SIZE
     sub x13, x13, #1
     b 70b
 71: add x27, x27, #1
     b .Lfr_pres_l
+72: add sp, sp, #48
+    b .Lmid_err
 
 75: // Finalize force/rebuild counts & comment sort
     ldr x9, [sp, #32]
@@ -10329,6 +10452,9 @@ imp_merge_into_db:
     ldr x9, [x19, #IMA_FLAGS]
     tbz x9, #8, .Lmid_finalize_meta
     tbnz x9, #9, .Lmid_finalize_meta // IMPF_NO_HISTORY
+    mov x0, x22
+    mov x1, x21
+    bl imp_repair_links
     ldr x0, [x19, #IMA_RES_OUT]
     mov x1, x20
     mov x2, x21

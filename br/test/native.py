@@ -11,7 +11,7 @@ native   the same status and standard output as br's
 missing  not ported yet: a gap, and work left to do
 touched  of the missing ones, those where the port gave up only after it had written, made or renamed something (locks aside). A bug, always.
          Counted where `find` is GNU's and ORACLE_WS is set, else null
-WRONG    it answered, and otherwise than br, or a signal ended it, whatever the golden says. A bug, always. Only where br panics the port has to
+WRONG    it answered, and otherwise than br, or a signal ended it, or it says that it kept a copy where there is none, whatever the golden says. A bug, always. Only where br panics the port has to
          end by the same signal, with the same words: that is compared as any other error
 machine  the golden names the machine that it was recorded on (x86_64-unknown-linux-gnu), and the port, built for another one, names its own.
          But for that name, and the width of the blanks and lines around it, both are the same. Not compared with a br of that machine
@@ -135,6 +135,16 @@ def _case_root(cwd, place_of_cases):
     return r or cwd
 
 
+_KEPT = re.compile(rb"(?:retained|preserved|kept) (?:at|in) '?(/[^\s'\"\\]+)")
+
+
+def _not_kept(run):
+    """the first path at which this run says it kept something, and where there is nothing; else None. The goldens' comparison masks such names"""
+    for path in _KEPT.findall((run.stdout or b"") + b"\n" + (run.stderr or b"")):
+        if not os.path.lexists(path.rstrip(b":.,;)")):
+            return path.decode(errors="replace")
+
+
 _W = {}
 
 
@@ -170,7 +180,7 @@ def _init_worker(port_dir, skill_dir, program_str, runner_str, place_of_cases):
 
     oracle.stored = cached_stored
     runner_parts = shlex.split(runner_str) if runner_str else []
-    state = {"no_db": False, "runs": [], "missing": "", "died": None}
+    state = {"no_db": False, "runs": [], "missing": "", "died": None, "claims": None}
 
     def run_cmd(command, cwd, env, stdin_arg=None, is_tty=False):
         real_cmd = [*runner_parts, program_str, *(["--no-db"] if state["no_db"] else []), *command[1:]]
@@ -233,6 +243,8 @@ def _init_worker(port_dir, skill_dir, program_str, runner_str, place_of_cases):
             run = subprocess.CompletedProcess(command, 7, run.stdout, run.stderr)
         elif rc < 0 or rc >= 126:
             state["died"] = rc if rc >= 0 else 128 - rc
+        elif rc != 97 and (path := _not_kept(run)):
+            state["claims"] = path
         elif rc == 97:
             snap_after = _snapshot(root) if root else None
             state["missing"] = "touched" if (root and snap_before != snap_after) else "x"
@@ -257,7 +269,7 @@ def _run_one_mode(arguments, stdin_bytes, golden_exit, golden_out, use_no_db):
     state["no_db"] = use_no_db
     state["runs"].clear()
     state["missing"] = ""
-    state["died"] = None
+    state["died"] = state["claims"] = None
     old_argv, old_in, old_out, old_err = sys.argv, sys.stdin, sys.stdout, sys.stderr
     out_stream, err_stream = _BytesIOStream(), _BytesIOStream()
     sys.argv = [_W["oracle_path"], "--port", _W["program"], *arguments]
@@ -275,6 +287,8 @@ def _run_one_mode(arguments, stdin_bytes, golden_exit, golden_out, use_no_db):
         sys.argv, sys.stdin, sys.stdout, sys.stderr = old_argv, old_in, old_out, old_err
     if state["died"] is not None:
         return "WRONG", f"a signal ended it, or it didn't start: status {state['died']}"
+    if state["claims"] is not None:
+        return "WRONG", f"it says that it kept a copy, and there is none: {state['claims']}"
     if state["missing"]:
         return "missing", "touched" if state["missing"] == "touched" else ""
     data = out_stream.buffer.getvalue()

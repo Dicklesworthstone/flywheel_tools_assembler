@@ -186,6 +186,8 @@ ix_w_other:         .asciz " does not match the table row payload"
 ix_w_twice:         .asciz "` contains duplicate entries for rowid "
 ix_w_missing:       .asciz " is missing from index `"
 ix_w_page:          .asciz "page "
+ix_w_root:          .asciz "` root: page "
+ix_w_kind:          .asciz " header invalid: invalid B-tree page type: "
 ix_w_unused:        .asciz " is never used"
 
 TEXT
@@ -2756,6 +2758,8 @@ FN(index_check)
     cbnz x9, 65f
     mov x9, #1                      // all of them are understood. Then the pages come, and then the rows
     str x9, [sp, #XC_PASS]
+    ldr x9, [x19, #DDB_HURT]
+    cbnz x9, 62f
     ldr x9, [x19, #DDB_UNUSED]
     cbz x9, 1b
     ldr x9, [x19, #DDB_ODD]
@@ -2774,6 +2778,31 @@ FN(index_check)
     ldr x1, [x19, #DDB_UNUSED]
     ADDR x2, ix_w_unused
     bl ix_say_row
+    b 70f
+62: add x0, sp, #XC_SAID            // it goes from table to table, and says the first thing that it finds
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    ADDR x1, ix_w_table
+    ldr x9, [x19, #DDB_HURT_INDEX]
+    cbz x9, 63f
+    ADDR x1, ix_w_index
+63: add x0, sp, #XC_SAID
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #XC_SAID
+    ldp x1, x2, [x19, #DDB_HURT_NAME]
+    bl SYM(doc_sb_put)
+    add x0, sp, #XC_SAID
+    ADDR x1, ix_w_root
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #XC_SAID
+    ldr x1, [x19, #DDB_HURT_ROOT]
+    bl SYM(doc_sb_u64)
+    add x0, sp, #XC_SAID
+    ADDR x1, ix_w_kind
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #XC_SAID
+    mov x1, x19
+    bl SYM(ddb_put_hurt_kind)
     b 70f
 65: tbnz x25, #2, 90f               // the engine names each row, which isn't ported
     mov x0, x25

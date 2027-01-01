@@ -418,18 +418,25 @@ ds_lstat:
     mov x0, #AT_FDCWD
     b SYM(sys_statat)
 
-// ds_stat_is_dir(x0=cpath) -> 1 or 0 (follows symlinks)
+// ds_stat_is_dir(x0=cpath), ds_stat_is_file(x0=cpath) -> 1 or 0 (both follow symlinks)
 ds_stat_is_dir:
+    mov w1, #S_IFDIR
+    b ds_stat_is
+ds_stat_is_file:
+    mov w1, #S_IFREG
+ds_stat_is:
     sub sp, sp, #(32 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
+    str x1, [sp, #16]
     add x1, sp, #32
     bl SYM(sys_stat)
     tbnz x0, #63, 9f
     add x9, sp, #32
     DS_LOAD_MODE w10, x9
     and w10, w10, #S_IFMT
-    cmp w10, #S_IFDIR
+    ldr w11, [sp, #16]
+    cmp w10, w11
     cset x0, eq
     b 10f
 9:  mov x0, #0
@@ -1162,6 +1169,15 @@ RODATA
 TEXT_LIT ds_s_beads_dir, "BEADS_DIR"
 TEXT
 
+// ds_beside(x0, x1 = a folder, perhaps empty, x2, x3 = a name with a NUL behind it, x21 = DOC_WS *): DWS_JL_P is that name in this folder. 1, or 0 if it can't be
+ds_beside:
+    cbz x1, 1f
+    add x4, x21, #DWS_JL_P
+    b SYM(path_join)
+1:  stp x2, x3, [x21, #DWS_JL_P]
+    mov x0, #1
+    ret
+
 // FN(doc_discover_beads_with_db)(x0=const char* cli_db_or_0, x1=uint64_t report_err, x2=DOC_WS* out)
 // Returns:
 //   -2        OK (check out->DWS_FOUND: 0 or 1; if cli_db!=0 & found, DWS_DB/JL/IS_STD filled)
@@ -1408,25 +1424,20 @@ FN(doc_discover_beads_with_db)
     str x0, [x21, #DWS_FOUND]
     cbz x0, 80f                     // No workspace found
 
-40: // ---- Resolve db_override (normalize_db + classify) ----
+40: // ---- The database and the file beside it, as `br` makes the path whole (normalize_db_override_path, resolve_jsonl_path) ----
+    mov x0, x19
+    add x1, sp, #144
+    bl SYM(path_real)
+    tbnz x0, #63, 97f
+    cbz x0, 43f                     // it is there: whole, and its links are followed
     mov x0, x19
     mov x1, x22
     add x2, sp, #112                // parent
     add x3, sp, #128                // file
     bl ds_split_parent_file
     cbz x0, 97f
-    // Compute absolute parent path to canonicalize
     ldp x9, x10, [sp, #112]
-    cbnz x10, 41f
-    // Empty parent -> cwd
-    ldp x9, x10, [sp, #64]
-    stp x9, x10, [sp, #160]
-    b 43f
-41: ldp x9, x10, [sp, #112]
-    ldrb w11, [x9]
-    CMP_ABS x9, w11
-    b.ne 42f
-    // Make NUL-terminated copy of parent
+    cbz x10, 42f                    // a bare name stays as it is typed
     add x0, sp, #176
     add x1, x10, #16
     bl SYM(doc_sb_init)
@@ -1436,60 +1447,54 @@ FN(doc_discover_beads_with_db)
     add x0, sp, #176
     add x1, sp, #160
     bl ds_sb_to_str
-    b 43f
-42: ldp x0, x1, [sp, #64]
-    ldp x2, x3, [sp, #112]
-    add x4, sp, #160
-    bl SYM(path_join)
-    cbz x0, 97f
-
-43: ldr x0, [sp, #160]
+    ldr x0, [sp, #160]
     add x1, sp, #216                // canon_par
-    bl SYM(file_canon_dir)
-    cbnz x0, 97f
-    // norm_db = canon_par / file
+    bl SYM(path_real)
+    tbnz x0, #63, 97f
+    cbnz x0, 42f                    // and so does one whose folder isn't there
     ldp x0, x1, [sp, #216]
     ldp x2, x3, [sp, #128]
     add x4, sp, #144
     bl SYM(path_join)
     cbz x0, 97f
-    // Refuse if norm_db == beads_dir (DirDb) or norm_db is a directory
-    ldp x0, x1, [sp, #144]
-    ldp x2, x3, [x21, #DWS_BD_P]
-    bl ds_str_eq
-    cbnz x0, 97f
-    ldr x0, [sp, #144]
-    bl ds_stat_is_dir
-    cbnz x0, 97f
+    b 43f
+42: stp x19, x22, [sp, #144]
 
-    // Compare canon_par vs beads_dir
-    ldp x0, x1, [sp, #216]
+43: ldp x0, x1, [sp, #144]
+    stp x0, x1, [x21, #DWS_DB_P]
+    add x2, sp, #112                // parent
+    add x3, sp, #128                // file
+    bl ds_split_parent_file
+    cbz x0, 97f
+    ldp x0, x1, [sp, #112]
     ldp x2, x3, [x21, #DWS_BD_P]
     bl ds_str_eq
-    cbz x0, 46f
-    // Inside beads_dir: StandardDb if file == "beads.db", else NamedDb
+    cbz x0, 44f
     ldp x0, x1, [sp, #128]
     ADDR x2, ds_s_beads_db
     bl ds_str_eq_c
-    str x0, [x21, #DWS_IS_STD]
-    ldp x9, x10, [sp, #144]
-    stp x9, x10, [x21, #DWS_DB_P]
-    ldp x0, x1, [x21, #DWS_BD_P]
+44: str x0, [x21, #DWS_IS_STD]      // beads.db in the tracker's own folder
+    ldp x0, x1, [sp, #112]
+    ADDR x2, ds_s_beads_jsonl       // beads.jsonl, where only that is there
+    mov x3, #11
+    bl ds_beside
+    cbz x0, 97f
+    ldr x0, [x21, #DWS_JL_P]
+    bl ds_stat_is_file
+    mov x23, x0
+    ldp x9, x10, [x21, #DWS_JL_P]
+    stp x9, x10, [sp, #160]
+    ldp x0, x1, [sp, #112]
     ADDR x2, ds_s_issues_jsonl
     mov x3, #12
-    add x4, x21, #DWS_JL_P
-    bl SYM(path_join)
-    b 80f
-
-46: // ExternalDb: db = norm_db, jsonl = canon_par/issues.jsonl, is_std = 0
-    str xzr, [x21, #DWS_IS_STD]
-    ldp x9, x10, [sp, #144]
-    stp x9, x10, [x21, #DWS_DB_P]
-    ldp x0, x1, [sp, #216]
-    ADDR x2, ds_s_issues_jsonl
-    mov x3, #12
-    add x4, x21, #DWS_JL_P
-    bl SYM(path_join)
+    bl ds_beside
+    cbz x0, 97f
+    cbz x23, 80f
+    ldr x0, [x21, #DWS_JL_P]
+    bl ds_stat_is_file
+    cbnz x0, 80f
+    ldp x9, x10, [sp, #160]
+    stp x9, x10, [x21, #DWS_JL_P]
 
 80: mov x0, #-2
     b 99f
@@ -3380,7 +3385,8 @@ FN(doc_run_explain)
     ADDR x1, ds_s_expj_end
     bl SYM(doc_sb_put_c)
 
-80: ldp x0, x1, [sp, #240]
+80: bl SYM(doc_leave_openers)
+    ldp x0, x1, [sp, #240]
     bl SYM(out_bytes)
     mov x0, #0
     b 99f
@@ -5149,6 +5155,7 @@ ds_s_beads_tail:    .asciz "beads"
 ds_s_redirect:      .asciz "redirect"
 ds_s_beads_db:      .asciz "beads.db"
 ds_s_issues_jsonl:  .asciz "issues.jsonl"
+ds_s_beads_jsonl:   .asciz "beads.jsonl"
 ds_s_slash_tmp:     .asciz "/tmp"
 ds_s_true:          .asciz "true"
 ds_s_false:         .asciz "false"

@@ -10473,3 +10473,397 @@
 --db --add '{"id": "zz-ab", "title": "Title zz-ab", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-a", "title": "Title zz-a", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-a9", "title": "Title zz-a9", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "in_progress", "assignee": "bob"}' --add '{"id": "zz-a.3", "title": "Title zz-a.3", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-t", "title": "Title zz-t", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open", "dependencies": [{"issue_id": "zz-t", "depends_on_id": "zz-a.3", "type": "waits-for", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-a9", "type": "waits-for", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-a", "type": "waits-for", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-ab", "type": "waits-for", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}]}' --add '{"id": "zz-v", "title": "Title zz-v", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open", "dependencies": [{"issue_id": "zz-v", "depends_on_id": "zz-ab", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-v", "depends_on_id": "zz-a", "type": "related", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}]}' -- update zz-t --claim --json
 --db --add '{"id": "zz-u.1", "title": "Title zz-u.1", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-u.10", "title": "Title zz-u.10", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-u.2", "title": "Title zz-u.2", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-u", "title": "Title zz-u", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-t", "title": "Title zz-t", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open", "dependencies": [{"issue_id": "zz-t", "depends_on_id": "zz-u", "type": "conditional-blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-u.2", "type": "conditional-blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-u.10", "type": "conditional-blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-u.1", "type": "conditional-blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}]}' --add '{"id": "zz-v", "title": "Title zz-v", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open", "dependencies": [{"issue_id": "zz-v", "depends_on_id": "zz-u.1", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-v", "depends_on_id": "zz-u.10", "type": "related", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}]}' -- update zz-t --status in_progress
 --db --add '{"id": "zz-u.1", "title": "Title zz-u.1", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "in_progress", "assignee": "bob"}' --add '{"id": "zz-u.10", "title": "Title zz-u.10", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "blocked"}' --add '{"id": "zz-u-x", "title": "Title zz-u-x", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open"}' --add '{"id": "zz-u", "title": "Title zz-u", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "deferred"}' --add '{"id": "zz-t", "title": "Title zz-t", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open", "dependencies": [{"issue_id": "zz-t", "depends_on_id": "zz-u", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-u-x", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-u.10", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-t", "depends_on_id": "zz-u.1", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}]}' --add '{"id": "zz-v", "title": "Title zz-v", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:04:05Z", "issue_type": "task", "priority": 2, "status": "open", "dependencies": [{"issue_id": "zz-v", "depends_on_id": "zz-u.1", "type": "blocks", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}, {"issue_id": "zz-v", "depends_on_id": "zz-u.10", "type": "related", "created_at": "2026-01-02T03:04:05Z", "created_by": "ann"}]}' -- update zz-t zz-v --claim --json
+# doctor beside a damaged first page of each table and index (lines/doctor_hurt.py; more, at random: doctor_random.py)
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt capacity_exemption_history:zero -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt close_metadata -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt dependencies:zero -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt gate_result_history -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt labels:zero -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_capacity_occupancy_actor -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_dependencies_blocking:zero -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_dirty_issues_marked_at -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_external_ref_unique:zero -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_updated_at -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_metadata_key:zero -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_export_hashes_1 -- doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt blocked_issues_cache:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt child_counters -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt config:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt export_hashes -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt issues:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_blocked_cache_blocked_at -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_config_key:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_dependencies_type -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_gate_results_issue:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_status -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_labels_label:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_dirty_issues_1 -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_labels_1:zero -- doctor --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt capacity_occupancy -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt comments:zero -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt events -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt gate_results:zero -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_sequence -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_comments_issue:zero -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_dependencies_issue -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_events_issue:zero -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_ready -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_labels_issue:zero -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_dependencies_1 -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_issues_1:zero -- doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt capacity_exemptions -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt close_metadata:zero -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt dirty_issues -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt gate_result_history:zero -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt metadata -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_capacity_occupancy_actor:zero -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_dependencies_depends_on -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_dirty_issues_marked_at:zero -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_list_active_order -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_updated_at:zero -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_blocked_issues_cache_1 -- doctor --repair-indexes
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt sqlite_autoindex_export_hashes_1:zero -- doctor --repair-indexes
+# doctor with another database, a folder, a link or nothing behind --db (lines/doctor_db.py)
+--db --br '--db copy.db list' -- --db copy.db doctor --quick
+--db --br '--db copy.db list' -- --db copy.db doctor health --json
+--db --br '--db copy.db list' -- --db copy.db doctor --repair --dry-run --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --br '--db copy.db list' --after --hurt copy.db=idx_issues_status -- --db copy.db doctor --no-db
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --br '--db copy.db list' --after --hurt copy.db=idx_events_issue -- --db copy.db doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --br '--db copy.db list' --after --hurt copy.db=labels -- --db copy.db doctor --repair
+--db --br '--db .beads/b.db list' -- --db .beads/b.db doctor
+--db --br '--db .beads/b.db list' -- --db .beads/b.db doctor --no-db --json
+--db --br '--db .beads/b.db list' -- --db .beads/b.db doctor --repair
+--db --br '--db .beads/b.db list' -- --db .beads/b.db doctor migrate-schema plan
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --br '--db .beads/b.db list' --after --hurt .beads/b.db=idx_events_issue -- --db .beads/b.db doctor --no-db
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --br '--db .beads/b.db list' --after --hurt .beads/b.db=sqlite_autoindex_issues_1 -- --db .beads/b.db doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --br '--db copy.db list' --after --hurt copy.db=labels -- --db copy.db doctor --repair --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --br '--db copy.db list' --after --hurt copy.db=idx_issues_status -- --db copy.db doctor --repair --dry-run
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --br '--db copy.db list' --after --hurt copy.db=events -- --db copy.db doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --br '--db copy.db list' --after --hurt copy.db=blocked_issues_cache -- --db copy.db doctor --repair
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --br '--db copy.db list' --after --hurt copy.db=metadata -- --db copy.db doctor --repair --json
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put copy.db= -- --db copy.db doctor
+--db --link bin/git=/usr/bin/git --env PATH=HERE/bin --put 'issues.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put copy.db=text -- --db copy.db doctor --repair --dry-run
+--db -- --db x.db doctor --no-db
+--db -- --db x.db doctor explain db.exists
+--db -- --db x.db doctor undo latest
+--db -- --db n/x.db doctor --robot-triage
+--db -- --db n/x.db doctor capabilities --json
+--db -- --db n/x.db doctor --repair-indexes
+--db --after --put empty.db= -- --db empty.db doctor --quick
+--db --after --put empty.db= -- --db empty.db doctor health --json
+--db --after --put empty.db= -- --db empty.db doctor --repair --dry-run --json
+--db --after --put text.db=text -- --db text.db doctor --json
+--db --after --put text.db=text -- --db text.db doctor health
+--db --after --put text.db=text -- --db text.db doctor --repair --dry-run
+--db --after --link link.db=HERE/.beads/beads.db -- --db link.db doctor
+--db --after --link link.db=HERE/.beads/beads.db -- --db link.db doctor --no-db --json
+--db --after --link link.db=HERE/.beads/beads.db -- --db link.db doctor --repair
+--db --after --link link.db=HERE/.beads/beads.db -- --db link.db doctor migrate-schema plan
+--db --after --link dead.db=nowhere -- --db dead.db doctor --no-db
+--db --after --link dead.db=nowhere -- --db dead.db doctor explain db.exists
+--db --after --link dead.db=nowhere -- --db dead.db doctor undo latest
+--db --mode o=755 -- --db o doctor --robot-triage
+--db --mode o=755 -- --db o doctor capabilities --json
+--db --mode o=755 -- --db o doctor --repair-indexes
+--db --mode .beads/o=755 -- --db .beads/o doctor --quick
+--db --mode .beads/o=755 -- --db .beads/o doctor health --json
+--db --mode .beads/o=755 -- --db .beads/o doctor --repair --dry-run --json
+--db -- --db .beads/beads.db doctor --json
+--db -- --db .beads/beads.db doctor health
+--db -- --db .beads/beads.db doctor --repair --dry-run
+--db -- --db ./.beads/../.beads/beads.db doctor
+--db -- --db ./.beads/../.beads/beads.db doctor --no-db --json
+--db -- --db ./.beads/../.beads/beads.db doctor --repair
+--db -- --db ./.beads/../.beads/beads.db doctor migrate-schema plan
+# a folder behind --db beside other commands (lines/folder_db.py)
+--db --mode o=755 -- --db o list --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o ready
+--db --mode o=755 -- --db o blocked --no-db
+--db --mode o=755 -- --db o search o --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o count
+--db --mode o=755 -- --db o graph --all --no-db
+--db --mode o=755 -- --db o lint --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o orphans
+--db --mode o=755 -- --db o changelog --no-db
+--db --mode o=755 -- --db o version --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o update zz-1 --title New
+--db --mode o=755 -- --db o close zz-1 --no-db
+--db --mode o=755 -- --db o reopen zz-1 --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o defer zz-1
+--db --mode o=755 -- --db o undefer zz-1 --no-db
+--db --mode o=755 -- --db o label add zz-1 red --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o label list-all
+--db --mode o=755 -- --db o dep add zz-3 zz-1 --no-db
+--db --mode o=755 -- --db o dep list zz-1 --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o dep tree zz-1
+--db --mode o=755 -- --db o comments add zz-1 hi --no-db
+--db --mode o=755 -- --db o comments list zz-1 --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o epic close-eligible
+--db --mode o=755 -- --db o query list --no-db
+--db --mode o=755 -- --db o query save x --status open --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o audit record --kind note
+--db --mode o=755 -- --db o audit log zz-1 --no-db
+--db --mode o=755 -- --db o scheduler --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o where
+--db --mode o=755 -- --db o info --no-db
+--db --mode o=755 -- --db o info --json --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o config get a.b
+--db --mode o=755 -- --db o config set a.b=1 --no-db
+--db --mode o=755 -- --db o config path --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o sync --flush-only
+--db --mode o=755 -- --db o sync --import-only --no-db
+--db --mode o=755 -- --db o sync --merge --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db o capacity exemptions
+--db --mode o=755 -- --db o agents --check --no-db
+--db --mode o=755 -- --db o doctor --no-auto-import --no-auto-flush
+--db --mode o=755 -- --db . list
+--db --mode o=755 -- --db . create New --silent
+--db --mode o=755 -- --db . sync --flush-only
+--db --mode o=755 -- --db . config set a.b=1
+--db --mode o=755 -- --db . where
+# metadata.json names a file that br never takes for issues.jsonl, or one that looks like it (lines/excluded_names.py)
+--db --after --put '.beads/deletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"deletions.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/deletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"deletions.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/interactions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"interactions.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/interactions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"interactions.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/beads.base.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.base.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/beads.base.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.base.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/beads.left.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.left.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/beads.left.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.left.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/beads.right.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.right.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/beads.right.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"beads.right.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/sync_base.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"sync_base.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/sync_base.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"sync_base.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/routes.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"routes.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/routes.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"routes.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/merge-artifacts.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"merge-artifacts.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/merge-artifacts.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"merge-artifacts.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/last-touched.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"last-touched.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/last-touched.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"last-touched.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/Deletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"Deletions.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/Deletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"Deletions.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/xdeletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"xdeletions.jsonl"}\n' -- sync --status --json
+--db --after --put '.beads/xdeletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"xdeletions.jsonl"}\n' -- list --no-db --json
+--db --after --put '.beads/deletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"./deletions.jsonl"}\n' -- sync --status
+--db --after --put '.beads/deletions.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"./deletions.jsonl"}\n' -- list --no-db
+--db --after --put '.beads/sub/sync_base.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"sub/sync_base.jsonl"}\n' -- update zz-1 --title New
+--db --after --put '.beads/sub/other.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"sub/other.jsonl"}\n' -- list --json
+--db --after --put '.beads/sub/other.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"sub/other.jsonl"}\n' -- history list
+--db --after --put '.beads/other.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"./other.jsonl"}\n' -- where
+--db --after --put '.beads/other.jsonl={"id":"zz-9","title":"Other","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"./other.jsonl"}\n' -- doctor
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"deletions.jsonl/"}\n' -- doctor
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"sub/."}\n' -- where
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"."}\n' -- list
+# doctor migrate-schema beside a database that is empty, a text or cut off (lines/plan_short.py)
+--db --after --put .beads/beads.db= --put .beads/beads.db-wal=01234567890123456789012345678901 -- doctor migrate-schema plan
+--db --after --put .beads/beads.db= --put .beads/beads.db-shm=x -- doctor migrate-schema plan
+--db --lost "update issues set title='z'" --after --put .beads/beads.db= -- doctor migrate-schema plan
+--db --after --put .beads/beads.db= -- doctor migrate-schema apply --plan-token x
+--db --after --put .beads/beads.db= -- doctor migrate-schema apply --plan-token x --no-db
+--db --after --put .beads/beads.db=text --put .beads/beads.db-wal=012345678901234567890123456789012 -- doctor migrate-schema plan
+--db --after --put .beads/beads.db=text --mode .beads/beads.db=000 -- doctor migrate-schema plan
+--db --after --put .beads/beads.db=text -- doctor migrate-schema plan --json
+--db --after --put .beads/beads.db=text -- doctor migrate-schema heal
+--db --after --put .beads/beads.db=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 -- doctor migrate-schema plan
+--db --after --put .beads/beads.db=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 --put .beads/beads.db-journal= -- doctor migrate-schema plan
+--db --after --put .beads/beads.db=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 --mode .beads/beads.db=444 -- doctor migrate-schema plan
+--db --after --put .beads/beads.db=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 -- doctor migrate-schema plan --no-db
+--db --after --put .beads/beads.db=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 -- doctor migrate-schema heal --dry-run
+--db --after --cut .beads/beads.db=1 --put .beads/beads.db-wal=x -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=1 --put .beads/beads.db-journal=x -- doctor migrate-schema plan
+--db --lost "" --after --cut .beads/beads.db=1 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=1 -- doctor migrate-schema plan --quiet
+--db --after --cut .beads/beads.db=1 -- doctor migrate-schema heal --no-db
+--db --after --cut .beads/beads.db=99 --put .beads/beads.db-wal=01234567890123456789012345678901 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=99 --put .beads/beads.db-shm=x -- doctor migrate-schema plan
+--db --lost "update issues set title='z'" --after --cut .beads/beads.db=99 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=99 -- doctor migrate-schema apply --plan-token x
+--db --after --cut .beads/beads.db=99 -- doctor migrate-schema apply --plan-token x --no-db
+--db --after --cut .beads/beads.db=100 --put .beads/beads.db-wal=012345678901234567890123456789012 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=100 --mode .beads/beads.db=000 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=100 -- doctor migrate-schema plan --json
+--db --after --cut .beads/beads.db=100 -- doctor migrate-schema heal
+--db --after --cut .beads/beads.db=4095 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=4095 --put .beads/beads.db-journal= -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=4095 --mode .beads/beads.db=444 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=4095 -- doctor migrate-schema plan --no-db
+--db --after --cut .beads/beads.db=4095 -- doctor migrate-schema heal --dry-run
+--db --after --cut .beads/beads.db=4096 --put .beads/beads.db-wal=x -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=4096 --put .beads/beads.db-journal=x -- doctor migrate-schema plan
+--db --lost "" --after --cut .beads/beads.db=4096 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=4096 -- doctor migrate-schema plan --quiet
+--db --after --cut .beads/beads.db=4096 -- doctor migrate-schema heal --no-db
+--db --after --cut .beads/beads.db=8192 --put .beads/beads.db-wal=01234567890123456789012345678901 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=8192 --put .beads/beads.db-shm=x -- doctor migrate-schema plan
+--db --lost "update issues set title='z'" --after --cut .beads/beads.db=8192 -- doctor migrate-schema plan
+--db --after --cut .beads/beads.db=8192 -- doctor migrate-schema apply --plan-token x
+--db --after --cut .beads/beads.db=8192 -- doctor migrate-schema apply --plan-token x --no-db
+--db --after --put x.db= --link y.db=x.db -- --db y.db doctor migrate-schema plan
+--db --after --put x.db=text -- --db x.db doctor migrate-schema apply --plan-token x
+# links to EXTERNAL:.. in capitals beside doctor, blocked and ready (lines/capital_links.py)
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- dep list zz-1
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- ready --json
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only --force
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'EXTERNAL:a:b', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- dep list zz-1
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann')" -- doctor
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann')" -- ready --json
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only --force
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- dep list zz-1
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- ready --json
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'External:a:b', 'blocks', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only --force
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann')" -- dep list zz-1
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- ready --json
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only --force
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-2', 'eXternal:a:b', 'parent-child', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- dep list zz-1
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann')" -- ready --json
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only --force
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- dep list zz-1
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- ready --json
+--db --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'externa:a', 'related', '2026-01-02T03:04:05Z', 'ann'), ('zz-gone', 'external:a:b', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only --force
+# the engine's lock files with a mode that it refuses, beside doctor (lines/loose_locks.py)
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --dry-run --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair-indexes --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-use=660 -- doctor --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-use=660 -- doctor --repair --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db=664 -- doctor --repair --dry-run --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db=664 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db=644 --mode .beads/beads.db-fsqlite-ns-gate=644 --mode .beads/beads.db-wal-cert=644 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db=644 --mode .beads/beads.db-fsqlite-ns-gate=644 --mode .beads/beads.db-wal-cert=644 -- doctor
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db=644 --mode .beads/beads.db-fsqlite-ns-gate=644 --mode .beads/beads.db-wal-cert=644 -- doctor --repair-indexes --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-use=660 -- doctor --repair --dry-run --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-use=660 -- doctor --repair-indexes --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db=664 -- doctor --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db=644 --mode .beads/beads.db-fsqlite-ns-gate=644 --mode .beads/beads.db-wal-cert=644 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db=644 --mode .beads/beads.db-fsqlite-ns-gate=644 --mode .beads/beads.db-wal-cert=644 -- doctor
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --dry-run --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair-indexes --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db-fsqlite-ns-use=660 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db-fsqlite-ns-use=660 -- doctor
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db=664 -- doctor --repair --dry-run --json
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db=664 -- doctor --repair-indexes --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues:zero --after --mode .beads/beads.db=644 --mode .beads/beads.db-fsqlite-ns-gate=644 --mode .beads/beads.db-wal-cert=644 -- doctor --json
+# unsaved issues with comments, labels and links, where the database is made anew (lines/kept_rows.py)
+--db --br 'comments add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' -- sync --import-only --force
+--db --br 'comments add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' -- sync --flush-only
+--db --br 'comments add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' -- doctor --repair
+--db --br 'comments add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --import-only --force
+--db --br 'comments add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only
+--db --br 'comments add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --br 'label add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' -- sync --import-only --force
+--db --br 'label add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' -- sync --flush-only
+--db --br 'label add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' -- doctor --repair
+--db --br 'label add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --import-only --force
+--db --br 'label add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only
+--db --br 'label add zz-1 kept' --br 'update zz-1 --title New --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --br 'dep add zz-3 zz-1 --no-auto-flush' -- sync --import-only --force
+--db --br 'dep add zz-3 zz-1 --no-auto-flush' -- sync --flush-only
+--db --br 'dep add zz-3 zz-1 --no-auto-flush' -- doctor --repair
+--db --br 'dep add zz-3 zz-1 --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --import-only --force
+--db --br 'dep add zz-3 zz-1 --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only
+--db --br 'dep add zz-3 zz-1 --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+--db --br 'comments add zz-3 kept' --br 'label add zz-3 kept' --br 'dep add zz-3 zz-1' --br 'update zz-3 --priority 0 --no-auto-flush' -- sync --import-only --force
+--db --br 'comments add zz-3 kept' --br 'label add zz-3 kept' --br 'dep add zz-3 zz-1' --br 'update zz-3 --priority 0 --no-auto-flush' -- sync --flush-only
+--db --br 'comments add zz-3 kept' --br 'label add zz-3 kept' --br 'dep add zz-3 zz-1' --br 'update zz-3 --priority 0 --no-auto-flush' -- doctor --repair
+--db --br 'comments add zz-3 kept' --br 'label add zz-3 kept' --br 'dep add zz-3 zz-1' --br 'update zz-3 --priority 0 --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --import-only --force
+--db --br 'comments add zz-3 kept' --br 'label add zz-3 kept' --br 'dep add zz-3 zz-1' --br 'update zz-3 --priority 0 --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- sync --flush-only
+--db --br 'comments add zz-3 kept' --br 'label add zz-3 kept' --br 'dep add zz-3 zz-1' --br 'update zz-3 --priority 0 --no-auto-flush' --sql "INSERT INTO dependencies(issue_id, depends_on_id, type, created_at, created_by) VALUES ('zz-1', 'zz-gone', 'related', '2026-01-02T03:04:05Z', 'ann')" -- doctor --repair
+# doctor's repairs where issues.jsonl has another name (lines/repair_elsewhere.py)
+--db --env BEADS_JSONL=HERE/y.jsonl --after --put 'y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' -- doctor --repair --dry-run
+--db --env BEADS_JSONL=HERE/y.jsonl --after --put 'y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' -- doctor migrate-schema heal
+--db --env BEADS_JSONL=HERE/y.jsonl --after --put 'y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put .beads/beads.db=text -- doctor --repair --no-db
+--db --env BEADS_JSONL=HERE/.beads/y.jsonl --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' -- doctor --repair
+--db --env BEADS_JSONL=HERE/.beads/y.jsonl --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' -- doctor --repair-indexes
+--db --env BEADS_JSONL=HERE/.beads/y.jsonl --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put .beads/beads.db=text -- doctor --repair --dry-run
+--db --env BEADS_JSONL=HERE/.beads/y.jsonl --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put .beads/beads.db=text -- doctor migrate-schema heal
+--db --env BEADS_JSONL=HERE/y.jsonl --after -- doctor --repair --no-db
+--db --env BEADS_JSONL=HERE/y.jsonl --after --put .beads/beads.db=text -- doctor --repair
+--db --env BEADS_JSONL=HERE/y.jsonl --after --put .beads/beads.db=text -- doctor --repair-indexes
+--db --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' -- doctor --repair --dry-run
+--db --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' -- doctor migrate-schema heal
+--db --after --put '.beads/y.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' --put .beads/beads.db=text -- doctor --repair --no-db
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' -- doctor --repair
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' -- doctor --repair-indexes
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' --put .beads/beads.db=text -- doctor --repair --dry-run
+--db --after --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"y.jsonl"}\n' --put .beads/beads.db=text -- doctor migrate-schema heal
+--db --after --put '.beads/deletions.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"deletions.jsonl"}\n' -- doctor --repair --no-db
+--db --after --put '.beads/deletions.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"deletions.jsonl"}\n' --put .beads/beads.db=text -- doctor --repair
+--db --after --put '.beads/deletions.jsonl={"id":"zz-1","title":"A","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}\n' --put '.beads/metadata.json={"database":"beads.db","jsonl_export":"deletions.jsonl"}\n' --put .beads/beads.db=text -- doctor --repair-indexes
+# doctor beside a table metadata that lacks a row (lines/repair_metadata.py)
+--db --sql "DELETE FROM metadata WHERE key = 'blocked_cache_state'" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'blocked_cache_state'; INSERT OR REPLACE INTO metadata(key, value) VALUES ('blocked_cache_state', 'stale')" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'blocked_cache_state'; INSERT INTO labels(issue_id, label) VALUES ('zz-gone', 'red')" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'needs_flush'" -- doctor
+--db --sql "DELETE FROM metadata WHERE key = 'needs_flush'" -- doctor --repair-indexes
+--db --sql "DELETE FROM metadata WHERE key = 'needs_flush'; DROP INDEX idx_issues_status" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'needs_flush'" --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_status -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_content_hash'" -- doctor --repair --dry-run
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_content_hash'; DROP TABLE gate_results" -- doctor --repair
+--db --sql "UPDATE metadata SET value = 'abc' WHERE key = 'jsonl_content_hash'" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_mtime'" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_mtime'; INSERT OR REPLACE INTO metadata(key, value) VALUES ('blocked_cache_state', 'stale')" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_mtime'; INSERT INTO labels(issue_id, label) VALUES ('zz-gone', 'red')" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_size'" -- doctor
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_size'" -- doctor --repair-indexes
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_size'; DROP INDEX idx_issues_status" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'jsonl_size'" --link bin/git=/usr/bin/git --env PATH=HERE/bin --after --hurt idx_issues_status -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'last_export_time'" -- doctor --repair --dry-run
+--db --sql "DELETE FROM metadata WHERE key = 'last_export_time'; DROP TABLE gate_results" -- doctor --repair
+--db --sql "UPDATE metadata SET value = 'abc' WHERE key = 'last_export_time'" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'last_import_time'" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'last_import_time'; INSERT OR REPLACE INTO metadata(key, value) VALUES ('blocked_cache_state', 'stale')" -- doctor --repair
+--db --sql "DELETE FROM metadata WHERE key = 'last_import_time'; INSERT INTO labels(issue_id, label) VALUES ('zz-gone', 'red')" -- doctor --repair
+# br names a recovery copy in its error: a port that made none may not (lines/kept_copy.py)
+--db --after --gone .beads/beads.db-wal -- doctor migrate-schema recover
+--db --after --gone .beads/beads.db-wal -- doctor migrate-schema recover --json
+--db --after --gone .beads/beads.db-wal -- list --json
+--db --after --gone .beads/beads.db-wal -- comments add zz-1 hi --json
+--db --after --gone .beads/beads.db-wal -- sync --flush-only
+--db --after --gone .beads/beads.db-wal -- count
+--db --after --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- doctor migrate-schema recover
+--db --after --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- doctor migrate-schema recover --json
+--db --after --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- list --json
+--db --after --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- comments add zz-1 hi --json
+--db --after --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- sync --flush-only
+--db --after --gone .beads/beads.db-wal --gone .beads/beads.db-shm -- count
+--db --lost "" -- doctor migrate-schema recover
+--db --lost "" -- doctor migrate-schema recover --json
+--db --lost "" -- list --json
+--db --lost "" -- comments add zz-1 hi --json
+--db --lost "" -- sync --flush-only
+--db --lost "" -- count
+--db --lost "" --index old -- doctor migrate-schema recover
+--db --lost "" --index old -- doctor migrate-schema recover --json
+--db --lost "" --index old -- list --json
+--db --lost "" --index old -- comments add zz-1 hi --json
+--db --lost "" --index old -- sync --flush-only
+--db --lost "" --index old -- count
+--db --lost "" --index none -- doctor migrate-schema recover
+--db --lost "" --index none -- doctor migrate-schema recover --json
+--db --lost "" --index none -- list --json
+--db --lost "" --index none -- comments add zz-1 hi --json
+--db --lost "" --index none -- sync --flush-only
+--db --lost "" --index none -- count
+--db --lost "" --after --put .beads/beads.db-wal=01234567890123456789012345678901 -- doctor migrate-schema recover
+--db --lost "" --after --put .beads/beads.db-wal=01234567890123456789012345678901 -- doctor migrate-schema recover --json
+--db --lost "" --after --put .beads/beads.db-wal=01234567890123456789012345678901 -- list --json
+--db --lost "" --after --put .beads/beads.db-wal=01234567890123456789012345678901 -- comments add zz-1 hi --json
+--db --lost "" --after --put .beads/beads.db-wal=01234567890123456789012345678901 -- sync --flush-only
+--db --lost "" --after --put .beads/beads.db-wal=01234567890123456789012345678901 -- count

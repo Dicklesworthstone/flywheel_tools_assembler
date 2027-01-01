@@ -70,6 +70,7 @@ uint64_t setup_unreadable(void);                                  /* setup.S: be
 uint64_t setup_says_why(void); /* behind a setup_open_base that failed: 1 if setup_open_fault has br's words for it */
 uint64_t setup_db_folder_gone(void); /* 1 if the folder of the opened tracker's database isn't there */
 uint64_t setup_db_folder_named(void);
+int64_t setup_db_gone_said(const SETUP *setup, STR *said);   // 1 and br's whole message if the folder of this database isn't there; 0; or NOT_MINE
 int64_t setup_db_folder_error(const SETUP *setup, uint64_t locks);
 int64_t setup_who_error(const STR *who, const STR *words);
 uint64_t setup_db_spelled(void);
@@ -556,6 +557,7 @@ int64_t file_change_refused(SETUP *setup);  /* the same for config set and delet
 int64_t file_look_goes_on(const SETUP *setup);  /* 1 if these two answer though a lease isn't to be had */
 int64_t file_engine_shut(const SETUP *setup, STR *said);        /* 0 br's engine may have its files, 1 only read one, 2 + the words behind "Database error: ", 3 not known */
 int64_t file_engine_loose(const SETUP *setup, STR *said);       /* 1 + the words behind "Database error: ": the engine's gate or use file is more open than the database */
+int64_t ddb_sidecar_mode_admitted(uint32_t sc_mode, uint32_t sc_gid, const char *db_path); /* 1 if the engine takes one of its two files with that mode */
 int64_t ddb_ns_loose(const STR *db_path);                      /* which of the two that is: 1 the gate, 2 the use file, 0 neither */
 int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if br can't lock the database file itself, else 0 */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
@@ -952,6 +954,12 @@ int64_t snapshot_opens(const void *ddb, const STR *witness);     /* opens.S: can
 int64_t issues_known(const void *ddb, uint32_t version);         /* 1 if `issues` has no column but br's own, and since schema 13 in their order */
 int64_t null_count(void *ddb, const char *table, const char *column);   /* how many rows have a NULL there; 0 if there is no such column. NOT_MINE: the statement isn't understood */
 int64_t index_check(const void *ddb, STR *said);                /* 0 sound; 1 the engine finds a fault, in its words; 2 only sqlite3 may; or NOT_MINE */
+uint64_t ddb_merge_words(const void *ddb, void *sbuf);             /* doctordb.S: 1 and the engine's words if br can't ask whether a merge is pending; 2 if it asks and finds nothing; 0 */
+void     ddb_hurt_words(void *sbuf, const void *ddb, uint64_t parse); /* what the engine says to a query of the damaged tree */
+const void *ddb_index_of(const void *ddb, const char *name);       /* DIDX *, or 0 */
+uint64_t ddb_unread(const void *ddb, const STR *id);               /* 1 if br can't read what the damaged table has of this issue */
+uint64_t ddb_reindex_words(const void *ddb, void *sbuf);           /* 1 and its words if REINDEX fails for the damaged tree; 0 if it never comes to it */
+void     ddb_put_hurt_kind(void *sbuf, const void *ddb);           /* doctordb.S: the first byte of the page that nobody can read, as 0x.. */
 uint64_t index_fault_text(const STR *said, STR *out);           /* 1 a warning, 2 an error, and br's message */
 uint64_t page_is_counted(const uint8_t *page, uint64_t head, uint64_t usable);   /* 1 if every byte of it is used once or counted as lost */
 int64_t damage_import_page_err_any(const DB *db);                /* like damage_import_page_err, for both read-only and write under locks */
@@ -1038,7 +1046,7 @@ int64_t rows_check_labels_corrupt(void);                         /* rows.S: 0, o
 /* heal.S: databases of older schemas */
 int64_t heal_startup(SETUP *setup, int64_t emit_fault);          /* 0 go on, 1 go on as with --no-db, NOT_MINE */
 int64_t heal_on_dir_fail(SETUP *setup, int64_t emit_fault);
-uint64_t jsonl_excluded(const uint8_t *p, uint64_t n);              /* cmd_history.S: 1 if br never takes a file of that name for issues.jsonl */
+uint64_t jsonl_excluded(const uint8_t *p, uint64_t n);              /* setup.S: 1 if br never takes a file of that name for issues.jsonl */
 int64_t heal_engine_says(SETUP *setup, STR *said);                /* heal.S: 1 the WAL has lost its index, 2 the engine can't open the schema and why, 0 neither */
 uint64_t schema_row_known(const DB_VAL *vals);                    /* doc_write.S: 1 if a row of sqlite_master (5 values) says what br's releases say for schema 19 */
 int64_t doc_migrate_startup(SETUP *setup, uint64_t zero, STR *before, STR *reason, uint64_t *from);   /* doc_write.S: a database of schema 13 to 18: 0 migrated, 1 br refuses it, 256 + status, NOT_MINE */

@@ -9,6 +9,7 @@
 #include "engine.h"
 #include "hold.h"
 #include "page.h"
+#include "ddb.h"
 #undef DV_LEN
 #undef DV_PTR                       // those of db.h; here they are a DVEC's
 
@@ -1982,6 +1983,25 @@ doc_discover_beads_dir:
     ldp x29, x30, [sp], #96
     ret
 
+// doc_lstat_is_link(x0=cpath) -> 1 or 0
+doc_lstat_is_link:
+    sub sp, sp, #(32 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    add x1, sp, #32
+    bl doc_lstat
+    tbnz x0, #63, 1f
+    add x9, sp, #32
+    DOC_LOAD_MODE w10, x9
+    and w10, w10, #S_IFMT
+    cmp w10, #S_IFLNK
+    cset x0, eq
+    b 2f
+1:  mov x0, #0
+2:  ldp x29, x30, [sp]
+    add sp, sp, #(32 + STAT_STRUCT)
+    ret
+
 // doc_run_health(x0=is_json, x1=cli_db_or_0) -> exit status (0, 1, 66) or NOT_MINE
 doc_run_health:
     sub sp, sp, #304
@@ -2032,6 +2052,9 @@ doc_run_health:
     bl doc_stat_is_file
     mov x21, x0
     cbz x21, 1f
+    ldr x0, [sp, #112]              // br doesn't read through a link
+    bl doc_lstat_is_link
+    cbnz x0, 1f
     ldr x0, [sp, #112]
     add x1, sp, #152
     bl SYM(ddb_read_hdr_user_version)
@@ -2541,6 +2564,22 @@ FN(doc_startup_look)
     mov x2, x22
     bl SYM(doc_precheck_startup_locks)
     cbnz x0, 9f
+    mov x9, #0
+    add x10, sp, #48
+1:  str xzr, [x10, x9]
+    add x9, x9, #8
+    cmp x9, #SU_SIZE
+    b.lo 1b
+    ldp x9, x10, [x19]
+    stp x9, x10, [sp, #(48 + SU_DIR)]
+    ldp x9, x10, [x20]
+    stp x9, x10, [sp, #(48 + SU_DB)]
+    add x0, sp, #48
+    mov x1, x22
+    bl SYM(setup_db_gone_said)      // it takes only the first lock then
+    tbnz x0, #63, 9f
+    mov x21, x0
+    cbnz x0, 2f
     mov x0, x19
     mov x1, x20
     mov x2, x22
@@ -2554,17 +2593,7 @@ FN(doc_startup_look)
     cmp x0, #3
     csetm x0, eq                    // NOT_MINE. For 1 and 2 whoever asked looks at doc_engine_state
     b 9f
-2:  mov x9, #0
-    add x10, sp, #48
-1:  str xzr, [x10, x9]
-    add x9, x9, #8
-    cmp x9, #SU_SIZE
-    b.lo 1b
-    ldp x9, x10, [x19]
-    stp x9, x10, [sp, #(48 + SU_DIR)]
-    ldp x9, x10, [x20]
-    stp x9, x10, [sp, #(48 + SU_DB)]
-    add x0, sp, #48
+2:  add x0, sp, #48
     mov x1, #HOLD_WRITE
     mov x9, #HOLD_TWO
     cmp x21, #2
@@ -2901,7 +2930,7 @@ FN(doc_precheck_startup_locks)
     ret
 END(doc_precheck_startup_locks)
 
-// doc_acquire_final_locks(x0=const STR* beads_dir, x1=const STR* db_name):
+// doc_acquire_final_locks(x0=const STR* beads_dir, x1=const STR* db_path):
 // Called ONLY AFTER all checks succeed (never on NOT_MINE).
 // Creates/locks/closes .write.lock and .br-db-write-<24hex>.lock to match br's exact workspace side effects.
 FN(doc_acquire_final_locks)
@@ -2913,7 +2942,7 @@ FN(doc_acquire_final_locks)
     // [sp, #48..63] lock_path STR, [sp, #64..79] canon_bd STR, [sp, #80..103] SBUF key
     // [sp, #104..135] sha256[32], [sp, #136..207] hex[64]+pad, [sp, #208..231] SBUF name
     mov x19, x0                     // beads_dir
-    mov x20, x1                     // db_name
+    mov x20, x1                     // db_path
 
     // 1. .beads/.write.lock
     mov x0, x19
@@ -2931,12 +2960,11 @@ FN(doc_acquire_final_locks)
     mov x0, x21
     bl SYM(sys_close)
 
-2:  // 2. .beads/.br-db-write-<24hex>.lock
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, doc_s_db_lock_key_pfx
-    mov x3, #doc_s_db_lock_key_pfx_len
-    ADDR x4, doc_s_db_wlock_pfx
+2:  // 2. .br-db-write-<24hex>.lock, beside the database
+    mov x0, x20
+    ADDR x1, doc_s_db_lock_key_pfx
+    mov x2, #doc_s_db_lock_key_pfx_len
+    ADDR x3, doc_s_db_wlock_pfx
     bl doc_leave_db_lock
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -2945,24 +2973,47 @@ FN(doc_acquire_final_locks)
     ret
 END(doc_acquire_final_locks)
 
-// doc_leave_db_lock(x0=const STR* beads_dir, x1=const STR* db_name, x2=key, x3=its length, x4=the file's name up to its number):
-// makes the lock file that belongs to this database, if there is none, and leaves it, as br does
+// doc_leave_db_lock(x0=const STR* db_path, x1=key, x2=its length, x3=the file's name up to its number):
+// makes the lock file that belongs to this database, beside it, if there is none, and leaves it, as br does
+//   x19 the folder, [sp, #(272 + STAT_STRUCT)]  x20 the database's name, [sp, #(256 + STAT_STRUCT)]  x22 key  x23 its length  x24 name
 doc_leave_db_lock:
-    sub sp, sp, #(272 + STAT_STRUCT)
+    sub sp, sp, #(288 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #(240 + STAT_STRUCT)]
-    mov x19, x0                     // beads_dir
-    mov x20, x1                     // db_name
-    mov x22, x2                     // key
-    mov x23, x3
-    mov x24, x4                     // name
-    ldr x0, [x19]
+    mov x21, x0
+    mov x22, x1                     // key
+    mov x23, x2
+    mov x24, x3                     // name
+    add x20, sp, #(256 + STAT_STRUCT)
+    mov x1, x20
+    bl doc_file_name
+    cbz x0, 9f
+    mov x0, x21
+    add x1, sp, #48
+    bl doc_parent_dir
+    cbnz x0, 1f
+    ADDR x9, doc_s_here             // a bare name: in the current folder
+    mov x10, #1
+    stp x9, x10, [sp, #48]
+1:  add x0, sp, #80                 // with a NUL behind it
+    mov x1, #192
+    bl SYM(doc_sb_init)
+    add x0, sp, #80
+    ldp x1, x2, [sp, #48]
+    bl SYM(doc_sb_put)
+    add x0, sp, #80
+    add x1, sp, #48
+    bl doc_sb_to_str
+    ldr x0, [sp, #48]
     add x1, sp, #64
     bl SYM(file_canon_dir)
     cbnz x0, 9f
+    add x19, sp, #(272 + STAT_STRUCT)
+    ldp x9, x10, [sp, #64]
+    stp x9, x10, [x19]
     add x0, sp, #80
     mov x1, #192
     bl SYM(doc_sb_init)
@@ -3026,7 +3077,7 @@ doc_leave_db_lock:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
-    add sp, sp, #(272 + STAT_STRUCT)
+    add sp, sp, #(288 + STAT_STRUCT)
     ret
 
 // doc_emit_ro_write_lock_startup(x0=const STR* beads_dir, x1=const STR* detail, x2=is_json, x3=robot_triage) -> exit 1
@@ -3544,6 +3595,8 @@ FN(doc_read_metadata_json)
     stp x9, x22, [x19, #MI_DB_P]
 
 1:  // jsonl_export
+    ADDR x9, SYM(g_doc_meta_jl)
+    stp xzr, xzr, [x9]
     add x0, sp, #80
     ADDR x1, doc_s_jsonl_export
     mov x2, #12
@@ -3566,7 +3619,15 @@ FN(doc_read_metadata_json)
     mov x2, x22
     bl doc_copy_n
     strb wzr, [x0]
-    stp x9, x22, [x19, #MI_JL_P]
+    ADDR x10, SYM(g_doc_meta_jl)    // the check of this file has it in any case
+    stp x9, x22, [x10]
+    mov x0, x21
+    mov x1, x22
+    bl SYM(jsonl_excluded)          // a name that br never takes leads nowhere else
+    cbnz x0, 80f
+    ADDR x10, SYM(g_doc_meta_jl)
+    ldp x9, x10, [x10]
+    stp x9, x10, [x19, #MI_JL_P]
 
 80: mov x0, #0
     b 99f
@@ -7511,6 +7572,9 @@ doc_check_policy_unknown_keys:
     add sp, sp, #240
     ret
 
+// What metadata.json says for jsonl_export: STR, or 0
+BSS_SYM(g_doc_meta_jl, 16, 3)
+
 // ---- metadata.json check ----
 
 // doc_check_metadata_json(x0=const PREP* prep, x1=DVEC* checks)
@@ -7589,7 +7653,8 @@ doc_check_metadata_json:
     bl doc_sb_to_str
 
 2:  // Check jsonl_export field target
-    ldp x2, x3, [x21, #MI_JL_P]
+    ADDR x9, SYM(g_doc_meta_jl)
+    ldp x2, x3, [x9]
     cbz x2, 3f
     ldp x0, x1, [x19, #PR_BD_P]
     add x4, sp, #64
@@ -7610,7 +7675,8 @@ doc_check_metadata_json:
     ADDR x1, doc_s_j_drift_jl
     bl SYM(doc_sb_put_c)
     add x0, sp, #128
-    ldp x1, x2, [x21, #MI_JL_P]
+    ADDR x9, SYM(g_doc_meta_jl)
+    ldp x1, x2, [x9]
     bl SYM(doc_sb_jstr)
     add x0, sp, #128
     ADDR x1, doc_s_j_exp_path
@@ -7676,7 +7742,8 @@ doc_check_metadata_json:
 32: add x0, sp, #128
     ADDR x1, doc_s_j_jsonl_export
     bl SYM(doc_sb_put_c)
-    ldp x1, x2, [x21, #MI_JL_P]
+    ADDR x9, SYM(g_doc_meta_jl)
+    ldp x1, x2, [x9]
     cbnz x1, 33f
     add x0, sp, #128
     ADDR x1, doc_s_null
@@ -12739,8 +12806,8 @@ FN(doc_recovery_artifacts_for_db)
     add x1, sp, #128
     bl doc_parent_dir
     cbnz x0, 9f
-    ldp x9, x10, [x19]
-    stp x9, x10, [sp, #128]
+    mov x0, #-E_NOENT               // a bare name: its folder is "", which nobody can read
+    b 98f
 
 9:  // 1. <db_parent>/.br_recovery entries starting with prefix
     add x0, sp, #128
@@ -14540,8 +14607,13 @@ doc_render_report:
     add x0, sp, #120
     mov x1, x24
     bl SYM(doc_sb_jstr_c)
-    add x0, sp, #120
+    ADDR x9, SYM(g_repair_unkept)
+    ldr x9, [x9, #16]
     ADDR x1, doc_s_rj_3
+    ADDR x10, doc_s_rj_3k
+    cmp x9, #0
+    csel x1, x1, x10, eq
+    add x0, sp, #120
     bl SYM(doc_sb_put_c)
     add x0, sp, #120
     mov x1, x24
@@ -15146,12 +15218,7 @@ doc_run_flat:
     // Check if explicit db_override from --db
     ldr x9, [sp, #(816 + DWS_DB_P)]
     cbz x9, 35f
-    // If !is_standard && !no_db -> NOT_MINE (matches examining.rt:5155)
-    ldr x10, [sp, #(816 + DWS_IS_STD)]
-    cbnz x10, 31f
-    ldr x10, [x23, #PR_NO_DB]
-    cbz x10, 97f
-31: add x11, sp, #816
+    add x11, sp, #816
     ldp x9, x10, [x11, #DWS_DB_P]
     stp x9, x10, [x23, #PR_DBOV_P]
     stp x9, x10, [x23, #PR_DBPATH_P]
@@ -15168,9 +15235,13 @@ doc_run_flat:
     sub x13, x10, x11
     stp x12, x13, [x23, #PR_DBNAME_P]
     // configured_jsonl = meta.jl (joined with bd if relative) else dws.jl
+    ldp x0, x1, [sp, #(304 + MI_JL_P)]
+    cbz x0, 331f
+    ADDR x2, doc_s_issues_jsonl     // the usual name says nothing
+    bl doc_str_eq_c
     ldp x9, x10, [sp, #(304 + MI_JL_P)]
-    cbnz x9, 34f
-    add x11, sp, #816
+    cbz x0, 34f
+331: add x11, sp, #816
     ldp x9, x10, [x11, #DWS_JL_P]
     stp x9, x10, [x23, #PR_CFGJL_P]
     b 6f
@@ -15203,19 +15274,6 @@ doc_run_flat:
     ldp x2, x3, [x23, #PR_DBNAME_P]
     add x4, x23, #PR_DBPATH_P
     bl doc_join_path
-    mov x0, #SU_SIZE
-    bl SYM(arena_alloc)
-    ldp x9, x10, [x23, #PR_BD_P]
-    stp x9, x10, [x0, #SU_DIR]
-    ldp x9, x10, [x23, #PR_DBPATH_P]
-    stp x9, x10, [x0, #SU_DB]
-    ldr x9, [x23, #PR_NO_DB]
-    cbnz x9, 41f
-    mov x1, #1
-    bl SYM(setup_db_folder_error)
-    cbnz x0, 99f
-41:
-
     // configured_jsonl = join(bd, meta.jl or "issues.jsonl")
     ldp x9, x10, [sp, #(304 + MI_JL_P)]
     cbnz x9, 5f
@@ -15229,7 +15287,23 @@ doc_run_flat:
     add x4, x23, #PR_CFGJL_P
     bl doc_join_path
 
-6:  add x0, sp, #560
+6:  ldr x9, [x23, #PR_NO_DB]        // br doesn't begin beside a database whose folder isn't there
+    cbnz x9, 41f
+    add x0, x23, #PR_DBPATH_P
+    add x1, sp, #560
+    bl doc_parent_dir
+    cbz x0, 41f                     // a bare name has the current folder
+    mov x0, #SU_SIZE
+    bl SYM(arena_alloc)
+    ldp x9, x10, [x23, #PR_BD_P]
+    stp x9, x10, [x0, #SU_DIR]
+    ldp x9, x10, [x23, #PR_DBPATH_P]
+    stp x9, x10, [x0, #SU_DB]
+    mov x1, #1
+    bl SYM(setup_db_folder_error)
+    cbnz x0, 99f
+41:
+    add x0, sp, #560
     bl doc_named_jsonl
     cbz x0, 60f
     add x9, sp, #560
@@ -15334,11 +15408,21 @@ doc_run_flat:
     cset x10, eq                    // a repair needs the database as it is on the disk
     ADDR x9, SYM(g_ddb_lost_ok)
     str x10, [x9]
+    ADDR x9, SYM(g_repair_hurt)
+    ldr x9, [x9]
+    orr x10, x10, x9                // a repair looks at a damaged tree itself before it begins
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    str x10, [x9]
     ldr x0, [x23, #PR_DBPATH_P]
     add x1, x23, #PR_DDB
     bl SYM(ddb_open_walk)
     ADDR x9, SYM(g_ddb_lost_ok)
     str xzr, [x9]
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    str xzr, [x9]
+    ldr x10, [x23, #PR_DDB]
+    ADDR x9, SYM(g_repair_ddb)
+    str x10, [x9]
 
 11: // now from g_ctx
     // 2b. Snapshot current wall clock (fresh sys_clock for DFB_REPAIR_SNAP so newly created locks never look in-future)
@@ -15423,13 +15507,17 @@ doc_run_flat:
     add x1, sp, #560
     bl doc_parent_dir
     cbnz x0, 12f
-    ldp x9, x10, [x23, #PR_BD_P]
+    ADDR x9, doc_s_br_recovery      // beside a bare name: in the current folder
+    mov x0, x9
+    bl doc_c_len
     add x11, sp, #560
-    stp x9, x10, [x11]
+    stp x9, x0, [x11]
+    b 121f
 12: add x0, sp, #560
     ADDR x1, doc_s_br_recovery
     add x2, sp, #560
     bl doc_join_c
+121:
     mov x0, x24
     add x1, sp, #560
     mov x2, #1
@@ -15764,8 +15852,12 @@ doc_run_flat:
     bl SYM(doc_push_check_fid)
     b 50f
 
-40: // Existing DB -> load strict workflow statuses + ddb_inspect_existing
-    add x0, x23, #PR_BD_P
+40: // Existing DB -> load strict workflow statuses + ddb_inspect_existing: both with the database's own folder
+    add x0, x23, #PR_DBPATH_P
+    add x1, sp, #560
+    bl doc_parent_dir
+    cbz x0, 97f
+    add x0, sp, #560
     add x1, sp, #784
     add x2, sp, #792
     bl doc_load_strict_workflow_statuses
@@ -15774,7 +15866,8 @@ doc_run_flat:
     add x27, sp, #688               // DDB_INSPECT_ARGS *dia
     ldp x9, x10, [x23, #PR_DBPATH_P]
     stp x9, x10, [x27, #DIA_DB_P]
-    ldp x9, x10, [x23, #PR_BD_P]
+    add x11, sp, #560
+    ldp x9, x10, [x11]
     stp x9, x10, [x27, #DIA_BD_P]
     cbz x26, 41f
     ldp x9, x10, [x26]
@@ -15791,7 +15884,14 @@ doc_run_flat:
     mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
     tst x10, x11
     cset x10, eq
-    orr x9, x9, x10, lsl #2
+    ldr x11, [x23, #PR_DDB]
+    cbz x11, 43f
+    ldr x11, [x11, #DDB_HURT]
+    cbz x11, 43f
+    ADDR x11, SYM(g_repair_hurt)    // a repair beside a damaged tree
+    ldr x11, [x11]
+    orr x10, x10, x11
+43: orr x9, x9, x10, lsl #2
     str x9, [x27, #DIA_FLAGS]
     ldr x9, [x23, #PR_NOW_SEC]
     str x9, [x27, #DIA_NOW_SEC]
@@ -15816,6 +15916,16 @@ doc_run_flat:
     cbnz x0, 97f
 
 505:
+    ADDR x9, SYM(g_repair_unkept)   // a repair couldn't take everything along
+    ldr x9, [x9, #16]
+    cbz x9, 5050f
+    mov x0, x24
+    ADDR x1, doc_chk_rec_pres
+    mov x2, #2
+    ADDR x3, SYM(g_repair_unkept)
+    add x4, x3, #16
+    bl SYM(doc_push_check_fid)
+5050:
     // If collect_only (for `doctor explain`), return checks DVEC without locks or rendering
     ldr x9, [sp, #880]
     tst x9, #DFB_COLLECT
@@ -15825,6 +15935,20 @@ doc_run_flat:
     ldr x13, [x24, #16]
     stp x11, x12, [x10, #0]
     str x13, [x10, #16]
+    ADDR x0, SYM(doc_g_opened_)     // what doc_leave_openers needs, once the command is sure
+    stp xzr, xzr, [x0]
+    ldr x9, [x23, #PR_DB_EXISTS]
+    cbz x9, 5051f
+    ldr x9, [x23, #PR_LIVE]
+    cbz x9, 5051f
+    ldr x0, [x23, #PR_DBPATH_P]
+    add x1, sp, #560
+    bl SYM(ddb_read_hdr_user_version)
+    cbnz x0, 5051f                  // no database by its first bytes: br doesn't open it
+    ADDR x0, SYM(doc_g_opened_)
+    ldp x9, x10, [x23, #PR_DBPATH_P]
+    stp x9, x10, [x0]
+5051:
     mov x0, #0
     b 99f
 
@@ -16064,7 +16188,7 @@ doc_run_flat:
     cbnz x9, 51f
 5085:
     add x0, x23, #PR_BD_P
-    add x1, x23, #PR_DBNAME_P
+    add x1, x23, #PR_DBPATH_P
     bl SYM(doc_acquire_final_locks)
     ldr x0, [x23, #PR_DBPATH_P]
     bl SYM(ddb_opened_write)
@@ -16074,11 +16198,14 @@ doc_run_flat:
     cbz x9, 511f
     ldr x9, [x23, #PR_LIVE]         // the engine's record isn't of this file: it isn't opened
     cbz x9, 511f
-    add x0, x23, #PR_BD_P
-    add x1, x23, #PR_DBNAME_P
-    ADDR x2, doc_s_openers_key
-    mov x3, #doc_s_openers_key_len
-    ADDR x4, doc_s_openers_pfx
+    ldr x0, [x23, #PR_DBPATH_P]
+    add x1, sp, #560
+    bl SYM(ddb_read_hdr_user_version)
+    cbnz x0, 511f                   // no database by its first bytes: br doesn't open it
+    add x0, x23, #PR_DBPATH_P
+    ADDR x1, doc_s_openers_key
+    mov x2, #doc_s_openers_key_len
+    ADDR x3, doc_s_openers_pfx
     bl doc_leave_db_lock
 511:
     // Emit policy.yaml unknown-keys stderr warning if DB workflow audit ran
@@ -16192,6 +16319,23 @@ doc_run_flat:
     ldp x29, x30, [sp]
     add sp, sp, #960
     ret
+
+BSS_SYM(doc_g_opened_, 16, 3)            // STR: the database that the checks of `doctor explain` opened, or 0
+
+// void doc_leave_openers(void): br registered there as one that has the database open. Its file for that stays, and lies there from now on
+FN(doc_leave_openers)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x0, SYM(doc_g_opened_)
+    ldr x9, [x0]
+    cbz x9, 1f
+    ADDR x1, doc_s_openers_key
+    mov x2, #doc_s_openers_key_len
+    ADDR x3, doc_s_openers_pfx
+    bl doc_leave_db_lock
+1:  ldp x29, x30, [sp], #16
+    ret
+END(doc_leave_openers)
 
 // FN(doc_collect_flat_checks)(x0=no_db_flag, x1=const char* cli_db_or_0, x2=DVEC* checks_out) -> 0 or NOT_MINE
 FN(doc_collect_flat_checks)
@@ -17436,6 +17580,7 @@ doc_s_rj_1:                 .asciz "{\"ok\":"
 doc_s_rj_only:              .asciz ",\"checks\":["
 doc_s_rj_2:                 .asciz ",\"workspace_health\":"
 doc_s_rj_3:                 .asciz ",\"reliability_audit\":{\"source\":\"doctor.inspect\",\"health\":"
+doc_s_rj_3k:                .asciz ",\"reliability_audit\":{\"source\":\"doctor.jsonl_rebuild.post_repair\",\"health\":"
 doc_s_rj_4:                 .asciz ",\"anomaly_count\":"
 doc_s_rj_5:                 .asciz ",\"anomalies\":["
 doc_s_rj_ano_1:             .asciz "{\"code\":"

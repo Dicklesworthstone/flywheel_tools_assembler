@@ -154,6 +154,7 @@
 /* g_keep: why the next commit takes the place of the database that is there, so that this is kept in .br_recovery. 0: it is changed */
 #define KEEP_REBUILT 1      /* made again of issues.jsonl */
 #define KEEP_PACKED 2       /* packed, behind an import */
+#define KEEP_VACUUM 4       /* made again of its own rows, for a repair: the names are KEEP_PACKED's, and nothing is done beside somebody else */
 #define KEEP_DONE 3         /* it is there now (commit.S) */
 
 /* g_pending: a database that an import before the command made in memory. Nothing of it is on the disk yet */

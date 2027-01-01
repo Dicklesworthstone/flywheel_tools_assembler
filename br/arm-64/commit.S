@@ -1190,6 +1190,8 @@ c_keep_family:
     str x0, [x19, #KF_TAIL]
     cmp x24, #KEEP_PACKED
     b.eq 3f
+    cmp x24, #KEEP_VACUUM
+    b.eq 3f
     ADDR x1, c_keep_dot
     bl c_copy_c
     b 4f

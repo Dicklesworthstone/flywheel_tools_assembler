@@ -741,6 +741,13 @@ dw_touch_locks:
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
+    ADDR x9, SYM(g_dw_nodb)
+    ldr x9, [x9]
+    cbz x9, 0f
+    tst x1, #HOLD_OPENERS_EX
+    b.ne 0f
+    orr x1, x1, #HOLD_OPENERS_SH    // br has opened it
+0:
     add x2, sp, #32
     bl SYM(hold_take)
     cbnz x0, 9f
@@ -772,6 +779,108 @@ dw_settings_said:
     ldp x29, x30, [sp], #32
     ret
 
+BSS_SYM(g_dw_nodb, 8, 3)            // 1: with --no-db, where br opens the database to see whether a merge waits
+    TEXT
+
+// dw_nodb_says(x0 = text, x1 = text): "Refusing no-DB mutation because ..", and these two, the second a STR: br's error for a database that it can't ask about a waiting merge
+//   [sp, #16] x0, x1  [sp, #32] SBUF
+.p2align 2
+dw_nodb_says:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    add x0, sp, #32
+    mov x1, #320
+    bl SYM(doc_sb_init)
+    add x0, sp, #32
+    ADDR x1, dw_s_nodb_shut
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldr x1, [sp, #16]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #32
+    ldr x9, [sp, #24]
+    ldp x1, x2, [x9]
+    bl SYM(doc_sb_put)
+    ldp x0, x1, [sp, #(32 + WV_PTR)]
+    bl SYM(error_sync_conflict)
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_db_error(x0 = const STR *) -> status: what the engine says of a database that it can't open
+.p2align 2
+dw_db_error:
+    ADDR x9, SYM(g_dw_nodb)
+    ldr x9, [x9]
+    cbz x9, 1f
+    mov x1, x0
+    ADDR x0, dw_s_dbe
+    b dw_nodb_says
+1:  ldp x0, x1, [x0]
+    b SYM(error_database)
+
+// dw_nodb_gate(x0 = SETUP *) -> 0 go on, a status with br's error out, or NOT_MINE: with --no-db br asks the database for a waiting merge before `doctor migrate-schema` begins,
+// if the file starts as one
+//   x19 setup  x20, x21 the file  [sp, #40] STR, a path  [sp, #56] STR, a file
+.p2align 2
+dw_nodb_gate:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ldr x0, [x19, #SU_DB]
+    add x1, sp, #56
+    bl SYM(file_map)
+    cbnz x0, 8f
+    ldp x20, x21, [sp, #56]
+    cmp x21, #16
+    b.lo 8f
+    mov x0, x20
+    bl dw_is_magic
+    cbz x0, 8f
+    cmp x21, #100
+    b.hs 3f
+    add x0, x19, #SU_DB             // beside a log: not measured
+    ADDR x1, dw_suf_wal
+    add x2, sp, #40
+    bl dw_join_cat_c
+    ldr x0, [sp, #40]
+    bl dw_stat_exists
+    cbnz x0, 7f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl dw_touch_locks
+    ADDR x9, dw_s_no_schema
+    mov x10, #dw_s_no_schema_len
+    stp x9, x10, [sp, #56]
+    ADDR x0, dw_s_sync_pre
+    add x1, sp, #56
+    bl dw_nodb_says
+    b 9f
+3:  ADDR x9, SYM(g_dw_nodb)
+    mov x10, #1
+    str x10, [x9]
+    mov x0, x19
+    bl dw_plan_unopened
+    cbnz x0, 9f
+    mov x0, x19
+    bl dw_engine_refuses
+    b 9f
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+RODATA
+dw_s_sync_pre:      .asciz "Sync conflict: "
+TEXT_LIT dw_s_no_schema, "Pending sync-merge state is unknown because the database schema is missing or unreadable"
+TEXT
+.p2align 2
+
 // dw_engine_refuses(x0 = SETUP *) -> 0, or the status with br's error out: the engine can't open the database
 dw_engine_refuses:
     stp x29, x30, [sp, #-64]!
@@ -783,29 +892,262 @@ dw_engine_refuses:
     bl SYM(heal_engine_says)
     cbz x0, 9f
     mov x20, x0
-    mov x0, x19
+    cmp x20, #1
+    b.ne 0f
+    bl dw_nodb_asked                // not measured with --no-db
+    cbnz x0, 9f
+0:  mov x0, x19
     mov x1, #HOLD_TWO
     bl dw_touch_locks
     cmp x20, #1
     b.ne 1f
     bl SYM(error_database_busy_recovery)
     b 9f
-1:  ldp x0, x1, [sp, #32]
-    bl SYM(error_database)
+1:  add x0, sp, #32
+    bl dw_db_error
 9:  ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
 
-// dw_jsonl_place(x0 = DW_PREP *, x1 = the name in metadata.json, x2 = its length, or 0): SU_JSONL as br finds the file. 0, or NOT_MINE for heal, the only one that reads it, where
-// it may lie elsewhere
+// dw_nodb_asked() -> NOT_MINE where br has opened the database for --no-db, else 0
+dw_nodb_asked:
+    ADDR x9, SYM(g_dw_nodb)
+    ldr x9, [x9]
+    cmp x9, #0
+    csetm x0, ne
+    ret
+
+// dw_is_magic(x0 = the first 16 bytes) -> 1 if a database begins with them
+dw_is_magic:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldrb w9, [x0, #15]
+    cbnz w9, 1f
+    mov x1, #15
+    ADDR x2, dw_s_magic
+    bl dw_str_eq_c
+    b 2f
+1:  mov x0, #0
+2:  ldp x29, x30, [sp], #16
+    ret
+
+// dw_log_state(x0 = const SETUP *) -> 0 if the engine takes the database to be without a log, 1 if the log has no index, 2 for one with its index and no transaction,
+// 3 for any other. Used for a database whose first page isn't whole
+dw_log_state:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #64]
+    // [sp, #32]: STR path, [sp, #48]: STR content
+    mov x19, x0
+    add x0, x19, #SU_DB
+    ADDR x1, dw_suf_wal
+    add x2, sp, #32
+    bl dw_join_cat_c
+    ldr x0, [sp, #32]
+    add x1, sp, #48
+    bl SYM(file_map)
+    cmn x0, #E_NOENT
+    b.eq 7f
+    cbnz x0, 8f
+    ldp x20, x9, [sp, #48]
+    cmp x9, #32
+    b.lo 7f
+    b.hi 8f
+    ldr w9, [x20]
+    cbz w9, 7f
+    ldr x21, [x20, #16]             // its salts
+    add x0, x19, #SU_DB
+    ADDR x1, dw_suf_shm
+    add x2, sp, #32
+    bl dw_join_cat_c
+    ldr x0, [sp, #32]
+    add x1, sp, #48
+    bl SYM(file_map)
+    cmn x0, #E_NOENT
+    b.eq 6f
+    cbnz x0, 8f
+    ldp x20, x9, [sp, #48]
+    cmp x9, #32768
+    b.ne 8f
+    ldr x9, [x20, #32]
+    cmp x9, x21
+    b.ne 8f
+    ldr w9, [x20, #16]              // the last frame of a transaction
+    cbnz w9, 8f
+    mov x10, #0
+1:  ldr x9, [x20, x10]              // it is there twice
+    add x11, x20, x10
+    ldr x11, [x11, #48]
+    cmp x9, x11
+    b.ne 8f
+    add x10, x10, #8
+    cmp x10, #48
+    b.lo 1b
+    mov x0, #2
+    b 9f
+6:  mov x0, #1
+    b 9f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #3
+9:  ldr x21, [sp, #64]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_plan_unopened(x0 = const SETUP *) -> 0, or the status with br's error out: the engine opens the database to read it, and the file is empty, too short, or none.
+// NOT_MINE where a rollback journal has to do with it
+dw_plan_unopened:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    // [sp, #48]: STR content, [sp, #64]: STR path, [sp, #80]: STR beside, [sp, #96]: SBUF
+    mov x19, x0
+    ldr x0, [x19, #SU_DB]
+    add x1, sp, #48
+    bl SYM(file_map)
+    cbnz x0, 8f
+    ldp x20, x21, [sp, #48]
+    cbz x21, 2f
+    cmp x21, #100
+    b.lo 2f
+    mov x0, x20
+    bl dw_is_magic
+    cbz x0, 1f
+    cmp x21, #4096
+    b.hs 8f
+    mov x0, x19
+    ldrb w9, [x20, #16]             // the size of a page: 4096, or it isn't known here
+    ldrb w10, [x20, #17]
+    orr w9, w10, w9, lsl #8
+    cmp w9, #4096
+    b.ne 8f
+    bl dw_log_state                 // for a page that is too short it counts what the log is
+    mov x22, x0
+    b 4f
+1:
+2:  mov x22, #0
+4:  add x0, x19, #SU_DB
+    ADDR x1, dw_suf_journal
+    add x2, sp, #64
+    bl dw_join_cat_c
+    ldr x0, [sp, #64]
+    add x1, sp, #80
+    bl SYM(file_map)
+    cmn x0, #E_NOENT
+    b.eq 5f
+    cbnz x0, 7f
+    ldr x9, [sp, #88]
+    cbnz x9, 7f
+5:  cmp x22, #1
+    b.ne 50f
+    bl dw_nodb_asked
+    cbnz x0, 9f
+    mov x0, x19
+    mov x1, #HOLD_TWO
+    bl dw_touch_locks
+    bl SYM(error_database_busy_recovery)
+    b 9f
+50: add x0, sp, #96
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    cbnz x21, 51f
+    add x0, sp, #96
+    ADDR x1, (dw_s_unable1 + 16)    // without "Database error: "
+    bl SYM(doc_sb_put_c)
+    ldr x0, [x19, #SU_DB]
+    add x1, sp, #64
+    bl SYM(policy_canonical_path)
+    cbnz x0, 7f
+    add x0, sp, #96
+    ldp x1, x2, [sp, #64]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    mov w1, #'\''
+    bl SYM(doc_sb_byte)
+    b 6f
+51: add x0, sp, #96
+    ADDR x1, dw_s_malformed
+    bl SYM(doc_sb_put_c)
+    cmp x21, #100
+    b.hs 52f
+    add x0, sp, #96
+    ADDR x1, dw_s_small1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    mov x1, x21
+    bl SYM(doc_sb_u64)
+    add x0, sp, #96
+    ADDR x1, dw_s_small2
+    bl SYM(doc_sb_put_c)
+    b 6f
+52: mov x0, x20
+    bl dw_is_magic
+    cbnz x0, 53f
+    add x0, sp, #96
+    ADDR x1, dw_s_no_magic
+    bl SYM(doc_sb_put_c)
+    b 6f
+53: cmp x22, #2
+    b.hi 7f
+    b.eq 54f
+    add x0, sp, #96
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, dw_s_snapshot
+    bl SYM(doc_sb_put_c)
+    b 6f
+54: add x0, sp, #96
+    ADDR x1, dw_s_short1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    mov x1, x21
+    bl SYM(doc_sb_u64)
+    add x0, sp, #96
+    ADDR x1, dw_s_short2
+    bl SYM(doc_sb_put_c)
+6:  mov x0, x19
+    mov x1, #HOLD_TWO
+    bl dw_touch_locks
+    add x0, sp, #96
+    bl dw_db_error
+    b 9f
+7:  mov x0, #NOT_MINE
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
+    ret
+
+RODATA
+dw_s_snapshot:      .asciz "database is busy (snapshot conflict on pages: page 1 > snapshot db_size 0 (latest: 0))"
+dw_s_magic:         .asciz "SQLite format 3"
+dw_s_malformed:     .asciz "database disk image is malformed: "
+dw_s_small1:        .asciz "database file too small for header: "
+dw_s_small2:        .asciz " bytes (< 100)"
+dw_s_no_magic:      .asciz "invalid database header: invalid database header magic"
+dw_s_short1:        .asciz "short read fetching committed page 1: got "
+dw_s_short2:        .asciz " of 4096"
+TEXT
+.p2align 2
+
+// dw_jsonl_place(x0 = DW_PREP *, x1 = the name in metadata.json, x2 = its length, or 0, x3 = the DOC_WS with the database behind --db, if there is one): SU_JSONL as br
+// finds the file. 0, or NOT_MINE for heal, the only one that reads it, where it may lie elsewhere
 dw_jsonl_place:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
+    stp x21, x22, [sp, #32]
     mov x19, x0
     mov x20, x1
     mov x21, x2
+    mov x22, x3
     ADDR x0, dw_env_jsonl
     bl dw_env_nonempty
     cbnz x0, 7f
@@ -833,7 +1175,12 @@ dw_jsonl_place:
     add x4, x19, #(DWP_SU + SU_JSONL)
     bl dw_join_path
     b 8f
-3:  add x0, x19, #(DWP_SU + SU_DIR)
+3:  ldr x9, [x22, #DWS_DB_P]
+    cbz x9, 31f
+    ldp x9, x10, [x22, #DWS_JL_P]   // beside the database behind --db
+    stp x9, x10, [x19, #(DWP_SU + SU_JSONL)]
+    b 8f
+31: add x0, x19, #(DWP_SU + SU_DIR)
     ADDR x1, dw_s_issues_jsonl
     add x2, x19, #(DWP_SU + SU_JSONL)
     bl dw_join_c
@@ -860,7 +1207,7 @@ dw_jsonl_place:
     mov x0, #NOT_MINE
     b 9f
 8:  mov x0, #0
-9:  ldr x21, [sp, #32]
+9:  ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
     ret
@@ -949,8 +1296,6 @@ dw_prepare_migrate_plan:
     // Resolve db_name and db_path
     ldr x9, [sp, #(48 + DWS_DB_P)]
     cbz x9, 4f
-    ldr x10, [sp, #(48 + DWS_IS_STD)]
-    cbz x10, 97f
     ldp x9, x10, [sp, #(48 + DWS_DB_P)]
     stp x9, x10, [x20, #(DWP_SU + SU_DB)]
     // db_name = basename(db_path)
@@ -980,6 +1325,7 @@ dw_prepare_migrate_plan:
 
 6:  mov x0, x20
     ldp x1, x2, [sp, #(112 + MI_JL_P)]
+    add x3, sp, #48
     bl dw_jsonl_place
     cbnz x0, 97f
 
@@ -1002,6 +1348,19 @@ dw_prepare_migrate_plan:
     add x0, sp, #176
     bl SYM(doc_engine_state)
     mov x21, x0
+    cbnz x21, 945f
+    ldr x9, [x20, #DWP_DB_EXISTS]
+    cbz x9, 945f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    ubfx x9, x9, #1, #1             // F_NO_DB
+    ldr x10, [sp, #192]
+    orr x9, x9, x10
+    cbz x9, 945f
+    add x0, x20, #DWP_SU
+    bl dw_nodb_gate
+    cbnz x0, 99f
+945:
     bl SYM(line_cmd_id)
     cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
     b.eq 98f
@@ -1972,6 +2331,10 @@ FN(doc_run_migrate_plan)
     b 99f
 
 1:  add x0, sp, #(96 + DWP_SU)
+    bl dw_plan_unopened
+    tbnz x0, #63, 97f
+    cbnz x0, 99f
+    add x0, sp, #(96 + DWP_SU)
     bl dw_engine_refuses
     cbnz x0, 99f
     // Open and walk DB
@@ -4425,6 +4788,10 @@ FN(doc_run_migrate_apply)
 2:  ldr x9, [sp, #(48 + DWP_DB_EXISTS)]
     cbz x9, 97f
     add x0, sp, #(48 + DWP_SU)
+    bl dw_plan_unopened
+    tbnz x0, #63, 97f
+    cbnz x0, 99f
+    add x0, sp, #(48 + DWP_SU)
     bl dw_engine_refuses
     cbnz x0, 99f
     ldr x0, [sp, #(48 + DWP_SU + SU_DB)]
@@ -4522,170 +4889,14 @@ dw_wal_has_frames:
 9:  mov x0, #0
     ret
 
-// dw_read_hdr_journal_is_wal(x0=cstr db_path) -> 1 or 0
-dw_read_hdr_journal_is_wal:
-    sub sp, sp, #144
-    stp x29, x30, [sp]
-    mov x29, sp
-    // [sp, #16..115]: 100-byte buf
-    add x1, sp, #16
-    mov x2, #100
-    bl SYM(doc_read_prefix)
-    cbnz x0, 9f
-    add x0, sp, #16
-    ADDR x1, dw_sqlite_magic
-    mov x2, #16
-    bl SYM(k_equal)
-    cbz x0, 9f
-    ldrb w9, [sp, #(16 + 18)]
-    cmp w9, #2
-    b.eq 8f
-    ldrb w9, [sp, #(16 + 19)]
-    cmp w9, #2
-    b.eq 8f
-9:  mov x0, #0
-    b 10f
-8:  mov x0, #1
-10: ldp x29, x30, [sp]
-    add sp, sp, #144
-    ret
-
-// dw_format_recovery_before_dir(x0=STR* db_path, x1=STR* beads_dir, x2=STR* out)
-// Formats "<parent>/.br_recovery/schema-migrations/<YYYYMMDDTHHMMSS.uuuuuuZ>-<pid>-0/recovery-before".
-dw_format_recovery_before_dir:
-    sub sp, sp, #176
-    stp x29, x30, [sp]
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    // [sp, #64..79]:   DATE now
-    // [sp, #80..95]:   STR rfc_str
-    // [sp, #96..119]:  DVEC sb
-    // [sp, #120..135]: char usec[8]
-    mov x19, x0                     // db_path
-    mov x20, x1                     // beads_dir
-    mov x21, x2                     // out
-
-    // Clock -> DATE now
-    ADDR x9, SYM(g_ctx)
-    ldp x10, x11, [x9, #CTX_NOW_SEC]
-    cbnz x10, 1f
-    add x0, sp, #64
-    bl SYM(sys_clock)
-    b 2f
-1:  str x10, [sp, #64]
-    str w11, [sp, #72]
-    str wzr, [sp, #76]
-
-2:  // Format YYYY-MM-DDTHH:MM:SS... via date_format_chrono
-    add x0, sp, #64
-    add x1, sp, #80
-    bl SYM(date_format_chrono)
-
-    add x0, sp, #96
-    mov x1, #256
-    bl SYM(doc_sb_init)
-
-    // Parent dir of db_path (fallback beads_dir)
-    ldp x9, x10, [x19]
-21: cbz x10, 22f
-    sub x10, x10, #1
-    ldrb w11, [x9, x10]
-    CMP_SEP w11
-    b.ne 21b
-    cbz x10, 22f
-    add x0, sp, #96
-    mov x1, x9
-    mov x2, x10
-    bl SYM(doc_sb_put)
-    b 23f
-22: add x0, sp, #96
-    ldp x1, x2, [x20]
-    bl SYM(doc_sb_put)
-
-23: add x0, sp, #96
-    ADDR x1, dw_s_rec_sm_mid
-    bl SYM(doc_sb_put_c)
-
-    // Strip '-' and ':' from first 19 bytes of rfc_str -> YYYYMMDDTHHMMSS
-    ldp x22, x9, [sp, #80]
-    cmp x9, #19
-    b.lo 3f
-    mov x23, #0
-24: cmp x23, #19
-    b.hs 3f
-    ldrb w1, [x22, x23]
-    add x23, x23, #1
-    cmp w1, #'-'
-    b.eq 24b
-    cmp w1, #':'
-    b.eq 24b
-    add x0, sp, #96
-    bl SYM(doc_sb_byte)
-    b 24b
-
-3:  // "." + 6-digit zero-padded microseconds (ns / 1000) + "Z-" + pid + "-0/recovery-before"
-    add x0, sp, #96
-    mov w1, #'.'
-    bl SYM(doc_sb_byte)
-    ldr w9, [sp, #72]               // ns
-    mov w10, #1000
-    udiv w9, w9, w10                // usec
-    mov w10, #10
-    mov x11, #6
-31: sub x11, x11, #1
-    udiv w12, w9, w10
-    msub w13, w12, w10, w9
-    add w13, w13, #'0'
-    add x14, sp, #120
-    strb w13, [x14, x11]
-    mov w9, w12
-    cbnz x11, 31b
-    add x0, sp, #96
-    add x1, sp, #120
-    mov x2, #6
-    bl SYM(doc_sb_put)
-    add x0, sp, #96
-    ADDR x1, dw_s_z_dash
-    bl SYM(doc_sb_put_c)
-    bl SYM(sys_getpid)
-    mov x1, x0
-    add x0, sp, #96
-    bl SYM(doc_sb_u64)
-    add x0, sp, #96
-    ADDR x1, dw_s_rec_before_tail
-    bl SYM(doc_sb_put_c)
-
-    add x0, sp, #96
-    mov x1, x21
-    bl dw_sb_to_str
-
-    ldr x23, [sp, #48]
-    ldp x21, x22, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #176
-    ret
-
 // FN(doc_run_migrate_recover)(x0=cli_db_or_0) -> exit status or NOT_MINE
 FN(doc_run_migrate_recover)
-    sub sp, sp, #448
+    sub sp, sp, #224
     stp x29, x30, [sp]
     mov x29, sp
-    stp x19, x20, [sp, #16]
     // [sp, #32..191]:  DW_PREP (160B)
     // [sp, #192..207]: STR wal_path
     // [sp, #208..223]: STR wal_map
-    // [sp, #224..239]: STR before_dir
-    // [sp, #240..263]: DVEC wrap_sb
-    // [sp, #264..279]: STR wrapper_str
-    // [sp, #280..327]: STR parts[3] (48B)
-    // [sp, #328..359]: STR jvals[2] (32B)
-    // [sp, #360..375]: const char* keys[2] (16B)
-    // [sp, #376..391]: STR ctx_obj
-    mov x19, x0                     // cli_db_or_0
-
     add x1, sp, #32
     bl dw_prepare_migrate_plan
     cmn x0, #1
@@ -4722,72 +4933,10 @@ FN(doc_run_migrate_recover)
     bl SYM(error_sync_conflict)
     b 99f
 
-2:  // No readable -wal: check if DB header says WAL journal mode (byte 18 or 19 == 2)
-    ldr x0, [sp, #(32 + DWP_SU + SU_DB)]
-    bl dw_read_hdr_journal_is_wal
-    cbz x0, 97f
-
-    add x0, sp, #(32 + DWP_SU)
-    mov x1, #(HOLD_TWO | HOLD_OPENERS_EX)
-    bl dw_touch_locks
-
-    add x0, sp, #(32 + DWP_SU + SU_DB)
-    add x1, sp, #(32 + DWP_SU + SU_DIR)
-    add x2, sp, #224
-    bl dw_format_recovery_before_dir
-
-    add x0, sp, #240
-    mov x1, #256
-    bl SYM(doc_sb_init)
-    add x0, sp, #240
-    ADDR x1, dw_s_rec_wrap
-    bl SYM(doc_sb_put_c)
-    add x0, sp, #240
-    ldp x1, x2, [sp, #224]
-    bl SYM(doc_sb_put)
-    add x0, sp, #240
-    add x1, sp, #264
-    bl dw_sb_to_str
-
-    // Build context = {"message": inner, "wrapper_context": wrapper_str}
-    ADDR x0, dw_s_rec_inner
-    mov x1, #dw_s_rec_inner_len
-    add x2, sp, #328
-    bl SYM(err_jtext)
-    ldp x0, x1, [sp, #264]
-    add x2, sp, #344
-    bl SYM(err_jtext)
-    ADDR x9, dw_ek_message
-    ADDR x10, dw_ek_wrapper_ctx
-    stp x9, x10, [sp, #360]
-    add x0, sp, #360
-    add x1, sp, #328
-    mov x2, #2
-    add x3, sp, #376
-    bl SYM(err_ctx_object)
-
-    // parts[3] = wrapper_str, ": Internal error: ", inner
-    ldp x9, x10, [sp, #264]
-    stp x9, x10, [sp, #280]
-    ADDR x9, dw_s_colon_int
-    mov x10, #dw_s_colon_int_len
-    stp x9, x10, [sp, #296]
-    ADDR x9, dw_s_rec_inner
-    mov x10, #dw_s_rec_inner_len
-    stp x9, x10, [sp, #312]
-
-    ADDR x0, dw_ec_internal
-    add x1, sp, #280
-    mov x2, #3
-    mov x3, #0
-    add x4, sp, #376
-    bl SYM(error_put)
-    b 99f
-
+2:  // No log: br copies the whole family into .br_recovery, opens another copy, and its error names the first. Not ported
 97: mov x0, #NOT_MINE
-99: ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp]
-    add sp, sp, #448
+99: ldp x29, x30, [sp]
+    add sp, sp, #224
     ret
 END(doc_run_migrate_recover)
 
@@ -5604,8 +5753,6 @@ dw_prepare_doctor_mutation:
 
 4:  // Resolve db_name & db_path
     cbz x22, 5f
-    ldr x9, [sp, #(64 + DWS_IS_STD)]
-    cbz x9, 97f
     ldp x9, x10, [sp, #(64 + DWS_DB_P)]
     stp x9, x10, [x23, #(DWP_SU + SU_DB)]
     add x0, x23, #(DWP_SU + SU_DB)
@@ -5628,8 +5775,17 @@ dw_prepare_doctor_mutation:
     bl dw_join_path
 
 6:  // Resolve jsonl_path
+    ldp x0, x1, [sp, #(128 + MI_JL_P)]
+    cbz x0, 60f
+    ADDR x2, dw_s_issues_jsonl
+    bl dw_str_eq_c
     ldp x9, x10, [sp, #(128 + MI_JL_P)]
-    cbnz x9, 61f
+    cbz x0, 61f
+60: cbz x22, 601f
+    ldp x9, x10, [sp, #(64 + DWS_JL_P)]
+    stp x9, x10, [x23, #(DWP_SU + SU_JSONL)]
+    b 62f
+601:
     ADDR x9, dw_s_issues_jsonl
     mov x10, #12
 61: ldp x0, x1, [x23, #(DWP_SU + SU_DIR)]
@@ -5637,6 +5793,7 @@ dw_prepare_doctor_mutation:
     mov x3, x10
     add x4, x23, #(DWP_SU + SU_JSONL)
     bl dw_join_path
+62:
 
     ldr x0, [x23, #(DWP_SU + SU_DB)]
     bl dw_stat_exists
@@ -6199,16 +6356,40 @@ dw_mutation_merge_pending:
     b 20f
 105:
     // Open DB via ddb_open_walk
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    mov x10, #1
+    str x10, [x9]
     ldr x0, [x19]
     add x1, sp, #96
     bl SYM(ddb_open_walk)
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    str xzr, [x9]
     ldr x22, [sp, #96]              // DDB*
     cbnz x22, 10f
-    mov x0, #NOT_MINE               // what br's engine says of it isn't known here
+97: mov x0, #NOT_MINE               // what br's engine says of it isn't known here
     b 99f
 
 10: // Check eff_ver == 19
     bl SYM(ddb_opened)
+    ldr x9, [x22, #DDB_HURT]
+    cbz x9, 101f
+    add x0, sp, #112
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #112
+    ADDR x1, dw_s_dbe
+    bl SYM(doc_sb_put_c)
+    mov x0, x22
+    add x1, sp, #112
+    bl SYM(ddb_merge_words)
+    cbz x0, 101f
+    cmp x0, #2
+    b.eq 80f
+    add x0, sp, #112
+    add x1, sp, #160
+    bl dw_sb_to_str
+    b 20f
+101:
     ldr w24, [x22, #DDB_EFF_UVER]
     cmp w24, #19
     b.eq 40f
@@ -6876,7 +7057,7 @@ dw_check_refuse_gates:
     add sp, sp, #272
     ret
 
-// dw_has_preservation_marker(x0=STR* beads_dir, x1=STR* db_path) -> 1 or 0: an earlier rebuild left word that it couldn't keep what only the database
+// dw_has_preservation_marker(x0=STR* beads_dir, x1=STR* db_path) -> 1, 0 or NOT_MINE: an earlier rebuild left word that it couldn't keep what only the database
 // had, or word that can't be read. One that says only that the checks behind it didn't pass is no reason to stop (check_recovery_preservation)
 dw_has_preservation_marker:
     stp x29, x30, [sp, #-128]!
@@ -6899,7 +7080,8 @@ dw_has_preservation_marker:
     cmp x9, #0
     cset x0, ne
     b 9f
-8:  mov x0, #0
+8:  cmn x0, #E_NOENT                // a bare name that isn't there has no folder, and br stops somewhere on its way
+    csetm x0, eq
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #128
     ret
@@ -7191,6 +7373,7 @@ FN(doc_run_repair)
     add x0, sp, #(96 + DWP_SU + SU_DIR)
     add x1, sp, #(96 + DWP_SU + SU_DB)
     bl dw_has_preservation_marker
+    tbnz x0, #63, 97f
     cbz x0, 40f
 
     // Preservation marker present!
@@ -8259,6 +8442,10 @@ dw_reindex_build_db:
     rev w9, w9
     str w9, [x0, #24]
     str w9, [x0, #92]
+    ldr w9, [x19, #DB_SCHEMA_COOKIE] // the schema's number stays: `metadata` repeats it
+    str w9, [x21, #DB_SCHEMA_COOKIE]
+    rev w9, w9
+    str w9, [x0, #40]
     ldr w10, [x20, #PG_FLAGS]
     bic w10, w10, #(PGF_NO_COUNTER | PGF_MODIFIED)
     str w10, [x20, #PG_FLAGS]
@@ -8457,7 +8644,7 @@ FN(doc_run_repair_indexes)
     add x1, sp, #288
     bl SYM(ddb_open_walk)
     ldr x25, [sp, #288]
-    cbz x25, 97f
+    cbz x25, 13f
     mov x0, x25
     bl dw_ddb_subset_canon_v19
     tbnz x0, #63, 97f
@@ -8481,8 +8668,32 @@ FN(doc_run_repair_indexes)
     mov x4, #1                      // only_existing = 1
     bl dw_reindex_build_db
     cbnz x0, 97f
+    b 14f
 
-    // Step 4: take HOLD_TWO | HOLD_OPENERS_EX locks (no JSONL lock: --repair-indexes only touches DB)
+13: // One tree can't be read: br's REINDEX fails for it, after the snapshot, and then br puts everything back
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    mov x10, #1
+    str x10, [x9]
+    ldr x0, [sp, #(96 + DWP_SU + SU_DB)]
+    add x1, sp, #288
+    bl SYM(ddb_open_walk)
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    str xzr, [x9]
+    ldr x25, [sp, #288]
+    cbz x25, 97f
+    ldr x9, [x25, #(DB_WAL + 8)]
+    cmp x9, #32
+    b.hi 97f                        // it would be written into the database first
+    add x0, sp, #1392
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    mov x0, x25
+    add x1, sp, #1392
+    bl SYM(ddb_reindex_words)
+    cbz x0, 97f
+    mov x27, #-1
+
+14: // Step 4: take HOLD_TWO | HOLD_OPENERS_EX locks (no JSONL lock: --repair-indexes only touches DB)
     add x0, sp, #(96 + DWP_SU)
     mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     add x2, sp, #304
@@ -8564,7 +8775,26 @@ FN(doc_run_repair_indexes)
     bl SYM(file_put_mode)
     cbnz x0, 18f
 
-16: // Step 7: commit rebuilt DB atomically via pager_commit (g_keep = 0 -> no .br_recovery backup)
+16: tbz x27, #63, 160f
+    add x0, sp, #(96 + DWP_SU + SU_DB)   // no transaction is in them, and br takes them away with what its own left there
+    ADDR x1, dw_suf_wal
+    add x2, sp, #1432
+    bl dw_join_cat_c
+    ldr x0, [sp, #1432]
+    bl SYM(sys_unlink)
+    add x0, sp, #(96 + DWP_SU + SU_DB)
+    ADDR x1, dw_suf_shm
+    add x2, sp, #1432
+    bl dw_join_cat_c
+    ldr x0, [sp, #1432]
+    bl SYM(sys_unlink)
+    add x0, sp, #304
+    bl SYM(hold_drop)
+    add x11, sp, #1392
+    ldp x0, x1, [x11]
+    bl SYM(error_database)
+    b 99f
+160: // Step 7: commit rebuilt DB atomically via pager_commit (g_keep = 0 -> no .br_recovery backup)
     ADDR x9, SYM(g_keep)
     stp xzr, xzr, [x9]
     add x0, sp, #432                // PAGER*
@@ -9884,8 +10114,6 @@ dw_try_ws_for_undo:
     cbnz x0, 97f
 
     cbz x19, 2f
-    ldr x9, [sp, #(32 + DWS_IS_STD)]
-    cbz x9, 97f
     ldp x9, x10, [sp, #(32 + DWS_DB_P)]
     stp x9, x10, [x20, #(DWP_SU + SU_DB)]
     add x0, x20, #(DWP_SU + SU_DB)
@@ -11286,6 +11514,218 @@ dw_emit_dry_run_stderr:
     ldp x29, x30, [sp], #48
     ret
 
+// What a repair may change is what lies in the workspace's .beads and .doctor, and its .gitignore (ensure_in_scope in br's doctor_subsystems/mutate.rs)
+BSS_SYM(g_dw_refusal, 16, 4)        // STR: br's words for what it doesn't touch
+.p2align 3
+dw_scopes: .quad dw_rgi_0, dw_s_dot_doctor, dw_s_dot_gitignore, 0
+TEXT_LIT dw_s_scope1, "Internal error: doctor: path "
+TEXT_LIT dw_s_scope2, " is outside write_scopes (refused for safety)"
+    TEXT
+
+// dw_canon(x0 = const STR *path, x1 = STR *out) -> 0 or -1: the path as the system has it. Where it isn't there, the nearest folder above that is, and the rest behind it
+//   x19 path  x20 out  x21 how much of it is looked for  [sp, #40] a copy of that, then STR, what the system says
+.p2align 2
+dw_canon:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x19, #8]
+1:  add x0, x21, #1
+    bl SYM(arena_alloc)
+    str x0, [sp, #40]
+    ldr x1, [x19]
+    mov x2, x21
+    bl dw_memcpy
+    ldr x0, [sp, #40]
+    add x1, sp, #48
+    bl SYM(path_real)
+    tbnz x0, #63, 9f
+    cbz x0, 4f
+    ldr x9, [x19]
+2:  cbz x21, 9f
+    sub x21, x21, #1
+    ldrb w10, [x9, x21]
+    CMP_SEP w10
+    b.ne 2b
+    cbnz x21, 1b
+    mov x21, #1                     // "/" is always there
+    b 1b
+4:  ldr x9, [sp, #56]
+    ldr x10, [x19, #8]
+    sub x10, x10, x21
+    add x0, x9, x10
+    str x0, [x20, #8]
+    add x0, x0, #1
+    bl SYM(arena_alloc)
+    str x0, [x20]
+    ldp x1, x2, [sp, #48]
+    bl dw_memcpy
+    ldr x0, [x20]
+    ldr x9, [sp, #56]
+    add x0, x0, x9
+    ldp x1, x2, [x19]
+    add x1, x1, x21
+    sub x2, x2, x21
+    bl dw_memcpy
+    mov x0, #0
+    b 10f
+9:  mov x0, #-1
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_under(x0 = const STR *path, x1 = const STR *folder) -> 1 if the path is that one or lies in it
+.p2align 2
+dw_under:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldp x2, x3, [x0]
+    ldp x4, x5, [x1]
+    cmp x3, x5
+    b.lo 8f
+    b.eq 1f
+    ldrb w9, [x2, x5]
+    CMP_SEP w9
+    b.ne 8f
+1:  mov x0, x2
+    mov x1, x4
+    mov x2, x5
+    bl SYM(k_equal)
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
+// dw_refused(x0 = const STR *workspace, x1 = const STR *path) -> 1 if br doesn't change a file there: g_dw_refusal has its words. Else 0
+//   x19 workspace  x20 path  x21 where in dw_scopes  [sp, #32] x21's old value  [sp, #40] STR, the path  [sp, #56] STR, a place that is allowed  [sp, #72] SBUF
+.p2align 2
+dw_refused:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x0, x1
+    add x1, sp, #40
+    bl dw_canon
+    cbnz x0, 3f
+    ADDR x21, dw_scopes
+1:  ldr x0, [x21]
+    cbz x0, 3f
+    bl dw_c_len
+    mov x3, x0
+    ldr x2, [x21], #8
+    ldp x0, x1, [x19]
+    add x4, sp, #56
+    bl dw_join_path
+    add x0, sp, #56
+    add x1, sp, #56
+    bl dw_canon
+    cbnz x0, 1b
+    add x0, sp, #40
+    add x1, sp, #56
+    bl dw_under
+    cbz x0, 1b
+    mov x0, #0
+    b 9f
+3:  add x0, sp, #72
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #72
+    ADDR x1, dw_s_scope1
+    mov x2, #dw_s_scope1_len
+    bl SYM(doc_sb_put)
+    add x0, sp, #72
+    ldp x1, x2, [x20]
+    bl SYM(doc_sb_put)
+    add x0, sp, #72
+    ADDR x1, dw_s_scope2
+    mov x2, #dw_s_scope2_len
+    bl SYM(doc_sb_put)
+    add x0, sp, #72
+    ADDR x1, SYM(g_dw_refusal)
+    bl dw_sb_to_str
+    mov x0, #1
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dw_refusal_warn(x0 = text, x1 = text, x2 = text, x3 = flags): "Warning: " and these three with a NUL behind each, and g_dw_refusal
+//   x19 flags  [sp, #24] SBUF  [sp, #48] the second and the third text
+.p2align 2
+dw_refusal_warn:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x3
+    stp x1, x2, [sp, #48]
+    add x1, sp, #24
+    bl dw_sb_begin_c
+    add x0, sp, #24
+    ldr x1, [sp, #48]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #24
+    ldr x1, [sp, #56]
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #24
+    ADDR x9, SYM(g_dw_refusal)
+    ldp x1, x2, [x9]
+    bl SYM(doc_sb_put)
+    ldp x0, x1, [sp, #(24 + WV_PTR)]
+    and x2, x19, #1
+    ubfx x3, x19, #1, #1
+    bl dw_warn_str
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_sb_begin_c(x0 = text, x1 = SBUF *): a new buffer with this text, which has a NUL behind it
+.p2align 2
+dw_sb_begin_c:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    mov x0, x1
+    mov x1, #320
+    bl SYM(doc_sb_init)
+    ldr x0, [sp, #24]
+    ldr x1, [sp, #16]
+    bl SYM(doc_sb_put_c)
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_outside_warn(x0 = text, x1 = const STR *path, x2 = flags): what br says of an issues.jsonl outside of the workspace, which it doesn't repair
+//   x19 flags  [sp, #24] SBUF  [sp, #48] the path
+.p2align 2
+dw_outside_warn:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x2
+    str x1, [sp, #48]
+    add x1, sp, #24
+    bl dw_sb_begin_c
+    add x0, sp, #24
+    ADDR x1, dw_s_outside
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #24
+    ldr x9, [sp, #48]
+    ldp x1, x2, [x9]
+    bl SYM(doc_sb_put)
+    ldp x0, x1, [sp, #(24 + WV_PTR)]
+    and x2, x19, #1
+    ubfx x3, x19, #1, #1
+    bl dw_warn_str
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // dw_mutate_file(x0=REPAIR_SESS* sess, x1=STR* path, x2=mut_kind, x3=arg1, x4=arg2) -> 0 ok or -errno
 // mut_kind: 0=MUT_WRITE(p,n), 1=MUT_APPEND(p,n), 2=MUT_CHMOD(mode,0), 3=MUT_RENAME(STR* dst,0), 4=MUT_WRITE_MODE(STR* buf,mode)
 dw_mutate_file:
@@ -11892,7 +12332,7 @@ dw_append_db_action:
     ret
 
 // dw_record_legacy_begin(x0=REPAIR_SESS* sess, x1=const STR* paths, x2=npaths, x3=LEGACY_PRE* pre_arr, x4=u64* started_ns_out)
-// Returns: 0 ok (proceed), 1 dry_run (stderr emitted; caller skips closure), or -errno.
+// Returns: 0 ok (proceed), 1 dry_run (stderr emitted; caller skips closure), 2 br doesn't change a file there (g_dw_refusal), or -errno.
 dw_record_legacy_begin:
     sub sp, sp, #(112 + STAT_STRUCT)
     stp x29, x30, [sp]
@@ -11918,7 +12358,13 @@ dw_record_legacy_begin:
     mov x1, #LP_SIZE
     bl dw_memzero
     add x26, x20, x24, lsl #4       // &paths[i]
-    ldp x9, x10, [x26]
+    mov x0, x19
+    mov x1, x26
+    bl dw_refused
+    cbz x0, 13f
+    mov x0, #2
+    b 99f
+13: ldp x9, x10, [x26]
     stp x9, x10, [x25, #LP_PATH_P]
     mov x9, #0644
     str x9, [x25, #LP_MODE]
@@ -12599,13 +13045,953 @@ dw_report_has_structural_integrity_err:
     ldp x29, x30, [sp], #32
     ret
 
-// dw_report_has_unported_fixer_warn(x0=REPAIR_RPT* rpt, x1=LINE* line, x2=unsafe_auto_fix) -> 1 or 0
-// Guards before any lock/session creation: returns 1 if an exotic unported fixer would fire.
-dw_report_has_unported_fixer_warn:
+BSS_SYM(g_repair_hurt, 8, 3)            // 1: doctor --repair. Its report may see the damaged root page of one tree
+BSS_SYM(g_repair_ddb, 8, 3)             // DDB *: the database that the last report has looked at, or 0
+
+// dw_walk_old(x0 = the database's name, x1 = DDB **) -> ddb_open_walk's. For who takes the rows of the old database over: one damaged tree may be in it
+.p2align 2
+dw_walk_old:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(g_repair_hurt)
+    ldr x10, [x9]
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    str x10, [x9]
+    bl SYM(ddb_open_walk)
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    str xzr, [x9]
+    ldp x29, x30, [sp], #16
+    ret
+
+// dw_meta_row(x0 = const DDB *, x1 = a key) -> DDB_ROW *, the first row of `metadata` with it, or 0
+.p2align 2
+dw_meta_row:
+    mov x2, #0
+// dw_meta_row_past(x0, x1, x2 = a row of it): the next one behind that row
+//   x19 the row  x20 how many are left  x21 the key  [sp, #40] the row that was given
+.p2align 2
+dw_meta_row_past:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x2, [sp, #32]
+    mov x21, x1
+    ADDR x1, dw_pk_metadata
+    mov x2, #8
+    bl dw_find_ddb_table
+    cbz x0, 9f
+    ldp x19, x20, [x0, #DTBL_ROWS]
+1:  mov x0, #0
+    cbz x20, 9f
+    ldr x9, [x19, #DROW_NCOLS]
+    cmp x9, #2
+    b.lo 9f
+    ldr x9, [x19, #DROW_VALS]
+    ldr x10, [x9, #DV_TYPE]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 2f
+    ldr x0, [x9, #DV_PTR]
+    ldr x1, [x9, #DV_LEN]
+    mov x2, x21
+    bl dw_str_eq_c
+    cbz x0, 2f
+    ldr x9, [sp, #40]
+    cmp x19, x9
+    b.hi 8f
+2:  add x19, x19, #DROW_SIZE
+    sub x20, x20, #1
+    b 1b
+8:  mov x0, x19
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dw_meta_twice(x0 = const DDB *) -> 1 if one of the rows that `metadata` has to have stands there twice
+//   x19 DDB *  x20 the next key
+.p2align 2
+dw_meta_twice:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, dw_meta_must
+1:  ldr x1, [x20], #8
+    mov x0, #0
+    cbz x1, 9f
+    mov x0, x19
+    bl dw_meta_row
+    cbz x0, 1b
+    mov x2, x0
+    mov x0, x19
+    ldr x1, [x20, #-8]
+    bl dw_meta_row_past
+    cbz x0, 1b
+    mov x0, #1
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_witness_row(x0 = const DDB *, x1 = STR *out: its value without the number at the end) -> DDB_ROW *, the row of `metadata` with the schema's number. 0 if there is none, or its number
+// isn't the file's
+.p2align 2
+dw_witness_row:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x1, dw_pk_witness
+    bl dw_meta_row
+    cbz x0, 9f
+    ldr x9, [x0, #DROW_VALS]
+    ldr x10, [x9, #(DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 8f
+    ldr x1, [x9, #(DV_SIZE + DV_PTR)]
+    ldr x2, [x9, #(DV_SIZE + DV_LEN)]
+    add x11, x1, x2
+    mov x12, #0                     // the number that it has
+    mov x13, #1
+3:  cbz x2, 8f
+    ldrb w9, [x11, #-1]
+    sub w9, w9, #'0'
+    cmp w9, #9
+    b.hi 4f
+    madd x12, x9, x13, x12
+    mov x10, #10
+    mul x13, x13, x10
+    sub x11, x11, #1
+    sub x2, x2, #1
+    b 3b
+4:  ldr w9, [x19, #DB_SCHEMA_COOKIE]
+    cmp x12, x9
+    b.ne 8f
+    stp x1, x2, [x20]
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_meta_mends(x0 = const DDB *) -> 1 if br puts a row of `metadata` right as it opens this database to write (mend.S)
+//   x19 DDB *  x20 the next key  [sp, #32] STR
+.p2align 2
+dw_meta_mends:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    add x1, sp, #32
+    bl dw_witness_row
+    cbz x0, 8f
+    ADDR x20, dw_meta_must
+1:  ldr x1, [x20], #8
+    cbz x1, 9f
+    mov x0, x19
+    bl dw_meta_row
+    cbnz x0, 1b
+8:  mov x1, #1
+9:  mov x0, x1
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dw_packed(x0 = DDB *) -> PAGER *: the same rows in a new file, in memory, and each index made of them. The schema's number is one higher, here and in `metadata`. 0 if that can't be done
+//   x19 DDB *  x20 PAGER *  x21 DDB_ROW *, the one with the schema's number  x22 its values as they were  [sp, #48] SBUF  [sp, #72] STR
+.p2align 2
+dw_packed:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    add x1, sp, #72
+    bl dw_witness_row
+    cbz x0, 8f
+    mov x21, x0
+    add x0, sp, #48                 // its value, with the next number at its end
+    mov x1, #160
+    bl SYM(doc_sb_init)
+    add x0, sp, #48
+    ldp x1, x2, [sp, #72]
+    bl SYM(doc_sb_put)
+    add x0, sp, #48
+    ldr w1, [x19, #DB_SCHEMA_COOKIE]
+    add x1, x1, #1
+    bl SYM(doc_sb_u64)
+    add x0, sp, #48
+    add x1, sp, #72
+    bl dw_sb_to_str
+    ldr x22, [x21, #DROW_VALS]
+    ldr x0, [x21, #DROW_NCOLS]
+    mov x9, #DV_SIZE
+    mul x0, x0, x9
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x1, x22
+    ldr x2, [x21, #DROW_NCOLS]
+    mov x9, #DV_SIZE
+    mul x2, x2, x9
+    bl dw_memcpy
+    ldp x9, x10, [sp, #72]
+    str x9, [x20, #(DV_SIZE + DV_PTR)]
+    str x10, [x20, #(DV_SIZE + DV_LEN)]
+    str x20, [x21, #DROW_VALS]
+    mov x0, #384                    // PAGER and DB
+    bl SYM(arena_alloc)
+    mov x20, x0
+    mov x0, x19
+    mov x1, #1
+    bl SYM(db_page)
+    cbz x0, 5f
+    ldr w3, [x0, #24]
+    rev w3, w3
+    mov x0, x19
+    mov x1, x20
+    add x2, x20, #128
+    mov x4, #0
+    bl dw_reindex_build_db
+    cmp x0, #0
+    csel x0, xzr, x0, ne
+    b.ne 5f
+    mov x0, x20
+    mov w1, #1
+    bl SYM(pager_write)
+    cbz x0, 5f
+    ldr w9, [x19, #DB_SCHEMA_COOKIE]
+    add w9, w9, #1
+    str w9, [x20, #(128 + DB_SCHEMA_COOKIE)]
+    rev w9, w9
+    str w9, [x0, #40]
+    ldr w10, [x20, #PG_FLAGS]
+    bic w10, w10, #(PGF_NO_COUNTER | PGF_MODIFIED)
+    str w10, [x20, #PG_FLAGS]
+    mov x0, x20
+5:  str x22, [x21, #DROW_VALS]
+    b 9f
+8:  mov x0, #0
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dw_hurt_shut(x0 = const DDB *) -> 1 if br can't open the database at all for its damaged tree: `metadata` or its index
+.p2align 2
+dw_hurt_shut:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldp x0, x1, [x19, #DDB_HURT_NAME]
+    ADDR x2, dw_hr_meta_key
+    bl dw_str_eq_c
+    cbnz x0, 9f
+    ldp x0, x1, [x19, #DDB_HURT_NAME]
+    ADDR x2, dw_pk_metadata
+    bl dw_str_eq_c
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_lost_ids(x0 = const DDB_ROW *, x1 = how many, x2 = the column to sort by, x3 = 1: only deleted issues) -> x0 = {key STR, id STR} *, in order; g_lost_n: how many. Column 0 has the id
+//   x19 row  x20 how many are left  x21 column  x22 deleted only  x23 the list  x24 how many are in it
+.p2align 2
+dw_lost_ids:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    add x0, x20, #1
+    lsl x0, x0, #5
+    bl SYM(arena_alloc)
+    mov x23, x0
+    mov x24, #0
+1:  cbz x20, 9f
+    ldr x10, [x19, #DROW_NCOLS]
+    cmp x10, x21
+    b.ls 8f
+    cbz x22, 2f
+    cmp x10, #7
+    b.ls 8f
+    ldr x9, [x19, #DROW_VALS]
+    ldr x10, [x9, #(7 * DV_SIZE + DV_TYPE)]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x0, x1, [x9, #(7 * DV_SIZE + DV_PTR)]
+    ADDR x2, dw_s_tombstone_w
+    bl dw_str_eq_c
+    cbz x0, 8f
+2:  ldr x9, [x19, #DROW_VALS]
+    ldr x10, [x9, #DV_TYPE]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 8f
+    mov x10, #DV_SIZE
+    madd x10, x21, x10, x9
+    ldr x11, [x10, #DV_TYPE]
+    cmp x11, #DB_VAL_TEXT
+    b.ne 8f
+    ldp x12, x13, [x10, #DV_PTR]    // the key
+    add x11, x23, x24, lsl #5       // where it goes
+3:  cmp x11, x23
+    b.ls 6f
+    ldp x14, x15, [x11, #-32]       // is the one in front larger?
+    mov x1, #0
+4:  cmp x1, x13
+    b.hs 45f
+    cmp x1, x15
+    b.hs 6f
+    ldrb w2, [x12, x1]
+    ldrb w3, [x14, x1]
+    add x1, x1, #1
+    cmp w2, w3
+    b.eq 4b
+    b.hi 6f
+    b 5f
+45: cmp x13, x15
+    b.hs 6f
+5:  ldp x14, x15, [x11, #-32]
+    stp x14, x15, [x11]
+    ldp x14, x15, [x11, #-16]
+    stp x14, x15, [x11, #16]
+    sub x11, x11, #32
+    b 3b
+6:  stp x12, x13, [x11]
+    ldp x12, x13, [x9, #DV_PTR]
+    stp x12, x13, [x11, #16]
+    add x24, x24, #1
+8:  add x19, x19, #DROW_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  ADDR x9, SYM(g_lost_n)
+    str x24, [x9]
+    mov x0, x23
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// dw_lost_has(x0 = const DDB_ROW *, x1 = how many, x2 = const STR *id) -> 1 if a row begins with this id
+.p2align 2
+dw_lost_has:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+1:  cbz x20, 8f
+    ldr x9, [x19, #DROW_VALS]
+    ldr x10, [x9, #DV_TYPE]
+    cmp x10, #DB_VAL_TEXT
+    b.ne 2f
+    ldr x10, [x9, #DV_LEN]
+    ldp x1, x2, [x21]
+    cmp x10, x2
+    b.ne 2f
+    ldr x0, [x9, #DV_PTR]
+    bl SYM(k_equal)
+    cbnz x0, 9f
+2:  add x19, x19, #DROW_SIZE
+    sub x20, x20, #1
+    b 1b
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dw_lost_say(x0 = VEC of STR, x1 = a text, x2 = const STR * or 0, x3 = a text or 0, x4 = const STR * or 0, x5 = a text or 0): these, one behind the other, are one more warning
+//   x19..x24 the six
+.p2align 2
+dw_lost_say:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    // [sp, #64..87] SBUF
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    mov x24, x5
+    add x0, sp, #64
+    mov x1, #640
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    mov x1, x20
+    bl SYM(doc_sb_put_c)
+    cbz x21, 1f
+    add x0, sp, #64
+    ldp x1, x2, [x21]
+    bl SYM(doc_sb_put)
+1:  cbz x22, 2f
+    add x0, sp, #64
+    mov x1, x22
+    bl SYM(doc_sb_put_c)
+2:  cbz x23, 3f
+    add x0, sp, #64
+    ldp x1, x2, [x23]
+    bl SYM(doc_sb_put)
+3:  cbz x24, 4f
+    add x0, sp, #64
+    mov x1, x24
+    bl SYM(doc_sb_put_c)
+4:  mov x0, x19
+    mov x1, #16
+    bl dw_vec_push
+    mov x1, x0
+    add x0, sp, #64
+    bl dw_sb_to_str
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dw_lost_words(x0 = REB_RES *, x1 = const STR *, the database's path): what didn't come along of the old database, because its table can't be read, in br's words (snapshot_unflushed_state in
+// its syncmod.rs, snapshot_auxiliary_history_tables in sqlite.rs). The check of the next report has them, too: g_repair_unkept
+//   x19 REB_RES *  x20 DDB *  x21 the list  x22 how many are left  x23 issues' rows  x24 how many  x25 the sentence's first part  x26 the deleted ones  x27 how many
+.p2align 2
+dw_lost_words:
+    sub sp, sp, #224
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    str x27, [sp, #80]
+    // [sp, #88] the path, [sp, #96..111] the engine's words, [sp, #112..127] to a look for one row, [sp, #128..151] SBUF, [sp, #152..167] STR
+    mov x19, x0
+    str x1, [sp, #88]
+    ADDR x9, SYM(g_lost_ddb)
+    ldr x20, [x9]
+    cbz x20, 99f
+    ldr x9, [x20, #DDB_HURT]
+    cbz x9, 99f
+    mov x21, #0
+1:  add x0, sp, #128
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #128
+    ADDR x1, dw_s_dbe
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #128
+    mov x1, x20
+    mov x2, x21
+    bl SYM(ddb_hurt_words)
+    add x0, sp, #128
+    add x1, sp, #96
+    add x1, x1, x21, lsl #4
+    bl dw_sb_to_str
+    add x21, x21, #1
+    cmp x21, #2
+    b.lo 1b
+
+    mov x0, x20
+    bl dw_hurt_shut
+    cbz x0, 2f
+    add x0, x19, #RBR_HIST_W_PTR
+    ADDR x1, dw_lw_shut_h
+    add x2, sp, #96
+    mov x3, #0
+    mov x4, #0
+    mov x5, #0
+    bl dw_lost_say
+    add x0, x19, #RBR_DIRTY_W_PTR
+    ADDR x1, dw_lw_shut_1
+    ldr x2, [sp, #88]
+    ADDR x3, dw_lw_shut_2
+    add x4, sp, #96
+    ADDR x5, dw_lw_shut_3
+    bl dw_lost_say
+    b 90f
+
+2:  ldp x0, x1, [x20, #DDB_HURT_NAME]
+    ADDR x2, dw_s_issues
+    bl dw_str_eq_c
+    cbnz x0, 40f
+    ldp x0, x1, [x20, #DDB_HURT_NAME]
+    ADDR x2, dw_s_dirty_issues
+    bl dw_str_eq_c
+    cbnz x0, 50f
+    ADDR x21, dw_only_tables
+3:  ldr x2, [x21], #8
+    cbz x2, 4f
+    ldp x0, x1, [x20, #DDB_HURT_NAME]
+    bl dw_str_eq_c
+    cbz x0, 3b
+    add x0, x19, #RBR_HIST_W_PTR
+    ADDR x1, dw_s_empty
+    add x2, x20, #DDB_HURT_NAME
+    ADDR x3, dw_lw_hist
+    add x4, sp, #96
+    ADDR x5, dw_lw_close
+    bl dw_lost_say
+    b 90f
+4:  ADDR x21, dw_lw_relations
+5:  ldr x2, [x21], #8
+    cbz x2, 99f                     // nobody asks for the others
+    ldp x0, x1, [x20, #DDB_HURT_NAME]
+    bl dw_str_eq_c
+    cbz x0, 5b
+
+    // labels, dependencies, comments: for each deleted issue, then for each unsaved one
+    mov x0, x20
+    ADDR x1, dw_s_issues
+    mov x2, #6
+    bl dw_find_ddb_table
+    cbz x0, 99f
+    ldp x23, x24, [x0, #DTBL_ROWS]
+    mov x0, x23
+    mov x1, x24
+    mov x2, #0
+    mov x3, #1
+    bl dw_lost_ids
+    mov x21, x0
+    mov x26, x0
+    ADDR x9, SYM(g_lost_n)
+    ldr x22, [x9]
+    mov x27, x22
+    ADDR x25, dw_lw_tomb
+6:  cbz x22, 7f
+    mov x0, x20
+    add x1, x21, #16
+    bl SYM(ddb_unread)
+    cbz x0, 61f
+    add x0, sp, #128                // "labels (..."
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #128
+    ADDR x1, dw_lw_part_1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #128
+    ldp x1, x2, [x20, #DDB_HURT_NAME]
+    bl SYM(doc_sb_put)
+    add x0, sp, #128
+    ADDR x1, dw_lw_open
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #128
+    ldp x1, x2, [sp, #96]
+    bl SYM(doc_sb_put)
+    add x0, sp, #128
+    add x1, sp, #152
+    bl dw_sb_to_str
+    add x0, x19, #RBR_DIRTY_W_PTR
+    mov x1, x25
+    add x2, x21, #16
+    mov x3, #0
+    add x4, sp, #152
+    ADDR x5, dw_lw_part_2
+    bl dw_lost_say
+61: add x21, x21, #32
+    sub x22, x22, #1
+    b 6b
+7:  ADDR x9, dw_lw_dirty
+    cmp x25, x9
+    b.eq 90f
+    mov x25, x9
+    mov x0, x20
+    ADDR x1, dw_s_dirty_issues
+    mov x2, #12
+    bl dw_find_ddb_table
+    cbz x0, 90f
+    ldp x0, x1, [x0, #DTBL_ROWS]
+    mov x2, #1
+    mov x3, #0
+    bl dw_lost_ids
+    mov x21, x0
+    ADDR x9, SYM(g_lost_n)
+    ldr x10, [x9]
+    mov x22, #0                     // without those that were named above, and those that have no row
+    mov x11, #0
+8:  cmp x11, x10
+    b.hs 6b
+    stp x10, x11, [sp, #168]
+    lsl x9, x11, #5
+    add x2, x21, x9
+    add x2, x2, #16
+    str x2, [sp, #184]
+    mov x0, x23
+    mov x1, x24
+    bl dw_lost_has
+    cbz x0, 82f
+    mov x12, #0
+81: cmp x12, x27
+    b.hs 83f
+    add x9, x26, x12, lsl #5
+    add x12, x12, #1
+    str x12, [sp, #192]
+    ldp x0, x2, [x9, #16]
+    ldr x10, [sp, #184]
+    ldp x1, x3, [x10]
+    cmp x2, x3
+    b.ne 81b
+    bl SYM(k_equal)
+    ldr x12, [sp, #192]
+    cbz x0, 81b
+    b 82f
+83: ldr x9, [sp, #184]
+    ldp x9, x10, [x9]
+    add x11, x21, x22, lsl #5
+    stp x9, x10, [x11, #16]
+    add x22, x22, #1
+82: ldp x10, x11, [sp, #168]
+    add x11, x11, #1
+    b 8b
+
+40: add x0, x19, #RBR_DIRTY_W_PTR   // the table of the issues
+    ADDR x1, dw_lw_ids_1
+    add x2, sp, #96
+    ADDR x3, dw_lw_ids_2
+    mov x4, #0
+    mov x5, #0
+    bl dw_lost_say
+    mov x0, x20
+    ADDR x1, dw_s_dirty_issues
+    mov x2, #12
+    bl dw_find_ddb_table
+    cbz x0, 90f
+    ldp x0, x1, [x0, #DTBL_ROWS]
+    mov x2, #1
+    mov x3, #0
+    bl dw_lost_ids
+    mov x21, x0
+    ADDR x9, SYM(g_lost_n)
+    ldr x22, [x9]
+    mov x0, x20
+    ADDR x1, dw_lw_by_id
+    bl SYM(ddb_index_of)
+    cbz x0, 90f
+    ldp x23, x24, [x0, #DIDX_ROWS]
+41: cbz x22, 90f
+    mov x0, x23
+    mov x1, x24
+    add x2, x21, #16
+    bl dw_lost_has
+    cbz x0, 42f
+    add x0, x19, #RBR_DIRTY_W_PTR
+    ADDR x1, dw_lw_dirty
+    add x2, x21, #16
+    ADDR x3, dw_lw_one_1
+    add x4, sp, #112
+    ADDR x5, dw_lw_one_2
+    bl dw_lost_say
+42: add x21, x21, #32
+    sub x22, x22, #1
+    b 41b
+
+50: ldr x9, [x20, #DDB_HURT]        // the list of the unsaved ones: an index that has nothing leads to no page of it
+    cmp x9, #2
+    b.eq 51f
+    mov x0, x20
+    ADDR x1, dw_lw_by_date
+    bl SYM(ddb_index_of)
+    cbz x0, 51f
+    ldr x9, [x0, #(DIDX_ROWS + 8)]
+    cbz x9, 99f
+51: add x0, x19, #RBR_DIRTY_W_PTR
+    ADDR x1, dw_lw_marks
+    add x2, sp, #96
+    ADDR x3, dw_lw_ids_2
+    mov x4, #0
+    mov x5, #0
+    bl dw_lost_say
+
+90: ldr x9, [x19, #RBR_DIRTY_W_LEN]
+    ldr x10, [x19, #RBR_HIST_W_LEN]
+    orr x9, x9, x10
+    cbz x9, 99f
+    add x0, sp, #128
+    mov x1, #1024
+    bl SYM(doc_sb_init)
+    add x0, sp, #128
+    ADDR x1, dw_lw_det_1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #128
+    ldp x1, x2, [x19, #RBR_DIRTY_W_PTR]
+    bl SYM(doc_sb_jstr_arr)
+    add x0, sp, #128
+    ADDR x1, dw_lw_det_2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #128
+    ldp x1, x2, [x19, #RBR_HIST_W_PTR]
+    bl SYM(doc_sb_jstr_arr)
+    ADDR x9, SYM(g_repair_unkept)
+    ADDR x10, dw_lw_check
+    mov x11, #dw_lw_check_len
+    stp x10, x11, [x9]
+    add x0, sp, #128
+    add x1, x9, #16
+    bl dw_sb_to_str
+99: ldr x27, [sp, #80]
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #224
+    ret
+
+// What a repair couldn't take along: STR, the check's words, STR, its details. The old database as it was taken along. What dw_lost_ids counted
+BSS_SYM(g_repair_unkept, 32, 3)
+BSS_SYM(g_lost_ddb, 8, 3)
+BSS_SYM(g_lost_n, 8, 3)
+
+// dw_lost_text(x0 = const REB_RES *, x1 = 1 if br is quiet): these warnings on standard error
+//   x19 STR *  x20 how many are left  x21 quiet  x22 REB_RES *  x23 the words in front
+.p2align 2
+dw_lost_text:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #56..79] SBUF
+    mov x21, x1
+    mov x22, x0
+    ldp x19, x20, [x22, #RBR_HIST_W_PTR]
+    ADDR x23, dw_lw_say_h
+1:  cbz x20, 2f
+    add x0, sp, #56
+    mov x1, #640
+    bl SYM(doc_sb_init)
+    add x0, sp, #56
+    mov x1, x23
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #56
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_put)
+    ldp x0, x1, [sp, #(56 + WV_PTR)]
+    mov x2, #0
+    mov x3, x21
+    bl dw_warn_str
+    add x19, x19, #16
+    sub x20, x20, #1
+    b 1b
+2:  ADDR x9, dw_lw_say_d
+    cmp x23, x9
+    b.eq 9f
+    mov x23, x9
+    ldp x19, x20, [x22, #RBR_DIRTY_W_PTR]
+    b 1b
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dw_vacuum_live(x0 = REPAIR_SESS *, x1 = DW_PREP *, x2 = EARLY_ST *): br's VACUUM for a damaged page. If the tree is an index, the file is made anew of its own rows, and the old one goes to
+// .br_recovery with its side files. A table that can't be read stops br's, and nothing changes. What is done, and that it was tried, stands in the run's actions
+//   x19 sess  x20 prep  x21 es  x22 PAGER *  [sp, #48] DVEC, the files  [sp, #72] when it began  [sp, #80] what was there  [sp, #88] DDB *
+.p2align 2
+dw_vacuum_live:
+    stp x29, x30, [sp, #-96]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, #0
+    str xzr, [sp, #88]
+    ldr x0, [x20, #(DWP_SU + SU_DB)]
+    add x1, sp, #88
+    bl dw_walk_old
+    cbnz x0, 9f
+    ldr x0, [sp, #88]
+    cbz x0, 9f
+    ldr x9, [x0, #DDB_HURT]
+    cbz x9, 9f
+    ldr x9, [x0, #DDB_HURT_INDEX]
+    cbz x9, 1f
+    bl dw_hurt_shut
+    cbnz x0, 1f
+    ldr x0, [sp, #88]
+    bl dw_packed
+    cbz x0, 9f
+    mov x22, x0
+1:  add x0, x20, #(DWP_SU + SU_DB)
+    add x1, sp, #48
+    bl dw_collect_family_paths
+    mov x0, x19
+    ADDR x1, dw_fx_vacuum
+    bl dw_session_set_fixer
+    ldr x0, [sp, #(48 + WV_LEN)]
+    mov x9, #LP_SIZE
+    mul x0, x0, x9
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    str x0, [sp, #80]
+    mov x3, x0
+    mov x0, x19
+    ldp x1, x2, [sp, #(48 + WV_PTR)]
+    add x4, sp, #72
+    bl dw_record_legacy_begin
+    cbnz x0, 9f                     // nothing is done that can't be undone
+    cbz x22, 2f
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_VACUUM
+    stp x10, xzr, [x9]
+    mov x0, x22
+    add x1, x20, #DWP_SU
+    mov x2, #0
+    bl SYM(pager_commit)
+    cbnz x0, 2f
+    mov x9, #1
+    str x9, [x21, #ES_LOC_VAC]
+2:  mov x0, x19
+    ldr x1, [sp, #80]
+    ldr x2, [sp, #(48 + WV_LEN)]
+    ldr x3, [sp, #72]
+    mov x4, #0
+    bl dw_record_legacy_finish
+9:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #96
+    ret
+
+// dw_hurt_rebuilds(x0 = REPAIR_RPT *) -> 1: the database has one damaged tree, and a repair makes it anew. 0: no tree is damaged. NOT_MINE: what br does then isn't here.
+//   x19 the report  x20 DDB *
+.p2align 2
+dw_hurt_rebuilds:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x9, SYM(g_repair_ddb)
+    ldr x20, [x9]
+    mov x0, #0
+    cbz x20, 9f
+    mov x0, x20
+    bl dw_meta_twice
+    cbnz x0, 8f
+    ldr x9, [x20, #DDB_HURT]
+    cbz x9, 9f
+    ldr x9, [x20, #DDB_HURT_UNSURE]
+    cbnz x9, 8f
+    ldr x9, [x20, #DDB_SAYS]        // sqlite_sequence
+    cbnz x9, 8f
+    mov x0, x19                     // what would be mended in the damaged file first
+    bl dw_report_has_blocked_cache_rebuild
+    cbnz x0, 8f
+    mov x0, x19
+    bl dw_report_has_partial_index_warn
+    cbnz x0, 8f
+    mov x0, x20
+    bl dw_hurt_shut
+    cbnz x0, 3f
+    mov x0, x20                     // br opens it, and the copy that it keeps has what it mends then
+    bl dw_meta_mends
+    cbnz x0, 8f
+    ldr x9, [x20, #DDB_HURT_INDEX]
+    cbz x9, 3f
+    mov x0, x20                     // whether it can be done is known before anything begins
+    bl dw_packed
+    cbz x0, 8f
+3:  mov x0, #1
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_report_page_corrupt(x0=REPAIR_RPT* rpt) -> 1 if an integrity check ends with an error that br makes the file anew for, by VACUUM, before anything else. Else 0
+//   x19, x20 the checks that are left  x21, x22 the words
+.p2align 2
+dw_report_page_corrupt:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ldp x19, x20, [x0, #RR_CHECKS_PTR]
+1:  cbz x20, 9f
+    ldr x9, [x19, #CHK_STATUS]
+    cmp x9, #2
+    b.ne 3f
+    ldp x0, x1, [x19, #CHK_NAME_P]
+    ADDR x2, dw_chk_sq_int
+    bl dw_str_eq_c
+    cbnz x0, 2f
+    ldp x0, x1, [x19, #CHK_NAME_P]
+    ADDR x2, dw_chk_sq3_int
+    bl dw_str_eq_c
+    cbz x0, 3f
+2:  ldp x21, x22, [x19, #CHK_MSG_P]
+    cbz x21, 3f
+    mov x0, x21
+    mov x1, x22
+    ADDR x2, dw_s_free_space_lc
+    bl dw_str_contains_ci_c
+    cbnz x0, 8f
+    mov x0, x21
+    mov x1, x22
+    ADDR x2, dw_s_malformed_lc
+    bl dw_str_contains_ci_c
+    cbnz x0, 8f
+    mov x0, x21
+    mov x1, x22
+    ADDR x2, dw_s_disk_img_lc
+    bl dw_str_contains_ci_c
+    cbnz x0, 8f
+3:  add x19, x19, #CHK_SIZE
+    sub x20, x20, #1
+    b 1b
+8:  mov x0, #1
+    b 99f
+9:  mov x0, #0
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// dw_vacuum_dry(x0=REPAIR_SESS* sess, x1=DW_PREP* prep): what br says of its VACUUM with --dry-run: the files that it would change. Nothing else happens
+//   x19 sess  [sp, #32] DVEC, the files  [sp, #56] when it began
+.p2align 2
+dw_vacuum_dry:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    add x0, x1, #(DWP_SU + SU_DB)
+    add x1, sp, #32
+    bl dw_collect_family_paths
+    mov x0, x19
+    ADDR x1, dw_fx_vacuum
+    bl dw_session_set_fixer
+    ldr x0, [sp, #(32 + WV_LEN)]
+    mov x9, #LP_SIZE
+    mul x0, x0, x9
+    add x0, x0, #16
+    bl SYM(arena_alloc)
+    mov x3, x0
+    mov x0, x19
+    ldp x1, x2, [sp, #(32 + WV_PTR)]
+    add x4, sp, #56
+    bl dw_record_legacy_begin
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// dw_report_has_unported_fixer_warn(x0=REPAIR_RPT* rpt, x1=LINE* line, x2=unsafe_auto_fix, x3=dry_run) -> 1 or 0
+// Guards before any lock/session creation: returns 1 if an exotic unported fixer would fire.
+.p2align 2
+dw_report_has_unported_fixer_warn:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x22, x3
     mov x19, x0                     // rpt
     mov x20, x1                     // line
     mov x21, x2                     // unsafe_auto_fix
@@ -12668,7 +14054,14 @@ dw_report_has_unported_fixer_warn:
     cbz x0, 9f
     ldr x9, [x0, #CHK_STATUS]
     cbz x9, 9f
-    ldp x0, x1, [x0, #CHK_MSG_P]
+    cmp x9, #2
+    b.ne 6f
+    mov x0, x19
+    bl dw_report_page_corrupt
+    cbz x0, 9f
+    cbnz x22, 9f                    // dw_vacuum_dry says it
+    b 7f
+6:  ldp x0, x1, [x0, #CHK_MSG_P]
     cbz x0, 9f
     mov x21, x0
     mov x19, x1
@@ -12697,7 +14090,7 @@ dw_report_has_unported_fixer_warn:
 9:  mov x0, #0
     b 99f
 8:  mov x0, #1
-99: ldr x21, [sp, #32]
+99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -13319,6 +14712,17 @@ dw_fix_export_hash_cache:
     mov x0, x19
     ADDR x1, dw_fx_ehc
     bl dw_session_set_fixer
+    mov x0, x19
+    add x1, x20, #(DWP_SU + SU_DB)
+    bl dw_refused
+    cbz x0, 9f
+    ADDR x0, dw_s_no_ehc
+    ADDR x1, dw_s_no_empty
+    mov x2, x1
+    mov x3, x22
+    bl dw_refusal_warn
+    b 90f
+9:
 
     ldr x9, [x19, #RS_DRY_RUN]
     cbz x9, 10f
@@ -13345,7 +14749,7 @@ dw_fix_export_hash_cache:
     // Snapshot matching metadata rows via ddb_open_walk
     ldr x0, [x20, #(DWP_SU + SU_DB)]
     add x1, sp, #968
-    bl SYM(ddb_open_walk)
+    bl dw_walk_old
     ldr x23, [sp, #968]
     cbz x23, 90f
 
@@ -13756,7 +15160,7 @@ dw_fix_jsonl_trailing_newline:
     add x0, x20, #RR_SELJL_P
     add x1, x19, #RS_REPO_P
     bl dw_path_inside_repo
-    cbz x0, 90f
+    cbz x0, 80f
 
     mov x0, x19
     ADDR x1, dw_fx_jl_eof
@@ -13784,6 +15188,10 @@ dw_fix_jsonl_trailing_newline:
     bl dw_info_str
     mov x0, #1
     b 99f
+80: ADDR x0, dw_s_out_eof
+    add x1, x20, #RR_SELJL_P
+    mov x2, x21
+    bl dw_outside_warn
 90: mov x0, #0
 99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -13829,7 +15237,7 @@ dw_fix_jsonl_bom:
     add x0, x20, #RR_SELJL_P
     add x1, x19, #RS_REPO_P
     bl dw_path_inside_repo
-    cbz x0, 90f
+    cbz x0, 80f
 
     mov x0, x19
     ADDR x1, dw_fx_jl_bom
@@ -13858,6 +15266,10 @@ dw_fix_jsonl_bom:
     bl dw_info_str
     mov x0, #1
     b 99f
+80: ADDR x0, dw_s_out_bom
+    add x1, x20, #RR_SELJL_P
+    mov x2, x21
+    bl dw_outside_warn
 90: mov x0, #0
 99: ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
@@ -13911,7 +15323,7 @@ dw_fix_jsonl_crlf:
 2:  add x0, x20, #RR_SELJL_P
     add x1, x19, #RS_REPO_P
     bl dw_path_inside_repo
-    cbz x0, 90f
+    cbz x0, 80f
 
     add x0, x23, #1
     bl SYM(arena_alloc)
@@ -13966,6 +15378,10 @@ dw_fix_jsonl_crlf:
     bl dw_info_str
     mov x0, #1
     b 99f
+80: ADDR x0, dw_s_out_crlf
+    add x1, x20, #RR_SELJL_P
+    mov x2, x21
+    bl dw_outside_warn
 90: mov x0, #0
 99: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -14095,7 +15511,7 @@ dw_fix_jsonl_world_writable:
     add x0, x20, #RR_SELJL_P
     add x1, x19, #RS_REPO_P
     bl dw_path_inside_repo
-    cbz x0, 90f
+    cbz x0, 80f
 
     bic w23, w22, #0002
     mov x0, x19
@@ -14141,6 +15557,10 @@ dw_fix_jsonl_world_writable:
     bl dw_info_str
     mov x0, #1
     b 99f
+80: ADDR x0, dw_s_out_ww
+    add x1, x20, #RR_SELJL_P
+    mov x2, x21
+    bl dw_outside_warn
 90: mov x0, #0
 99: ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -14238,6 +15658,25 @@ dw_fix_config_yaml_secrets:
     add sp, sp, #(128 + STAT_STRUCT)
     ret
 
+// dw_io_refusal(x0=-errno): g_dw_refusal = "I/O error: .. (os error N)"
+dw_io_refusal:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp xzr, xzr, [sp, #40]
+    add x1, sp, #40
+    bl SYM(error_os)
+    ADDR x0, dw_s_io_err
+    add x1, sp, #16
+    bl dw_sb_begin_c
+    add x0, sp, #16
+    ldp x1, x2, [sp, #40]
+    bl SYM(doc_sb_put)
+    ldp x9, x10, [sp, #(16 + WV_PTR)]
+    ADDR x11, SYM(g_dw_refusal)
+    stp x9, x10, [x11]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ---- Early Fixer 12: permissions.db_sidecars ----
 dw_fix_db_sidecar_modes:
     sub sp, sp, #(144 + STAT_STRUCT)
@@ -14280,20 +15719,73 @@ dw_fix_db_sidecar_modes:
     and w10, w22, #S_IFMT
     cmp w10, #S_IFREG
     b.ne 7f
-    tst w22, #0077
-    b.eq 7f
+    and w0, w22, #07777
+    ldr w1, [x9, #STAT_GID_OFF]
+    ldr x2, [x20]
+    bl SYM(ddb_sidecar_mode_admitted)
+    cbnz x0, 7f
     bic w23, w22, #0077
     mov x0, x19
     ADDR x1, dw_fx_db_sc_mode
     bl dw_session_set_fixer
     mov x0, x19
     add x1, sp, #80
+    bl dw_refused
+    cbz x0, 13f
+    ADDR x0, dw_s_no_chmod
+    ldr x1, [sp, #80]
+    ADDR x2, dw_s_colon_sp
+    mov x3, x21
+    bl dw_refusal_warn
+    b 7f
+13:
+    mov x0, x19
+    add x1, sp, #80
     mov x2, #MUT_CHMOD
     mov w3, w23
     mov x4, #0
     bl dw_mutate_file
-    tbnz x0, #63, 7f
-    mov x24, #1
+    tbz x0, #63, 14f
+    bl dw_io_refusal
+    ADDR x0, dw_s_no_chmod
+    ldr x1, [sp, #80]
+    ADDR x2, dw_s_colon_sp
+    mov x3, x21
+    bl dw_refusal_warn
+    b 7f
+14: // In a dry run nothing has changed, and some file systems keep their own mode: that is no repair
+    ldr x0, [sp, #80]
+    add x1, sp, #144
+    bl dw_lstat
+    tbnz x0, #63, 15f
+    add x9, sp, #144
+    DW_LOAD_MODE w10, x9
+    tst w10, #0077
+    b.eq 15f
+    and w10, w10, #07777
+    str x10, [sp, #72]
+    ADDR x0, dw_s_still1
+    add x1, sp, #96
+    bl dw_sb_begin_c
+    add x0, sp, #96
+    ldp x1, x2, [sp, #80]
+    bl SYM(doc_sb_put)
+    add x0, sp, #96
+    ADDR x1, dw_s_still2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldr x1, [sp, #72]
+    mov x2, #4
+    bl SYM(doc_sb_octal)
+    add x0, sp, #96
+    ADDR x1, dw_s_still3
+    bl SYM(doc_sb_put_c)
+    ldp x0, x1, [sp, #(96 + WV_PTR)]
+    and x2, x21, #1
+    ubfx x3, x21, #1, #1
+    bl dw_warn_str
+    b 7f
+15: mov x24, #1
     add x0, sp, #96
     mov x1, #192
     bl SYM(doc_sb_init)
@@ -14704,6 +16196,17 @@ dw_fix_orphan_table:
 1:  mov x0, x19
     ldr x1, [x22, #8]               // fixer_id
     bl dw_session_set_fixer
+    mov x0, x19
+    add x1, x20, #(DWP_SU + SU_DB)
+    bl dw_refused
+    cbz x0, 9f
+    ADDR x0, dw_s_no_orp1
+    ldr x1, [x22, #16]              // tbl_name
+    ADDR x2, dw_s_no_orp2
+    ldr x3, [sp, #856]              // flags
+    bl dw_refusal_warn
+    b 90f
+9:
 
     ldr x9, [x19, #RS_DRY_RUN]
     cbz x9, 10f
@@ -14799,15 +16302,10 @@ dw_fix_orphan_table:
     add x3, sp, #128
     bl dw_val_text
     cbz x0, 15f
-    ldp x9, x10, [sp, #128]
-    cmp x10, #9
-    b.lo 14f
-    mov x0, x9
-    ADDR x1, dw_s_ext_pfx
-    mov x2, #9
-    bl SYM(k_equal)
-    cbnz x0, 16f                    // external:* -> NOT orphan!
-14: mov x0, x26
+    ldp x0, x1, [sp, #128]
+    bl SYM(id_like_external)        // br asks with LIKE, which knows no capitals
+    cbnz x0, 16f
+    mov x0, x26
     mov x1, x27
     ldp x2, x3, [sp, #128]
     bl dw_sorted_has_str
@@ -15800,8 +17298,15 @@ dw_jsonl_rebuild_db_verified:
     str x1, [sp, #32]
     ldp x19, x20, [x0, #RR_CHECKS_PTR]
     ldr x9, [x0, #RR_OK]
+    ADDR x10, SYM(g_repair_unkept)
+    ldr x10, [x10, #16]
+    orr x9, x9, x10
     cbz x9, 9f
 1:  cbz x20, 8f
+    ldp x0, x1, [x19, #CHK_NAME_P]
+    ADDR x2, dw_lw_name
+    bl dw_str_eq_c
+    cbnz x0, 2f
     ldp x0, x1, [x19, #CHK_NAME_P]
     ADDR x2, dw_chk_nodb
     bl dw_str_eq_c
@@ -15810,7 +17315,7 @@ dw_jsonl_rebuild_db_verified:
     ldr x1, [sp, #32]
     bl dw_check_fails
     cbnz x0, 9f
-    add x19, x19, #CHK_SIZE
+2:  add x19, x19, #CHK_SIZE
     sub x20, x20, #1
     b 1b
 8:  mov x0, #1
@@ -15879,8 +17384,21 @@ dw_failed_marker:
     add x0, sp, #104
     mov x1, #4096
     bl SYM(doc_sb_init)
-    add x0, sp, #104
+    mov x0, x22
+    ldr x1, [x21, #RBR_KEPT]
+    bl dw_jsonl_rebuild_db_verified
+    mov x24, x0
+    mov x0, #1
+    mov x1, x21
+    bl dw_verified
     ADDR x1, dw_s_mk_1
+    ADDR x9, dw_s_mk_1t
+    ADDR x10, dw_s_mk_1f
+    cmp x24, #0
+    csel x9, x9, x10, ne
+    cmp x0, #0
+    csel x1, x1, x9, ne
+    add x0, sp, #104
     bl SYM(doc_sb_put_c)
     add x0, sp, #72
     bl SYM(sys_clock)
@@ -16012,9 +17530,20 @@ dw_failed_marker:
     add sp, sp, #MK_FRAME
     ret
 
-// dw_fail_words(x0 = const STR *: from dw_failed_marker, x1 = 1 if it couldn't be written, x2 = STR *out): why the repair doesn't count as done
+// dw_verified(x0 = 1 if the new database passed its checks, x1 = const REB_RES *) -> 1 if it did, and everything came along
+.p2align 2
+dw_verified:
+    ldr x9, [x1, #RBR_DIRTY_W_LEN]
+    ldr x10, [x1, #RBR_HIST_W_LEN]
+    orr x9, x9, x10
+    cmp x9, #0
+    csel x0, x0, xzr, eq
+    ret
+
+// dw_fail_words(x0 = const STR *: from dw_failed_marker, x1 = 1 if it couldn't be written, x2 = STR *out, x3 = 1 if the database passed, and something didn't come along): why the
+// repair doesn't count as done
 dw_fail_words:
-    stp x29, x30, [sp, #-64]!
+    stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
@@ -16022,11 +17551,21 @@ dw_fail_words:
     mov x19, x0
     mov x20, x1
     mov x21, x2
+    str x3, [sp, #64]
     add x0, sp, #40
     mov x1, #512
     bl SYM(doc_sb_init)
-    add x0, sp, #40
+    ldr x9, [sp, #64]
     ADDR x1, dw_s_txt_rec_fail
+    ADDR x10, dw_s_txt_rec_lost
+    ADDR x11, dw_s_txt_rec_both
+    ADDR x12, SYM(g_repair_unkept)
+    ldr x12, [x12, #16]
+    cmp x12, #0
+    csel x1, x1, x11, eq
+    cmp x9, #0
+    csel x1, x1, x10, eq
+    add x0, sp, #40
     bl SYM(doc_sb_put_c)
     cbnz x20, 1f
     add x0, sp, #40
@@ -16044,7 +17583,7 @@ dw_fail_words:
     bl dw_sb_to_str
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
+    ldp x29, x30, [sp], #80
     ret
 
 // ---- JSONL rebuild core ----
@@ -16061,10 +17600,12 @@ dw_only_here:
     str xzr, [sp, #48]
     ldr x0, [x0, #(DWP_SU + SU_DB)]
     add x1, sp, #48
-    bl SYM(ddb_open_walk)
+    bl dw_walk_old
     cbnz x0, 8f
     ldr x19, [sp, #48]
     cbz x19, 8f
+    ldr x9, [x19, #DDB_HURT]
+    cbnz x9, 8f
     ADDR x20, dw_only_tables
 1:  ldr x21, [x20], #8
     cbz x21, 3f
@@ -16146,10 +17687,27 @@ dw_build_kept:
     str xzr, [sp, #96]
     ldr x0, [x19, #(DWP_SU + SU_DB)]
     add x1, sp, #96
-    bl SYM(ddb_open_walk)
+    bl dw_walk_old
     cbnz x0, 8f
     ldr x9, [sp, #96]
+    ADDR x10, SYM(g_lost_ddb)
+    str x9, [x10]
     cbz x9, 8f
+    ldr x10, [x9, #DDB_HURT]
+    cbz x10, 1f
+    mov x0, x9
+    bl dw_hurt_shut
+    cbnz x0, 2f                     // br can't open it: only the file's issues
+    ldr x9, [sp, #96]
+    ADDR x10, SYM(g_unread_ddb)
+    str x9, [x10]
+    ADDR x10, SYM(g_unread_root)
+    ldr x11, [x9, #DDB_HURT_ROOT]
+    ldr x12, [x9, #DDB_HURT_INDEX]
+    cmp x12, #0
+    csel x11, x11, xzr, eq
+    str x11, [x10]
+1:  ldr x9, [sp, #96]
     str x9, [x24, #IMA_OLD_DB]
     str x21, [x24, #IMA_JSONL]
     str x20, [x24, #IMA_JSONL_PATH]
@@ -16165,6 +17723,8 @@ dw_build_kept:
     str x9, [x24, #IMA_SETUP]
     mov x0, x24
     bl SYM(import_build_kept)
+    ADDR x10, SYM(g_unread_root)
+    str xzr, [x10]
     cbz x0, 9f
     mov x0, x19                     // it is refused for something that isn't read. If nothing is to be kept, that is no matter
     bl dw_only_here
@@ -16324,6 +17884,28 @@ dw_kept_json:
     b 1b
 3:  mov x0, x19
     ldr x1, [sp, #56]
+    bl SYM(doc_sb_put_c)
+    add x21, x20, #RBR_HIST_W_PTR   // the reader's order
+    add x22, x20, #RBR_DIRTY_W_PTR
+    ADDR x23, dw_s_kj_6
+    ldr x9, [sp, #56]
+    ADDR x10, dw_s_kj_5
+    cmp x9, x10
+    b.eq 4f
+    add x21, x20, #RBR_DIRTY_W_PTR
+    add x22, x20, #RBR_HIST_W_PTR
+    ADDR x23, dw_s_kj_6m
+4:  mov x0, x19
+    ldp x1, x2, [x21]
+    bl SYM(doc_sb_jstr_arr)
+    mov x0, x19
+    mov x1, x23
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldp x1, x2, [x22]
+    bl SYM(doc_sb_jstr_arr)
+    mov x0, x19
+    ADDR x1, dw_s_raj_vbak
     bl SYM(doc_sb_put_c)
     mov x0, x19
     ldp x1, x2, [x20, #RBR_VBAK_PTR]
@@ -16712,6 +18294,8 @@ dw_repair_database_from_jsonl:
     ldr x3, [sp, #192]
     add x4, sp, #184
     bl dw_record_legacy_begin
+    cmp x0, #2
+    b.eq 91f
     cmp x0, #1
     b.ne 3f
     // Dry-run skipped JSONL rebuild!
@@ -16762,6 +18346,8 @@ dw_repair_database_from_jsonl:
     ldr x10, [x22, #RBR_KEPT]
     ldr x9, [x10, #IR_CREATED]
     str x9, [x22, #RBR_IMPORTED]
+    ldr x9, [x10, #IR_ORPHANS]
+    str x9, [x22, #RBR_FK_CLEAN]
     ldr x9, [x10, #IR_SKIPPED]
     str x9, [x22, #RBR_SKIPPED]
     mov x0, x22
@@ -16788,6 +18374,21 @@ dw_repair_database_from_jsonl:
     mov x0, #2
     b 99f
 
+91: ADDR x0, dw_s_imp_failed        // nothing there is changed
+    add x1, sp, #160
+    bl dw_sb_begin_c
+    add x0, sp, #160
+    ADDR x9, SYM(g_dw_refusal)
+    ldp x1, x2, [x9]
+    bl SYM(doc_sb_put)
+    add x0, sp, #160
+    ADDR x1, dw_s_src_tail
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #160
+    mov x1, x23
+    bl dw_sb_to_str
+    mov x0, #2
+    b 99f
 92: mov x1, x23
     bl SYM(error_os)
     mov x0, #2
@@ -16976,6 +18577,9 @@ dw_run_repair_live:
     cbnz x0, 97f
 
 2:  // Initial pre-lock report collection (0 disk side effects!)
+    mov x9, #1
+    ADDR x10, SYM(g_repair_hurt)
+    str x9, [x10]
     ldr x0, [sp, #1072]
     mov x1, x20
     mov x2, #0
@@ -16991,7 +18595,20 @@ dw_run_repair_live:
     cbz x10, 97f
 22:
 
+    mov x0, x23                     // a tracker's folder named _beads: br refuses every step there, each in its own words
+    add x1, x22, #(DWP_SU + SU_DIR)
+    bl dw_refused
+    cbnz x0, 97f
+
     // Guard unported exotic fixers BEFORE locking or creating .doctor/runs/
+    add x0, sp, #96
+    bl dw_hurt_rebuilds
+    ubfx x3, x19, #2, #1
+    cbnz x3, 221f                   // --dry-run only says what it would do
+    tbnz x0, #63, 97f
+    mov x3, x0
+221:
+    str x3, [sp, #1120]
     add x0, sp, #96
     mov x1, x21
     ldr x2, [sp, #1112]
@@ -17742,7 +19359,21 @@ dw_run_repair_live:
     add x2, sp, #640
     bl dw_repair_partial_indexes
 
-43: add x0, sp, #640
+43: add x0, sp, #96
+    bl dw_report_page_corrupt
+    cbz x0, 431f
+    mov x0, x21
+    ADDR x1, dw_fm_page_mal
+    bl dw_filter_allows
+    cbz x0, 431f
+    add x0, sp, #384
+    mov x1, x22
+    tbnz x19, #2, 430f
+    add x2, sp, #640
+    bl dw_vacuum_live
+    b 431f
+430: bl dw_vacuum_dry
+431: add x0, sp, #640
     bl dw_es_any_local
     cbz x0, 50f
     ldr x0, [sp, #1072]
@@ -18017,7 +19648,10 @@ dw_run_repair_live:
     bl dw_error_config_keep_stdout
     b 99f
 
-60: // Re-collect post_repair report
+60: add x0, sp, #864
+    add x1, x22, #(DWP_SU + SU_DB)
+    bl dw_lost_words
+    // Re-collect post_repair report
     ldr x0, [sp, #1072]
     mov x1, x20
     ldr x2, [sp, #1080]
@@ -18028,6 +19662,8 @@ dw_run_repair_live:
     ldr x1, [sp, #(864 + RBR_KEPT)]
     bl dw_jsonl_rebuild_db_verified
     str x0, [sp, #1120]             // db_ver (0 or 1)
+    add x1, sp, #864
+    bl dw_verified
     mov x26, x0
     cbnz x26, 601f
     add x0, sp, #384
@@ -18040,6 +19676,7 @@ dw_run_repair_live:
     mov x1, x0
     add x0, sp, #1040
     add x2, sp, #1056
+    ldr x3, [sp, #1120]
     bl dw_fail_words
 601:
 
@@ -18134,14 +19771,21 @@ dw_run_repair_live:
     add x0, sp, #992
     ADDR x1, dw_s_rbj_11
     bl SYM(doc_sb_put_c)
+    ldr x9, [sp, #1120]
     ADDR x1, dw_s_true
     ADDR x2, dw_s_false
-    cmp x26, #0
+    cmp x9, #0
     csel x1, x1, x2, ne
     add x0, sp, #992
     bl SYM(doc_sb_put_c)
-    add x0, sp, #992
+    mov x0, #1
+    add x1, sp, #864
+    bl dw_verified
     ADDR x1, dw_s_rbj_12
+    ADDR x2, dw_s_rbj_12f
+    cmp x0, #0
+    csel x1, x1, x2, ne
+    add x0, sp, #992
     bl SYM(doc_sb_put_c)
     ADDR x1, dw_s_true
     ADDR x2, dw_s_false
@@ -18203,6 +19847,9 @@ dw_run_repair_live:
     add x0, sp, #864
     ubfx x1, x19, #1, #1
     bl dw_kept_text
+    add x0, sp, #864
+    ubfx x1, x19, #1, #1
+    bl dw_lost_text
     ADDR x0, dw_s_txt_rec_chk
     and x1, x19, #1
     ubfx x2, x19, #1, #1
@@ -18998,15 +20645,10 @@ dw_undo_restore_db_exec:
     add x3, sp, #144
     bl dw_val_text
     cbz x0, 56f
-    ldp x9, x10, [sp, #144]
-    cmp x10, #9
-    b.lo 55f
-    mov x0, x9
-    ADDR x1, dw_s_ext_pfx
-    mov x2, #9
-    bl SYM(k_equal)
+    ldp x0, x1, [sp, #144]
+    bl SYM(id_like_external)        // br asks with LIKE, which knows no capitals
     cbnz x0, 57f
-55: ldp x0, x1, [sp, #(208 + WV_PTR)]
+    ldp x0, x1, [sp, #(208 + WV_PTR)]
     ldp x2, x3, [sp, #144]
     bl dw_sorted_has_str
     cbnz x0, 57f
@@ -24989,10 +26631,6 @@ TEXT_LIT dw_s_sole, "index repair requires a verified sole opener; close peer br
 TEXT_LIT dw_s_rec_wal_frames, "engine recovery refused before opening: WAL contains frames that may hold committed, uncheckpointed changes; close other database readers/writers and have the owning SQLite engine complete a truncating checkpoint before retrying; do not delete or replace the WAL or rebuild this database from JSONL"
 dw_s_rec_sm_mid:            .ascii SEP_S ".br_recovery" SEP_S "schema-migrations" SEP_S "\0"
 dw_s_z_dash:                .asciz "Z-"
-dw_s_rec_before_tail:       .asciz "-0/recovery-before"
-dw_s_rec_wrap:              .asciz "engine recovery failed at private-recovery; complete pre-state retained at "
-TEXT_LIT dw_s_colon_int,    ": Internal error: "
-TEXT_LIT dw_s_rec_inner,    "engine admission recovery changed protected database component \"-wal\"; retained the complete pre-state and recovery evidence"
 dw_ec_internal:             .asciz "INTERNAL_ERROR"
 dw_ec_database:             .asciz "DATABASE_ERROR"
 dw_s_rule_title:            .ascii "CHECK constraint failed: length(title) <= 500"
@@ -25045,6 +26683,12 @@ dw_req_tbls:
     .quad dw_s_issues, dw_s_dirty_issues, dw_s_export_hashes, 0
 dw_only_tables:     // br's AUXILIARY_HISTORY_TABLES, and the list of unsaved issues
     .quad dw_ct_09, dw_ct_10, dw_ct_13, dw_ct_12, dw_ct_05, dw_ct_03, dw_ct_02, dw_ct_01, 0
+
+dw_meta_must:       // the rows that br gives a database which hasn't them
+    .quad dw_mm_1, dw_mm_2, dw_mm_3, dw_mm_4, dw_mm_5, dw_mm_6, dw_mm_7, 0
+
+dw_lw_relations:    // whose rows br reads for each issue that stays
+    .quad dw_lw_labels, dw_lw_deps, dw_lw_comments, 0
 
 dw_raw_sfxs:
     .quad dw_suf_empty, dw_suf_wal, dw_suf_shm, dw_suf_journal
@@ -25825,7 +27469,6 @@ dw_s_k_jl_chash:            .asciz "jsonl_content_hash"
 dw_s_k_blk_st:              .asciz "blocked_cache_state"
 dw_s_k_id:                  .asciz "id"
 dw_s_stale:                 .asciz "stale"
-dw_s_ext_pfx:               .asciz "external:"
 dw_s_kind_sym:              .asciz "\"kind\":\"symlink\""
 dw_s_kind_stale:            .asciz "\"kind\":\"stale\""
 dw_s_pexp_true:             .asciz "\"pending_export\":true"
@@ -25931,6 +27574,14 @@ dw_fx_dep_orp:              .asciz "doctor.dependencies_orphan_prune"
 dw_fx_rec_db:               .asciz "repair_recoverable_db_state"
 dw_fx_reidx:                .asciz "repair_partial_indexes"
 dw_fx_jl_reb:               .asciz "doctor.jsonl_rebuild"
+dw_fx_vacuum:               .asciz "repair_via_vacuum"
+dw_pk_metadata:             .asciz "metadata"
+dw_pk_witness:              .asciz "runtime_schema_witness_v1"
+dw_hr_meta_key:             .asciz "idx_metadata_key"
+dw_hr_cache:                .asciz "blocked_issues_cache"
+dw_hr_counters:             .asciz "child_counters"
+dw_hr_config:               .asciz "config"
+dw_hr_hashes:               .asciz "export_hashes"
 
 // DB Snapshot & predicates
 dw_s_snap_j1:               .asciz "{\n  \"schema_version\": \"br.doctor.db_snapshot.v1\",\n  \"table\": "
@@ -26027,6 +27678,20 @@ dw_s_lock_tail:             .asciz ". Inspect the operation state before retryin
 dw_s_src_open:              .asciz "Repair import failed: Configuration error: Could not open pinned JSONL leaf "
 dw_s_src_gone1:             .asciz "Repair import failed: Configuration error: JSONL source "
 dw_s_src_gone2:             .asciz " does not exist"
+dw_s_outside:               .asciz " for external JSONL outside workspace: "
+dw_s_out_eof:               .asciz "Skipping jsonl-trailing-newline fix"
+dw_s_out_bom:               .asciz "Skipping BOM strip"
+dw_s_out_crlf:              .asciz "Skipping CRLF→LF conversion"
+dw_s_out_ww:                .asciz "Skipping world-writable chmod"
+dw_s_no_ehc:                .asciz "Failed to repair export-hash cache: "
+dw_s_no_orp1:               .asciz "Failed to prune orphan "
+dw_s_no_orp2:               .asciz " rows: "
+dw_s_no_chmod:              .asciz "Failed to chmod database sidecar "
+dw_s_io_err:                .asciz "I/O error: "
+dw_s_still1:                .asciz "chmod on database sidecar "
+dw_s_still2:                .asciz " returned success but the mode is still "
+dw_s_still3:                .asciz ": this filesystem does not persist POSIX permission bits (a Windows drive under WSL mounted without `metadata`, FAT/exFAT). Mount it with `metadata` or keep the .beads database on the Linux filesystem"
+dw_s_no_empty:              .asciz ""
 dw_s_src_tail:              .asciz ". Preserve the recovery files and re-run `br doctor --json` to inspect the current state before retrying."
 TEXT_LIT dw_s_reb_unread, "Repair import failed: the JSONL file changed while it was looked at"
 TEXT_LIT dw_s_reb_lock_err, "Repair import failed: could not acquire JSONL write lock"
@@ -26140,7 +27805,8 @@ dw_s_kj_4:                  .asciz ",\"preserved_history\":["
 dw_s_kj_t1:                 .asciz "{\"table\":"
 dw_s_kj_t2:                 .asciz ",\"restored\":"
 dw_s_kj_t3:                 .asciz ",\"skipped\":"
-dw_s_kj_5:                  .asciz "],\"history_preservation_warnings\":[],\"dirty_preservation_warnings\":[],\"verified_backups\":"
+dw_s_kj_5:                  .asciz "],\"history_preservation_warnings\":"
+dw_s_kj_6:                  .asciz ",\"dirty_preservation_warnings\":"
 dw_s_bak_1:                 .asciz "{\"original\":"
 dw_s_bak_2:                 .asciz ",\"backup\":"
 dw_s_bak_3:                 .asciz ",\"kind\":\"file\",\"size_bytes\":"
@@ -26156,7 +27822,12 @@ dw_s_kd_1:                  .asciz "\"only_jsonl_count\":0,"
 dw_s_kd_2:                  .asciz "\"only_db_count\":"
 dw_s_kd_3:                  .asciz "\"only_db\":["
 dw_s_kd_name:               .asciz "counts.db_vs_jsonl"
-dw_s_kj_5m:                 .asciz "],\"dirty_preservation_warnings\":[],\"history_preservation_warnings\":[],\"verified_backups\":"
+dw_s_kj_5m:                 .asciz "],\"dirty_preservation_warnings\":"
+dw_s_kj_6m:                 .asciz ",\"history_preservation_warnings\":"
+dw_s_mk_1t:                 .ascii "{\"phase\":\"doctor.jsonl_rebuild\",\"action\":\"jsonl_rebuild\",\"outcome\":\"verification_failed\",\"repaired\":true,"
+                            .asciz "\"database_verified\":true,\"preservation_verified\":false,\"verified\":false,\"created_at\":"
+dw_s_mk_1f:                 .ascii "{\"phase\":\"doctor.jsonl_rebuild\",\"action\":\"jsonl_rebuild\",\"outcome\":\"verification_failed\",\"repaired\":true,"
+                            .asciz "\"database_verified\":false,\"preservation_verified\":false,\"verified\":false,\"created_at\":"
 dw_s_mk_1:                  .ascii "{\"phase\":\"doctor.jsonl_rebuild\",\"action\":\"jsonl_rebuild\",\"outcome\":\"verification_failed\",\"repaired\":true,"
                             .asciz "\"database_verified\":false,\"preservation_verified\":true,\"verified\":false,\"created_at\":"
 dw_s_mk_2:                  .asciz ",\"db_path\":"
@@ -26174,6 +27845,7 @@ dw_s_rbj_13c:               .asciz ",\"recovery_failure_marker_error\":null}\n"
 dw_s_rbj_13d:               .asciz "}\n"
 dw_s_rbj_11:                .asciz ",\"database_verified\":"
 dw_s_rbj_12:                .asciz ",\"preservation_verified\":true,\"verified\":"
+dw_s_rbj_12f:               .asciz ",\"preservation_verified\":false,\"verified\":"
 dw_s_rbj_13:                .asciz ",\"recovery_failure_marker\":null,\"recovery_failure_marker_error\":null}\n"
 
 dw_s_txt_post_ver:          .asciz "Post-repair verification:"
@@ -26184,6 +27856,45 @@ dw_s_txt_rec2:              .asciz ", skipped "
 dw_s_txt_rec_chk:           .asciz "Reconstructed database checks:"
 dw_s_txt_rec_ok:            .asciz "Repair verified: database checks and local-state preservation passed."
 dw_s_txt_rec_fail:          .asciz "Repair verification failed (database_verified=false, preservation_verified=true): post-repair database checks did not pass; "
+dw_s_txt_rec_lost:          .ascii "Repair verification failed (database_verified=true, preservation_verified=false): local-state preservation could not be verified; "
+                            .asciz "inspect retained recovery files before accepting the rebuilt database; "
+dw_s_txt_rec_both:          .ascii "Repair verification failed (database_verified=false, preservation_verified=false): local-state preservation could not be verified; "
+                            .asciz "inspect retained recovery files before accepting the rebuilt database; "
+dw_mm_1:                    .asciz "blocked_cache_state"
+dw_mm_2:                    .asciz "needs_flush"
+dw_mm_3:                    .asciz "jsonl_content_hash"
+dw_mm_4:                    .asciz "jsonl_mtime"
+dw_mm_5:                    .asciz "jsonl_size"
+dw_mm_6:                    .asciz "last_export_time"
+dw_mm_7:                    .asciz "last_import_time"
+dw_lw_say_h:                .asciz "History NOT fully preserved: "
+dw_lw_say_d:                .asciz "Unflushed change NOT fully preserved: "
+dw_lw_name:                 .asciz "db.recovery_preservation"
+dw_lw_hist:                 .asciz ": could not snapshot rows ("
+dw_lw_close:                .asciz ")"
+dw_lw_open:                 .asciz " ("
+dw_lw_shut_h:               .ascii "could not open the pre-repair database to preserve history tables (events, gate_results, gate_result_history, close_metadata, capacity_occupancy, "
+                            .asciz "capacity_exemptions, capacity_exemption_history): "
+dw_lw_shut_1:               .asciz "database "
+dw_lw_shut_2:               .asciz " could not be opened for a pre-rebuild snapshot ("
+dw_lw_shut_3:               .asciz "); preservation of unflushed tombstones, dirty issues, and their relationships could not be established"
+dw_lw_ids_1:                .asciz "the tombstone issue IDs could not be read before the rebuild ("
+dw_lw_marks:                .asciz "the dirty-issue markers could not be read before the rebuild ("
+dw_lw_ids_2:                .asciz "); preservation of unflushed local state could not be established"
+dw_lw_tomb:                 .asciz "tombstone "
+dw_lw_dirty:                .asciz "dirty issue "
+dw_lw_one_1:                .asciz " could not be read before the rebuild ("
+dw_lw_one_2:                .asciz "); preservation of its unflushed state could not be established"
+dw_lw_part_1:               .asciz " could not be completely snapshotted before the rebuild: unreadable "
+dw_lw_part_2:               .asciz "); preservation of these relationships could not be established"
+dw_lw_by_id:                .asciz "sqlite_autoindex_issues_1"
+dw_lw_by_date:              .asciz "idx_dirty_issues_marked_at"
+dw_lw_labels:               .asciz "labels"
+dw_lw_deps:                 .asciz "dependencies"
+dw_lw_comments:             .asciz "comments"
+dw_lw_det_1:                .asciz "\"markers\":[],\"preservation_verified\":false,\"dirty_preservation_warnings\":"
+dw_lw_det_2:                .asciz ",\"history_preservation_warnings\":"
+TEXT_LIT dw_lw_check, "Local-state preservation could not be verified. Inspect the retained recovery files and resolve the preservation failures before accepting the rebuilt database."
 
 RELRO
 .p2align 3

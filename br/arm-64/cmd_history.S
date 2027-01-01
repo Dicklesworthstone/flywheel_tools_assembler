@@ -227,16 +227,6 @@ hs_s_jsonl_export:  .asciz "jsonl_export"
 hs_s_pend1:         .ascii "sync_merge_pending_v1"
 hs_s_pend2:         .ascii "sync_merge_pending_v2"
 
-// Excluded jsonl names (same as setup.S)
-hs_exj_1:           .asciz "beads.base.jsonl"
-hs_exj_2:           .asciz "deletions.jsonl"
-hs_exj_3:           .asciz "interactions.jsonl"
-hs_exj_4:           .asciz "routes.jsonl"
-hs_exj_5:           .asciz "last-touched"
-hs_exj_6:           .asciz "beads.left.jsonl"
-hs_exj_7:           .asciz "beads.right.jsonl"
-hs_exj_8:           .asciz "merge-artifacts.jsonl"
-
 // Allowed exact sync filenames
 hs_alw_exact_1:     .asciz ".manifest.json"
 hs_alw_exact_2:     .asciz "metadata.json"
@@ -401,10 +391,6 @@ TEXT_LIT hs_e_rep_kept2,    "'."
 
 RELRO
 .p2align 3
-hs_excluded_jsonl_tbl:
-    .quad hs_exj_1, hs_exj_2, hs_exj_3, hs_exj_4
-    .quad hs_exj_5, hs_exj_6, hs_exj_7, hs_exj_8, 0
-
 hs_allowed_exact_tbl:
     .quad hs_alw_exact_1, hs_alw_exact_2, 0
 
@@ -1226,34 +1212,6 @@ hs_trim_ascii:
 // Section 2: Tracker discovery & active JSONL path resolution (hs_discover)
 // ============================================================================
 
-// uint64_t jsonl_excluded(const uint8_t *p, uint64_t n): 1 if br never takes a file of that name for issues.jsonl
-FN(jsonl_excluded)
-    b hs_is_excluded_jsonl
-END(jsonl_excluded)
-
-// hs_is_excluded_jsonl(const uint8_t *p, uint64_t n) -> 1 if excluded, else 0
-.p2align 2
-hs_is_excluded_jsonl:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
-    ADDR x21, hs_excluded_jsonl_tbl
-1:  ldr x2, [x21], #8
-    cbz x2, 8f
-    mov x0, x19
-    mov x1, x20
-    bl hs_str_eq_c
-    cbnz x0, 9f
-    b 1b
-8:  mov x0, #0
-9:  ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
 // hs_stat_dir_follow(const char *path) -> 1 if existing dir (following symlinks), else 0
 .p2align 2
 hs_stat_dir_follow:
@@ -1607,7 +1565,7 @@ hs_discover:
     cbnz x0, 16f
     mov x0, x20
     mov x1, x21
-    bl hs_is_excluded_jsonl
+    bl SYM(jsonl_excluded)
     cbnz x0, 16f
     ldrb w9, [x20]
     CMP_ABS x20, w9

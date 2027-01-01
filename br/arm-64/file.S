@@ -10113,6 +10113,9 @@ FN(file_setup_fault)
     b.eq .Lfsf_b2_reg
     // Non-regular or symlink beads.db!
     tbnz x21, #1, .Lfsf_b2_leaf_nodb
+    mov x0, x20
+    bl f_looks_late
+    cbnz x0, .Lfsf_b2_leaf
     ldr x9, [sp, #384]              // is_status_sync
     cbz x9, .Lfsf_b2_hidden
     // sync --status with symlink/non-reg beads.db -> pwarn + DB_LEAF_UNSAFE (zero locks!)
@@ -10154,6 +10157,7 @@ FN(file_setup_fault)
     // F_NO_DB with non-reg/symlink beads.db: only mutating writes refuse with DB_LEAF_UNSAFE (zero locks!)
     ldr x9, [sp, #392]              // is_mut
     cbz x9, .Lfsf_none
+.Lfsf_b2_leaf:
     add x0, sp, #336
     ADDR x1, f_role_db_leaf
     ADDR x2, f_desc_db_auth

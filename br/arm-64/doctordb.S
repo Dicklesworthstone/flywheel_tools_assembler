@@ -1523,6 +1523,7 @@ BSS_SYM(g_ddb_opened, 8, 3)          // 1: br has had the database open as for a
 BSS_SYM(g_ddb_leaf, 24, 3)           // ddb_leaf_look: its answer, STR of the words
 BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
 BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
+BSS_SYM(g_ddb_hurt_ok, 8, 3)         // 1: the root page of one tree may be damaged. Set by who asks DDB_HURT then
 
 // ddb_blank_base(x0 = const char *path, x1 = DDB *): 1 if the file, which is mapped by now, has no bytes or is no database. Then an empty page takes its place, and
 // the WAL counts for nothing. 0 if it is a database, or if somebody asks who doesn't only look. NOT_MINE beside a journal, and beside a WAL that has page 1 for an
@@ -2329,7 +2330,17 @@ FN(ddb_open_walk)
     mov x3, x25
     add x4, sp, #240
     bl ddb_walk_tree
+    cbz x0, 710f
+    mov x0, x20
+    mov x1, x23
+    mov x2, x25
+    mov x3, x21
+    bl ddb_hurt_tree
     cbnz x0, 99f
+    ldr x9, [sp, #272]
+    bic x9, x9, #2
+    str x9, [sp, #272]
+710:
     add x0, sp, #192
     mov x1, #DTBL_SIZE
     bl ddb_vec_grow
@@ -2350,7 +2361,17 @@ FN(ddb_open_walk)
     mov x3, x25
     add x4, sp, #240
     bl ddb_walk_tree
+    cbz x0, 720f
+    mov x0, x20
+    mov x1, x23
+    mov x2, x25
+    mov x3, x21
+    bl ddb_hurt_tree
     cbnz x0, 99f
+    ldr x9, [sp, #272]
+    bic x9, x9, #2
+    str x9, [sp, #272]
+720:
     add x0, sp, #216
     mov x1, #DIDX_SIZE
     bl ddb_vec_grow
@@ -2369,6 +2390,8 @@ FN(ddb_open_walk)
     stp x9, x10, [x20, #DDB_TABLES]
     ldp x9, x10, [sp, #216]
     stp x9, x10, [x20, #DDB_INDEXES]
+    ldr x9, [x20, #DDB_HURT]
+    cbnz x9, 82f                    // the pages below that root aren't known
 
     // 12. Check every page 1..=page_count was visited (no unreferenced pages!). Not in an auto-vacuum database: some of its pages are maps, and the engine doesn't
     // look. sqlite3 looks at the maps, too
@@ -2481,6 +2504,10 @@ FN(ddb_open_walk)
     b 85b
 
 88: // Finalize DDB_FLAGS: bit0 = is_canonical_v19, bit1 = integrity_clean
+    ldr x9, [x20, #DDB_HURT]
+    cbz x9, 881f
+    cbz w21, 99f                    // what br says of a damaged tree is known for today's schema
+881:
     ldr x9, [sp, #272]
     and w9, w9, #2
     orr w9, w9, w21
@@ -2489,13 +2516,31 @@ FN(ddb_open_walk)
     str x20, [x1]
     ADDR x9, SYM(g_ddb_lost_ok)
     ldr x9, [x9]
+    cbnz x9, 882f
+    ADDR x9, SYM(g_repair_hurt)
+    ldr x9, [x9]
     cbz x9, 885f
+    b 883f
+882:
     mov x0, x20
     add x1, x20, #DDB_SAYS
     bl SYM(heal_schema_says)
     cmp x0, #1
-    b.ne 885f
-    str wzr, [x20, #DDB_FLAGS]
+    b.eq 884f
+883:
+    mov x0, x20                     // the engine reads this one before it opens anything
+    ADDR x1, ddb_s_sequence
+    bl ddb_hurt_is
+    cbz x0, 885f
+    add x0, sp, #144
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #144
+    mov x1, x20
+    bl ddb_put_parse
+    ldp x9, x10, [sp, #144]
+    stp x9, x10, [x20, #DDB_SAYS]
+884: str wzr, [x20, #DDB_FLAGS]
 885: mov x0, #0
     b 98f
 
@@ -2679,6 +2724,550 @@ ddb_table_has_column:
     ldp x29, x30, [sp], #64
     ret
 
+// ---- one tree whose root page nobody can read, and what br's queries make of it
+
+// ddb_hurt_tree(x0=ddb, x1=DB_VAL *its row of sqlite_master, x2=used_bytes, x3=root) -> 0 if that is all that is wrong with it, and it stands in the DDB then. Else -1
+ddb_hurt_tree:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    ADDR x9, SYM(g_ddb_hurt_ok)
+    ldr x9, [x9]
+    cbz x9, 9f
+    ldr x9, [x0, #DDB_HURT]
+    ldr x10, [x0, #DDB_LOST]
+    orr x9, x9, x10
+    cbnz x9, 9f                     // the second one, or br reads a copy
+    cmp x3, #2
+    b.lo 9f
+    ldr x9, [x0, #DB_PAGE_COUNT]
+    cmp x3, x9
+    b.hi 9f
+    ldrb w9, [x2, x3]
+    cbnz w9, 9f                     // its root can be read, or is a page of something else
+    mov w9, #1
+    strb w9, [x2, x3]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    mov x1, x3
+    bl SYM(db_page)
+    cbz x0, 9f
+    ldrb w22, [x0]
+    cmp w22, #2
+    b.eq 9f
+    cmp w22, #5
+    b.eq 9f
+    cmp w22, #10
+    b.eq 9f
+    cmp w22, #13
+    b.eq 9f
+    mov x11, #1
+    cbnz w22, 2f
+    ldr x10, [x19, #DB_PAGE_SIZE]
+1:  ldr x9, [x0], #8
+    cbnz x9, 9f
+    subs x10, x10, #8
+    b.ne 1b
+    mov x11, #2
+2:  str x11, [x19, #DDB_HURT]
+    str x21, [x19, #DDB_HURT_ROOT]
+    str x22, [x19, #DDB_HURT_KIND]
+    ldp x9, x10, [x20, #(1*DV_SIZE + DV_PTR)]
+    stp x9, x10, [x19, #DDB_HURT_NAME]
+    ldp x9, x10, [x20, #(2*DV_SIZE + DV_PTR)]
+    stp x9, x10, [x19, #DDB_HURT_TABLE]
+    ldp x0, x1, [x20, #DV_PTR]
+    ADDR x2, ddb_s_index
+    bl ddb_str_eq_c
+    str x0, [x19, #DDB_HURT_INDEX]
+    mov x0, #0
+    b 8f
+9:  mov x0, #-1
+8:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ddb_hurt_is(x0=ddb, x1=name_cstr) -> DDB_HURT if that is the damaged tree, else 0
+ddb_hurt_is:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x9, x0
+    ldr x19, [x9, #DDB_HURT]
+    cbz x19, 8f
+    mov x2, x1
+    ldp x0, x1, [x9, #DDB_HURT_NAME]
+    bl ddb_str_eq_c
+    cbnz x0, 8f
+    mov x19, #0
+8:  mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_hurt_on(x0=ddb, x1=table_cstr) -> DDB_HURT if the damaged tree is that table or an index of it, else 0
+ddb_hurt_on:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x9, x0
+    ldr x19, [x9, #DDB_HURT]
+    cbz x19, 8f
+    mov x2, x1
+    ldp x0, x1, [x9, #DDB_HURT_TABLE]
+    bl ddb_str_eq_c
+    cbnz x0, 8f
+    mov x19, #0
+8:  mov x0, x19
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_hurt_key(x0=ddb) -> DDB_HURT if br can't look a key of `metadata` up, for it goes by the index and takes the value from the table. Else 0
+ddb_hurt_key:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, ddb_s_metadata
+    bl ddb_hurt_is
+    cbnz x0, 8f
+    mov x0, x19
+    ADDR x1, ddb_in_55
+    bl ddb_hurt_is
+8:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_unsure_on(x0=ddb, x1=table_cstr): what has been found can't be trusted if the damaged tree belongs to that table
+ddb_unsure_on:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl ddb_hurt_on
+    cbz x0, 8f
+    str x0, [x19, #DDB_HURT_UNSURE]
+8:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_unsure_ids(x0=ddb): the same if it is the table of the issues, or the index of their ids
+ddb_unsure_ids:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cbnz x0, 7f
+    mov x0, x19
+    ADDR x1, ddb_in_51
+    bl ddb_hurt_is
+    cbz x0, 8f
+7:  str x0, [x19, #DDB_HURT_UNSURE]
+8:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_entries_of(x0=ddb, x1=index_cstr) -> DIDX *, or 0
+ddb_entries_of:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    ldp x19, x20, [x0, #DDB_INDEXES]
+    mov x21, x1
+1:  cbz x20, 9f
+    ldp x0, x1, [x19, #DIDX_NAME_P]
+    mov x2, x21
+    bl ddb_str_eq_c
+    cbnz x0, 8f
+    add x19, x19, #DIDX_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  mov x19, #0
+8:  mov x0, x19
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// ddb_has_entry(x0=ddb, x1=index_cstr, x2=text_cstr) -> 1 if an entry of that index begins with that text
+ddb_has_entry:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: STR
+    mov x21, x2
+    bl ddb_entries_of
+    cbz x0, 9f
+    ldp x19, x20, [x0, #DIDX_ROWS]
+1:  cbz x20, 9f
+    ldp x0, x1, [x19, #DROW_VALS]
+    mov x2, #0
+    add x3, sp, #48
+    bl ddb_val_text
+    cbz x0, 2f
+    ldp x0, x1, [sp, #48]
+    mov x2, x21
+    bl ddb_str_eq_c
+    cbnz x0, 8f
+2:  add x19, x19, #DROW_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  mov x0, #0
+8:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ddb_ids(x0=ddb) -> x0: a DTBL or DIDX whose rows begin with the ids of all issues, from the index if the table can't be read. 0 if there is no such table
+ddb_ids:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cbnz x0, 1f
+    mov x0, x19
+    ADDR x1, ddb_s_issues
+    bl ddb_find_table
+    b 8f
+1:  mov x0, x19
+    ADDR x1, ddb_in_51
+    bl ddb_entries_of
+8:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// void ddb_put_hurt_kind(SBUF *, const DDB *): the page's first byte as 0x..
+FN(ddb_put_hurt_kind)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr x20, [x1, #DDB_HURT_KIND]
+    ADDR x1, ddb_hw_0x
+    bl SYM(doc_sb_put_c)
+    ubfx x9, x20, #4, #4
+    add w1, w9, #'0'
+    add w10, w9, #('a' - 10)
+    cmp w9, #10
+    csel w1, w10, w1, hs
+    mov x0, x19
+    bl SYM(doc_sb_byte)
+    and x9, x20, #15
+    add w1, w9, #'0'
+    add w10, w9, #('a' - 10)
+    cmp w9, #10
+    csel w1, w10, w1, hs
+    mov x0, x19
+    bl SYM(doc_sb_byte)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(ddb_put_hurt_kind)
+
+// ddb_put_parse(x0=SBUF *, x1=ddb): what the engine says when it reads that page
+ddb_put_parse:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ADDR x1, ddb_hw_parse
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldr x1, [x20, #DDB_HURT_ROOT]
+    bl SYM(doc_sb_u64)
+    mov x0, x19
+    ADDR x1, ddb_hw_parse_2
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    mov x1, x20
+    bl SYM(ddb_put_hurt_kind)
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_put_hurt(x0=SBUF *, x1=ddb): what the engine says to a query: it doesn't open a tree whose root begins with a zero, and it opens all the others and then reads
+ddb_put_hurt:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x20, #DDB_HURT]
+    cmp x9, #2
+    b.eq 1f
+    bl ddb_put_parse
+    b 8f
+1:  ADDR x1, ddb_hw_open
+    bl SYM(doc_sb_put_c)
+    mov x0, x19
+    ldr x1, [x20, #DDB_HURT_ROOT]
+    bl SYM(doc_sb_u64)
+8:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_hurt_check(x0=ddb, x1=checks, x2=name_cstr, x3=words_cstr, x4=status): a check whose query failed
+ddb_hurt_check:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #56]: SBUF
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov x23, x4
+    add x0, sp, #56
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #56
+    mov x1, x22
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #56
+    mov x1, x19
+    bl ddb_put_hurt
+    mov x0, x20
+    mov x1, x21
+    mov x2, x23
+    add x3, sp, #56
+    mov x4, #0
+    bl SYM(doc_push_check_fid)
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// ddb_waiting(x0=ddb) -> what br gets for `SELECT count(*) FROM dirty_issues`: it counts the entries of the index, and takes 0 where that fails
+ddb_waiting:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, ddb_in_25
+    bl ddb_hurt_is
+    cbnz x0, 9f
+    mov x0, x19
+    ADDR x1, ddb_s_dirty_issues
+    bl ddb_hurt_is
+    cbnz x0, 1f
+    mov x0, x19
+    ADDR x1, ddb_s_dirty_issues
+    bl ddb_find_table
+    cbz x0, 8f
+    ldr x0, [x0, #DTBL_NROWS]
+    b 8f
+1:  mov x0, x19
+    ADDR x1, ddb_in_25
+    bl ddb_entries_of
+    cbz x0, 8f
+    ldr x0, [x0, #DIDX_NROWS]
+    b 8f
+9:  mov x0, #0
+8:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// ddb_statuses_fail(x0=ddb) -> 1 if `SELECT id, status FROM issues WHERE status IS NOT NULL ORDER BY id` fails: it goes by the index of the ids
+ddb_statuses_fail:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ADDR x1, ddb_in_51
+    bl ddb_hurt_is
+    cbnz x0, 8f
+    mov x0, x19
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cbz x0, 9f
+    cmp x0, #2
+    b.eq 8f
+    mov x0, x19                     // it reads the table for the first of them
+    bl ddb_ids
+    cbz x0, 9f
+    ldr x0, [x0, #DIDX_NROWS]
+    cbnz x0, 8f
+9:  mov x0, #0
+    b 10f
+8:  mov x0, #1
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// uint64_t ddb_merge_words(const DDB *, SBUF *): 1 if br can't ask whether a merge is pending, and the engine's words for that. 2 if it asks and finds nothing, whatever there
+// is: in an index whose root is of no kind the engine finds no key, and says nothing of it. 0 if neither of that tree's two is damaged
+FN(ddb_merge_words)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #DDB_HURT]
+    cbz x9, 8f
+    ADDR x1, ddb_s_sequence
+    bl ddb_hurt_is
+    cbz x0, 1f
+    mov x0, x20
+    mov x1, x19
+    bl ddb_put_parse                // it isn't opened at all
+    b 7f
+1:  mov x0, x19
+    bl ddb_hurt_key
+    cbz x0, 8f
+    cmp x0, #2
+    b.eq 6f
+    mov x0, x19
+    ADDR x1, ddb_in_55
+    bl ddb_hurt_is
+    cbnz x0, 5f
+    mov x0, x19                     // it takes the value of a key that it has found from the table
+    ADDR x1, ddb_in_55
+    ADDR x2, ddb_k_smp_v2
+    bl ddb_has_entry
+    cbnz x0, 6f
+    mov x0, x19
+    ADDR x1, ddb_in_55
+    ADDR x2, ddb_k_smp_v1
+    bl ddb_has_entry
+    cbnz x0, 6f
+5:  mov x0, #2
+    b 9f
+6:  mov x0, x20
+    mov x1, x19
+    bl ddb_put_hurt
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(ddb_merge_words)
+
+// void ddb_hurt_words(SBUF *, const DDB *, uint64_t parse): what the engine says to a query of the damaged tree; with parse = 1 to one that looks for a single row
+FN(ddb_hurt_words)
+    cbnz x2, 1f
+    b ddb_put_hurt
+1:  b ddb_put_parse
+END(ddb_hurt_words)
+
+// const DIDX *ddb_index_of(const DDB *, const char *name): the entries of this index, or 0
+FN(ddb_index_of)
+    b ddb_entries_of
+END(ddb_index_of)
+
+// uint64_t ddb_unread(const DDB *, const STR *id): 1 if br can't read what the damaged table `labels`, `dependencies` or `comments` has of this issue. It doesn't open a page of zeros.
+// Another one it reads only where the index has an entry of the issue, but `comments` always
+//   x19 DDB *  x20 STR *  x21 DDB_ROW *  x22 how many are left  [sp, #48] STR
+FN(ddb_unread)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #DDB_HURT]
+    cbz x9, 9f
+    cmp x9, #2
+    b.eq 8f
+    ldp x0, x1, [x19, #DDB_HURT_NAME]
+    ADDR x2, ddb_ur_comments
+    bl ddb_str_eq_c
+    cbnz x0, 8f
+    ldp x0, x1, [x19, #DDB_HURT_NAME]
+    ADDR x2, ddb_ur_labels
+    bl ddb_str_eq_c
+    ADDR x1, ddb_in_54
+    ADDR x9, ddb_in_23
+    cmp x0, #0
+    csel x1, x9, x1, eq
+    mov x0, x19
+    bl ddb_entries_of
+    cbz x0, 8f
+    ldp x21, x22, [x0, #DIDX_ROWS]
+1:  cbz x22, 9f
+    ldp x0, x1, [x21, #DROW_VALS]
+    mov x2, #0
+    add x3, sp, #48
+    bl ddb_val_text
+    cbz x0, 2f
+    ldp x0, x1, [sp, #48]
+    ldp x2, x3, [x20]
+    bl ddb_str_eq
+    cbnz x0, 8f
+2:  add x21, x21, #DROW_SIZE
+    sub x22, x22, #1
+    b 1b
+8:  mov x0, #1
+    b 99f
+9:  mov x0, #0
+99: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(ddb_unread)
+
+// uint64_t ddb_reindex_words(const DDB *, SBUF *): 1 if REINDEX of each of br's own indexes fails for the damaged tree, and the engine's words. 0 if it never comes to it:
+// the indexes that SQLite makes for a PRIMARY KEY or UNIQUE aren't in br's list
+FN(ddb_reindex_words)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #DDB_HURT]
+    cbz x9, 9f
+    ldr x9, [x19, #DDB_HURT_INDEX]
+    cbz x9, 1f
+    ldp x0, x1, [x19, #DDB_HURT_NAME]
+    ADDR x2, ddb_s_sqlite_pfx
+    bl ddb_str_starts_c
+    cbnz x0, 9f
+    mov x0, x20
+    mov x1, x19
+    bl ddb_put_parse                // it empties the old one first, and reads it for that
+    b 8f
+1:  ldp x21, x22, [x19, #DDB_SCHEMAS]
+2:  cbz x22, 9f
+    ldp x0, x1, [x21, #DS_TYPE_P]
+    ADDR x2, ddb_s_index
+    bl ddb_str_eq_c
+    cbz x0, 3f
+    ldr x9, [x21, #DS_SQL_P]
+    cbz x9, 3f
+    ldp x0, x1, [x21, #DS_TBL_P]
+    ldp x2, x3, [x19, #DDB_HURT_NAME]
+    bl ddb_str_eq
+    cbnz x0, 4f
+3:  add x21, x21, #DS_SIZE
+    sub x22, x22, #1
+    b 2b
+4:  mov x0, x20
+    mov x1, x19
+    bl ddb_put_hurt
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(ddb_reindex_words)
+
 // ddb_latest_metadata(x0=ddb, x1=key_cstr, x2=STR *out) -> 1 if found non-empty TEXT, else 0
 ddb_latest_metadata:
     stp x29, x30, [sp, #-80]!
@@ -2690,6 +3279,10 @@ ddb_latest_metadata:
     mov x19, x1                     // key_cstr
     mov x20, x2                     // STR *out
     stp xzr, xzr, [x20]
+    mov x21, x0
+    bl ddb_hurt_key
+    cbnz x0, 9f
+    mov x0, x21
     ADDR x1, ddb_s_metadata
     bl ddb_find_table
     cbz x0, 9f
@@ -2760,6 +3353,10 @@ ddb_all_metadata_rows:
     mov x20, x2                     // out_strs DVEC *
     stp xzr, xzr, [x20]
     str xzr, [x20, #16]
+    mov x21, x0
+    bl ddb_hurt_key
+    cbnz x0, 8f
+    mov x0, x21
     ADDR x1, ddb_s_metadata
     bl ddb_find_table
     cbz x0, 8f
@@ -3110,8 +3707,8 @@ ddb_stale_index_present:
     add sp, sp, #(224 + STAT_STRUCT)
     ret
 
-// ddb_sidecar_mode_admitted(w0=sc_mode, w1=sc_gid, x2=db_path_cstr) -> 1/0
-ddb_sidecar_mode_admitted:
+// int64_t ddb_sidecar_mode_admitted(uint32_t sc_mode, uint32_t sc_gid, const char *db_path): 1 if the engine takes one of its two files with that mode, else 0
+FN(ddb_sidecar_mode_admitted)
     sub sp, sp, #(48 + STAT_STRUCT)
     stp x29, x30, [sp]
     mov x29, sp
@@ -3151,6 +3748,7 @@ ddb_sidecar_mode_admitted:
     ldp x29, x30, [sp]
     add sp, sp, #(48 + STAT_STRUCT)
     ret
+END(ddb_sidecar_mode_admitted)
 
 // int64_t ddb_ns_loose(const STR *db_path): which of the engine's two files is more open than the database, so that the engine doesn't take it: 1 the gate, 2 the
 // file of those who use it, 0 neither
@@ -3179,7 +3777,7 @@ FN(ddb_ns_loose)
     and w0, w10, #07777
     ldr w1, [x9, #STAT_GID_OFF]
     ldr x2, [x19]
-    bl ddb_sidecar_mode_admitted
+    bl SYM(ddb_sidecar_mode_admitted)
     cbz x0, 7f
 2:  ADDR x9, ddb_suf_gate
     cmp x20, x9
@@ -3724,7 +4322,7 @@ FN(ddb_namespace_identity)
     and w0, w10, #07777
     ldr w1, [x9, #STAT_GID_OFF]
     ldr x2, [x19]
-    bl ddb_sidecar_mode_admitted
+    bl SYM(ddb_sidecar_mode_admitted)
     ADDR x24, ddb_suf_gate
     cbz x0, 25f
     add x9, sp, #(160 + STAT_STRUCT)
@@ -3735,7 +4333,7 @@ FN(ddb_namespace_identity)
     and w0, w10, #07777
     ldr w1, [x9, #STAT_GID_OFF]
     ldr x2, [x19]
-    bl ddb_sidecar_mode_admitted
+    bl SYM(ddb_sidecar_mode_admitted)
     ADDR x24, ddb_suf_use
     cbz x0, 25f
     add x9, sp, #(160 + STAT_STRUCT)
@@ -4019,7 +4617,7 @@ FN(ddb_sidecar_modes)
     mov w0, w23
     ldr w1, [x9, #STAT_GID_OFF]
     ldr x2, [x19]
-    bl ddb_sidecar_mode_admitted
+    bl SYM(ddb_sidecar_mode_admitted)
     cbnz x0, 2f
     // Record offender
     add x9, sp, #80
@@ -4423,6 +5021,41 @@ FN(ddb_sync_merge_pending)
     bl SYM(doc_sb_put)
     b 25f
 2005:
+    ldr x9, [x21, #DDB_HURT]
+    cbz x9, 2009f
+    mov x0, x21                     // a column that isn't there is missed before a page is read
+    ADDR x1, ddb_s_metadata
+    ADDR x2, ddb_s_key
+    bl ddb_table_has_column
+    cbz x0, 99f
+    mov x0, x21
+    ADDR x1, ddb_s_metadata
+    ADDR x2, ddb_s_value
+    bl ddb_table_has_column
+    cbz x0, 99f
+    add x0, sp, #64
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, ddb_smp_says
+    bl SYM(doc_sb_put_c)
+    mov x0, x21
+    add x1, sp, #64
+    bl SYM(ddb_merge_words)
+    cmp x0, #1
+    b.ne 2009f
+    add x0, sp, #112
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #136
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    ldr x0, [x19]
+    add x1, sp, #112
+    add x2, sp, #136
+    bl ddb_stalled_migration_details
+    b 25f
+2009:
     ldr x9, [x21, #DDB_LOST]
     cbz x9, 2006f
     ldr x9, [x21, #DDB_ODD]
@@ -6495,12 +7128,10 @@ ddb_check_projection_parity:
     bl ddb_str_eq_c
     cbz x0, 33f
     ldp x0, x1, [sp, #240]
-    ADDR x2, ddb_s_external_pfx
-    bl ddb_str_starts_c
+    bl SYM(id_like_external)
     cbnz x0, 39f
     ldp x0, x1, [sp, #256]
-    ADDR x2, ddb_s_external_pfx
-    bl ddb_str_starts_c
+    bl SYM(id_like_external)
     cbnz x0, 39f
     // children_map[dep_id].push(issue_id)
     add x0, sp, #144
@@ -6513,8 +7144,7 @@ ddb_check_projection_parity:
     ldr x9, [sp, #248]              // issue_id.n
     cbz x9, 39f
     ldp x0, x1, [sp, #256]
-    ADDR x2, ddb_s_external_pfx
-    bl ddb_str_starts_c
+    bl SYM(id_like_external)
     cbnz x0, 39f
     ldp x0, x1, [sp, #272]
     ADDR x2, ddb_s_blocks
@@ -6710,12 +7340,10 @@ ddb_check_projection_parity:
     ldr x9, [sp, #264]
     cbz x9, 59f
     ldp x0, x1, [sp, #240]
-    ADDR x2, ddb_s_external_pfx
-    bl ddb_str_starts_c
+    bl SYM(id_like_external)
     cbnz x0, 59f
     ldp x0, x1, [sp, #256]
-    ADDR x2, ddb_s_external_pfx
-    bl ddb_str_starts_c
+    bl SYM(id_like_external)
     cbnz x0, 59f
     // Parent must be kind == "epic"
     ldr x0, [sp, #360]
@@ -7099,6 +7727,22 @@ ddb_check_recoverable_anomalies:
     bl SYM(doc_push_check_fid)
     b 109f
 102:
+    mov x0, x19
+    ADDR x1, ddb_s_config
+    bl ddb_hurt_is
+    cbnz x0, 103f
+    mov x0, x19
+    ADDR x1, ddb_s_metadata
+    bl ddb_hurt_is
+    cbz x0, 104f
+103: mov x0, x19
+    mov x1, x21
+    ADDR x2, ddb_chk_rec_anom
+    ADDR x3, ddb_ra_hurt
+    mov x4, #2
+    bl ddb_hurt_check
+    b 109f
+104:
 
     // 1. Duplicate sqlite_master entries for blocked_issues_cache / idx_blocked_cache_blocked_at
     ldr x22, [x19, #DDB_SCHEMAS]
@@ -7271,13 +7915,35 @@ ddb_check_recoverable_anomalies:
     mov x10, #ddb_f_blk_stale_len
     stp x9, x10, [x0]
 
-6:  // 5. Projection parity
+6:  // 5. Projection parity. Where its query fails it says nothing
+    mov x0, x19
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cbnz x0, 7f
+    mov x0, x19
+    ADDR x1, ddb_s_dependencies
+    bl ddb_hurt_is
+    cbnz x0, 7f
+    mov x0, x19
+    ADDR x1, ddb_s_blocked_cache
+    bl ddb_hurt_is
+    cbnz x0, 7f
     mov x0, x19
     mov x1, x20
     mov x2, #0
     bl ddb_check_projection_parity
     tbz x0, #2, 7f
     mov x24, x0
+    tst x24, #3
+    b.eq 7f
+    mov x0, x19
+    bl ddb_unsure_ids
+    mov x0, x19
+    ADDR x1, ddb_s_dependencies
+    bl ddb_unsure_on
+    mov x0, x19
+    ADDR x1, ddb_s_blocked_cache
+    bl ddb_unsure_on
     tbz x24, #1, 60f
     mov x0, x19                     // a schema before 18: br's question for what is ready fails, and that says nothing
     ADDR x1, ddb_s_issues
@@ -7371,6 +8037,9 @@ ddb_check_null_defaults:            // -> 0 or NOT_MINE
     tbnz x0, #63, 97f
     mov x26, x0                     // null_count
     cbz x26, 19f
+    mov x0, x19
+    mov x1, x22
+    bl ddb_unsure_on
     ldr x27, [x21, #8]              // col cstr
     ldr x28, [x21, #16]             // what mends it
     // If first_msg not set yet, format it
@@ -7644,11 +8313,16 @@ ddb_check_base_jsonl_mpf:
     // Check dirty_issues count == 0 && stored jsonl_content_hash == computed_hash
     mov x22, #0                     // in_sync
     mov x0, x19
+    ADDR x1, ddb_in_25
+    bl ddb_hurt_is
+    cbnz x0, 2f                     // it can't count what waits
+    mov x0, x19
     ADDR x1, ddb_s_dirty_issues
     bl ddb_find_table
     cbz x0, 2f
-    ldr x9, [x0, #DTBL_NROWS]
-    cbnz x9, 2f
+    mov x0, x19
+    bl ddb_waiting
+    cbnz x0, 2f
     cbz x20, 2f
     ldr x9, [x20]
     cbz x9, 2f
@@ -7755,8 +8429,7 @@ ddb_check_orphan_tables:
 
     // Collect & sort issue_ids
     mov x0, x19
-    ADDR x1, ddb_s_issues
-    bl ddb_find_table
+    bl ddb_ids
     cbz x0, 10f
     ldr x21, [x0, #DTBL_ROWS]
     ldr x22, [x0, #DTBL_NROWS]
@@ -7818,14 +8491,21 @@ ddb_check_orphan_tables:
     mov x25, #1
     ADDR x26, ddb_chk_cmt_orp
 112:
+    mov x27, x1
     mov x0, x19
+    ADDR x1, ddb_in_51
+    bl ddb_hurt_is
+    cmp x0, #2
+    b.eq 15f                        // no query there, and no finding
+    mov x0, x19
+    mov x1, x27
     bl ddb_find_table
     cbz x0, 15f
     ldr x21, [x0, #DTBL_ROWS]
     ldr x22, [x0, #DTBL_NROWS]
     mov x23, #0
 12: cmp x23, x22
-    b.hs 15f
+    b.hs 1150f
     mov x9, #DROW_SIZE
     mul x9, x23, x9
     add x24, x21, x9
@@ -7853,6 +8533,22 @@ ddb_check_orphan_tables:
     stp x9, x10, [x0]
 14: add x23, x23, #1
     b 12b
+1150:
+    ldr x9, [sp, #248]
+    cbz x9, 1151f
+    mov x0, x19
+    mov x1, x27
+    bl ddb_unsure_on
+    mov x0, x19
+    bl ddb_unsure_ids
+1151:
+    mov x0, x19
+    ADDR x1, ddb_in_51
+    bl ddb_hurt_is
+    cmp x0, #1
+    b.ne 15f
+    str x22, [sp, #248]             // no row finds its issue, and then the query for the ids has none
+    str xzr, [sp, #(120 + VEC_LEN)]
 15: ldr x27, [sp, #248]
     cbnz x27, 16f
     mov x0, x20
@@ -7954,10 +8650,9 @@ ddb_check_orphan_tables:
     ldp x2, x3, [sp, #216]
     bl ddb_bsearch_str
     cbz x0, 221f
-    // Check dep_id: external: is allowed; else must be in issue_ids
+    // Check dep_id: external: is allowed, in capitals too, as br asks with LIKE; else must be in issue_ids
     ldp x0, x1, [sp, #232]
-    ADDR x2, ddb_s_external_pfx
-    bl ddb_str_starts_c
+    bl SYM(id_like_external)
     cbnz x0, 229f
     ldr x0, [sp, #(96 + VEC_PTR)]
     ldr x1, [sp, #(96 + VEC_LEN)]
@@ -7978,6 +8673,11 @@ ddb_check_orphan_tables:
 
 23: ldr x22, [sp, #(192 + VEC_LEN)]
     cbz x22, 27f
+    mov x0, x19
+    ADDR x1, ddb_s_dependencies
+    bl ddb_unsure_on
+    mov x0, x19
+    bl ddb_unsure_ids
     // Sort pairs by (a, b)
     ldr x21, [sp, #(192 + VEC_PTR)]
     mov x23, #1
@@ -8257,6 +8957,107 @@ ddb_suspect_close_pattern:
     ldp x29, x30, [sp], #48
     ret
 
+// ddb_has_label(x0=ddb, x1=DB_VAL *row of an issue) -> 1 if idx_labels_issue has an entry for it, so that br reads the label itself
+ddb_has_label:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48]: STR
+    mov x21, x1
+    ADDR x1, ddb_in_52
+    bl ddb_entries_of
+    cbz x0, 9f
+    ldp x19, x20, [x0, #DIDX_ROWS]
+    ldr x9, [x21, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+1:  cbz x20, 9f
+    ldp x0, x1, [x19, #DROW_VALS]
+    mov x2, #0
+    add x3, sp, #48
+    bl ddb_val_text
+    cbz x0, 2f
+    ldp x0, x1, [sp, #48]
+    ldp x2, x3, [x21, #DV_PTR]
+    bl ddb_str_eq
+    cbnz x0, 8f
+2:  add x19, x19, #DROW_SIZE
+    sub x20, x20, #1
+    b 1b
+9:  mov x0, #0
+8:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// ddb_closed_query_fails(x0=ddb) -> 1 if br's question for closed issues, their reasons and their labels fails: it goes by idx_issues_status and idx_labels_issue, and opens
+// all four trees at the beginning. What is no zero page it opens, and fails when it reads it: `issues` for a closed one, `labels` for a closed one that has labels
+ddb_closed_query_fails:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x0
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cmp x0, #2
+    b.eq 8f
+    cbz x0, 1f
+    mov x0, x19
+    ADDR x1, ddb_in_47
+    ADDR x2, ddb_s_closed
+    bl ddb_has_entry
+    b 10f
+1:  mov x0, x19
+    ADDR x1, ddb_in_47
+    bl ddb_hurt_is
+    cmp x0, #2
+    b.eq 8f
+    mov x0, x19
+    ADDR x1, ddb_in_52
+    bl ddb_hurt_is
+    cmp x0, #2
+    b.eq 8f
+    mov x0, x19
+    ADDR x1, ddb_s_labels
+    bl ddb_hurt_is
+    cmp x0, #2
+    b.eq 8f
+    cbz x0, 9f
+    mov x0, x19
+    ADDR x1, ddb_s_issues
+    bl ddb_find_table
+    cbz x0, 9f
+    ldp x20, x21, [x0, #DTBL_ROWS]
+2:  cbz x21, 9f
+    ldp x9, x10, [x20, #DROW_VALS]
+    cmp x10, #17
+    b.ls 3f
+    ldr x11, [x9, #(17 * DV_SIZE + DV_TYPE)]
+    cbz x11, 3f                     // closed without a reason
+    ldr x11, [x9, #(7 * DV_SIZE + DV_TYPE)]
+    cmp x11, #DB_VAL_TEXT
+    b.ne 3f
+    ldp x0, x1, [x9, #(7 * DV_SIZE + DV_PTR)]
+    ADDR x2, ddb_s_closed
+    bl ddb_str_eq_c
+    cbz x0, 3f
+    mov x0, x19
+    ldr x1, [x20, #DROW_VALS]
+    bl ddb_has_label
+    cbnz x0, 8f
+3:  add x20, x20, #DROW_SIZE
+    sub x21, x21, #1
+    b 2b
+8:  mov x0, #1
+    b 10f
+9:  mov x0, #0
+10: ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 // ddb_check_suspect_close_reasons(x0=ddb, x1=checks)
 #define SCR_FRAME 240
 ddb_check_suspect_close_reasons:
@@ -8307,6 +9108,35 @@ ddb_check_suspect_close_reasons:
     bl SYM(doc_push_check_fid)
     b 109f
 101:
+    ldr x9, [x19, #DDB_HURT]
+    cbz x9, 102f
+    mov x0, x19
+    bl ddb_closed_query_fails
+    cbz x0, 1015f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, ddb_chk_scr
+    ADDR x3, ddb_scr_hurt
+    mov x4, #1
+    bl ddb_hurt_check
+    b 109f
+1015:
+    mov x0, x19
+    ADDR x1, ddb_in_47
+    bl ddb_hurt_is
+    cbnz x0, 30f                    // it finds none that is closed
+    mov x0, x19
+    ADDR x1, ddb_s_labels
+    bl ddb_hurt_is
+    cbnz x0, 10f                    // none of them has any
+    mov x0, x19
+    ADDR x1, ddb_in_52
+    bl ddb_hurt_is
+    cbnz x0, 10f                    // and here it finds none
+    mov x0, x19
+    ADDR x1, ddb_s_labels
+    bl ddb_find_table
+102:
     ldr x21, [x0, #DTBL_ROWS]
     ldr x22, [x0, #DTBL_NROWS]
     mov x23, #0
@@ -8549,6 +9379,17 @@ ddb_check_workflow_statuses:
     mov x28, x3                     // checks
     cmn x20, #1
     b.eq 40f
+    ldr x0, [sp, #232]
+    bl ddb_statuses_fail
+    cbz x0, 400f
+    ldr x0, [sp, #232]
+    mov x1, x28
+    ADDR x2, ddb_chk_wf_st
+    ADDR x3, ddb_ws_hurt
+    mov x4, #1
+    bl ddb_hurt_check
+    b 8f
+400:
     lsl x0, x20, #4
     bl SYM(arena_alloc)
     str x0, [sp, #224]
@@ -9037,7 +9878,19 @@ ddb_check_counts_db_vs_jsonl:
     stp xzr, xzr, [sp, #96]
     str xzr, [sp, #112]
     mov x25, #0                     // db_count
+    mov x21, x0
 
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cbz x0, 100f
+    mov x0, x21
+    mov x1, x20
+    ADDR x2, ddb_chk_counts
+    ADDR x3, ddb_cnt_hurt
+    mov x4, #2
+    bl ddb_hurt_check
+    b 8f
+100: mov x0, x21
     ADDR x1, ddb_s_issues
     bl ddb_find_table
     cbnz x0, 101f
@@ -9307,11 +10160,8 @@ ddb_check_sync_metadata:
     str x0, [sp, #192]              // has_jsonl_hash
 
     mov x0, x19
-    ADDR x1, ddb_s_dirty_issues
-    bl ddb_find_table
-    mov x24, #0                     // dirty_count
-    cbz x0, 1f
-    ldr x24, [x0, #DTBL_NROWS]
+    bl ddb_waiting
+    mov x24, x0                     // dirty_count
 
 1:  // Start details string
     add x0, sp, #160
@@ -9371,6 +10221,13 @@ ddb_check_sync_metadata:
     ldr x9, [x20]
     cbz x9, 10f
     str xzr, [sp, #208]             // 1: br may have failed to open it, and then only the dirty issues count
+    mov x0, x19
+    bl ddb_hurt_key
+    cbnz x0, 10f                    // its question for a key fails
+    mov x0, x19
+    ADDR x1, ddb_in_25
+    bl ddb_hurt_is
+    cbnz x0, 10f                    // or the one for how many wait
     ldr x9, [x19, #DDB_NONE]
     cbnz x9, 501f                   // it makes its tables in the empty copy
     ldr w9, [x19, #DDB_EFF_UVER]
@@ -9411,10 +10268,14 @@ ddb_check_sync_metadata:
     ADDR x2, ddb_s_true
     bl ddb_str_eq_c
     mov x28, x0
-51: // total_issues
+51: // total_issues. br counts the entries of the index of their ids, and asks only if the file isn't there: if that index can't be read, then the whole question fails
+    cbnz x25, 511f
     mov x0, x19
-    ADDR x1, ddb_s_issues
-    bl ddb_find_table
+    ADDR x1, ddb_in_51
+    bl ddb_hurt_is
+    cbnz x0, 10f
+511: mov x0, x19
+    bl ddb_ids
     mov x23, #0
     cbz x0, 52f
     ldr x23, [x0, #DTBL_NROWS]
@@ -9557,6 +10418,66 @@ ddb_check_sync_metadata:
     add sp, sp, #SMET_FRAME
     ret
 
+// ddb_probe_fails(x0=ddb, x1=const STR *id) -> what becomes of `UPDATE issues SET priority = priority, status = status WHERE id = ?`: 0 it goes well, 1 the engine says
+// why not, 2 it finds no row. It writes the row, and takes its entry out of each index that has to do with one of the two columns. A zero page it makes an empty tree of
+ddb_probe_fails:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x1, [sp, #48]
+    mov x19, x0
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_is
+    cbnz x0, 8f
+    mov x0, x19
+    ADDR x1, ddb_s_issues
+    bl ddb_hurt_on
+    cmp x0, #1
+    b.ne 9f
+    ldp x0, x1, [x19, #DDB_HURT_NAME]
+    bl ddb_find_idx_spec
+    cbz x0, 9f
+    mov x20, x0
+    ldrb w21, [x20, #17]            // the rows that it takes
+    cmp w21, #TAKES_ACTIVE
+    b.eq 2f
+    cmp w21, #TAKES_OPEN
+    b.eq 2f
+    cmp w21, #TAKES_TOMBSTONE
+    b.eq 2f
+    ldrb w9, [x20, #16]             // its columns
+    add x10, x20, #18
+1:  cbz w9, 9f
+    ldrb w11, [x10], #1
+    sub w9, w9, #1
+    cmp w11, #7                     // status, priority
+    b.eq 7f
+    cmp w11, #8
+    b.eq 7f
+    b 1b
+2:  mov x0, x19                     // is this issue in it?
+    ADDR x1, ddb_s_issues
+    bl ddb_find_table
+    cbz x0, 9f
+    ldr x1, [sp, #48]
+    ldp x1, x2, [x1]
+    bl ddb_find_issue_row
+    cbz x0, 9f
+    mov x22, x0
+    mov x0, x21
+    ldp x1, x2, [x22, #DROW_VALS]
+    ldrb w3, [x20, #18]
+    bl ddb_is_taken
+    cbz x0, 9f
+7:  mov x0, #1
+    b 8f
+9:  mov x0, #0
+8:  ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ddb_check_write_probe(x0=ddb, x1=checks) -> 0 ok, NOT_MINE if issues table/columns missing
 ddb_check_write_probe:
     sub sp, sp, #128
@@ -9570,6 +10491,18 @@ ddb_check_write_probe:
     // [sp, #96..119]  SBUF msg
     mov x19, x0                     // ddb
     mov x20, x1                     // checks
+    ADDR x1, ddb_in_51
+    bl ddb_hurt_is
+    cbz x0, 100f
+    mov x0, x19
+    mov x1, x20
+    ADDR x2, ddb_chk_wprobe
+    ADDR x3, ddb_wp_select
+    mov x4, #2
+    bl ddb_hurt_check
+    mov x0, #0
+    b 8f
+100: mov x0, x19
     // Honesty check: issues table & id/updated_at columns must exist!
     ADDR x1, ddb_s_issues
     ADDR x2, ddb_s_id
@@ -9581,8 +10514,7 @@ ddb_check_write_probe:
     bl ddb_table_has_column
     cbz x0, 99f
     mov x0, x19
-    ADDR x1, ddb_s_issues
-    bl ddb_find_table
+    bl ddb_ids
     cbz x0, 99f
     ldr x21, [x0, #DTBL_ROWS]
     ldr x22, [x0, #DTBL_NROWS]
@@ -9623,6 +10555,56 @@ ddb_check_write_probe:
     mov x0, #0
     b 8f
 3:  // Has issue -> push_check_raw (NO finding_id, NO details — exact br 0.7.6!)
+    ldr x9, [x19, #DDB_HURT]
+    cbz x9, 30f
+    mov x0, x19
+    add x1, sp, #64
+    bl ddb_probe_fails
+    cbz x0, 30f
+    mov x22, x0
+    add x0, sp, #96
+    mov x1, #384
+    bl SYM(doc_sb_init)
+    cmp x22, #2
+    b.eq 31f
+    add x0, sp, #96
+    ADDR x1, ddb_wp_failed
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    mov x1, x19
+    bl ddb_put_hurt
+    b 32f
+31: add x0, sp, #96
+    ADDR x1, ddb_wp_no_rows
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #64]
+    bl SYM(doc_sb_put)
+32: ldp x9, x10, [sp, #96]
+    stp x9, x10, [sp, #80]
+    add x0, sp, #96
+    mov x1, #128
+    bl SYM(doc_sb_init)
+    add x0, sp, #96
+    ADDR x1, ddb_wp_d_id
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #96
+    ldp x1, x2, [sp, #64]
+    bl SYM(doc_sb_jstr)
+    cmp x22, #2
+    b.ne 33f
+    add x0, sp, #96
+    ADDR x1, ddb_wp_d_none
+    bl SYM(doc_sb_put_c)
+33: mov x0, x20
+    ADDR x1, ddb_chk_wprobe
+    mov x2, #2
+    add x3, sp, #80
+    add x4, sp, #96
+    bl SYM(doc_push_check_raw)
+    mov x0, #0
+    b 8f
+30:
     add x0, sp, #96
     mov x1, #128
     bl SYM(doc_sb_init)
@@ -10068,7 +11050,8 @@ FN(ddb_inspect_existing)
     bl SYM(doc_push_check_fid)
 
 7:  mov x0, #0
-    b 98f
+    ldr x9, [x20, #DDB_HURT_UNSURE]
+    cbz x9, 98f
 99: mov x0, #NOT_MINE
 98: ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -11027,6 +12010,7 @@ ddb_s_open:         .asciz "open"
 ddb_s_table:        .asciz "table"
 ddb_s_index:        .asciz "index"
 ddb_s_metadata:     .asciz "metadata"
+ddb_s_sequence:     .asciz "sqlite_sequence"
 ddb_s_key:          .asciz "key"
 ddb_s_value:        .asciz "value"
 ddb_s_issues:       .asciz "issues"
@@ -11042,7 +12026,6 @@ ddb_s_child_counters:.asciz "child_counters"
 ddb_s_idx_blk_at:   .asciz "idx_blocked_cache_blocked_at"
 ddb_s_unknown:      .asciz "unknown"
 ddb_s_epic:         .asciz "epic"
-ddb_s_external_pfx: .asciz "external:"
 ddb_s_wisp_mid:     .asciz "-wisp-"
 ddb_s_sqlite_pfx:   .asciz "sqlite_"
 ddb_s_col_parblk:   .asciz ":parent-blocked"
@@ -11154,6 +12137,19 @@ ddb_snapshot_wal:   .asciz "/snapshot.db-wal"
 ddb_smp_says:       .asciz "Could not prove that no sync merge is pending: Database error: "
 ddb_ro_says:        .asciz "Failed to probe the read-only open contract: Database error: "
 ddb_open_says:      .asciz "Failed to open DB snapshot for inspection: Database error: "
+ddb_ws_hurt:        .asciz "Failed to query issue statuses for workflow audit: "
+ddb_ra_hurt:        .asciz "Failed to inspect recoverable anomalies: Database error: "
+ddb_cnt_hurt:       .asciz "Failed to compare database and JSONL counts: Database error: "
+ddb_scr_hurt:       .asciz "Failed to query closed beads for close_reason audit: "
+ddb_wp_select:      .asciz "Failed to select probe issue: "
+ddb_wp_failed:      .asciz "Rollback-only issue write failed: "
+ddb_wp_no_rows:     .asciz "Rollback-only issue write affected 0 rows for "
+ddb_wp_d_id:        .asciz "\"issue_id\":"
+ddb_wp_d_none:      .asciz ",\"affected_rows\":0"
+ddb_hw_0x:          .asciz "0x"
+ddb_hw_open:        .asciz "internal error: OpenRead failed: could not open storage cursor on root page "
+ddb_hw_parse:       .asciz "database disk image is malformed: failed to parse B-tree page "
+ddb_hw_parse_2:     .asciz " at header offset 0: database disk image is malformed: invalid B-tree page type flag: "
 ddb_env_tmpdir:     .asciz "TMPDIR="
 ddb_tmp:            .asciz "/tmp"
 ddb_slash:          .asciz "/"
@@ -11532,6 +12528,8 @@ ddb_t_gate_rh:      .asciz "gate_result_history"
 ddb_t_gate_res:     .asciz "gate_results"
 
 // All 55 canonical index names
+ddb_ur_comments: .asciz "comments"
+ddb_ur_labels:   .asciz "labels"
 ddb_in_01: .asciz "idx_blocked_cache_blocked_at"
 ddb_in_02: .asciz "sqlite_autoindex_blocked_issues_cache_1"
 ddb_in_03: .asciz "idx_capacity_exemption_history_issue"

@@ -3473,29 +3473,52 @@ s_check_routes_file_empty:
     add sp, sp, #(80 + STAT_STRUCT)
     ret
 
-// s_is_excluded_jsonl(x0 = p, x1 = n): 1 if in setup.rt::is_excluded_jsonl list, else 0
-s_is_excluded_jsonl:
+// uint64_t jsonl_excluded(const uint8_t *p, uint64_t n): 1 if br never takes a file of that name for issues.jsonl.
+// The last part of the path counts; separators and "." behind it say nothing.
+FN(jsonl_excluded)
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     str x21, [sp, #32]
-    mov x19, x0
-    mov x20, x1
+1:  cbz x1, 8f
+    sub x2, x1, #1
+    ldrb w3, [x0, x2]
+    CMP_SEP w3
+    b.eq 2f
+    cmp w3, #'.'
+    b.ne 3f
+    cbz x2, 8f                      // "." alone
+    sub x4, x2, #1
+    ldrb w3, [x0, x4]
+    CMP_SEP w3
+    b.ne 3f
+2:  mov x1, x2
+    b 1b
+3:  mov x2, x1                      // back to the separator before it
+4:  cbz x2, 5f
+    sub x4, x2, #1
+    ldrb w3, [x0, x4]
+    CMP_SEP w3
+    b.eq 5f
+    mov x2, x4
+    b 4b
+5:  add x19, x0, x2
+    sub x20, x1, x2
     ADDR x21, excluded_jsonl_names
-1:  ldr x2, [x21], #8
+6:  ldr x2, [x21], #8
     cbz x2, 8f
     mov x0, x19
     mov x1, x20
     bl s_memeq_c
-    cbnz x0, 7f
-    b 1b
-7:  mov x0, #1
+    cbz x0, 6b
+    mov x0, #1
     b 9f
 8:  mov x0, #0
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
+END(jsonl_excluded)
 
 // ============================================================================
 // Component 5: s_beside (generalized for custom DB filename and parent dir)
@@ -6613,6 +6636,8 @@ s_opens_storage:
     .byte CMD_DEP_ADD, CMD_DEP_IMPORT, CMD_DEP_REMOVE, CMD_DEP_LIST, CMD_DEP_TREE, CMD_DEP_CYCLES, CMD_EPIC_STATUS, CMD_EPIC_CLOSE_ELIGIBLE
     .byte CMD_GATE_LIST, CMD_GATE_REPORT, CMD_LABEL_ADD, CMD_LABEL_REMOVE, CMD_LABEL_LIST, CMD_LABEL_LIST_ALL, CMD_LABEL_RENAME
     .byte CMD_QUERY_SAVE, CMD_QUERY_RUN, CMD_QUERY_LIST, CMD_QUERY_DELETE, 0xff
+s_never_asks_place:                 // these say where the file is, or don't need it: it may lie anywhere
+    .byte CMD_WHERE, CMD_INFO, CMD_CONFIG_LIST, CMD_CONFIG_GET, CMD_CONFIG_PATH, CMD_HISTORY_LIST, CMD_HISTORY_DIFF, 0xff
 s_write_cmds:
     .byte CMD_CREATE, CMD_Q, CMD_UPDATE, CMD_CLOSE, CMD_REOPEN, CMD_DEFER, CMD_UNDEFER, CMD_DELETE
     .byte CMD_COMMENTS_ADD, CMD_DEP_ADD, CMD_DEP_REMOVE, CMD_DEP_IMPORT
@@ -7464,6 +7489,46 @@ s_db_gone_words:
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
+
+// int64_t setup_db_gone_said(const SETUP *setup, STR *said): 1 and br's whole message if the folder of this database isn't there; else 0, as for a bare name.
+// NOT_MINE for a name that is no file's
+FN(setup_db_gone_said)
+    stp x29, x30, [sp, #-(64 + STAT_STRUCT)]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32], [sp, #48]: STRs. [sp, #64]: stat
+    mov x19, x0
+    mov x20, x1
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #32
+    add x3, sp, #48
+    bl s_split_parent_file
+    cbz x0, 8f
+    ldp x0, x1, [sp, #32]
+    cbz x1, 7f
+    bl s_dup_z
+    add x1, sp, #64
+    bl SYM(sys_stat)
+    cmn x0, #AT_ENOENT
+    b.ne 7f
+    ldp x0, x1, [x19, #SU_DB]
+    add x2, sp, #32
+    bl s_db_gone_words
+    cbnz x0, 9f
+    ADDR x0, su_cfg_error
+    mov x1, #su_cfg_error_len
+    ldp x2, x3, [sp, #32]
+    mov x4, x20
+    bl s_cat2
+    mov x0, #1
+    b 9f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #(64 + STAT_STRUCT)
+    ret
+END(setup_db_gone_said)
 
 // int64_t setup_db_folder_error(const SETUP *setup, uint64_t locks): br's error (7) if the folder of this database isn't there; else 0. With locks it has
 // taken the tracker's first lock by then. NOT_MINE for a name that is no file's
@@ -8375,7 +8440,7 @@ s_setup_open_impl:
 1:  ldrb w9, [x20, #SC_ONLY_PATHS]
     cbnz w9, .su_have_dir
     // Normalize & classify raw_cli_db (x21, len x22) against SU_DIR
-    // Reject if raw_cli_db itself is an existing directory
+    // a folder: `br` takes it by its whole path, and it is a database that is no file
     mov x0, x21
     add x1, sp, #448
     bl SYM(sys_stat)
@@ -8384,24 +8449,23 @@ s_setup_open_impl:
     LOAD_MODE w3, x9
     and w3, w3, #S_IFMT
     cmp w3, #S_IFDIR
-    b.eq .su_fault_cli_db_dir
+    b.ne 1f
+    mov x0, x21
+    add x1, sp, #112
+    bl SYM(file_canon_dir)
+    tbnz x0, #63, .su_fail
+    ldp x0, x1, [sp, #112]
+    bl s_dup_z
+    stp x0, x1, [sp, #112]
+    b 2f
 1:  mov x0, x21
     mov x1, x22
     bl s_trim_slashes
     bl s_dup_z
     stp x0, x1, [sp, #112]          // trimmed_db STR
-    // Also reject if trimmed_db is an existing directory
-    ldr x0, [sp, #112]
-    add x1, sp, #448
-    bl SYM(sys_stat)
-    tbnz x0, #63, 2f
-    add x9, sp, #448
-    LOAD_MODE w3, x9
-    and w3, w3, #S_IFMT
-    cmp w3, #S_IFDIR
-    b.eq .su_fault_cli_db_dir
-2:  add x0, sp, #112
+    add x0, sp, #112
     bl s_follow_link
+2:
     ldp x0, x1, [sp, #112]
     add x2, sp, #128                // db_parent STR
     add x3, sp, #144                // db_file STR
@@ -8484,6 +8548,23 @@ s_setup_open_impl:
 .su_cli_external:
     mov w1, #DB_PLACE_EXTERNAL
     strb w1, [x20, #SC_DB_PLACE]
+    ldp x0, x1, [x20, #SC_DB_FILE_P]
+    ADDR x2, str_beads
+    bl s_memeq_c
+    cbz x0, 1f
+    ldr x0, [sp, #192]              // cmd_id
+    ADDR x9, s_never_asks_place
+11: ldrb w10, [x9], #1
+    cmp x10, x0
+    b.eq 1f
+    cmp w10, #0xff
+    b.ne 11b
+    ADDR x0, opt_s_allow_ext
+    bl s_argv_has
+    cbnz x0, 1f
+    mov w9, #1                      // a folder .beads behind --db: it is the tracker, and the file beside it is outside of it
+    strb w9, [x20, #SC_JSONL_OUTSIDE]
+1:
     // SU_DB = trimmed_db, SU_JSONL = sibling issues.jsonl in db_parent
     ldp x0, x1, [sp, #112]
     stp x0, x1, [x19, #SU_DB]
@@ -9413,7 +9494,7 @@ s_setup_open_impl:
     cbnz x0, .su_jsonl_db_or_def
     mov x0, x21
     mov x1, x22
-    bl s_is_excluded_jsonl
+    bl SYM(jsonl_excluded)
     cbnz x0, .su_jsonl_db_or_def
     mov x0, x21
     mov x1, x22
@@ -10777,85 +10858,6 @@ s_setup_open_impl:
     cbnz x0, .su_fail
     ldp x0, x1, [sp, #112]
     ldp x2, x3, [sp, #144]
-    add x4, sp, #128
-    bl s_cat2
-    ADDR x9, SYM(g_ctx)
-    ldr x26, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #128]
-    bl SYM(error_config)
-    b .su_keep_fault
-
-.su_fault_cli_db_dir:
-    // --db <dir> on storage-opening command:
-    //   !F_NO_DB: INTERNAL_ERROR (dbpath_db_is_beads_dir)
-    //   F_NO_DB pure-read (!show): sibling issues.jsonl outside .beads -> CONFIG_ERROR (dbpath_db_is_beads_dir_nodb)
-    ldrb w9, [x20, #SC_EMIT_FAULT]
-    cbz w9, .su_fail
-    ldp x0, x1, [sp, #192]          // x0 = cmd_id, x1 = ctx_flags
-    tbnz x1, #1, .su_fault_cli_db_dir_nodb
-    bl SYM(setup_cmd_opens_storage)
-    cbz x0, .su_fail
-    mov x0, x21                     // raw_cli_db
-    add x1, sp, #112                // canon_dir STR
-    bl SYM(file_canon_dir)
-    tbnz x0, #63, .su_fail
-    ADDR x0, su_hid_nonreg
-    mov x1, #su_hid_nonreg_len
-    ldp x2, x3, [sp, #112]
-    add x4, sp, #128
-    bl s_cat2
-    ADDR x9, SYM(g_ctx)
-    ldr x26, [x9, #CTX_OUT_LEN]
-    ldp x0, x1, [sp, #128]
-    bl SYM(error_internal)
-    b .su_keep_fault
-
-.su_fault_cli_db_dir_nodb:
-    cmp x0, #CMD_SHOW
-    b.eq .su_fail
-    bl s_cmd_is_pure_read
-    cbz x0, .su_fail
-    mov x0, x21                     // raw_cli_db
-    add x1, sp, #112                // canon_dir STR
-    bl SYM(file_canon_dir)
-    tbnz x0, #63, .su_fail
-    ldp x0, x1, [sp, #112]
-    add x2, sp, #128                // parent STR
-    add x3, sp, #144                // file STR
-    bl s_split_parent_file
-    cbz x0, .su_fail
-    ldp x0, x1, [sp, #128]
-    bl s_dup_z
-    stp x0, x1, [sp, #128]
-    ldp x2, x3, [x20, #SC_DIR_DEV]
-    bl s_is_inside_dir
-    cbnz x0, .su_fail               // parent is inside .beads -> not external
-    // Build sibling issues.jsonl (or beads.jsonl if issues.jsonl not reg and beads.jsonl is reg)
-    ldp x0, x1, [sp, #128]
-    ADDR x2, mval_issues_jsonl
-    mov x3, #12
-    add x4, sp, #112
-    bl s_path_join
-    ldr x0, [sp, #112]
-    bl s_stat_is_reg_follow
-    cbnz x0, 1f
-    ldp x0, x1, [sp, #128]
-    ADDR x2, mval_beads_jsonl
-    mov x3, #11
-    add x4, sp, #144
-    bl s_path_join
-    ldr x0, [sp, #144]
-    bl s_stat_is_reg_follow
-    cbz x0, 1f
-    ldp x0, x1, [sp, #144]
-    stp x0, x1, [sp, #112]
-1:  ldp x0, x1, [sp, #112]
-    ADDR x2, s_role_ext_path
-    add x3, sp, #112
-    bl s_desc_path
-    ldp x0, x1, [sp, #112]
-    ADDR x2, err_outside_beads
-    mov x3, #err_outside_beads_len
     add x4, sp, #128
     bl s_cat2
     ADDR x9, SYM(g_ctx)
@@ -12514,11 +12516,9 @@ se_hier_max:            .asciz "hierarchy.max-depth"
 exj_1:                  .asciz "beads.base.jsonl"
 exj_2:                  .asciz "deletions.jsonl"
 exj_3:                  .asciz "interactions.jsonl"
-exj_4:                  .asciz "routes.jsonl"
-exj_5:                  .asciz "last-touched"
-exj_6:                  .asciz "beads.left.jsonl"
-exj_7:                  .asciz "beads.right.jsonl"
-exj_8:                  .asciz "merge-artifacts.jsonl"
+exj_4:                  .asciz "beads.left.jsonl"
+exj_5:                  .asciz "beads.right.jsonl"
+exj_6:                  .asciz "sync_base.jsonl"
 
 name_journal:           .asciz "-journal"
 name_wal:               .asciz "-wal"
@@ -12567,7 +12567,6 @@ TEXT_LIT su_who_dir, "BEADS_DIR"
 TEXT_LIT su_not_there, " not found or not a .beads directory: "
 TEXT_LIT su_is_invalid, " is invalid"
 TEXT_LIT su_config_error, ": Configuration error: "
-TEXT_LIT su_hid_nonreg, "schema migration family member is not a regular file: "
 su_wrapper: .asciz "wrapper_context"
 su_code_config: .asciz "CONFIG_ERROR"
 TEXT_LIT err_pfx_pre,         "issue_prefix "
@@ -12662,8 +12661,6 @@ excluded_jsonl_names:
     .quad exj_4
     .quad exj_5
     .quad exj_6
-    .quad exj_7
-    .quad exj_8
     .quad 0
 
 NOTE_STACK
