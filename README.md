@@ -72,7 +72,7 @@ Coverage is counted and never estimated. Each of the 32,109 cases is `native` (t
 | Answered otherwise | 0 | 0 |
 | Can't be compared as recorded | 20 | 80 |
 
-Both were counted at [`a09ba98`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98). The cases came in four lots, all from the same `br` 0.7.6:
+Both were counted at [`3187394`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/3187394). The cases came in four lots, all from the same `br` 0.7.6:
 
 | Lot | Cases | As `br` does | Ends with 97 | Otherwise | Not comparable |
 |---|---|---|---|---|---|
@@ -95,8 +95,8 @@ Cases that can't be compared hold something of the place where they were recorde
   cases have 0. One more gives `git` only 25 ms, which is over before the emulator has begun. In 5 cases `br` itself aborts, and the emulator prints a
   line of its own about that.
 
-A second gate compares standard error. Of the 10,163 captured error texts of answered cases 10,140 are the same. The other 23 are answers of
-`upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,633 cases.
+A second gate compares standard error. Of the 10,165 captured error texts of answered cases 10,142 are the same. The other 23 are answers of
+`upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,646 cases.
 Numbers that change from run to run are left out of both comparisons, and this has hidden a fault twice: see [Two Made-Up Sums](#two-made-up-sums)
 and [Copies That Were Never Made](#copies-that-were-never-made). On the Mac
 only samples of all this were run: see [How It Is Checked](#how-it-is-checked).
@@ -442,7 +442,7 @@ The tests:
 | Test | What it does |
 |---|---|
 | `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error. An answer that says it kept a copy is `WRONG` if there is none |
-| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 12,100 more: odd files, settings, locks, permissions, older databases. It tells when only the port names a file that isn't there |
+| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 12,500 more: odd files, settings, locks, permissions, older databases. It tells when only the port names a file that isn't there |
 | `br/test/doctor_random.py` | Makes random trackers, damages one page of the database, and compares what `doctor` and its repairs say and leave with `br`: the rows, their numbers, and the sums of the kept files |
 | `br/test/beside.py` | Runs commands that write while another SQLite connection has the database open: both changes have to be there. `--kill` stops the port at each system call that changes something, and `--power` leaves out parts of what wasn't synced |
 | `br/test/born.py` | Kills the port at each system call that changes something while it makes the first database of a tracker, and looks whether `br` and the port can go on from there |
@@ -522,11 +522,10 @@ These stand in the source now. Those that can touch your data come first.
 |---|---|---|
 | On Windows, any write while another SQLite program has `beads.db` open, even without doing anything | Writes into the same file under SQLite's own locks. Both changes are there afterwards | Puts a new file in its place. The other program goes on in the old one: its next change can take the port's away, or is lost itself, and an index can be left wrong |
 | Any command beside a tracker that has lost the engine's file `beads.db.fsqlite-migration-state`, and whose database has a fault | Repairs the database first, keeps the old one, and says so on standard error | Goes on without the repair |
-| `sync --import-only --rebuild` with a deleted issue in the database, or an unsaved one that `issues.jsonl` doesn't have | Takes it along. An `original_size` that is NULL becomes 0, an empty `assignee` becomes NULL, `content_hash` stays NULL if it was, and an empty `external_ref` stays | Takes it along. An `original_size` that is NULL becomes -9223372036854775808, an empty `assignee` stays, a `content_hash` that is NULL is computed, and an empty `external_ref` becomes NULL |
-| `doctor --repair` where a table is missing, and an issue is deleted in the database only or has a link that leads to nothing | Adds the table, and takes such a link out | Makes the whole database anew from `issues.jsonl` and what was unsaved, or leaves the link |
 | With `--no-db`: every command that changes an issue which another program closed without writing `closed_at` | `closed_at` is the line's `updated_at` from before the change | `closed_at` is the present time. `delete` leaves it out |
 | Any write where the disk is full | `Database error: I/O error: No space left on device`, 2. If only `issues.jsonl` has no room, the change is saved in the database, and a warning says so | `I/O error`, 8, or 97 without the reason. Nothing is changed, also where only `issues.jsonl` has no room |
 | An id that `routes.jsonl` sends to another tracker, where this one's own prefix is empty or its `issues.jsonl` can't be used | Goes to the other tracker | `CONFIG_ERROR`, or the wrong tracker is locked |
+| Any command that opens the database, where the engine's lock file `beads.db-fsqlite-ns-gate` may be read and not written | `list`, `show` and `sync --status` answer. `create` and `update` end with `Database error`, 2 | `list`, `show` and `sync --status` end with that error. `create` and `update` end with `Sync conflict`, 6. Nothing is changed |
 
 ### A Safety Check That Was Missing
 
@@ -559,7 +558,7 @@ Everywhere else, what isn't ported ends with 97. In these places the port answer
 | A write, beside the database | Leaves the lock files of its database engine, its note about migrations, and certificates of the log (`-wal-cert`) | Leaves the lock files and the note. `br` makes the certificates when it opens the database |
 | The first command in a fresh clone, and `doctor --repair` without a `beads.db` | Unpacks the database twice, and leaves the first one with its side files in `.beads/.br_recovery/`. From then on its `doctor` warns that these are there | Makes one database, leaves no such files, and `doctor` has nothing to warn of |
 | `sync --flush-only` with nothing to write, where the files beside `beads.db` are gone | Makes them anew | Makes none |
-| `doctor --repair` where the database is made anew | Keeps the old database, and also copies and receipts of its database engine, and prints a line of that engine to standard error | Keeps the old database with its log. The lists of kept files in its report are shorter. Every size and sum in them is that of the file |
+| `doctor --repair` where the database is made anew | Keeps the old database, and also copies and receipts of its database engine, and prints a line of that engine to standard error. A change that it makes before that is in the log of the kept copy | Keeps the old database with its log. The lists of kept files in its report are shorter. Every size and sum in them is that of the file. A change that it makes before that is in the kept file, and its log is empty: both together hold the same rows |
 | A write whose text can't be printed, such as into a closed pipe | Has changed the database, and exports the change with the next command | Has exported it already |
 | `issue_prefix` and `prefix` both in one settings file | Takes one of them by chance | Takes `issue_prefix` |
 | An id that `routes.jsonl` sends to a folder that is gone | Names the folder in the error with its `..` | Names it without |
