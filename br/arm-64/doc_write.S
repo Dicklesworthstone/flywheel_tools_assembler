@@ -8157,7 +8157,7 @@ dw_ddb_has_schema_entry:
     ldp x29, x30, [sp], #80
     ret
 
-// dw_ddb_subset_canon_v19(x0=DDB*) -> user_index_count (0..44) or -1 if not canonical v19 tables/index-subset
+// dw_ddb_subset_canon_v19(x0=DDB*) -> user_index_count (0..44) or -1 if there is a table or an index in it that isn't br's
 dw_ddb_subset_canon_v19:
     stp x29, x30, [sp, #-96]!
     mov x29, sp
@@ -8179,10 +8179,8 @@ dw_ddb_subset_canon_v19:
     mov x0, #44
     b 10f
 
-1:  // Must have all 17 canonical tables (plus optional sqlite_sequence -> 17 or 18)
+1:  // Only tables that are br's; one that is missing stays missing
     ldr x20, [x19, #DDB_NTABLES]
-    cmp x20, #17
-    b.lo 9f
     cmp x20, #18
     b.hi 9f
     ldr x21, [x19, #DDB_TABLES]
@@ -8344,14 +8342,24 @@ dw_reindex_build_db:
     mov x1, x24
     ADDR x2, dw_s_auto_pfx
     bl dw_starts_with_c
-    cbnz x0, 215f                   // always keep autoindexes
+    cbz x0, 213f
+    ldr x0, [x22, #8]               // the engine's own index is there where its table is
+    bl dw_c_len
+    mov x3, x0
+    mov x0, x19
+    ADDR x1, dw_s_table
+    ldr x2, [x22, #8]
+    bl dw_ddb_has_schema_entry
+    cbnz x0, 215f
+    b 214f
+213:
     mov x0, x19
     ADDR x1, dw_s_index
     mov x2, x23
     mov x3, x24
     bl dw_ddb_has_schema_entry
     cbnz x0, 215f
-    // Index absent from old_ddb -> drop from sqlite_master and free its root page!
+214: // Index absent from old_ddb -> drop from sqlite_master and free its root page!
     mov x0, x20
     mov w1, #1
     ldr x2, [sp, #304]
@@ -8439,7 +8447,39 @@ dw_reindex_build_db:
 39: add x22, x22, #32               // IDX_SPEC_SIZE = 32
     b 21b
 
-40: // Set page 1 file_change_counter = old_fcc and clear PGF_NO_COUNTER so pager_commit bumps it +1
+40: // A table that the old database lacks isn't made by who only mends indexes
+    ldr x9, [sp, #296]
+    cbz x9, 45f
+    ADDR x22, dw_canon_tbls
+41: ldr x23, [x22, #0]
+    cbz x23, 45f
+    mov x0, x23
+    bl dw_c_len
+    mov x24, x0
+    mov x0, x19
+    ADDR x1, dw_s_table
+    mov x2, x23
+    mov x3, x24
+    bl dw_ddb_has_schema_entry
+    cbnz x0, 44f
+    mov x0, x20
+    mov x1, x23
+    mov x2, x24
+    add x3, sp, #304
+    bl dw_pager_find_root_rowid
+    cbz w0, 44f
+    str x0, [sp, #288]
+    mov x0, x20
+    mov w1, #1
+    ldr x2, [sp, #304]
+    bl SYM(table_drop)
+    tbnz x0, #63, 97f
+    mov x0, x20
+    ldr w1, [sp, #288]
+    bl SYM(pager_free)
+44: add x22, x22, #24
+    b 41b
+45: // Set page 1 file_change_counter = old_fcc and clear PGF_NO_COUNTER so pager_commit bumps it +1
     mov x0, x20
     mov w1, #1
     bl SYM(pager_write)
@@ -8466,6 +8506,79 @@ dw_reindex_build_db:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #352
+    ret
+
+// dw_index_copy_path(x0 = const STR *db, x1 = STR *out): the name of the copy that --repair-indexes makes: what stands behind the last dot of the name (not a first one) gives way to
+// "db.pre-repair-indexes"
+dw_index_copy_path:
+    ldp x9, x10, [x0]
+    mov x11, x10
+1:  cbz x11, 3f
+    sub x12, x11, #1
+    ldrb w13, [x9, x12]
+    CMP_SEP w13
+    b.eq 3f
+    mov x11, x12
+    cmp w13, #'.'
+    b.ne 1b
+    cbz x12, 3f                     // a first one belongs to the name
+    sub x14, x12, #1
+    ldrb w13, [x9, x14]
+    CMP_SEP w13
+    b.eq 3f
+    mov x10, x12
+3:  sub sp, sp, #32
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x9, x10, [sp, #16]
+    mov x2, x1
+    add x0, sp, #16
+    ADDR x1, dw_s_pre_repidx
+    bl dw_join_cat_c
+    ldp x29, x30, [sp]
+    add sp, sp, #32
+    ret
+
+// dw_whole_image(x0 = const DB *, x1 = STR *out): the database as one file, with what is in its log: what br's checkpoint leaves in it
+dw_whole_image:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    ldr x9, [x19, #DB_WAL_TABLE]
+    cbnz x9, 1f
+    ldp x9, x10, [x19, #DB_MAIN]
+    stp x9, x10, [x20]
+    mov x0, #1
+    b 9f
+1:  ldr x21, [x19, #DB_PAGE_COUNT]
+    ldr x22, [x19, #DB_PAGE_SIZE]
+    mul x0, x21, x22
+    bl SYM(arena_alloc)
+    mul x9, x21, x22
+    stp x0, x9, [x20]
+    mov x23, #0
+2:  cmp x23, x21
+    b.hs 3f
+    mov x0, x19
+    add x1, x23, #1
+    bl SYM(db_page)
+    cbz x0, 9f
+    mov x1, x0
+    ldr x0, [x20]
+    madd x0, x23, x22, x0
+    mov x2, x22
+    bl dw_memcpy
+    add x23, x23, #1
+    b 2b
+3:  mov x0, #1
+9:  ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // FN(doc_run_repair_indexes)(x0=flags, x1=cli_db_or_0)
@@ -8532,11 +8645,10 @@ FN(doc_run_repair_indexes)
     bl SYM(format_env)
     and x24, x0, #F_JSON
 
-1:  // Build snap_path = <db_path>.pre-repair-indexes
+1:
     add x0, sp, #(96 + DWP_SU + SU_DB)
-    ADDR x1, dw_s_pre_repidx
-    add x2, sp, #256
-    bl dw_join_cat_c
+    add x1, sp, #256
+    bl dw_index_copy_path
 
     cbz x23, 10f
     // --dry-run
@@ -8598,6 +8710,20 @@ FN(doc_run_repair_indexes)
     mov x1, #1
     bl SYM(wal_not_database)
     cbz x0, 102f
+    add x0, sp, #(96 + DWP_SU)      // nobody mends the modes of its two files beside such a one, and they are opened first
+    add x1, sp, #1416
+    bl SYM(file_engine_loose)
+    cmp x0, #0
+    b.lt 97f
+    b.eq 1015f
+    add x0, sp, #(96 + DWP_SU)
+    mov x1, #HOLD_TWO
+    bl dw_touch_locks
+    add x11, sp, #1416
+    ldp x0, x1, [x11]
+    bl SYM(error_database)
+    b 99f
+1015:
     add x0, sp, #(96 + DWP_SU)
     mov x1, #1
     bl SYM(wal_not_database_says)
@@ -8700,7 +8826,12 @@ FN(doc_run_repair_indexes)
     cbz x0, 97f
     mov x27, #-1
 
-14: // Step 4: take HOLD_TWO | HOLD_OPENERS_EX locks (no JSONL lock: --repair-indexes only touches DB)
+14: // What the copy will hold: the whole database, with the log that br puts into it first
+    mov x0, x25
+    add x1, sp, #272
+    bl dw_whole_image
+    cbz x0, 97f
+    // Step 4: take HOLD_TWO | HOLD_OPENERS_EX locks (no JSONL lock: --repair-indexes only touches DB)
     add x0, sp, #(96 + DWP_SU)
     mov x1, #(HOLD_TWO | HOLD_OPENERS_EX | HOLD_OPENERS_TRY)
     add x2, sp, #304
@@ -8739,8 +8870,7 @@ FN(doc_run_repair_indexes)
     bl SYM(error_database_locked)
     b 99f
 
-15: // Step 6: clear stale <snap>-wal / <snap>-shm, then atomically write & fsync full original db_path
-    // bytes to <db_path>.pre-repair-indexes via file_put_mode (preserves db_path mode, never torn).
+15: // Step 6: clear stale <snap>-wal / <snap>-shm, then write & fsync the whole database to its copy via file_put_mode (preserves db_path mode, never torn).
     add x0, sp, #256
     ADDR x1, dw_suf_wal
     add x2, sp, #1432
@@ -8772,10 +8902,7 @@ FN(doc_run_repair_indexes)
     and w10, w10, #0777
     str x10, [sp, #1448]
 
-153: ldr x0, [sp, #(96 + DWP_SU + SU_DB)]
-    add x1, sp, #272
-    bl SYM(file_map)
-    cbnz x0, 18f
+153:
     ldr x0, [sp, #256]
     ldp x1, x2, [sp, #272]
     ldr x3, [sp, #1448]
@@ -13142,6 +13269,7 @@ dw_report_has_structural_integrity_err:
     ldp x29, x30, [sp], #32
     ret
 
+BSS_SYM(g_repair_loose, 8, 3)           // 1: doctor --repair --dry-run. Its report may find that the engine refuses one of its two files
 BSS_SYM(g_repair_hurt, 8, 3)            // 1: doctor --repair. Its report may see the damaged root page of one tree
 BSS_SYM(g_repair_ddb, 8, 3)             // DDB *: the database that the last report has looked at, or 0
 
@@ -13970,11 +14098,11 @@ dw_hurt_rebuilds:
     ldr x20, [x9]
     mov x0, #0
     cbz x20, 9f
+    ldr x9, [x20, #DDB_HURT]
+    cbz x9, 9f
     mov x0, x20
     bl dw_meta_twice
     cbnz x0, 8f
-    ldr x9, [x20, #DDB_HURT]
-    cbz x9, 9f
     ldr x9, [x20, #DDB_HURT_UNSURE]
     cbnz x9, 8f
     ldr x9, [x20, #DDB_SAYS]        // sqlite_sequence
@@ -16223,6 +16351,37 @@ dw_drop_row_and_indexes:
     add sp, sp, #272
     ret
 
+// dw_open_for_rows(x0 = path, x1 = DB *, x2 = PAGER *): to take rows out of a table or put them back. br does this with plain SQL, so a table or an index that the schema lacks doesn't matter,
+// and isn't made. 0, or something else if it can't be opened
+//   x19 DB *  x20 PAGER *
+.p2align 2
+dw_open_for_rows:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x1
+    mov x20, x2
+    mov x2, #0
+    bl SYM(db_open_image)
+    cbz x0, 1f
+    ldr w9, [x19, #DB_USER_VERSION] // it was read as far as its schema, and nothing before that was wrong
+    cmp w9, #19
+    b.ne 8f
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FAULT]
+    cbnz x9, 8f
+    mov x0, x19
+    bl SYM(schema_short)
+    cbz x0, 8f
+1:  mov x0, x19
+    mov x1, x20
+    bl SYM(pager_open)
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
 // dw_fix_orphan_table(x0=REPAIR_SESS* sess, x1=DW_PREP* prep, x2=REPAIR_RPT* rpt, x3=flags, x4=kind) -> 0/1
 // kind: 0=dirty_issues, 1=comments, 2=labels, 3=dependencies
 dw_fix_orphan_table:
@@ -16443,12 +16602,8 @@ dw_fix_orphan_table:
     // Open DB + PAGER and delete all orphan rows + their index entries
     ldr x0, [x20, #(DWP_SU + SU_DB)]
     add x1, sp, #584
-    mov x2, #0
-    bl SYM(db_open_image)
-    cbnz x0, 88f
-    add x0, sp, #584
-    add x1, sp, #456
-    bl SYM(pager_open)
+    add x2, sp, #456
+    bl dw_open_for_rows
     cbnz x0, 88f
 
     ldr x0, [x22, #16]
@@ -16551,6 +16706,123 @@ dw_fix_orphan_table:
     add sp, sp, #992
     ret
 
+// dw_cache_built(x0 = DW_PREP *, x1 = a place for a PAGER and behind it a DB) -> the PAGER * that holds the database with blocked_issues_cache made anew, or 0. Nothing is written.
+// br opens the database for this as any command does, and makes what its schema lacks
+//   x19 prep  x20 the place  x21 the pager  [sp, #32] DB *  [sp, #40] CHANGE  [sp, #104] STR key  [sp, #120] STR value
+.p2align 2
+dw_cache_built:
+    stp x29, x30, [sp, #-144]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #136]
+    mov x19, x0
+    mov x20, x1
+    ldr x0, [x19, #(DWP_SU + SU_DB)]
+    add x1, x20, #PG_SIZE
+    mov x2, #0
+    bl SYM(db_open_image)
+    cbnz x0, 1f
+    add x0, x20, #PG_SIZE
+    str x0, [sp, #32]
+    mov x21, x20
+    mov x1, x20
+    bl SYM(pager_open)
+    cbnz x0, 8f
+    b 2f
+1:  add x0, x19, #DWP_SU
+    add x1, sp, #32
+    bl SYM(schema_completed)
+    mov x21, x0
+    cbz x21, 8f
+2:  add x0, sp, #40
+    mov x1, #CH_SIZE
+    bl dw_memzero
+    str x21, [sp, #(40 + CH_PAGER)]
+    ldr x9, [sp, #32]
+    str x9, [sp, #(40 + CH_DB)]
+    add x9, x19, #DWP_SU
+    str x9, [sp, #(40 + CH_SETUP)]
+    add x0, sp, #(40 + CH_NOW)
+    bl dw_fill_now
+    ADDR x9, dw_s_k_blk_st
+    mov x10, #19
+    stp x9, x10, [sp, #104]
+    ADDR x9, dw_s_stale
+    mov x10, #5
+    stp x9, x10, [sp, #120]
+    add x0, sp, #40
+    add x1, sp, #104
+    add x2, sp, #120
+    bl SYM(change_metadata)
+    cbnz x0, 8f
+    add x0, sp, #40
+    mov x1, #0                      // no hash of issues.jsonl: it makes blocked_issues_cache anew, and nothing else
+    bl SYM(change_done)
+    cbnz x0, 8f
+    mov x0, x21
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #136]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #144
+    ret
+
+// dw_can_mend(x0 = REPAIR_RPT *, x1 = DW_PREP *, x2 = LINE *) -> 0: what the report asks for in the database where it stands can be done here; NOT_MINE. Nothing is written
+//   x19 the report  x20 prep  x21 line  x22 a place for a PAGER and a DB  x23 a line of dw_orp_specs  x24 how many are left
+.p2align 2
+dw_can_mend:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    bl dw_report_has_structural_integrity_err
+    cbnz x0, 7f
+    ldr x0, [x20, #(DWP_SU + SU_DB)]
+    bl dw_stat_is_reg
+    cbz x0, 7f
+    mov x0, #(PG_SIZE + DB_SIZE)
+    bl SYM(arena_alloc)
+    mov x22, x0
+    ADDR x23, dw_orp_specs
+    mov x24, #4
+1:  mov x0, x19
+    ldr x1, [x23]
+    mov x2, #1
+    bl dw_check_is_status
+    cbnz x0, 2f
+    add x23, x23, #48
+    sub x24, x24, #1
+    cbnz x24, 1b
+    b 3f
+2:  ldr x0, [x20, #(DWP_SU + SU_DB)]
+    add x1, x22, #PG_SIZE
+    mov x2, x22
+    bl dw_open_for_rows
+    cbnz x0, 8f
+3:  mov x0, x19
+    bl dw_report_has_blocked_cache_rebuild
+    cbz x0, 7f
+    mov x0, x21
+    ADDR x1, dw_fm_blk_st
+    bl dw_filter_allows
+    cbz x0, 7f
+    mov x0, x20
+    mov x1, x22
+    bl dw_cache_built
+    cbz x0, 8f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #NOT_MINE
+9:  ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
 // ---- Local repair: blocked cache rebuild (repair_recoverable_db_state) ----
 // dw_repair_blocked_cache(x0=REPAIR_SESS* sess, x1=DW_PREP* prep, x2=EARLY_ST* es)
 dw_repair_blocked_cache:
@@ -16597,48 +16869,12 @@ dw_repair_blocked_cache:
     bl dw_record_legacy_begin
     cbnz x0, 99f                    // 1 = dry-run or <0 error -> skip mutation!
 
-    // Rebuild blocked_issues_cache via change_metadata("blocked_cache_state","stale") + change_done(0)
-    ldr x0, [x20, #(DWP_SU + SU_DB)]
-    add x1, sp, #320
-    mov x2, #0
-    bl SYM(db_open_image)
-    cbnz x0, 50f
-    add x0, sp, #320
+    mov x0, x20
     add x1, sp, #192
-    bl SYM(pager_open)
-    cbnz x0, 50f
-
-    add x0, sp, #128
-    mov x1, #CH_SIZE
-    bl dw_memzero
-    add x9, sp, #192
-    str x9, [sp, #(128 + CH_PAGER)]
-    add x9, sp, #320
-    str x9, [sp, #(128 + CH_DB)]
-    add x9, x20, #DWP_SU
-    str x9, [sp, #(128 + CH_SETUP)]
-    add x0, sp, #(128 + CH_NOW)
-    bl dw_fill_now
-
-    ADDR x9, dw_s_k_blk_st
-    mov x10, #19
-    stp x9, x10, [sp, #96]
-    ADDR x9, dw_s_stale
-    mov x10, #5
-    stp x9, x10, [sp, #112]
-    add x0, sp, #128
-    add x1, sp, #96
-    add x2, sp, #112
-    bl SYM(change_metadata)
-    cbnz x0, 50f
-    add x0, sp, #128
-    mov x1, #0                      // file_hash == 0 -> rebuilds blocked_issues_cache only!
-    bl SYM(change_done)
-    cbnz x0, 50f
-
+    bl dw_cache_built
+    cbz x0, 50f
     ADDR x9, SYM(g_keep)
     stp xzr, xzr, [x9]
-    add x0, sp, #192
     add x1, x20, #DWP_SU
     mov x2, #0
     bl SYM(pager_commit)
@@ -18642,6 +18878,7 @@ dw_run_repair_live:
     // [sp, #1104..1111] has_pidx (u64)
     // [sp, #1112..1119] unsafe_auto_fix (u64)
     // [sp, #1120..1127] db_ver / exit_rc (u64)
+    // [sp, #1128..1135] the modes of the engine's two files are to be mended
     mov x19, x0                     // flags (bit0=json, bit1=quiet, bit2=dry_run, bit3=no_db, bit4=allow_rep)
     mov x20, x1                     // cli_db_or_0
     mov x21, x2                     // line
@@ -18684,6 +18921,26 @@ dw_run_repair_live:
     mov x9, #1
     ADDR x10, SYM(g_repair_hurt)
     str x9, [x10]
+    str xzr, [sp, #1128]
+    ubfx x9, x19, #2, #1            // --dry-run
+    ADDR x10, SYM(g_repair_loose)
+    str x9, [x10]
+    cbnz x9, 200f
+    ldr x9, [x22, #DWP_DB_EXISTS]
+    cbz x9, 200f
+    tbnz x19, #3, 200f              // with --no-db br looks into the database without its locks
+    add x0, x22, #(DWP_SU + SU_DB)
+    bl SYM(ddb_ns_loose)
+    cbz x0, 200f
+    add x0, x22, #DWP_SU            // a file that is no database it leaves to its report
+    mov x1, #1
+    bl SYM(wal_not_database)
+    cbnz x0, 200f
+    mov x9, #1                      // br mends their modes as soon as it holds the locks, and so they count as mended from here
+    str x9, [sp, #1128]
+    ADDR x10, SYM(g_ns_mended)
+    str x9, [x10]
+200:
     ldr x0, [sp, #1072]
     mov x1, x20
     mov x2, #0
@@ -18753,6 +19010,13 @@ dw_run_repair_live:
     bl dw_build_kept
     cbz x0, 97f
 24:
+    tbnz x19, #2, 25f               // --dry-run
+    add x0, sp, #96
+    mov x1, x22
+    mov x2, x21
+    bl dw_can_mend
+    cbnz x0, 97f
+25:
     // 2. Acquire HOLD_TWO (write + db family lock; from here on ZERO NOT_MINE!)
     add x0, sp, #512
     mov x1, #H_SIZE
@@ -18764,6 +19028,21 @@ dw_run_repair_live:
     add x2, sp, #512
     bl SYM(hold_take)
     cbnz x0, 99f
+    ldr x9, [sp, #1128]
+    cbz x9, 203f
+    add x0, x22, #(DWP_SU + SU_DB)
+    bl SYM(ddb_ns_mend)
+    cbz x0, 203f
+    mov x24, x0
+    add x0, sp, #512
+    bl SYM(hold_drop)
+    mov x0, x24
+    bl dw_io_refusal
+    ADDR x9, SYM(g_dw_refusal)
+    ldp x0, x1, [x9]
+    bl SYM(error_config)
+    b 99f
+203:
     ldr x9, [x22, #DWP_DB_EXISTS]
     cbz x9, 205f
     tbz x19, #2, 204f               // with --dry-run it doesn't open one whose record names another file
@@ -20597,12 +20876,8 @@ dw_undo_restore_db_exec:
 42: ldr x0, [sp, #816]
     ldr x0, [x0]
     add x1, sp, #416
-    mov x2, #0
-    bl SYM(db_open_image)
-    cbnz x0, 83f
-    add x0, sp, #416
-    add x1, sp, #288
-    bl SYM(pager_open)
+    add x2, sp, #288
+    bl dw_open_for_rows
     cbnz x0, 83f
 
     // Replay each snapshot envelope
@@ -27155,7 +27430,7 @@ dw_s_backups:               .asciz "backups"
 dw_s_actions_jsonl:         .asciz "actions.jsonl"
 dw_s_ver_fail_suf:          .asciz ".verification-failed.json"
 dw_s_fp_suf:                .asciz ".fingerprint.json"
-dw_s_pre_repidx:            .asciz ".pre-repair-indexes"
+dw_s_pre_repidx:            .asciz ".db.pre-repair-indexes"
 dw_s_absolute:              .asciz "absolute"
 dw_s_path_trav:             .asciz "path_traversal"
 dw_s_op_repair:             .asciz "--repair"

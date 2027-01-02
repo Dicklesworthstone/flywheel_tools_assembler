@@ -518,6 +518,25 @@ FN(schema_complete)
     ret
 END(schema_complete)
 
+// PAGER *schema_completed(const SETUP *setup, DB **view): the same in memory, for a command that goes on changing the database and writes it itself. 0: nothing is missing, or this can't make it
+FN(schema_completed)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x1
+    bl lk_build
+    cmp x0, #1
+    b.ls 8f                         // 0 or 1: LK is an address
+    ldr x9, [x0, #LK_VIEW]
+    str x9, [x19]
+    add x0, x0, #LK_PAGER
+    b 9f
+8:  mov x0, #0
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(schema_completed)
+
 // lk_build(x0 = SETUP *) -> LK *, whose pager holds the database with all that was missing, checked; 1 if nothing is missing; 0 if this can't make it. Writes nothing
 //   x19 setup  x20 LK  x21 a line of the master table  x22 its number  x23 the pager  x24 its place in LK_ROOTS  [sp, #64] STR
 .p2align 2
@@ -553,6 +572,14 @@ lk_build:
     mov x3, x20
     bl SYM(tree_walk)
     cbnz x0, 9f
+    ldr w1, [x20, #LK_ROOTS]        // `issues` is the first line
+    cbz w1, 13f
+    add x0, x20, #LK_DB
+    ADDR x2, lk_level
+    mov x3, #0
+    bl SYM(tree_walk)
+    cbnz x0, 9f
+13:
     add x0, x20, #LK_DB
     add x23, x20, #LK_PAGER
     mov x1, x23
@@ -633,6 +660,22 @@ lk_build:
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
+    ret
+
+// lk_level(const DB_ROW *): a row of `issues`. Where compaction_level is NULL, br makes it 0 here, and this doesn't. 0 or NOT_MINE
+//   [sp, #16] DB_VAL
+.p2align 2
+lk_level:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    mov x1, #28
+    add x2, sp, #16
+    bl SYM(record_column)
+    cbnz x0, 1f
+    ldr x9, [sp, #(16 + DV_TYPE)]
+    cbnz x9, 2f
+1:  mov x0, #NOT_MINE
+2:  ldp x29, x30, [sp], #48
     ret
 
 // lk_row(const DB_ROW *, LK *): a row of the schema: where the tree of one of br's own begins, and its number. 0 or NOT_MINE

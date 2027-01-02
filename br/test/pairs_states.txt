@@ -12267,3 +12267,365 @@
 --db -- orphans --fix
 --db -- orphans --fix --json
 --db -- orphans --details --robot --no-auto-flush
+# doctor --repair in place beside a schema that lacks a table or an index (lines/short_schema.py)
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"')' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); drop table capacity_exemptions' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); drop index idx_dependencies_type' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); drop index idx_issues_status' -- doctor --repair
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop table gate_results' -- doctor --repair
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop table capacity_occupancy' -- doctor --repair
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop index idx_dependencies_depends_on' -- doctor --repair
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop index idx_blocked_cache_blocked_at' -- doctor --repair
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop table gate_result_history' -- doctor --repair
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_events_type' -- doctor --repair
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_comments_issue' -- doctor --repair
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop table gate_results; drop table close_metadata' -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop table close_metadata' -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_labels_label' -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_dirty_issues_marked_at' -- doctor --repair
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'' -- doctor --repair
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop table capacity_exemptions' -- doctor --repair
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop index idx_dependencies_type' -- doctor --repair
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop index idx_issues_status' -- doctor --repair
+--db --sql 'update issues set is_template=1 where id='"'"'zz-1'"'"'; drop table gate_results' -- doctor --repair
+--db --sql 'update issues set is_template=1 where id='"'"'zz-1'"'"'; drop table capacity_occupancy' -- doctor --repair
+--db --sql 'update issues set is_template=1 where id='"'"'zz-1'"'"'; drop index idx_dependencies_depends_on' -- doctor --repair
+--db --sql 'update issues set is_template=1 where id='"'"'zz-1'"'"'; drop index idx_blocked_cache_blocked_at' -- doctor --repair
+--db --sql 'update metadata set value='"'"'stale'"'"' where key='"'"'blocked_cache_state'"'"'; drop table gate_result_history' -- doctor --repair
+--db --sql 'update metadata set value='"'"'stale'"'"' where key='"'"'blocked_cache_state'"'"'; drop index idx_events_type' -- doctor --repair
+--db --sql 'update metadata set value='"'"'stale'"'"' where key='"'"'blocked_cache_state'"'"'; drop index idx_comments_issue' -- doctor --repair
+--db --sql 'update metadata set value='"'"'stale'"'"' where key='"'"'blocked_cache_state'"'"'; drop table gate_results; drop table close_metadata' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop table close_metadata' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_labels_label' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_dirty_issues_marked_at' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop table capacity_exemptions' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop index idx_dependencies_type' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop index idx_issues_status' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"')' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); drop table gate_results' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); drop index idx_events_type' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-1'"'"','"'"'zz-gone'"'"','"'"'related'"'"','"'"'2026-01-02T03:04:05Z'"'"','"'"'ann'"'"'); drop index idx_labels_label' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"')' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop table gate_results' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop index idx_events_type' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into labels(issue_id,label) values ('"'"'zz-gone'"'"','"'"'x'"'"'); drop index idx_labels_label' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"')' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop table gate_results' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_events_type' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into comments(issue_id,author,text,created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_labels_label' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"')' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop table gate_results' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_events_type' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-02T03:04:05Z'"'"'); drop index idx_labels_label' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop table gate_results' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop index idx_events_type' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'update issues set status='"'"'tombstone'"'"', deleted_at='"'"'2026-01-02T03:04:05Z'"'"' where id='"'"'zz-1'"'"'; drop index idx_labels_label' --br 'doctor --repair' -- doctor undo latest --dry-run
+--db --sql 'update issues set status='"'"''"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'weird'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'OPEN'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'In_Progress'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'in-progress'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'done'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'deferred'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'a"b'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update issues set status='"'"'Ä'"'"' where id='"'"'zz-1'"'"'' -- doctor
+--db --sql 'update dependencies set type='"'"'waits-for'"'"'' -- doctor --repair
+--db --sql 'delete from blocked_issues_cache' -- doctor --repair
+--db --sql 'update blocked_issues_cache set blocked_by='"'"'[]'"'"'' -- doctor --repair
+--db --sql 'insert into blocked_issues_cache(issue_id, blocked_by, blocked_at) values ('"'"'zz-9'"'"','"'"'["zz-1:open"]'"'"','"'"'x'"'"')' -- doctor --repair
+--db --sql 'delete from dependencies' -- doctor --repair
+--db --sql 'update issues set created_at=1767322800 where id='"'"'zz-1'"'"'; drop table gate_results' -- doctor --repair
+--db --sql 'update dependencies set metadata=NULL; drop table gate_results' -- doctor --repair
+# doctor --repair-indexes: its copy, and tables that aren't there (lines/repair_indexes.py)
+--db --br '--db copy.sqlite list' -- --db copy.sqlite doctor --repair-indexes
+--db --br '--db copy.db list' -- --db copy.db doctor --repair-indexes
+--db --br '--db copy list' -- --db copy doctor --repair-indexes
+--db --br '--db a.b.c list' -- --db a.b.c doctor --repair-indexes
+--db --br '--db .hid list' -- --db .hid doctor --repair-indexes
+--db --br '--db x.db.old list' -- --db x.db.old doctor --repair-indexes
+--db --br '--db copy.db list' --br '--db copy.db create Third' -- --db copy.db doctor --repair-indexes
+--db --sql "drop table capacity_exemptions" -- doctor --repair-indexes
+--db --sql "drop table capacity_occupancy" -- doctor --repair-indexes
+--db --sql "drop table close_metadata" -- doctor --repair-indexes
+--db --sql "drop table config" -- doctor --repair-indexes
+--db --sql "drop table dirty_issues" -- doctor --repair-indexes
+--db --sql "drop table export_hashes" -- doctor --repair-indexes
+--db --sql "drop table gate_results" -- doctor --repair-indexes
+--db --sql "drop table labels" -- doctor --repair-indexes
+--db --sql "drop index idx_events_type" -- doctor --repair-indexes
+--db --sql "drop index idx_issues_status" -- doctor --repair-indexes
+--db --sql "drop index idx_blocked_cache_blocked_at" -- doctor --repair-indexes
+--db --sql "drop table issues; drop table comments; drop table labels; drop table dependencies" -- doctor --repair-indexes
+# doctor --repair beside rows that belong to nothing (lines/odd_rows.py)
+--db -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"')' -- doctor --repair
+--db --sql 'delete from metadata where key='"'"'last_export_time'"'"'' -- doctor --repair
+--db --later-add '{"id":"zz-new1","title":"Outside","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}' -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"')' --later-add '{"id":"zz-new1","title":"Outside","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}' -- doctor --repair
+--db --sql 'delete from metadata where key='"'"'last_export_time'"'"'' --later-add '{"id":"zz-new1","title":"Outside","status":"open","priority":2,"issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}' -- doctor --repair
+--db --after --put .beads/issues.jsonl= -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"')' --after --put .beads/issues.jsonl= -- doctor --repair
+--db --sql 'delete from metadata where key='"'"'last_export_time'"'"'' --after --put .beads/issues.jsonl= -- doctor --repair
+--db --gone .beads/issues.jsonl -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"')' --gone .beads/issues.jsonl -- doctor --repair
+--db --sql 'update metadata set value='"'"'abc'"'"' where key='"'"'jsonl_content_hash'"'"'' --gone .beads/issues.jsonl -- doctor --repair
+--db --sql 'insert into config(key, value) values ('"'"'issue_prefix'"'"','"'"'zz'"'"')' --gone .beads/issues.jsonl -- doctor --repair
+--db --sql 'insert into labels(issue_id, label) values ('"'"'zz-gone'"'"','"'"'red'"'"'); delete from blocked_issues_cache' -- doctor --repair
+--db --sql 'insert into labels(issue_id, label) values ('"'"'zz-gone'"'"','"'"'red'"'"'); insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'true'"'"')' -- doctor --repair
+--db --sql 'insert into comments(issue_id, author, text, created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-01T00:00:00Z'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"')' -- doctor --repair
+--db --sql 'insert into comments(issue_id, author, text, created_at) values ('"'"'zz-gone'"'"','"'"'ann'"'"','"'"'x'"'"','"'"'2026-01-01T00:00:00Z'"'"'); delete from metadata where key='"'"'last_export_time'"'"'' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-gone'"'"','"'"'zz-gone2'"'"','"'"'blocks'"'"','"'"'2026-01-01T00:00:00Z'"'"','"'"'ann'"'"'); insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"')' -- doctor --repair
+--db --sql 'insert into dependencies(issue_id, depends_on_id, type, created_at, created_by) values ('"'"'zz-gone'"'"','"'"'zz-gone2'"'"','"'"'blocks'"'"','"'"'2026-01-01T00:00:00Z'"'"','"'"'ann'"'"'); delete from metadata where key='"'"'last_export_time'"'"'' -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"'); delete from blocked_issues_cache' -- doctor --repair
+--db --sql 'insert into dirty_issues(issue_id, marked_at) values ('"'"'zz-gone'"'"','"'"'2026-01-01T00:00:00Z'"'"'); insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'true'"'"')' -- doctor --repair
+--db --sql 'insert or replace into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'stale'"'"'); insert into blocked_issues_cache(issue_id, blocked_by, blocked_at) values ('"'"'zz-gone'"'"','"'"'[]'"'"','"'"'2026-01-01T00:00:00Z'"'"')' -- doctor --repair
+--db --sql 'delete from blocked_issues_cache; insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'true'"'"')' -- doctor --repair
+--db --sql 'insert into blocked_issues_cache(issue_id, blocked_by, blocked_at) values ('"'"'zz-gone'"'"','"'"'[]'"'"','"'"'2026-01-01T00:00:00Z'"'"'); delete from metadata where key='"'"'last_export_time'"'"'' -- doctor --repair
+--db --sql 'update metadata set value='"'"'abc'"'"' where key='"'"'jsonl_content_hash'"'"'; delete from metadata where key='"'"'last_export_time'"'"'' -- doctor --repair
+--db --sql 'delete from metadata where key='"'"'last_export_time'"'"'; insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'true'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'true'"'"'); insert into config(key, value) values ('"'"'issue_prefix'"'"','"'"'zz'"'"')' -- doctor --repair
+# keys of metadata and config that are there twice (lines/doubled_more.py)
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'y'"'"')' -- list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'y'"'"')' -- list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'y'"'"')' -- list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'y'"'"')' -- list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'y'"'"')' -- list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'last_import_time'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'last_import_time'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'last_import_time'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'last_import_time'"'"','"'"'y'"'"')' -- list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_content_hash'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_content_hash'"'"','"'"'y'"'"')' -- doctor --repair
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_content_hash'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_content_hash'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_mtime'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_mtime'"'"','"'"'y'"'"')' -- doctor --repair --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_mtime'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_mtime'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_size'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_size'"'"','"'"'y'"'"')' -- doctor --repair --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_size'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_size'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'runtime_schema_witness_v1'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'runtime_schema_witness_v1'"'"','"'"'y'"'"')' -- doctor --repair --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'runtime_schema_witness_v1'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'runtime_schema_witness_v1'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_fast_witness'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_fast_witness'"'"','"'"'y'"'"')' -- doctor --repair --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'jsonl_fast_witness'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'jsonl_fast_witness'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'project'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'project'"'"','"'"'y'"'"')' -- doctor --repair --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'project'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'project'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'y'"'"')' -- doctor --repair --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'y'"'"')' -- update zz-1 --title other
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'fresh'"'"')' -- ready --json
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"''"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"''"'"')' -- doctor --repair-indexes
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"''"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"''"'"')' -- sync --import-only
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'true'"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'false'"'"')' -- create third
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'stale'"'"')' -- ready --json
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'fresh'"'"')' -- doctor --repair-indexes
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'fresh'"'"')' -- sync --import-only
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"''"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"''"'"')' -- create third
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'true'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'false'"'"')' -- ready --json
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"')' -- doctor --repair-indexes
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"')' -- sync --import-only
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'fresh'"'"')' -- create third
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"''"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"''"'"')' -- ready --json
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'true'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'false'"'"')' -- doctor --repair-indexes
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'true'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'false'"'"')' -- sync --import-only
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'stale'"'"')' -- create third
+--db --sql 'insert into config(key, value) values ('"'"'issue_prefix'"'"','"'"'zz'"'"'); insert into config(key, value) values ('"'"'issue_prefix'"'"','"'"'zy'"'"')' -- doctor --json
+--db --sql 'insert into config(key, value) values ('"'"'issue_prefix'"'"','"'"'zz'"'"'); insert into config(key, value) values ('"'"'issue_prefix'"'"','"'"'zy'"'"')' -- create third
+--db --sql 'insert into config(key, value) values ('"'"'other'"'"','"'"'zz'"'"'); insert into config(key, value) values ('"'"'other'"'"','"'"'zy'"'"')' -- doctor --json
+--db --sql 'insert into config(key, value) values ('"'"'other'"'"','"'"'zz'"'"'); insert into config(key, value) values ('"'"'other'"'"','"'"'zy'"'"')' -- create third
+--db --sql 'insert into metadata(key, value) values ('"'"'blocked_cache_state'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'true'"'"'); insert into metadata(key, value) values ('"'"'needs_flush'"'"','"'"'x'"'"')' -- close zz-1
+--db --sql 'insert into metadata(key, value) values ('"'"'last_export_time'"'"','"'"'stale'"'"'); insert into metadata(key, value) values ('"'"'last_import_time'"'"','"'"'true'"'"'); insert into metadata(key, value) values ('"'"'last_import_time'"'"','"'"'x'"'"')' -- doctor --repair
+# commands that only lock beside the database (lines/only_locks.py)
+--db --sql 'drop table gate_results' -- config set no-db=true
+--db --sql 'drop table gate_results' -- agents --add --force
+--db --sql 'drop table events' -- config set other=3
+--db --sql 'drop table events' -- config delete other
+--db --sql 'drop table labels' -- audit record --kind note --response hi
+--db --sql 'drop table metadata' -- config set no-db=true
+--db --sql 'drop table metadata' -- agents --add --force
+--db --sql 'drop index idx_metadata_key' -- config set other=3
+--db --sql 'drop index idx_events_type' -- audit record --kind note --response hi
+--db --sql 'drop table child_counters; drop index idx_issues_status' -- config set no-db=true
+--db --sql 'drop table child_counters; drop index idx_issues_status' -- agents --add --force
+--db --sql 'insert into metadata(key, value) values ('"'"'other'"'"','"'"'x'"'"'); insert into metadata(key, value) values ('"'"'other'"'"','"'"'y'"'"')' -- config set other=3
+--db --sql 'insert into config(key, value) values ('"'"'other'"'"','"'"'x'"'"'); insert into config(key, value) values ('"'"'other'"'"','"'"'y'"'"')' -- config set no-db=true
+--db --sql 'insert into config(key, value) values ('"'"'other'"'"','"'"'x'"'"'); insert into config(key, value) values ('"'"'other'"'"','"'"'y'"'"')' -- agents --add --force
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- audit record --kind note --response hi
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config set no-db=true
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- agents --add --force
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config set other=3
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config delete other
+--db --sql 'update metadata set value='"'"'true'"'"' where key='"'"'needs_flush'"'"'' -- audit record --kind note --response hi
+--db --sql 'pragma user_version=18' -- config set no-db=true
+--db --sql 'pragma user_version=18' -- agents --add --force
+--db --sql 'pragma user_version=20' -- config set other=3
+--db --sql 'pragma user_version=20' -- config delete other
+--db --sql 'create table more(a)' -- audit record --kind note --response hi
+--db --sql 'delete from metadata' -- config set no-db=true
+--db --sql 'delete from metadata' -- agents --add --force
+--db --later -- config set other=3
+--db --later -- config delete other
+--db --gone .beads/issues.jsonl -- audit record --kind note --response hi
+--db --hurt issues -- config set no-db=true
+--db --hurt issues -- agents --add --force
+--db --hurt config -- audit record --kind note --response hi
+--db --hurt idx_metadata_key -- config set no-db=true
+--db --hurt idx_metadata_key -- agents --add --force
+--db --hurt idx_events_type:zero -- config set other=3
+--db --hurt sqlite_sequence -- config set no-db=true
+--db --hurt sqlite_sequence -- agents --add --force
+--db --after --cut .beads/beads.db=4096 -- config set other=3
+--db --after --cut .beads/beads.db=4096 -- config delete other
+--db --after --cut .beads/beads.db=50 -- audit record --kind note --response hi
+--db --after --put .beads/beads.db=text -- config set no-db=true
+--db --after --put .beads/beads.db=text -- agents --add --force
+--db --after --put .beads/beads.db= -- config set other=3
+--db --after --put .beads/beads.db= -- config delete other
+--db --after --mode .beads/beads.db-fsqlite-ns-gate=664 -- audit record --kind note --response hi
+# lock files of the engine that others may read, beside repairs (lines/loose_more.py)
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into labels(issue_id,label) values ('zz-gone','x')" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into labels(issue_id,label) values ('zz-gone','x')" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update issues set status='tombstone', deleted_at='2026-01-02T03:04:05Z' where id='zz-1'" --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update issues set status='tombstone', deleted_at='2026-01-02T03:04:05Z' where id='zz-1'" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update issues set status='tombstone', deleted_at='2026-01-02T03:04:05Z' where id='zz-1'" --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update metadata set value='stale' where key='blocked_cache_state'" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update metadata set value='stale' where key='blocked_cache_state'" --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "drop table gate_results" --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "drop table gate_results" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into labels(issue_id,label) values ('zz-gone','x'); drop index idx_labels_label" --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into labels(issue_id,label) values ('zz-gone','x'); drop index idx_labels_label" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into labels(issue_id,label) values ('zz-gone','x'); drop index idx_labels_label" --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "drop table child_counters" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "drop table child_counters" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=18" --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=18" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=18" --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=20" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=20" --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=0" --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "pragma user_version=0" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into metadata(key,value) values('sync_merge_pending','{}')" --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into metadata(key,value) values('sync_merge_pending','{}')" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "insert into metadata(key,value) values('sync_merge_pending','{}')" --after --mode .beads/beads.db=600 --mode .beads/beads.db-fsqlite-ns-gate=640 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update issues set title='Unsaved', updated_at='2026-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2026-03-06T10:00:00Z')" --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --sql "update issues set title='Unsaved', updated_at='2026-03-06T10:00:00Z' where id='zz-1'; insert into dirty_issues(issue_id,marked_at) values('zz-1','2026-03-06T10:00:00Z')" --after --mode .beads/beads.db-fsqlite-ns-use=666 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type:zero --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair-indexes
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --no-db
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --no-db
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --no-db --dry-run
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --only fm-state_files-db-sidecar-mode
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type:zero --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --only fm-state_files-db-sidecar-mode
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor --repair --only fm-configs-jsonl-crlf
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt issues --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor --repair --only fm-configs-jsonl-crlf
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db  --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 -- doctor undo latest
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --hurt idx_events_type:zero --after --mode .beads/beads.db-fsqlite-ns-gate=644 -- doctor undo latest
+--link bin/git=/usr/bin/git --env PATH=HERE/bin --db --after --mode .beads/beads.db-fsqlite-ns-gate=664 --mode .beads/beads.db-fsqlite-ns-use=664 --gone .beads/issues.jsonl -- doctor --repair
+# a schema that lacks something, beside a waiting merge (lines/short_merge.py)
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config delete other
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- create third
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- comments add zz-1 hello
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- dep remove zz-2 zz-1
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- ready --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- count
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- sync --status
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- q quick
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- lint
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- update zz-9 --title other
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- query list
+--db --sql 'drop table events; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- update zz-1 --title other
+--db --sql 'drop table events; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- sync --import-only
+--db --sql 'drop table events; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config set no-db=true
+--db --sql 'drop table events; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- close zz-1
+--db --sql 'drop table events; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- list
+--db --sql 'drop index idx_events_type; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- update zz-1 --title other
+--db --sql 'drop index idx_events_type; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- sync --import-only
+--db --sql 'drop index idx_events_type; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config set no-db=true
+--db --sql 'drop index idx_events_type; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- close zz-1
+--db --sql 'drop index idx_events_type; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- list
+--db --sql 'drop index idx_issues_status; drop table child_counters; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- update zz-1 --title other
+--db --sql 'drop index idx_issues_status; drop table child_counters; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- sync --import-only
+--db --sql 'drop index idx_issues_status; drop table child_counters; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config set no-db=true
+--db --sql 'drop index idx_issues_status; drop table child_counters; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- close zz-1
+--db --sql 'drop index idx_issues_status; drop table child_counters; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- list
+--db --sql 'drop table gate_results' -- update zz-1 --title other
+--db --sql 'drop table gate_results' -- delete zz-1 --force
+--db --sql 'drop table gate_results' -- dep add zz-1 zz-3
+--db --sql 'drop table gate_results' -- list
+--db --sql 'drop table gate_results' -- stats
+--db --sql 'drop table gate_results' -- sync --import-only
+--db --sql 'drop table gate_results' -- epic status
+--db --sql 'drop table gate_results' -- stale
+--db --sql 'drop table gate_results' -- graph
+--db --sql 'drop table gate_results' -- update zz-1 --status nonsense
+--db --sql 'drop table events' -- config delete other
+--db --sql 'drop table events' -- create third
+--db --sql 'drop table events' -- comments add zz-1 hello
+--db --sql 'drop table events' -- dep remove zz-2 zz-1
+--db --sql 'drop table events' -- ready --json
+--db --sql 'drop table events' -- count
+--db --sql 'drop table events' -- sync --status
+--db --sql 'drop table events' -- capacity exemptions
+--db --sql 'drop table events' -- orphans
+--db --sql 'drop table events' -- doctor
+--db --sql 'drop table events' -- close
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- config list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- ready --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config list
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- list
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- sync --merge --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config list --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- ready --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- update zz-1 --title other --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"''"'"')' -- config get actor
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"''"'"')' -- sync --status --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"''"'"')' -- sync --reconcile --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"' '"'"')' -- config get actor --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"' '"'"')' -- sync --merge
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- config list
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- list
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- sync --reconcile --dry-run
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"''"'"')' -- config get actor --json
+--db --sql 'insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"''"'"')' -- update zz-1 --title other --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- config get actor
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- sync --status --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config get actor
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- sync --status --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- config list
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- list
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"')' -- sync --merge --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"''"'"')' -- config get actor
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"''"'"')' -- sync --status --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"' '"'"')' -- config list
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"' '"'"')' -- list
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"' '"'"')' -- sync --merge --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- config get actor
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v1'"'"','"'"'{}'"'"')' -- sync --status --json
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"''"'"')' -- config get actor
+--db --sql 'drop table gate_results; insert into metadata(key, value) values ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"'{}'"'"'), ('"'"'sync_merge_pending_v2'"'"','"'"''"'"')' -- sync --status --json
+# databases whose name doesn't end in .db (lines/ending.py)
+--db --br '--db copy.sqlite list' -- --db copy.sqlite doctor
+--db --br '--db copy.sqlite list' -- --db copy.sqlite doctor --repair-indexes
+--db --br '--db copy.sqlite list' --put copy.db-shm=x -- --db copy.sqlite doctor --json
+--db --br '--db copy.sqlite list' --put copy.db-journal=x -- --db copy.sqlite list --json
+--db --br '--db copy list' -- --db copy doctor health --json
+--db --br '--db copy list' --put copy.db-wal=x -- --db copy list --json
+--db --br '--db copy list' --put copy.db-journal=x -- --db copy doctor --json
+--db --br '--db a.b.c list' -- --db a.b.c doctor --quick
+--db --br '--db a.b.c list' --put a.b.db-wal=x -- --db a.b.c doctor --json
+--db --br '--db a.b.c list' --put a.b.db-shm=x -- --db a.b.c list --json
+--db --br '--db .hid list' -- --db .hid doctor
+--db --br '--db .hid list' -- --db .hid doctor --repair-indexes
+--db --br '--db .hid list' --put .hid.db-shm=x -- --db .hid doctor --json
+--db --br '--db .hid list' --put .hid.db-journal=x -- --db .hid list --json
+--db --br '--db .beads/other.sqlite3 list' -- --db .beads/other.sqlite3 doctor health --json
+--db --br '--db .beads/other.sqlite3 list' --put .beads/other.db-wal=x -- --db .beads/other.sqlite3 list --json
+--db --br '--db .beads/other.sqlite3 list' --put .beads/other.db-journal=x -- --db .beads/other.sqlite3 doctor --json
+--db --br '--db x.db.old list' -- --db x.db.old doctor --quick
+--db --br '--db x.db.old list' --put x.db.db-wal=x -- --db x.db.old doctor --json
+--db --br '--db x.db.old list' --put x.db.db-shm=x -- --db x.db.old list --json

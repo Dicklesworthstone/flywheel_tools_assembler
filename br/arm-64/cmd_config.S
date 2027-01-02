@@ -3930,7 +3930,8 @@ cf_store_ready:
 1:  ldp x29, x30, [sp], #16
     ret
 
-// int64_t db_precheck(SETUP *setup): 0 if its database can be read and no merge is pending, else NOT_MINE. For commands that lock it and change something else
+// int64_t db_precheck(SETUP *setup): 0 if its database can be read and no merge is pending, else NOT_MINE. For commands that lock it and change something else: br
+// asks it for a waiting merge then, and for nothing more. `config delete` opens it, and there it has to be sound
 .p2align 2
 FN(db_precheck)
     sub sp, sp, #(32 + DB_SIZE)
@@ -3958,11 +3959,33 @@ FN(db_precheck)
     ldr x0, [x19, #SU_DB]
     bl SYM(file_is_foreign)
     cbnz x0, 05f
-1:  ldr x0, [x19, #SU_DB]
+1:  str xzr, [sp, #(32 + DB_PAGE_COUNT)]
+    ldr x0, [x19, #SU_DB]
     add x1, sp, #32
     bl SYM(db_open)
+    cbz x0, 15f
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_CONFIG_DELETE
+    b.eq 9f
+    mov x0, x19                     // does it only lack a table or an index, and not these three?
+    add x1, sp, #24
+    bl SYM(schema_completed)
+    cbz x0, 9f
+    ldr x0, [sp, #24]
+    ldr x10, [sp, #(32 + DB_PAGE_COUNT)]
+    ldr w9, [x0, #DB_ROOT_METADATA]
+    cmp x9, x10
+    b.hi 9f
+    ldr w9, [x0, #DB_ROOT_SEQUENCE]
+    cmp x9, x10
+    b.hi 9f
+    ldr w9, [x0, #DB_ROOT_IDX_METADATA_KEY]
+    cmp x9, x10
+    b.hi 9f
+    bl SYM(db_unmerged)
     cbnz x0, 9f
-    ADDR x9, SYM(g_ctx)
+    b 05f
+15: ADDR x9, SYM(g_ctx)
     ldr x9, [x9, #CTX_FLAGS]
     tbz x9, #1, 2f                  // F_NO_DB: what follows has the words for a command that opens it
     add x0, sp, #32
@@ -3970,7 +3993,14 @@ FN(db_precheck)
     mov w2, #0
     bl SYM(root_check)
     cbnz x0, 9f
-2:  add x0, sp, #32
+2:  bl SYM(line_cmd_id)
+    cmp x0, #CMD_CONFIG_DELETE
+    b.eq 3f
+    add x0, sp, #32
+    bl SYM(db_unmerged)
+    cbnz x0, 9f
+    b 05f
+3:  add x0, sp, #32
     mov x1, x19
     bl cf_store_ready
     cbnz x0, 9f

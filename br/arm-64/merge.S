@@ -11074,6 +11074,10 @@ mg_emit_malformed_pending:
     ldr x21, [x19, #MC_MP_V2_CNT]
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
+    cmp x20, #1                     // a key that stands twice: br rebuilds the database without it before it looks at its receipt
+    b.hi 23f
+    cmp x21, #1
+    b.hi 23f
     cbz x20, 2f
     cbz x21, 1f
     // Both v1 and v2
@@ -11086,24 +11090,15 @@ mg_emit_malformed_pending:
     MG_PUT mg_pm_d_both3
     b 8f
 1:  // v1 only
-    cmp x20, #1
-    b.hi 11f
     ldp x0, x1, [x19, #MC_MP_V1_VAL]
     cbz x0, 12f
     bl mg_is_blank_str
     cbnz x0, 12f
     mov x0, #NOT_MINE               // non-empty legacy receipt -> NOT_MINE
     b 9f
-11: MG_PUT mg_pm_d_dupl1
-    mov x0, x20
-    bl SYM(out_u64)
-    MG_PUT mg_pm_d_dupl2
-    b 8f
 12: MG_PUT mg_pm_d_empl
     b 8f
 2:  // v2 only
-    cmp x21, #1
-    b.hi 21f
     ldp x0, x1, [x19, #MC_MP_V2_VAL]
     cbz x0, 22f
     bl mg_is_blank_str
@@ -11114,11 +11109,6 @@ mg_emit_malformed_pending:
     bl mg_str_eq
     cbz x0, 23f
     MG_PUT mg_pm_d_obj
-    b 8f
-21: MG_PUT mg_pm_d_dupl1
-    mov x0, x21
-    bl SYM(out_u64)
-    MG_PUT mg_pm_d_dupc2
     b 8f
 22: MG_PUT mg_pm_d_empc
     b 8f

@@ -684,6 +684,9 @@ w_open_named:                       // x5 = 1: the file may have other names
 w_check_not_loose:
     and w9, w2, #077
     cbz w9, 8f                      // fast path: no group/other bits at all
+    ADDR x10, SYM(g_ns_mended)      // a repair does that first
+    ldr x10, [x10]
+    cbnz x10, 8f
     stp x29, x30, [sp, #-(48 + STAT_STRUCT)]!
     mov x29, sp
     stp x19, x20, [sp, #16]

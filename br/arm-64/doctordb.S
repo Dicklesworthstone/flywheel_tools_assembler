@@ -1521,6 +1521,7 @@ BSS_SYM(g_ddb_alone, 8, 3)           // 1: beads.db without its WAL
 BSS_SYM(g_ddb_shut, 8, 3)            // 1: ddb_namespace_identity said last that the engine's record names another file
 BSS_SYM(g_ddb_opened, 8, 3)          // 1: br has had the database open as for a write by now, and the engine's record names this file
 BSS_SYM(g_ddb_leaf, 24, 3)           // ddb_leaf_look: its answer, STR of the words
+BSS_SYM(g_ns_mended, 8, 3)           // 1: the modes of the engine's two files count as if they were mended already; that is done as soon as the locks are held
 BSS_SYM(g_ddb_refused, 8, 3)         // the end of the sidecar's name whose mode the engine refuses, or 0
 BSS_SYM(g_ddb_lost_ok, 8, 3)         // 1: the WAL may have lost its index. Set by who only looks
 BSS_SYM(g_ddb_hurt_ok, 8, 3)         // 1: the root page of one tree may be damaged. Set by who asks DDB_HURT then
@@ -3713,6 +3714,9 @@ FN(ddb_sidecar_mode_admitted)
     stp x29, x30, [sp]
     mov x29, sp
     stp x19, x20, [sp, #16]
+    ADDR x9, SYM(g_ns_mended)
+    ldr x9, [x9]
+    cbnz x9, 7f
     tst w0, #077
     b.eq 7f
     mov w19, w0                     // sc_mode
@@ -3795,6 +3799,49 @@ FN(ddb_ns_loose)
     add sp, sp, #(64 + STAT_STRUCT)
     ret
 END(ddb_ns_loose)
+
+// int64_t ddb_ns_mend(const STR *db_path): takes the rights of the group and of others from those of the engine's two files that it refuses, as br does under its locks before
+// it looks for a merge that waits. 0 or -errno
+FN(ddb_ns_mend)
+    sub sp, sp, #(64 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] the file's path, [sp, #64..] stat buf
+    mov x19, x0
+    ADDR x9, SYM(g_ns_mended)
+    str xzr, [x9]
+    mov x20, #3
+1:  mov x0, x19
+    bl SYM(ddb_ns_loose)
+    cbz x0, 9f
+    subs x20, x20, #1               // twice at most: some file systems keep their own modes
+    b.eq 7f
+    cmp x0, #1
+    ADDR x1, ddb_suf_gate
+    ADDR x2, ddb_suf_use
+    csel x1, x1, x2, eq
+    mov x0, x19
+    add x2, sp, #32
+    bl SYM(doc_sidecar_path)
+    mov x0, #AT_FDCWD
+    ldr x1, [sp, #32]
+    add x2, sp, #64
+    bl SYM(sys_statat)
+    tbnz x0, #63, 9f
+    add x9, sp, #64
+    DDB_LOAD_MODE w10, x9
+    and w1, w10, #0xfc0             // mode & 07700
+    ldr x0, [sp, #32]
+    bl SYM(sys_chmod)
+    cbz x0, 1b
+    b 9f
+7:  mov x0, #-E_ACCES
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(64 + STAT_STRUCT)
+    ret
+END(ddb_ns_mend)
 
 // ddb_sb_str(x0 = STR *, x1 = const SBUF *): what has been put together so far
 ddb_sb_str:
@@ -7202,8 +7249,7 @@ ddb_check_projection_parity:
     ADDR x2, ddb_s_tombstone
     bl ddb_str_eq_c
     cbnz x0, 39f
-    ldr x9, [sp, #280]
-    cbnz x9, 36f
+    b 36f                           // an empty text, too: COALESCE(status, 'unknown')
 35: ADDR x9, ddb_s_unknown
     mov x10, #7
     stp x9, x10, [sp, #272]

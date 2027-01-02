@@ -326,16 +326,19 @@ TEXT_LIT hl_pm_k_both,     "sync_merge_pending_v1,sync_merge_pending_v2"
 TEXT_LIT hl_pm_c_malf,     "malformed"
 TEXT_LIT hl_pm_c_leg,      "legacy"
 TEXT_LIT hl_pm_s_obj,      "{}"
-TEXT_LIT hl_pm_d_both1,    "Both legacy ("
-TEXT_LIT hl_pm_d_both2,    " row(s)) and current ("
-TEXT_LIT hl_pm_d_both3,    " row(s)) pending sync-merge receipts exist in metadata"
-TEXT_LIT hl_pm_d_dupl1,    "Metadata contains "
-TEXT_LIT hl_pm_d_dupl2,    " legacy pending sync-merge rows; expected at most one"
-TEXT_LIT hl_pm_d_dupc2,    " current pending sync-merge rows; expected at most one"
-TEXT_LIT hl_pm_d_empl,     "Legacy pending sync-merge receipt is empty"
-TEXT_LIT hl_pm_d_leg,      "Legacy pending sync-merge receipt found in metadata"
-TEXT_LIT hl_pm_d_empc,     "Current pending sync-merge receipt is empty"
+TEXT_LIT hl_pm_d_both1,    "Found both legacy ("
+TEXT_LIT hl_pm_d_both2,    ") and current ("
+TEXT_LIT hl_pm_d_both3,    ") pending sync-merge metadata row(s); competing receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT hl_pm_d_dupl1,    "Found "
+TEXT_LIT hl_pm_d_dupl2,    " legacy pending sync-merge metadata rows; duplicate receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT hl_pm_d_dupc2,    " current pending sync-merge metadata rows; duplicate receipts are ambiguous and automatic mutation is disabled"
+TEXT_LIT hl_pm_d_empl,     "Legacy pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
+TEXT_LIT hl_pm_d_leg,      "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation (1 metadata row(s))"
+TEXT_LIT hl_pm_d_empc,     "Current pending sync-merge metadata is NULL or empty; automatic mutation is disabled"
 TEXT_LIT hl_pm_d_obj,      "Current pending sync-merge receipt is not valid JSON for schema v2: missing field `schema_version` at line 1 column 2"
+TEXT_LIT hl_pm_d_leg0,     "Legacy pending sync-merge state requires explicit `br sync --merge` reconciliation"
+TEXT_LIT hl_pm_f1,         "Refusing writable fast-open fallback because "
+TEXT_LIT hl_pm_f2,         "; run `br sync --merge` to resume and verify artifact reconciliation first"
 TEXT_LIT hl_pm_j1,         "{\"level\":\"warning\",\"code\":\"sync_merge_pending\",\"message\":\"Read-only command is proceeding with auto-import and auto-flush disabled because a sync merge is pending\",\"pending_sync_merge\":{\"condition\":"
 TEXT_LIT hl_pm_j2,         ",\"metadata_key\":"
 TEXT_LIT hl_pm_j3,         ",\"diagnostic\":"
@@ -10668,13 +10671,88 @@ hl_complete:
     ldr x9, [x0, #HL_SU]
     str x9, [sp, #16]
     add x0, x0, #HL_DB
+    str x0, [sp, #24]
     bl SYM(schema_short)
     cbz x0, 7f
+    ldr x0, [sp, #24]
+    ldr x1, [sp, #16]
+    bl hl_merge_waits
+    cmp x0, #1
+    b.eq 6f
+    cbnz x0, 7f
     ldr x0, [sp, #16]
     bl SYM(schema_complete)
+    b 7f
+6:  mov x0, #0
 7:  ldp x29, x30, [sp], #32
     ret
 8:  mov x0, #0
+    ret
+
+BSS_SYM(g_pm_why, 16, 3)
+TEXT
+// hl_merge_waits(x0 = a DB of this schema, which lacks something) -> 0: no merge waits in it, and `br` completes it; 1: one does, and the command will be refused for it before that; NOT_MINE: the
+// command only reads, and for that br refuses to open the database to write. Its error is kept, with the warning before it
+//   x1 SETUP  x19 DB, a copy with all the roots that there are  x20 CTX_OUT_LEN  x21 SETUP  [sp, #48] STR
+.p2align 2
+hl_merge_waits:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x20, x0
+    mov x21, x1
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x19, x0
+    mov x1, x20
+    mov x2, #DB_SIZE
+    bl hl_memcpy
+    mov x0, x19
+    mov w1, #1
+    ADDR x2, hl_any_master_cb
+    mov x3, x19
+    bl SYM(tree_walk)
+    cbnz x0, 8f
+    ldr w9, [x19, #DB_ROOT_METADATA]
+    cbz w9, 8f
+    mov x0, x19
+    bl SYM(db_unmerged)
+    cbz x0, 9f
+    bl SYM(open_refused_disposition)
+    cmp x0, #1                      // RF_DISP_REFUSE
+    b.eq 7f
+    cbz x0, 8f                      // `sync --merge`, say
+    mov x0, x19
+    bl SYM(heal_emit_pending_merge_ro)
+    cmp x0, #1
+    b.ne 6f
+    mov x0, x21
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, 6f
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_pm_f1
+    ADDR x9, SYM(g_pm_why)
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    HL_PUT hl_pm_f2
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    ldp x0, x1, [sp, #48]
+    bl SYM(error_sync_conflict)
+    mov x1, x20
+    bl SYM(fault_keep)
+6:  mov x0, #NOT_MINE
+    b 9f
+7:  mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
     ret
 
 // hl_migrate(x0 = HL_CTX *) -> 0: the database was of schema 13 to 18, and it is migrated in place (g_notice says so); 1: it isn't one that br migrates; NOT_MINE: an error, with br's words
@@ -13332,6 +13410,14 @@ FN(heal_emit_pending_merge_ro)
     stp x9, x10, [sp, #144]
 
 .Lpmr_emit:
+    ldp x9, x10, [sp, #144]
+    ADDR x11, hl_pm_d_leg
+    cmp x9, x11
+    b.ne 30f
+    ADDR x9, hl_pm_d_leg0
+    mov x10, #hl_pm_d_leg0_len
+30: ADDR x11, SYM(g_pm_why)
+    stp x9, x10, [x11]
     bl SYM(error_is_json)
     cbz x0, 3f
     HL_PUT hl_pm_j1

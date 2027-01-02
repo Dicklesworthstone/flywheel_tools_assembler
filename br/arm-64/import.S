@@ -4438,6 +4438,23 @@ imp_bv_opt_date:
     ldp x29, x30, [sp], #64
     ret
 
+// imp_as_kept(x0 = ISSUE *, x1 = its HY_NULLS): what br makes of a row that it takes along into the new database (issue_from_row, import_issue_field_values): no original_size is 0, an
+// assignee that is empty is none, and an external_ref that is there and empty stays
+.p2align 2
+imp_as_kept:
+    tbz w1, #0, 1f
+    str xzr, [x0, #I_ORIGINAL_SIZE]
+1:  ldp x9, x10, [x0, #I_ASSIGNEE]
+    cbnz x10, 2f
+    str xzr, [x0, #I_ASSIGNEE]
+2:  ldp x9, x10, [x0, #I_EXTERNAL_REF]
+    cbz x9, 3f
+    cbnz x10, 3f
+    ldr w9, [x0, #I_BITS]
+    orr w9, w9, #IB_EMPTY_REF
+    str w9, [x0, #I_BITS]
+3:  ret
+
 // imp_issue_build_vals(x0 = const ISSUE *iss, x1 = const STR *chash, x2 = DB_VAL vals[39]) -> 0 or NOT_MINE.
 .p2align 2
 imp_issue_build_vals:
@@ -4462,7 +4479,7 @@ imp_issue_build_vals:
     // 1: content_hash
     add x0, x21, #(1 * DV_SIZE)
     ldp x1, x2, [x20]
-    bl imp_set_text
+    bl imp_set_text_opt
     // 2: title
     mov x0, x19
     mov x1, #I_TITLE
@@ -4645,6 +4662,13 @@ imp_issue_build_vals:
     mov x3, #1
     bl imp_bv_str
     cbnz x0, 9f
+    ldr w9, [x19, #I_BITS]
+    tbz w9, #10, .Lbv_ref           // !IB_EMPTY_REF
+    add x0, x21, #(21 * DV_SIZE)
+    mov x1, #0
+    mov x2, #0
+    bl imp_set_text
+.Lbv_ref:
     mov x0, x19
     mov x1, #I_SOURCE_SYSTEM
     add x2, x21, #(22 * DV_SIZE)
@@ -7043,7 +7067,7 @@ END(import_build_fresh)
 #define HY_ISS_DEPS     520     // VEC * (array of n_db VECs of DPR)
 #define HY_ISS_CMTS     528     // VEC * (array of n_db VECs of CMR)
 #define HY_IN_PLACE     536     // u64: the database's rows stay where they are. Then HY_CLOSE has the rows of `close_metadata` (AU_*)
-#define HY_NULLS        544     // VEC of uint8_t (32B): bit0=orig_size NULL, bit1=source_repo NULL/empty, bit2=closed_at NULL
+#define HY_NULLS        544     // VEC of uint8_t (32B): bit0=orig_size NULL, bit1=source_repo NULL/empty, bit2=closed_at NULL, bit3=content_hash NULL
 #define HY_LAX          576     // u64: for a repair. A table that is gone is an empty one, and each table has br's own columns, or it is refused
 #define HY_HURT         592     // u64: g_hurt_anew, for a recovery: 1, or 3 where nothing of the old database may have to come along
 #define HY_NTOMBS       600     // u64: how many deleted issues it has
@@ -7602,7 +7626,7 @@ imp_hyd_issue_cb:
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    // [sp, #48..71] = DB_VAL col1 (content_hash)
+    // [sp, #48..71] = DB_VAL col1 (content_hash)  [sp, #72] its type
     mov x19, x0                     // row
     mov x20, x1                     // hy
     add x0, x20, #HY_ISSUES
@@ -7655,6 +7679,7 @@ imp_hyd_issue_cb:
     bl imp_vec_push
     mov x22, x0
     ldr x9, [sp, #(48 + DV_TYPE)]
+    str x9, [sp, #72]
     cmp x9, #DB_VAL_TEXT
     b.ne 2f
     ldp x9, x10, [sp, #(48 + DV_PTR)]
@@ -7670,6 +7695,12 @@ imp_hyd_issue_cb:
     mov x1, #1
     bl imp_vec_push
     mov x22, x0                     // uint8_t *flag_slot
+    ldr x9, [sp, #72]
+    cbnz x9, 80f
+    ldrb w10, [x22]
+    orr w10, w10, #8                // bit 3: content_hash IS NULL
+    strb w10, [x22]
+80:
     mov x0, x19
     mov x1, #31                     // original_size
     add x2, sp, #48
@@ -10348,10 +10379,23 @@ imp_merge_into_db:
     mov x2, #ISSUE_SIZE
     bl imp_memcpy
     ldr x9, [sp]
+    ldr x10, [x21, #(IM_ISSUES + V_P)]
+    mov x11, #ISSUE_SIZE
+    madd x0, x9, x11, x10
+    ldr x10, [x20, #(HY_NULLS + V_P)]
+    ldrb w1, [x10, x23]
+    bl imp_as_kept
+    ldr x9, [sp]
     add sp, sp, #16
     ldr x10, [x20, #(HY_HASHES + V_P)]
     add x10, x10, x23, lsl #4
     ldp x13, x14, [x10]
+    ldr x10, [x20, #(HY_NULLS + V_P)]
+    ldrb w10, [x10, x23]
+    tbz w10, #3, 65f
+    mov x13, #0                     // it had none, and br computes none
+    mov x14, #0
+65:
     ldr x15, [x21, #IM_ISSUE_HASHES]
     add x15, x15, x9, lsl #4
     stp x13, x14, [x15]
@@ -14099,7 +14143,7 @@ imp_db_is_current_for_sync:
     add sp, sp, #240
     ret
 
-// imp_key_once_cb(x0 = const DB_ROW *, x1 = {how many, STR *keys}): the rows of `metadata`. 1: this key was there before
+// imp_key_once_cb(x0 = const DB_ROW *, x1 = {how many, STR *keys}): the rows of `metadata`. 1: this key was there before. NOT_MINE for more of them than KEYS_MOST
 #define KEYS_MOST 512
 .p2align 2
 imp_key_once_cb:
@@ -14127,7 +14171,7 @@ imp_key_once_cb:
     b 1b
 2:  ldr x9, [x19]
     cmp x9, #KEYS_MOST
-    b.hs 7f
+    b.hs 9f
     ldp x10, x11, [sp, #(40 + DV_PTR)]
     stp x10, x11, [x21]
     add x9, x9, #1
@@ -14142,22 +14186,33 @@ imp_key_once_cb:
     ldp x29, x30, [sp], #80
     ret
 
-// imp_keys_twice(x0 = DB *) -> 0: every key of `metadata` stands there once. Else `br` finds the database unsound as it opens it (detect_recoverable_open_anomaly)
+// imp_count_cb(x0 = const DB_ROW *, x1 = uint64_t *): one more
+.p2align 2
+imp_count_cb:
+    ldr x9, [x1]
+    add x9, x9, #1
+    str x9, [x1]
+    mov x0, #0
+    ret
+
+// imp_keys_twice(x0 = DB *, w1 = the first page of `metadata` or `config`) -> 0: every key stands there once. 1: one is there again, and then `br` finds the database unsound as it
+// opens it (detect_recoverable_open_anomaly). NOT_MINE
 .p2align 2
 imp_keys_twice:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
-    str x19, [sp, #16]
+    stp x19, x20, [sp, #16]
     mov x19, x0
+    mov w20, w1
     mov x0, #(KEYS_MOST * 16)
     bl SYM(arena_alloc)
     stp xzr, x0, [sp, #32]
     mov x0, x19
-    ldr w1, [x19, #DB_ROOT_METADATA]
+    mov w1, w20
     ADDR x2, imp_key_once_cb
     add x3, sp, #32
     bl SYM(tree_walk)
-    ldr x19, [sp, #16]
+    ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
 
@@ -14711,12 +14766,22 @@ FN(import_jsonl_to_db)
 
 .Lijd_sync_v19:
     add x0, sp, #IJD_OLD_DB
+    ldr w1, [x0, #DB_ROOT_CONFIG]
+    cbz w1, 2f
+    bl imp_keys_twice
+    cmp x0, #1
+    b.eq .Lijd_recovers
+    cbnz x0, .Lijd_drop_nm
+2:  add x0, sp, #IJD_OLD_DB
     mov x1, x19
     bl SYM(config_sure)
     cbnz x0, .Lijd_drop_nm
     tbnz x21, #1, 1f                // IMPF_REBUILD
     add x0, sp, #IJD_OLD_DB
+    ldr w1, [x0, #DB_ROOT_METADATA]
     bl imp_keys_twice
+    cmp x0, #1
+    b.eq .Lijd_recovers
     cbnz x0, .Lijd_drop_nm
 1:
     // Explicit sync --import-only on schema-19 DB: check current shortcut if !force && !rebuild!
@@ -14813,6 +14878,69 @@ FN(import_jsonl_to_db)
     ADDR x9, SYM(g_keep)
     mov x10, #KEEP_REBUILT
     str x10, [x9]
+    b .Lijd_commit
+
+.Lijd_recovers:                     // br makes the database anew as it opens it, and has nothing left to import then
+    ADDR x9, SYM(imp_odd_links)
+    ldr x9, [x9]
+    cbnz x9, .Lijd_drop_nm
+    mov x10, #(IMPF_RENAME_PREFIX | IMPF_DEFER)
+    tst x21, x10
+    b.eq 1f
+    ADDR x9, SYM(g_keep)            // for these it puts an empty one in its place, and imports the file into that
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    b .Lijd_fresh_empty
+1:
+    add x0, x19, #SU_PREFIX
+    ldr x1, [x19, #SU_DIR]
+    add x2, sp, #IJD_JSONL
+    add x3, x25, #48
+    bl SYM(newdb_bootstrap_prefix)
+    cbnz x0, .Lijd_drop_nm
+    mov x0, #(IMA_SIZE + IK_SIZE)
+    bl SYM(arena_alloc)
+    add x9, sp, #IJD_OLD_DB
+    str x9, [x0, #IMA_OLD_DB]
+    add x9, sp, #IJD_JSONL
+    str x9, [x0, #IMA_JSONL]
+    add x9, x19, #SU_JSONL
+    str x9, [x0, #IMA_JSONL_PATH]
+    add x9, sp, #IJD_NOW
+    str x9, [x0, #IMA_NOW]
+    add x9, x25, #48
+    str x9, [x0, #IMA_PREFIX]
+    add x9, sp, #IJD_PAGER
+    str x9, [x0, #IMA_PAGER_OUT]
+    add x9, sp, #IJD_NEW_DB
+    str x9, [x0, #IMA_DB_OUT]
+    add x9, x0, #IMA_SIZE
+    str x9, [x0, #IMA_RES_OUT]
+    str x19, [x0, #IMA_SETUP]
+    bl SYM(import_build_recovered)
+    cbnz x0, .Lijd_drop_nm
+    ADDR x9, SYM(g_keep)
+    mov x10, #KEEP_REBUILT
+    str x10, [x9]
+    ldr x24, [x25, #24]
+    cbz x24, .Lijd_commit
+    mov x0, x24
+    mov x1, #IR_SIZE
+    bl imp_memzero
+    mov x9, #IRF_RECOVERY
+    str x9, [x24, #IR_FLAGS]
+    mov x9, #1
+    str x9, [x24, #IR_BLK_REBUILT]
+    add x0, sp, #IJD_NEW_DB         // it says how many issues are there now
+    add x1, sp, #IJD_PAGER
+    add x2, sp, #IJD_OLD_DB
+    bl SYM(export_pager_view)
+    add x0, sp, #IJD_OLD_DB
+    ldr w1, [x0, #DB_ROOT_ISSUES]
+    ADDR x2, imp_count_cb
+    add x3, x24, #IR_CREATED
+    bl SYM(tree_walk)
+    cbnz x0, .Lijd_drop_nm
     b .Lijd_commit
 
 .Lijd_try_old_schema:

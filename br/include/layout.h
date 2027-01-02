@@ -109,6 +109,7 @@
 #define IB_MINUTES 8
 #define IB_TERMINAL 16     /* closed or tombstone */
 #define IB_NO_VALUE 128    /* a line of the file that `br` reads as an issue, but not as JSON of any kind (jsonl.S), so it has no prefix to tell */
+#define IB_EMPTY_REF 1024 /* from a row whose external_ref is there and empty. br keeps that where it takes the row along (import.S), and nowhere else */
 #define IB_ODD_LINK 512   /* a line with a link that br doesn't store, read with g_jl_links (jsonl.S) */
 #define IB_ODD 64          /* from a row that `br` reads, but wouldn't take from a file (rows.S) */
 #define IB_OPEN_TOMB_NULL 32 /* a tombstone from a row without closed_at, as `br delete` leaves it. With IB_ODD: nothing else is odd */

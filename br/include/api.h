@@ -562,6 +562,7 @@ int64_t file_engine_shut(const SETUP *setup, STR *said);        /* 0 br's engine
 int64_t file_engine_loose(const SETUP *setup, STR *said);       /* 1 + the words behind "Database error: ": the engine's gate or use file is more open than the database */
 int64_t ddb_sidecar_mode_admitted(uint32_t sc_mode, uint32_t sc_gid, const char *db_path); /* 1 if the engine takes one of its two files with that mode */
 int64_t ddb_ns_loose(const STR *db_path);                      /* which of the two that is: 1 the gate, 2 the use file, 0 neither */
+int64_t ddb_ns_mend(const STR *db_path);                       /* takes the rights of others from those of the two that the engine refuses; under the locks. 0 or -errno */
 int64_t file_check_db_lock_err(const SETUP *setup, STR *out_msg); /* 1 + the words behind "Configuration error: " if br can't lock the database file itself, else 0 */
 int64_t file_put(const char *path, const uint8_t *p, uint64_t n);   /* the whole file anew: a new one beside it, its mode, fsync, rename, fsync of the folder. 0 or -errno */
 int64_t history_ready(SETUP *setup);                             /* can a copy go there? 0 yes, 1 a link, 2 no folder, 3 not writable. Touches nothing */
@@ -986,6 +987,7 @@ int64_t row_spoils(const void *row);                             /* damage.S: a 
 uint64_t schema_short(const DB *db);                              /* lacking.S: 1 if the schema lacks one of br's tables or indexes, or its `issues` has other columns */
 const uint8_t *pages_of_tree(const DB *db, uint32_t root);        /* db.S: a bit for each page of a tree, overflow pages too. 0 if it can't be read */
 int64_t ddl_columns(const uint8_t *sql, uint64_t n, uint64_t out[3]);    /* heal.S: a table's columns by its text: where (STR, u64 each) and how many. 0 or -1 */
+struct PAGER *schema_completed(const SETUP *setup, DB **view);     /* the same in memory, and writes nothing: the pager that has the whole schema, and the database as it is then. 0: nothing is missing, or this can't make it */
 int64_t schema_complete(SETUP *setup);                            /* makes the tables and indexes that are missing. 1 done: begin again; 0 not done, nothing written; NOT_MINE */
 const void *doc_index_spec(const char *name);                     /* doc_write.S: which columns and rows one of br's own indexes has. 0 if there is none */
 uint64_t doc_index_takes(uint64_t which, const DB_VAL *row, uint64_t columns, uint64_t first);

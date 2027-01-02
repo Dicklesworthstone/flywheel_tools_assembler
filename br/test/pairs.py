@@ -72,7 +72,7 @@ TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitign
 ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|-(?:wal(?:-cert(?:-head)?)?|shm|journal|fsqlite-ns-(?:gate|use))$|\.fsqlite-migration-state$|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|(?<=duration_ms: )\d+|(?<=\"elapsed_ms\": )\d+|(?<=\"elapsed_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|(?<=duration_ms: )\d+|(?<=\"elapsed_ms\": )\d+|(?<=\"elapsed_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)|(?<=\.versions/)\d{19}-\d+")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
 HASH = re.compile(r'("(?:content_hash|plan_sha256|receipt_id|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 |plan changed: expected 0{64}, current |Plan token: |--plan-token |recomputed |"plan_token": "|"(?:contents_|rows_|ddl_)?sha256": ")[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
 ENTRY = re.compile(r"\bint-[0-9a-f]{16}\b")                                        # an audit entry's id is random
 UNSTORED = re.compile(r"(?<![0-9A-Za-z_-])zz-[0-9a-z]+(?![0-9A-Za-z_-])")
@@ -135,7 +135,10 @@ def spoil(file, tree):
     con = sqlite3.connect(f"{file.resolve().as_uri()}?mode=rw", uri=True)
     con.execute("pragma wal_checkpoint(truncate)")
     size, = con.execute("pragma page_size").fetchone()
-    kind, page = con.execute("select type, rootpage from sqlite_master where name=?", (name,)).fetchone()
+    found = con.execute("select type, rootpage from sqlite_master where name=?", (name,)).fetchone()
+    if not found:
+        sys.exit(f"--hurt {tree}: there is no tree with that name")
+    kind, page = found
     pages = [page]
     con.close()
     with open(file, "r+b") as out:
@@ -147,6 +150,14 @@ def spoil(file, tree):
                 pages.append(int.from_bytes(head[8:12], "big"))
         out.seek((pages[int(turn or 0)] - 1) * size)
         out.write(DAMAGE[how](kind == "index", size) if how else b"\xff")
+
+
+def a_database(file):
+    """by its name, or by what it begins with: with --db it may have any name, and a copy of it as well"""
+    if file.name.endswith(".db"):
+        return True
+    with file.open("rb") as f:
+        return f.read(16) == b"SQLite format 3\0"
 
 
 def tables_of(file, mask):
@@ -434,11 +445,11 @@ def compare(port, words, base):
         others = {}
         for p in sorted(place.rglob("*")):                                      # other databases, and the trackers in other folders
             name = str(p.relative_to(place))
-            if ".git/" in name or p.parent == beads and p.suffix != ".db" or name == ".beads/beads.db" or ENGINE.search(name) or not p.is_file():
+            if ".git/" in name or name == ".beads/beads.db" or ENGINE.search(name) or not p.is_file() or p.parent == beads and not a_database(p):
                 continue
-            content = tables_of(p, mask) if p.name.endswith((".db", ".db.pre-repair-indexes")) else mask(p.read_bytes().decode(errors="replace"))
+            content = tables_of(p, mask) if a_database(p) else mask(p.read_bytes().decode(errors="replace"))
             if p.name == "actions.jsonl":                                       # when each step of a repair began and ended
-                content = DB_HASH.sub(r"\1HASH\2HASH", STEP.sub(r"\1N", re.sub(r'.*"path":"[^"]*\.db-(?:wal|shm)".*\n', "", content)))
+                content = DB_HASH.sub(r"\1HASH\2HASH", STEP.sub(r"\1N", re.sub(r'.*"path":"[^"]*\.db-(?:wal|shm|wal-cert|wal-cert-head)".*\n', "", content)))     # the port has no certificate of an engine
             others.setdefault(STAMP.sub("PID", name), []).append(content)
         for name, all_so in others.items():                                     # two runs of doctor have one name then, and br's order of them is chance
             left[side]["more"] |= {name + "'" * i: content for i, content in enumerate(sorted(all_so, key=repr))}

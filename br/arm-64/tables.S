@@ -3620,32 +3620,15 @@ tb_meta_upsert:
 
     ldp x20, x21, [sp, #64]         // rowids ptr, count
     cbz x21, 3f
-    // Keep rowids[0] in place (key & rowid unchanged -> idx_metadata_key unchanged!); drop any duplicates [1..count-1]
-    ldr x22, [x20]                  // keep_rowid
-    add x20, x20, #8
-    sub x21, x21, #1
-1:  cbz x21, 2f
-    ldr x3, [x20], #8
-    str x3, [sp, #160]
-    ldr x0, [x19, #TC_PAGER]
-    ldr w1, [x19, #(TC_ROOTS + TR_M_KEY)]
-    add x2, sp, #96
-    mov x4, #0
-    bl tb_idx1
-    cbnz x0, 9f
-    ldr x0, [x19, #TC_PAGER]
+    // each row with this key gets the value, as `UPDATE .. WHERE key = ?` has it: key and number stay, and so does idx_metadata_key
+1:  ldr x0, [x19, #TC_PAGER]
     ldr w1, [x19, #(TC_ROOTS + TR_META)]
-    ldr x2, [sp, #160]
-    bl SYM(table_drop)
-    cbnz x0, 9f
-    sub x21, x21, #1
-    b 1b
-2:  ldr x0, [x19, #TC_PAGER]
-    ldr w1, [x19, #(TC_ROOTS + TR_META)]
-    mov x2, x22
+    ldr x2, [x20], #8
     add x3, sp, #144
     bl SYM(table_put)
     cbnz x0, 9f
+    sub x21, x21, #1
+    cbnz x21, 1b
     mov x0, #0
     b 10f
 

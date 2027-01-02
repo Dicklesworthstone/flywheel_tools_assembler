@@ -16098,8 +16098,14 @@ doc_run_flat:
     ldr x11, [x23, #PR_DDB]
     cbz x11, 43f
     ldr x11, [x11, #DDB_HURT]
+    cbnz x11, 420f
+    ADDR x11, SYM(g_ddb_refused)
+    ldr x11, [x11]
     cbz x11, 43f
-    ADDR x11, SYM(g_repair_hurt)    // a repair beside a damaged tree
+    ADDR x11, SYM(g_repair_loose)   // --dry-run beside lock files that others may read: the report has to stand as it is
+    b 421f
+420: ADDR x11, SYM(g_repair_hurt)   // a repair beside a damaged tree
+421:
     ldr x11, [x11]
     orr x10, x10, x11
 43: orr x9, x9, x10, lsl #2

@@ -1144,7 +1144,7 @@ FN(row_issue)
     ret
 END(row_issue)
 
-// rw_meta_row(x0 = DB_ROW, x1 = M_*): keeps the values that decide. NOT_MINE for a key that is there twice, and in a merge.
+// rw_meta_row(x0 = DB_ROW, x1 = M_*): keeps the values that decide, of a key that is there twice the last one. A command that writes makes such a database anew: NOT_MINE
 rw_meta_row:
     stp x29, x30, [sp, #-128]!
     mov x29, sp
@@ -1184,7 +1184,10 @@ rw_meta_row:
     b 8f
 31: add x24, x19, x24
     ldr x9, [x24]
-    cbnz x9, 9f
+    cbz x9, 32f
+    bl SYM(setup_only_reads)
+    cbz x0, 9f
+32:
     ldr x9, [sp, #(64 + DV_SIZE)]
     cmp x9, #DB_VAL_TEXT
     b.ne 9f
