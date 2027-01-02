@@ -11679,8 +11679,10 @@ dw_emit_dry_run_stderr:
 
 // What a repair may change is what lies in the workspace's .beads and .doctor, and its .gitignore (ensure_in_scope in br's doctor_subsystems/mutate.rs)
 BSS_SYM(g_dw_refusal, 16, 4)        // STR: br's words for what it doesn't touch
+    RELRO
 .p2align 3
 dw_scopes: .quad dw_rgi_0, dw_s_dot_doctor, dw_s_dot_gitignore, 0
+    RODATA
 TEXT_LIT dw_s_scope1, "Internal error: doctor: path "
 TEXT_LIT dw_s_scope2, " is outside write_scopes (refused for safety)"
     TEXT

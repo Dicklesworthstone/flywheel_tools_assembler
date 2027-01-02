@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""calls.py [--all] MODULE.arm..: finds registers that a call destroys while they are still needed, and saved registers that a function changes.
+"""calls.py [--all] MODULE.arm..: finds registers that a call destroys while they are still needed, saved registers that a function changes, and
+addresses in memory that the system can't change when it loads the program.
 
 It reads what build.sh leaves for the translator: out/linux-x64/obj/*.arm, arm64 code without macros. Such a mistake can work for months:
 the callee just doesn't use the register yet, or uses it on x86-64 only, where x9 is r10. The first one was a count in x9 across sys_close.
@@ -7,6 +8,7 @@ the callee just doesn't use the register yet, or uses it on x86-64 only, where x
   live    x1..x17 or v0..v31 is read behind a call of another module's function, which may change all of them, but for v8..v15.
           With --all also behind a function of the same module that changes it: often that is a second answer, given on purpose.
   saved   a global function changes x19..x28 without storing them to its frame and loading them again.
+  address `.quad NAME` stands in TEXT or RODATA and not in RELRO. ELF programs at a fixed place link and run with it; for macOS it doesn't link.
 exit: 0 nothing found, 1 something, 2 a line that this doesn't know
 """
 import pathlib, re, sys
@@ -72,8 +74,8 @@ class Module:
     def __init__(self, path):
         self.name = pathlib.Path(path).stem
         self.ops, self.at, self.names = [], {}, []       # (op, text, line), label -> index
-        self.globals = set()
-        section = True
+        self.globals, self.fixed = set(), []
+        section, place = True, ".text"
         for number, line in enumerate(open(path), 1):
             line = line.split("//")[0].rstrip()
             label = re.match(r"([A-Za-z_.$][\w.$]*):", line)
@@ -86,7 +88,10 @@ class Module:
             if not word:
                 continue
             if word[0].startswith("."):
+                if word[0] in (".xword", ".quad", ".8byte") and place.startswith((".text", ".rodata", "__TEXT")):
+                    self.fixed += [(number, name) for name in split(word[1]) if re.fullmatch(r"[A-Za-z_.$][\w.$]*([+-]\d+)?", name)]
                 if word[0] in (".text", ".section", ".data", ".bss"):
+                    place = word[1] if word[0] == ".section" else word[0]
                     section = word[0] == ".text" or line.split()[1:2] == [".text"]
                 if word[0] in (".globl", ".global"):
                     self.globals.add(word[1].strip())
@@ -177,7 +182,7 @@ class Module:
         return stored & loaded & (SAVED | {"x29", "x30"} | {f"v{i}" for i in range(8, 16)})
 
     def report(self):
-        found = []
+        found = [(line, f"address: that of {name} stands in memory that can't be changed: RELRO") for line, name in self.fixed]
         for f in self.names:
             if f in self.body and f in self.globals:
                 for r in sorted(self.changes[f] & SAVED):
