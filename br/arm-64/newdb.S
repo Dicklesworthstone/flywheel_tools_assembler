@@ -3070,6 +3070,10 @@ FN(cmd_init)
     mov x2, x20
     ldr x3, [x19, #IC_TARGET]
     bl SYM(commit_new_log)
+    mov x0, x20
+    ldr x1, [x19, #(IC_DB_PATH + 8)]
+    mov x2, #1
+    bl SYM(commit_mark_db)
 
 70: // 8. Write / update metadata.json, config.yaml, .gitignore, issues.jsonl
     ldr w9, [x19, #IC_DIR_EXISTED]

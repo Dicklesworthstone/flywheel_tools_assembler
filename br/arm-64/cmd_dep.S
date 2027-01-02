@@ -101,8 +101,6 @@ dp_env_rust_log: .asciz "RUST_LOG="
 dp_env_nocolor:  .asciz "NO_COLOR="
 dp_env_term:     .asciz "TERM="
 dp_lit_dumb:     .asciz "dumb"
-dp_env_br_fmt:   .asciz "BR_OUTPUT_FORMAT="
-dp_env_toon_fmt: .asciz "TOON_DEFAULT_FORMAT="
 dp_tmpdir:       .asciz "TMPDIR="
 dp_tmp:          .asciz "/tmp"
 dp_leftovers:
@@ -120,8 +118,6 @@ dp_leftovers:
 dp_lit_up:        .asciz "up"
 dp_lit_both:      .asciz "both"
 dp_lit_mermaid:   .asciz "mermaid"
-dp_lit_json_w:    .asciz "json"
-dp_lit_toon_w:    .asciz "toon"
 dp_fld_type:      .asciz "type"
 dp_lit_blocked:   .ascii "blocked"
 dp_lit_open:      .ascii "open"
@@ -1200,75 +1196,22 @@ dp_emit_dep_type_err_wrapped:
     add sp, sp, #288
     ret
 
-// dp_check_env_word(x0 = "NAME=") -> 0 none/other, 1 json, 2 toon.
-.p2align 2
-dp_check_env_word:
-    stp x29, x30, [sp, #-48]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    str x21, [sp, #32]
-    bl SYM(env_find)
-    cbz x0, 9f
-    mov x19, x0
-    bl dp_c_len
-    mov x20, x0
-    mov x0, x19
-    mov x1, x20
-    bl SYM(k_utf8)
-    cbz x0, 9f
-    add x20, x19, x20               // end
-    mov x0, x19
-    mov x1, x20
-    bl SYM(skip_white)
-    mov x19, x0
-1:  cmp x19, x20
-    b.hs 9f
-    mov x21, #3
-2:  sub x9, x20, x19
-    cmp x9, x21
-    b.lo 3f
-    sub x0, x20, x21
-    mov x1, x20
-    bl SYM(white)
-    cmp x0, x21
-    b.ne 3f
-    sub x20, x20, x21
-    b 1b
-3:  sub x21, x21, #1
-    cbnz x21, 2b
-    sub x20, x20, x19               // len
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, dp_lit_json_w
-    mov x3, #4
-    bl dp_str_eq_lower
-    cbnz x0, 7f
-    mov x0, x19
-    mov x1, x20
-    ADDR x2, dp_lit_toon_w
-    mov x3, #4
-    bl dp_str_eq_lower
-    cbnz x0, 8f
-9:  mov x0, #0
-    b 10f
-7:  mov x0, #1
-    b 10f
-8:  mov x0, #2
-10: ldr x21, [sp, #32]
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
-    ret
-
-// dp_check_env_format() -> 0 none, 1 json, 2 toon.
+// dp_check_env_format() -> 0 none, 1 json, 2 toon. The quiet flag doesn't count here. toon.S knows which words there are
 .p2align 2
 dp_check_env_format:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    ADDR x0, dp_env_br_fmt
-    bl dp_check_env_word
-    cbnz x0, 1f
-    ADDR x0, dp_env_toon_fmt
-    bl dp_check_env_word
+    mov x0, #0
+    bl SYM(format_env)
+    mov x9, x0
+    mov x0, #1
+    cmp x9, #F_JSON
+    b.eq 1f
+    mov x0, #2
+    mov x10, #(F_JSON | F_TOON)
+    cmp x9, x10
+    b.eq 1f
+    mov x0, #0
 1:  ldp x29, x30, [sp], #16
     ret
 

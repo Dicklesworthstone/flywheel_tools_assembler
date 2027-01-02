@@ -107,6 +107,8 @@ RODATA
 ip_magic:   .ascii "SQLite format 3\0"
 ip_wal:     .asciz "-wal"
 ip_shm:     .asciz "-shm"
+ip_tmp:     .asciz ".br_put.tmp."
+ip_digits:  .ascii "0123456789abcdef"
 
 TEXT
 
@@ -415,7 +417,7 @@ ip_state:
     ldp x29, x30, [sp], #144
     ret
 
-// ip_open(IP *, suffix, more flags) -> fd or -errno. As open as beads.db, if it has to be made
+// ip_open(IP *, suffix, more flags) -> fd or -errno. If it has to be made, the umask says for whom, also beside a beads.db that only its owner may read
 .p2align 2
 ip_open:
     stp x29, x30, [sp, #-48]!
@@ -429,13 +431,119 @@ ip_open:
 1:  mov x0, x21
     NUMBER w1, (O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
     orr w1, w1, w20
-    ldr w2, [x19, #PL_MODE]
+    mov w2, #0666
     bl SYM(sys_open)
     cmn x0, #E_INTR
     b.eq 1b
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
+    ret
+
+// ip_index_new(IP *) -> the -shm's fd, or -errno: the one that is there, or a new one. That gets its name when it has its length: beside one of 0
+// bytes, from somebody who was killed in between, br and this port say that the database is busy, and nobody ever mends it
+//   x19 IP  x20 the name until then  x21 fd
+.p2align 2
+ip_index_new:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40..47] random  [sp, #48..71] digits
+    mov x19, x0
+1:  mov x0, x19
+    ADDR x1, ip_shm
+    mov x2, #0
+    bl ip_open
+    cmn x0, #E_NOENT
+    b.ne 9f
+    ldr x0, [x19, #(PL_PATH + 8)]
+    add x0, x0, #64
+    bl SYM(arena_alloc)
+    mov x20, x0
+    add x0, sp, #40
+    mov x1, #8
+    bl SYM(sys_random)
+    bl SYM(sys_getpid)
+    ldp x9, x10, [x19, #PL_PATH]    // the folder
+    mov x11, #0
+    mov x12, #0                     // behind its last separator
+2:  cmp x11, x10
+    b.hs 3f
+    ldrb w13, [x9, x11]
+    strb w13, [x20, x11]
+    add x11, x11, #1
+    CMP_SEP w13
+    b.ne 2b
+    mov x12, x11
+    b 2b
+3:  add x9, x20, x12
+    ADDR x10, ip_tmp
+4:  ldrb w11, [x10], #1
+    cbz w11, 5f
+    strb w11, [x9], #1
+    b 4b
+5:  add x10, sp, #72                // the process
+    mov x11, #10
+6:  udiv x12, x0, x11
+    msub x13, x12, x11, x0
+    add w13, w13, #'0'
+    strb w13, [x10, #-1]!
+    mov x0, x12
+    cbnz x0, 6b
+    add x11, sp, #72
+7:  ldrb w12, [x10], #1
+    strb w12, [x9], #1
+    cmp x10, x11
+    b.lo 7b
+    mov w12, #'.'
+    strb w12, [x9], #1
+    mov w12, #'x'
+    strb w12, [x9], #1
+    ldr x10, [sp, #40]
+    ADDR x11, ip_digits
+    mov x12, #16
+71: and x13, x10, #15
+    ldrb w13, [x11, x13]
+    strb w13, [x9], #1
+    lsr x10, x10, #4
+    sub x12, x12, #1
+    cbnz x12, 71b
+    strb wzr, [x9]
+    mov x0, x20
+    NUMBER w1, (O_RDWR | O_CREAT | O_EXCL | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov w2, #0666
+    bl SYM(sys_open)
+    tbnz x0, #63, 8f
+    mov x21, x0
+    mov x1, #IX_BLOCK
+    bl SYM(sys_ftruncate)
+    cbnz x0, 75f
+    mov x0, x19
+    ADDR x1, ip_shm
+    bl ip_name
+    mov x1, x0
+    mov x0, x20
+    NUMBER w2, RENAME_F_NOREPLACE
+    bl SYM(sys_rename_ex)
+    cbnz x0, 75f
+    mov x0, x21
+    b 9f
+75: str x0, [sp, #40]
+    mov x0, x21
+    bl SYM(sys_close)
+    mov x0, x20
+    bl SYM(sys_unlink)
+    ldr x0, [sp, #40]
+    cmn x0, #E_EXIST
+    b.eq 1b                         // somebody was faster
+8:  mov x0, x19                     // a file system that can't do that
+    ADDR x1, ip_shm
+    NUMBER w2, O_CREAT
+    bl ip_open
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
     ret
 
 // ip_close(IP *): what is open, beads.db last. With it go the locks
@@ -539,9 +647,7 @@ ip_try:
     bl SYM(sys_range_lock)
     cbnz x21, 8f
     mov x0, x19
-    ADDR x1, ip_shm
-    NUMBER w2, O_CREAT
-    bl ip_open
+    bl ip_index_new
     tbnz x0, #63, 7f
     str x0, [x19, #PL_SHM]
     mov x1, #F_WRLCK
@@ -1146,9 +1252,7 @@ ip_no_frames:
     ldr x0, [x19, #PL_SHM]
     tbz x0, #63, 1f
     mov x0, x19
-    ADDR x1, ip_shm
-    NUMBER w2, O_CREAT
-    bl ip_open
+    bl ip_index_new
     str x0, [x19, #PL_SHM]
     tbnz x0, #63, 9f
 1:  ldr x0, [x19, #PL_SHM]

@@ -795,6 +795,9 @@ FN(read_settle)
     ADDR x9, SYM(g_read_unlocked)
     ldr x9, [x9]
     cbnz x9, 8f
+    ADDR x9, SYM(g_heal_warned)
+    ldr x9, [x9]
+    cbnz x9, 2f
     mov x0, #HOLD_TWO
     mov x1, x21
     bl he_lack

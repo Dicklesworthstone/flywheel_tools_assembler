@@ -72,7 +72,7 @@ TEXTS = ("last-touched", "config.yaml", "metadata.json", "policy.yaml", ".gitign
 ENGINE = re.compile(r"\.br-db-openers-|\.db-|\.db\.fsqlite|-(?:wal(?:-cert(?:-head)?)?|shm|journal|fsqlite-ns-(?:gate|use))$|\.fsqlite-migration-state$|\.br_recovery|\.sync\.lock|\.br-(db|jsonl)-write-")
 NOW = re.compile(r"(?:\+\d{5}|-\d{4}|20(?:2[6-9]|[3-9]\d))-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?")
 LOCK = re.compile(r"(\.br-(?:db-openers|db-write|jsonl-write)-)[0-9a-f]{8,}")          # named by the folder, and br's isn't the port's
-STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
+STAMP = re.compile(r"(\d+[.-])?20\d{6}_\d{6}_\d{9}|20\d{6}T\d{6}\.\d+Z-\d+-\d+|(?<=\"age_s\":)\d+|(?<=\"age_secs\":)\d+|(?<=\"duration_ms\":)\d+|(?<=duration_ms: )\d+|(?<=\"elapsed_ms\": )\d+|(?<=\"elapsed_ms\":)\d+|\d+(?=s old \()|(?<=\.jsonl\.)\d+(?=\.tmp)|20\d{6}T\d{6}Z__[0-9a-f]{6}\b|(?<=__)\d{20}(?=\.json)|(?<=/\.tmp)[0-9A-Za-z]{6}(?=/)")     # a process and its time in the name of a file, a file's age, a run of doctor, and its private folder
 HASH = re.compile(r'("(?:content_hash|plan_sha256|receipt_id|(?:expected_)?(?:export_hash|metadata|stable_metadata|blocked_cache)_payload_sha256)":"|"(?:stable_metadata|blocked_cache)":\{"rows":\d+,"payload_sha256":"|\b(?:plan_sha256|export_hash|metadata|stable_metadata|blocked_cache)=|--expect-plan-sha256 |plan changed: expected 0{64}, current |Plan token: |--plan-token |recomputed |"plan_token": "|"(?:contents_|rows_|ddl_)?sha256": ")[0-9a-f]{64}')     # over this run's dates, and over the inode of the file
 ENTRY = re.compile(r"\bint-[0-9a-f]{16}\b")                                        # an audit entry's id is random
 UNSTORED = re.compile(r"(?<![0-9A-Za-z_-])zz-[0-9a-z]+(?![0-9A-Za-z_-])")
@@ -82,7 +82,7 @@ DB_HASH = re.compile(r'("path":"[^"]*\.db(?:-wal-cert(?:-head)?|-fsqlite-ns-use|
 PLAN = re.compile(r'"plan_sha256":\s*"([0-9a-f]{64})')                         # PLAN in a later command: this one
 MINUTES = re.compile(r'(?<="updated_age_minutes":)\d+')                          # one may pass between the two programs
 STEP = re.compile(r'("(?:started_at|finished_at|started|finished|ts|duration)[a-z_]*":)(?:\d+|"[^"]*")')
-BESIDE = re.compile(r"(OK db\.namespace_identity): No persistent namespace sidecars; identity comparison is not applicable|(OK db\.sidecars): SHM sidecar at [^\n]*"
+BESIDE = re.compile(r"(OK db\.sidecars): SHM sidecar at [^\n]*"
                     r"|(Preserved recovery artifacts remain for this database family \()\d+")     # a database that br has made anew has the engine's files beside it
 # a progress bar on a terminal: how often it is drawn before it is finished is a matter of time. The finished one stays on the screen
 BAR_TIME = re.compile(r"(?<=\[)\d\d:\d\d:\d\d(?=\] \[)")
@@ -412,7 +412,7 @@ def compare(port, words, base):
             loud += [done.stdout, done.stderr]
             shown = WRITTEN.sub(r"\1HASH", mask(done.stdout)) if said[side] else mask(done.stdout)
             if {"--repair", "--fix"} & set(run):                                # and the port's has none, and doctor says so
-                shown = BESIDE.sub(lambda m: m[1] or m[2] or m[3], shown)
+                shown = BESIDE.sub(lambda m: m[1] or m[2], shown)
             if columns:
                 shown = BAR_TIME.sub("TIME", FRAME.sub("", shown))
             said[side].append((done.returncode, shown, LOG.sub("", mask(done.stderr)) if VERBOSE & set(run) else mask(done.stderr)))

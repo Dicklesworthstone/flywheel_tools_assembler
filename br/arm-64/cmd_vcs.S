@@ -1416,6 +1416,7 @@ vc_vars:
     b 4b
 9:  str xzr, [x21]
     str xzr, [x22]
+    bl SYM(log_hidden)
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]

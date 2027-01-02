@@ -4730,19 +4730,7 @@ c_single_cb:
     bl SYM(error_validation)
     b .csc_ret
 
-2:  // 4. Parse --agent-context if provided (single create)
-    tbz x22, #CB_HAS_ACTX, 3f
-    mov x0, x20
-    bl c_parse_agent_ctx
-    cmn x0, #1
-    b.eq .csc_nm
-    ldr x9, [x20, #CC_ACTX_HAS_ERR]
-    cbz x9, 3f
-    ldp x0, x1, [x21, #CV_ACTX_ERR]
-    bl SYM(error_config)
-    b .csc_ret
-
-3:  // 5. Title non-empty check (before priority/dates/parent in br!)
+2:  // 4. Title non-empty check (before priority/dates/parent in br!)
     tbz x22, #CB_HAS_TITLE, 31f
     ldr x9, [x21, #(CV_TITLE + 8)]
     cbnz x9, 4f
@@ -4806,7 +4794,19 @@ c_single_cb:
     add x1, x21, #CV_DEFER_STR
     bl SYM(write_date_str)
 
-6:  // 8. Normalize status (default "open") and issue_type (default "task")
+6:  // 7b. --agent-context, behind the dates
+    tbz x22, #CB_HAS_ACTX, 60f
+    mov x0, x20
+    bl c_parse_agent_ctx
+    cmn x0, #1
+    b.eq .csc_nm
+    ldr x9, [x20, #CC_ACTX_HAS_ERR]
+    cbz x9, 60f
+    ldp x0, x1, [x21, #CV_ACTX_ERR]
+    bl SYM(error_config)
+    b .csc_ret
+
+60: // 8. Normalize status (default "open") and issue_type (default "task")
     tbz x22, #CB_HAS_STATUS, 61f
     ldp x0, x1, [x21, #CV_STATUS_RAW]
     add x2, x21, #CV_STATUS_NORM

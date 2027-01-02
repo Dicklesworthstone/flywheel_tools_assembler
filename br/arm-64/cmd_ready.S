@@ -959,7 +959,7 @@ parse_opts:
     b .Lpo_next
 
 .Lpo_label:
-    bl check_non_dash_utf8
+    bl check_value_utf8
     tbnz x0, #63, .Lpo_bad
     ldr x9, [x19, #RS_LABELS]
     ldr w10, [x19, #RS_NLABELS]
@@ -974,7 +974,7 @@ parse_opts:
     b .Lpo_next
 
 .Lpo_label_any:
-    bl check_non_dash_utf8
+    bl check_value_utf8
     tbnz x0, #63, .Lpo_bad
     ldr x9, [x19, #RS_LABEL_ANY]
     ldr w10, [x19, #RS_NLABEL_ANY]
@@ -989,7 +989,7 @@ parse_opts:
     b .Lpo_next
 
 .Lpo_excl_label:
-    bl check_non_dash_utf8
+    bl check_value_utf8
     tbnz x0, #63, .Lpo_bad
     ldr x9, [x19, #RS_EXCL_LABELS]
     ldr w10, [x19, #RS_NEXCL_LABELS]
@@ -1086,17 +1086,12 @@ parse_opts:
     ldp x29, x30, [sp], #80
     ret
 
-// Helper called from parse_opts with x26 = C string: rejects "-x" (allows "-"), checks k_utf8.
+// Helper called from parse_opts with x26 = C string: checks k_utf8. What may begin with a '-' line.S has seen to.
 // Returns length in x0, or NOT_MINE. Clobbers x0-x2, x9-x10, x21.
-check_non_dash_utf8:
+check_value_utf8:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    ldrb w9, [x26]
-    cmp w9, #'-'
-    b.ne 1f
-    ldrb w10, [x26, #1]
-    cbnz w10, 9f
-1:  mov x0, x26
+    mov x0, x26
     bl local_strlen
     mov x21, x0
     mov x0, x26
@@ -1397,13 +1392,6 @@ build_graph:
     ldp x1, x2, [x21, #D_TARGET]
     bl SYM(set_find)
     tbnz x0, #63, .Lbg_dep_next
-    // Skip if parent j is a wisp
-    ldr x9, [x19, #(RS_SET + S_ISSUES)]
-    mov x10, #ISSUE_SIZE
-    madd x9, x0, x10, x9
-    ldr w10, [x9, #I_BITS]
-    tbnz w10, #2, .Lbg_dep_next
-
     // Push edge parent=x0 -> child=x22
     ldr x9, [x19, #RS_PC_HEAD]
     ldr x10, [x19, #RS_PC_CHILD]
@@ -1488,7 +1476,7 @@ build_graph:
     ret
 
 // add_external(RSTATE *, u32 *room for all): RS_MARKS gets who waits for another project and all of their children, and RS_LOCAL what it was.
-// 0 or NOT_MINE
+// 0
 add_external:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -1497,16 +1485,8 @@ add_external:
     str x23, [sp, #48]
     mov x19, x0
     mov x21, x1
-    ldp x9, x20, [x19, #(RS_SET + S_ISSUES)]
-    mov x10, #0
-1:  cmp x10, x20                    // `br` goes through wisps here, and the graph doesn't
-    b.hs 2f
-    ldr w11, [x9, #I_BITS]
-    tbnz w11, #2, 9f
-    add x9, x9, #ISSUE_SIZE
-    add x10, x10, #1
-    b 1b
-2:  mov x0, x20
+    ldr x20, [x19, #(RS_SET + S_COUNT)]
+    mov x0, x20
     bl SYM(arena_alloc)
     str x0, [x19, #RS_LOCAL]
     ldr x22, [x19, #RS_MARKS]
@@ -1545,9 +1525,7 @@ add_external:
     add x11, x11, #1
     b 6b
 8:  mov x0, #0
-    b 10f
-9:  mov x0, #NOT_MINE
-10: ldr x23, [sp, #48]
+    ldr x23, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
@@ -3151,7 +3129,6 @@ build_reasons_for:
     csel x9, x9, x11, eq
     ldrb w10, [x9, x0]
     cbz w10, .Lbrf_dep_next
-    // Check parent not wisp (marks[wisp] is always 0 anyway)
     ldr x9, [x19, #(RS_SET + S_ISSUES)]
     mov x10, #ISSUE_SIZE
     madd x22, x0, x10, x9

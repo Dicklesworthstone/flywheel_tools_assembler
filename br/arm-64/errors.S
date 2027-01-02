@@ -74,7 +74,7 @@ e_opt_dashes:      .asciz "--"
 e_fmt_cmds:
     .byte CMD_READY, CMD_BLOCKED, CMD_SHOW, CMD_LIST, CMD_SEARCH
     .byte CMD_COORDINATION_STATUS, CMD_CAPABILITIES, CMD_ROBOT_DOCS_GUIDE
-    .byte CMD_SCHEDULER, CMD_STATS, CMD_SCHEMA, CMD_DEP_LIST, CMD_QUERY_RUN, 0
+    .byte CMD_SCHEDULER, CMD_STATS, CMD_STATUS, CMD_SCHEMA, CMD_DEP_LIST, CMD_QUERY_RUN, 0
 
 // ---- Formatting literals
 TEXT_LIT e_busy_db,     "database is busy"

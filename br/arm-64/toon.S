@@ -1864,6 +1864,30 @@ tn_env_word:
     ldp x29, x30, [sp], #48
     ret
 
+// format_env(): what BR_OUTPUT_FORMAT and TOON_DEFAULT_FORMAT ask for, whatever the line says: F_JSON, F_JSON | F_TOON, F_CSV, or 0
+FN(format_env)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x0, tn_env_format
+    bl tn_env_word
+    cbnz x0, 1f                     // "text" there is an answer, too
+    ADDR x0, tn_env_default
+    bl tn_env_word
+1:  mov x9, x0
+    mov x0, #F_JSON
+    cmp x9, #SAYS_JSON
+    b.eq 2f
+    mov x0, #(F_JSON | F_TOON)
+    cmp x9, #SAYS_TOON
+    b.eq 2f
+    mov x0, #F_CSV
+    cmp x9, #SAYS_CSV
+    b.eq 2f
+    mov x0, #0
+2:  ldp x29, x30, [sp], #16
+    ret
+END(format_env)
+
 // format_flags(x0 = the flags of the line): what --format, BR_OUTPUT_FORMAT and TOON_DEFAULT_FORMAT add to them: F_JSON, F_CSV, or for TOON
 // F_JSON and F_TOON (S1.9, S36.5): the command answers in JSON then, and toon_finish makes TOON of it. A command that br answers
 // in plain text all the same takes the two flags away again (sync --status and --flush-only, S36.6).

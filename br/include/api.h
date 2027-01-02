@@ -327,6 +327,7 @@ int64_t  capacity_check(struct CAPQ *q);                         /* capacity.S: 
 void     capacity_say(const POLICY_CAP_WARN *warns, uint64_t count, uint64_t rich);   /* the soft limits that were reached, behind the answer's lines */
 void     capacity_json(const POLICY_CAP_WARN *warns, uint64_t count);   /* ,"warnings":[..] or nothing */
 void     warning_rich(const STR *text);                          /* br's ctx.warning on a terminal */
+void     said_rich(uint64_t out_len, uint64_t kind);             /* the line put out since then, as ctx.info 0, success 1, warning 2, error 3 on a terminal */
 
 /* Cross-project routing (routes.jsonl, mayor/town.json) */
 int64_t  routes_load(const SETUP *setup, ROUTES **out);          /* loads/validates local + town routes.jsonl; 0 ok, 7/8 emitted error, or NOT_MINE */
@@ -418,6 +419,7 @@ const uint8_t *skip_white(const uint8_t *p, const uint8_t *end);
 int64_t out_fields(const ISSUE *issue);                          /* {"id":.. up to the labels, without the bracket at the end */
 
 /* toon.S: the orchestrator */
+uint64_t format_env(void);                                       /* F_JSON, F_JSON | F_TOON, F_CSV or 0: what the environment alone asks for */
 uint64_t format_flags(uint64_t flags);                           /* line_read asks it: F_JSON, F_TOON as --format and the environment say */
 int64_t toon_finish(void);                                       /* main.S asks it: with F_TOON the answer becomes TOON. A command does nothing for TOON */
 int64_t toon_answer(uint64_t is_list, uint64_t has_stats);       /* the JSON that was put out becomes TOON; is_list: as the page of `list`. 0, or NOT_MINE if it is no JSON */
@@ -468,6 +470,7 @@ void commit_in_place_end(void);                                  /* behind the f
 int64_t error_peers(void);                          /* br's words where it needs the database alone, and another br has it open: 7 */
 int64_t error_busy(void);                                        /* errors.S: br's error for -E_BUSY_DB, for who has no number to give to error_os and error_io. The exit status */
 int64_t sys_mmap_at(void *where, uint64_t n, uint64_t prot, uint64_t flags);   /* memory of no file, at that place. Where it is, or -errno. Not on Windows */
+void commit_mark_db(char *path, uint64_t n, uint64_t new);       /* the engine's own files beside a database that has none of them yet */
 int64_t commit_ahead(PAGER *pager, SETUP *setup, HOLD *hold);    /* commit.S: for what writes other files before its pager_commit: waits for SQLite's own lock, and keeps it for that. 0 or -errno */
 void stamp_db(DB *db, const char *path, const STR *image);       /* db_open_image, before it reads: which file it is */
 void stamp_index(DB *db);                                        /* and behind it: the header of its -shm */
@@ -593,6 +596,7 @@ void    commit_tighten_ns(const char *db_path);                     /* tightens 
 int64_t commit_write_file(PAGER *pager, const char *path, uint64_t mode); /* writes standalone pager DB image to new path (O_EXCL) and fsyncs; 0 or -errno */
 int64_t sync_lock(SETUP *setup, HOLD *hold);                        /* .sync.lock for the export behind a command. 0: held, or this command has none; 1: somebody else has it; -errno: it can't be opened. Before anything is written */
 void log_given(void);                                                /* main.S: RUST_LOG in the environment again as it was given, before a program is started */
+void log_hidden(void);                                               /* main.S: and hidden again, once it has started or has its own copy */
 uint64_t setup_only_reads(void);                                     /* setup.S: 1 if this command changes no issue and no file of issues. sync isn't one of them */
 int64_t sync_settle(uint64_t status);                               /* main.S: .sync.lock behind such a command that changed nothing. 0 or NOT_MINE */
 int64_t jsonl_witness(const char *path, const STR *hash, STR *witness, STR *mtime, STR *size);   /* import.S: the three rows' texts, of the file as it lies there. 0, or 1 if it can't be looked at */
@@ -1037,6 +1041,7 @@ int64_t damage_is_zero_page(const DB *db, uint32_t root);
 uint64_t damage_pages_seen(const DB *db);          // how many pages the engine takes the database to have
 int64_t damage_openread_err(const DB *db, uint32_t root);
 int64_t damage_seq_full_err(void);
+void recovery_refused(SETUP *setup, const STR *why);              /* damage.S: br's error for a database that it can't open, and so doesn't make anew either */
 int64_t open_refused(SETUP *setup, uint64_t how, const STR *inner);   /* the engine's words `inner`, in br's error or its warning for a read */
 int64_t open_refused_disposition(void);                          /* 0 this command doesn't look, 1 it must refuse, 2 it reads on and warns */
 int64_t open_refused_warned(void);                               /* 1 if that warning is out: nothing is synchronized by itself then */
@@ -1053,6 +1058,8 @@ int64_t doc_migrate_startup(SETUP *setup, uint64_t zero, STR *before, STR *reaso
 int64_t heal_observed(SETUP *setup, uint32_t *found);                /* 0: an older schema that opens; NOT_MINE. Says nothing */
 int64_t heal_open_any_schema(const char *path, DB *out);         /* reads only, and changes nothing. 0 or NOT_MINE */
 int64_t schema_text_odd(const uint8_t *text, uint64_t len);     /* db.S: 1 where a text of the schema has the word "without" or "virtual" */
+extern uint64_t g_heal_warned;                                   /* heal.S: 1 it has warned of this database, and the command goes on: it takes no write lock for it */
+uint64_t heal_mute(SETUP *su);                                   /* heal.S: 1 if br's engine finds a fault in this database's older schema, and answers nothing */
 int64_t heal_schema_opens(DB *db);                               /* 0 if br's engine can read each row of the schema. NOT_MINE otherwise, or if that isn't sure */
 extern uint64_t g_rc_watched;                                    /* recover.S: 1 once it has looked at the files beside the database, for a command that only looks */
 int64_t heal_shm_short(const char *db_path, DB *db);             /* 1 where a -shm that isn't whole lies beside a -wal with a head: br's engine can't open it */
@@ -1114,7 +1121,9 @@ int64_t nodb_refused(SETUP *setup, const STR *file, uint64_t locked);           
 void bars_read(const STR *file);
 void bars_opened(uint64_t finished, uint64_t records);           /* bars.S: with --no-db so many of the import's three bars are finished */
 void bars_imported(uint64_t finished, uint64_t records);         /* the same for the import that `sync` was asked for */
-void bars_repaired(uint64_t records);                            /* and that of `doctor --repair` */
+void bars_repaired(uint64_t records);                            /* and that of `doctor --repair`. On one terminal it is drawn now, behind what is put out already */
+uint64_t one_terminal(void);                                     /* main.S: 1 if standard output and standard error are the same terminal */
+void note_here(uint64_t out_len);                                /* out_as_note, but on one terminal it stays where it is */
 void bars_exported(uint64_t issues);                             /* `sync` has written issues.jsonl */
 void bars_again(void);                                           /* and br has opened that storage once more */
 void bars_out(void);                                             /* main.S: they are drawn, if there is a terminal */

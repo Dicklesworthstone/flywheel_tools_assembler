@@ -4016,6 +4016,7 @@ ds_hardened_git_env:
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
+    bl SYM(log_given)
     ADDR x9, SYM(g_ctx)
     ldr x19, [x9, #CTX_ENVP]
     mov x20, #0
@@ -4075,6 +4076,7 @@ ds_hardened_git_env:
 6:  ldr x11, [x10], #8
     str x11, [x22], #8
     cbnz x11, 6b
+    bl SYM(log_hidden)
     mov x0, x21
     ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
@@ -4954,7 +4956,7 @@ ds_rich_push_check:
     add sp, sp, #160
     ret
 
-// FN(doc_render_rich)(x0=no_workspace, x1=const char* health_word_or_0, x2=const DVEC* shown_ptr_arr_or_0)
+// FN(doc_render_rich)(x0=no_workspace, or 2: behind --repair, where a warning is still "OK", x1=const char* health_word_or_0, x2=const DVEC* shown_ptr_arr_or_0)
 // Caller MUST have called rich_mode() > 0 already!
 // Returns exit status (66 if no_workspace, 0 if ok, 1 if findings) or NOT_MINE.
 FN(doc_render_rich)
@@ -4965,8 +4967,10 @@ FN(doc_render_rich)
     stp x21, x22, [sp, #32]
     stp x23, x24, [sp, #48]
     stp x25, x26, [sp, #64]
-    // [sp, #80..103] SBUF counts, [sp, #112..175] synthetic no_ws CHECK_ITEM (64B)
-    mov x19, x0                     // no_workspace
+    // [sp, #80..103] SBUF counts, [sp, #112..175] synthetic no_ws CHECK_ITEM (64B), [sp, #176] --repair
+    and x9, x0, #2
+    str x9, [sp, #176]
+    and x19, x0, #1                 // no_workspace
     mov x20, x1                     // health_word_or_0
     mov x21, x2                     // shown DVEC* of CHECK_ITEM*
 
@@ -4991,6 +4995,9 @@ FN(doc_render_rich)
     b 2b
 
 5:  orr x9, x23, x24
+    ldr x10, [sp, #176]
+    cmp x10, #0
+    csel x9, x24, x9, ne
     cmp x9, #0
     cset x25, eq                    // is_ok
 

@@ -924,7 +924,7 @@ hs_ensure_dirs:
     b.ne 3f
     strb wzr, [x19, x21]
     mov x0, x19
-    mov x1, #0755
+    mov x1, #0777
     bl SYM(sys_mkdir)
     mov w9, #SEP
     strb w9, [x19, x21]
@@ -936,7 +936,7 @@ hs_ensure_dirs:
     b 2b
 .hed_last:
     mov x0, x19
-    mov x1, #0755
+    mov x1, #0777
     bl SYM(sys_mkdir)
     cbz x0, .hed_ok
     cmn x0, #E_EXIST

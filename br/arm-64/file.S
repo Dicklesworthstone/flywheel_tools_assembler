@@ -9993,7 +9993,7 @@ FN(file_setup_fault)
     bl SYM(hold_drop)
     // leave_stopped_recovery: mkdir(.br_recovery, 0755) + create_new(canon_db, 0600)
     ldr x0, [sp, #256]              // rec path
-    mov x1, #0755
+    mov x1, #0777
     bl SYM(sys_mkdir)
     ldr x0, [sp, #336]              // canon_db
     NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
@@ -13111,7 +13111,7 @@ FN(file_lease_left)
     bl f_authority_path
     ldr x0, [sp, #80]
     NUMBER w1, (O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC)
-    mov x2, #0644
+    mov x2, #0666
     bl f_open_retry
     tbnz x0, #63, 9f
     bl SYM(sys_close)
@@ -13189,7 +13189,7 @@ f_stage_rebuild_failed:
     add x2, sp, #64
     bl f_join_c
     ldr x0, [sp, #64]
-    mov x1, #0755
+    mov x1, #0777
     bl SYM(sys_mkdir)
     cbz x0, 1f
     cmn x0, #E_EXIST

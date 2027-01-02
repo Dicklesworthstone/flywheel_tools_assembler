@@ -822,6 +822,7 @@ mg_hex_digits:              .ascii "0123456789abcdef"
 mg_suf_issues_j:            .ascii SEP_S "issues.jsonl\0"
 TEXT_LIT mg_ra_role_db,     "database-authority"
 TEXT_LIT mg_ra_role_dbf,    "database"
+TEXT_LIT mg_err_fk,         "FOREIGN KEY constraint failed"
 TEXT_LIT mg_ra_err_opendb,  "Could not open reviewed database "
 TEXT_LIT mg_ra_err_opensrc, "Could not open additive reconciliation source "
 TEXT_LIT mg_ra_err_eacces,  ": Permission denied (os error 13)"
@@ -10398,7 +10399,8 @@ mg_apply_and_commit:
     stp x9, x10, [x24, #IP_BEHIND]
     ldp x9, x10, [sp, #(328 + MV_P)]
     stp x9, x10, [x24, #IP_COUNTERS]
-    str xzr, [x24, #IP_ONLY_SKIPS]  // always rewrite export_hashes to exact MC_CERTS!
+    mov x9, #2
+    str x9, [x24, #IP_ONLY_SKIPS]   // MC_CERTS are the rows of export_hashes, but one that is right already stays
     str xzr, [x24, #IP_PACKED]      // sync --merge does NOT compact/bump schema cookie!
     mov x9, #1
     str x9, [x24, #IP_KEEPS]        // and no link goes
@@ -10418,7 +10420,8 @@ mg_apply_and_commit:
     mov x0, x25
     mov x1, x24
     bl SYM(change_import)
-    cbnz x0, .Lmac_nm
+    tbnz x0, #63, .Lmac_nm
+    cbnz x0, .Lmac_fk
 
 5:  // 4i. Clear dirty_issues
     mov x0, x19
@@ -10607,6 +10610,11 @@ mg_apply_and_commit:
     bl SYM(error_io)
     b .Lmac_ret
 
+.Lmac_fk:
+    ADDR x0, mg_err_fk
+    mov x1, #mg_err_fk_len
+    bl SYM(error_database)
+    b .Lmac_ret
 .Lmac_nm:
     mov x0, #NOT_MINE
 .Lmac_ret:
@@ -17252,7 +17260,8 @@ mg_mig_apply_mutation:
     stp x9, x10, [x24, #IP_BEHIND]
     ldp x9, x10, [sp, #(328 + MV_P)]
     stp x9, x10, [x24, #IP_COUNTERS]
-    str xzr, [x24, #IP_ONLY_SKIPS]
+    mov x9, #2
+    str x9, [x24, #IP_ONLY_SKIPS]
     str xzr, [x24, #IP_PACKED]
     mov x9, #1
     str x9, [x24, #IP_KEEPS]
@@ -17272,7 +17281,8 @@ mg_mig_apply_mutation:
     mov x0, x25
     mov x1, x24
     bl SYM(change_import)
-    cbnz x0, .Lmam_nm
+    tbnz x0, #63, .Lmam_nm
+    cbnz x0, .Lmam_fk
 
 49: // Overwrite col 36 (source_repo_path) to target_path for all MG_CHANGED_IDS!
     ldr x0, [x20, #MC_DB]
@@ -17375,6 +17385,11 @@ mg_mig_apply_mutation:
     ADDR x0, mg_err_perm
     mov x1, #mg_err_perm_len
     bl SYM(error_io)
+    b .Lmam_ret
+.Lmam_fk:
+    ADDR x0, mg_err_fk
+    mov x1, #mg_err_fk_len
+    bl SYM(error_database)
     b .Lmam_ret
 .Lmam_nm:
     mov x0, #NOT_MINE
@@ -20172,6 +20187,11 @@ mg_run_rec_add:
     ldr w9, [sp, #96]
     cmp w9, #19                     // today's schema: something else is wrong with it, and br may read it
     b.eq .Lmra_nm
+    add x0, x19, #MC_SETUP          // an older one: br looks at its number only after its engine has opened it
+    add x1, sp, #96
+    bl SYM(heal_engine_says)
+    cmp x0, #2
+    b.eq .Lmra_db_shut
     b .Lmra_db_schema
 22: ldr w9, [x20, #DB_ROOT_ISSUES]
     cbz w9, .Lmra_db_schema

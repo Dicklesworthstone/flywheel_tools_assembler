@@ -3174,10 +3174,13 @@ END(unread_unkept)
 // or NOT_MINE, perhaps with br's error
 //   x19 the status  x20 UR
 FN(unread_settle)
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x0
+    ADDR x9, SYM(g_ctx)
+    ldr x9, [x9, #CTX_FLAGS]
+    str x9, [sp, #32]               // ur_judge reads the line again, which sets them: an error would become TOON then
     ADDR x20, SYM(g_unread)
     ldr x9, [x20, #UR_MODE]
     cbnz x9, 2f
@@ -3245,11 +3248,14 @@ FN(unread_settle)
     ldp x0, x1, [x9, #CTX_NOTE]
     bl ur_holds
     cbnz x0, 7f
-8:  mov x0, x19
+8:  ADDR x9, SYM(g_ctx)
+    ldr x10, [sp, #32]
+    str x10, [x9, #CTX_FLAGS]
+    mov x0, x19
     b 9f
 7:  mov x0, #NOT_MINE
 9:  ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 END(unread_settle)
 

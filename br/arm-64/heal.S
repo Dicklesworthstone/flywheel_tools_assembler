@@ -472,6 +472,7 @@ TEXT_LIT hl_dg_idx1,       "index `"
 TEXT_LIT hl_dg_misst,      "` refers to missing ordinary table `"
 TEXT_LIT hl_dg_imp1,       "implicit index `"
 TEXT_LIT hl_dg_imp2,       "` selects nonexistent declaration slot "
+TEXT_LIT hl_dg_imp3,       "` does not have a canonical autoindex name for table `"
 TEXT_LIT hl_dg_ontbl,      " on table `"
 TEXT_LIT hl_dg_exp1,       "explicit index `"
 TEXT_LIT hl_dg_exp2,       "` collides with logical implicit index `"
@@ -4884,7 +4885,7 @@ hl_skip_sql_parens:
 9:  mov x0, #0
     ret
 
-// hl_parse_autoindex_ordinal(x0=idx_p, x1=idx_n, x2=tbl_p, x3=tbl_n) -> ordinal (1..64) or 0 if not canonical
+// hl_parse_autoindex_ordinal(x0=idx_p, x1=idx_n, x2=tbl_p, x3=tbl_n) -> ordinal (1..64), 0 if not canonical, or NOT_MINE for a greater one
 // Matches `sqlite_autoindex_<tbl_name>_<positive_decimal_no_leading_zero>` case-insensitively (fsqlite-core-0.4.10).
 .p2align 2
 hl_parse_autoindex_ordinal:
@@ -4939,9 +4940,19 @@ hl_parse_autoindex_ordinal:
     mul x0, x0, x12
     add x0, x0, x11
     cmp x0, #64
-    b.hi 9f
+    b.hi 7f
     add x9, x9, #1
     b 1b
+7:  add x9, x9, #1                  // digits to the end?
+    cmp x9, x20
+    b.hs 71f
+    ldrb w10, [x19, x9]
+    sub w11, w10, #'0'
+    cmp w11, #10
+    b.hs 9f
+    b 7b
+71: mov x0, #NOT_MINE
+    b 10f
 8:  b 10f
 9:  mov x0, #0
 10: ldp x21, x22, [sp, #32]
@@ -6987,8 +6998,25 @@ hl_validate_old_schema_diag:
     ldp x0, x1, [x24, #HVI_NAME]
     ldp x2, x3, [x25, #HVT_NAME]
     bl hl_parse_autoindex_ordinal
-    cbz x0, .Lvos_nm
-    mov x26, x0                     // ordinal (1-based)
+    tbnz x0, #63, .Lvos_nm
+    cbnz x0, 321f
+    ldr x27, [sp, #184]
+    cbz x27, .Lvos_diag
+    ADDR x9, SYM(g_ctx)
+    ldr x28, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_pfx
+    HL_PUT hl_dg_imp1
+    ldp x0, x1, [x24, #HVI_NAME]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_imp3
+    ldp x0, x1, [x24, #HVI_TBL]
+    bl SYM(out_bytes)
+    HL_PUT hl_dg_bq
+    mov x0, x28
+    mov x1, x27
+    bl SYM(out_taken)
+    b .Lvos_diag
+321: mov x26, x0                    // ordinal (1-based)
     ldr x9, [x25, #HVT_SLOTS]
     cmp x26, x9
     b.ls 325f
@@ -8635,6 +8663,7 @@ hl_touch_locks:
     sub sp, sp, #(32 + H_SIZE)
     stp x29, x30, [sp]
     mov x29, sp
+    orr x1, x1, #HOLD_OPENERS_SH    // br has that one before it looks at the schema
     add x2, sp, #32
     bl SYM(hold_take)
     cbnz x0, 9f
@@ -8821,6 +8850,25 @@ hl_emit_pm_unknown_notice:
     ldp x29, x30, [sp], #96
     ret
 
+// hl_put_refusing(x0=HL_CTX *hl): br's words in front of why it writes nothing with --no-db. `agents` comes here too, without it (.Lhcc_agents)
+.p2align 2
+hl_put_refusing:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr x9, [x0, #HL_CMD_ID]
+    cmp x9, #CMD_AGENTS
+    b.ne 1f
+    mov w0, #OPT_NO_DB
+    bl SYM(line_global)
+    cbnz x0, 1f
+    bl SYM(setup_no_db)
+    cbnz x0, 1f
+    HL_PUT hl_dg_sc_open
+    b 2f
+1:  HL_PUT hl_dg_sc_nodb
+2:  ldp x29, x30, [sp], #16
+    ret
+
 // hl_emit_schema_diag_fault(x0=HL_CTX *hl)
 // Emits exact br 0.7.6 fault (+ sync_merge_pending_unknown warning + exact lock footprint) for HL_DIAG_ERR!
 // Leaves CTX_FAULT unset (so caller falls through to NOT_MINE cleanly) if locks fail or non-fast-open RO.
@@ -8849,7 +8897,8 @@ hl_emit_schema_diag_fault:
     cbnz x0, .Lhsd_ret
     ADDR x9, SYM(g_ctx)
     ldr x22, [x9, #CTX_OUT_LEN]
-    HL_PUT hl_dg_sc_nodb
+    mov x0, x19
+    bl hl_put_refusing
     add x9, x19, #HL_DIAG_ERR
     ldp x0, x1, [x9]
     bl SYM(out_bytes)
@@ -8863,9 +8912,11 @@ hl_emit_schema_diag_fault:
     b .Lhsd_ret
 
 10: // Case 2: !HCF_RO_FAST: only mutating commands (RF_DISP_REFUSE) refuse storage open;
-    // non-fast-open reads (config list/get, gate list, capacity exemptions, audit log/summary) do not.
+    // the other reads (gate list, label list, audit log/summary ...) warn, go on, and fail where they open it.
     tbnz x21, #1, 20f               // HCF_RO_FAST
     bl SYM(open_refused_disposition)
+    cmp x0, #2                      // reads only
+    b.eq 22f
     cmp x0, #1                      // RF_DISP_REFUSE
     b.ne .Lhsd_ret
     mov x0, x20
@@ -8887,15 +8938,10 @@ hl_emit_schema_diag_fault:
     bl SYM(fault_keep)
     b .Lhsd_ret
 
-20: // Case 3: HCF_RO_FAST -> CMD_SYNC (sync --status) takes HOLD_TWO; all other RO commands take ZERO write locks!
+20: // Case 3: HCF_RO_FAST: it warns first, then it opens the database under both locks, and fails
     ldr x9, [x19, #HL_CMD_ID]
     cmp x9, #CMD_SYNC
-    b.ne 21f
-    mov x0, x20
-    mov x1, #HOLD_TWO
-    bl hl_touch_locks
-    cbnz x0, .Lhsd_ret
-    b 22f
+    b.eq 22f
 21: bl hl_fast_open_disabled
     cbnz x0, .Lhsd_ret
 
@@ -8925,6 +8971,10 @@ hl_emit_schema_diag_fault:
 24: mov x0, x22
     ADDR x1, SYM(g_notice)
     bl SYM(out_taken)
+    mov x0, x20
+    mov x1, #HOLD_TWO
+    bl hl_touch_locks
+    cbnz x0, .Lhsd_ret
 
     // Emit DATABASE_ERROR via fault_keep!
     add x9, x19, #HL_DIAG_ERR
@@ -9080,14 +9130,16 @@ hl_emit_nodb_unindexed_fault:
     cbz x0, 15f
     ldp x9, x10, [x20, #SU_DB]
     stp x9, x10, [sp, #48]
-15: HL_PUT hl_dg_sc_nodb
+15: mov x0, x19
+    bl hl_put_refusing
     HL_PUT hl_dg_unopen1
     ldp x0, x1, [sp, #48]
     bl SYM(out_bytes)
     HL_PUT hl_dg_unopen2
     b 3f
 2:  // SHM present -> database is busy (recovery in progress). The WAL index (...)
-    HL_PUT hl_dg_sc_nodb
+    mov x0, x19
+    bl hl_put_refusing
     HL_PUT hl_dg_busy_wal
 3:  mov x0, x22
     add x1, sp, #64
@@ -9301,6 +9353,25 @@ hl_only_newer:
     csel x0, x0, xzr, hi
     ret
 
+// hl_gate_alone(x0 = HL_CTX *) -> 1: `gate list` where nothing is imported: br asks for no lock then and doesn't look beforehand, but opens the database as
+// who writes does
+.p2align 2
+hl_gate_alone:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr x9, [x0, #HL_CMD_ID]
+    mov x0, #0
+    cmp x9, #CMD_GATE_LIST
+    b.ne 9f
+    bl SYM(setup_no_auto_import)
+    cbnz x0, 1f
+    mov w0, #OPT_ALLOW_STALE
+    bl SYM(line_global)
+    cbz x0, 9f
+1:  mov x0, #1
+9:  ldp x29, x30, [sp], #16
+    ret
+
 // hl_newer_said(x0 = HL_CTX *) -> NOT_MINE, with br's words for a command that opens the database itself (`sync --merge`) and finds a newer schema
 .p2align 2
 hl_newer_said:
@@ -9329,6 +9400,35 @@ hl_newer_said:
 8:  mov x0, #NOT_MINE
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
+    ret
+
+// hl_info_shows() -> 0: `info` has nothing of the tracker to show (--thanks, --whats-new), 1: it has, or that isn't known
+.p2align 2
+hl_info_shows:
+    stp x29, x30, [sp, #-(32 + L_SIZE)]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_FLAGS]
+    mov x0, #CMD_INFO
+    add x1, sp, #32
+    bl SYM(line_command)
+    ADDR x9, SYM(g_ctx)
+    str x19, [x9, #CTX_FLAGS]
+    cbnz x0, 8f
+    add x0, sp, #32
+    mov w1, #OPT_THANKS
+    bl SYM(line_flag)
+    cbnz x0, 7f
+    add x0, sp, #32
+    mov w1, #OPT_WHATS_NEW
+    bl SYM(line_flag)
+    cbz x0, 8f
+7:  mov x0, #0
+    b 9f
+8:  mov x0, #1
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #(32 + L_SIZE)
     ret
 
 // hl_newer_loose(x0=HL_CTX *hl) -> 1 if modes would have to be tightened beside a schema that is newer than br's. It refuses then, and the
@@ -11359,7 +11459,18 @@ FN(heal_startup)
     cbnz x9, 1051f
     str x0, [sp, #72]
     bl SYM(recover_unasked)
-    cbnz x0, .Lhs_nm
+    cbz x0, 1050f
+    cbz x20, .Lhs_nm                // where the engine can't open it, br's words don't depend on that
+    ldr x9, [x21, #HL_EFF_VER]
+    cmp x9, #HL_SCHEMA_VER
+    b.hs .Lhs_nm
+    add x0, x21, #HL_DB
+    add x1, x21, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cmp x0, #1
+    b.ne .Lhs_nm
+    b 40017f
+1050:
     ldr x0, [sp, #72]
 1051:
     // We have a non-19 schema! (HP_STALE or HP_NO_UPGRADE)
@@ -11456,6 +11567,9 @@ FN(heal_startup)
     b.ne 2045f
 204: mov x0, x21
     bl hl_emit_pm_unknown_notice
+4003: mov x9, #1
+    ADDR x10, SYM(g_heal_warned)
+    str x9, [x10]
     b .Lhs_ok
 2045: ldr x9, [x21, #HL_EFF_VER]
 205: // Verify sqlite_master opens cleanly before answering!
@@ -11472,7 +11586,16 @@ FN(heal_startup)
     mov x0, x21
     bl hl_emit_schema_diag_fault
     b .Lhs_nm
-21: // Take HOLD_TWO first (fail cleanly before emitting warning if locks unavailable!)
+21: mov x0, x21
+    bl hl_gate_alone
+    cbz x0, 2101f
+    mov x0, x21
+    bl hl_only_newer
+    cbz x0, 2101f
+    mov x0, x21
+    bl hl_newer_said
+    b .Lhs_nm
+2101: // Take HOLD_TWO first (fail cleanly before emitting warning if locks unavailable!)
     mov x0, x19
     mov x1, #HOLD_TWO
     bl hl_touch_locks
@@ -11542,7 +11665,10 @@ FN(heal_startup)
 4000: // Clean stale DB -> crash-safe rebuild from issues.jsonl into schema 19!
     ldr x9, [x21, #HL_CMD_ID]
     cmp x9, #CMD_INFO               // it lists what a rebuild leaves behind, and br leaves other files than the port: only br's refusals
-    b.eq 40005f
+    b.ne 40001f
+    bl hl_info_shows
+    cbnz x0, 40005f
+40001:
     mov x0, x21
     bl hl_rebuild_from_jsonl
     cbz x0, .Lhs_ok
@@ -11555,16 +11681,38 @@ FN(heal_startup)
     cbnz x9, .Lhs_nm                // aged refusal with torn WAL would quarantine before refusing -> NOT_MINE before touching disk!
     cmp x0, #3
     b.ne 4002f
-    // config list/get never fail on malformed stale schema: emit sync_merge_pending_unknown warning and continue RO!
+    // these four never fail on malformed stale schema: emit sync_merge_pending_unknown warning and continue RO!
     ldr x9, [x21, #HL_CMD_ID]
     cmp x9, #CMD_CONFIG_LIST
+    b.eq 4001f
+    cmp x9, #CMD_WHERE
+    b.eq 4001f
+    cmp x9, #CMD_INFO
     b.eq 4001f
     cmp x9, #CMD_CONFIG_GET
     b.ne 40015f
 4001: mov x0, x21
     bl hl_emit_diag_pm_notice
-    b .Lhs_ok
-40015: mov x0, x21
+    b 4003b
+40015: tbnz x22, #6, 40017f         // HCF_MERGES
+    mov x0, x21
+    bl hl_gate_alone
+    cbz x0, 40016f
+40017: cbz x20, .Lhs_nm
+    ADDR x9, SYM(g_ctx)
+    ldr x20, [x9, #CTX_OUT_LEN]
+    HL_PUT hl_dg_db_pfx
+    add x9, x21, #HL_DIAG_ERR
+    ldp x0, x1, [x9]
+    bl SYM(out_bytes)
+    mov x0, x20
+    add x1, sp, #48
+    bl SYM(out_taken)
+    mov x0, x19
+    add x1, sp, #48
+    bl SYM(recovery_refused)
+    b .Lhs_nm
+40016: mov x0, x21
     bl hl_emit_schema_diag_fault
     b .Lhs_nm
 4002: cmp x0, #5
@@ -12147,6 +12295,9 @@ FN(heal_open_any_schema)
 88: mov x0, x21
     bl SYM(sys_close)
     b 9f
+BSS_SYM(g_heal_warned, 8, 3)        // 1: heal_startup has warned of this database, and the command goes on: it takes no write lock for it
+BSS_SYM(g_heal_mute, 8, 3)          // 1: br's engine finds a fault in the schema of the database that heal_open_any_schema was asked for, and answers nothing
+TEXT
 
 0:  // Fast path: try db_open first (handles schema 19 + g_pending identically!)
     mov x0, x19
@@ -12186,7 +12337,15 @@ FN(heal_open_any_schema)
     b.hs 1f
     add x0, x21, #HL_DB
     bl hl_validate_old_schema
-    cbnz x0, 9f
+    cbz x0, 1f
+    add x0, x21, #HL_DB
+    add x1, x21, #HL_DIAG_ERR
+    bl hl_validate_old_schema_diag
+    cmp x0, #1
+    b.ne 9f
+    ADDR x9, SYM(g_heal_mute)
+    str x0, [x9]
+    b 9f
 1:  // Walk sqlite_master to fill DB_ROOT_* table rootpages
     add x0, x21, #HL_DB
     mov w1, #1
@@ -12208,6 +12367,27 @@ FN(heal_open_any_schema)
     add sp, sp, #(80 + SU_SIZE + STAT_STRUCT)
     ret
 END(heal_open_any_schema)
+
+// uint64_t heal_mute(SETUP *su): 1 if its database has an older schema, and the engine finds a fault in it, so that every question to it fails
+FN(heal_mute)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ADDR x20, SYM(g_heal_mute)
+    str xzr, [x20]
+    ldr w9, [x19, #SU_HAS_DB]
+    cbz w9, 1f
+    mov x0, #DB_SIZE
+    bl SYM(arena_alloc)
+    mov x1, x0
+    ldr x0, [x19, #SU_DB]
+    bl SYM(heal_open_any_schema)
+1:  ldr x0, [x20]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(heal_mute)
 
 // ============================================================================
 // SECTION 8: Doctor Migrate-Schema Heal Exports (heal_doctor_audit & heal_doctor_rebuild)

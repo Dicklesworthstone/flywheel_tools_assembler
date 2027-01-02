@@ -11896,11 +11896,7 @@ FN(additive_run)
     lsr x10, x9, #SO_B_APPLY
     and x10, x10, #1
     str x10, [x19, #AD_IS_APPLY]
-    ldr x11, [x20, #MC_IS_JSON]
-    ADDR x12, SYM(g_ctx)
-    ldr x13, [x12, #CTX_FLAGS]
-    and x13, x13, #F_JSON
-    orr x11, x11, x13
+    ldr x11, [x20, #MC_IS_JSON]     // F_JSON is set for the errors alone, too
     cmp x11, #0
     cset x11, ne
     str x11, [x19, #AD_IS_JSON]

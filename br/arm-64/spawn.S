@@ -307,6 +307,7 @@ FN(run_program)
     add x4, sp, #RP_FDS
     bl SYM(sys_spawn)
     mov x20, x0
+    bl SYM(log_hidden)
     CLOSE_ITS 0
     CLOSE_ITS 4
     CLOSE_ITS 8

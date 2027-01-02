@@ -1,0 +1,12 @@
+"""formats.py: lines for test/pairs.py: every command with each way to ask for a format in the environment, with and without --quiet"""
+C = """list|list --all|list --format text|list --status zz|show zz-1|show zz-none|show zz-1 zz-none|ready|ready --limit x|blocked|search thing|search ''|stats|status|stale|stale --days 0|count|count --by status|graph|graph zz-1|graph --all
+graph zz-none|lint|dep list zz-1|dep list zz-none|dep tree zz-1|dep cycles|dep add zz-1 zz-3|dep add zz-1 zz-1|dep remove zz-1 zz-3|dep remove zz-2 zz-1|label list|label list zz-1|label list-all|label add zz-1 x|label add zz-1 ''|label remove zz-1 x
+comments zz-1|comments list zz-1|comments add zz-1 hi|comments add zz-none hi|create T|create T --dry-run|create T --priority 9|create T --silent|q T|update zz-1 --title N|update zz-none --title N|update zz-1 --priority 9|close zz-1|close zz-3|close zz-none|reopen zz-3|reopen zz-1
+delete zz-1|delete zz-1 --force|delete zz-none|delete zz-1 --dry-run|defer zz-1 --until tomorrow|defer zz-1 --until x|undefer zz-1|epic status|epic close-eligible|epic close-eligible --dry-run|config list|config get issue_prefix|config get nothing|config set a b|config delete a|config path
+where|info|info --schema|version|init|init --force|sync|sync --status|sync --witness|sync --flush-only|sync --import-only|sync --merge|sync --reconcile|sync --reconcile-additive|sync --import-only --force --rebuild|doctor|doctor --quick|doctor --repair|doctor --repair --dry-run|doctor --repair-indexes|doctor health
+doctor ls|doctor capabilities|doctor explain x|doctor migrate-schema plan|doctor undo x|doctor --robot-triage|history list|history diff x|history restore x|history prune|audit record --kind note|audit log zz-1|audit log zz-none|audit summary|changelog|changelog --since 2025-01-01|orphans|query list|query save a --status open|query run a|query delete a
+agents|agents --check|agents --add --dry-run|scheduler|coordination status|gate list|gate list zz-1|capacity|capabilities|schema|schema issue|robot-docs guide|vcs-status|completions bash|nothing|list --nothing|upgrade --check""".replace("\n", "|").split("|")
+E = ["BR_OUTPUT_FORMAT=json", "BR_OUTPUT_FORMAT=toon", "BR_OUTPUT_FORMAT=csv", "BR_OUTPUT_FORMAT=text", "TOON_DEFAULT_FORMAT=json", "TOON_DEFAULT_FORMAT=toon", "BR_OUTPUT_FORMAT=toon --env TOON_STATS=", "BR_OUTPUT_FORMAT=bad --env TOON_DEFAULT_FORMAT=JSON", "BR_OUTPUT_FORMAT=text --env TOON_DEFAULT_FORMAT=json"]
+for e in E:
+    for c in C:
+        for q in ("", "--quiet "): print(f"--env {e} --db -- {q}{c}")

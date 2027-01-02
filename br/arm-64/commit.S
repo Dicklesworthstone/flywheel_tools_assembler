@@ -55,6 +55,10 @@ c_suf_lock_res:    .asciz "-lock-reserved"
 c_suf_lock_pen:    .asciz "-lock-pending"
 c_suf_lock_sh:     .asciz "-lock-shared"
 #endif
+c_suf_state:       .asciz ".fsqlite-migration-state"
+c_env_skip:        .asciz "FRANKENSQLITE_SKIP_MIGRATION="
+TEXT_LIT c_state_1, "{\n  \"last_upgrade_version\": 1,\n  \"last_run_at\": "
+TEXT_LIT c_state_2, ",\n  \"repairs_applied\": []\n}"
 c_use_head:        .ascii "FSQLNS01\001\001"
 
 TEXT
@@ -961,6 +965,143 @@ c_name_file:
     add sp, sp, #(96 + STAT_STRUCT)
     ret
 
+// void commit_mark_db(char *path, uint64_t n, uint64_t new): the engine's files that `br` leaves beside each database it has open for a write, if they
+// aren't there: the two locks, of which the second one names the database, and behind a new one (1) the note that it has no faults of older engines.
+// Without that note `br` looks through the whole database when it opens it. path has room for 32 bytes more, and stays as it is. What can't be made `br`
+// makes: no error. Called with the lease of the openers, alone
+//   x19 path, x20 its end, x21 new, x22 the first lock, x23 the second one
+FN(commit_mark_db)
+    sub sp, sp, #(128 + STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    str x23, [sp, #48]
+    // [sp, #64..103] the record
+    mov x19, x0
+    add x20, x0, x1
+    mov x21, x2
+    mov x22, #-1
+    mov x23, #-1
+    strb wzr, [x20]
+
+    // The record first: a file that is there has a right one from its first byte on
+    stp xzr, xzr, [sp, #64]
+    stp xzr, xzr, [sp, #80]
+    str xzr, [sp, #96]
+    ADDR x9, c_use_head
+    ldr x10, [x9]
+    str x10, [sp, #64]
+    ldrb w10, [x9, #8]
+    strb w10, [sp, #72]
+#ifdef OS_WIN
+    mov x0, x19
+    add x1, sp, #73
+    bl SYM(sys_win_file_id)
+    cbnz x0, 5f
+#else
+    ldrb w10, [x9, #9]
+    strb w10, [sp, #73]
+    mov x0, x19
+    add x1, sp, #128
+    bl SYM(sys_stat)
+    cbnz x0, 5f
+#ifdef OS_MAC
+    ldrsw x9, [sp, #128]            // st_dev
+#else
+    ldr x9, [sp, #128]
+#endif
+    ldr x10, [sp, #(128 + STAT_INO_OFF)]
+    add x11, sp, #74
+    rev x9, x9
+    rev x10, x10
+    str x9, [x11]
+    str x10, [x11, #8]
+#endif
+
+    mov x0, x20
+    ADDR x1, c_suf_gate
+    bl c_copy_c
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_CREAT | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0600                   // somebody who was killed may have left this one without the other
+    bl c_open_retry
+    tbnz x0, #63, 5f
+    mov x22, x0
+#ifndef OS_WIN
+    mov x1, #(LOCK_EX | LOCK_NB)
+    bl SYM(sys_flock)
+    cbnz x0, 5f                     // a program without the lease was there between the two
+#endif
+    mov x0, x20
+    ADDR x1, c_suf_use
+    bl c_copy_c
+    mov x0, x19
+    NUMBER w1, (O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0600
+    bl c_open_retry
+    tbnz x0, #63, 5f
+    mov x23, x0
+    add x1, sp, #64
+    mov x2, #40
+    bl SYM(write_all)
+    mov x0, x23
+    bl c_fsync_retry
+
+5:  cbz x21, 8f
+    ADDR x0, c_env_skip
+    bl SYM(env_find)
+    cbz x0, 6f
+    ldrb w9, [x0]
+    cmp w9, #'1'
+    b.ne 6f
+    ldrb w9, [x0, #1]
+    cbz w9, 8f
+6:  tbnz x23, #63, 61f
+    mov x0, x23
+    bl SYM(sys_close)
+    mov x23, #-1
+61: mov x0, #128
+    bl SYM(arena_alloc)
+    str x0, [sp, #56]
+    ADDR x1, c_state_1
+    mov x2, #c_state_1_len
+    bl c_memcpy
+    ADDR x9, SYM(g_ctx)
+    ldr x1, [x9, #CTX_NOW_SEC]
+    bl c_put_dec
+    ADDR x1, c_state_2
+    mov x2, #c_state_2_len
+    bl c_memcpy
+    str x0, [sp, #64]               // its end
+    mov x0, x20
+    ADDR x1, c_suf_state
+    bl c_copy_c
+    mov x0, x19
+    NUMBER w1, (O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC)
+    mov x2, #0666
+    bl c_open_retry
+    tbnz x0, #63, 8f
+    mov x23, x0
+    ldr x1, [sp, #56]
+    ldr x2, [sp, #64]
+    sub x2, x2, x1
+    bl SYM(write_all)
+8:  tbnz x23, #63, 81f
+    mov x0, x23
+    bl SYM(sys_close)
+81: tbnz x22, #63, 9f
+    mov x0, x22
+    bl SYM(sys_close)
+9:  strb wzr, [x20]
+    ldr x23, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(128 + STAT_STRUCT)
+    ret
+END(commit_mark_db)
+
 // void commit_name_db(const char *path): the same with the database as it is, for one that br opens for a write and doesn't change. Somebody who
 // keeps the engine's locks has it open, and then the record is right already
 FN(commit_name_db)
@@ -1803,8 +1944,16 @@ c_commit:
 
 .Lpc_install:
     // 6. Atomically move NEW DB into place and fsync parent dir!
+    mov x26, #0                     // 1: there is none in that place
     ldr x0, [sp, #176]              // new_tmp_path
     cbz x0, 69f                     // it is in its own file already
+    mov x0, #AT_FDCWD
+    mov x1, x22
+    add x2, sp, #240
+    bl SYM(sys_statat)
+    cmn x0, #E_NOENT
+    cset x26, eq
+    ldr x0, [sp, #176]
     mov x1, x22                     // target
     bl SYM(sys_rename)
     tbnz x0, #63, .Lpc_not_moved
@@ -1822,13 +1971,34 @@ c_commit:
     ldr x10, [x9]
     cbz x10, 70f
     str xzr, [x9]                   // that one went with the old database
-    b .Lpc_ok
+    b 71f
 70: add x9, sp, #PC_ENGINE
     ldr x0, [x9, #8]
     mov x1, x22
     bl c_name_file
     mov x0, x22
     bl SYM(commit_tighten_ns)
+    cbnz x26, 71f
+    add x9, sp, #PC_ENGINE
+    ldp x9, x10, [x9]
+    orr x9, x9, x10
+    tbz x9, #63, .Lpc_ok            // both are there
+    ADDR x9, SYM(g_beside)
+    ldr x9, [x9]
+    cbnz x9, .Lpc_ok
+    ldr x0, [sp, #PC_ENGINE]        // our own lock would be in the way
+    tbnz x0, #63, 711f
+    bl SYM(sys_close)
+711: ldr x0, [sp, #(PC_ENGINE + 8)]
+    tbnz x0, #63, 712f
+    bl SYM(sys_close)
+712: mov x9, #-1
+    add x10, sp, #PC_ENGINE
+    stp x9, x9, [x10]
+71: ldr x0, [sp, #200]
+    mov x1, x23
+    mov x2, x26
+    bl SYM(commit_mark_db)
 
 .Lpc_ok:
     ADDR x9, SYM(g_pending)

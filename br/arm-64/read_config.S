@@ -2289,7 +2289,7 @@ rc_apply_cli_layer:
     bl rc_layer_insert
 1:  // 2. --actor
     ldp x9, x10, [x19, #RC_CLI_ACTOR]
-    cbz x10, 2f
+    cbz x9, 2f                      // an empty one counts as well
     stp x9, x10, [sp, #48]
     ADDR x9, rc_k_actor
     mov x10, #5

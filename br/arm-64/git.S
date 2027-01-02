@@ -679,6 +679,7 @@ FN(git_clock)
     str x9, [x0], #8
     subs x21, x21, #1
     b.ne 5b
+    bl SYM(log_hidden)
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48

@@ -4436,6 +4436,8 @@ FN(setup_cmd_is_write)
     tbnz x0, #63, 8f
     cmp x0, #CMD_ORPHANS
     b.eq 5f
+    cmp x0, #CMD_EPIC_CLOSE_ELIGIBLE
+    b.eq 5f
     ADDR x9, s_write_cmds
 1:  ldrb w10, [x9], #1
     cmp w10, #0xff
@@ -4444,8 +4446,9 @@ FN(setup_cmd_is_write)
     b.ne 1b
     mov x0, #1
     ret
-5:  stp x29, x30, [sp, #-64]!       // orphans is one with --fix
+5:  stp x29, x30, [sp, #-64]!       // orphans is one with --fix, and epic close-eligible without --dry-run
     mov x29, sp
+    str x0, [sp, #24]
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]
     str x10, [sp, #16]              // line_command sets them back to those of the line alone
@@ -4455,11 +4458,21 @@ FN(setup_cmd_is_write)
     ldr x10, [sp, #16]
     str x10, [x9, #CTX_FLAGS]
     cbnz x0, 6f
+    ldr x9, [sp, #24]
+    cmp x9, #CMD_ORPHANS
+    b.ne 7f
     add x0, sp, #32
     mov w1, #OPT_FIX
     bl SYM(line_flag)
     cmp x0, #0
     cset x0, ne
+    ldp x29, x30, [sp], #64
+    ret
+7:  add x0, sp, #32
+    mov w1, #OPT_DRY_RUN
+    bl SYM(line_flag)
+    cmp x0, #0
+    cset x0, eq
     ldp x29, x30, [sp], #64
     ret
 6:  ldp x29, x30, [sp], #64

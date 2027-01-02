@@ -136,12 +136,13 @@ def _case_root(cwd, place_of_cases):
 
 
 _KEPT = re.compile(rb"(?:retained|preserved|kept) (?:at|in) '?(/[^\s'\"\\]+)")
+_ASIDE = re.compile(rb"/\.tmp[0-9A-Za-z]{6}/snapshot\.db")     # br's look at a database goes to a folder in /tmp, which br takes away itself. What its engine keeps there is gone behind br, too
 
 
 def _not_kept(run):
     """the first path at which this run says it kept something, and where there is nothing; else None. The goldens' comparison masks such names"""
     for path in _KEPT.findall((run.stdout or b"") + b"\n" + (run.stderr or b"")):
-        if not os.path.lexists(path.rstrip(b":.,;)")):
+        if not os.path.lexists(path.rstrip(b":.,;)")) and not _ASIDE.search(path):
             return path.decode(errors="replace")
 
 

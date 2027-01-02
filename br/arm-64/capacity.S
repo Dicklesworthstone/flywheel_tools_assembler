@@ -19,6 +19,10 @@ TEXT_LIT ca_warning,    "Warning: "
 TEXT_LIT ca_nl,         "\n"
 TEXT_LIT ca_icon,       "\xe2\x9a\xa0"
 TEXT_LIT ca_space,      " "
+TEXT_LIT ca_info,       "\xe2\x84\xb9"
+TEXT_LIT ca_done,       "\xe2\x9c\x93"
+TEXT_LIT ca_error,      "Error"
+ca_ahead:               .byte 0, 4, 9, 7         // of "", the sign and a blank, "Warning: ", "Error: "
 TEXT_LIT ca_j_open,     ",\"warnings\":["
 TEXT_LIT ca_j_comma,    ","
 TEXT_LIT ca_j_close,    "]"
@@ -212,6 +216,77 @@ FN(warning_rich)
     ldp x29, x30, [sp], #48
     ret
 END(warning_rich)
+
+// void said_rich(uint64_t out_len, uint64_t kind): the line that was put out since CTX_OUT_LEN was out_len, as br's ctx.info (kind 0), success (1), warning
+// (2) or error (3) puts it out on a terminal. It has the sign, or the word, that it has without one
+FN(said_rich)
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    // [sp, #32..47] = STR
+    mov x19, x1
+    add x1, sp, #32
+    bl SYM(out_taken)
+    ldp x9, x10, [sp, #32]
+    ADDR x11, ca_ahead
+    ldrb w11, [x11, x19]
+    cmp x10, x11
+    b.ls 9f
+    add x9, x9, x11
+    sub x10, x10, x11
+    sub x10, x10, #1                // the \n
+    stp x9, x10, [sp, #32]
+    add x0, sp, #32
+    cmp x19, #2
+    b.eq 2f
+    b.hi 3f
+    bl SYM(text_clean)
+    mov x0, #ST_NONE
+    bl SYM(txt_new)
+    mov x20, x0
+    mov x1, #ST_INFO
+    ADDR x2, ca_info
+    mov x3, #ca_info_len
+    cbz x19, 1f
+    mov x1, #ST_SUCCESS
+    ADDR x2, ca_done
+    mov x3, #ca_done_len
+1:  bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, ca_space
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ldp x2, x3, [sp, #32]
+    bl SYM(txt_add)
+    mov x0, x20
+    mov x1, #PC_PLAIN
+    ADDR x2, ca_nl
+    mov x3, #1
+    bl SYM(txt_add)
+    mov x0, x20
+    bl SYM(txt_print)
+    b 9f
+2:  bl SYM(warning_rich)
+    b 9f
+3:  bl SYM(text_clean_lines)
+    mov x0, #ST_NONE
+    ADDR x1, ca_error
+    mov x2, #ca_error_len
+    bl SYM(txt_of)
+    mov x20, x0
+    mov x0, #ST_NONE
+    ldp x1, x2, [sp, #32]
+    bl SYM(txt_of)
+    mov x1, x20
+    mov x2, #ST_ERROR
+    bl SYM(panel_out)
+9:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+END(said_rich)
 
 // void capacity_say(const POLICY_CAP_WARN *warns, uint64_t count, uint64_t rich): each as a line of standard error, or on a terminal behind the answer
 FN(capacity_say)

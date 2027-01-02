@@ -480,8 +480,6 @@ TEXT_LIT tb_mk_purged,      "purged_ids_pending_export"
 TEXT_LIT tb_mk_omitted,     "import_omitted_ids"
 TEXT_LIT tb_mk_merge1,      "sync_merge_pending_v1"
 TEXT_LIT tb_mk_merge2,      "sync_merge_pending_v2"
-TEXT_LIT tb_s_inprogress,   "inprogress"
-TEXT_LIT tb_s_indashprog,   "in-progress"
 // Attribution env vars (refuse if set & non-blank)
 tb_env_agent:           .asciz "BR_AGENT_NAME="
 tb_env_harness:         .asciz "BR_HARNESS="
@@ -4778,6 +4776,7 @@ tb_sort_kvs:
 #define BE_SIZE   32
 
 BSS_SYM(tb_touched, BS_SIZE, 3)
+BSS_SYM(tb_lost_waits, 8, 3)        // not 0: an issue that isn't there has a row among those who wait
 TEXT
 
 // tb_seed(x0 = const STR *id, x1 = 1 if those who wait for it are touched, too)
@@ -5677,6 +5676,12 @@ tb_blocked_cache_rebuild:
 611:
     ldp x25, x26, [x24, #(BN_BLOCKERS + V_P)]
     cbz x26, 65f
+    ldr w9, [x24, #BN_FLAGS]
+    tst w9, #BN_LOST
+    b.eq 612f
+    ADDR x9, SYM(tb_lost_waits)
+    str x20, [x9]
+612:
     mov x0, x25
     mov x1, x26
     bl tb_sort_strs
@@ -6405,6 +6410,14 @@ tb_hydrate_issue:
     mov x2, #ISSUE_COLS
     add x3, sp, #112
     bl SYM(record_decode)
+    cbnz x0, 99f
+    add x0, x24, #(7 * DV_SIZE)
+    mov x1, #1
+    bl tb_word
+    cbnz x0, 99f
+    add x0, x24, #(9 * DV_SIZE)
+    mov x1, #0
+    bl tb_word
     cbnz x0, 99f
 
     mov x0, x19
@@ -10284,15 +10297,12 @@ tb_import_row:
     bl tb_issue_indexes
     cbnz x0, 9f
 
-    // Its labels and links: all of them go, and the file's come
-    ldr w9, [x20, #IW_KIND]
-    cmp w9, #IW_NEW
-    b.eq 4f
+    // Its labels and links: all of them go, and the file's come. Also where the issue is new: somebody may have deleted it here, and left these
     mov x0, x19
     add x1, x20, #IW_ID
     bl tb_relations_clear
     cbnz x0, 9f
-4:  ldp x23, x24, [x20, #IW_LABELS]
+    ldp x23, x24, [x20, #IW_LABELS]
 5:  cbz x24, 55f
     mov x0, x19
     add x1, x20, #IW_ID
@@ -10311,15 +10321,12 @@ tb_import_row:
     add x23, x23, #IWL_SIZE
     sub x24, x24, #1
     b 6b
-65: ldr w9, [x20, #IW_KIND]
-    cmp w9, #IW_IN_PLACE
-    b.ne 8f
-
+65:
 7:  mov x0, x19                     // clear target comments (also covers repeat IW_IN_PLACE for same target)
     add x1, x20, #IW_ID
     bl tb_comments_clear
     cbnz x0, 9f
-8:  ldp x23, x24, [x20, #IW_CMTS]
+    ldp x23, x24, [x20, #IW_CMTS]
 85: cbz x24, 88f
     mov x0, x19
     mov x1, x23
@@ -10560,7 +10567,7 @@ tb_certificate_other:
 
 // tb_certificates(x0 = TB_CTX *tc, x1 = const IMPORT_PLAN *): the rows of `export_hashes`. 0 or NOT_MINE.
 // Where a line was new or newer all rows have gone before. Else a row that stays right stays as it is, another hash comes as a new row, and the
-// rows of what the file doesn't certify go last.
+// rows of what the file doesn't certify go last. In a merge these go first, and with them the row of each issue that it writes.
 tb_certificates:
     stp x29, x30, [sp, #-128]!
     mov x29, sp
@@ -10580,7 +10587,14 @@ tb_certificates:
     cbnz x0, 9f
     ldp x21, x22, [sp, #72]
 1:  cbz x22, 4f                     // is there one with another hash?
-    ldp x0, x1, [x20, #IP_CERTS]
+    ldr x9, [x20, #IP_ONLY_SKIPS]
+    cmp x9, #2
+    b.ne 11f
+    mov x0, x20                     // a merge has dropped those of all that it writes, whatever they say
+    add x1, x21, #KR_KEY
+    bl tb_plan_writes
+    cbnz x0, 12f
+11: ldp x0, x1, [x20, #IP_CERTS]
     add x2, x21, #KR_KEY
     add x3, sp, #64
     bl tb_plan_pair
@@ -10592,7 +10606,17 @@ tb_certificates:
     mov x9, #1
     str x9, [sp, #104]
     b 3f
-2:  mov x9, #1                      // not certified: later
+2:  ldr x9, [x20, #IP_ONLY_SKIPS]
+    cmp x9, #2
+    b.ne 21f
+12: mov x0, x19                     // and a whole export begins with what the file no longer has
+    mov x1, #TR_EXPORT_HASHES
+    mov x2, #TR_EH_AUTO
+    mov x3, x21
+    bl tb_keyed_drop
+    cbnz x0, 9f
+    b 3f
+21: mov x9, #1                      // not certified: later
     str x9, [x21, #(KR_SIZE - 8)]
 3:  add x21, x21, #KR_SIZE
     sub x22, x22, #1
@@ -10977,7 +11001,7 @@ FN(change_is_anew)
 END(change_is_anew)
 
 // int64_t change_import(CHANGE *change, IMPORT_PLAN *plan): what an import changes, row by row and in br's order, so that the rows have the
-// numbers that br gives them. No events, and nothing is dirty for it. 0 or NOT_MINE.
+// numbers that br gives them. No events, and nothing is dirty for it. 0 or NOT_MINE. In a merge (IP_ONLY_SKIPS 2) 1: a foreign key doesn't hold
 FN(change_import)
     stp x29, x30, [sp, #-80]!
     mov x29, sp
@@ -10996,8 +11020,10 @@ FN(change_import)
 1:  cbz x22, 2f
     ldr w9, [x21, #IW_KIND]
     cmp w9, #IW_IN_PLACE
+    b.eq 10f
+    cmp w9, #IW_NEW
     b.ne 11f
-    mov x0, x19
+10: mov x0, x19
     add x1, x21, #IW_ID
     bl tb_comments_clear
     cbnz x0, 9f
@@ -11044,7 +11070,15 @@ FN(change_import)
     mov x1, #0
     bl tb_blocked_cache_rebuild
     cbnz x0, 9f
-    mov x0, x19
+    ldr x9, [x20, #IP_ONLY_SKIPS]
+    cmp x9, #2
+    b.ne 61f
+    ADDR x9, SYM(tb_lost_waits)          // in a merge br's foreign keys are on
+    ldr x9, [x9]
+    cbz x9, 61f
+    mov x0, #1
+    b 10f
+61: mov x0, x19
     ADDR x1, tb_mk_blocked_state
     mov x2, #19
     ADDR x3, tb_s_dot               // not a pointer of 0: the text is empty
@@ -11110,42 +11144,45 @@ tb_tomb_expired:
 8:  mov x0, #1
     ret
 
-// tb_is_lower_word(x0 = p, x1 = n) -> x0 (1 if non-empty UTF-8 with no ASCII A-Z and not "inprogress"/"in-progress").
-tb_is_lower_word:
+// tb_word(x0 = DB_VAL *, x1 = 1 a status, 0 an issue type) -> 0, or NOT_MINE if it is no UTF-8 text. As br reads the two: in small letters, all of Unicode, and
+// `inprogress` is in_progress. A new text only where that changes something
+tb_word:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
-    cbz x1, 9f
     mov x19, x0
     mov x20, x1
+    ldr x9, [x19, #DV_TYPE]
+    cmp x9, #DB_VAL_TEXT
+    b.ne 9f
+    ldp x0, x1, [x19, #DV_PTR]
+    cbz x1, 8f
     bl SYM(k_utf8)
     cbz x0, 9f
-    mov x9, #0
-1:  cmp x9, x20
-    b.hs 2f
-    ldrb w10, [x19, x9]
-    sub w11, w10, #'A'
-    cmp w11, #26
-    b.lo 9f
-    add x9, x9, #1
-    b 1b
-2:  cmp x20, #10
-    b.ne 3f
-    mov x0, x19
-    ADDR x1, tb_s_inprogress
-    mov x2, #10
-    bl SYM(k_equal)
-    cbnz x0, 9f
-3:  cmp x20, #11
-    b.ne 8f
-    mov x0, x19
-    ADDR x1, tb_s_indashprog
-    mov x2, #11
-    bl SYM(k_equal)
-    cbnz x0, 9f
-8:  mov x0, #1
+    ldp x9, x10, [x19, #DV_PTR]
+    cmp x10, #10                    // as long as inprogress
+    b.eq 3f
+    add x10, x9, x10
+1:  ldrb w11, [x9], #1
+    sub w12, w11, #'A'
+    cmp w12, #26
+    b.lo 3f
+    cmp w11, #0x80
+    b.hs 3f
+    cmp x9, x10
+    b.ne 1b
+    b 8f
+3:  ldp x0, x1, [x19, #DV_PTR]
+    add x2, sp, #32
+    cbz x20, 4f
+    bl SYM(policy_norm_status)
+    b 5f
+4:  bl SYM(policy_uni_lower)
+5:  ldp x9, x10, [sp, #32]
+    stp x9, x10, [x19, #DV_PTR]
+8:  mov x0, #0
     b 10f
-9:  mov x0, #0
+9:  mov x0, #NOT_MINE
 10: ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
     ret
@@ -11261,21 +11298,15 @@ tb_all_walk_cb:
     cbnz x9, 80f                    // skip ephemeral wisp
 
 3:  // Validate status (col 7) and issue_type (col 9)
-    ldr x9, [x24, #(7 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 99f
+    add x0, x24, #(7 * DV_SIZE)
+    mov x1, #1
+    bl tb_word
+    cbnz x0, 99f
     ldp x25, x26, [x24, #(7 * DV_SIZE + DV_PTR)]      // status.p, status.n
-    mov x0, x25
-    mov x1, x26
-    bl tb_is_lower_word
-    cbz x0, 99f
-
-    ldr x9, [x24, #(9 * DV_SIZE + DV_TYPE)]
-    cmp x9, #DB_VAL_TEXT
-    b.ne 99f
-    ldp x0, x1, [x24, #(9 * DV_SIZE + DV_PTR)]
-    bl tb_is_lower_word
-    cbz x0, 99f
+    add x0, x24, #(9 * DV_SIZE)
+    mov x1, #0
+    bl tb_word
+    cbnz x0, 99f
 
     // Tombstone expiration check (col 24 deleted_at vs retention_days)
     cmp x26, #9

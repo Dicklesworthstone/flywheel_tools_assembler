@@ -173,7 +173,7 @@
 #define IP_NBEHIND     56
 #define IP_COUNTERS    64  /* 32 bytes each: a parent (STR), its last child (uint64_t) */
 #define IP_NCOUNTERS   72
-#define IP_ONLY_SKIPS  80  /* uint64_t: no line is new or newer */
+#define IP_ONLY_SKIPS  80  /* uint64_t: 1: no line is new or newer, 2: a merge: a row of export_hashes that is right already stays */
 #define IP_PRUNED      88  /* uint64_t, an answer: links that led to nothing */
 #define IP_PACKED      96  /* uint64_t: br packs the database behind it, as `sync --import-only` does */
 #define IP_KEEPS       104 /* uint64_t: links that lead to nothing stay: 1: all (a merge), 2: those of the issues that aren't in IP_ROWS (--reconcile) */

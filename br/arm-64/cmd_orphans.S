@@ -23,7 +23,8 @@
 #define OR_LOG (OR_NROWS + 8)              // STR: what git log says
 #define OR_RICH (OR_LOG + 16)              // u64: what rich_mode said
 #define OR_STARTS (OR_RICH + 8)            // u8[256]: 1 for a byte that a prefix may begin with in a commit
-#define OR_WHOLE (OR_STARTS + 256 + 8)
+#define OR_ALONE (OR_STARTS + 256 + 8)     // u64: 1 if --fix can't be
+#define OR_WHOLE (OR_ALONE + 8)
 
 #define OM_OPEN 1          // open or in progress, and no template
 #define OM_NAMED 2         // a commit names it
@@ -1325,8 +1326,12 @@ or_locks:
     ldr w9, [x19, #(OR_SETUP + SU_HAS_DB)]
     cbnz w9, 7f
     bl SYM(setup_config_stops)      // no database has been made, then
+    cbnz x0, 6f
+    bl SYM(setup_no_auto_flush)     // or none is made for the one who wanted an answer that --fix doesn't have
     cbz x0, 7f
-    mov x20, #HOLD_TWO
+    ldr x9, [x19, #OR_ALONE]
+    cbz x9, 7f
+6:  mov x20, #HOLD_TWO
 1:  mov x0, #H_SIZE
     bl SYM(arena_alloc)
     mov x2, x0
@@ -1380,7 +1385,8 @@ FN(cmd_orphans)
 1:  bl SYM(rich_mode)
     tbnz x0, #63, 99f
     str x0, [x19, #OR_RICH]
-2:  cbz x20, 25f
+2:  str x20, [x19, #OR_ALONE]
+    cbz x20, 25f
     ADDR x0, or_fix_refused
     mov x1, x19
     bl SYM(setup_words)

@@ -1751,7 +1751,7 @@ ls_validate_filters:
     bl ls_validate_prio_bounds
     b 99f
 
-50: // ---- SEARCH validation order: states(no err) -> fields(if json) -> prios -> sort -> limit/offset -> prio bounds
+50: // ---- SEARCH validation order: states(no err) -> fields(if json) -> sort -> prios -> limit/offset -> prio bounds
     mov x0, x19
     bl ls_parse_states_search
     cbnz x0, 99f
@@ -1761,10 +1761,10 @@ ls_validate_filters:
     bl ls_validate_fields_json
     cbnz x0, 99f
 51: mov x0, x19
-    bl ls_validate_prios
+    bl ls_validate_sort
     cbnz x0, 99f
     mov x0, x19
-    bl ls_validate_sort
+    bl ls_validate_prios
     cbnz x0, 99f
     ldr w9, [x19, #LS_FLAGS]
     tst w9, #LF_CLIENT

@@ -6972,7 +6972,11 @@ ddb_check_projection_parity:
     mov x0, x19
     ADDR x1, ddb_s_blocked_cache
     bl ddb_find_table
-    cbz x0, 99f
+    cbnz x0, 10f
+    ldr x9, [sp, #384]              // `info` counts what there is
+    cbnz x9, 30f
+    b 99f
+10:
     mov x20, x0                     // blocked_cache tbl
 
     // 1. Load cached_map from blocked_issues_cache

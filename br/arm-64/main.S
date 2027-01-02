@@ -64,22 +64,12 @@ END(env_find)
 // quiet_log(): RUST_LOG says how much `br` logs on standard error: its own steps and its database engine's, with times and numbers of regions, so
 // no two runs print the same. This port has neither, and its answers don't depend on it: whatever RUST_LOG says, a command sees it empty, and
 // there is no log (as in the Rattle port, DISC-305 there). A release of `br` logs only errors by default, and RUST_LOG=error or off is the
-// same as none. `br doctor` reports what RUST_LOG says, and so do the programs that a command starts: they get it as it is (log_given).
+// same as none. `br doctor` reports what RUST_LOG says, and the programs that a command starts get it as it is: between log_given and log_hidden,
+// and nowhere else, because whoever finds it set ends with 97
 quiet_log:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    bl SYM(line_cmd_id)
-    cmp x0, #CMD_DOCTOR
-    b.eq 9f
-    cmp x0, #CMD_DOCTOR_CAPABILITIES
-    b.lo 1f
-    cmp x0, #CMD_DOCTOR_EXPLAIN
-    b.ls 9f
-    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_RECOVER
-    b.lo 1f
-    cmp x0, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
-    b.ls 9f
-1:  ADDR x0, rust_log
+    ADDR x0, rust_log
     bl SYM(env_find)
     cbz x0, 9f
     sub x10, x0, #9                 // where "RUST_LOG=" begins
@@ -104,6 +94,16 @@ FN(log_given)
     str x11, [x10]
 1:  ret
 END(log_given)
+
+// log_hidden(): and away with it again. Changes x9 to x11 only
+FN(log_hidden)
+    ADDR x9, SYM(g_log)
+    ldr x10, [x9]
+    cbz x10, 1f
+    ADDR x11, rust_log
+    str x11, [x10]
+1:  ret
+END(log_hidden)
 
 // br_main(): the exit status
 FN(br_main)
@@ -344,6 +344,57 @@ FN(out_as_note)
     ldp x29, x30, [sp], #48
     ret
 END(out_as_note)
+
+// one_terminal() -> x0 1 if the answer and the notes go to one terminal: there it can be seen in which order they come
+FN(one_terminal)
+    sub sp, sp, #(16 + 2 * STAT_STRUCT)
+    stp x29, x30, [sp]
+    mov x29, sp
+    mov x0, #1
+    bl SYM(sys_isatty)
+    cmp x0, #1
+    b.ne 8f
+    mov x0, #2
+    bl SYM(sys_isatty)
+    cmp x0, #1
+    b.ne 8f
+    mov x0, #1
+    add x1, sp, #16
+    bl SYM(sys_fstat)
+    cbnz x0, 8f
+    mov x0, #2
+    add x1, sp, #(16 + STAT_STRUCT)
+    bl SYM(sys_fstat)
+    cbnz x0, 8f
+    ldr w9, [sp, #16]
+    ldr w10, [sp, #(16 + STAT_STRUCT)]
+    cmp w9, w10
+    b.ne 8f
+    ldr x9, [sp, #(16 + STAT_INO_OFF)]
+    ldr x10, [sp, #(16 + STAT_STRUCT + STAT_INO_OFF)]
+    cmp x9, x10
+    cset x0, eq
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp]
+    add sp, sp, #(16 + 2 * STAT_STRUCT)
+    ret
+END(one_terminal)
+
+// note_here(x0 = a length of the answer): out_as_note, but where both go to one terminal it stays between the lines of the answer, as br writes it
+FN(note_here)
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    bl SYM(one_terminal)
+    cbnz x0, 1f
+    mov x0, x19
+    bl SYM(out_as_note)
+1:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+END(note_here)
 
 // out_as_note_first(x0 = a length of the answer): the same, for what br writes before its answer: it matters where both go to one place
 FN(out_as_note_first)

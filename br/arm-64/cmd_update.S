@@ -3829,161 +3829,181 @@ u_read_desc_file:
     ldp x29, x30, [sp], #(144 + STAT_STRUCT)
     ret
 
-// u_rfc_2d(x0 = p, x1 = n, x2 = pos) -> x0 = 0..99, or -1 if fewer than 2 ASCII digits remain. Leaf.
+// u_rfc_2d(x0 = p, x1 = at) -> the number that two digits at p + at make, or -1 if one of them is none. Leaf.
 .p2align 2
 u_rfc_2d:
-    add x3, x2, #2
-    cmp x3, x1
+    add x0, x0, x1
+    ldrb w9, [x0]
+    ldrb w10, [x0, #1]
+    sub w9, w9, #'0'
+    cmp w9, #9
     b.hi 9f
-    ldrb w4, [x0, x2]
-    sub w4, w4, #'0'
-    cmp w4, #9
+    sub w10, w10, #'0'
+    cmp w10, #9
     b.hi 9f
-    add x5, x2, #1
-    ldrb w5, [x0, x5]
-    sub w5, w5, #'0'
-    cmp w5, #9
-    b.hi 9f
-    mov w3, #10
-    madd w0, w4, w3, w5
-    uxtw x0, w0
+    mov w11, #10
+    madd w0, w9, w11, w10
     ret
 9:  mov x0, #-1
     ret
 
-// u_chrono_rfc3339_err(x0 = p, x1 = n, x2 = STR *out):
-// Exact chrono::DateTime::parse_from_rfc3339 error string (jsonlerr.rt::chrono_rfc3339_err).
+// u_chrono_rfc3339_err(x0 = p, x1 = n, x2 = STR *out) -> 0 and what chrono 0.4.45 says of a text that its parse_rfc3339 doesn't take, or NOT_MINE where it takes it
+//   x19 p  x20 n  x21 out  x22 where  x23 month, then the hours of the zone  x24 year, then 1: the time of day is out of range
 .p2align 2
 u_chrono_rfc3339_err:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
-    str x23, [sp, #48]
-    mov x19, x0                     // p
-    mov x20, x1                     // n
-    mov x21, x2                     // out
-    cbz x20, .ucr_prem
-    mov x22, #0                     // pos
-    // 4 year digits
-1:  cmp x22, #4
-    b.hs 2f
-    cmp x22, x20
-    b.hs .ucr_prem
-    ldrb w9, [x19, x22]
-    sub w9, w9, #'0'
-    cmp w9, #9
-    b.hi .ucr_prem
-    add x22, x22, #1
-    b 1b
-2:  // '-' + MM
-    cmp x22, x20
-    b.hs .ucr_prem
-    ldrb w9, [x19, x22]
+    stp x23, x24, [sp, #48]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    cmp x20, #19                    // so many come first, all at once
+    b.lo .ucr_prem
+    mov x1, #0
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_inv
+    mov x24, #100
+    mul x24, x24, x0
+    mov x0, x19
+    mov x1, #2
+    bl u_rfc_2d
+    tbnz x0, #63, .ucr_inv
+    add x24, x24, x0
+    ldrb w9, [x19, #4]
     cmp w9, #'-'
     b.ne .ucr_inv
-    add x22, x22, #1
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, #5
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    add x22, x22, #2
-    // '-' + DD
-    cmp x22, x20
-    b.hs .ucr_prem
-    ldrb w9, [x19, x22]
+    tbnz x0, #63, .ucr_inv
+    mov x23, x0
+    ldrb w9, [x19, #7]
     cmp w9, #'-'
     b.ne .ucr_inv
-    add x22, x22, #1
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, #8
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    add x22, x22, #2
-    // 'T' | 't' | ' ' + HH
-    cmp x22, x20
-    b.hs .ucr_prem
-    ldrb w9, [x19, x22]
+    tbnz x0, #63, .ucr_inv
+    cbz x0, .ucr_oor                // the day, and how many there are
+    cbz x23, .ucr_oor
+    cmp x23, #12
+    b.hi .ucr_oor
+    mov x9, #31
+    cmp x23, #2
+    b.ne 1f
+    mov x9, #28
+    tst x24, #3
+    b.ne 2f
+    mov x10, #100
+    udiv x11, x24, x10
+    msub x10, x11, x10, x24
+    cbnz x10, 11f
+    tst x11, #3
+    b.ne 2f
+11: mov x9, #29
+    b 2f
+1:  cmp x23, #4
+    b.eq 12f
+    cmp x23, #6
+    b.eq 12f
+    cmp x23, #9
+    b.eq 12f
+    cmp x23, #11
+    b.ne 2f
+12: mov x9, #30
+2:  cmp x0, x9
+    b.hi .ucr_oor
+    ldrb w9, [x19, #10]
     cmp w9, #'T'
     b.eq 3f
     cmp w9, #'t'
     b.eq 3f
     cmp w9, #' '
     b.ne .ucr_inv
-3:  add x22, x22, #1
+3:  mov x24, #0                     // from here on 1: the time is out of range, which it says behind the fraction
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, #11
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    add x22, x22, #2
-    // ':' + MM
-    cmp x22, x20
-    b.hs .ucr_prem
-    ldrb w9, [x19, x22]
+    tbnz x0, #63, .ucr_inv
+    cmp x0, #23
+    cset x24, hi
+    ldrb w9, [x19, #13]
     cmp w9, #':'
     b.ne .ucr_inv
-    add x22, x22, #1
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, #14
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    add x22, x22, #2
-    // ':' + SS
-    cmp x22, x20
-    b.hs .ucr_prem
-    ldrb w9, [x19, x22]
+    tbnz x0, #63, .ucr_inv
+    cmp x0, #59
+    b.ls 31f
+    mov x24, #1
+31: ldrb w9, [x19, #16]
     cmp w9, #':'
     b.ne .ucr_inv
-    add x22, x22, #1
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, #17
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    add x22, x22, #2
-    // Optional '.' + 1+ digits
+    tbnz x0, #63, .ucr_inv
+    cmp x0, #60
+    b.ls 32f
+    mov x24, #1
+32: mov x22, #19
     cmp x22, x20
-    b.hs .ucr_prem
+    b.hs 5f
     ldrb w9, [x19, x22]
     cmp w9, #'.'
     b.ne 5f
-    add x22, x22, #1
-    mov x10, x22
-4:  cmp x22, x20
-    b.hs 45f
-    ldrb w9, [x19, x22]
-    sub w9, w9, #'0'
-    cmp w9, #9
-    b.hi 45f
-    add x22, x22, #1
-    b 4b
-45: cmp x22, x10
-    b.eq .ucr_prem
-5:  // Timezone: 'Z'/'z' or ('+'/'-') HH ':' MM
+    mov x22, #20
     cmp x22, x20
     b.hs .ucr_prem
     ldrb w9, [x19, x22]
+    sub w9, w9, #'0'
+    cmp w9, #9
+    b.hi .ucr_inv
+4:  add x22, x22, #1
+    cmp x22, x20
+    b.hs 5f
+    ldrb w9, [x19, x22]
+    sub w9, w9, #'0'
+    cmp w9, #9
+    b.ls 4b
+5:  cbnz x24, .ucr_oor
+    cmp x22, x20                    // the zone
+    b.hs .ucr_prem
+    mov x23, #0
+    ldrb w9, [x19, x22]
+    add x22, x22, #1
     cmp w9, #'Z'
-    b.eq 51f
+    b.eq 6f
     cmp w9, #'z'
-    b.ne 52f
-51: add x22, x22, #1
-    b 6f
-52: cmp w9, #'+'
-    b.eq 53f
+    b.eq 6f
+    cmp w9, #'+'
+    b.eq 52f
     cmp w9, #'-'
+    b.eq 52f
+    cmp w9, #0xe2                   // U+2212
     b.ne .ucr_inv
-53: add x22, x22, #1
+    add x9, x22, #2
+    cmp x9, x20
+    b.hi .ucr_inv
+    add x9, x19, x22
+    ldrb w10, [x9]
+    cmp w10, #0x88
+    b.ne .ucr_inv
+    ldrb w10, [x9, #1]
+    cmp w10, #0x92
+    b.ne .ucr_inv
+    add x22, x22, #2
+52: sub x9, x20, x22
+    cmp x9, #2
+    b.lo .ucr_prem
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, x22
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    mov x23, x0                     // off_h
+    tbnz x0, #63, .ucr_inv
+    mov x23, x0
     add x22, x22, #2
     cmp x22, x20
     b.hs .ucr_prem
@@ -3991,18 +4011,22 @@ u_chrono_rfc3339_err:
     cmp w9, #':'
     b.ne .ucr_inv
     add x22, x22, #1
+    sub x9, x20, x22
+    cmp x9, #2
+    b.lo .ucr_prem
     mov x0, x19
-    mov x1, x20
-    mov x2, x22
+    mov x1, x22
     bl u_rfc_2d
-    tbnz x0, #63, .ucr_prem
-    add x22, x22, #2
-    cmp x23, #23
-    b.hi .ucr_oor
+    tbnz x0, #63, .ucr_inv
     cmp x0, #59
     b.hi .ucr_oor
+    add x22, x22, #2
 6:  cmp x22, x20
     b.lo .ucr_trail
+    cmp x23, #23
+    b.hi .ucr_oor
+    mov x0, #NOT_MINE
+    b .ucr_ret
 .ucr_oor:
     ADDR x9, u_e_ch_oor
     mov x10, #u_e_ch_oor_len
@@ -4020,7 +4044,9 @@ u_chrono_rfc3339_err:
     mov x10, #u_e_ch_trail_len
 .ucr_done:
     stp x9, x10, [x21]
-    ldr x23, [sp, #48]
+    mov x0, #0
+.ucr_ret:
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
@@ -6090,6 +6116,7 @@ u_validate_and_plan:
     ldp x0, x1, [sp, #144]
     add x2, sp, #176                // why STR
     bl u_chrono_rfc3339_err
+    cbnz x0, .uv_ret
     ADDR x9, u_e_ifu_bad1
     mov x10, #u_e_ifu_bad1_len
     stp x9, x10, [sp, #192]

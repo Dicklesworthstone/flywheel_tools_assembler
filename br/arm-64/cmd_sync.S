@@ -10334,7 +10334,9 @@ FN(cmd_sync)
     b 229f
 228: cmp x23, #2
     b.ne 229f
+    tbnz x21, #SO_B_IS_QUIET, 2280f // --quiet counts more than the environment, but not for an error
     orr x21, x21, #(1 << SO_B_IS_JSON)
+2280:
     ADDR x9, SYM(g_ctx)
     ldr x10, [x9, #CTX_FLAGS]
     orr x10, x10, #F_JSON

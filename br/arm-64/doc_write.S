@@ -393,6 +393,7 @@
 // SECTION 1: Local Utilities
 // ============================================================================
 BSS_SYM(dw_run_id_counter, 8, 3)
+BSS_SYM(dw_g_rich, 8, 3)                // 1: a terminal reads the answer
 
 TEXT
 
@@ -5234,11 +5235,8 @@ FN(doc_run_migrate_undo)
     mov x0, x19
     mov w1, #OPT_ROBOT
     bl SYM(line_flag)
-    orr x21, x21, x0
-    cbnz x21, 51f
-    bl SYM(doc_env_is_json)
-    mov x21, x0
-51: mov x0, x19
+    orr x21, x21, x0                // the line alone, never the environment
+    mov x0, x19
     mov w1, #OPT_DRY_RUN
     bl SYM(line_flag)
     cmp x0, #0
@@ -5686,6 +5684,10 @@ dw_prepare_doctor_mutation:
     mov x22, x3                     // cli_db_or_0
     mov x23, x4                     // DW_PREP *out
 
+    mov x0, x20
+    mov x1, x21
+    bl dw_rich_look
+    cbnz x0, 97f
     mov x0, x23
     mov x1, #DWP_SIZE
     bl dw_memzero
@@ -5977,8 +5979,12 @@ dw_emit_refuse_text:
     mov x1, #2
     bl SYM(out_bytes)
     mov x0, x22
+    mov x1, #3
+    bl dw_styled
+    cbnz x0, 1f
+    mov x0, x22
     bl SYM(out_as_note)
-    mov x0, #4
+1:  mov x0, #4
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #64
@@ -8520,15 +8526,11 @@ FN(doc_run_repair_indexes)
     b.eq 97f
     cbnz x0, 99f
 
-    // quiet_out = is_json || is_quiet || BR_OUTPUT_FORMAT || TOON_DEFAULT_FORMAT
+    // quiet_out = is_json || is_quiet || the environment asks for JSON or TOON
     orr x24, x21, x22
     cbnz x24, 1f
-    ADDR x0, dw_env_br_out_fmt
-    bl dw_env_nonempty
-    orr x24, x24, x0
-    ADDR x0, dw_env_toon_def
-    bl dw_env_nonempty
-    orr x24, x24, x0
+    bl SYM(format_env)
+    and x24, x0, #F_JSON
 
 1:  // Build snap_path = <db_path>.pre-repair-indexes
     add x0, sp, #(96 + DWP_SU + SU_DB)
@@ -8542,6 +8544,8 @@ FN(doc_run_repair_indexes)
     mov x1, #HOLD_TWO
     bl dw_touch_locks
     cbnz x24, 80f
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
     ADDR x0, dw_s_ri_dry1
     mov x1, #dw_s_ri_dry1_len
     bl SYM(out_bytes)
@@ -8555,6 +8559,9 @@ FN(doc_run_repair_indexes)
     ADDR x0, dw_s_ri_dry3
     mov x1, #dw_s_ri_dry3_len
     bl SYM(out_bytes)
+    mov x0, x25
+    mov x1, #0
+    bl dw_styled
     b 80f
 
 10: // Live transactional REINDEX:
@@ -8828,7 +8835,12 @@ FN(doc_run_repair_indexes)
     bl SYM(doc_sb_put_c)
     add x11, sp, #1392
     ldp x0, x1, [x11, #WV_PTR]
+    ADDR x9, SYM(g_ctx)
+    ldr x25, [x9, #CTX_OUT_LEN]
     bl SYM(out_bytes)
+    mov x0, x25
+    mov x1, #1
+    bl dw_styled
     b 80f
 
 17: // pager_commit refused/failed AFTER pre-snapshot was written:
@@ -8947,9 +8959,20 @@ FN(doc_run_repair_indexes)
     ldr x0, [sp, #(96 + DWP_SU + SU_DB)]
     mov x1, x25
     mov x2, #4096
-    mov x3, #0644
+    mov x3, #0                      // as the umask has it
     bl SYM(file_put_mode)
-    add x0, sp, #304
+    cbnz x0, 107f
+    ldr x0, [sp, #(96 + DWP_SU + SU_DB + 8)]
+    add x0, x0, #32
+    bl SYM(arena_alloc)
+    mov x25, x0
+    ldp x1, x2, [sp, #(96 + DWP_SU + SU_DB)]
+    bl dw_memcpy
+    mov x0, x25
+    ldr x1, [sp, #(96 + DWP_SU + SU_DB + 8)]
+    mov x2, #1
+    bl SYM(commit_mark_db)
+107: add x0, sp, #304
     bl SYM(hold_drop)
     ADDR x0, dw_s_ri_nodbinode
     mov x1, #dw_s_ri_nodbinode_len
@@ -10237,6 +10260,13 @@ FN(doc_run_undo)
 1:  cmp x21, #0
     cset x21, ne
     str x21, [sp, #464]
+    mov x0, x19
+    mov w1, #OPT_QUIET
+    bl SYM(line_flag)
+    mov x1, x0
+    mov x0, x21
+    bl dw_rich_look
+    cbnz x0, 97f
 
     // Discover workspace (optional for doctor undo!)
     mov x0, x20
@@ -10632,7 +10662,13 @@ FN(doc_run_undo)
     add x0, sp, #640
     bl SYM(hold_drop)
 
-35: ldr x9, [sp, #464]              // is_json
+35: mov w0, #OPT_JSON               // the line alone: a refusal before this asks the environment, too
+    bl SYM(line_global)
+    str x0, [sp, #464]
+    mov w0, #OPT_ROBOT
+    bl SYM(line_global)
+    ldr x9, [sp, #464]
+    orr x9, x9, x0
     cbz x9, 45f
 
     // JSON br.doctor.undo.v1
@@ -10852,7 +10888,7 @@ dw_mkdir_p:
 2:  ldrb w19, [x21, x22]            // saved byte (NUL or '/')
     strb wzr, [x21, x22]
     mov x0, x21
-    mov x1, #0755
+    mov x1, #0777
     bl SYM(sys_mkdir)
     cbz x0, 8f
     cmn x0, #E_EXIST
@@ -11250,7 +11286,7 @@ dw_session_create:
     bl dw_join_c
     ldr x0, [x21, #RS_ACT_P]
     NUMBER w1, (O_WRONLY | O_CREAT | O_APPEND)
-    mov x2, #0644
+    mov x2, #0666
     bl SYM(sys_open)
     tbnz x0, #63, 99f
     str x0, [x21, #RS_ACT_FD]
@@ -11262,7 +11298,7 @@ dw_session_create:
     bl dw_join_c
     ldr x0, [sp, #128]
     NUMBER w1, (O_WRONLY | O_CREAT | O_APPEND)
-    mov x2, #0644
+    mov x2, #0666
     bl SYM(sys_open)
     tbnz x0, #63, 90f
     bl SYM(sys_close)
@@ -11508,7 +11544,7 @@ dw_emit_dry_run_stderr:
     mov x1, #1
     bl SYM(out_bytes)
     mov x0, x21
-    bl SYM(out_as_note)
+    bl SYM(note_here)
     ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -12619,17 +12655,75 @@ dw_fill_now:
     ldp x29, x30, [sp], #48
     ret
 
+// dw_rich_look(x0=is_json, x1=is_quiet) -> 0, or NOT_MINE: keeps in dw_g_rich whether a terminal reads the answer
+.p2align 2
+dw_rich_look:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    ADDR x19, SYM(dw_g_rich)
+    str xzr, [x19]
+    orr x9, x0, x1
+    cbnz x9, 8f
+    bl SYM(doc_env_is_toon)
+    cbz x0, 1f
+    mov x9, #2                      // the report stays text then, but br's notes between its lines are left out
+    str x9, [x19]
+    b 8f
+1:
+    bl SYM(rich_mode)
+    tbnz x0, #63, 9f
+    cbz x0, 8f
+    bl SYM(rich_width)
+    tbnz x0, #63, 9f
+    mov x9, #1
+    str x9, [x19]
+8:  mov x0, #0
+    b 10f
+9:  mov x0, #NOT_MINE
+10: ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// dw_styled(x0=CTX_OUT_LEN before the line, x1=kind as for said_rich) -> 1 if a terminal reads the answer and has the line now, else 0
+.p2align 2
+dw_styled:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ADDR x9, SYM(dw_g_rich)
+    ldr x9, [x9]
+    cbz x9, 8f
+    cmp x9, #2
+    b.eq 7f
+    bl SYM(said_rich)
+    mov x0, #1
+    b 9f
+7:  ADDR x9, SYM(g_ctx)
+    str x0, [x9, #CTX_OUT_LEN]
+    mov x0, #1
+    b 9f
+8:  mov x0, #0
+9:  ldp x29, x30, [sp], #16
+    ret
+
 // dw_info_str(x0=p, x1=n, x2=is_json, x3=is_quiet): stdout line unless json/quiet
 dw_info_str:
     stp x29, x30, [sp, #-32]!
     mov x29, sp
+    str x19, [sp, #16]
     orr x9, x2, x3
     cbnz x9, 9f
+    ADDR x9, SYM(g_ctx)
+    ldr x19, [x9, #CTX_OUT_LEN]
     bl SYM(out_bytes)
     ADDR x0, dw_s_nl_one
     mov x1, #1
     bl SYM(out_bytes)
-9:  ldp x29, x30, [sp], #32
+    mov x0, x19
+    mov x1, #0
+    bl dw_styled
+9:  ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
     ret
 
 // dw_info_c(x0=cstr, x1=is_json, x2=is_quiet)
@@ -12644,10 +12738,9 @@ dw_info_c:
     bl dw_c_len
     mov x1, x0
     mov x0, x19
-    bl SYM(out_bytes)
-    ADDR x0, dw_s_nl_one
-    mov x1, #1
-    bl SYM(out_bytes)
+    mov x2, #0
+    mov x3, #0
+    bl dw_info_str
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -12675,7 +12768,11 @@ dw_warn_str:
     mov x1, #1
     bl SYM(out_bytes)
     mov x0, x21
-    bl SYM(out_as_note)
+    mov x1, #2
+    bl dw_styled
+    cbnz x0, 9f
+    mov x0, x21
+    bl SYM(note_here)
 9:  ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #48
@@ -18350,6 +18447,12 @@ dw_repair_database_from_jsonl:
     str x9, [x22, #RBR_FK_CLEAN]
     ldr x9, [x10, #IR_SKIPPED]
     str x9, [x22, #RBR_SKIPPED]
+    ldp x0, x9, [x10, #IR_CREATED]
+    add x0, x0, x9
+    ldp x9, x11, [x10, #IR_SKIPPED]
+    add x0, x0, x9
+    add x0, x0, x11
+    bl SYM(bars_repaired)
     mov x0, x22
     bl dw_note_backups
 
@@ -18406,7 +18509,7 @@ dw_repair_database_from_jsonl:
     ret
 
 // dw_error_config_keep_stdout(x0=p, x1=n, x2=is_json) -> exit status
-// In text mode (!is_json), preserves stdout lines emitted before error_config (since error_put resets CTX_OUT_LEN).
+// The lines put out before the error stay before it (error_put resets CTX_OUT_LEN): also with JSON, where they can be notes on one terminal
 dw_error_config_keep_stdout:
     stp x29, x30, [sp, #-64]!
     mov x29, sp
@@ -18415,16 +18518,22 @@ dw_error_config_keep_stdout:
     // [sp, #48..63] saved_stdout STR
     mov x19, x0
     mov x20, x1
-    mov x21, x2
-    cbnz x21, 1f
     mov x0, #0
     add x1, sp, #48
     bl SYM(out_taken)
-1:  mov x0, x19
+    mov x0, x19
     mov x1, x20
     bl SYM(error_config)
     mov x22, x0
-    cbnz x21, 2f
+    ldr x9, [sp, #56]
+    cbz x9, 2f
+    ldp x19, x20, [sp, #48]
+    mov x0, #0
+    add x1, sp, #48
+    bl SYM(out_taken)
+    mov x0, x19
+    mov x1, x20
+    bl SYM(out_bytes)
     ldp x0, x1, [sp, #48]
     cbz x1, 2f
     bl SYM(out_bytes)
@@ -18539,15 +18648,7 @@ dw_run_repair_live:
     mov x22, x3                     // prep
     mov x23, x4                     // repo_root
 
-    // 1. Pre-lock Rich TTY check (never touch disk before NOT_MINE!)
-    tbnz x19, #0, 1f                // is_json
-    tbnz x19, #1, 1f                // is_quiet
-    bl SYM(doc_env_is_toon)
-    cbnz x0, 1f
-    bl SYM(rich_mode)
-    cbnz x0, 97f                    // Rich TTY or error -> NOT_MINE
-
-1:  // Compute rflags (bit0=no_db, bit1=git_rf, bit2=is_quiet)
+    // 1. Compute rflags (bit0=no_db, bit1=git_rf, bit2=is_quiet, bit3=a terminal)
     mov x0, x21
     mov w1, #OPT_GIT_RUNTIME_FILES
     bl SYM(line_flag)
@@ -18564,6 +18665,9 @@ dw_run_repair_live:
     orr x9, x9, x24, lsl #1         // git_rf
     ubfx x10, x19, #1, #1           // is_quiet
     orr x9, x9, x10, lsl #2
+    ADDR x10, SYM(dw_g_rich)
+    ldr x10, [x10]
+    orr x9, x9, x10, lsl #3
     str x9, [sp, #1072]             // rflags
 
     // Parse optional --lock-timeout (default 0 for doctor --repair!)
@@ -19512,8 +19616,12 @@ dw_run_repair_live:
     mov x1, #dw_s_rf_txt_len
     bl SYM(out_bytes)
     mov x0, x24
+    mov x1, #3
+    bl dw_styled
+    cbnz x0, 512f
+    mov x0, x24
     bl SYM(out_as_note)
-    mov x0, #4
+512: mov x0, #4
     b 95f
 
 52: // Ensure JSONL path exists
@@ -19612,8 +19720,12 @@ dw_run_repair_live:
     mov x1, #dw_s_nl_len
     bl SYM(out_bytes)
     mov x0, x24
+    mov x1, #3
+    bl dw_styled
+    cbnz x0, 5391f
+    mov x0, x24
     bl SYM(out_as_note)
-    mov x0, #4
+5391: mov x0, #4
     b 95f
 
 530: // Text mode prints initial report + "Repairing: rebuilding DB from JSONL..." BEFORE preflight!
@@ -21352,7 +21464,7 @@ dw_mark_report_undone:
 
     ldr x0, [sp, #64]
     ldp x1, x2, [sp, #(112 + WV_PTR)]
-    mov x3, #0644
+    mov x3, #0                      // as the umask has it
     bl SYM(file_put_mode)
 
     ldp x23, x24, [sp, #48]
@@ -24979,12 +25091,9 @@ dw_mig_apply_cmd:
     mov x0, x19
     mov w1, #OPT_ROBOT
     bl SYM(line_flag)
-    orr x21, x21, x0
-    cbnz x21, 1f
-    bl SYM(doc_env_is_json)
-    mov x21, x0
+    orr x21, x21, x0                // the line alone, never the environment
 
-1:  // Trim --plan-token
+    // Trim --plan-token
     mov x0, x19
     mov w1, #OPT_PLAN_TOKEN
     bl SYM(line_value)
@@ -27027,8 +27136,6 @@ dw_sh_refs:     .asciz " references "
 dw_sh_w1:       .asciz "Configuration error: reviewed schema migration refused: unsupported historical shape for core table "
 dw_sh_w2:       .asciz "; its columns, constraints, or operator indexes require an explicit data/schema decision. Preserve the source database and resolve that table before planning again; no migration token was issued"
 dw_env_runs_dir:            .asciz "BR_DOCTOR_RUNS_DIR="
-dw_env_br_out_fmt:          .asciz "BR_OUTPUT_FORMAT="
-dw_env_toon_def:            .asciz "TOON_DEFAULT_FORMAT="
 dw_s_dot:                   .asciz "."
 dw_s_nl_one:                .asciz "\n"
 dw_s_colon_sp:              .asciz ": "

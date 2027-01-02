@@ -2541,6 +2541,89 @@ doc_check_workspace_waiters:
 
 BSS_SYM(doc_g_engine_, 40, 3)            // doc_engine_state: the answer, STR of the words, STR of the whole sentence
 
+BSS_SYM(doc_g_waited_, 16, 3)           // doc_wait: whoever asks wants br's error put out, and the status that it gave
+
+// doc_wait(x0 = const STR *folder, x1 = const STR *db, x2 = STR *said): somebody has .write.lock, and br waits as long as --lock-timeout says, or the settings,
+// else 30 s, but not at all with --repair or --repair-indexes. 0 it's free now, SL_CONTENDED, or NOT_MINE
+.p2align 2
+doc_wait:
+    sub sp, sp, #(80 + SU_SIZE + H_SIZE)
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #40]: LINE. [sp, #80]: SETUP. Behind it a HOLD
+    mov x19, x2
+    mov x9, #0
+    add x10, sp, #80
+1:  str xzr, [x10, x9]
+    add x9, x9, #8
+    cmp x9, #(SU_SIZE + H_SIZE)
+    b.lo 1b
+    ldp x9, x10, [x0]
+    stp x9, x10, [sp, #(80 + SU_DIR)]
+    ldp x9, x10, [x1]
+    stp x9, x10, [sp, #(80 + SU_DB)]
+    mov x20, #HOLD_WRITE
+    bl SYM(line_cmd_id)
+    cmp x0, #CMD_DOCTOR
+    b.ne 3f
+    add x1, sp, #40
+    bl SYM(asked_line)
+    cbnz x0, 7f
+    add x0, sp, #40
+    mov w1, #OPT_ROBOT_TRIAGE
+    bl SYM(line_flag)
+    cbnz x0, 3f
+    add x0, sp, #40
+    mov w1, #OPT_REPAIR
+    bl SYM(line_flag)
+    cbnz x0, 2f
+    add x0, sp, #40
+    mov w1, #OPT_FIX
+    bl SYM(line_flag)
+    cbnz x0, 2f
+    add x0, sp, #40
+    mov w1, #OPT_REPAIR_INDEXES
+    bl SYM(line_flag)
+    cbz x0, 3f
+2:  mov w0, #OPT_LOCK_TIMEOUT
+    bl SYM(line_global)
+    cbnz x0, 3f
+    add x0, sp, #40
+    bl SYM(setup_lock_timeout)
+    cbnz x0, 3f
+    mov x20, #(HOLD_WRITE | HOLD_USE_TIMEOUT)
+3:  ADDR x21, SYM(doc_g_waited_)
+    ldr x9, [x21]
+    eor x0, x9, #1
+    bl SYM(error_quiet)
+    add x0, sp, #80
+    mov x1, x20
+    add x2, sp, #(80 + SU_SIZE)
+    bl SYM(hold_take)
+    str x0, [x21, #8]
+    mov x20, x0
+    mov x0, #0
+    bl SYM(error_quiet)
+    cbz x20, 5f
+    cmn x20, #1
+    b.eq 7f
+    mov x0, x19
+    bl SYM(error_words)
+    mov x0, #SL_CONTENDED
+    b 9f
+5:  add x0, sp, #(80 + SU_SIZE)
+    bl SYM(hold_drop)
+    mov x0, #0
+    b 9f
+7:  mov x0, #NOT_MINE
+9:  ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #(80 + SU_SIZE + H_SIZE)
+    ret
+
 // int64_t doc_startup_look(const STR *folder, const STR *db, uint64_t *had_lock, STR *said): may br have the tracker and its database? SL_OK, or an SL_* with br's
 // whole message, or NOT_MINE. In br's order: what stands in the database's place, .write.lock, the database's lock, the database. br makes a lock before it asks for
 // what comes next, so they are made here once it is known that it stops
@@ -2563,7 +2646,15 @@ FN(doc_startup_look)
     mov x1, x21
     mov x2, x22
     bl SYM(doc_precheck_startup_locks)
+    cbz x0, 3f
+    cmp x0, #SL_CONTENDED
+    b.ne 9f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x22
+    bl doc_wait
     cbnz x0, 9f
+3:
     mov x9, #0
     add x10, sp, #48
 1:  str xzr, [x10, x9]
@@ -2693,11 +2784,21 @@ FN(doc_startup_said)
     str x19, [sp, #16]
     // [sp, #32]: STR, the message. [sp, #48]: was .write.lock there?
     mov x19, x2
+    cbz x19, 3f
+    ADDR x9, SYM(g_ctx)
+    ldr x10, [x9, #CTX_FLAGS]
+    orr x10, x10, #F_JSON
+    str x10, [x9, #CTX_FLAGS]
+3:  ADDR x9, SYM(doc_g_waited_)
+    mov x10, #1
+    str x10, [x9]
     add x2, sp, #48
     add x3, sp, #32
     bl SYM(doc_startup_look)
+    ADDR x9, SYM(doc_g_waited_)
+    str xzr, [x9]
     cbz x0, 9f
-    cmp x0, #SL_CONTENDED           // whoever takes the lock waits for it
+    cmp x0, #SL_CONTENDED
     b.eq 1f
     cmp x0, #SL_DATABASE
     b.eq 2f
@@ -2707,7 +2808,7 @@ FN(doc_startup_said)
     b.eq 2f
     mov x0, #NOT_MINE
     b 9f
-1:  mov x0, #0
+1:  ldr x0, [x9, #8]               // its error is out
     b 9f
 2:  add x0, sp, #32
     mov x1, x19
@@ -3260,6 +3361,103 @@ doc_emit_ro_write_lock_startup:
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp]
     add sp, sp, #(256 + STAT_STRUCT)
+    ret
+
+// doc_emit_live_owner(x0=const STR* beads_dir, x1=const STR* detail, x2=is_json, x3=robot_triage) -> exit 5: somebody had .write.lock all the time
+.p2align 2
+doc_emit_live_owner:
+    sub sp, sp, #144
+    stp x29, x30, [sp]
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    // [sp, #48..63] lock_path STR, [sp, #64..87] SBUF, [sp, #96..111] msg STR, [sp, #112..135] SBUF out
+    mov x19, x1                     // detail
+    mov x20, x2                     // is_json
+    mov x21, x3                     // robot_triage
+    ADDR x1, doc_s_write_lock
+    add x2, sp, #48
+    bl doc_join_c
+    add x0, sp, #64
+    mov x1, #256
+    bl SYM(doc_sb_init)
+    add x0, sp, #64
+    ADDR x1, doc_s_live_m1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    ldp x1, x2, [sp, #48]
+    bl SYM(doc_sb_put)
+    add x0, sp, #64
+    ADDR x1, doc_s_live_m2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #64
+    add x1, sp, #96
+    bl doc_sb_to_str
+    add x0, sp, #112
+    mov x1, #1024
+    bl SYM(doc_sb_init)
+    orr x9, x20, x21
+    cbnz x9, 2f
+    add x0, sp, #112
+    ADDR x1, doc_s_live_x1
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #96]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    ADDR x1, doc_s_live_x2
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_put)
+    add x0, sp, #112
+    mov w1, #10
+    bl SYM(doc_sb_byte)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+    mov x0, #0
+    bl SYM(out_as_note)
+    b 9f
+2:  ADDR x1, doc_s_live_j1
+    ADDR x9, doc_s_live_t1
+    cmp x21, #0
+    csel x1, x9, x1, ne
+    add x0, sp, #112
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #96]
+    bl SYM(doc_sb_jstr)
+    ADDR x1, doc_s_live_j2
+    ADDR x9, doc_s_live_t2
+    cmp x21, #0
+    csel x1, x9, x1, ne
+    add x0, sp, #112
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [sp, #48]
+    bl SYM(doc_sb_jstr)
+    ADDR x1, doc_s_live_j3
+    ADDR x9, doc_s_live_t3
+    cmp x21, #0
+    csel x1, x9, x1, ne
+    add x0, sp, #112
+    bl SYM(doc_sb_put_c)
+    add x0, sp, #112
+    ldp x1, x2, [x19]
+    bl SYM(doc_sb_jstr)
+    ADDR x1, doc_s_live_j4
+    ADDR x9, doc_s_live_t4
+    cmp x21, #0
+    csel x1, x9, x1, ne
+    add x0, sp, #112
+    bl SYM(doc_sb_put_c)
+    ldp x0, x1, [sp, #112]
+    bl SYM(out_bytes)
+9:  mov x0, #5
+    ldr x21, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp]
+    add sp, sp, #144
     ret
 
 // doc_emit_startup_refusal(x0=const STR* detail, x1=is_json) -> br exit code (via error_config / error_internal)
@@ -6465,8 +6663,10 @@ doc_check_rust_log:
     // [sp, #64..79] lower STR, [sp, #80..95] norm STR
     // [sp, #96..119] SBUF, [sp, #120..135] msg STR, [sp, #136..151] det STR
     mov x19, x0                     // checks
+    bl SYM(log_given)
     ADDR x0, doc_env_rust_log
     bl SYM(env_find)
+    bl SYM(log_hidden)
     cbnz x0, 1f
     // Unset
     mov x0, x19
@@ -14448,15 +14648,18 @@ doc_render_report:
     bl doc_severity_word
     mov x24, x0                     // health_word cstr
 
-71: ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich, 3 repair-json
+71: ldr x9, [sp, #144]              // mode: 0 plain, 1 json, 2 rich, 3 repair-json, 4 repair-rich
     cmp x9, #1
     b.eq 20f
     cmp x9, #3
     b.eq 20f
+    cmp x9, #4
+    b.eq 72f
     cmp x9, #2
     b.ne 8f
-    // ---- Rich TTY Report ----
-    mov x0, #0                      // no_workspace = 0
+72: // ---- Rich TTY Report ----
+    lsr x0, x9, #1                  // no_workspace = 0
+    and x0, x0, #2
     mov x1, x24                     // health_word cstr
     add x2, sp, #96                 // shown DVEC* of CHECK_ITEM*
     bl SYM(doc_render_rich)
@@ -15360,8 +15563,16 @@ doc_run_flat:
     bl SYM(doc_engine_state)
     cbnz x0, 97f                    // its report tells of what the engine can't do
     b 10f
-7:
-    cmp x0, #SL_UNWRITABLE
+7:  cmp x0, #SL_CONTENDED
+    b.ne 75f
+    add x0, x23, #PR_BD_P
+    add x1, sp, #576
+    mov x2, x19
+    ldr x9, [sp, #880]
+    ubfx x3, x9, #5, #1             // robot_triage
+    bl doc_emit_live_owner
+    b 99f
+75: cmp x0, #SL_UNWRITABLE
     b.ne 8f
     add x0, x23, #PR_BD_P
     add x1, sp, #576
@@ -15403,7 +15614,7 @@ doc_run_flat:
     bl SYM(sys_close)
 101:
     ldr x9, [sp, #880]
-    mov x10, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
+    mov x10, #(DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
     tst x9, x10
     cset x10, eq                    // a repair needs the database as it is on the disk
     ADDR x9, SYM(g_ddb_lost_ok)
@@ -15881,7 +16092,7 @@ doc_run_flat:
     lsl x9, x9, #1
     orr x9, x9, x21                 // bit0=is_quick, bit1=live_inspectable, bit2=nothing will be repaired
     ldr x10, [sp, #880]
-    mov x11, #(DFB_COLLECT | DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
+    mov x11, #(DFB_PRESERV_RPT | DFB_REPAIR_SNAP | DFB_REPAIR_TEXT | DFB_ALLOW_REP)
     tst x10, x11
     cset x10, eq
     ldr x11, [x23, #PR_DDB]
@@ -16118,7 +16329,10 @@ doc_run_flat:
     // Render plain text report (mode=0, is_quiet=x20, engine=RR_ENG_PTR) into RR_TEXT_P/N
     ADDR x9, SYM(g_ctx)
     ldr x27, [x9, #CTX_OUT_LEN]
-    mov x0, #0
+    ldr x9, [sp, #880]
+    ands x0, x9, #DFB_RICH
+    mov x10, #4
+    csel x0, x10, x0, ne
     mov x1, x20                     // is_quiet
     mov x2, #0
     ldr x3, [x28, #RR_ENG_PTR]
@@ -16295,7 +16509,14 @@ doc_run_flat:
     mov x1, #doc_s_rep_pres_err3_len
     bl SYM(out_bytes)
     mov x0, x25
+    ldr x9, [sp, #880]
+    tst x9, #DFB_RICH
+    b.ne 536f
     bl SYM(out_as_note)
+    mov x0, #4
+    b 99f
+536: mov x1, #3
+    bl SYM(said_rich)
     mov x0, #4
     b 99f
 
@@ -16306,7 +16527,14 @@ doc_run_flat:
     mov x1, #doc_s_rep_pres_warn_len
     bl SYM(out_bytes)
     mov x0, x25
+    ldr x9, [sp, #880]
+    tst x9, #DFB_RICH
+    b.ne 541f
     bl SYM(out_as_note)
+    mov x0, #2
+    b 99f
+541: mov x1, #2
+    bl SYM(said_rich)
     mov x0, #2
     b 99f
 
@@ -16407,7 +16635,7 @@ FN(doc_build_repair_preservation_report)
     ret
 END(doc_build_repair_preservation_report)
 
-// FN(doc_collect_repair_report)(x0=flags (bit0=no_db, bit1=git_rf, bit2=is_quiet), x1=const char* cli_db_or_0, x2=REPAIR_RPT* out) -> 0 or NOT_MINE
+// FN(doc_collect_repair_report)(x0=flags (bit0=no_db, bit1=git_rf, bit2=is_quiet, bit3=on a terminal), x1=const char* cli_db_or_0, x2=REPAIR_RPT* out) -> 0 or NOT_MINE
 // Caller initializes out (zeroed except optional cached RR_ENG_PTR).
 FN(doc_collect_repair_report)
     stp x29, x30, [sp, #-48]!
@@ -16434,8 +16662,10 @@ FN(doc_collect_repair_report)
     orr x0, x0, #DFB_NO_DB
 2:  tbz x19, #1, 3f
     orr x0, x0, #DFB_GIT_RF
-3:  tbz x19, #2, 4f
+3:  tbz x19, #2, 31f
     orr x0, x0, #DFB_QUIET
+31: tbz x19, #3, 4f
+    orr x0, x0, #DFB_RICH
 4:  mov x1, x20
     mov x2, x21
     bl doc_run_flat
@@ -16611,22 +16841,16 @@ FN(cmd_doctor)
     cset x20, ne
 
     // ---- Dispatch doctor migrate-schema plan / heal / apply / recover ----
-    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN
+    cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_PLAN   // these ask the line alone for JSON, never the environment
     b.ne 41f
-    cbnz x20, 405f
-    bl SYM(doc_env_is_json)
-    mov x20, x0
-405: mov x0, x20
+    mov x0, x20
     mov x1, x24
     bl SYM(doc_run_migrate_plan)
     b 99f
 
 41: cmp x19, #CMD_DOCTOR_MIGRATE_SCHEMA_HEAL
     b.ne 42f
-    cbnz x20, 415f
-    bl SYM(doc_env_is_json)
-    mov x20, x0
-415: add x0, sp, #80
+    add x0, sp, #80
     mov w1, #OPT_DRY_RUN
     bl SYM(line_flag)
     cmp x0, #0
@@ -16723,6 +16947,7 @@ FN(cmd_doctor)
     bl SYM(line_flag)
     cbz x0, 502f
     cbnz x25, 502f                  // repair_indexes && !mutating
+    cbnz x26, 502f                  // --robot-triage only looks, whatever else is asked for
     // Dispatch doctor --repair-indexes
     add x0, sp, #80
     mov w1, #OPT_DRY_RUN
@@ -17138,6 +17363,18 @@ doc_s_ro_wl_msg:            .asciz " is not writable by owner; br doctor cannot 
 doc_s_ro_wl_txt1:           .asciz "br doctor found an issue before live inspection could start:\npermissions.write_lock: warn\n"
 doc_s_ro_wl_txt2:           .asciz "\nRemediation: "
 doc_s_ro_wl_txt3:           .asciz "\nUnderlying error: "
+doc_s_live_m1:              .asciz "Workspace advisory lock at "
+doc_s_live_m2:              .asciz " is owned by another process; doctor did not inspect live state"
+doc_s_live_x1:              .asciz "br doctor could not begin live inspection:\nwrite_lock: warn\n"
+doc_s_live_x2:              .asciz "\nWait for the owning process to finish and retry. Do not move or delete the lock inode.\nUnderlying error: "
+doc_s_live_j1:              .asciz "{\n  \"ok\": false,\n  \"exit_code\": 5,\n  \"code\": \"concurrency_lost\",\n  \"inspection_state\": \"not_started\",\n  \"checks\": [\n    {\n      \"name\": \"write_lock\",\n      \"status\": \"warn\",\n      \"message\": "
+doc_s_live_j2:              .asciz ",\n      \"details\": {\n        \"path\": "
+doc_s_live_j3:              .asciz ",\n        \"reason\": \"live_owner\",\n        \"startup_error\": "
+doc_s_live_j4:              .asciz ",\n        \"finding_id\": \"fm-concurrency_primitives-orphaned-write-lock\",\n        \"remediation\": \"Wait for the owning process to finish and retry; do not move or delete the lock inode.\"\n      }\n    }\n  ]\n}\n"
+doc_s_live_t1:              .asciz "{\n  \"schema_version\": \"br.doctor.triage.v1\",\n  \"summary\": \"0 error(s) and 1 warning(s) detected\",\n  \"findings\": [\n    {\n      \"id\": \"fm-concurrency_primitives-orphaned-write-lock\",\n      \"severity\": \"P1\",\n      \"message\": "
+doc_s_live_t2:              .asciz "\n    }\n  ],\n  \"actions_planned\": [],\n  \"recommended_command\": \"br doctor\",\n  \"capabilities_url\": \"br doctor capabilities --format json\",\n  \"robot_docs_command\": \"br doctor robot-docs\",\n  \"quick_ref\": {\n    \"healthy\": 0,\n    \"warn\": 1,\n    \"error\": 0\n  },\n  \"ok\": false,\n  \"exit_code\": 5,\n  \"code\": \"concurrency_lost\",\n  \"inspection_state\": \"not_started\",\n  \"lock_path\": "
+doc_s_live_t3:              .asciz ",\n  \"reason\": \"live_owner\",\n  \"startup_error\": "
+doc_s_live_t4:              .asciz "\n}\n"
 doc_s_ro_wl_j1:             .asciz "{\n  \"ok\": false,\n  \"workspace_health\": \"degraded\",\n  \"reliability_audit\": {\n    \"source\": \"doctor.startup\",\n    \"health\": \"degraded\",\n    \"anomaly_count\": 1,\n    \"anomalies\": [\n      {\n        \"code\": \"permissions.write_lock\",\n        \"severity\": \"degraded\",\n        \"message\": "
 doc_s_ro_wl_j2:             .asciz "\n      }\n    ]\n  },\n  \"checks\": [\n    {\n      \"name\": \"permissions.write_lock\",\n      \"status\": \"warn\",\n      \"message\": "
 doc_s_ro_wl_j3:             .asciz ",\n      \"details\": {\n        \"path\": "

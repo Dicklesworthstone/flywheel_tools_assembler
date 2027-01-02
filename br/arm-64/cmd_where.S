@@ -142,6 +142,9 @@ FN(cmd_where)
     str x0, [x19, #WH_UNREAD]
     cbnz x0, 07f
 06: add x0, x19, #WH_SETUP
+    bl SYM(heal_mute)
+    str x0, [x19, #WH_UNREAD]
+    add x0, x19, #WH_SETUP
     bl SYM(read_watch)
 07: mov x0, x19
     bl wh_places

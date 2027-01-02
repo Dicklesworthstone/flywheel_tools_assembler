@@ -3916,6 +3916,20 @@ cf_clear_toon:
     str x10, [x9, #CTX_FLAGS]
     ret
 
+// cf_store_ready(const DB *, const SETUP *) -> store_ready, and 0 too where nothing but an import is due: none of these commands imports a changed issues.jsonl
+.p2align 2
+cf_store_ready:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl SYM(store_ready)
+    cbz x0, 1f
+    ADDR x9, SYM(rw_need_import)
+    ldr x9, [x9]
+    cmp x9, #0
+    csel x0, x0, xzr, eq
+1:  ldp x29, x30, [sp], #16
+    ret
+
 // int64_t db_precheck(SETUP *setup): 0 if its database can be read and no merge is pending, else NOT_MINE. For commands that lock it and change something else
 .p2align 2
 FN(db_precheck)
@@ -3958,7 +3972,7 @@ FN(db_precheck)
     cbnz x0, 9f
 2:  add x0, sp, #32
     mov x1, x19
-    bl SYM(store_ready)
+    bl cf_store_ready
     cbnz x0, 9f
     mov x0, x19
     add x1, sp, #32
@@ -5129,8 +5143,6 @@ FN(cmd_config_delete)
     cbnz x0, .ccd_not_mine
     ldr w10, [x19, #(CD_SETUP + SU_HAS_JSONL)]
     cbz w10, 40f                    // an empty one
-    bl SYM(setup_no_auto_import)
-    cbnz x0, .ccd_not_mine
     add x0, x19, #CD_SETUP
     bl SYM(history_ready)
     cbnz x0, .ccd_not_mine
@@ -5271,7 +5283,7 @@ FN(cmd_config_delete)
     cbnz x0, .ccd_drop_not_mine
     add x0, x19, #CD_DB
     add x1, x19, #CD_SETUP
-    bl SYM(store_ready)
+    bl cf_store_ready
     cbnz x0, .ccd_drop_not_mine
     add x0, x19, #CD_SETUP
     add x1, x19, #CD_DB

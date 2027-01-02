@@ -167,6 +167,13 @@ FN(bars_repaired)
     ADDR x9, SYM(ba_imported)
     mov x10, #3
     stp x10, x19, [x9]
+    bl SYM(one_terminal)
+    cbz x0, 9f                      // else between what was said before and what comes
+    bl ba_draw
+    ADDR x9, SYM(ba_imported)
+    str xzr, [x9]
+    cbz x1, 9f
+    bl SYM(out_bytes)
 9:  ldr x19, [sp, #16]
     ldp x29, x30, [sp], #32
     ret
@@ -330,8 +337,23 @@ ba_import:
     ldp x29, x30, [sp], #48
     ret
 
-// void bars_out(void): main.S, before the answer: what there is to show, if standard error is a terminal that can (console's is_dumb and colors)
+// void bars_out(void): main.S, before the answer
 FN(bars_out)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl ba_draw
+    cbz x1, 9f
+    mov x2, x1
+    mov x1, x0
+    mov x0, #2
+    bl SYM(write_all)
+9:  ldp x29, x30, [sp], #16
+    ret
+END(bars_out)
+
+// ba_draw() -> x0, x1 what there is to show, if standard error is a terminal that can (console's is_dumb and colors). x1 0: nothing
+.p2align 2
+ba_draw:
     stp x29, x30, [sp, #-80]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -345,21 +367,21 @@ FN(bars_out)
     ADDR x10, SYM(ba_exported)
     ldr x10, [x10]
     orr x9, x9, x10
-    cbz x9, 9f
+    cbz x9, 8f
     mov x0, #2
     bl SYM(sys_isatty)
     cmp x0, #1
-    b.ne 9f
+    b.ne 8f
     ADDR x0, ba_env_term
     bl SYM(env_find)
 #ifdef OS_WIN
     cbz x0, 1f                      // a console has no TERM
 #else
-    cbz x0, 9f
+    cbz x0, 8f
 #endif
     ADDR x1, ba_dumb
     bl SYM(c_equal)
-    cbnz x0, 9f
+    cbnz x0, 8f
 1:  mov x23, #0
     ADDR x0, ba_env_no_color
     bl SYM(env_find)
@@ -433,15 +455,14 @@ FN(bars_out)
     mov x1, #ba_out_done_len
     mov x3, x24
     bl ba_line
-6:  mov x0, #2
-    mov x1, x19
-    sub x2, x20, x19
-    bl SYM(write_all)
+6:  mov x0, x19
+    sub x1, x20, x19
+    b 9f
+8:  mov x1, #0
 9:  ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
     ldp x29, x30, [sp], #80
     ret
-END(bars_out)
 
 NOTE_STACK

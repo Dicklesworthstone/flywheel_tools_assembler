@@ -156,6 +156,7 @@ TEXT_LIT dmg_s_idx_miss1,    "Database error: database disk image is malformed: 
 TEXT_LIT dmg_s_idx_miss2,    "` refers to missing ordinary table `"
 TEXT_LIT dmg_s_imp_slot1,    "Database error: database disk image is malformed: implicit index `"
 TEXT_LIT dmg_s_imp_slot2,    "` selects nonexistent declaration slot "
+TEXT_LIT dmg_s_imp_slot3,    "` does not have a canonical autoindex name for table `"
 TEXT_LIT dmg_s_on_tbl,       " on table `"
 TEXT_LIT dmg_s_exp_col1,     "Database error: database disk image is malformed: explicit index `"
 TEXT_LIT dmg_s_exp_col2,     "` collides with logical implicit index `"
@@ -3388,6 +3389,9 @@ dmg_parse_autoindex_slot:
     cmp w10, #'_'
     b.ne 9f
     add x9, x9, #1                  // start of digits
+    ldrb w12, [x19, x9]
+    cmp w12, #'0'                   // the engine takes none that begins with 0
+    b.eq 9f
     mov x10, #0                     // val
     mov x11, #10
 1:  cmp x9, x20
@@ -3835,7 +3839,22 @@ dmg_validate_sqlite_master:
     ldp x0, x1, [x24, #DI_NAME]
     ldp x2, x3, [x24, #DI_TBL]
     bl dmg_parse_autoindex_slot
-    tbnz x0, #63, .dvsm_p3_next
+    tbz x0, #63, 321f
+    ADDR x0, dmg_s_imp_slot1
+    mov x1, #dmg_s_imp_slot1_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_NAME]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_imp_slot3
+    mov x1, #dmg_s_imp_slot3_len
+    bl SYM(out_bytes)
+    ldp x0, x1, [x24, #DI_TBL]
+    bl SYM(out_bytes)
+    ADDR x0, dmg_s_btick
+    mov x1, #dmg_s_btick_len
+    bl SYM(out_bytes)
+    b .dvsm_err
+321:
     mov x26, x0                     // slot
     ldr x9, [x25, #DI_AUTO_SLOTS]
     cbz x26, 33f
@@ -4565,7 +4584,7 @@ dmg_emit_auto_recovery_open_err:
     // Acquire & drop HOLD_TWO unless DMG_LOCKED
     tbnz x22, #0, 1f
     mov x0, x19
-    mov x1, #HOLD_TWO
+    mov x1, #(HOLD_TWO | HOLD_OPENERS_SH)
     add x2, sp, #128
     bl SYM(hold_take)
     cbnz x0, 55f
@@ -4621,6 +4640,17 @@ dmg_emit_auto_recovery_open_err:
     ldp x29, x30, [sp]
     add sp, sp, #(128 + H_SIZE)
     ret
+
+// void recovery_refused(SETUP *, const STR *why): br's words for a database that it can't open, and so doesn't make anew either (fault_keep)
+FN(recovery_refused)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldp x1, x2, [x1]
+    mov x3, #0
+    bl dmg_emit_auto_recovery_open_err
+    ldp x29, x30, [sp], #16
+    ret
+END(recovery_refused)
 
 // dmg_validate_freelist(x0 = DMG_DB *, x1 = DMG_ITEM *items, x2 = nitems, x3 = STR *err_out) -> 0 ok, 1 error.
 // Exact match for conflict/sqlite.rt::validate_freelist.
