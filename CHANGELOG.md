@@ -13,7 +13,7 @@ This changelog is organized by capability rather than diff order. Each version s
 - **Native** = a captured case of `br` that the port answers with the same status and standard output. From 4a9bb05 on, standard error is compared too, on x86-64. **Missing** = it ends with status 97, "not ported yet". **Wrong** = it answers otherwise, which is always a bug.
 - Commit links: `https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/<HASH>`
 
-**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516), 2027-01-01.
+**Scope window:** every commit from inception ([9c7f5bd](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9c7f5bd), 2026-12-26) through [a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98), 2027-01-01.
 
 ## Version Timeline
 
@@ -57,6 +57,7 @@ How the count grew. The first rows cover only the commands that were being porte
 | [724d44a](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/724d44a) | The same: indexes that lack entries, `config edit`, paths behind `--db`. 31 cases that had counted with made-up sums are missing now | 31,899 | 0 |
 | [9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018) | The same: a safety check that was missing with `--no-db`, `sync --merge` in memory, dates that `br` can't read in every export and import | 32,036 | 0 |
 | [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516) | The same: `doctor` and its repairs beside damaged databases, another database or a folder behind `--db`. 23 cases that had counted with a copy that was never made are missing now | 32,013 | 0 |
+| [a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98) | The same: the files beside the database, `RUST_LOG`, terminals, held locks in `doctor`, and the formats that the environment asks for. Hardly any recorded case has these | 32,013 | 0 |
 
 From e18bb7d to cf94a83 up to 23 cases counted as native and were wrong: see [Wrong answers on healthy trackers](#wrong-answers-on-healthy-trackers).
 
@@ -71,6 +72,7 @@ Up to 803773e the counts say nothing about standard error. Three of those 1,473 
 
 The commits to read first:
 
+- [a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98) -- what was wrong in everyday use in every commit before it, and no recorded case shows: `RUST_LOG`, `doctor` beside a held lock or on a terminal, a command that is killed in a fresh clone. Its message lists it.
 - [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516) -- the end of recovery copies that were named and never made, `doctor` and its repairs beside a damaged table or index, `--db` with a folder or another database, and what was wrong in every commit before it on healthy trackers. Its message lists it.
 - [9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018) -- the check for an interrupted merge, which every commit before it lacks with `--no-db`, and what `sync --merge` did wrong on healthy trackers. Its message lists it.
 - [1afbc3c](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/1afbc3c) -- dates that `br` can't read either, tables that lack a column, and the answers of `search` and `doctor` that were wrong on healthy trackers. Its message lists them.
@@ -113,6 +115,10 @@ Everything so far, from a week of work from 2026-12-26 to 2027-01-01. It began i
 
 Wrong answers of earlier commits that touched data, or could have:
 
+- **`sync --merge --force-db` and `--force-jsonl` wrote links, labels and comments twice** ([a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98)), where another program had deleted an issue and left them in the database. Comments were doubled in `issues.jsonl`, too, and a unique index no longer fitted its table.
+- **The same merges went on beside a link of an issue that isn't there** ([a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98)). `br` ends with `FOREIGN KEY constraint failed`, and changes nothing.
+- **A command that was killed in a fresh clone could block the tracker for good** ([a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98)). Between making `beads.db-shm` and giving it its size there was a moment in which the file is empty. Beside an empty one both `br` and the port say "database is busy" until somebody deletes it. 6 of 542 places to kill the first command had this.
+- **`doctor --robot-triage --repair-indexes` rebuilt the indexes of the database** ([a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98)), and left a copy of it. `br` ignores `--repair-indexes` there, and only reads.
 - **With `--no-db`, `sync --merge` and `sync --reconcile` went ahead beside an interrupted merge** ([9fbb018](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/9fbb018)). `br` refuses there until `sync --merge` has finished it. The port didn't look at the database, and with `--force-db` it wrote `issues.jsonl` anew. The same look was missing with `--no-db` in `sync --import-only --rebuild`, `init`, `orphans --fix`, `query save` and `delete`, `history prune` and `restore` and `doctor --repair`, and with a database in `init --force`, in `sync --migrate-source-repo-path`, and in `sync --import-only` beside a damaged index of the table `metadata`.
 - **`doctor --repair` deleted links to other projects that are written in capitals**, such as `EXTERNAL:a:b`, as links to an issue that isn't there ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)). `br` keeps them. 9fbb018 had repaired this for imports and exports only.
 - **The wrong file was taken for `issues.jsonl`** ([4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516)) where `metadata.json` names one that `br` never takes. `br` passes over six names there, such as `deletions.jsonl`, also with a folder before them. This port knew another list: it read and wrote `sync_base.jsonl` and any of the six with a folder before it, and passed over `routes.jsonl`, which `br` takes.
@@ -147,6 +153,20 @@ Up to 7638b06, repaired in [9fbb018](https://github.com/Dicklesworthstone/flywhe
 - `update --claim` and `update --status in_progress` named the issues that block in another order than `br`: it has `zz-1.10` before `zz-1.1`.
 - `sync --import-only --force --rename-prefix` counted deleted issues by their new ids, and some of its errors named the old id or had other words.
 - `doctor` beside the receipt of an interrupted merge printed a sentence that `br` doesn't have. It ends with 97 now.
+
+Up to bfbdc72, repaired in [a09ba98](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98):
+
+- **With `RUST_LOG` set to anything**, and `br`'s own README recommends `RUST_LOG=error`, every error behind the first call of `git`, and every error of `doctor`, ended with 97, some of them after the work was done.
+- **`doctor` beside another program that holds the write lock** gave up at once and called it a broken configuration. `br` waits up to 30 seconds, and then tells who may hold the lock. `doctor migrate-schema plan` printed an error there and its answer as well.
+- **`doctor --repair` on a terminal** ended with 97, always. `--repair-indexes` had no colors there.
+- **After `update ID --status in-progress`**, which makes a status of its own, every later write in that tracker ended with 97.
+- `ready`, `blocked`, `stats` and `scheduler` with a stale cache showed other issues than `br`, where an ephemeral issue is the parent of another one and waits for something.
+- A database that the port made lacked the files by which `br`'s engine knows that it is in order. So `br` looked through all of it when it opened it for the first time, and `doctor --json` had other words. In a fresh clone the files beside the database were readable for their owner only, whatever the umask says.
+- Every error of `status --format json` came as text. `sync --status`, `--flush-only`, `--reconcile` and `--witness` with `--quiet` printed JSON if `BR_OUTPUT_FORMAT=json` is set, where `br` prints nothing. `dep tree`, `doctor` and `sync --reconcile-additive` took that variable otherwise than `br`, too.
+- `info --schema` printed a list of tables that was written into the program, and not what is there.
+- `create`, `search` and `update --if-unchanged` with two bad values named the other one.
+- `sync --merge` and `sync --migrate-source-repo-path` wrote the present time into every row of `export_hashes`, also where nothing had changed.
+- Beside databases of older versions, or of newer ones: reading commands took no locks, `epic close-eligible --dry-run` ended with an error, `gate list` had another one, and an index with an odd name was called missing.
 
 Up to cf94a83, repaired in [4da9516](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516):
 

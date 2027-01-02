@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT%2BOpenAI%2FAnthropic%20Rider-blue.svg)](./LICENSE)
 [![Assembly](https://img.shields.io/badge/assembly-arm64%20%7C%20x86--64-orange.svg)](br/)
 [![Native cases](https://img.shields.io/badge/native%20cases-32%2C013%20of%2032%2C109-yellowgreen.svg)](#commands)
-[![Missing](https://img.shields.io/badge/missing-53-orange.svg)](#limitations)
+[![Missing](https://img.shields.io/badge/missing-76-orange.svg)](#limitations)
 
 </div>
 
@@ -67,12 +67,12 @@ Coverage is counted and never estimated. Each of the 32,109 cases is `native` (t
 
 | | x86-64 Linux | arm64 Linux, under qemu |
 |---|---|---|
-| Cases answered as `br` does | **32,013** of 32,109 | **31,952** of 32,109 |
+| Cases answered as `br` does | **32,013** of 32,109 | **31,953** of 32,109 |
 | Ends with status 97 | 76 | 76 |
 | Answered otherwise | 0 | 0 |
-| Can't be compared as recorded | 20 | 81 |
+| Can't be compared as recorded | 20 | 80 |
 
-Both were counted at [`4da9516`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/4da9516). The cases came in four lots, all from the same `br` 0.7.6:
+Both were counted at [`a09ba98`](https://github.com/Dicklesworthstone/flywheel_tools_assembler/commit/a09ba98). The cases came in four lots, all from the same `br` 0.7.6:
 
 | Lot | Cases | As `br` does | Ends with 97 | Otherwise | Not comparable |
 |---|---|---|---|---|---|
@@ -95,8 +95,8 @@ Cases that can't be compared hold something of the place where they were recorde
   cases have 0. One more gives `git` only 25 ms, which is over before the emulator has begun. In 5 cases `br` itself aborts, and the emulator prints a
   line of its own about that.
 
-A second gate compares standard error. Of the 10,165 captured error texts of answered cases 10,142 are the same. The other 23 are answers of
-`upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,646 cases.
+A second gate compares standard error. Of the 10,163 captured error texts of answered cases 10,140 are the same. The other 23 are answers of
+`upgrade` and `version --check`, which were played without a network. What an answer without an error writes there is the same in all of 21,633 cases.
 Numbers that change from run to run are left out of both comparisons, and this has hidden a fault twice: see [Two Made-Up Sums](#two-made-up-sums)
 and [Copies That Were Never Made](#copies-that-were-never-made). On the Mac
 only samples of all this were run: see [How It Is Checked](#how-it-is-checked).
@@ -274,16 +274,16 @@ status 2.
 
 | Command | Answers | Wrong use | Ends with 97 | Otherwise than `br` | Not comparable | Cases |
 |---|---|---|---|---|---|---|
-| `sync` | 4,178 | 107 | 0 | 0 | 0 | 4,285 |
-| `comments` | 3,544 | 51 | 39 | 0 | 0 | 3,634 |
-| `list` | 3,304 | 99 | 3 | 0 | 0 | 3,406 |
+| `sync` | 4,175 | 107 | 3 | 0 | 0 | 4,285 |
+| `comments` | 3,538 | 51 | 45 | 0 | 0 | 3,634 |
+| `list` | 3,295 | 99 | 12 | 0 | 0 | 3,406 |
 | `update` | 2,879 | 82 | 0 | 0 | 0 | 2,961 |
 | `dep` | 1,747 | 118 | 0 | 0 | 0 | 1,865 |
 | `create` | 1,535 | 63 | 0 | 0 | 0 | 1,598 |
 | `show` | 1,553 | 19 | 0 | 0 | 0 | 1,572 |
 | `ready` | 1,278 | 48 | 0 | 0 | 17 | 1,343 |
 | `close` | 1,174 | 26 | 0 | 0 | 0 | 1,200 |
-| `doctor` | 856 | 135 | 1 | 0 | 0 | 992 |
+| `doctor` | 851 | 135 | 6 | 0 | 0 | 992 |
 | `query` | 677 | 30 | 0 | 0 | 0 | 707 |
 | `label` | 516 | 26 | 5 | 0 | 0 | 547 |
 | `reopen` | 510 | 22 | 0 | 0 | 0 | 532 |
@@ -319,7 +319,7 @@ status 2.
 | `info` | 81 | 7 | 0 | 0 | 0 | 88 |
 | `schema` | 74 | 8 | 0 | 0 | 0 | 82 |
 | Everything else | 346 | 76 | 0 | 0 | 0 | 422 |
-| **Total** | 30,635 | 1,401 | 53 | 0 | 20 | 32,109 |
+| **Total** | 30,612 | 1,401 | 76 | 0 | 20 | 32,109 |
 
 JSON, TOON, CSV and text work where `br` has them, into a pipe and at a terminal, with its panels, tables, colors and Markdown. arm64 and
 x86-64 come from one source (see [Files](#files)).
@@ -442,9 +442,11 @@ The tests:
 | Test | What it does |
 |---|---|
 | `br/test/native.py` | Runs the captured cases and counts `native`, `missing` and `WRONG`. It compares the status and standard output, and not standard error. An answer that says it kept a copy is `WRONG` if there is none |
-| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 10,600 more: odd files, settings, locks, permissions, older databases. It tells when only the port names a file that isn't there |
+| `br/test/pairs.py` | Runs `br` and the port on two copies of the same tracker, and compares status, both outputs, and what is in the folder and the database behind them. `pairs.txt` has more than 10,000 such lines, `pairs_states.txt` 12,100 more: odd files, settings, locks, permissions, older databases. It tells when only the port names a file that isn't there |
 | `br/test/doctor_random.py` | Makes random trackers, damages one page of the database, and compares what `doctor` and its repairs say and leave with `br`: the rows, their numbers, and the sums of the kept files |
 | `br/test/beside.py` | Runs commands that write while another SQLite connection has the database open: both changes have to be there. `--kill` stops the port at each system call that changes something, and `--power` leaves out parts of what wasn't synced |
+| `br/test/born.py` | Kills the port at each system call that changes something while it makes the first database of a tracker, and looks whether `br` and the port can go on from there |
+| `br/test/modes.py` | Compares which files ordinary commands leave, and with which modes, for three umasks |
 | `br/test/editors.py` | `config edit` in many trackers and environments, beside `br`: which editor is started, with what, and what is locked meanwhile |
 | `md_fuzz.py`, `yaml_fuzz.py`, `regex_fuzz.py`, `fuzz_reader.py`, `accept_fuzz.py` in `br/test/` | Random Markdown, YAML, patterns and lines of `issues.jsonl`, against `br` |
 | `br/test/a2x_test.py` | Runs each instruction line of the modules on random states, as arm64 and as translated for x86-64, and compares them |
@@ -522,7 +524,9 @@ These stand in the source now. Those that can touch your data come first.
 | Any command beside a tracker that has lost the engine's file `beads.db.fsqlite-migration-state`, and whose database has a fault | Repairs the database first, keeps the old one, and says so on standard error | Goes on without the repair |
 | `sync --import-only --rebuild` with a deleted issue in the database, or an unsaved one that `issues.jsonl` doesn't have | Takes it along. An `original_size` that is NULL becomes 0, an empty `assignee` becomes NULL, `content_hash` stays NULL if it was, and an empty `external_ref` stays | Takes it along. An `original_size` that is NULL becomes -9223372036854775808, an empty `assignee` stays, a `content_hash` that is NULL is computed, and an empty `external_ref` becomes NULL |
 | `doctor --repair` where a table is missing, and an issue is deleted in the database only or has a link that leads to nothing | Adds the table, and takes such a link out | Makes the whole database anew from `issues.jsonl` and what was unsaved, or leaves the link |
-| Most commands beside a database of an older `br` whose index for a primary key or UNIQUE has a name that SQLite wouldn't give it | The error says that the index `does not have a canonical autoindex name` | The same error and status, but it says that the index is missing |
+| With `--no-db`: every command that changes an issue which another program closed without writing `closed_at` | `closed_at` is the line's `updated_at` from before the change | `closed_at` is the present time. `delete` leaves it out |
+| Any write where the disk is full | `Database error: I/O error: No space left on device`, 2. If only `issues.jsonl` has no room, the change is saved in the database, and a warning says so | `I/O error`, 8, or 97 without the reason. Nothing is changed, also where only `issues.jsonl` has no room |
+| An id that `routes.jsonl` sends to another tracker, where this one's own prefix is empty or its `issues.jsonl` can't be used | Goes to the other tracker | `CONFIG_ERROR`, or the wrong tracker is locked |
 
 ### A Safety Check That Was Missing
 
@@ -552,7 +556,9 @@ Everywhere else, what isn't ported ends with 97. In these places the port answer
 | Where | `br` | This port |
 |---|---|---|
 | `-v`, `RUST_LOG=info`, `RUST_LOG=debug` | Prints its log to standard error | Prints nothing there |
-| A write, beside the database | Leaves the side files and receipts of its database engine | Leaves none of them. `br` makes what it needs when it opens the database |
+| A write, beside the database | Leaves the lock files of its database engine, its note about migrations, and certificates of the log (`-wal-cert`) | Leaves the lock files and the note. `br` makes the certificates when it opens the database |
+| The first command in a fresh clone, and `doctor --repair` without a `beads.db` | Unpacks the database twice, and leaves the first one with its side files in `.beads/.br_recovery/`. From then on its `doctor` warns that these are there | Makes one database, leaves no such files, and `doctor` has nothing to warn of |
+| `sync --flush-only` with nothing to write, where the files beside `beads.db` are gone | Makes them anew | Makes none |
 | `doctor --repair` where the database is made anew | Keeps the old database, and also copies and receipts of its database engine, and prints a line of that engine to standard error | Keeps the old database with its log. The lists of kept files in its report are shorter. Every size and sum in them is that of the file |
 | A write whose text can't be printed, such as into a closed pipe | Has changed the database, and exports the change with the next command | Has exported it already |
 | `issue_prefix` and `prefix` both in one settings file | Takes one of them by chance | Takes `issue_prefix` |
